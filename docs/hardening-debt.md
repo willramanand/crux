@@ -90,7 +90,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] lsp | review should: local module named like a dep alias (src/vortex_common.cx + dep vortex_common) resolved by synthetic import, local dropped | src/lsp/workspace.cpp:170, src/modules.cpp:57-75 | R3c.3
 - [x] lsp | review should: `workspaceFolders: null` (no folder open) falls back to rootUri and indexes it | src/lsp/features_workspace.cpp:154-164 | R3c.3
 - [x] perf | review nit: same_spellings allocates std::set per top-level call; add fast path (closed C bench 6: leaf fast path, 47.5 -> 6.3 ns / leaf call) | src/checker.cpp:287-290 | R3c.3
-- [ ] lsp | rename collision check file-granular (qualified `m::newName` in an affected file refuses); no real scope index | D250, src/lsp/features_rename.cpp | R3c.4
+- [x] lsp | rename collision: qualified `m::newName` resolving into another file no longer refuses (done C batch 17, D374; test_rename_to_a_name_only_qualified_elsewhere) | D250, src/lsp/features_rename.cpp qualified | R3c.4
+- [ ] lsp | rename collision still file-granular for bare names (any unqualified same-spelled site in an affected file refuses, even in another scope / function); no real scope index; D374 qualifier test is textual (comments between `::` and the name not skipped) | D250, D374, src/lsp/features_rename.cpp | R3c.4
 - [x] lsp | rename: builtin type names (`i32` ...) not refused; no `changes` fallback when client lacks documentChanges (done C bench 8b, D346) | D250, src/lsp/features_rename.cpp | R3c.4
 - [x] lsp | rename: edit cap (100001 sites) + outside-folder edit site untested (done C bench 8b: lsp-rename-cap slow ctest, outside-folder test); G10 -> line below | src/lsp/features_rename.cpp | R3c.4
 - [ ] lsp | G10 TSan not run on features_rename.cpp (done C batch 16: lsp suite under TSan, 0 reports); G8 tidy not run on C bench 8b touched files (features_actions / features_rename / server / features_workspace .cpp; FAST MODE) | src/lsp | C bench 8b
@@ -128,7 +129,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] lsp | review should: inlay call skipped when callee name end outside range though args inside | src/lsp/features_hints.cpp:309 | R3c.5b
 - [x] lsp | review nits: receiver skip assumes value.method(); refreshSupport path untested (done C batch 13, D362: Type.method(value) labels self; refresh test) | src/lsp/features_hints.cpp:355, tests/test_lsp.py:688 | R3c.5b
 
-- [ ] lsp | bug-carry review nits: ~~hints walk every call before range end~~ (done C batch 14, D367); no-imports placement matches identifier `module` w/o module decl; modules.cpp:63 dep path probed twice | src/lsp/features_hints.cpp:71, features_actions.cpp:287, src/modules.cpp:63 | r3c-bugs-1
+- [x] lsp | bug-carry review nits: ~~hints walk every call before range end~~ (done C batch 14, D367); no-imports placement matches identifier `module` w/o module decl (done C batch 17: module_declaration_path = first token only, tests/resolution_spans.cpp); modules.cpp:63 dep path probed twice (done C batch 17: one probe per import) | src/lsp/features_hints.cpp:71, features_actions.cpp:287, src/modules.cpp:63 | r3c-bugs-1
+- [ ] lsp | C batch 17: no-decl import placement unreachable over LSP today (no module decl = E0003, no analysis / completion), so pinned by a unit test only; the single local probe (modules.cpp) has no test (duplicate inputs_log entry not observable outside) | tests/resolution_spans.cpp, src/modules.cpp Loader resolve | C batch 17
 
 ## Tooling (lane C)
 - [ ] bench | T1.5 part 2 publish: Linux T1/T2 CPU + T3 wall rows not finished (stopped fast mode; Windows CPU json kept C:\repos\tmp\t1-timed-keep); T1 phase end gate + push -> HX1 | phase_end.ps1 -Only B0,T1,T2,T3, gate-speed-t1.md ### 5 | T1.7

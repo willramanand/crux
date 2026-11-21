@@ -3146,6 +3146,24 @@ class LspTests(unittest.TestCase):
         self.assertIn('error',self.rename(client,lib,files[lib],'answer',None))   # newName missing
         self.assertEqual(client.stop(),0)
 
+    def test_rename_to_a_name_only_qualified_elsewhere(self):
+        # D374 (hardening-debt rename collision): main's `shared::answer` and helper's aliased
+        # `import shared::answer as reply` resolve into lib, so renaming helper's `twice` to
+        # `answer` captures nothing; an unaliased symbol import still binds `answer` -> refused.
+        app,library,files=self.packages()
+        helper=app/'src/helper.cx'; main=app/'src/main.cx'
+        client=self.client(folders=[self.root])
+        client.open(helper,files[helper])
+        self.assertEqual(client.diagnostics(helper)['diagnostics'],[])
+        site=lambda path,needle: self.at(path,files[path],needle)[1:]
+        got=self.edits(self.rename(client,helper,files[helper],'twice','answer'))
+        self.assertEqual(got,{uri_key(uri(helper)):(1,{site(helper,'twice')},{'answer'}),
+                              uri_key(uri(main)):(None,{site(main,'twice')},{'answer'})})
+        bare=files[helper].replace('import shared::answer as reply;','import shared::answer;').replace('reply() * 2','2')
+        self.assertEqual(self.recheck(client,helper,bare,2),[])
+        self.refused(self.rename(client,helper,bare,'twice','answer'),"'answer' already names")
+        self.assertEqual(client.stop(),0)
+
     def test_rename_each_member_kind_edits_its_declaration(self):
         # Bug carry R3c.4: alias detection compares the use spelling with the declaration span's
         # text, so every kind's declaration span must be the name bytes (fields, variants,

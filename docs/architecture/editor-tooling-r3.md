@@ -451,6 +451,10 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      keyword offset in `Import`. Builtin check named `is_builtin_type_name` (documents.hpp).
 373. D373 (C batch 15): pub field uses + declarations carry the `public` token modifier (read
      from the field detail `Owner.pub name: T`). Alt: look the Field up in the program.
+374. D374 (C batch 17): rename collision (D250) skips a site spelled like the new name when it is
+     `::`-qualified and its target lives in another file than the renamed symbol (its qualifier
+     keeps it); a symbol import `import m::name;` without `as` still collides (it binds the name).
+     Text test, not a scope index. Alt: real scope index (debt hardening-debt.md rename line).
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,

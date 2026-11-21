@@ -15,6 +15,40 @@ std::string spelled(const std::string& text, Span span) {
                ? text.substr(span.start, span.end - span.start)
                : std::string{};
 }
+bool blank(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+bool word(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+           static_cast<unsigned char>(c) >= 0x80;
+}
+// `m::name`: the site's own qualifier picks its module, so the bare new name cannot capture it.
+// A symbol import (`import m::name;`) binds `name` in the module, so it stays a collision
+// unless an alias (`as other`) binds another name.
+bool qualified(const std::string& text, Span span) {
+    auto at = std::min(span.start, text.size());
+    while (at > 0 && blank(text[at - 1])) {
+        --at;
+    }
+    if (at < 2 || text[at - 1] != ':' || text[at - 2] != ':') {
+        return false;
+    }
+    auto from = at;
+    while (from > 0 && (word(text[from - 1]) || blank(text[from - 1]) || text[from - 1] == ':')) {
+        --from;
+    }
+    while (from < at && blank(text[from])) {
+        ++from;
+    }
+    if (text.compare(from, 6, "import") != 0 || from + 6 >= at || !blank(text[from + 6])) {
+        return true;
+    }
+    auto after = std::min(span.end, text.size());
+    while (after < text.size() && blank(text[after])) {
+        ++after;
+    }
+    return text.compare(after, 2, "as") == 0 && after + 2 < text.size() && !word(text[after + 2]);
+}
 bool under(const std::string& key, const std::string& folder) {
     return key.starts_with(folder) &&
            (key.size() == folder.size() || key[folder.size()] == '/' || folder.ends_with('/'));
@@ -223,7 +257,10 @@ Json Server::rename(Document& document, const Json& params) {
             continue; // the renamed symbol itself
         }
         const auto* text = unit_text(analysis, reference.file);
-        if (text && spelled(*text, reference.span) == name) {
+        // D374: a qualified site resolving into another file than the renamed symbol's keeps
+        // its meaning after the rename; same-file targets still collide (two decls one module).
+        if (text && spelled(*text, reference.span) == name &&
+            !(key_of(reference.target) != target_key && qualified(*text, reference.span))) {
             return collides(reference.file);
         }
     }
@@ -232,9 +269,11 @@ Json Server::rename(Document& document, const Json& params) {
             if (other == identity) {
                 continue;
             }
+            const bool elsewhere = other.substr(0, other.rfind('#')) != target_key;
             for (const auto& site : others) {
                 const auto& file = index->files[site.file];
-                if (in_scope(file.key, site.span) && spelled(*file.text, site.span) == name) {
+                if (in_scope(file.key, site.span) && spelled(*file.text, site.span) == name &&
+                    !(elsewhere && qualified(*file.text, site.span))) {
                     return collides(file.path);
                 }
             }
