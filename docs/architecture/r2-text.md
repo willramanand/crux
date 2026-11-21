@@ -1,6 +1,6 @@
 # R2 bounded text slice (allocation-free)
 
-Status: step 1 done (`r2-1-char`). Roadmap: `ROADMAP.md` `## R2 Bounded text slice`.
+Status: steps 1-2 done (`r2-1-char`, `r2-2-match`). Roadmap: `ROADMAP.md` `## R2 Bounded text slice`.
 
 ## Problem
 
@@ -43,8 +43,9 @@ text syntax. Owned `String`, allocation and lossy replacement wait for R5 (alloc
 - [x] 1 built-in `char` (`r2-1-char`): type, `'a'` / `'\n'` / `'\u{1F600}'`, `b'a'`: u8, compares, `as`
   integer, `char.from_u32`, arithmetic rejected. Check: `test_char_*` lexer edge cases + checker rejects,
   O0 + O2 run, IR `as u32` = no instruction.
-- [ ] 2 `char` + integer patterns in `match`: literal arms, `'a'..='z'` / `0..=9` ranges, or-patterns (D650
-  subset), exhaustiveness = needs `_`. Check: run tests O0/O2, E-code for overlapping / empty range.
+- [x] 2 `char` + integer patterns in `match` (`r2-2-match`): literal arms, `'a'..='z'` / `0..=9` ranges,
+  or-patterns (D650 subset), exhaustiveness = `_` or full domain coverage. Check: `test_match_value_*` O0/O2
+  run, rejects (E0310 / E0311 / E0312), IR `switch` + range `icmp ule`.
 - [ ] 3 string literal -> static `StringView` (no allocation), `.bytes(): Slice<u8>`, `.byte_len()`; literals
   typed without import, `StringView` name needs import (ROADMAP line). Check: IR = one private constant +
   `{ptr, len}`, run tests, E0901 removed for text expressions.
@@ -87,6 +88,16 @@ fuzz seeds, security audit.
      literals also accept `\'` for symmetry.
 538. D538 (1): match ranges on `char` moved to step 2 (match has no literal patterns yet); step 1 ships
      compares only.
+539. D539 (2): integer / char `match` without `_` must cover the whole domain by its literals + ranges
+     (char = 0..=0x10FFFF minus surrogates); otherwise E0310 naming the first uncovered value.
+540. D540 (2): overlapping patterns (shared value between any two patterns, also inside one or-pattern) =
+     E0311 error, like a duplicate enum arm (spec §7: no fallthrough; spec silent on overlap). Lowering may
+     then test patterns in any order.
+541. D541 (2): empty range `5..=3` = new E0312; half-open `a..b` in a pattern = E0003 (D650: inclusive only).
+542. D542 (2): or-patterns only over literals / ranges this step; enum or-patterns (`.quit | .close`, need
+     same bindings per alternative, borrow-visible) wait for a later step.
+543. D543 (2): `match &x` on an integer / char = E0102 (no bindings, so a borrowed scrutinee buys nothing);
+     pattern bounds are literals only (`-` allowed), no named constants yet.
 
 ## Implementation notes
 
@@ -98,3 +109,12 @@ fuzz seeds, security audit.
   `validate_qualification`, Call) and becomes a `Cast` to `char?`; lowering `into` stores the
   `x < 0xD800 || 0xE000 <= x <= 0x10FFFF` flag + value. Formatter prints `Token::Char` verbatim (checked by
   hand). Debt: `hardening-debt.md` `char |` lines.
+- 2: `MatchArm::values` (crux.hpp) = `ValuePattern{low, high}` list; parser `pattern_literal` (optional `-`,
+  Number / Char token) and `..=`; lexer gained `..` / `..=` and stops a number before `..` (`0..=9`).
+  Checker `check_value_match`: bounds checked with the scrutinee type as hint (E0501 out of range, E0102 type
+  mismatch), intervals sorted -> overlap (E0311) + coverage sweep (E0310); arm bodies share
+  `match_arm_body` with the enum path. Lowering `matching_values`: literals -> one `switch_` (<= 4 cases =
+  icmp chain, builder rule), ranges -> `sub` + `icmp ule` chain on the default edge. Borrow analysis needs no
+  change: value arms have no symbols and integers carry no tag facts. Lane C follow-ups: formatter `..` /
+  `..=` / `|` spacing in patterns, grammars, manual ch 8 prose for value patterns + E0312. Debt: `match |`
+  lines.
