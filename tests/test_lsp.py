@@ -3382,6 +3382,31 @@ class LspTests(unittest.TestCase):
         self.assertEqual(stale['data'],again['data'])
         self.assertEqual(client.stop(),0)
 
+    def test_semantic_tokens_count_multibyte_text_before_a_token(self):
+        # R3c.5 review nit: a token after a 2-byte and an astral (2 UTF-16 units, 4 bytes) char
+        # on its line sits at the encoding's units, in utf-16 (default) and utf-8.
+        text=('module main;\n\nfn main(): i32 {\n    let s = 1; /* é\U0001F600 */ let total = s;\n'
+              '    /* é\U0001F600 */ return total;\n}\n')
+        main=self.write('main.cx',text)
+        for encoding in ('utf-16','utf-8'):
+            with self.subTest(encoding=encoding):
+                client=self.client(encodings=[encoding])
+                client.open(main,text)
+                self.assertEqual(errors(client.diagnostics(main)),[])
+                data=client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(main)}})['data']
+                spans=[];line=0;char=0
+                for i in range(0,len(data),5):
+                    line+=data[i]; char=data[i+1] if data[i] else char+data[i+1]
+                    spans.append((line,char,data[i+2]))
+                utf8=encoding=='utf-8'
+                want=[]
+                for needle,length in (('main()',4),('s = 1',1),('total =',5),('= s;',1),('total;',5)):
+                    at=text.index(needle)+(2 if needle=='= s;' else 0)
+                    p=position(text,at,utf8)
+                    want.append((p['line'],p['character'],length))
+                self.assertEqual(spans,want)
+                self.assertEqual(client.stop(),0)
+
     def semantic_cap_case(self,functions,cap):
         # ~310 identifier references per generated fn -> the first `cap` in document order,
         # counted + announced once per response; None = the real bounds.hpp cap.
