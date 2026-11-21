@@ -5,6 +5,7 @@
 
 #include "crux.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -40,6 +41,29 @@ void require_host_object(std::string_view object, const std::string& name) {
                 name + ": missing runtime symbol " + symbol);
     }
 }
+// The names in an ar archive's first linker member ("/": big-endian count, count member
+// offsets, then NUL-terminated names). GNU and COFF archives share this layout; a symbol
+// listed there is defined by some member, so the linker resolves it from the archive.
+std::vector<std::string> archive_symbols(std::string_view archive, const std::string& name) {
+    require(archive.substr(0, 8) == "!<arch>\n", name + ": int128 helpers are no archive");
+    require(archive.size() >= 68 && archive.substr(8, 2) == "/ ",
+            name + ": int128 archive has no symbol table");
+    const size_t size = std::stoul(std::string(archive.substr(8 + 48, 10)));
+    const auto table = archive.substr(68, size);
+    require(table.size() == size && size >= 4, name + ": int128 symbol table truncated");
+    const size_t count =
+        (byte(table, 0) << 24) | (byte(table, 1) << 16) | (byte(table, 2) << 8) | byte(table, 3);
+    require(4 + count * 4 <= size, name + ": int128 symbol table count out of range");
+    std::vector<std::string> names;
+    size_t at = 4 + count * 4;
+    for (size_t i = 0; i < count; ++i) {
+        const size_t end = table.find('\0', at);
+        require(end != std::string_view::npos, name + ": int128 symbol name unterminated");
+        names.emplace_back(table.substr(at, end - at));
+        at = end + 1;
+    }
+    return names;
+}
 void run() {
     using namespace crux;
     size_t native = 0;
@@ -64,13 +88,13 @@ void run() {
                 name + ": embedded runtime built for another triple");
         // R1d step 2 (D531): the int128 helper archive, with every measured helper symbol.
         const auto int128 = embedded_int128(target.llvm_triple);
-        require(int128.substr(0, 8) == "!<arch>\n", name + ": int128 helpers are no archive");
+        const auto defined = archive_symbols(int128, name);
         for (const char* symbol :
              {"__divti3", "__modti3", "__udivti3", "__umodti3", "__udivmodti4", "__clzti2",
               "__fixdfti", "__fixsfti", "__fixunsdfti", "__fixunssfti", "__floattidf",
               "__floattisf", "__floatuntidf", "__floatuntisf"}) {
-            require(int128.find(symbol) != std::string_view::npos,
-                    name + ": int128 archive lacks " + symbol);
+            require(std::find(defined.begin(), defined.end(), symbol) != defined.end(),
+                    name + ": int128 archive symbol table lacks " + symbol);
         }
         const char* labels[] = {"O0", "O0 trace", "O2", "O2 trace"};
         for (size_t i = 0; i < variants.size(); ++i) {
