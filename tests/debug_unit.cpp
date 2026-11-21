@@ -3,6 +3,8 @@
 // and exits 1.
 #include "crux.hpp"
 
+#include <cstdio>
+#include <exception>
 #include <iostream>
 #include <string>
 #include <utility>
@@ -19,9 +21,7 @@ void expect(const std::string& what, const std::string& got, const std::string& 
     }
 }
 using Remap = std::vector<std::pair<std::string, std::string>>;
-} // namespace
-
-int main() {
+int run() {
     using crux::remap_path;
     expect("no flags", remap_path("/src/a.cx", {}), "/src/a.cx");
     expect("prefix", remap_path("/src/a.cx", Remap{{"/src", "/r"}}), "/r/a.cx");
@@ -46,4 +46,18 @@ int main() {
     expect("posix backslash literal", remap_path("/src\\a.cx", Remap{{"/src", "R"}}), "/src\\a.cx");
 #endif
     return failures == 0 ? 0 : 1;
+}
+} // namespace
+
+// A throw (iostream, allocation) is a clean failure, never an escaped exception
+// (clang-tidy bugprone-exception-escape).
+int main() {
+    try {
+        return run();
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "crux-debug-unit: %s\n", error.what());
+    } catch (...) {
+        std::fprintf(stderr, "crux-debug-unit: unknown exception\n");
+    }
+    return 2;
 }
