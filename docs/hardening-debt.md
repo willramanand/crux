@@ -36,6 +36,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | bug-carry review nits: hints walk every call before range end (perf on big files); no-imports placement matches identifier `module` w/o module decl; modules.cpp:63 dep path probed twice | src/lsp/features_hints.cpp:71, features_actions.cpp:287, src/modules.cpp:63 | r3c-bugs-1
 
 ## Tooling (lane C)
+- [ ] bench | T1.5 part 2 publish: Linux T1/T2 CPU + T3 wall rows not finished (stopped fast mode; Windows CPU json kept C:\repos\tmp\t1-timed-keep); T1 phase end gate + push -> HX1 | phase_end.ps1 -Only B0,T1,T2,T3, gate-speed-t1.md ### 5 | T1.7
 - [ ] docs | T1.8 nits: borrow_diff.py:19 docstring ctest filter; editor-tooling-r3.md:624 lsp-incremental now 50 fast / 300 full; native-utf8-core.json:221 substring regex also hits shards | tests/borrow_diff.py, docs | T1.8
 
 ## Parked
