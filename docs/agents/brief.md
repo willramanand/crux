@@ -74,6 +74,10 @@ Lead briefs say "rules: docs/agents/brief.md" instead of pasting these. Read onc
 - FAST MODE: blocker = a real bug users hit (wrong result, crash, unsound accept, data loss, security hole) or a
   feature that does not work as specified. Missing tests, edge cases, style, docs, perf = should / nit, which go to
   `docs/hardening-debt.md`, not a fix round. Do not demand RED proofs or extra test matrices.
+- Bug carry (user 2026-11-20): a should that is a user-visible bug (wrong edit, wrong / missing result in a
+  normal case) is prefixed `BUG:` in the problem text. The lead puts every `BUG:` should into the lane's next
+  step brief as its FIRST commits (one quick fix + one example test each, ~5 min). Skipped checks, test
+  matrices, caps, docs stay in the debt list for HX.
 
 ## Token log
 - Lead appends one row per agent to `docs/agents/tokens.csv`: date,step,role,model,tokens,tool_uses,minutes.
