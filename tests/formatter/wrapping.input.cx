@@ -1,0 +1,1 @@
+module demo;fn mix(a:u32,b:u32):u32{var v=a+%b*%3-%-%a;v+%=1;v-%=b;v*%=7;return v -% b;}

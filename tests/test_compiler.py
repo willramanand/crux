@@ -3453,6 +3453,50 @@ fn main():i32{
         self.assertRegex(ir, r"define [^\n]*void @[^\n(]*two\(ptr [^\n]*sret")
         self.assertRegex(ir, r"define [^\n]*%crux_user_wide_abi\.Mix @[^\n(]*mix\(\)")
 
+    def test_wrapping_operators_all_widths(self):
+        # R1d step 4 (D49): `+% -% *%`, unary `-%` and compound forms wrap mod 2^bits at every
+        # width, folded constants (never E0501) and run time agree, O0 + O2.
+        def wrap(v, bits, signed):
+            v &= (1 << bits) - 1
+            return v - (1 << bits) if signed and v >> (bits - 1) else v
+        fns, body = [], []
+        for name, bits, signed in [(f"{s}{b}", b, s == "i") for s in "iu" for b in (8, 16, 32, 64, 128)] + \
+                [("isize", 64, True), ("usize", 64, False)]:
+            low, high = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, (1 << bits) - 1)
+            t = name
+            fns.append(f"fn add_{t}(a:{t},b:{t}):{t}{{return a+%b;}} fn sub_{t}(a:{t},b:{t}):{t}{{return a-%b;}}"
+                       f"fn mul_{t}(a:{t},b:{t}):{t}{{return a*%b;}} fn neg_{t}(a:{t}):{t}{{return -%a;}}"
+                       f"fn cmp_{t}(a:{t},b:{t}):{t}{{var v=a;v+%=b;v-%=b;v-%=b;v*%=3;return v;}}")
+            minus_one = -1 if signed else high
+            checks = [(f"add_{t}({high},1)", low), (f"sub_{t}({low},1)", high),
+                      (f"mul_{t}({high},{high})", wrap(high * high, bits, signed)),
+                      (f"neg_{t}({low})", low), (f"neg_{t}(1)", minus_one),
+                      (f"cmp_{t}({high},{2 if signed else 1})", wrap((high - 2) * 3 if signed else (high - 1) * 3,
+                                                                     bits, signed))]
+            if signed:
+                checks.append((f"mul_{t}({low},-1)", low))
+            folded = [(f"{high}+%1", low), (f"{low}-%1", high), (f"-%({low})", low),
+                      (f"{high}*%{high}", wrap(high * high, bits, signed))]
+            if signed:
+                folded.append((f"{low}*%-1", low))
+            else:
+                folded.append(("0-%1", high))
+            for call, value in checks:
+                body.append(f"if({call}!={value}){{return {len(body) + 1};}}")
+            for expr, value in folded:
+                body.append(f"let c{len(body)}:{t}={expr};if(c{len(body)}!={value}){{return {len(body) + 1};}}")
+        program = f"module wrapping; {''.join(fns)} fn main():i32{{{''.join(body)}return 42;}}"
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        # Folded constants never E0501; checked forms still do.
+        self.accept("module wrap_const; const A:i8=127+%1; const B:u128=0-%1; fn main(){}")
+        self.reject("module wrap_const; const A:i8=127+1; fn main(){}", "E0501")
+        for bad in ("fn f(a:f64):f64{return a+%1.0;}", "fn f(a:bool):bool{return a*%a;}",
+                    "fn f(a:f32):f32{return -%a;}", "fn f(a:f64):f64{var v=a;v-%=1.0;return v;}"):
+            with self.subTest(bad=bad):
+                self.reject(f"module wrap_bad; {bad} fn main(){{}}", "E0102")
+
     def test_int128_names_and_constants(self):
         # R1d step 1 (check only): i128 / u128 names, full-range constants (D44), D51 f32 bound.
         umax = str(2**128-1)

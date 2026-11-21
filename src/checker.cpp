@@ -2011,6 +2011,19 @@ class Checker {
         auto invalid = [&] {
             s.fail("E0501", "invalid constant arithmetic: '" + op + "' for " + t.name, span);
         };
+        if (op == "+%" || op == "-%" || op == "*%") {
+            // D49: modulo 2^bits, then reinterpreted as signed; never E0501. Unsigned 256-bit
+            // host arithmetic wraps mod 2^256, which 2^bits divides, so the low bits are exact.
+            using Bits = unsigned _BitInt(256);
+            const Bits x = static_cast<Bits>(a), y = static_cast<Bits>(b);
+            const Bits r = (op == "+%"   ? x + y
+                            : op == "-%" ? x - y
+                                         : x * y) &
+                           ((Bits{1} << t.bits()) - 1);
+            return t.signed_int() && r > static_cast<Bits>(high)
+                       ? static_cast<Wide>(r) - (Wide{1} << t.bits())
+                       : static_cast<Wide>(r);
+        }
         if (op == "+") {
             v = a + b;
         } else if (op == "-") {
@@ -2534,14 +2547,17 @@ class Checker {
             if (e->text == "~" && !e->type.integer()) {
                 s.fail("E0102", "bitwise complement requires an integer", e->span);
             }
+            if (e->text == "-%" && !e->type.integer()) {
+                s.fail("E0102", "wrapping operator requires integers", e->span);
+            }
             if (e->args[0]->floating_constant) {
                 e->floating_constant = e->text == "-" ? -*e->args[0]->floating_constant
                                                       : *e->args[0]->floating_constant;
             }
             if (e->args[0]->constant) {
                 Wide v = *e->args[0]->constant;
-                if (e->text == "-") {
-                    v = fold("-", 0, v, e->type, e->span);
+                if (e->text == "-" || e->text == "-%") {
+                    v = fold(e->text, 0, v, e->type, e->span);
                 } else if (e->text == "!") {
                     v = !v;
                 } else if (e->text == "~") {
@@ -2621,6 +2637,9 @@ class Checker {
             }
             if (target.floating() && !compare && op != "+" && op != "-" && op != "*" && op != "/") {
                 s.fail("E0102", "operator requires integers", e->span);
+            }
+            if ((op == "+%" || op == "-%" || op == "*%") && !target.integer()) {
+                s.fail("E0102", "wrapping operator requires integers", e->span);
             }
             e->type = logical || compare ? Type{"bool"} : target;
             if (e->args[0]->constant && e->args[1]->constant) {

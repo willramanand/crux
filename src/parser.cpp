@@ -134,8 +134,9 @@ std::vector<Token> lex(Source& s, std::vector<Trivia>* trivia) {
             }
         } else {
             static const std::vector<std::string> pairs = {
-                "<<=", ">>=", "::", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>",
-                "+=",  "-=",  "*=", "/=", "%=", "&=", "|=", "^=", "??", "=>"};
+                "<<=", ">>=", "+%=", "-%=", "*%=", "::", "==", "!=", "<=",
+                ">=",  "&&",  "||",  "<<",  ">>",  "+%", "-%", "*%", "+=",
+                "-=",  "*=",  "/=",  "%=",  "&=",  "|=", "^=", "??", "=>"};
             bool found = false;
             for (const auto& op : pairs) {
                 if (s.text.compare(i, op.size(), op) == 0) {
@@ -486,10 +487,10 @@ class Parser {
         if (op == "<<" || op == ">>") {
             return 9;
         }
-        if (op == "+" || op == "-") {
+        if (op == "+" || op == "-" || op == "+%" || op == "-%") {
             return 10;
         }
-        if (op == "*" || op == "/" || op == "%") {
+        if (op == "*" || op == "/" || op == "%" || op == "*%") {
             return 11;
         }
         return 0;
@@ -628,7 +629,8 @@ class Parser {
                                          : Expr::Move;
             left->text = t.text == "&" && eat("mut") ? "&mut" : t.text;
             left->args.push_back(expr(12, named_initializer));
-        } else if (t.text == "-" || t.text == "+" || t.text == "!" || t.text == "~") {
+        } else if (t.text == "-" || t.text == "-%" || t.text == "+" || t.text == "!" ||
+                   t.text == "~") {
             mark(t, SyntaxLayout::Prefix);
             left = std::make_unique<Expr>();
             left->kind = Expr::Unary;
@@ -824,7 +826,8 @@ class Parser {
             st->expr = expr();
             st->kind = Stmt::Expression;
             static const std::set<std::string> assignment = {
-                "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="};
+                "=",  "+=", "-=",  "*=",  "/=",  "%=",  "&=",
+                "|=", "^=", "<<=", ">>=", "+%=", "-%=", "*%="};
             if (assignment.contains(peek().text)) {
                 st->kind = Stmt::Assign;
                 st->op = take().text;

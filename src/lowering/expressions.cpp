@@ -167,6 +167,10 @@ Value Backend::arithmetic(const Expr& e, const Value& x, const Value& y) {
         return fn.fcmp(predicate, x, y);
     }
     const bool is_signed = t.signed_int();
+    if (op == "+%" || op == "-%" || op == "*%") {
+        // D49: two's-complement wrap = the plain instruction, no overflow check.
+        return fn.binary(op == "+%" ? BinOp::Add : op == "-%" ? BinOp::Sub : BinOp::Mul, x, y);
+    }
     if (op == "+" || op == "-" || op == "*") {
         auto kind = op == "+"   ? (is_signed ? Overflow::SAdd : Overflow::UAdd)
                     : op == "-" ? (is_signed ? Overflow::SSub : Overflow::USub)
@@ -577,6 +581,9 @@ Value Backend::expression_value(const Expr& e) {
         }
         if (e.text == "~") {
             return fn.binary(BinOp::Xor, a, fn.integer(a.type, "-1"));
+        }
+        if (e.text == "-%") {
+            return fn.binary(BinOp::Sub, fn.integer(a.type, "0"), a);
         }
         if (e.type.floating()) {
             return fn.fneg(a);
