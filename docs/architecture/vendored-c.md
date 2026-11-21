@@ -1,0 +1,108 @@
+# Vendored C library pipeline (R6a, lane C)
+
+ROADMAP "Vendored C library pipeline". Rules it serves: `std-standards.md` "Wrapper rules" (prebuilt +
+renamed, embeddable, C over C++, supply chain, build speed). Pattern: R1d.2 compiler-rt (`third_party/
+compiler-rt/MANIFEST` sha256 + source pin, `compiler-rt-vendor` ctest, clang + `llvm-ar rcsD` archive).
+
+## Problem
+
+Wrapped std engines (TLS/crypto AWS-LC, HTTP libcurl + nghttp2, DNS c-ares, llhttp, zlib-ng, zstd) are C.
+Needs: (1) users never compile C, never need a C toolchain; (2) a host program (C/C++/Rust) that links its
+own OpenSSL / curl / zlib plus two Crux libraries links without duplicate or crossed symbols; (3) exact,
+checkable pins per library (version, source hash, license); (4) no C++ runtime or exceptions in std;
+(5) built once per toolchain, never on user edits (P1 build speed).
+
+## Approach
+
+- **Pin:** `third_party/vendor/<lib>/MANIFEST`: upstream URL, release tag, tarball sha256, license id,
+  prefix, recipe hash. Large sources are fetched into a content-addressed cache, not committed (D-C3).
+- **Recipe:** `third_party/vendor/<lib>/recipe.toml`: source list or upstream CMake options, defines,
+  C-only flag set; built with the toolchain's own clang (`CRUX_CLANG`) + `llvm-ar rcsD`, `--target=<triple>`,
+  `-ffile-prefix-map`, `-ffunction-sections -fdata-sections`, deterministic (sorted inputs, no timestamps).
+- **Rename (two-pass, ELF + COFF alike, D-C4):** pass 1 builds, `llvm-nm --defined-only --extern-only`
+  lists global symbols; a generated `crux_<lib>_prefix.h` (`#define sym crux_<tag>_sym`) is force-included
+  (`-include`) in pass 2, so definitions and references rename together, independent of object format.
+  AWS-LC uses its native `BORINGSSL_PREFIX` build (same two-pass scheme upstream, covers its asm). Asm a
+  header cannot reach (zstd x86_64 `.S`) -> `llvm-objcopy --redefine-syms` on that object, or the C path.
+  Prefix tag carries the pin (`crux_awslc_1_45_`, D-C5): two Crux toolchains in one host never cross.
+- **Check:** `scripts/vendor_c.py --check-symbols <archive>`: every defined global is prefixed; no
+  C++ (`__cxa_*`, `__gxx_personality*`, `??_7`, `_CxxThrowException`, `.eh_frame` from C++ TUs) and no
+  undefined reference outside an allow-list (libc / kernel32 / ws2_32 / bcrypt / crypt32 names).
+- **Ship:** `<prefix>/lib/crux/<triple>/vendor/<lib>-<ver>.a` + `<lib>.notice`; cruxc adds an archive to
+  the final link only when a linked std module declares it (`links = ["awslc"]` in module metadata). A Crux
+  static library never bundles vendor archives; the final link (cruxc or a host via the emitted link
+  manifest) adds each once (D-C6; same rule as `embeddable-libraries.md` "one std copy at final link"). Prebuilt in CI per target, dev builds cache by MANIFEST + recipe + clang
+  version (D-C7). Binaries linking a vendored lib get `THIRD_PARTY_NOTICES.txt` beside them (D-C8).
+
+## Libraries (licenses recorded per MANIFEST; notices installed under `share/licenses/crux/<lib>`)
+
+| Lib | License | Rename | Notes |
+|---|---|---|---|
+| AWS-LC (libcrypto + libssl) | Apache-2.0 AND ISC (+ OpenSSL/SSLeay text in LICENSE) | native `BORINGSSL_PREFIX` | C; tests C++ (CI only, never shipped); Windows asm via NASM in CI (D-C9) |
+| libcurl | curl (MIT-style) | own two-pass | OpenSSL backend against prefixed AWS-LC headers; HTTP/2 via nghttp2 |
+| nghttp2 | MIT | own | lib only, no apps / C++ asio |
+| c-ares | MIT | own | DNS for curl + std net |
+| llhttp | MIT | own | generated C, small: may be committed (D-C3) |
+| zlib-ng | Zlib | own (`ZLIB_COMPAT` off, `zng_` API) | still prefixed: hosts may link zlib-ng too |
+| zstd | BSD-3-Clause (dual GPLv2, BSD chosen) | own; asm via objcopy or `ZSTD_DISABLE_ASM` | lib only |
+| ngtcp2 / nghttp3 | MIT | own | HTTP/3, later |
+
+Choice per library still confirmed in its std module design doc (std-standards: A/B size, build time).
+
+## File map
+
+- `third_party/vendor/<lib>/{MANIFEST,recipe.toml,LICENSE*}`: pins + build recipe + license texts.
+- `scripts/vendor_c.py`: `fetch` (cache, sha256 verify, offline after first fetch), `build <lib>
+  --target <triple>`, `--check-symbols`, `--check` (MANIFEST vs cache, like `vendor_llvm_headers.py`).
+- `CMakeLists.txt`: `vendor-<lib>` ctests (fast: MANIFEST check; slow: build + symbol check), install rules.
+- `tests/vendor/`: clash gate (host C program + own unprefixed copies + two Crux libs), recipes' smoke C.
+- Link integration (step 6): `src/codegen/link.*` + module metadata -> lane A/B or lead (not lane C files).
+
+## Steps
+
+1. **Pipeline + zlib-ng, host triple.** MANIFEST, recipe, `vendor_c.py fetch/build/--check`, archive in
+   the build dir. Check: ctest `vendor-zlib-ng` builds the archive from a cold cache and offline from a warm
+   one; sha256 mismatch refused; a C smoke links the archive and round-trips deflate/inflate.
+2. **Rename + symbol check.** Two-pass prefix header; `--check-symbols` (prefix, no C++, allow-listed
+   undefined). Check: zlib-ng archive passes; a planted unprefixed / C++ object fails (one RED test), on
+   Windows COFF and Linux ELF (G4).
+3. **Clash gate.** `tests/vendor/clash`: host C program links its own unprefixed zlib-ng copy + two
+   separately compiled Crux units that each call the vendored one (IR-level like D-C2 until `export C`, M3).
+   Check: links with no duplicate symbol, each caller reaches its own copy (marker values), O0 + O2.
+4. **AWS-LC.** Native prefix build, libcrypto + libssl, C only; Windows asm through NASM (CI tool). Check:
+   `--check-symbols` clean; host-linked OpenSSL-named stub + prefixed AWS-LC coexist (clash gate case);
+   AWS-LC `crypto_test` / `ssl_test` pass in CI (C++ tests, not shipped); size + build time recorded.
+5. **curl + nghttp2 + c-ares.** Own rename; curl built against prefixed AWS-LC headers. Check: symbol check
+   for all three; curl unit tests (offline subset) pass; clash gate with a host defining `curl_easy_init`.
+6. **Toolchain shipping + link.** Install layout, `links = [...]` metadata, cruxc adds archives only when
+   used, notices file. Check: link-line test (used -> archive once; unused -> absent), install tree test,
+   notices beside output. Needs `src/codegen/link.*` owner.
+7. **Targets + reproducibility.** x86_64 windows-msvc + linux-gnu (aarch64 when the target lands); every
+   archive built twice -> byte-identical. Check: hash compare ctest, G4 leg.
+8. **Supply chain.** `vendor_c.py update <lib> <tag>` (rewrites MANIFEST, regenerates prefix list),
+   CVE / update policy section in `std-standards.md`, upstream suites in CI. Check: update dry run on
+   zlib-ng changes only MANIFEST + prefix list.
+
+## Verification plan
+
+Per step: its check above (targeted ctests) + `gates.ps1 -Gates G1,G2`; steps 2, 3, 7 also G4 (ELF).
+Security review (std code linked into every user binary, untrusted-network engines): pin + hash verify,
+fetch never executes downloaded scripts outside the recipe (no upstream configure scripts run unpinned),
+symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on Windows + Linux.
+
+## Calls
+
+- D-C3: large sources = pinned release tarball + sha256 in MANIFEST, fetched into a cache, not committed;
+  libraries < ~1 MB source (llhttp) may be committed like compiler-rt. Alt: git submodules, or commit all.
+- D-C4: rename by force-included prefix header, two-pass from `llvm-nm`; objcopy only for asm a header
+  cannot reach. Alt: `llvm-objcopy --redefine-syms` on every object (format-specific edge cases, COFF
+  section-symbol quirks), or `-fvisibility` (does nothing for static archives).
+- D-C5: prefix `crux_<lib>_<major>_<minor>_` (pin in the tag). Alt: plain `crux_<lib>_` (two toolchains in
+  one host could cross versions silently).
+- D-C6: Crux static libraries never bundle vendor archives; the final link adds each once from a link
+  manifest. Alt: bundle per library (duplicates when two Crux libs link the same engine).
+- D-C7: prebuilt archives built by CI and shipped with the toolchain; dev builds build once into a cache
+  keyed by MANIFEST + recipe + clang version. Alt: build on first use on the user machine (breaks rule 1).
+- D-C8: `THIRD_PARTY_NOTICES.txt` written beside any output linking a vendored lib. Alt: docs-only notice.
+- D-C9: AWS-LC Windows asm via NASM, a CI-only pipeline tool (users never need it). Alt:
+  `OPENSSL_NO_ASM` on Windows (large AES-GCM / SHA perf loss, misses std perf parity).

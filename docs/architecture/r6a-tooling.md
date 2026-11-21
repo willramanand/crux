@@ -49,6 +49,14 @@ Observed (Windows x86_64-pc-windows-msvc, clang 23, lld-link):
 
 ## Notes
 
-- Found (not fixed, debt): a Debug `crux` on a manifest `[[[ not toml` hits a toml++ assertion
-  (`is_bare_key_character(*cp) || is_string_delimiter(*cp)`, toml.hpp:15481) and hangs on the Windows
-  assert dialog; Release build behavior unchecked. Untrusted-input parse -> HX.
+- `[[[ not toml` (fixed, `c-r6a-vendor`): toml++ 3.4.0 `parse_table_header` calls `parse_key` on any
+  character after `[` / `[[`; `parse_key` asserted (Debug: Windows CRT dialog, hang) / `__assume`d
+  (Release: UB) a key start. Assumption dropped (`third_party/tomlplusplus/PATCHES.md` #1; the key loop
+  already reports a parse_error). All toml++ includes go through `src/toml_include.hpp`: TOML_ASSERT ->
+  one line + `_Exit(70)`, never a dialog. Replay corpus `tests/fuzz/toml/` (13 seeds) -> PKG0001 as
+  manifest + lock (`test_malformed_toml_replay_is_a_named_diagnostic`). Byte cap already at the
+  boundary (`metadata_size_limit()`, PKG0001).
+- Lock paths: `check_locked_path` -> `locked_path` (returns the resolved dir). Windows root names compare
+  ASCII-case-insensitively (`c:` = project `C:` -> refused as absolute); `weakly_canonical` / path
+  conversion `std::system_error` -> PKG0007 "invalid locked package path" (40000-char segment test).
+- bool C test: IR rewrites key on function names; ABI shape asserted with an expected-shape message.
