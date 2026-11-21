@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import random
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -3595,6 +3596,72 @@ fn main():i32{
                             panic="P0001", mode=mode)
                 self.native(f"module wide_urem; {fns} fn main():i32{{let z:u128=0;let r=um(1,z);return 0;}}",
                             panic="P0002", mode=mode)
+
+    def test_int128_security(self):
+        # R1d step 6 audit (docs/audits/2026-11-21-r1d-security.md).
+        # (a) A 1M-digit literal is E0501 in linear time: 100k vs 1M digits, the fold never grows.
+        times = {}
+        for digits in (100_000, 1_000_000):
+            for text in ("9" * digits, "0x" + "f" * digits):
+                source = self.fixture(f"module wide_lit; fn main(){{let x:u128={text};}}")
+                start = time.perf_counter()
+                result = self.invoke("check", source, "--format", "json")
+                times[digits] = max(times.get(digits, 0.0), time.perf_counter() - start)
+                self.assertEqual([d["code"] for d in self.envelope(result)["diagnostics"]], ["E0501"])
+        self.assertLess(times[1_000_000], 5.0, times)
+        self.assertLess(times[1_000_000] / times[100_000], 30.0, times)  # quadratic = ~100x
+        # (d) Guard order: the zero and min / -1 guards branch to their panics before the
+        # sdiv / srem / udiv / urem that LLVM lowers to __divti3 / __modti3 / __udivti3 / __umodti3.
+        source = self.fixture("module wide_guard; fn sd(a:i128,b:i128):i128{return a/b;}"
+                              "fn sm(a:i128,b:i128):i128{return a%b;} fn ud(a:u128,b:u128):u128{return a/b;}"
+                              "fn um(a:u128,b:u128):u128{return a%b;}"
+                              "fn main():i32{return (sd(7,2)+sm(7,2)) as i32+(ud(7,2)+um(7,2)) as i32;}")
+        executable = source.parent / ("guard.exe" if os.name == "nt" else "guard")
+        result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 8)
+        records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(executable)]
+        self.assertTrue(records)
+        ir = slot_ir(records[0].parent)
+        zero = (r"icmp eq i128 %\w+, 0\n\s*br i1 %\w+, label %(?P<z>\w+), label %(?P<ok>\w+)\n"
+                r"(?P=z):\n[^\n]*@\.panic\.P0002.*?\n(?P=ok):\n")
+        minus = (r".*?icmp eq i128 %\w+, -170141183460469231731687303715884105728\n"
+                 r"[^\n]*icmp eq i128 %\w+, -1\n.*?br i1 %\w+, label %(?P<m>\w+), label %(?P<go>\w+)\n"
+                 r"(?P=m):\n[^\n]*@\.panic\.P0001.*?\n(?P=go):\n")
+        for name, op, signed in (("sd", "sdiv", True), ("sm", "srem", True), ("ud", "udiv", False),
+                                 ("um", "urem", False)):
+            with self.subTest(fn=name):
+                body = re.search(r"define [^\n]*@[^\n(]*\b" + name + r"\([^\n]*\{\n(.*?)\n\}", ir, re.S)
+                self.assertIsNotNone(body, name)
+                self.assertRegex(body.group(1), re.compile(
+                    zero + (minus if signed else "") + r"\s*%\w+ = " + op + r" i128 ", re.S))
+                self.assertEqual(body.group(1).count(f" = {op} i128 "), 1)
+        # (c) Linux: each helper is defined once in the exe and it is ours (int128.a), not libgcc's.
+        if sys.platform.startswith("linux") and shutil.which("nm"):
+            archive = COMPILER.parent / "generated/runtime/int128.a"
+            self.assertTrue(archive.is_file(), archive)
+            source = self.fixture("module wide_once; fn sd(a:i128,b:i128):i128{return a/b;}"
+                                  "fn um(a:u128,b:u128):u128{return a%b;} fn d(a:i128):f64{return a as f64;}"
+                                  "fn main():i32{return (sd(9,2)+(um(9,4) as i128)) as i32+d(1) as i32;}")
+            executable = source.parent / "once"
+            result = self.invoke("build", source, "-o", executable, "--format", "json")
+            self.assertEqual(result.returncode, 0, self.envelope(result))
+            self.assertEqual(subprocess.run([str(executable)]).returncode, 6)
+
+            def sizes(path):
+                listing = subprocess.run(["nm", "-S", "--defined-only", str(path)], capture_output=True,
+                                         text=True, check=True).stdout
+                found = {}
+                for line in listing.splitlines():
+                    parts = line.split()
+                    if len(parts) == 4 and parts[3] in ("__divti3", "__umodti3", "__floattidf"):
+                        found.setdefault(parts[3], []).append(parts[1])
+                return found
+            ours, linked = sizes(archive), sizes(executable)
+            for helper in ("__divti3", "__umodti3", "__floattidf"):
+                self.assertEqual(len(linked.get(helper, [])), 1, (helper, linked))
+                self.assertEqual(linked[helper], ours[helper], helper)
 
     def test_int128_lowering(self):
         # R1d step 3: i128 / u128 arithmetic, shifts (D48), casts (D51), aggregates and
