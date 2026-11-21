@@ -195,6 +195,32 @@ class HookTests(unittest.TestCase):
         self.assertGreater(g["units"], 5_200_000)
         self.assertLessEqual(g["units"], 2 * 5_200_000)
 
+    def test_addressed_miss_reject_keeps_partial(self):
+        # sp6d4 slice 2 review carry: a dense rerun that rejects (Stop) still adds the sparse partial to the
+        # logged units. `ok` and `bad` share the prefix up to the first loan (the miss), so the sparse partial is
+        # fault - dense on `ok`; `bad` must log about the same partial on top of its rejecting dense run (old: 0;
+        # the per-body pre-pass differs by a few units with the extra statement).
+        prefix = "defer noop(); " * 580 + "if (c) { } " * 580 + "var a: i32 = 0; let r: &i32 = &a; "
+        text = ("module hook; fn noop() {} fn ok(c: bool) { " + prefix + "discard r; } fn bad(c: bool) { "
+                + prefix + "a = 1; discard r; } fn main() {}")
+        pick = lambda lines: [(l["function"], l["verdict"], l.get("code")) for l in lines]
+        _, dense = self.check(text, "dense", "--borrow-work-scale", "1", engine_env={})
+        _, fault = self.check(text, "fault", "--borrow-work-scale", "1",
+                              engine_env={"CRUX_INTERNAL_BORROW_SPARSE": "1",
+                                          "CRUX_INTERNAL_BORROW_SPARSE_FAULT": "addressed",
+                                          "CRUX_INTERNAL_CLOSE_CHECK": "0"})
+        self.assertEqual(fault.returncode, 1, fault.stdout[:1500])
+        self.assertEqual(json.loads(fault.stdout)["diagnostics"], json.loads(dense.stdout)["diagnostics"])
+        self.assertEqual(pick(self.lines("fault")), pick(self.lines("dense")))
+        units = lambda name, lines: next(l["units"] for l in lines if l["function"] == name)
+        dense_lines, fault_lines = self.lines("dense"), self.lines("fault")
+        bad = next(l for l in fault_lines if l["function"] == "bad")
+        self.assertIs(bad.get("miss"), True)
+        self.assertEqual(bad["verdict"], "reject")
+        partial = units("ok", fault_lines) - units("ok", dense_lines)
+        self.assertGreater(partial, 3_000_000)
+        self.assertAlmostEqual(units("bad", fault_lines) - units("bad", dense_lines), partial, delta=100)
+
     def stale_shapes(self, shapes, expect):
         # sp6d4 (D186): the sparse engine drops a dead holder outside A from the index only (its references stay
         # stale). Verdicts / codes / spans == dense, CLOSE_CHECK on (index covers every holder but stale ones).

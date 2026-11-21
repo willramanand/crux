@@ -3871,9 +3871,18 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
                                  source.diagnostics.end());
         mark.cut();
         replay.addressed_miss = true;
-        const uint64_t partial = borrow_work();
+        // The sparse partial joins the meter on every exit, a rerun that rejects (Stop, E0002
+        // included) too: the log's units are both runs' either way.
+        struct Carry {
+            uint64_t partial = borrow_work();
+            Carry() = default;
+            Carry(const Carry&) = delete;
+            Carry& operator=(const Carry&) = delete;
+            ~Carry() {
+                borrow_work() = std::min(borrow_work(), UINT64_MAX - partial) + partial;
+            }
+        } const carry;
         BorrowChecker(source, function, program, Engine::dense).run();
-        borrow_work() = std::min(borrow_work(), UINT64_MAX - partial) + partial;
         return;
     } catch (const Stop&) {
         if (engine != Engine::sparse || source.diagnostics.size() <= first ||
