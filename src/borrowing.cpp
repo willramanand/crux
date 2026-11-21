@@ -108,9 +108,13 @@ bool& stale_masked() {
     return on;
 }
 // D188 (sp6d3): a loan whose root is outside A (Graph::addressed) under the sparse engine. Thrown
-// past run() to check_body, which reruns the body dense; not a std::exception, so no handler on
-// the way swallows it.
-struct AddressedMiss {};
+// past run() to check_body, which reruns the body dense; borrowing.cpp catches only Stop and
+// WorkBudgetExceeded on the way, so it always reaches check_body.
+struct AddressedMiss : std::exception {
+    const char* what() const noexcept override {
+        return "borrow-check loan root outside the addressed set";
+    }
+};
 // borrowing.cpp catches only Stop between charge() and run(), so this always reaches run().
 struct WorkBudgetExceeded : std::exception {
     const char* what() const noexcept override {
