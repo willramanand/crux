@@ -6371,12 +6371,28 @@ int main(void) {
         if not clang or not config.is_file():
             self.skipTest("compiler build has no CRUX_CLANG / generated/config.hpp")
         ir = self.generated_ir(self.BOOL_C_CRUX)[0]
-        ir = re.sub(r"define internal (.*@crux_fn_main\$(take|give|run)\()", r"define \1", ir)
-        ir, probes = re.subn(r"define internal (zeroext i1 @crux_fn_main\$c_probe\(i8 zeroext) "
-                             r"%arg0\)[^\n]*\{\n.*?\n\}\n", r"declare \1)\n", ir, flags=re.S)
-        self.assertEqual(probes, 1, ir)
-        self.assertEqual(ir.count("define i32 @main()"), 1, ir)
-        ir = ir.replace("define i32 @main()", "define i32 @crux_shim_main()")
+        # Rewrites key on function names only; linkage / attribute / parameter-name spelling
+        # may change. The ABI shape itself is asserted with a message naming what is expected.
+        for name in ("take", "give", "run"):
+            ir, made = re.subn(r"^define internal ([^@\n]*@crux_fn_main\$" + name + r"\()",
+                               r"define \1", ir, flags=re.M)
+            self.assertEqual(made, 1, f"expected one `define internal ... @crux_fn_main${name}(`"
+                             f" in the generated IR:\n{ir}")
+        probe = re.compile(r"^define internal ([^@\n]*)@crux_fn_main\$c_probe\(([^)\n]*)\)"
+                           r"[^\n]*\{\n.*?\n\}\n", re.M | re.S)
+        found = probe.findall(ir)
+        self.assertEqual(len(found), 1, f"expected one `define internal ... @crux_fn_main$c_probe"
+                         f"(...)` body in the generated IR:\n{ir}")
+        result, params = found[0]
+        types = re.sub(r"\s+%[-\w.$]+", "", params).strip()
+        self.assertRegex(result, r"\bzeroext\b.*\bi1\b|\bi1\b.*\bzeroext\b",
+                         f"c_probe result: expected `zeroext i1`, saw `{result.strip()}`")
+        self.assertRegex(types, r"^(?=.*\bi8\b)(?=.*\bzeroext\b)[^,]*$",
+                         f"c_probe parameter: expected one `i8 zeroext`, saw `{params}`")
+        ir = probe.sub(lambda m: f"declare {result}@crux_fn_main$c_probe({types})\n", ir)
+        mains = re.findall(r"^define ([^@\n]*)@main\(\)", ir, flags=re.M)
+        self.assertEqual(len(mains), 1, f"expected one `define ... @main()` in the IR:\n{ir}")
+        ir = re.sub(r"^define ([^@\n]*)@main\(\)", r"define \1@crux_shim_main()", ir, flags=re.M)
         text = config.read_text()
         linker = re.search(r'#define CRUX_LINKER_PATH R"\((.*)\)"', text).group(1)
         captured = re.findall(r'R"crux\((.*?)\)crux"',
