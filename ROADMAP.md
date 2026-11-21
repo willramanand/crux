@@ -273,7 +273,7 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       liftable without breakage
       - [x] a1 doc (D120-D129); [x] a2 reference model + generator (ctest `borrow-model` / `borrow-model-slow`,
         unsound 0, D108, D140)
-- [ ] General generics (monomorphized structs/functions), needed by `Array<T>`, `Map`, `Slice<T>` APIs
+- [ ] General generics (monomorphized structs/functions), needed by `ArrayList<T>`, `Map`, `Slice<T>` APIs
 - [x] Remaining M2: optional matching, partial moves (R4a.6: `if let` on `&o` / `&mut o`, local partial
       moves; D146, D147), result obligations through owners/refs (R4a.7, D148-D150)
 - [ ] `ref struct` borrowed structs (spec §6, user 2026-11-18): one scope, `from self.field`, storage limits;
@@ -433,7 +433,8 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
 
 ## R5 Allocation + collections + owned text
 
-- [ ] Allocator interface, `Array<T>` growable, owned `String` (`String.from`), checked `from_utf8`
+- [ ] Allocator interface, `ArrayList<T>` growable (name: user 2026-11-20; contiguous + grows; never `Vec`:
+  `Vec2` / `Vec3` / `Vec4` stay free for math), owned `String` (`String.from`), checked `from_utf8`
 - [ ] Map/Set, formatting into writers, binary primitives
 
 ## R6 OS layer (C interop M3a-c first) — split R6a (minimum for fmt + compiler) / R6b (rest), see Order

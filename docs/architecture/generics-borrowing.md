@@ -31,7 +31,7 @@ compiles it; d5 runs all of them as `tests/r4_paper/*.cx`.
 ## Calls (planner defaults; user may overrule)
 120. D120: plain `T` = owned value of unknown type: maybe noncopyable, maybe has a destructor. It holds no loans, is
      never linear, never result-bearing, never `void` (D126). The body must write `move` (copyable instances accept
-     it: checker.cpp:2076-2080). Borrowed, linear and `Result`-holding args -> bound error at the call. So `Array<T>`,
+     it: checker.cpp:2076-2080). Borrowed, linear and `Result`-holding args -> bound error at the call. So `ArrayList<T>`,
      `Map`, `Shared<T>` reject ref structs, linear values and results (answers D113, spec l.235 / l.367; `Shared`
      cycles can never leak a linear value). Alt: plain `T` = any type; rejected: every body would carry all limits.
 121. D121: `Copy` and `Linear` are compiler-implemented marker interfaces in `src/std_ops.cx`. A user `impl` of

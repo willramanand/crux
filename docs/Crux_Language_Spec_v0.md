@@ -56,7 +56,7 @@ First-class Zed and VS Code support is an early parallel milestone alongside com
 
 Module paths and qualification use `::`: `module vortex::assets;`, `import std::io as console;`, `console::print(...)` and `std::io::print(...)`. A fully qualified path requires an available declared import and grants no extra visibility or package fetching. The last path component is the default import alias. `.` remains member access: `texture.width`, `texture.resize(...)`, `Texture.create(...)` and `graphics::Texture.create(...)`. Receiver-qualified definitions retain `pub fn Texture.resize(self: &mut Texture, ...)` inside their defining module. Old dotted module declarations/imports/access require explicit migration; `Type::create` is not type-member syntax. Sharing a module-path prefix does not share private access. Crux visibility is independent of `export C` and foreign symbol names.
 
-An explicit symbol import introduces that public declaration's short name: `import std::collection::Array;` permits `Array<u8>`, and `import graphics::Array as GraphicsArray;` introduces `GraphicsArray` with the original declaration's identity. A module import such as `import std::collection;` introduces `collection` and retains qualified use (`collection::Array<u8>`). Fully qualified paths remain available under the same dependency/import and visibility rules. Imports resolve to specific modules or declarations; importing a module never searches its members for a uniquely matching unqualified name. Distinct imports introducing the same name in one scope are errors even when unused, as are conflicting declarations in that scope. Use aliases or qualification to resolve collisions; never silently select an import. Existing nested lexical shadowing rules remain in force. Importing a symbol does not re-export it or bypass `pub`, and import resolution never fetches dependencies. `Crux_Std_Imports_Amendment.md` records examples and staged implementation boundaries.
+An explicit symbol import introduces that public declaration's short name: `import std::collection::ArrayList;` permits `ArrayList<u8>`, and `import graphics::Array as GraphicsArray;` introduces `GraphicsArray` with the original declaration's identity. A module import such as `import std::collection;` introduces `collection` and retains qualified use (`collection::ArrayList<u8>`). Fully qualified paths remain available under the same dependency/import and visibility rules. Imports resolve to specific modules or declarations; importing a module never searches its members for a uniquely matching unqualified name. Distinct imports introducing the same name in one scope are errors even when unused, as are conflicting declarations in that scope. Use aliases or qualification to resolve collisions; never silently select an import. Existing nested lexical shadowing rules remain in force. Importing a symbol does not re-export it or bypass `pub`, and import resolution never fetches dependencies. `Crux_Std_Imports_Amendment.md` records examples and staged implementation boundaries.
 
 
 ```c
@@ -136,7 +136,7 @@ fn Player.is_alive(self: &Player): bool {
 | `f32`, `f64` | Binary floating-point values |
 | `void` | No result; not an instantiable variable type |
 | `T[N]` | Fixed-size array with compile-time length |
-| `Array<T>` | Owned dynamic contiguous storage |
+| `ArrayList<T>` | Owned dynamic contiguous storage |
 | `own T` | Unique ownership of a separately allocated `T` |
 | `&T` | Temporary shared read-only reference |
 | `&mut T` | Temporary exclusive mutable reference |
@@ -204,7 +204,7 @@ Function bodies are checked using signatures, input-origin information and local
 ### Returned borrows and readable dependency contracts
 
 - User functions may accept references and safely return borrows tied to those inputs. With exactly one borrowed input, a returned borrow depends on that input. For methods with a borrowed receiver, the default dependency is `self`.
-- With ambiguous sources, write a trailing `from NAME` clause: `fn find_named(items: &Array<Item>, name: StringView): &Item? from items;`. An explicit clause can also select a different borrowed input instead of the receiver. The source must be a borrowed input; do not guess from body details or silently select the first parameter.
+- With ambiguous sources, write a trailing `from NAME` clause: `fn find_named(items: &ArrayList<Item>, name: StringView): &Item? from items;`. An explicit clause can also select a different borrowed input instead of the receiver. The source must be a borrowed input; do not guess from body details or silently select the first parameter.
 - Verify every returned reference against that contract. References to locals, expired temporaries or unrelated inputs remain errors. Initially reject returned borrows requiring several independent input dependencies. A mutable returned reference retains the relevant exclusive borrow; shared inputs cannot manufacture exclusive access.
 - Returned references and optional references cannot outlive their source storage. Wrapping a borrow in an optional or another supported built-in value does not erase its dependency or evade last-use checking. Short call reborrows do not unnecessarily consume the original mutable reference.
 - User-defined borrowed aggregates are `ref struct`s (below). Arbitrary independent lifetimes, self-referential structures and references stored in their own owners remain excluded. Globals cannot retain scoped borrows.
@@ -232,7 +232,7 @@ fn Tokens.next(self: &mut Tokens): StringView? from self.text {
 
 - Only a `ref struct` may have borrowed fields: `&T`, `&mut T`, `Slice<T>`, `SliceMut<T>`, `StringView`, or another `ref struct`. The marker is explicit and part of the published interface; a borrowed field in an ordinary struct is an error, never an inferred API change.
 - One scope: a `ref struct` value depends on every loan stored into it, at initialization or by later field assignment. Those loans stay live through the value's last transitive use. Storing `&mut T` or `SliceMut<T>` retains an exclusive loan.
-- Storage: locals, parameters, return values, fields of other `ref struct`s and local fixed arrays only. A `ref struct` cannot be placed in `new`, `Array<T>`, `Shared<T>`, owned containers, globals or ordinary-struct fields. Generic containers of `ref struct` values are rejected until generics specify them (section 11).
+- Storage: locals, parameters, return values, fields of other `ref struct`s and local fixed arrays only. A `ref struct` cannot be placed in `new`, `ArrayList<T>`, `Shared<T>`, owned containers, globals or ordinary-struct fields. Generic containers of `ref struct` values are rejected until generics specify them (section 11).
 - Function boundaries use the returned-borrow rules above; a returned `ref struct` depends on its `from` source. `from self.field` (a field path of a borrowed input) names the loans that field carries instead of the borrow of the input itself, so iterators can yield items that outlive one `next` call.
 - A `ref struct` whose fields are all copyable and contain no exclusive borrow is copyable; copies share its loans. Destructors and `linear` are permitted; destruction runs before its loans end. Self-referential `ref struct`s are rejected.
 - Limitation: loans from several sources share one scope, so all stay live while any is needed. Split the struct or use handles when this is too conservative. There is no lifetime-parameter syntax.
@@ -379,7 +379,7 @@ let name = String.from("Will");
 
 - Length APIs distinguish byte count from Unicode scalar count. There is no misleading integer character-index operation.
 - Byte access and scalar iteration are explicit. Grapheme segmentation, normalization, locale-aware comparison, and case mapping belong in versioned libraries; byte equality is not normalization-insensitive equality.
-- Arbitrary bytes use `Array<u8>` or borrowed byte slices. Converting bytes to text validates UTF-8 or explicitly requests lossy replacement. String mutation cannot invalidate UTF-8 through safe byte writes.
+- Arbitrary bytes use `ArrayList<u8>` or borrowed byte slices. Converting bytes to text validates UTF-8 or explicitly requests lossy replacement. String mutation cannot invalidate UTF-8 through safe byte writes.
 - Slicing text validates range and scalar boundaries, and retains the source loan. A mutable byte slice cannot be used to corrupt a live text value.
 - `Path`/`PathView` preserve OS path representations. Converting a path into display text may be fallible or lossy explicitly. Cross-platform text does not imply every filename is UTF-8.
 - C strings require explicit termination and embedded-NUL validation. Native text is not implicitly a `char*`.
@@ -420,7 +420,7 @@ interface Iterator {
 
 - Const generics: integer parameters `const N: usize` (any integer type) on structs, functions and interfaces: `struct Mat<const R: usize, const C: usize> { m: f32[R][C]; }`, `fn sum<const N: usize>(values: &f32[N]): f32`. Arguments are constant expressions; no type-level computation beyond section 5 constant arithmetic.
 - Coherence: an `impl I for T` must be declared in the module defining `I` or the module defining `T`. At most one `impl` of an interface (with given type arguments) exists per type. Implementation lookup never searches other modules.
-- Explicit type arguments in expressions use angle brackets with a deterministic rule: after an identifier or path, `<` starts a type-argument list when it parses as one and its matching `>` is followed by `(`, `.`, `::` or `{`; otherwise `<` is less-than. Examples: `size_of<T>()`, `Array<u8>.create()`. The rule needs parser tests for every ambiguous form.
+- Explicit type arguments in expressions use angle brackets with a deterministic rule: after an identifier or path, `<` starts a type-argument list when it parses as one and its matching `>` is followed by `(`, `.`, `::` or `{`; otherwise `<` is less-than. Examples: `size_of<T>()`, `ArrayList<u8>.create()`. The rule needs parser tests for every ambiguous form.
 
 ### Operators
 
