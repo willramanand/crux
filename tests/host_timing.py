@@ -3,7 +3,8 @@
 - `SCALE` (CRUX_TEST_TIMEOUT_SCALE, >= 1, default 1) multiplies hang guards: waits for a message or a
   child process that normally take well under a second. scripts/gates.ps1 sets it from the Windows CPU
   load it samples before G2 / G3; each harness process also samples on its first SCALE read (lazy, so
-  importers that never read it pay no 0.25 s sleep) and takes the max (D337). ctest TIMEOUT stays the fixed outer bound and SCALE <= MAX_SCALE when sampled, so a true hang still fails.
+  importers that never read it pay no 0.25 s sleep) and takes the max (D337). ctest TIMEOUT stays the
+  fixed outer bound and SCALE <= MAX_SCALE when sampled, so a true hang still fails.
 - `cpu_seconds(pid)` = user + kernel CPU time of a live process, for perf guards ("this request does
   bounded work"): CPU time barely moves when other processes take the cores, wall time does.
 """

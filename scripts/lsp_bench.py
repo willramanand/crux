@@ -49,6 +49,10 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = "crux-lsp-bench/1"
 TIMEOUT_S = 600
+# importing_docs_refresh relies on the server re-publishing the active doc when a module it imports
+# is opened or edited (importer restale, R3c.2); a server that stops doing so fails this fast, not at
+# TIMEOUT_S. The D209 budget is 1 s, so 60 s only trips on a missing republish.
+REPUBLISH_S = 60
 SHUTDOWN_S = 30  # shutdown hang guard; test_lsp_incremental.py scales it by host load
 KEYWORDS = {
     "module", "import", "as", "pub", "fn", "let", "var", "const", "struct", "enum", "type", "return",
@@ -242,8 +246,8 @@ class Server:
     def notify(self, method, params):
         self.send({"jsonrpc": "2.0", "method": method, "params": params})
 
-    def wait(self, predicate):
-        deadline = time.monotonic() + TIMEOUT_S
+    def wait(self, predicate, timeout=TIMEOUT_S):
+        deadline = time.monotonic() + timeout
         while True:
             try:
                 message = self.inbox.get(timeout=max(0.0, deadline - time.monotonic()))
@@ -333,6 +337,18 @@ def open_server(crux, case, text):
     first = server.diagnostics(document, 1)
     return server, document, first
 
+
+def republished(server, document, case, after):
+    """Wait for the active doc's next publishDiagnostics (any version). importing_docs_refresh depends
+    on the server re-publishing importers on open + on each edit of an imported module; when that
+    stops, fail naming that dependency instead of a bare timeout."""
+    try:
+        return server.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics"
+                           and m["params"]["uri"] == document, timeout=REPUBLISH_S)
+    except RuntimeError as error:
+        raise RuntimeError(f"{case['case']}: importing_docs_refresh: no republish of the active doc within "
+                           f"{REPUBLISH_S} s after {after} ({error}); the row needs the server to re-publish "
+                           "importers when an imported module opens / changes") from None
 
 def run_case(crux, case, samples, edits, starts):
     text = case["active"].read_text(encoding="utf-8")
@@ -436,6 +452,13 @@ def run_case(crux, case, samples, edits, starts):
                 broken = [d for d in published["params"]["diagnostics"] if d.get("severity") == 1]
                 if broken:  # a spare import that does not resolve measures an error path, not the row
                     raise RuntimeError(f"{case['case']}: import-set edit: {broken[0]['message'][:200]}")
+            if edits % 2:  # odd --edits left the spare import in: remove it (untimed) before later rows
+                server.notify("textDocument/didChange", {
+                    "textDocument": {"uri": document, "version": version},
+                    "contentChanges": [{"range": {"start": {"line": at, "character": 0},
+                                                  "end": {"line": at + 1, "character": 0}}, "text": ""}]})
+                server.diagnostics(document, version)
+                version += 1
         metrics["import_set_change"] = summary(timings)
         # D209 semantic tokens on a 2k-line file (20 / 5 ms): a generated module opened beside the active doc.
         tokens_text = tokens_2k_text()
@@ -468,8 +491,7 @@ def run_case(crux, case, samples, edits, starts):
                                                                     "version": 1, "text": imported_text}})
             server.diagnostics(imported, 1)
             # The open restales its importers: the active doc re-publishes once before the timed edits.
-            server.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics"
-                        and m["params"]["uri"] == document)
+            republished(server, document, case, "didOpen of the imported module")
             end = lsp_position(imported_text, len(imported_text))
             after = {"line": end["line"] + 1, "character": 0}
             for index in range(edits):
@@ -478,8 +500,7 @@ def run_case(crux, case, samples, edits, starts):
                 start = time.perf_counter()
                 server.notify("textDocument/didChange", {"textDocument": {"uri": imported, "version": 2 + index},
                                                          "contentChanges": [change]})
-                server.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics"
-                            and m["params"]["uri"] == document)
+                republished(server, document, case, f"didChange {index + 1} of the imported module")
                 timings.append(ms(start))
         metrics["importing_docs_refresh"] = summary(timings)
         stats = server.request("crux/stats", {})
