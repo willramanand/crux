@@ -71,11 +71,8 @@ std::optional<size_t> unit_named(const Program& program, std::string_view dotted
 } // namespace
 
 std::string spell_module(std::string_view dotted) {
-    std::string out;
-    for (char c : dotted) {
-        out += c == '.' ? std::string("::") : std::string(1, c);
-    }
-    return out;
+    // User spelling (D328): a source plan's internal package identity -> `` (entry) or `label::`.
+    return display_name(dotted);
 }
 
 std::vector<DocLink> doc_links(std::string_view text, Span doc) {

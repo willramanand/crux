@@ -615,7 +615,7 @@ static int run_compiler(int argc, char** argv) {
             active.clear();
         }
         if (doc_command) {
-            const auto text = doc::doc_json(program);
+            const auto text = doc::doc_json(program, source_plan.get());
             source.report(false, checks, "check", target); // warnings, stderr
             if (html_format) {
                 // Site pages from the same JSON (one source of truth, crux-doc.md step 6).

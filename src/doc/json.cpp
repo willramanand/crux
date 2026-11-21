@@ -158,17 +158,26 @@ struct Writer {
 
 } // namespace
 
-std::string doc_json(const Program& program) {
+std::string doc_json(const Program& program, const SourcePlan* plan) {
     std::ostringstream out;
     if (program.units.empty()) {
         return "{}";
     }
     const auto& package = program.units[0]->package_id;
-    const std::string name =
-        package.empty() ? spell_module(program.units[0]->module.name) : package;
-    // Unversioned until `crux doc` passes the manifest version (D319).
+    std::string name = package.empty() ? spell_module(program.units[0]->module.name) : package;
+    std::optional<std::string> version;
+    if (plan) {
+        if (auto entry = plan->packages.find(plan->entry_package); entry != plan->packages.end()) {
+            name = entry->second.name.empty() ? name : entry->second.name;
+            if (!entry->second.version.empty()) {
+                version = entry->second.version;
+            }
+        }
+    }
+    // Versioned only from a crux source plan (crux.toml), else null (D319).
     out << "{\"schema_version\":\"1.0\",\"package\":{\"name\":" << json_string(name)
-        << ",\"version\":null},\"modules\":[";
+        << ",\"version\":" << (version ? json_string(*version) : std::string("null"))
+        << "},\"modules\":[";
     std::vector<std::tuple<std::string, std::string, std::string>> index;
     bool first = true;
     for (size_t i = 0; i < program.units.size(); ++i) {

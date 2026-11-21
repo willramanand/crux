@@ -175,6 +175,7 @@ void help() {
            "  crux check|build|run|test [--borrow-work-scale N]  (borrow-check work budget per "
            "function x N, 0 = unlimited)\n"
            "  crux test [--release]  (standalone tests/*.cx programs; zero means success)\n"
+           "  crux doc [--out DIR] [--open]  (API doc site, default build/doc)\n"
            "  crux migrate [DIRECTORY]  (explicit legacy format migration)\n"
            "  crux fmt [FILE|DIR|@LIST]... [--check] [--config PATH]  (no operand = package)\n"
            "  crux fmt --stdin --stdin-filepath PATH\n"
@@ -272,9 +273,9 @@ int run_project(int argc, char** argv) {
         }
     }
     try {
-        fs::path manifest = fs::current_path(), output, path, timings;
+        fs::path manifest = fs::current_path(), output, path, timings, doc_out;
         std::vector<std::string> positional;
-        bool release = false, library = false;
+        bool release = false, library = false, open_site = false;
         std::string target = host, error_limit, jobs, borrow_scale;
         for (int i = 2; i < argc; ++i) {
             const std::string arg = argv[i];
@@ -327,6 +328,10 @@ int run_project(int argc, char** argv) {
                 timings = value();
             } else if (arg == "--path") {
                 path = value();
+            } else if (arg == "--out") {
+                doc_out = value();
+            } else if (arg == "--open") {
+                open_site = true;
             } else if (arg.starts_with('-')) {
                 throw cp::Error("PKG0001", "unknown option: " + arg);
             } else {
@@ -351,7 +356,7 @@ int run_project(int argc, char** argv) {
                 << "{\"schema_version\":\"1.0\",\"component\":\"crux\",\"tool_version\":"
                    "\"" CRUX_COMPILER_VERSION
                    "\",\"compiler\":\"cruxc\",\"commands\":[\"new\",\"add\",\"fetch\",\"check\","
-                   "\"build\",\"run\",\"test\",\"plan\",\"migrate\",\"fmt\",\"lsp\","
+                   "\"build\",\"run\",\"test\",\"plan\",\"doc\",\"migrate\",\"fmt\",\"lsp\","
                    "\"capabilities\"],"
                    "\"sources\":{\"path\":\"supported\",\"git\":\"unsupported\",\"registry\":"
                    "\"unsupported\"},"
@@ -380,7 +385,8 @@ int run_project(int argc, char** argv) {
         const bool executable_command = report.command == "build" || report.command == "run";
         if ((library && report.command != "new") || (!path.empty() && report.command != "add") ||
             ((!output.empty() || !timings.empty()) && !executable_command) ||
-            (release && !executable_command && report.command != "test")) {
+            (release && !executable_command && report.command != "test") ||
+            ((!doc_out.empty() || open_site) && report.command != "doc")) {
             throw cp::Error("PKG0001", "option does not apply to the requested command");
         }
         if (report.command == "new") {
@@ -412,8 +418,8 @@ int run_project(int argc, char** argv) {
             report.emit(0);
             return 0;
         }
-        static const std::set<std::string> graph_commands = {"fetch", "check", "build",
-                                                             "run",   "test",  "plan"};
+        static const std::set<std::string> graph_commands = {"fetch", "check", "build", "run",
+                                                             "test",  "plan",  "doc"};
         if (!graph_commands.contains(report.command) || !positional.empty()) {
             throw cp::Error("PKG0901", "command is not implemented; consult crux capabilities");
         }
@@ -537,6 +543,54 @@ int run_project(int argc, char** argv) {
             }
             return 0;
         };
+        if (report.command == "doc") {
+            // `crux doc` = `cruxc doc --format html` on the entry package; the source plan carries
+            // the manifest name + version (crux-doc.md "HTML site", D319, D328); cruxc refuses a
+            // page over an input.
+            const auto& graph = *report.graph;
+            const auto& entry = graph.packages.at(graph.entry);
+            crux::require_no_links(root, fs::path(".crux") / "compiler", "cache directory");
+            const auto site = (doc_out.empty() ? root / "build" / "doc" : fs::absolute(doc_out))
+                                  .lexically_normal();
+            PlanFile plan(cp::source_plan(graph));
+            std::vector<std::string> command{compiler.string(),
+                                             "doc",
+                                             entry.entry.string(),
+                                             "--source-plan",
+                                             plan.path.string(),
+                                             "--cache-root",
+                                             (root / ".crux/compiler").string(),
+                                             "--target",
+                                             selected->name,
+                                             "--format",
+                                             "html",
+                                             "--out",
+                                             site.string()};
+            if (!error_limit.empty()) {
+                command.insert(command.end(), {"--error-limit", error_limit});
+            }
+            start = std::chrono::steady_clock::now();
+            report.compiler = crux::capture_process(command);
+            report.phases.push_back({"compiler_doc", elapsed(start), std::nullopt});
+            const int code = report.compiler->exit_code;
+            if (code == 0 && open_site) {
+                // Hand index.html to the desktop's default browser; never waits on it.
+#ifdef _WIN32
+                const std::string opener = "explorer.exe";
+#elif defined(__APPLE__)
+                const std::string opener = "open";
+#else
+                const std::string opener = "xdg-open";
+#endif
+                try {
+                    crux::capture_process({opener, (site / "index.html").string()});
+                } catch (const std::exception&) {
+                    // No desktop opener: the site is written; the path is in the report.
+                }
+            }
+            report.emit(code);
+            return code;
+        }
         if (report.command == "test") {
             std::vector<fs::path> files;
             if (fs::is_directory(root / "tests")) {

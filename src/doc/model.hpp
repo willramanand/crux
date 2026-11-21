@@ -25,11 +25,13 @@ std::vector<DocLink> doc_links(std::string_view text, Span doc);
 // variant or method). Returns the canonical id (`a::b::Item`, `a::b::Type.member`, `a::b`).
 std::optional<std::string> resolve_link(const Program& program, size_t from, std::string_view path);
 
-// `a.b` (internal module name) -> `a::b`.
+// `a.b` (internal module name) -> `a::b`, package identities spelled for users (display_name).
 std::string spell_module(std::string_view dotted);
 
 // The entry package's docs as JSON, schema_version "1.0". Run check_docs first (it attaches the
 // `///` blocks); output is deterministic (items in source order, index sorted by id).
-std::string doc_json(const Program& program);
+// `plan` (crux builds): the entry package's manifest name + version (D319, D328); without one
+// the name is the entry module path and the version `null`.
+std::string doc_json(const Program& program, const SourcePlan* plan = nullptr);
 
 } // namespace crux::doc

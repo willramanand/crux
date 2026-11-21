@@ -75,6 +75,24 @@ class ProjectTests(unittest.TestCase):
         self.assertTrue(list((app/'.crux/compiler/cache').glob('*/metadata.json')))
         self.assertNotIn(str(self.root).replace('\\','/'),locked.decode())
 
+    def test_doc_writes_the_site_with_the_manifest_version(self):
+        # crux-doc.md step 7 (D319): `crux doc` wraps `cruxc doc --format html`; never --open here.
+        app=self.new('doc-app')
+        (app/'src/main.cx').write_text('/// The app.\nmodule main;\n/// A point.\npub struct Point { pub x: i32; }\nfn main(): i32 { return 0; }\n')
+        version=tomllib.loads((app/'crux.toml').read_text())['package']['version']
+        report=self.invoke('doc','--manifest-path',app/'crux.toml','--offline')
+        self.assertIn('compiler_doc',[phase['name'] for phase in report['phases']])
+        site=app/'build/doc'
+        index=(site/'index.html').read_text(encoding='utf-8')
+        self.assertIn(f'<h1>doc-app <span class="muted">{version}</span></h1>',index)
+        # Module paths use the user spelling, not the source plan's package identity (D328).
+        self.assertIn('<a href="m/main.html"><code>main</code></a>',index)
+        self.assertTrue((site/'t/main.Point.html').is_file())
+        self.invoke('doc','--manifest-path',app/'crux.toml','--offline','--out',self.root/'site')
+        self.assertTrue((self.root/'site/m/main.html').is_file())
+        failed=self.invoke('check','--manifest-path',app/'crux.toml','--out',self.root/'x',expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+
     def test_package_graph_size_is_not_capped(self):
         # A 130-package dependency chain: the prototype refused more than 128 packages (graph,
         # lock and compiler source plan) and dependency chains deeper than 64.

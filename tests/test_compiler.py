@@ -2914,9 +2914,9 @@ fn main():i32{
         result = self.invoke("doc", main, "--source-plan", plan, "--format", "json")
         self.assertEqual(result.returncode, 0, result.stderr)
         modules = json.loads(result.stdout)["modules"]
-        geo = next(m for m in modules if m["path"].endswith("geo"))
+        geo = next(m for m in modules if m["path"] == "geo")  # D328: no package identity
         self.assertEqual([(link["path"], link["target"]) for link in geo["links"]],
-                         [("util", "p_main::util"), ("util::f", "p_main::util::f")])
+                         [("util", "util"), ("util::f", "util::f")])
         ids = {m["path"] for m in modules} | {i["id"] for m in modules for i in m["items"]}
         self.assertLessEqual({link["target"] for link in geo["links"]}, ids)
         # A code span opened on one `///` line and closed on the next is one span (Markdown joins

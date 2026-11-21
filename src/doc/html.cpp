@@ -155,8 +155,10 @@ bool is_type(std::string_view kind) {
 
 class Renderer {
   public:
-    Renderer(std::string package, std::vector<ModuleDoc> modules, const SourceTexts& sources)
-        : package_(std::move(package)), modules_(std::move(modules)), sources_(sources) {
+    Renderer(std::string package, std::string version, std::vector<ModuleDoc> modules,
+             const SourceTexts& sources)
+        : package_(std::move(package)), version_(std::move(version)), modules_(std::move(modules)),
+          sources_(sources) {
         // Page paths first (D327): stems are claimed case-folded, so `Foo` / `foo` or
         // `a b.cx` / `a_b.cx` never land on one file on a case-insensitive file system.
         for (const auto& module : modules_) {
@@ -214,7 +216,7 @@ class Renderer {
     }
 
   private:
-    std::string package_;
+    std::string package_, version_;
     std::vector<ModuleDoc> modules_;
     const SourceTexts& sources_;
     std::map<std::string, std::string, std::less<>> urls_;
@@ -541,7 +543,10 @@ class Renderer {
     }
 
     std::string index() const {
-        std::string body_html = "<h1>" + escape(package_) + "</h1>\n";
+        std::string body_html =
+            "<h1>" + escape(package_) +
+            (version_.empty() ? "" : " <span class=\"muted\">" + escape(version_) + "</span>") +
+            "</h1>\n";
         if (!modules_.empty()) {
             body_html += body(modules_[0].block.doc, modules_[0].block, "index.html");
         }
@@ -652,9 +657,12 @@ Site render_site(std::string_view doc_json, const SourceTexts& sources) {
         limits.max_array = limits.max_nodes = size_t{1} << 26;
         limits.max_string = size_t{1} << 28;
         auto root = lsp::parse_json(doc_json, limits);
-        std::string package = "docs";
+        std::string package = "docs", version;
         if (const auto* info = root.get("package"); info && info->string_at("name")) {
             package = *info->string_at("name");
+        }
+        if (const auto* info = root.get("package"); info && info->string_at("version")) {
+            version = *info->string_at("version");
         }
         std::vector<ModuleDoc> modules;
         if (const auto* list = root.get("modules"); list && list->is_array()) {
@@ -685,7 +693,8 @@ Site render_site(std::string_view doc_json, const SourceTexts& sources) {
                 modules.push_back(std::move(module));
             }
         }
-        site.pages = Renderer(std::move(package), std::move(modules), sources).run();
+        site.pages =
+            Renderer(std::move(package), std::move(version), std::move(modules), sources).run();
     } catch (const lsp::JsonError& error) {
         site.error = std::string("malformed doc JSON: ") + error.what();
     }
