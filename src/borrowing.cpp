@@ -3839,6 +3839,7 @@ struct Replay {
     uint64_t sparse_units = 0, micros = 0;
     bool out_of_budget = false;  // the dense replay ran out of the shared budget (E0002 dropped)
     bool addressed_miss = false; // D188: a loan root outside A; the body was rerun dense
+    uint64_t miss_partial = 0;   // the sparse run's units before the miss (log `partial`)
 };
 uint64_t elapsed_micros(std::chrono::steady_clock::time_point start) {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
@@ -3887,6 +3888,7 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
                 borrow_work() = std::min(borrow_work(), UINT64_MAX - partial) + partial;
             }
         } const carry;
+        replay.miss_partial = carry.partial;
         BorrowChecker(source, function, program, Engine::dense).run();
         return;
     } catch (const Stop&) {
@@ -3999,7 +4001,7 @@ class BorrowLog {
                     (replay.out_of_budget ? ",\"out\":true}" : "}");
         }
         if (replay.addressed_miss) {
-            line += ",\"miss\":true";
+            line += ",\"miss\":true,\"partial\":" + std::to_string(replay.miss_partial);
         }
         line += ",\"units\":" + std::to_string(units) +
                 ",\"engine\":" + (borrow_engine() == Engine::sparse ? "\"sparse\"" : "\"dense\"") +

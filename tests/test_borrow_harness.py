@@ -199,7 +199,8 @@ class HookTests(unittest.TestCase):
         # sp6d4 slice 2 review carry: a dense rerun that rejects (Stop) still adds the sparse partial to the
         # logged units. `ok` and `bad` share the prefix up to the first loan (the miss), so the sparse partial is
         # fault - dense on `ok`; `bad` must log about the same partial on top of its rejecting dense run (old: 0;
-        # the per-body pre-pass differs by a few units with the extra statement).
+        # the per-body pre-pass differs by a few units with the extra statement). Exact: the log's `partial`
+        # (the sparse run's units at the miss) == fault - dense per body (the dense rerun == the dense run).
         prefix = "defer noop(); " * 580 + "if (c) { } " * 580 + "var a: i32 = 0; let r: &i32 = &a; "
         text = ("module hook; fn noop() {} fn ok(c: bool) { " + prefix + "discard r; } fn bad(c: bool) { "
                 + prefix + "a = 1; discard r; } fn main() {}")
@@ -220,6 +221,9 @@ class HookTests(unittest.TestCase):
         partial = units("ok", fault_lines) - units("ok", dense_lines)
         self.assertGreater(partial, 3_000_000)
         self.assertAlmostEqual(units("bad", fault_lines) - units("bad", dense_lines), partial, delta=100)
+        for name in ("ok", "bad"):
+            line = next(l for l in fault_lines if l["function"] == name)
+            self.assertEqual(units(name, fault_lines) - units(name, dense_lines), line["partial"], name)
 
     def stale_shapes(self, shapes, expect):
         # sp6d4 (D186): the sparse engine drops a dead holder outside A from the index only (its references stay
