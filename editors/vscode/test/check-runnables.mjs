@@ -13,6 +13,11 @@ assert.equal(findMain("/*\nfn main(): i32 {}\n*/\n"), -1);
 assert.equal(findMain("fn mainly(): i32 { return 0; }\n"), -1);
 const indented = "  pub fn main(): i32 { return 0; }\n";
 assert.equal(findMain(indented), indented.indexOf("fn"));
+const annotated = "@target::os(\"linux\") pub fn main(): i32 { return 0; }\n";
+assert.equal(findMain(annotated), annotated.indexOf("fn main"));
+const modified = "export inline fn main(): i32 { return 0; }\n";
+assert.equal(findMain(modified), modified.indexOf("fn main"));
+assert.equal(findMain("let fn main(): i32 {}\n"), -1);
 assert.equal(findMain("x".repeat(maxLensDocument + 1)), -1);
 
 assert.deepEqual(runTarget(path.join(root, "src", "main.cx"), main, exists),

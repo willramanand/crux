@@ -42,6 +42,10 @@ cannot point the extension at its own executable.
 
 ## Build, test, package
 
+Development needs node >= 23.6: `npm test` runs `test/check-runnables.mjs` on the TypeScript source
+with node's built-in type stripping. The bundle itself targets node 20 (the runtime VS Code ships),
+so the published extension does not need the newer node.
+
 ```sh
 npm ci
 npm run compile     # type-check (tsc --noEmit) + bundle to dist/extension.js (esbuild)

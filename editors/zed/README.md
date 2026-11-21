@@ -57,9 +57,9 @@ variable holding it).
 ## Run / test
 
 `languages/crux/runnables.scm` puts a run button beside the free `fn main` (tag `crux-main`);
-`languages/crux/tasks.json` offers `crux run` and `crux test` for it, run in the worktree root
-(`$ZED_WORKTREE_ROOT`, so open the project folder that holds `crux.toml`). Both use the `crux`
-on `PATH` (D265).
+`languages/crux/tasks.json` offers `crux run` and `crux test` for it, run from the file's
+directory (`$ZED_DIRNAME`); `crux` searches upward from there for the nearest `crux.toml`, like the
+VS Code lens, so a project nested inside the worktree works. Both use the `crux` on `PATH` (D265, D285).
 
 ## Build check (no Zed needed)
 

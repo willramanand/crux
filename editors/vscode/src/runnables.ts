@@ -19,14 +19,16 @@ export interface RunTarget {
 }
 
 /**
- * Offset of the `fn` of the first free `fn main(` that starts a line, skipping `//` lines and
+ * Offset of the `fn` of the first free `fn main(` that starts a line (after optional same-line
+ * annotations such as `@target::os("linux")` and modifiers such as `pub`), skipping `//` lines and
  * block comments. -1 when there is none.
  */
 export function findMain(text: string): number {
     if (text.length > maxLensDocument) {
         return -1;
     }
-    const pattern = /^([ \t]*(?:pub[ \t]+)?)fn[ \t]+main[ \t]*\(/gm;
+    const pattern =
+        /^([ \t]*(?:@[A-Za-z_][\w:]*(?:\([^)\n]*\))?[ \t]+)*(?:(?:pub|export|inline|noinline|unsafe|async)[ \t]+)*)fn[ \t]+main[ \t]*\(/gm;
     for (const match of text.matchAll(pattern)) {
         const start = match.index ?? 0;
         if (!insideBlockComment(text, start)) {

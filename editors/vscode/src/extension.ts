@@ -29,6 +29,7 @@ export interface CruxApi {
 export async function activate(context: vscode.ExtensionContext): Promise<CruxApi> {
     output = vscode.window.createOutputChannel("Crux", { log: true });
     context.subscriptions.push(output);
+    const manifestWatcher = vscode.workspace.createFileSystemWatcher("**/crux.toml", false, true, false);
     context.subscriptions.push(
         vscode.workspace.onDidChangeConfiguration(async (event) => {
             if (event.affectsConfiguration("crux.server")) {
@@ -46,6 +47,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<CruxAp
             lensChanged.fire();
         }),
         lensChanged,
+        manifestWatcher,
+        // A new / removed crux.toml changes which files have a lens (projectRoot).
+        manifestWatcher.onDidCreate(() => lensChanged.fire()),
+        manifestWatcher.onDidDelete(() => lensChanged.fire()),
         vscode.workspace.onDidChangeConfiguration((event) => {
             if (event.affectsConfiguration("crux.codeLens")) {
                 lensChanged.fire();
