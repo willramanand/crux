@@ -63,7 +63,19 @@ class Inbox {
         room.notify_all();
     }
 };
+// Moves every complete frame at the front of `buffer` into `batch`; returns the protocol error
+// that ends the stream (empty: need more bytes).
+std::string take_frames(std::string& buffer, std::vector<Frame>& batch);
 void read_messages(Inbox& inbox);
+// Test seam (tests/fuzz/fuzz_lsp.cpp): when set, outgoing message bodies, log lines and the
+// exceptions the dispatch loop turns into internal-error responses go here instead of stdout /
+// stderr. The language server itself never sets them.
+struct TransportHooks {
+    void (*output)(const std::string& body) = nullptr;
+    void (*log)(const std::string& line) = nullptr;
+    void (*internal_error)(const std::string& what) = nullptr;
+};
+extern TransportHooks transport_hooks;
 void send(const Json& message);
 void log(const std::string& message);
 } // namespace crux::lsp

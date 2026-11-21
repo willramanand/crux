@@ -682,6 +682,9 @@ int Server::run() {
             dispatch(item);
         } catch (const std::exception& error) {
             log(std::string("internal error: ") + error.what());
+            if (transport_hooks.internal_error) {
+                transport_hooks.internal_error(error.what());
+            }
             const auto* id = item.message.is_object() ? item.message.get("id") : nullptr;
             if (id && item.message.get("method")) {
                 send(error_response(*id, -32603, std::string("internal error: ") + error.what()));

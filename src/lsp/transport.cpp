@@ -64,6 +64,30 @@ std::variant<size_t, std::string> content_length(const std::string& headers) {
 size_t frame_cost(const Frame& frame) {
     return frame.body.size() + 256;
 }
+std::string take_frames(std::string& buffer, std::vector<Frame>& batch) {
+    while (true) {
+        const auto header_end = buffer.find("\r\n\r\n");
+        if (header_end == std::string::npos) {
+            if (buffer.size() > max_header_bytes) {
+                return "header section exceeds 8192 bytes";
+            }
+            return {};
+        }
+        if (header_end > max_header_bytes) {
+            return "header section exceeds 8192 bytes";
+        }
+        const auto length = content_length(buffer.substr(0, header_end));
+        if (const auto* error = std::get_if<std::string>(&length)) {
+            return *error;
+        }
+        const auto total = header_end + 4 + std::get<size_t>(length);
+        if (buffer.size() < total) {
+            return {};
+        }
+        batch.push_back({buffer.substr(header_end + 4, total - header_end - 4), false, {}});
+        buffer.erase(0, total);
+    }
+}
 void read_messages(Inbox& inbox) {
     try {
         std::string buffer;
@@ -76,31 +100,7 @@ void read_messages(Inbox& inbox) {
             }
             buffer.append(chunk.data(), count);
             std::vector<Frame> batch;
-            std::string fatal;
-            while (true) {
-                const auto header_end = buffer.find("\r\n\r\n");
-                if (header_end == std::string::npos) {
-                    if (buffer.size() > max_header_bytes) {
-                        fatal = "header section exceeds 8192 bytes";
-                    }
-                    break;
-                }
-                if (header_end > max_header_bytes) {
-                    fatal = "header section exceeds 8192 bytes";
-                    break;
-                }
-                const auto length = content_length(buffer.substr(0, header_end));
-                if (const auto* error = std::get_if<std::string>(&length)) {
-                    fatal = *error;
-                    break;
-                }
-                const auto total = header_end + 4 + std::get<size_t>(length);
-                if (buffer.size() < total) {
-                    break;
-                }
-                batch.push_back({buffer.substr(header_end + 4, total - header_end - 4), false, {}});
-                buffer.erase(0, total);
-            }
+            const auto fatal = take_frames(buffer, batch);
             if (!fatal.empty()) {
                 batch.push_back({{}, false, fatal});
                 inbox.push(std::move(batch));
@@ -118,14 +118,23 @@ void read_messages(Inbox& inbox) {
         }
     }
 }
+TransportHooks transport_hooks;
 void send(const Json& message) {
     const auto body = message.dump();
+    if (transport_hooks.output) {
+        transport_hooks.output(body);
+        return;
+    }
     const auto header = "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n";
     std::fwrite(header.data(), 1, header.size(), stdout);
     std::fwrite(body.data(), 1, body.size(), stdout);
     std::fflush(stdout);
 }
 void log(const std::string& message) {
+    if (transport_hooks.log) {
+        transport_hooks.log(message);
+        return;
+    }
     std::fprintf(stderr, "crux lsp: %s\n", message.c_str());
     std::fflush(stderr);
 }

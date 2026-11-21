@@ -229,13 +229,19 @@ target_compile_options(crux_codegen PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 add_executable(cruxc src/main.cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp")
 target_link_libraries(cruxc PRIVATE crux_frontend crux_codegen crux_runtime)
 target_compile_options(cruxc PRIVATE -Wall -Wextra -Wconversion -Wshadow)
-add_executable(crux src/project_main.cpp src/project.cpp src/format_main.cpp src/lsp_json.cpp
+# The crux tool minus its main(): the project driver, formatter and language server, shared
+# with the LSP fuzz harness (tests/fuzz/fuzz_lsp.cpp).
+add_library(crux_tool STATIC src/project.cpp src/format_main.cpp src/lsp_json.cpp
   src/lsp/diagnostics.cpp src/lsp/docs.cpp src/lsp/documents.cpp src/lsp/features_completion.cpp src/lsp/features_format.cpp
   src/lsp/features_navigation.cpp src/lsp/features_signature.cpp src/lsp/features_structure.cpp
   src/lsp/features_symbols.cpp src/lsp/interval_index.cpp src/lsp/positions.cpp src/lsp/protocol.cpp src/lsp/server.cpp
   src/lsp/text_scan.cpp src/lsp/transport.cpp src/lsp/worker.cpp src/lsp/features_workspace.cpp src/lsp/features_rename.cpp src/lsp/features_tokens.cpp src/lsp/features_hints.cpp src/lsp/features_actions.cpp src/lsp/features_hierarchy.cpp
   src/lsp/workspace.cpp)
-target_link_libraries(crux PRIVATE crux_frontend crux_noop)
+target_link_libraries(crux_tool PUBLIC crux_frontend crux_noop)
+target_include_directories(crux_tool SYSTEM PRIVATE third_party/tomlplusplus)
+target_compile_options(crux_tool PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+add_executable(crux src/project_main.cpp)
+target_link_libraries(crux PRIVATE crux_tool)
 target_include_directories(crux SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(crux PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 install(TARGETS cruxc crux RUNTIME DESTINATION bin)
@@ -283,6 +289,18 @@ if(BUILD_TESTING OR CRUX_FUZZ)
     add_test(NAME fuzz-replay-manifest COMMAND crux-fuzz-manifest
              "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/manifest")
     set_tests_properties(fuzz-replay-manifest PROPERTIES LABELS fast)
+  endif()
+  # Language server sessions (editor-tooling-r3.md R3c.8): raw framed streams and decoded edit /
+  # request sequences; the replay runs the committed corpus.
+  add_executable(crux-fuzz-lsp tests/fuzz/fuzz_lsp.cpp)
+  target_link_libraries(crux-fuzz-lsp PRIVATE crux_tool)
+  target_compile_options(crux-fuzz-lsp PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+  if(CRUX_FUZZ)
+    target_compile_definitions(crux-fuzz-lsp PRIVATE CRUX_LIBFUZZER)
+    target_link_options(crux-fuzz-lsp PRIVATE -fsanitize=fuzzer)
+  else()
+    add_test(NAME fuzz-replay-lsp COMMAND crux-fuzz-lsp "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/lsp")
+    set_tests_properties(fuzz-replay-lsp PROPERTIES LABELS fast TIMEOUT 300)
   endif()
   if(BUILD_TESTING AND NOT CRUX_FUZZ)
     # Harness self-test: a formatter self-check failure (E0902) must fail the replay.

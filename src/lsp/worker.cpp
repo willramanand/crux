@@ -2,6 +2,7 @@
 #include "worker.hpp"
 
 #include "stack.hpp"
+#include "transport.hpp"
 
 namespace crux::lsp {
 AnalysisWorker::AnalysisWorker(std::function<void()> done_hook) : finished(std::move(done_hook)) {
@@ -66,6 +67,9 @@ void AnalysisWorker::loop() {
             result.cancelled = true;
         } catch (const std::exception& error) {
             result.error = error.what();
+            if (transport_hooks.internal_error) {
+                transport_hooks.internal_error(result.error);
+            }
         } catch (...) {
             result.error = "unknown exception";
         }
