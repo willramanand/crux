@@ -143,12 +143,28 @@ std::optional<std::pair<Span, std::string>> Server::literal_site(Analysis& analy
         } else {
             const auto bytes =
                 decode_text(scratch, Token{at->text, {0, at->text.size()}, Token::Text});
-            // Long literals are cut (on a UTF-8 boundary) so the hover stays one short line.
+            // Long literals are cut (on a UTF-8 boundary, never inside an escape such as
+            // `\u{1F600}`) so the hover stays one short line.
             size_t cut = at->text.size();
             if (cut > 80) {
                 cut = 77;
                 while (cut > 0 && (static_cast<unsigned char>(at->text[cut]) & 0xc0) == 0x80) {
                     --cut;
+                }
+                for (size_t i = 0; i < cut; ++i) {
+                    if (at->text[i] != '\\') {
+                        continue;
+                    }
+                    size_t end = i + 2; // `\n`, `\\`, `\"` ...
+                    if (i + 1 < at->text.size() && at->text[i + 1] == 'u') {
+                        const auto close = at->text.find('}', i);
+                        end = close == std::string::npos ? at->text.size() : close + 1;
+                    }
+                    if (end > cut) {
+                        cut = i;
+                        break;
+                    }
+                    i = end - 1;
                 }
             }
             code = (cut < at->text.size() ? at->text.substr(0, cut) + "...\"" : at->text) +

@@ -4481,6 +4481,19 @@ class LspTests(unittest.TestCase):
         self.assertEqual(site['range']['end']['character']-site['range']['start']['character'],10)
         self.assertEqual(client.stop(),0)
 
+    def test_hover_long_text_literal_cut_before_escape(self):
+        # The 77-byte cut of a long literal must not split `\u{1F600}` (would show `\u{1F6...`).
+        literal='"'+'a'*72+'\\u{1F600}'+'b'*20+'"'
+        text='module main;\n\nfn main(): i32 {\n    let s = '+literal+';\n    return 0;\n}\n'
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        value=self.hover_at(client,main,text,'"aaa',inside=1)['contents']['value']
+        self.assertIn('"'+'a'*72+'..."',value)
+        self.assertNotIn('\\u{1F6',value)
+        self.assertEqual(client.stop(),0)
+
     def test_systems_hover_target_branches(self):
         text=('module main;\n@target::os("linux") fn pick(): i32 { return 1; }\n'
               '@target::os("windows") fn pick(): i32 { return 2; }\n'
