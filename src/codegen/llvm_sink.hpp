@@ -5,6 +5,7 @@
 #pragma once
 
 #include "codegen/llvm_api.hpp"
+#include "crux.hpp"
 #include "lowering/sink.hpp"
 #include "target.hpp"
 
@@ -80,7 +81,29 @@ class LlvmSink final : public lowering::Sink {
     void ret_void() override;
     void unreachable() override;
 
+    // Debug info (H1.1, D75). enable_debug() before lowering turns the hooks on: one compile unit
+    // per module (CodeView or DWARF 5 per target, D287 module flags), take() finalizes it.
+    void enable_debug(LoweringOptions::Debug level);
+    void debug_file(const std::string& directory, const std::string& file) override;
+    void debug_function(const std::string& name, const std::string& link_name,
+                        size_t line) override;
+    void location(size_t line, size_t column) override;
+    void scope_open(size_t line, size_t column) override;
+    void scope_close() override;
+
   private:
+    // The current position in the innermost scope, on the instruction builder (and the frame
+    // builder, whose slots take the function's declaration position).
+    void apply_location();
+    LLVMDIBuilderRef di = nullptr;
+    LLVMMetadataRef di_unit = nullptr, di_file = nullptr, di_subroutine = nullptr;
+    LLVMDWARFEmissionKind di_kind = LLVMDWARFEmissionLineTablesOnly;
+    std::map<std::pair<std::string, std::string>, LLVMMetadataRef> di_files;
+    // Subprogram, then the open lexical blocks; empty outside a function with debug info.
+    std::vector<LLVMMetadataRef> di_scopes;
+    LLVMMetadataRef frame_location = nullptr;
+    unsigned di_line = 0, di_column = 0;
+    bool codeview = false;
     // What a Ref points at (D27): the LLVM value, and the constant spelling TextSink's known_bool
     // reads (`true` / `1` -> true, `false` / `0` -> false). Recorded at creation, never read back
     // from the value: the IRBuilder folds constant operands, so a folded `icmp` is a ConstantInt

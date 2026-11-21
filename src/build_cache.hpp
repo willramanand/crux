@@ -52,8 +52,11 @@ struct CguKeyContext {
     bool optimize = false;
     bool trace_resources = false;
     bool emit_llvm = false;
+    // H1.1 (D76): `none` / `lines` / `full`, and the remap list as `from=to` lines.
+    std::string debug = "none";
+    std::string remap = {};
 };
-// One key per CGU of `cgus`, in CGU order: keyed BLAKE3 under `secret` of "crux-cgu-1", the
+// One key per CGU of `cgus`, in CGU order: keyed BLAKE3 under `secret` of "crux-cgu-2", the
 // context, and per unit the CGU lowers (one, or every unit for the whole-program CGU) its source
 // path, package id, runtime path, module name and source bytes plus the module name, package id
 // and deep interface hash of each direct import; then the entry flag, bucket and bucket count.

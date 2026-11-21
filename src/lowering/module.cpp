@@ -135,7 +135,15 @@ void Backend::run() {
         if (i == 0 || index != cgu.fns[i - 1].unit) {
             const auto& unit = *program.units[index];
             source = unit.source;
-            const auto& path = unit.runtime_path.empty() ? source->path : unit.runtime_path;
+            const auto path = remap_path(
+                unit.runtime_path.empty() ? source->path : unit.runtime_path, options.remap);
+            if (debug()) {
+                // File per module (H1.1): directory + name, both after remapping.
+                const auto slash = path.find_last_of("/\\");
+                sink.debug_file(slash == std::string::npos ? std::string(".")
+                                                           : path.substr(0, slash),
+                                slash == std::string::npos ? path : path.substr(slash + 1));
+            }
             // One unit per CGU (O0): `@.source`, whatever the unit's index in this program.
             source_global = module.global(
                 cgu.whole_program ? "@.source." + std::to_string(index) : std::string("@.source"),
@@ -208,6 +216,15 @@ IrCounts lower(const Program& program, const Partition& partition, size_t cgu,
 } // namespace crux::lowering
 
 namespace crux {
+std::string remap_path(const std::string& path,
+                       const std::vector<std::pair<std::string, std::string>>& remap) {
+    for (const auto& [from, to] : remap) {
+        if (!from.empty() && path.starts_with(from)) {
+            return to + path.substr(from.size());
+        }
+    }
+    return path;
+}
 std::string llvm_ir(const Program& program, const Partition& partition, size_t cgu,
                     const LoweringOptions& options) {
     lowering::IrTypes types;

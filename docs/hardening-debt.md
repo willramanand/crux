@@ -8,6 +8,14 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] all | G8 tidy, G7 perf-gate, G3 full ctest, G4 Linux, G10 TSan per step -> phase end only | gates.ps1 | fast mode
 - [ ] all | RED / mutant proofs for feature guards, seeded oracles, fuzz harnesses for new features | brief.md | fast mode
 
+- [ ] debug | H1.1 lldb break / panic-site check not run on WSL Linux (G4 not run in fast mode; Linux lldb-23 + DWARF 5 path untested) | tests/test_debugger.py lldb | H1.1
+- [ ] debug | G11 runs Windows `debugger-ext` only; Linux gdb case has no gate (D292) | scripts/gates.ps1 G11 | H1.1
+- [ ] debug | CU `isOptimized` always 0 (LoweringOptions has no O-level); set from --release | src/codegen/llvm_sink.cpp debug_file | H1.1
+- [ ] debug | `--emit-llvm` with debug != none writes TextSink text (no metadata), D75 wants the LLVM-printed module | src/main.cpp emit_llvm write | H1.1
+- [ ] debug | no-op context + `crux` forward of --debug / remap (D76 rest, D294) | src/noop.cpp, src/project_main.cpp | H1.1 -> H1.3
+- [ ] debug | drop helpers + `main` shim carry no subprogram / `!dbg` (plan: every instruction) | src/lowering/module.cpp emit_drop | H1.1
+- [ ] debug | RED for key field (lines build must not reuse none objects) not shown failing on old code (fast mode) | src/build_cache.cpp cgu_keys | H1.1
+
 ## Review carries
 - [ ] lsp | D277 `::` respelling skips loader-phase diagnostics (E0110 / E0112 paths) and warnings; a local / field named like a module or import alias (`d.n` with alias `d`) is respelled | src/checker.cpp spell_item_paths | R3d.2b
 - [ ] lsp | polish: inlay hints / borrow facts inside a function with a syntax error drop until it parses (other declarations hold; needs statement-level recovery or last-good per-declaration reuse) | src/lsp/documents.cpp, features_hints.cpp | R3d.7

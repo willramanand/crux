@@ -105,6 +105,19 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
     lldb cases (present both hosts) gate H1.1 in G2.
 - D291 (1): Linux supply = apt LLVM 23.1.6 (libLLVM.so.23.1), headers vendored from 23.1.1 @6dfe1677; same-major
     C ABI (loader accepts major 23). Every H1 entry below exported by both libs (checked). Alt: pin apt 23.1.1.
+- D292 (1, H1.0 review carry; amends D290): gdb / cdb cases (ctest label `debugger-ext`) never sit in G3 / G4
+    (both pass `-LE debugger-ext`) so a missing debugger cannot keep them red and hide other regressions; own
+    gate `gates.ps1 -Gates G11` = `ctest -L debugger-ext`, FAILS (install hint) when the debugger is missing.
+    lldb cases (present both hosts) are `fast` -> G2. G11 = Windows build dir only (cdb); the Linux gdb case is
+    registered in the Linux build but no gate runs it yet (debt). Alt: run G11 inside WSL too.
+- D293 (1): `LLVMDIBuilderCreateSubroutineType` bound in H1.1 (audit: H1.2): a DISubprogram needs a type
+    (CodeView reads it). H1.1 uses one empty `void ()` type per CU; H1.2 gives real signatures.
+- D294 (1): `--debug=none|lines|full` + `--remap-path-prefix=FROM=TO` are cruxc flags now, kept out of `help`
+    until H1.3 (internal; `crux` does not forward them yet). `full` = `lines` + Full emission kind until H1.2.
+    D76 in part: CGU key (`crux-cgu-2`, debug + remap fields) + link identity (`crux-link-2`, debug) done;
+    the input-manifest no-op is bypassed for debug / remap builds (frontend always runs) until H1.3 adds the
+    fields to the no-op context; `crux-cache-5` slot bump not needed (keys separate levels). Remap applies to
+    debug info and to the `@.source` panic path (like rustc).
 
 ## File map
 - New: `src/codegen/debug_info.{hpp,cpp}` (DIBuilder wrapper, type cache per CGU), `runtime/debug/crux.natvis`,
@@ -181,7 +194,19 @@ E0816. Timings / metadata.json additive fields, schemas kept. G5 refs: none for 
 Opus `builder`: 1, 2, 3, 5, 6, 7; Sonnet: 4. Reviewer high: 1, 2, 5, 6, 7; medium: 3, 4. One lane 1 -> 7.
 
 ## Notes (filled per step)
-- 1: PE layout result (D78). 4: A/B table. 5: captured link lines. 6: CFI measurement (D86), audit link.
+- 1 (`h1-1-lines`): Sink hooks `debug_file` / `debug_function` / `location` / `scope_open|close` (D75;
+  `debug_variable` = H1.2), called only when debug != none (G5 32/32 identical at none). LlvmSink: one DIBuilder
+  + CU per CGU (first file names it), file per unit (dir + basename after remap), subprogram per Crux fn
+  (name + link name), lexical block per `{}`; builder current location carries `!dbg` to every instruction:
+  statements + expressions (RAII restore after operands), `guard` = check branch + `crux_panic` call at the
+  failing site, block cleanup / defer at the closing brace, param stores + frame slots at the fn line. Drop
+  helpers + `main` shim: no subprogram (debugger steps over). Windows link adds `/DEBUG:GHASH /PDB:<out>.pdb
+  /PDBALTPATH:%_PDB%` (H1.3 records the PDB). Sink check strips DI + skips `!` lines. PE layout (D78): exe
+  `.text` differs none vs lines (213 bytes, rip-relative displacements into `.rdata`, which grows by the debug
+  directory) -> object-level only on Windows: CGU objects' `llvm-objdump -d` equal O0 + O2
+  (`tests/test_debugger.py code`). Tests: `debug-info-{code,remap,corpus,lldb}` (fast), `debug-info-cdb|gdb`
+  (debugger-ext, G11). Windows lldb needs a `python3.dll` (test puts an installed Python on PATH).
+- 4: A/B table. 5: captured link lines. 6: CFI measurement (D86), audit link.
 
 ## Feasibility audit (H1.0)
 Verified 2026-11-21 against real files, not docs: headers `C:\repos\llvm-cairn-23\llvm\include\llvm-c` (HEAD

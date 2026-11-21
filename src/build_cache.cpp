@@ -145,7 +145,7 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
         return *slot;
     };
     Hasher base(secret);
-    base.update("crux-cgu-1\n");
+    base.update("crux-cgu-2\n");
     field(base, context.build_id);
     field(base, context.llvm_identity);
     field(base, context.target_json);
@@ -153,6 +153,8 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
     field(base, context.optimize ? "O2" : "O0");
     field(base, context.trace_resources ? "trace=1" : "trace=0");
     field(base, context.emit_llvm ? "emit_llvm=1" : "emit_llvm=0");
+    field(base, "debug=" + context.debug);
+    field(base, context.remap);
     std::vector<Digest> keys;
     keys.reserve(cgus.cgus.size());
     for (const auto& cgu : cgus.cgus) {

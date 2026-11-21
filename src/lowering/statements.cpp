@@ -270,22 +270,36 @@ void Backend::statement(const Stmt& st) {
     }
     const auto mark = taken_scratch.size();
     const auto slot_mark = statement_slots.size();
+    const DebugRestore at(*this, st.span.start);
     lower_statement(st);
     release_scratch(mark);
     release_statement_slots(slot_mark);
 }
 void Backend::lower_statement(const Stmt& st) {
     switch (st.kind) {
-    case Stmt::Block:
+    case Stmt::Block: {
+        // H1.1: one lexical block per body; its cleanup / defer runs at the closing brace.
+        const bool scoped = debug() && st.span.end > st.span.start;
+        if (scoped) {
+            const auto [line, column] = source->position(st.span.start);
+            sink.scope_open(line, column);
+        }
         scopes.emplace_back();
         for (const auto& child : st.statements) {
             statement(*child);
         }
         if (!fn.ended()) {
+            if (scoped) {
+                locate_at(st.span.end - 1);
+            }
             cleanup_from(scopes.size() - 1);
         }
         scopes.pop_back();
+        if (scoped) {
+            sink.scope_close();
+        }
         break;
+    }
     case Stmt::Binding: {
         local_slot(st.symbol, st.type);
         const auto& local = locals.at(st.symbol);

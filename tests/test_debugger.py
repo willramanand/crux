@@ -1,0 +1,196 @@
+"""H1.1 debug-info checks (docs/architecture/debug-sanitizers.md step 1).
+
+  test_debugger.py CRUXC LLVM_BIN WORK MODE [DEBUGGER]
+
+MODE:
+  code      every CGU object's disassembly (all executable sections) is equal for --debug=none
+            and --debug=lines, O0 and O2 (D78: object level; the PE layout shifts .rdata).
+  corpus    every examples/*.cx builds at --debug=lines O0 + O2 under the sink check (LLVM verifier
+            with debug info).
+  remap     the same module built from two directories with --remap-path-prefix gives byte-equal
+            objects.
+  lldb | gdb | cdb
+            DEBUGGER (the tool path, or "" when CMake found none) breaks by file:line in
+            tests/debugger/lines.cx, `bt` shows the Crux caller line, and a break on crux_panic
+            shows the failing check's line. A missing debugger FAILS with an install hint (D77,
+            D290, D292), never skips.
+"""
+import glob
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SOURCE = HERE / "debugger" / "lines.cx"
+# lines.cx: twice's body, the call in the loop, the overflowing `+=`, the call to bump.
+TWICE_LINE, CALL_LINE, PANIC_LINE, BUMP_CALL_LINE = 4, 16, 9, 18
+INSTALL = {
+    "gdb": "install gdb (WSL / Linux: sudo apt install gdb)",
+    "cdb": "install the Windows SDK 'Debugging Tools for Windows' (cdb.exe)",
+    "lldb": "lldb ships with LLVM 23 (Win: <LLVM>/bin/lldb.exe, Linux: lldb-23)",
+}
+EXE = ".exe" if os.name == "nt" else ""
+
+
+def fail(message: str) -> int:
+    print(f"test_debugger: FAIL: {message}", file=sys.stderr)
+    return 1
+
+
+def build(cruxc: str, source: Path, output: Path, cache: Path, *flags: str) -> None:
+    result = subprocess.run([cruxc, "build", str(source), "-o", str(output), "--cache-root", str(cache), *flags],
+                            capture_output=True, text=True, timeout=300)
+    if result.returncode != 0:
+        raise RuntimeError(f"cruxc build {' '.join(flags)} failed: {result.stdout}{result.stderr}")
+
+
+def objects(cache: Path) -> list[Path]:
+    found = sorted(Path(p) for p in glob.glob(str(cache / "objects" / "**" / "*"), recursive=True)
+                   if Path(p).is_file())
+    if not found:
+        raise RuntimeError(f"no objects under {cache}")
+    return found
+
+
+def disassembly(llvm_bin: Path, obj: Path) -> str:
+    tool = llvm_bin / f"llvm-objdump{EXE}"
+    if not tool.exists():
+        tool = llvm_bin / f"llvm-objdump-23{EXE}"
+    text = subprocess.run([str(tool), "-d", str(obj)], capture_output=True, text=True, check=True).stdout
+    # The first lines name the file; the rest is every executable section, bytes + instructions.
+    return "\n".join(line for line in text.splitlines() if str(obj) not in line)
+
+
+def check_code(cruxc: str, llvm_bin: Path, work: Path) -> int:
+    failures = 0
+    for level in ("", "--release"):
+        sets = {}
+        for debug in ("none", "lines"):
+            cache = work / f"code-{debug}{level}"
+            shutil.rmtree(cache, ignore_errors=True)
+            flags = [f"--debug={debug}"] + ([level] if level else [])
+            build(cruxc, SOURCE, work / f"code-{debug}{EXE}", cache, *flags)
+            sets[debug] = sorted(disassembly(llvm_bin, obj) for obj in objects(cache))
+        name = "O2" if level else "O0"
+        if sets["none"] != sets["lines"]:
+            failures += fail(f"{name}: executable sections differ between --debug=none and --debug=lines")
+        elif not any(sets["none"]):
+            failures += fail(f"{name}: no disassembly")
+        else:
+            print(f"code {name}: {len(sets['none'])} objects, code equal none vs lines")
+    return failures
+
+
+def check_remap(cruxc: str, work: Path) -> int:
+    digests = []
+    for side in ("a", "b"):
+        root = work / f"remap-{side}"
+        shutil.rmtree(root, ignore_errors=True)
+        root.mkdir(parents=True)
+        shutil.copyfile(SOURCE, root / "lines.cx")
+        build(cruxc, root / "lines.cx", root / f"lines{EXE}", root / "cache", "--debug=lines",
+              f"--remap-path-prefix={root}=/src")
+        digests.append(sorted(hashlib.sha256(obj.read_bytes()).hexdigest() for obj in objects(root / "cache")))
+    if digests[0] != digests[1]:
+        return fail("objects differ between build directories under --remap-path-prefix")
+    print(f"remap: {len(digests[0])} objects byte-equal across directories")
+    return 0
+
+
+def check_corpus(cruxc: str, work: Path) -> int:
+    # Every examples/*.cx at --debug=lines, O0 + O2, with the sink check on: the driver's LLVM
+    # verifier (debug info included) must accept each module, and the stripped module must still
+    # equal the TextSink text.
+    failures = built = 0
+    environment = dict(os.environ, CRUX_INTERNAL_SINK_CHECK="1")
+    for source in sorted((HERE.parent / "examples").glob("*.cx")):
+        for level in ([], ["--release"]):
+            result = subprocess.run([cruxc, "build", str(source), "-o", str(work / f"corpus{EXE}"), "--cache-root",
+                                     str(work / "corpus-cache"), "--debug=lines", *level],
+                                    capture_output=True, text=True, timeout=300, env=environment)
+            output = result.stdout + result.stderr
+            # Examples that are meant to be rejected fail in the checker (E0xxx), never in codegen.
+            if result.returncode != 0 and ("E9" in output or "sink" in output.lower()):
+                failures += fail(f"{source.name} {level}: {output[-2000:]}")
+            built += result.returncode == 0
+    print(f"corpus: {built} debug builds verified")
+    return failures if built else fail("corpus: nothing built")
+
+
+def lldb_environment() -> dict:
+    environment = dict(os.environ)
+    if os.name != "nt":
+        return environment
+    # Windows lldb.exe loads python3.dll at start: find one and its home.
+    # Store Python (WindowsApps) has one lldb may not load (access denied): installed ones first.
+    candidates = []
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        candidates += sorted(Path(local, "Programs", "Python").glob("Python3*"), reverse=True)
+    candidates += [Path(sys.executable).parent, Path(sys.base_prefix)]
+    for directory in candidates:
+        if "WindowsApps" not in str(directory) and (directory / "python3.dll").exists():
+            environment["PATH"] = str(directory) + os.pathsep + environment.get("PATH", "")
+            environment["PYTHONHOME"] = str(directory)
+            break
+    return environment
+
+
+def session(kind: str, debugger: str, exe: Path, breakpoint: str) -> list[str]:
+    if kind == "lldb":
+        return [debugger, "-b", "-o", f"b {breakpoint}", "-o", "run", "-o", "bt", "-o", "kill", str(exe)]
+    if kind == "gdb":
+        return [debugger, "-batch", "-ex", f"break {breakpoint}", "-ex", "run", "-ex", "bt", str(exe)]
+    # cdb: a source-line breakpoint is `bp `file:line``; a symbol one is `bp module!name`.
+    target = f"`{breakpoint}`" if ":" in breakpoint else f"{exe.stem}!{breakpoint}"
+    return [debugger, "-lines", "-c", f"bp {target}; g; k; q", str(exe)]
+
+
+def check_debugger(kind: str, debugger: str, cruxc: str, work: Path) -> int:
+    if not debugger or not Path(debugger).exists() and shutil.which(debugger) is None:
+        return fail(f"{kind} not found: {INSTALL[kind]}")
+    exe = work / f"lines-{kind}{EXE}"
+    build(cruxc, SOURCE, exe, work / f"cache-{kind}", "--debug=lines")
+    environment = lldb_environment() if kind == "lldb" else dict(os.environ)
+    failures = 0
+    cases = [
+        (f"lines.cx:{TWICE_LINE}", [f"lines.cx:{TWICE_LINE}", f"lines.cx:{CALL_LINE}"]),
+        ("crux_panic", [f"lines.cx:{PANIC_LINE}", f"lines.cx:{BUMP_CALL_LINE}"]),
+    ]
+    for breakpoint, expected in cases:
+        result = subprocess.run(session(kind, debugger, exe, breakpoint), capture_output=True, text=True,
+                                timeout=180, env=environment, stdin=subprocess.DEVNULL)
+        output = result.stdout + result.stderr
+        if kind == "cdb":
+            # cdb prints `lines.cx @ 9` style frames.
+            expected = [e.replace(".cx:", ".cx @ ") for e in expected]
+        missing = [e for e in expected if e not in output]
+        if missing:
+            failures += fail(f"{kind} break {breakpoint}: missing {missing} in:\n{output[-3000:]}")
+        else:
+            print(f"{kind} break {breakpoint}: frames {expected}")
+    return failures
+
+
+def main() -> int:
+    if len(sys.argv) < 5:
+        print(__doc__, file=sys.stderr)
+        return 2
+    cruxc, llvm_bin, work, mode = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
+    work.mkdir(parents=True, exist_ok=True)
+    if mode == "code":
+        return check_code(cruxc, llvm_bin, work)
+    if mode == "remap":
+        return check_remap(cruxc, work)
+    if mode == "corpus":
+        return check_corpus(cruxc, work)
+    if mode in INSTALL:
+        return check_debugger(mode, sys.argv[5] if len(sys.argv) > 5 else "", cruxc, work)
+    return fail(f"unknown mode {mode}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

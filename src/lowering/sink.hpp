@@ -89,6 +89,20 @@ class Sink {
     virtual void ret(IrType type, Ref value) = 0;
     virtual void ret_void() = 0;
     virtual void unreachable() = 0;
+
+    // Debug info (H1.1, D75): called only when LoweringOptions::debug != None, so a debug-off
+    // build makes no call; the default ignores them (TextSink prints no metadata).
+    // The unit the functions that follow belong to: `directory` + `file` after remapping.
+    virtual void debug_file(const std::string& /*directory*/, const std::string& /*file*/) {}
+    // The function define() just started is `name` (`link_name` in the object) declared at
+    // `line` (its subprogram).
+    virtual void debug_function(const std::string& /*name*/, const std::string& /*link_name*/,
+                                size_t /*line*/) {}
+    // The source position the instructions that follow come from (1-based line and column).
+    virtual void location(size_t /*line*/, size_t /*column*/) {}
+    // A lexical block (a `{ ... }` body) opens at line / column, or the innermost one closes.
+    virtual void scope_open(size_t /*line*/, size_t /*column*/) {}
+    virtual void scope_close() {}
 };
 
 // The textual IR, byte for byte what lowering printed before the Sink existed. A Ref points at

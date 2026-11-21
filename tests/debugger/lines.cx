@@ -1,0 +1,19 @@
+module lines;
+
+fn twice(value: i32): i32 {
+    return value * 2;
+}
+
+fn bump(value: i32): i32 {
+    var big = 2147483600;
+    big += value;
+    return big;
+}
+
+fn main(): i32 {
+    var total = 0;
+    for (var i = 0; i < 3; i += 1) {
+        total += twice(i);
+    }
+    return bump(total + 100);
+}

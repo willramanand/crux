@@ -110,7 +110,8 @@ std::string response_file_argument(std::string_view argument) {
 }
 
 std::vector<std::string> link_command(const std::vector<std::string>& objects,
-                                      const fs::path& output, const fs::path& response_file) {
+                                      const fs::path& output, const fs::path& response_file,
+                                      const std::vector<std::string>& extra) {
     static const char* const captured[] = {CRUX_LINK_ARGUMENTS nullptr};
     const std::string_view input = CRUX_LINK_INPUT_PLACEHOLDER,
                            placeholder = CRUX_LINK_OUTPUT_PLACEHOLDER;
@@ -127,6 +128,7 @@ std::vector<std::string> link_command(const std::vector<std::string>& objects,
             arguments.emplace_back(argument);
         }
     }
+    arguments.insert(arguments.end(), extra.begin(), extra.end());
     // The joined length as the command line holds it: each argument quoted, space-separated
     // (the response file's newline separators count the same).
     std::string listed;

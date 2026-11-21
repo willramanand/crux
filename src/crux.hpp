@@ -1101,7 +1101,16 @@ struct LoweringOptions {
     // error ("Cannot select"; CRUX_INTERNAL_IR_FAULT=llvm-fatal, D24). Set by the driver for the
     // one CGU the fault goes to (the entry CGU, or CRUX_INTERNAL_IR_FAULT_CGU's index).
     bool fatal_fault = false;
+    // H1.1 (debug-sanitizers.md step 1): `--debug=lines|full` builds line tables + scopes (full
+    // adds types + variables at H1.2); none = no debug call at all, IR byte-identical.
+    enum class Debug { None, Lines, Full } debug = Debug::None;
+    // `--remap-path-prefix=<from>=<to>`, in command order: the first matching prefix of a source
+    // path is replaced in debug info and in panic source paths.
+    std::vector<std::pair<std::string, std::string>> remap = {};
 };
+// `path` with the first `remap` prefix that matches replaced (or unchanged).
+std::string remap_path(const std::string& path,
+                       const std::vector<std::pair<std::string, std::string>>& remap);
 struct Partition;
 // The textual IR of CGU `cgu` of `partition` (codegen/cgu.hpp): what --emit-llvm writes as
 // `ir/<cgu>.ll` and the sink check compares with the module LLVM built.

@@ -17,9 +17,11 @@ namespace crux {
 // is written to `response_file` instead, one quoted argument per line, and the command becomes
 // linker + `@response_file`. The caller owns `response_file`'s directory: cruxc passes its
 // private, link-checked staging directory, written under the output lock.
+// `extra` is appended after the captured arguments (H1.1: the debug link options).
 std::vector<std::string> link_command(const std::vector<std::string>& objects,
                                       const std::filesystem::path& output,
-                                      const std::filesystem::path& response_file);
+                                      const std::filesystem::path& response_file,
+                                      const std::vector<std::string>& extra = {});
 // 30000 (headroom under Windows' 32767); test-only CRUX_INTERNAL_LINK_RSP_THRESHOLD=N
 // overrides it (0 = always use a response file).
 std::size_t link_response_threshold();

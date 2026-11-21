@@ -106,6 +106,35 @@ class Backend {
     void begin(const std::string& name);
     void jump(const std::string& target);
     void guard(const Value& failure, const std::string& category, Span span);
+    // Debug info (H1.1): the instructions that follow come from the byte `at`; a no-op when
+    // debug is off. Returns the position it replaced (restore with locate()).
+    std::pair<size_t, size_t> locate_at(size_t at);
+    void locate(std::pair<size_t, size_t> position);
+    bool debug() const {
+        return options.debug != LoweringOptions::Debug::None;
+    }
+    // The current debug position (0, 0 = none yet in this function).
+    std::pair<size_t, size_t> debug_position{0, 0};
+    // Restores the enclosing position when an expression's lowering returns, so an operation
+    // after its operands carries its own position, not its last operand's.
+    struct DebugRestore {
+        Backend& backend;
+        std::pair<size_t, size_t> saved;
+        bool active;
+        DebugRestore(Backend& b, size_t at)
+            : backend(b), saved(b.debug_position), active(b.debug()) {
+            if (active) {
+                b.locate_at(at);
+            }
+        }
+        ~DebugRestore() {
+            if (active) {
+                backend.locate(saved);
+            }
+        }
+        DebugRestore(const DebugRestore&) = delete;
+        DebugRestore& operator=(const DebugRestore&) = delete;
+    };
     void copy(const Addr& dest, const Addr& from);
     void zero(const Addr& dest);
     void transfer(const Addr& dest, const Addr& from, const Type& type);

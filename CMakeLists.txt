@@ -368,6 +368,27 @@ if(BUILD_TESTING)
   target_compile_options(crux-layout-probe PRIVATE -Wall -Wextra -Wconversion -Wshadow)
   add_test(NAME layout-vs-llvm COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_layout.py"
     "$<TARGET_FILE:crux-layout-probe>" "${CRUX_CLANG}" "${CMAKE_CURRENT_BINARY_DIR}/test-layout-work")
+  # H1.1 debug info (tests/test_debugger.py): code equal none vs lines, remap, lldb in fast;
+  # gdb / cdb under label debugger-ext (D292: gates.ps1 G11, excluded from G3 / G4; missing = FAIL).
+  get_filename_component(CRUX_DEBUG_LLVM_BIN "${CRUX_CLANG}" DIRECTORY)
+  find_program(CRUX_LLDB NAMES lldb-23 lldb HINTS "${CRUX_DEBUG_LLVM_BIN}")
+  foreach(mode code remap corpus lldb)
+    add_test(NAME debug-info-${mode} COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_debugger.py"
+      "$<TARGET_FILE:cruxc>" "${CRUX_DEBUG_LLVM_BIN}" "${CMAKE_CURRENT_BINARY_DIR}/test-debug-${mode}" ${mode} "${CRUX_LLDB}")
+    set_tests_properties(debug-info-${mode} PROPERTIES LABELS fast TIMEOUT 300)
+  endforeach()
+  if(WIN32)
+    find_program(CRUX_CDB NAMES cdb HINTS "C:/Program Files (x86)/Windows Kits/10/Debuggers/x64")
+    set(CRUX_EXT_DEBUGGER cdb)
+    set(CRUX_EXT_DEBUGGER_PATH "${CRUX_CDB}")
+  else()
+    find_program(CRUX_GDB NAMES gdb)
+    set(CRUX_EXT_DEBUGGER gdb)
+    set(CRUX_EXT_DEBUGGER_PATH "${CRUX_GDB}")
+  endif()
+  add_test(NAME debug-info-${CRUX_EXT_DEBUGGER} COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_debugger.py"
+    "$<TARGET_FILE:cruxc>" "${CRUX_DEBUG_LLVM_BIN}" "${CMAKE_CURRENT_BINARY_DIR}/test-debug-ext" ${CRUX_EXT_DEBUGGER} "${CRUX_EXT_DEBUGGER_PATH}")
+  set_tests_properties(debug-info-${CRUX_EXT_DEBUGGER} PROPERTIES LABELS debugger-ext TIMEOUT 300)
   add_executable(crux-ir-failure-tests tests/ir_failure.cpp)
   target_link_libraries(crux-ir-failure-tests PRIVATE crux_frontend)
   target_compile_options(crux-ir-failure-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)

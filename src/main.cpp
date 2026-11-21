@@ -313,6 +313,8 @@ static int run_compiler(int argc, char** argv) {
     std::string active;
     // -j: codegen worker threads (D37); 0 = default_workers (one per hardware thread).
     size_t jobs = 0;
+    auto debug_level = LoweringOptions::Debug::None;
+    std::vector<std::pair<std::string, std::string>> remap;
     // Detect JSON preference even if an earlier argument is invalid.
     for (int i = 2; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--format" && std::string(argv[i + 1]) == "json") {
@@ -352,6 +354,25 @@ static int run_compiler(int argc, char** argv) {
                 trace_resources = true;
             } else if (arg == "--emit-llvm") {
                 emit_llvm = true;
+            } else if (arg.starts_with("--debug=")) {
+                // H1.1 internal flag (D294): not in help until H1.3 adds the manifest setting.
+                const auto level = arg.substr(8);
+                if (level == "none") {
+                    debug_level = LoweringOptions::Debug::None;
+                } else if (level == "lines") {
+                    debug_level = LoweringOptions::Debug::Lines;
+                } else if (level == "full") {
+                    debug_level = LoweringOptions::Debug::Full;
+                } else {
+                    source.fail("E0005", "--debug must be none, lines or full", {0, 0});
+                }
+            } else if (arg.starts_with("--remap-path-prefix=")) {
+                const auto pair = arg.substr(20);
+                const auto split = pair.find('=');
+                if (split == std::string::npos || split == 0) {
+                    source.fail("E0005", "--remap-path-prefix takes FROM=TO", {0, 0});
+                }
+                remap.emplace_back(pair.substr(0, split), pair.substr(split + 1));
             } else if (arg == "-o" || arg == "--output") {
                 output = value();
             } else if (arg == "--timings") {
@@ -489,6 +510,13 @@ static int run_compiler(int argc, char** argv) {
             module_root = fs::path(source.path).parent_path();
         }
         const std::string option = release ? "-O2" : "-O0";
+        const std::string debug_name = debug_level == LoweringOptions::Debug::Full    ? "full"
+                                       : debug_level == LoweringOptions::Debug::Lines ? "lines"
+                                                                                      : "none";
+        std::string remap_text;
+        for (const auto& [from, to] : remap) {
+            remap_text += from + "=" + to + "\n";
+        }
         const auto fault = ir_fault(environment_value("CRUX_INTERNAL_IR_FAULT"));
         std::string llvm_identity, toolchain, runtime_context, link_identity;
         const std::string compiler_identity = CRUX_BUILD_ID;
@@ -511,8 +539,9 @@ static int run_compiler(int argc, char** argv) {
             // ignored).
             runtime_context = "crux-runtime-4\n" + fingerprint(runtime_bytes);
             // What the executable is linked with besides the CGU objects (D40 executable record).
-            link_identity = "crux-link-1\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
-                            runtime_context;
+            // H1.1 (D76): the debug level shapes the link (Windows /DEBUG + PDB).
+            link_identity = "crux-link-2\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
+                            runtime_context + "\ndebug=" + debug_name;
         }
         const auto slot_for = [&](const fs::path& destination) {
             return cache_slot(source.path, destination, release, trace_resources);
@@ -536,10 +565,13 @@ static int run_compiler(int argc, char** argv) {
         request.borrow_work_scale = borrow_work_scale();
         const auto request_slot = slot_for(request.requested_output);
         const auto input_manifest_file = noop_manifest_file(request);
+        // D294: the input-manifest no-op does not know debug / remap yet (H1.3, D76): such
+        // builds always run the frontend (the CGU keys + link identity still reuse objects).
+        const bool debug_or_remap = debug_level != LoweringOptions::Debug::None || !remap.empty();
         std::optional<BoundedRead> entry_read; // the fast path's read, reused by the frontend
         // --emit-llvm builds never use the store (D59), nor this; the rest is noop_allowed.
-        const bool input_fast_path =
-            command != "check" && !emit_llvm && fault == IrFault::None && noop_allowed(request);
+        const bool input_fast_path = command != "check" && !emit_llvm && !debug_or_remap &&
+                                     fault == IrFault::None && noop_allowed(request);
         const auto input_hit =
             input_fast_path ? check_noop(request, timings, secret_value, entry_read) : std::nullopt;
         if (input_hit) {
@@ -792,7 +824,7 @@ static int run_compiler(int argc, char** argv) {
         const bool hit = timings.measure("artifact_validation", [&] {
             keys = cgu_keys(secret,
                             {compiler_identity, llvm_identity, target_description_json(*selected),
-                             triple, release, trace_resources, emit_llvm},
+                             triple, release, trace_resources, emit_llvm, debug_name, remap_text},
                             program, cgus, &timings.counters.bytes_hashed);
             if (use_store) {
                 manifest = read_manifest(secret, manifest_file, manifest_read_entries(cgu_count));
@@ -840,9 +872,13 @@ static int run_compiler(int argc, char** argv) {
             const RemoveOnExit staged_output(output.parent_path() /
                                              ("." + output.stem().string() + ".crux-staged-" +
                                               unique_suffix() + output.extension().string()));
-            const LoweringOptions lowering_options{
-                trace_resources, fault == IrFault::Type, fault == IrFault::Width,
-                fault == IrFault::Verify, llvm_fatal_fault(fault)};
+            const LoweringOptions lowering_options{trace_resources,
+                                                   fault == IrFault::Type,
+                                                   fault == IrFault::Width,
+                                                   fault == IrFault::Verify,
+                                                   llvm_fatal_fault(fault),
+                                                   debug_level,
+                                                   remap};
             const bool check_sinks_enabled =
                 environment_value("CRUX_INTERNAL_SINK_CHECK") == std::optional<std::string>("1");
             // A module LLVM rejects is a compiler bug (E9000): reported with a bounded excerpt,
@@ -1109,8 +1145,17 @@ static int run_compiler(int argc, char** argv) {
             link_inputs.push_back(staged_runtime.string());
             // Over ~300 objects the line can pass Windows' 32767-character limit: link_command
             // then moves it to a response file in staging (link-checked, under the output lock).
-            const auto link_args =
-                link_command(link_inputs, staged_output.path, staging.path / "link.rsp");
+            // H1.1: a debug build on Windows links its CodeView into `<output>.pdb` (ELF keeps
+            // DWARF in the executable). H1.3 makes the PDB a recorded product (D76).
+            std::vector<std::string> link_extra;
+            if (debug_level != LoweringOptions::Debug::None &&
+                std::string_view(selected->os) == "windows") {
+                auto pdb = output;
+                pdb.replace_extension(".pdb");
+                link_extra = {"/DEBUG:GHASH", "/PDB:" + pdb.string(), "/PDBALTPATH:%_PDB%"};
+            }
+            const auto link_args = link_command(link_inputs, staged_output.path,
+                                                staging.path / "link.rsp", link_extra);
             ++timings.counters.processes_spawned;
             status = timings.measure("link", [&] { return process(link_args); });
             if (status) {

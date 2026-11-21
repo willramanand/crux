@@ -29,6 +29,7 @@ std::string slot(int id) {
 // Sink that builds LLVM values would hand it another function's alloca).
 void Backend::close_function() {
     fn.close();
+    debug_position = {0, 0};
     spare_scratch.clear();
     taken_scratch.clear();
     statement_slots.clear();
@@ -55,8 +56,24 @@ static const char* panic_text(const std::string& category) {
     }
     return found->second;
 }
+std::pair<size_t, size_t> Backend::locate_at(size_t at) {
+    const auto saved = debug_position;
+    if (debug()) {
+        locate(source->position(at));
+    }
+    return saved;
+}
+void Backend::locate(std::pair<size_t, size_t> position) {
+    if (!debug() || position == debug_position || position.first == 0) {
+        return;
+    }
+    debug_position = position;
+    sink.location(position.first, position.second);
+}
 void Backend::guard(const Value& failure, const std::string& category, Span span) {
     auto [ln, col] = source->position(span.start);
+    // The check and its crux_panic call carry the failing site (H1.1).
+    const DebugRestore at(*this, span.start);
     auto found = panic_messages.find(category);
     if (found == panic_messages.end()) {
         const std::string message = category + ": " + panic_text(category);

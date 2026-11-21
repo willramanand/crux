@@ -88,7 +88,9 @@ Entities entities(const std::string& printed) {
             in_function = line != "}";
             continue;
         }
-        if (line.empty() || line[0] == ';' || line.rfind("source_filename", 0) == 0) {
+        // `!` lines: metadata TextSink never prints (the debug module flags the strip keeps, D75).
+        if (line.empty() || line[0] == ';' || line[0] == '!' ||
+            line.rfind("source_filename", 0) == 0) {
             continue;
         }
         if (line.rfind("attributes #", 0) == 0) {
@@ -202,6 +204,10 @@ std::string check_sinks(const Program& program, const Partition& partition, size
     };
     Owned owned(api);
     owned.module = lower_to_llvm(program, partition, cgu, options, owned.context, true);
+    if (options.debug != LoweringOptions::Debug::None) {
+        // D75: TextSink prints no metadata; compare the instructions without it.
+        api.LLVMStripModuleDebugInfo(owned.module);
+    }
     return sink_mismatch(api, text, owned.module);
 }
 

@@ -97,6 +97,11 @@ void Backend::begin_function(const Function& f) {
     }
     const auto& callee = module.callee(f.link_name);
     fn.define(linkage(f), callee, parameters, attributes);
+    if (debug()) {
+        // Before the parameter stores, so they carry the declaration's position (H1.1).
+        sink.debug_function(f.name, f.link_name, source->position(f.span.start).first);
+        locate_at(f.span.start);
+    }
     result_slot = {};
     result_indirect = result == Passing::Indirect;
     if (result_indirect) {

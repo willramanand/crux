@@ -137,6 +137,7 @@ LLVMOpcode opcode(lowering::CastOp op) {
 LlvmSink::LlvmSink(const LlvmApi& llvm, LLVMContextRef llvm_context, const std::string& name,
                    const TargetDescription& target, bool keep_value_names)
     : api(llvm), context(llvm_context), keep_names(keep_value_names) {
+    codeview = std::string_view(target.os) == "windows";
     if (!keep_names) {
         api.LLVMContextSetDiscardValueNames(context, 1);
     }
@@ -166,6 +167,9 @@ LlvmSink::LlvmSink(const LlvmApi& llvm, LLVMContextRef llvm_context, const std::
 }
 LlvmSink::~LlvmSink() {
     adopt_unbegun();
+    if (di) {
+        api.LLVMDisposeDIBuilder(di);
+    }
     api.LLVMDisposeBuilder(frame_builder);
     api.LLVMDisposeBuilder(builder);
     if (module) {
@@ -173,6 +177,11 @@ LlvmSink::~LlvmSink() {
     }
 }
 LLVMModuleRef LlvmSink::take() {
+    if (di) {
+        api.LLVMDIBuilderFinalize(di);
+        api.LLVMDisposeDIBuilder(di);
+        di = nullptr;
+    }
     auto* built = module;
     module = nullptr;
     return built;
@@ -409,7 +418,94 @@ void LlvmSink::declare_external(const lowering::Callee& callee) {
     // Hidden implies dso_local (GlobalValue::isImplicitDSOLocal): a direct call, never the GOT.
     api.LLVMSetVisibility(function(callee), LLVMHiddenVisibility);
 }
+void LlvmSink::enable_debug(LoweringOptions::Debug level) {
+    if (level == LoweringOptions::Debug::None) {
+        return;
+    }
+    // Lines and full share line tables until H1.2 adds types + variables (full = Full kind).
+    di_kind = level == LoweringOptions::Debug::Full ? LLVMDWARFEmissionFull
+                                                    : LLVMDWARFEmissionLineTablesOnly;
+    di = api.LLVMCreateDIBuilder(module);
+    auto* i32 = api.LLVMIntTypeInContext(context, 32);
+    const auto flag = [&](const char* key, unsigned long long value) {
+        api.LLVMAddModuleFlag(module, LLVMModuleFlagBehaviorWarning, key, std::strlen(key),
+                              api.LLVMValueAsMetadata(api.LLVMConstInt(i32, value, 0)));
+    };
+    // D287: clang's flags, all Warning (the C enum has no Max; cruxc never IR-links).
+    if (codeview) {
+        flag("CodeView", 1);
+        flag("CodeViewGHash", 1);
+    } else {
+        flag("Dwarf Version", 5);
+    }
+    flag("Debug Info Version", api.LLVMDebugMetadataVersion());
+}
+void LlvmSink::debug_file(const std::string& directory, const std::string& file) {
+    if (!di) {
+        return;
+    }
+    auto& found = di_files[{directory, file}];
+    if (!found) {
+        found = api.LLVMDIBuilderCreateFile(di, file.data(), file.size(), directory.data(),
+                                            directory.size());
+    }
+    di_file = found;
+    if (!di_unit) {
+        // One compile unit per module (CGU), named after its first file.
+        static constexpr std::string_view producer = "cruxc";
+        di_unit = api.LLVMDIBuilderCreateCompileUnit(di, LLVMDWARFSourceLanguageC11, di_file,
+                                                     producer.data(), producer.size(), 0, "", 0, 0,
+                                                     "", 0, di_kind, 0, 0, 0, "", 0, "", 0);
+        di_subroutine =
+            api.LLVMDIBuilderCreateSubroutineType(di, di_file, nullptr, 0, LLVMDIFlagZero);
+    }
+}
+void LlvmSink::debug_function(const std::string& name, const std::string& link_name, size_t line) {
+    if (!di || !di_file || !current) {
+        return;
+    }
+    const auto at = static_cast<unsigned>(line);
+    auto* subprogram = api.LLVMDIBuilderCreateFunction(
+        di, di_file, name.data(), name.size(), link_name.data(), link_name.size(), di_file, at,
+        di_subroutine, 0, 1, at, LLVMDIFlagPrototyped, 0);
+    api.LLVMSetSubprogram(current, subprogram);
+    di_scopes.assign(1, subprogram);
+    frame_location = api.LLVMDIBuilderCreateDebugLocation(context, at, 0, subprogram, nullptr);
+    api.LLVMSetCurrentDebugLocation2(frame_builder, frame_location);
+    location(line, 1);
+}
+void LlvmSink::apply_location() {
+    if (di_scopes.empty() || di_line == 0) {
+        return;
+    }
+    api.LLVMSetCurrentDebugLocation2(
+        builder, api.LLVMDIBuilderCreateDebugLocation(context, di_line, di_column, di_scopes.back(),
+                                                      nullptr));
+}
+void LlvmSink::location(size_t line, size_t column) {
+    di_line = static_cast<unsigned>(line);
+    di_column = static_cast<unsigned>(column);
+    apply_location();
+}
+void LlvmSink::scope_open(size_t line, size_t column) {
+    if (di_scopes.empty()) {
+        return;
+    }
+    di_scopes.push_back(api.LLVMDIBuilderCreateLexicalBlock(
+        di, di_scopes.back(), di_file, static_cast<unsigned>(line), static_cast<unsigned>(column)));
+    apply_location();
+}
+void LlvmSink::scope_close() {
+    if (di_scopes.size() > 1) {
+        di_scopes.pop_back();
+        apply_location();
+    }
+}
 void LlvmSink::entry_point(const lowering::Callee& main) {
+    if (di) {
+        di_scopes.clear();
+        api.LLVMSetCurrentDebugLocation2(builder, nullptr);
+    }
     auto* i32 = api.LLVMIntTypeInContext(context, 32);
     auto* entry_function =
         api.LLVMAddFunction(module, "main", api.LLVMFunctionType(i32, nullptr, 0, 0));
@@ -427,6 +523,15 @@ void LlvmSink::define(const std::string& linkage, const lowering::Callee& callee
                       const std::vector<lowering::Parameter>& parameter_list,
                       const lowering::Attributes& attributes) {
     current = function(callee);
+    if (di) {
+        // A function without debug_function() (drop helper, fault) has no subprogram: no
+        // position of another function may reach it.
+        di_scopes.clear();
+        frame_location = nullptr;
+        di_line = di_column = 0;
+        api.LLVMSetCurrentDebugLocation2(builder, nullptr);
+        api.LLVMSetCurrentDebugLocation2(frame_builder, nullptr);
+    }
     if (linkage == "internal") {
         api.LLVMSetLinkage(current, LLVMInternalLinkage);
     } else if (linkage == "private") {
@@ -528,6 +633,10 @@ void LlvmSink::position_frame() {
         api.LLVMPositionBuilderBefore(frame_builder, next);
     } else {
         api.LLVMPositionBuilderAtEnd(frame_builder, entry);
+    }
+    if (di) {
+        // Positioning before an instruction takes its location; slots keep the declaration's.
+        api.LLVMSetCurrentDebugLocation2(frame_builder, frame_location);
     }
 }
 Ref LlvmSink::frame_alloca(const std::string& slot, IrType ir) {
@@ -671,6 +780,7 @@ LLVMModuleRef lower_to_llvm(const Program& program, const Partition& partition, 
                             lowering::IrCounts* counts) {
     lowering::IrTypes types;
     LlvmSink sink(llvm_api(), context, "crux", *program.target, keep_names);
+    sink.enable_debug(options.debug);
     const auto emitted = lowering::lower(program, partition, cgu, options, types, sink);
     if (counts) {
         *counts = emitted;

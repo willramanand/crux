@@ -236,6 +236,7 @@ Addr Backend::field(const Expr& e) {
 }
 // Writes `e`'s value into `dest`, which nothing else can reach until the consumer marks it live.
 void Backend::into(const Expr& e, const Addr& dest) {
+    const DebugRestore at(*this, e.span.start);
     if (!memory(e.type)) {
         fn.store(expression(e), dest);
     } else if (e.is_place || e.type.needs_cleanup()) {
@@ -434,6 +435,7 @@ Value Backend::expression(const Expr& e) {
     if (memory(e.type)) {
         throw std::logic_error("internal error: memory value lowered as an SSA value");
     }
+    const DebugRestore at(*this, e.span.start);
     // Claim the owned slot before the operands so slot numbering stays pre-order.
     const bool owned = e.kind != Expr::Temporary && e.type.needs_cleanup() && !e.is_place;
     const ResourceSlot* resource = owned ? &owned_temporary(e) : nullptr;
