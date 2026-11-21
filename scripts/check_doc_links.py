@@ -23,6 +23,10 @@ TICKED = re.compile(r"`(docs/[^`\s]+)`")
 # root or anywhere under docs/ (archive + manual included); a cited design doc that does not exist yet
 # reads as a real source. ROADMAP.md is exempt like its paths (D380).
 BARE_DOC = re.compile(r"`([A-Za-z0-9_-][A-Za-z0-9_.-]*\.md)(?:[#:][^`\s]*)?`")
+PLACEHOLDER = re.compile(r"[<>*{}]|\.\.\.|\bNN\b")
+CODE_SPAN = re.compile(r"`[^`]*`")
+# ROADMAP names design docs of future phases before they exist (D380): only its real links are checked.
+PLANNING_FILES = {"ROADMAP.md"}
 
 
 def known_doc_names():
@@ -30,10 +34,6 @@ def known_doc_names():
     for dirpath, _dirnames, filenames in os.walk(os.path.join(ROOT, "docs")):
         names.update(n for n in filenames if n.endswith(".md"))
     return names
-PLACEHOLDER = re.compile(r"[<>*{}]|\.\.\.|\bNN\b")
-CODE_SPAN = re.compile(r"`[^`]*`")
-# ROADMAP names design docs of future phases before they exist (D380): only its real links are checked.
-PLANNING_FILES = {"ROADMAP.md"}
 
 
 def md_files():
