@@ -584,9 +584,15 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       String.format / append, lazy assert), C#-subset numeric formats checked at compile time (D610-D614).
       Check: .NET-invariant output vectors, 0 allocations for Writer / Buffer, short-circuit side-effect tests
       (F2 user `Format` / handler interfaces: after spec §11 interfaces)
+- [ ] V0 `params` variadics (`docs/architecture/variadics.md` V0, D615-D621, D624): last param `params x: Slice<T>`,
+      call site builds stack array, explicit slice pass-through, LSP signature help. Check: variadics.md
+      verification (0 / 1 / N, `own T` order, no allocator calls in IR); C variadic calls = V1 with C interop M3
 
 ## R6 OS layer (C interop M3a-c first) — split R6a (minimum for fmt + compiler) / R6b (rest), see Order
 
+- [ ] V1 calls to C variadics (`variadics.md` V1, D622-D623): `extern "C" fn f(..., ...)`, `unsafe` calls, C default
+      promotions, C-ABI scalars / pointers only; E0610 narrowed to defining C variadics. Check: printf i32 / f32 /
+      pointer Win + Linux, refused slice, missing `unsafe` error
 - [ ] Embeddable libraries (design `docs/architecture/embeddable-libraries.md` + spec amendment first; lesson from
       Rhift + C3 stdlib: load-time dbghelp, process-wide crash hooks, two stdlib copies in one host):
       std layered internally per spec §16 (one public `std` root; allocation-free parts pull in no

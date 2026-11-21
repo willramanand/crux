@@ -4,7 +4,7 @@ Design for text formatting syntax. Follows C# (interpolated strings `$"..."`, ra
 string handlers; https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/tokens/interpolated) where it fits
 spec §10: formatting into a writer is distinct from allocating text, allocation + allocator choice visible,
 format-literal checking = bounded compiler feature (no macros). User call 2026-11-21: C# where possible; the four
-deviations below accepted as defaults (D600-D603). Calls D600-D614.
+deviations below accepted as defaults (D600-D603). Calls D600-D614, D625.
 
 ## Problem
 - No interpolation, no concatenation, no formatting API. Literals = static `StringView` (spec §10; R2 open), escapes
@@ -74,6 +74,18 @@ f(h);
 - **Checked at compile time (D614):** format text is a constant; unknown specifier, precision out of range, or
   specifier vs hole type mismatch -> error at the hole (C# throws `FormatException` at run time). Precision cap = the
   .NET cap (999,999,999) -> representation limit, no arbitrary lower cap.
+
+## Rust comparison (user 2026-11-21: weigh Rust too)
+- Same direction as Rust, so kept: `format_args!` = zero-allocation, writer-targeted formatting (our handlers);
+  format strings checked at compile time (D614); `write!` into `fmt::Write` returns a `Result` (our
+  `Buffer.try_write ... fails`); `{name}` inline capture (Rust 2021 = C# holes, but Crux allows any expression).
+- Rust gaps not copied: formatting only through macros (Crux: language syntax, no macros, spec §10); no raw
+  interpolated literals with brace-count control (Rust raw `r#"..."#` cannot interpolate; C# `$$"""` can).
+- **Debug form (D625):** Rust's `Display` / `Debug` split is useful: `{x:?}` = debug rendering (quoted + escaped
+  text, `Option`-style optionals, struct / enum field dump). F1: built-ins only (text quoted, optionals,
+  results); F2: derived for user types (`reflect struct`, spec §13) + `interface DebugFormat`. `?` is no C#
+  standard specifier, so no clash.
+- Rust `{:>8.2}` / `{:#x}` mini-language not adopted: C# `,align` + `:F2` / `:X` chosen (user call).
 
 ## Phases + roadmap slots
 - **F0 (R2, allocation-free):** lexer `$"`, `"""`, `$$..."""` tokens + hole scanning (nested literals, newline

@@ -1,0 +1,73 @@
+# Variadic arguments
+
+Design for functions taking a variable number of arguments. Models: C# 13 `params` collections (primary), Rust
+(lessons, both ways), C (interop only). User 2026-11-21: support variadics properly; Rust's lack of them (macros +
+`&[..]` noise) is not wanted. Calls D615-D624.
+
+## Problem
+- Spec defines none for Crux functions. C varargs: E0610 / C shim only (Cairn_C_Interop_Addendum.md:23, :260).
+- Crux has no macros (spec §10: format checking is compiler-supported, not macro expansion), so Rust's escape hatch
+  (`println!`, `vec!`, `format_args!`) is unavailable; without variadics every `max(a, b, c)` / `log(...)` call
+  needs a hand-built array.
+
+## Prior art
+- **C# `params`:** last parameter `params T[]` / (C# 13) `params ReadOnlySpan<T>`, `Span<T>`, collections.
+  Call `f(1, 2, 3)` or `f(existingArray)`; zero args = empty. `ReadOnlySpan` form = stack, no allocation.
+  `params object[]` boxes each value (heap) - the part not taken.
+- **Rust:** no variadic fns. Users write `f(&[1, 2, 3])` (slice literal at call: works, noisy) or macros
+  (`println!`, `vec!`, `max!` crates). Taken: (1) slices as the carrier, explicit slice still accepted;
+  (2) `format_args!` = zero-allocation, compile-time-checked formatting (Crux: string-format.md handlers);
+  (3) calling C variadics is stable and `unsafe` (`extern "C" { fn printf(f: *const c_char, ...) -> c_int; }`);
+  (4) defining C variadics (`c_variadic`, `VaList`) unstable for years -> not taken. Rejected: macro-only design.
+- **C / C++:** `va_list` unchecked -> interop only. C++ parameter packs / Zig `anytype` tuples = typed
+  heterogeneous variadics, generics-time (below).
+
+## Approach
+1. **Homogeneous `params` (D615):** `fn max(params values: Slice<i32>): i32`. Only the last parameter; at most one
+   per function; type must be `Slice<T>` (read-only view). Call `max(3, 9, 4)`: compiler builds a stack array
+   `i32[3]` in the caller frame, passes its view. No allocation, no hidden heap (spec §10 allocation visible).
+2. **Explicit slice (D616):** `max(values)` with a `Slice<i32>` / `T[N]` argument passes it through (C# + Rust
+   `&[..]` habit). Rule: exactly one argument whose type is the slice (or array of T) -> pass-through; else every
+   argument is an element. Ambiguity when `T` itself is a slice type -> pass-through wins, element form needs
+   `[x]` (C# rule).
+3. **Zero args (D617):** empty slice, no array emitted.
+4. **No `SliceMut` params (D618):** the caller's temporary array is invisible; mutation would be lost. Mutable
+   in-place APIs take an explicit `SliceMut<T>`.
+5. **Element conversion + borrowing (D619):** each argument checked against `T` like an ordinary parameter (literal
+   typing, no extra implicit conversions). Elements are copied / moved into the temp array; the view borrows that
+   array for the call only; `own T` elements move in and the callee's view cannot move them out (linear /
+   destructor types: temp array elements destroyed after the call in reverse order, ordinary §9 rules). Borrow
+   checker sees an array literal + call (no new rules).
+6. **Overloading:** Crux has no overloading -> no C# "expanded vs normal form" tie-break rules needed (D620).
+7. **Named-argument interplay:** none in v0 (no named args); revisit if they land.
+8. **Heterogeneous (D621):** no `params object[]` / `any`. Formatting = interpolation handlers (string-format.md).
+   Typed packs (`fn log<..Ts: Format>(params args: Ts)`-style) deferred to generics (spec §11) and only if a real
+   use beyond formatting appears; design then, not now.
+9. **Calling C variadics (D622, C interop M3):** `extern "C" fn printf(format: *const c_char, ...): c_int;`
+   declarable; calls need `unsafe`; extra arguments must be C-ABI scalars / pointers (Crux slices, structs,
+   optionals refused); C default promotions applied by the compiler (`f32` -> `f64`, small ints -> `c_int`) and
+   shown in hover / `--explain`. Replaces E0610 for calls.
+10. **Defining C variadics (D623):** not supported (no `va_list` in safe Crux; Rust's `c_variadic` still unstable).
+    C shim per interop addendum.
+11. **ABI (D624):** a `params` function is an ordinary function taking `Slice<T>` (ptr + len) - C-callable
+    through the existing slice ABI rules, stable in `crux abi` output; `params` is call-site sugar only.
+
+## Phases + roadmap slots
+- **V0 (R5, with first std APIs that want it; needs only `Slice<T>` + array literals):** parser (`params` keyword,
+  last-param check), checker (D615-D620), lowering = stack array + view, formatter, grammars, LSP signature help
+  (shows `params`, highlights the current element index), hover.
+- **V1 (C interop M3):** D622 calls to C variadics, promotions, `unsafe` requirement, E0610 narrowed to definitions.
+- **V2 (after spec §11 generics):** revisit D621 only with a concrete use case.
+
+## File map (V0)
+src/parser.cpp (parameter list); src/checker.cpp (call argument matching); src/lowering (call args -> stack array
++ view, reuse array-literal lowering); src/formatter.cpp; editors grammars (`params` keyword); src/lsp signature
+help + hover; spec §4 (declarations) amendment line; manual chapter on functions.
+
+## Verification plan
+- Conformance cases: 0 / 1 / N elements, pass-through slice + array, slice-of-slice ambiguity, `params` not last,
+  two `params`, `SliceMut` refused, `own T` elements moved + destroyed in order (destructor log), borrow error when an
+  element borrows something the callee's other `&mut` param holds (E0202).
+- IR: no allocator calls; stack array sized N; zero-arg call emits no alloca.
+- C interop (V1): `printf` with i32 / f32 (promoted) / pointer, refused Crux slice, missing `unsafe` error; Win + Linux.
+- Fuzz: parser harness seeds with `params`.
