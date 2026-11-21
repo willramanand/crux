@@ -2308,6 +2308,28 @@ class LspTests(unittest.TestCase):
         self.assertEqual(names('answer'),{'answer'},'the dependency stays indexed too')
         self.assertEqual(client.stop(),0)
 
+    def test_workspace_scan_never_follows_links_out_of_the_folder(self):
+        # Security review 2 (R3c.8): a directory link (symlink; a junction on Windows, which
+        # needs no privilege) under the folder must not pull outside files into the index, nor
+        # make them rename targets.
+        app,library,files=self.packages()
+        outside=Path(tempfile.mkdtemp(prefix='crux-lsp-outside-'))
+        self.addCleanup(shutil.rmtree,outside,True)
+        (outside/'leak.cx').write_text('module leak;\npub fn answer_outside(): i32 { return 0; }\n')
+        link=self.root/'linked'
+        if os.name=='nt':
+            subprocess.run(['cmd','/c','mklink','/J',str(link),str(outside)],check=True,
+                           stdout=subprocess.DEVNULL)
+        else:
+            os.symlink(outside,link,target_is_directory=True)
+        self.addCleanup(os.rmdir if os.name=='nt' else os.unlink,link) # runs before the rmtree
+        self.assertTrue((link/'leak.cx').exists())
+        client=self.client(folders=[self.root],options={'crux':{'testing':True}})
+        names={s['name'] for s in client.result('workspace/symbol',{'query':'answer'})}
+        self.assertIn('answer',names)
+        self.assertNotIn('answer_outside',names)
+        self.assertEqual(client.stop(),0)
+
     def test_workspace_symbols_match_rank_and_bound_the_query(self):
         app,library,files=self.packages()
         self.write('loose/tools.cx','module tools;\npub struct Answerer { value: i32; }\n'
