@@ -2440,6 +2440,19 @@ class CompilerTests(unittest.TestCase):
         # clear and join n dead holders): pinned at 1.5 x their sp3 u/B (4.2 / 9.2) until sp6.
         self.borrow_growth({"nloops2":(15,7),"breaks":(15,14),"nloops3":(15,149),"chain":(15,990)})
 
+    def test_sparse_retains_linear(self):
+        # R4a+ sp6e4 (D165): the sparse engine retains one Held per value (its RefSet handle, 1
+        # unit), not one per reference: chain / depth units at 4n / n were 4.57 / 4.60 (sp6e3c),
+        # 4.17 / 3.88 with it.
+        sparse={"CRUX_INTERNAL_BORROW_SPARSE":"1"}
+        for name in ("chain","depth"):
+            def units(n):
+                probe=shapes.scaling_probes(n)[name].replace("fn main() {}","").replace("fn f(","fn g(")
+                return self.forward_work(probe,f"retains_{name}_{n}",env=sparse)["units"]
+            small,large=units(15),units(60)
+            with self.subTest(shape=name,units=(small,large)):
+                self.assertLessEqual(large/small,4.4)
+
     def test_partial_move_bookkeeping_bounded(self):
         # R4a.8 security review (docs/audits/2026-11-20-r4a-borrow-security.md #1). Each access
         # scanned every moved field of its local, off the work meter: 2000 fields moved then read

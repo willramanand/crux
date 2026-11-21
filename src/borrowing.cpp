@@ -951,9 +951,13 @@ class Locals {
     }
 };
 
+// A statement temporary's loans: one reference, or (D165, sparse engine) one retained value
+// whose references (its RefSet handle) are all held; such a reference is certain iff `certain`
+// and certain_reference(value, it), computed where the live loans are read.
 struct Held {
     Reference reference;
     bool certain;
+    std::optional<Value> value = {};
     bool operator==(const Held&) const = default;
 };
 struct Deferred {
@@ -2055,7 +2059,22 @@ class BorrowChecker {
         }
     }
     // One unit per reference kept (sp3: a value can carry a reference per loan in a chain).
+    // D165 (sp6e4): the sparse engine keeps one Held per value carrying its RefSet handle, 1
+    // unit (a chain's retains linear); the references are read where the live loans are.
     void retain(State& state, const Value& value) {
+        if (engine == Engine::sparse) {
+            if (value.references.empty()) {
+                return;
+            }
+            charge(1);
+            Value kept;
+            kept.references = value.references;
+            kept.absences = value.absences;
+            kept.tags = value.tags;
+            kept.terminal = value.terminal;
+            state.hold({Reference{}, true, std::move(kept)});
+            return;
+        }
         const LoanSet value_refs = value.references.def();
         charge(value_refs.size());
         for (const auto& reference : value_refs) {
@@ -2112,7 +2131,16 @@ class BorrowChecker {
         for (size_t i = 0;
              i < std::min(state.held().size(), held_limit.value_or(state.held().size())); ++i) {
             const auto& held = state.held()[i];
-            add(held.reference, held.certain);
+            if (!held.value) {
+                add(held.reference, held.certain);
+                continue;
+            }
+            // D165: certain only for a lone reference (certain_reference needs exactly one)
+            const LoanSet refs = held.value->references.check();
+            for (const auto& reference : refs) {
+                add(reference,
+                    held.certain && refs.size() == 1 && certain_reference(*held.value, reference));
+            }
         }
         return result;
     }
