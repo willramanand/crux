@@ -258,8 +258,12 @@ struct LinksCorpus {
 void links_scale_linearly() {
     const LinksCorpus small_corpus(6000), large_corpus(24000);
     double scale = 1;
-    if (const char* env = std::getenv("CRUX_TEST_TIMEOUT_SCALE")) {
-        scale = std::max(1.0, std::atof(env));
+    if (const auto env = crux::environment_value("CRUX_TEST_TIMEOUT_SCALE")) {
+        char* end = nullptr;
+        const double parsed = std::strtod(env->c_str(), &end);
+        if (end != env->c_str() && parsed > 1 && parsed < 16) {
+            scale = parsed;
+        }
     }
     const int attempts = 2 + static_cast<int>(scale);
     double ratio = 0;
