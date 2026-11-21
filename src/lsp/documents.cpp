@@ -457,8 +457,11 @@ std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& 
         // Selecting here keeps inactive ranges even when loading later stops.
         select_target(source, module, target, result->inactive);
         // D270: a probe recheck checks only the root body holding the cursor; a full probe
-        // checks every body (it is the reference a recheck must match).
-        if (base && probing) {
+        // checks every body (it is the reference a recheck must match). Tests turn the body
+        // scope off to compare a scoped recheck with an unscoped one.
+        static const bool all_bodies =
+            environment_value("CRUX_INTERNAL_PROBE_ALL_BODIES").value_or("") == "1";
+        if (base && probing && !all_bodies) {
             result->index.probe_focus = focus;
         }
         const auto outcome =
@@ -817,14 +820,8 @@ void Server::make_room(const Document& document) {
     }
     await(in_flight->ticket);
 }
-std::shared_ptr<Analysis> Server::probe(const Document& document, std::string text,
-                                        std::optional<size_t> focus) {
+std::shared_ptr<Analysis> Server::probe(const Document& document, std::string text, size_t focus) {
     make_room(document);
-    if (!focus) {
-        if (const auto at = text.find(probe_identifier); at != std::string::npos) {
-            focus = at;
-        }
-    }
     auto job = job_for(document, std::make_shared<const std::string>(std::move(text)), true);
     job.focus = focus;
     const auto ticket = job.ticket;

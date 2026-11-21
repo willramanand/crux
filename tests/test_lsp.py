@@ -188,8 +188,8 @@ class LspTests(unittest.TestCase):
         if initialize is not None: client.initialize(**initialize)
         return client
 
-    def raw_client(self):
-        client=Client(self.root)
+    def raw_client(self,env=None):
+        client=Client(self.root,env)
         self.clients.append(client)
         return client
 
@@ -1200,11 +1200,11 @@ class LspTests(unittest.TestCase):
                      '    if (count > 1) {\n        let count = true;\n        //INNER\n    }\n'
                      '    //BODY\n    return total + g.level + c.width + pt.x;\n}\n')
 
-    def completion_client(self,snippets=True):
+    def completion_client(self,snippets=True,env=None):
         self.write('shapes/geometry.cx',self.COMPLETION_LIBRARY)
         path=self.write('main.cx',self.COMPLETION_MAIN)
         capabilities={'textDocument':{'completion':{'completionItem':{'snippetSupport':snippets}}}}
-        client=self.raw_client()
+        client=self.raw_client(env)
         params={'processId':None,'rootUri':None,'capabilities':capabilities,
                 'initializationOptions':{'crux':{'testing':True}}}
         result=client.result('initialize',params)
@@ -1335,6 +1335,28 @@ class LspTests(unittest.TestCase):
                 self.assertLess(stats['probe_rechecks'],stats['probe_analyses'],'the first probe is full')
                 self.assertEqual(stats['probe_body_rechecks'],stats['probe_rechecks'])
                 self.assertEqual(fresh.stop(),0)
+
+    def test_completion_probe_body_scope_matches_unscoped_rechecks(self):
+        # D270 differential: the same chained probes with the body scope on (other bodies of the
+        # multi-body main.cx skipped) and off (every body rechecked) answer item for item alike.
+        fragments=('    let r = |;','    let r = pt.|;','    let r = geo::|;','    let r = Kind.|;',
+                   '    let x: |','    let r = Crate { | };','    let r = pt.s|um();','    let r = |;')
+        def run(env):
+            client,path=self.completion_client(env=env)
+            got=[sorted((i['label'],i.get('kind'),i.get('detail'),i.get('insertText'))
+                        for i in self.complete(client,path,f)['items']) for f in fragments]
+            stats=client.result('crux/stats',{})
+            self.assertEqual(client.stop(),0)
+            return got,stats
+        scoped,scoped_stats=run(None)
+        unscoped,unscoped_stats=run({'CRUX_INTERNAL_PROBE_ALL_BODIES':'1'})
+        self.assertGreaterEqual(scoped_stats['probe_body_rechecks'],len(fragments)-1)
+        self.assertGreaterEqual(unscoped_stats['probe_rechecks'],len(fragments)-1)
+        self.assertEqual(unscoped_stats['probe_body_rechecks'],0,'no body skipped')
+        for fragment,a,b in zip(fragments,scoped,unscoped):
+            with self.subTest(fragment=fragment):
+                self.assertTrue(a)
+                self.assertEqual(a,b)
 
     def test_completion_details_docs_snippets_and_counters(self):
         client,path=self.completion_client()

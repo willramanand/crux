@@ -302,9 +302,10 @@ std::optional<std::string> type_slot(const std::string& text, size_t start) {
     }
 }
 // `text` with `type __crux_probe_slot = <qualifier>__crux_probe;` after the imports (or the
-// module declaration), or nullopt when the cursor is not past that point.
-std::optional<std::string> slot_probe_text(const std::string& text, size_t start,
-                                           const std::string& qualifier) {
+// module declaration) and the probe identifier's offset in it, or nullopt when the cursor is not
+// past that point.
+std::optional<std::pair<std::string, size_t>> slot_probe_text(const std::string& text, size_t start,
+                                                              const std::string& qualifier) {
     const auto scan = scan_text(text);
     size_t insert = 0;
     if (!scan.imports.empty()) {
@@ -322,8 +323,9 @@ std::optional<std::string> slot_probe_text(const std::string& text, size_t start
     if (insert == 0 || insert > start) {
         return std::nullopt;
     }
-    return text.substr(0, insert) + "\ntype " + std::string(slot_alias) + " = " + qualifier +
-           std::string(probe_identifier) + ";\n" + text.substr(insert);
+    auto head = text.substr(0, insert) + "\ntype " + std::string(slot_alias) + " = " + qualifier;
+    const size_t focus = head.size();
+    return std::pair{head + std::string(probe_identifier) + ";\n" + text.substr(insert), focus};
 }
 // A hover detail without its `module m` first line.
 std::string short_detail(std::string detail) {
@@ -670,19 +672,24 @@ Json Server::completion(Document& document, const Json& params) {
     // Probe analyses (D207): a text that already spells the probe gets scope completion only.
     std::shared_ptr<Analysis> analyzed;
     if (text.find(probe_identifier) == std::string::npos) {
-        auto texts = probe_texts(text, start, end, lexical);
+        // Each probe text with its probe identifier's offset (the recheck's focus, D270): every
+        // in-place variant spells it at `start`.
+        std::vector<std::pair<std::string, size_t>> texts;
         if (const auto qualifier = type_slot(text, start)) {
             if (auto slot = slot_probe_text(text, start, *qualifier)) {
-                texts.insert(texts.begin(), std::move(*slot));
+                texts.push_back(std::move(*slot));
             }
         }
-        for (auto& candidate : texts) {
+        for (auto& candidate : probe_texts(text, start, end, lexical)) {
+            texts.emplace_back(std::move(candidate), start);
+        }
+        for (auto& [candidate, focus] : texts) {
             // D256: an earlier miss is let go so this probe may recheck its program; kept only
             // if this probe did not consume it.
             // A base the recheck rejected after committing keeps a half-rechecked program.
             const bool offered = analyzed && analyzed->reusable;
             const std::weak_ptr<Analysis> miss = std::exchange(analyzed, nullptr);
-            auto result = probe(document, std::move(candidate)); // on the worker (D212)
+            auto result = probe(document, std::move(candidate), focus); // on the worker (D212)
             if (auto kept = miss.lock(); kept && kept->program && (kept->reusable || !offered)) {
                 analyzed = std::move(kept);
             }

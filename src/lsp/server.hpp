@@ -100,9 +100,9 @@ class Server {
     std::optional<AnalysisDone> collect();
     std::shared_ptr<Analysis> await(uint64_t ticket);
     void make_room(const Document& document);
-    // `focus`: the cursor byte offset in `text` (default: where the probe identifier is).
-    std::shared_ptr<Analysis> probe(const Document& document, std::string text,
-                                    std::optional<size_t> focus = std::nullopt);
+    // `focus`: the cursor byte offset in `text` (where the caller put the probe identifier, or
+    // the callee for signature help), never searched for: user text may spell the identifier.
+    std::shared_ptr<Analysis> probe(const Document& document, std::string text, size_t focus);
     Document* next_stale(std::chrono::steady_clock::time_point now,
                          std::optional<std::chrono::steady_clock::time_point>& deadline);
     // ----- workspace index (R3c.3, D245-D249) -----
