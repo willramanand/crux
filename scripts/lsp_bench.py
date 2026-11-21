@@ -45,6 +45,7 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = "crux-lsp-bench/1"
 TIMEOUT_S = 600
+SHUTDOWN_S = 30  # shutdown hang guard; test_lsp_incremental.py scales it by host load
 KEYWORDS = {
     "module", "import", "as", "pub", "fn", "let", "var", "const", "struct", "enum", "type", "return",
     "if", "else", "while", "match", "true", "false", "self", "from", "break", "continue", "and", "or",
@@ -231,7 +232,7 @@ class Server:
             self.request("shutdown", None)
             self.notify("exit", None)
         try:
-            self.process.wait(timeout=30)
+            self.process.wait(timeout=SHUTDOWN_S)
         except subprocess.TimeoutExpired:
             self.process.kill()
             self.process.wait()

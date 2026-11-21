@@ -524,6 +524,13 @@ if(BUILD_TESTING)
   add_test(NAME bench-units COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bench_units.py")
   # gates.ps1 ext4 mirror (T1.2, D90): content compare + delete guard (containment, no symlinks, build*/ kept).
   add_test(NAME wsl-mirror COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_wsl_mirror.py")
+  # gates.ps1 Get-TimeoutScale + host_timing.py scale_for_busy (G2 load flake, D337); only where pwsh is.
+  find_program(CRUX_PWSH NAMES pwsh)
+  if(CRUX_PWSH)
+    add_test(NAME gates-timeout-scale COMMAND "${CRUX_PWSH}" -NoProfile -File
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gates_timeout_scale.ps1" "${Python3_EXECUTABLE}")
+    set_tests_properties(gates-timeout-scale PROPERTIES LABELS fast TIMEOUT 60)
+  endif()
   # benchmark_runtime.py struct_step: the kernel loop must call step once per iteration (live
   # -O2 build + an inlined mutant that must fail).
   add_test(NAME runtime-struct-step COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_struct_step.py"

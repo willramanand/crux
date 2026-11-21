@@ -23,6 +23,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import gen_project  # noqa: E402
 import lsp_bench  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests"))
+from host_timing import SCALE  # noqa: E402
+
+lsp_bench.SHUTDOWN_S *= SCALE  # hang guard x shared-host load (D337)
 
 TIMEOUT_S = 600
 

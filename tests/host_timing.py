@@ -2,7 +2,8 @@
 
 - `SCALE` (CRUX_TEST_TIMEOUT_SCALE, >= 1, default 1) multiplies hang guards: waits for a message or a
   child process that normally take well under a second. scripts/gates.ps1 sets it from the Windows CPU
-  load it samples before G2 / G3; ctest TIMEOUT stays the fixed outer bound, so a true hang still fails.
+  load it samples before G2 / G3; each harness process also samples at import and takes the max (D337).
+  ctest TIMEOUT stays the fixed outer bound and SCALE <= MAX_SCALE when sampled, so a true hang still fails.
 - `cpu_seconds(pid)` = user + kernel CPU time of a live process, for perf guards ("this request does
   bounded work"): CPU time barely moves when other processes take the cores, wall time does.
 """
@@ -11,9 +12,49 @@ import os
 import sys
 import time
 
-SCALE = float(os.environ.get('CRUX_TEST_TIMEOUT_SCALE', '1'))
-if not SCALE >= 1:
-    raise SystemExit(f'CRUX_TEST_TIMEOUT_SCALE={SCALE}: must be >= 1')
+MAX_SCALE = 4  # a true hang still fails: inner guards grow at most 4x, ctest TIMEOUT stays fixed
+
+
+def scale_for_busy(busy):
+    """Host CPU busy % -> hang-guard scale 1 (<= 25 %) .. 4 (>= 90 %), 0.1 steps. Same formula as
+    scripts/gates.ps1 ConvertTo-TimeoutScale (tests/test_gates_timeout_scale.ps1 pins both)."""
+    return round(1 + (MAX_SCALE - 1) * min(1.0, max(0.0, (busy - 25) / 65)), 1)
+
+
+def host_busy_percent(interval=0.25):
+    """Whole-host CPU busy % over `interval` seconds, or None when the platform gives no reading."""
+    def sample():
+        if sys.platform == 'win32':
+            idle, kernel, user = (ctypes.c_ulonglong() for _ in range(3))
+            if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel),
+                                                         ctypes.byref(user)):
+                return None
+            return idle.value, kernel.value + user.value  # kernel time includes idle time
+        with open('/proc/stat', encoding='ascii') as stat:
+            fields = [int(v) for v in stat.readline().split()[1:9]]
+        return fields[3] + fields[4], sum(fields)  # idle + iowait, all
+    try:
+        first = sample()
+        time.sleep(interval)
+        second = sample()
+    except (OSError, ValueError, IndexError, AttributeError):
+        return None
+    if first is None or second is None or second[1] <= first[1]:
+        return None
+    return 100.0 * (1 - (second[0] - first[0]) / (second[1] - first[1]))
+
+
+def _scale():
+    """D337: max of the scale gates.ps1 sampled before ctest started (env) and this harness process's
+    own sample at import, so load that arrived mid-run (other ctest -j jobs, a Vortex build) is seen."""
+    scale = float(os.environ.get('CRUX_TEST_TIMEOUT_SCALE', '1'))
+    if not scale >= 1:
+        raise SystemExit(f'CRUX_TEST_TIMEOUT_SCALE={scale}: must be >= 1')
+    busy = host_busy_percent()
+    return max(scale, scale_for_busy(busy)) if busy is not None else scale
+
+
+SCALE = _scale()
 
 
 def cpu_seconds(pid):

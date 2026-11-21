@@ -214,6 +214,11 @@ The P1c phase end took 5.5 h. Measured parts:
     samples host CPU before G2 / G3: 1 at <= 25 % busy .. 4 at >= 90 %), perf guards in server CPU time, fixed
     ctest TIMEOUT as the true-hang bound (project-tool 600 s). Alt: ctest RESOURCE_LOCK / PROCESSORS (rejected:
     load is external, 4 jobs on 32 cores; would only slow idle runs); retries (rejected: masks real hangs).
+337. D337 (C bench 2, lead-overrulable): load arriving mid-run = each harness process samples host CPU busy %
+    at `host_timing` import (0.25 s, GetSystemTimes / `/proc/stat`) and takes max(env scale, own sample) with
+    the same 1..4 formula; never lowers the gates.ps1 scale, sampled part capped at 4. Alt: a sampler thread
+    rewriting a shared file during ctest (rejected: more moving parts, the per-process start sample already
+    covers each ctest job). Gap: load starting inside one long harness process stays unseen.
 
 ## Steps
 ### 1 [S] Bench flags + Windows load from WSL
@@ -475,3 +480,9 @@ Reviewers at medium effort; step 5 at high (phase-end-class verdict claim).
 - After, N=64 (scale 4): 3/3 PASS 596 / 597 / 595 s (lsp-0 116 / 117 / 112, project-tool-2 294 / 289 / 333 s;
   load held for the whole run, so wall ~ the 600 s load window). Idle after: 96 s PASS (scale 1; 93 s before,
   noise). Debt: load arriving mid-run not seen by the one sample (hardening-debt.md "G2 load scale").
+- C bench 2 follow-up (D337): per-process import sample (above); scaled guards also in test_lsp `crux new`
+  (60 s) / tcp (30 s) runs, test_compiler (conformance + smoke) 10 / 20 / 30 / 60 s waits, lsp_bench
+  shutdown wait (lsp-incremental); its 600 s guard already exceeds ctest TIMEOUT 300. Stopwatch logs a
+  wall-time fallback on stderr. New ctest `gates-timeout-scale` (fast, pwsh) pins Get-TimeoutScale +
+  `scale_for_busy`; it caught `[Math]::Min(1, x)` / `Max(0, x)` binding the int overloads, so the old
+  scale was only ever 1 or 4 (now [double]).

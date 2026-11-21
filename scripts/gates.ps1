@@ -366,8 +366,14 @@ function Get-TimeoutScale {
     $busy = $null
     try { $busy = (Get-Counter '\Processor(_Total)\% Processor Time' -SampleInterval 1 -MaxSamples 3 -ErrorAction Stop).CounterSamples.CookedValue | Measure-Object -Average | ForEach-Object Average }
     catch { try { $busy = (Get-CimInstance Win32_Processor -ErrorAction Stop | Measure-Object LoadPercentage -Average).Average } catch {} }
+    return ConvertTo-TimeoutScale $busy
+}
+# Busy % (or $null = no reading) -> scale string; same formula as tests/host_timing.py scale_for_busy
+# (both pinned by tests/test_gates_timeout_scale.ps1). Capped at 4 so a true hang still fails in bound.
+function ConvertTo-TimeoutScale($busy) {
     if ($null -eq $busy) { return '1' }
-    $scale = 1 + 3 * [Math]::Min(1, [Math]::Max(0, ($busy - 25) / 65))
+    # [double] literals: Min(1, x) / Max(0, x) bind the int overloads and round x to 0 or 1 (old bug).
+    $scale = 1.0 + 3.0 * [Math]::Min([double]1, [Math]::Max([double]0, ([double]$busy - 25.0) / 65.0))
     return ([Math]::Round($scale, 1)).ToString([Globalization.CultureInfo]::InvariantCulture)
 }
 

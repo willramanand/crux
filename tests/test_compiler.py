@@ -14,6 +14,7 @@ import time
 import unittest
 
 import borrow_shapes as shapes
+from host_timing import SCALE  # hang guards x shared-host load (D337)
 from schema_check import validate
 from legacy_syntax import canonical_source
 
@@ -106,7 +107,7 @@ class CompilerTests(unittest.TestCase):
                 encoding="utf-8") as process:
             before = children_cpu_seconds() if os.name != "nt" else 0.0
             try:
-                stdout, stderr = process.communicate(timeout=20)
+                stdout, stderr = process.communicate(timeout=20 * SCALE)
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.communicate()
@@ -161,7 +162,7 @@ class CompilerTests(unittest.TestCase):
         data = self.envelope(result)
         self.assertEqual(result.returncode, 0, data)
         self.assertEqual(data["checks"]["code_generation"], "passed")
-        run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10)
+        run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10 * SCALE)
         if panic:
             self.assertNotEqual(run.returncode, 0)
             self.assertIn(panic, run.stderr)
@@ -177,7 +178,7 @@ class CompilerTests(unittest.TestCase):
             args.append("--release")
         result = self.invoke(*args)
         self.assertEqual(result.returncode, 0, self.envelope(result))
-        run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10)
+        run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10 * SCALE)
         self.assertEqual(run.returncode, exit_code, run.stderr)
         allocated, released, destroyed = [], [], []
         for event in run.stderr.splitlines():
@@ -409,7 +410,7 @@ class CompilerTests(unittest.TestCase):
                 result=self.invoke(*args,*flags)
                 self.assertEqual(result.returncode,0,self.envelope(result))
                 self.assertEqual(json.loads(timing.read_text())["cache_hit"],hit)
-                run=subprocess.run([str(executable)],capture_output=True,text=True,timeout=10)
+                run=subprocess.run([str(executable)],capture_output=True,text=True,timeout=10 * SCALE)
                 self.assertEqual(run.returncode,42,run.stderr)
                 self.assertEqual("crux.alloc" in run.stderr,traced)
                 self.assertEqual("crux.free" in run.stderr,traced)
@@ -537,7 +538,7 @@ class CompilerTests(unittest.TestCase):
         executable=source.parent/("destructor.exe" if os.name=="nt" else "destructor")
         result=self.invoke("build",source,"-o",executable,"--trace-resources","--format","json")
         self.assertEqual(result.returncode,0,self.envelope(result))
-        run=subprocess.run([str(executable)],capture_output=True,text=True,timeout=10)
+        run=subprocess.run([str(executable)],capture_output=True,text=True,timeout=10 * SCALE)
         self.assertEqual(run.returncode,42,run.stderr)
         self.assertEqual(run.stderr.splitlines(),["crux.drop data.Value","crux.alloc 1 data.Marker","crux.free 1 data.Marker"])
         source.write_text('module app; import data as d; drop fn d.Value(self:&mut d::Value){} fn main(){}')
@@ -1596,7 +1597,7 @@ class CompilerTests(unittest.TestCase):
                 env["CRUX_INTERNAL_IR_FAULT"] = fault
             return subprocess.run([str(COMPILER), "build", str(source), "-o", str(output), "--cache-root",
                                    str(cache_root), "--format", "json", *extra], cwd=WORK, env=env,
-                                  capture_output=True, text=True, timeout=60)
+                                  capture_output=True, text=True, timeout=60 * SCALE)
         def dumps():
             return sorted(cache_root.rglob("failed-module.ll"))
         # A cached success must not hide the fault: the hook forces a rebuild.
@@ -1646,7 +1647,7 @@ class CompilerTests(unittest.TestCase):
                 env["CRUX_INTERNAL_IR_FAULT"] = fault
             return subprocess.run([str(COMPILER), "build", str(source), "-o", str(output), "--cache-root",
                                    str(cache_root), "--format", "json"], cwd=WORK, env=env,
-                                  capture_output=True, text=True, timeout=60)
+                                  capture_output=True, text=True, timeout=60 * SCALE)
         # A cached success must not hide the fault.
         self.assertEqual(build().returncode, 0)
         result = build("ir-type")
@@ -1682,7 +1683,7 @@ class CompilerTests(unittest.TestCase):
             command = [str(COMPILER), "build", str(source), "-o", str(output), "--cache-root", str(cache_root)]
             if json_format:
                 command += ["--format", "json"]
-            return subprocess.run(command, cwd=WORK, env=env, capture_output=True, text=True, timeout=60)
+            return subprocess.run(command, cwd=WORK, env=env, capture_output=True, text=True, timeout=60 * SCALE)
         # A cached success must not hide the fault.
         self.assertEqual(build().returncode, 0)
         for fault, status, message in (
@@ -1744,7 +1745,7 @@ class CompilerTests(unittest.TestCase):
         for jobs in ("1", "8", "3"):
             result, output, timing = self.parallel_build(source, "j" + jobs, "-j", jobs)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(subprocess.run([str(output)], timeout=10).returncode, self.PARALLEL_EXIT)
+            self.assertEqual(subprocess.run([str(output)], timeout=10 * SCALE).returncode, self.PARALLEL_EXIT)
             data = json.loads(timing.read_text())
             self.assertEqual(data["schema_version"], "0.2")
             self.assertIn("cgu_codegen", data["milliseconds"])
@@ -1792,7 +1793,7 @@ class CompilerTests(unittest.TestCase):
                     clean = {k: v for k, v in os.environ.items() if not k.startswith("CRUX_INTERNAL_IR_FAULT")}
                     result, output, _ = self.parallel_build(source, "fault", "-j", "4", env=clean)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertEqual(subprocess.run([str(output)], timeout=10).returncode, self.PARALLEL_EXIT)
+                    self.assertEqual(subprocess.run([str(output)], timeout=10 * SCALE).returncode, self.PARALLEL_EXIT)
         # An index past the last CGU injects nothing.
         env = dict(os.environ, CRUX_INTERNAL_IR_FAULT="llvm-crash", CRUX_INTERNAL_IR_FAULT_CGU="8")
         result, _, _ = self.parallel_build(source, "fault", "-j", "4", env=env)
@@ -1831,7 +1832,7 @@ class CompilerTests(unittest.TestCase):
                 env["CRUX_INTERNAL_IR_FAULT"] = fault
             return subprocess.run([str(COMPILER), "build", str(source), "-o", str(output), "--cache-root",
                                    str(cache_root), "--format", "json", *extra], cwd=WORK, env=env,
-                                  capture_output=True, text=True, timeout=60)
+                                  capture_output=True, text=True, timeout=60 * SCALE)
         self.assertEqual(build(None, "--emit-llvm").returncode, 0)
         slots = [ir.parent.parent for ir in cache_root.rglob("ir/0.ll")]
         self.assertEqual(len(slots), 1, slots)
@@ -2776,7 +2777,7 @@ fn main():i32{
             with self.subTest(mode=mode):
                 result = self.invoke("build", source, "-o", executable, "--format", "json", *mode)
                 self.assertEqual(result.returncode, 0, self.envelope(result))
-                run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10)
+                run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10 * SCALE)
                 self.assertNotEqual(run.returncode, 0)
                 self.assertEqual(run.stderr.splitlines()[0],
                                  "geometry/grid.cx:4:12: P0006: index out of bounds")
@@ -2792,7 +2793,7 @@ fn main():i32{
         result = self.invoke("build", outside, "--module-root", sibling, "-o", executable,
                              "--format", "json")
         self.assertEqual(result.returncode, 0, self.envelope(result))
-        run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10)
+        run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10 * SCALE)
         self.assertEqual(run.stderr.splitlines()[0], "main.cx:5:13: P0006: index out of bounds")
         for spelling in {str(outside.parent), outside.parent.as_posix()}:
             self.assertNotIn(spelling.encode(), executable.read_bytes())
@@ -2820,7 +2821,7 @@ fn main():i32{
                 result = self.invoke("build", application, "--source-plan", plan, "-o", executable,
                                      "--format", "json")
                 self.assertEqual(result.returncode, 0, self.envelope(result))
-                run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10)
+                run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10 * SCALE)
                 self.assertEqual(run.stderr.splitlines()[0],
                                  prefix + "lib.cx:4:12: P0006: index out of bounds")
                 binary = executable.read_bytes()
@@ -2843,7 +2844,7 @@ fn main():i32{
                 source = self.fixture("module main;\n" + body)
                 executable = source.parent / ("program.exe" if os.name == "nt" else "program")
                 self.invoke("build", source, "-o", executable, "--format", "json")
-                run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10)
+                run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10 * SCALE)
                 self.assertTrue(run.stderr.startswith("main.cx:2:"), run.stderr)
                 self.assertIn(": " + message + "\n", run.stderr)
         # One message global per category per module, however many checks use it.
@@ -3563,7 +3564,7 @@ fn main():i32{
             data=json.loads(timing.read_text())
             return data["cache_hit"],data["counters"]["cgus_built"],data["counters"]["cgus_reused"]
         def run():
-            return subprocess.run([str(output)],timeout=10).returncode
+            return subprocess.run([str(output)],timeout=10 * SCALE).returncode
         self.assertEqual(built(),(False,2,0)); self.assertEqual(built(),(True,0,2)); self.assertEqual(run(),11)
         # Foreign cache: the same tree built under another secret reuses nothing (keys and the
         # manifest MAC are keyed); the cache then belongs to that secret.
@@ -3642,7 +3643,7 @@ fn main():i32{
         self.assertEqual(counts,(False,2,0))
         self.assertIn("exceed the build cache manifest limit (1)",stderr)
         self.assertFalse(manifests[0].exists())
-        self.assertEqual(subprocess.run([str(output)],timeout=10).returncode,11)
+        self.assertEqual(subprocess.run([str(output)],timeout=10 * SCALE).returncode,11)
 
     def test_input_manifest_noop(self):
         """P1c 15 (D42): a build whose recorded inputs (every source read, every probe, negative
@@ -3670,7 +3671,7 @@ fn main():i32{
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             return json.loads(timing.read_text())
         def run(path=output):
-            return subprocess.run([str(path)],timeout=10).returncode
+            return subprocess.run([str(path)],timeout=10 * SCALE).returncode
         cold=built()
         self.assertFalse(cold["cache_hit"]); self.assertEqual(run(),12)
         noop=built()
@@ -3997,7 +3998,7 @@ fn main():i32{
             (poisoned/header).write_text("#error poisoned header\n")
         env=dict(os.environ);env["CPATH"]=env["C_INCLUDE_PATH"]=env["INCLUDE"]=str(poisoned)
         def build(*extra,target=output,expected=42):
-            result=subprocess.run([str(COMPILER),"build",str(source),"-o",str(target),"--timings",str(timing),"--cache-root",str(cache_root),"--format","json",*extra],cwd=WORK,env=env,capture_output=True,text=True,timeout=60)
+            result=subprocess.run([str(COMPILER),"build",str(source),"-o",str(target),"--timings",str(timing),"--cache-root",str(cache_root),"--format","json",*extra],cwd=WORK,env=env,capture_output=True,text=True,timeout=60 * SCALE)
             self.assertEqual(result.returncode,0,self.envelope(result))
             self.assertEqual(subprocess.run([str(target)],capture_output=True).returncode,expected)
             data=json.loads(timing.read_text())
@@ -4020,9 +4021,9 @@ fn main():i32{
             build("--trace-resources",*extra,target=traced)
         source.write_text("module embedded_runtime; fn main():i32{var x:i32=2147483647;x=x+1;return x;}")
         for extra in ((),("--release",)):
-            result=subprocess.run([str(COMPILER),"build",str(source),"-o",str(output),"--cache-root",str(cache_root),"--format","json",*extra],cwd=WORK,env=env,capture_output=True,text=True,timeout=60)
+            result=subprocess.run([str(COMPILER),"build",str(source),"-o",str(output),"--cache-root",str(cache_root),"--format","json",*extra],cwd=WORK,env=env,capture_output=True,text=True,timeout=60 * SCALE)
             self.assertEqual(result.returncode,0,self.envelope(result))
-            run=subprocess.run([str(output)],capture_output=True,text=True,timeout=10)
+            run=subprocess.run([str(output)],capture_output=True,text=True,timeout=10 * SCALE)
             self.assertNotEqual(run.returncode,0)
             self.assertIn("P0001",run.stderr)
         # Analysis-only profiles never need an embedded runtime: check passes, build is refused
@@ -4045,7 +4046,7 @@ fn main():i32{
             return subprocess.Popen([str(COMPILER),"build",str(source),"-o",str(target),"--cache-root",str(cache_root),"--format","json"],
                                     cwd=WORK,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def finish(process):
-            out,err=process.communicate(timeout=60)
+            out,err=process.communicate(timeout=60 * SCALE)
             self.assertEqual(process.returncode,0,out+err)
         def rewrite(text):
             # Replace, never truncate in place: a build still reading the old source must see a
@@ -4064,7 +4065,7 @@ fn main():i32{
             b=start(shared)
             finish(a);finish(b)
             self.envelope(self.invoke("build",source,"-o",shared,"--cache-root",cache_root,"--format","json"))
-            self.assertEqual(subprocess.run([str(shared)],timeout=10).returncode,second,f"round {round}")
+            self.assertEqual(subprocess.run([str(shared)],timeout=10 * SCALE).returncode,second,f"round {round}")
             # Same content, distinct outputs: concurrent cold builds share the cache root. Each
             # links the embedded runtime from its own staging directory; the published panic.o
             # copies are never read back, so damaging them (later rounds) changes nothing.
@@ -4077,7 +4078,7 @@ fn main():i32{
             for process in [start(target) for target in outputs]:
                 finish(process)
             for target in outputs:
-                self.assertEqual(subprocess.run([str(target)],timeout=10).returncode,second,f"round {round}")
+                self.assertEqual(subprocess.run([str(target)],timeout=10 * SCALE).returncode,second,f"round {round}")
 
     def test_cross_root_builds_share_output_lock(self):
         """Builds with different cache roots writing one output must never cache each other's binary."""
@@ -4090,7 +4091,7 @@ fn main():i32{
             return subprocess.Popen([str(COMPILER),"build",str(source),"-o",str(shared),"--cache-root",str(folder/root),"--format","json"],
                                     cwd=WORK,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def finish(process):
-            out,err=process.communicate(timeout=60)
+            out,err=process.communicate(timeout=60 * SCALE)
             self.assertEqual(process.returncode,0,out+err)
         for round in range(12):
             expected=10+round
@@ -4101,9 +4102,9 @@ fn main():i32{
             finish(first);finish(second)
             # Whatever won the race, each root's next build must yield its own program.
             finish(build(a_source,"ra"))
-            self.assertEqual(subprocess.run([str(shared)],timeout=10).returncode,expected,f"round {round}: root ra")
+            self.assertEqual(subprocess.run([str(shared)],timeout=10 * SCALE).returncode,expected,f"round {round}: root ra")
             finish(build(b_source,"rb"))
-            self.assertEqual(subprocess.run([str(shared)],timeout=10).returncode,2,f"round {round}: root rb")
+            self.assertEqual(subprocess.run([str(shared)],timeout=10 * SCALE).returncode,2,f"round {round}: root rb")
 
     def test_staged_output_names_are_unique(self):
         """A foreign entry at a predictable staging name must not break the build."""
@@ -4116,7 +4117,7 @@ fn main():i32{
         blocker.mkdir()
         (blocker/"keep").write_text("x")
         self.envelope(self.invoke("build",source,"-o",output,"--cache-root",source.parent/"cache","--format","json"))
-        self.assertEqual(subprocess.run([str(output)],timeout=10).returncode,7)
+        self.assertEqual(subprocess.run([str(output)],timeout=10 * SCALE).returncode,7)
         self.assertTrue((blocker/"keep").is_file())
         self.assertEqual(sorted(p.name for p in source.parent.glob(".program.crux-staged*")),[blocker.name])
 
@@ -4152,12 +4153,12 @@ fn main():i32{
                 holder.seek(0)
                 msvcrt.locking(holder.fileno(),msvcrt.LK_UNLCK,1)
             holder.close()
-        stdout=build.stdout.read();build.wait(timeout=120);reader.join(timeout=10)
+        stdout=build.stdout.read();build.wait(timeout=120);reader.join(timeout=10 * SCALE)
         stderr="".join(lines)
         self.assertEqual(json.loads(stdout)["status"],"success",stdout)
         self.assertIn("waiting for lock",stderr)
         self.assertIn(lock.name,stderr)
-        self.assertEqual(subprocess.run([str(output)],timeout=10).returncode,5)
+        self.assertEqual(subprocess.run([str(output)],timeout=10 * SCALE).returncode,5)
 
     @unittest.skipUnless(os.name=="nt","Windows refuses to replace a file held open")
     def test_publish_waits_for_brief_output_holds(self):
@@ -4177,7 +4178,7 @@ fn main():i32{
         finally:
             release.join()
             holder.close()
-        self.assertEqual(subprocess.run([str(output)],timeout=10).returncode,4)
+        self.assertEqual(subprocess.run([str(output)],timeout=10 * SCALE).returncode,4)
 
     def test_public_interface_metadata(self):
         source=self.fixture("module api; pub const answer:i32=1+1; fn hidden():i32{return 0;} fn main():i32{return answer;}")
@@ -4208,7 +4209,7 @@ fn main():i32{
         source=self.fixture("module ordinary_shell; fn main():i32{return 9;}")
         executable=source.parent/"ordinary.exe"
         env={key:value for key,value in os.environ.items() if key.upper() not in {"INCLUDE","LIB","LIBPATH","VCTOOLSINSTALLDIR","VCINSTALLDIR","WINDOWSSDKDIR"}}
-        result=subprocess.run([str(COMPILER),"build",str(source),"-o",str(executable),"--format","json"],cwd=WORK,env=env,capture_output=True,text=True,timeout=30)
+        result=subprocess.run([str(COMPILER),"build",str(source),"-o",str(executable),"--format","json"],cwd=WORK,env=env,capture_output=True,text=True,timeout=30 * SCALE)
         self.envelope(result)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(subprocess.run([str(executable)]).returncode,9)
@@ -4245,7 +4246,7 @@ fn main():i32{
             output=source.parent/('imports.exe' if os.name=='nt' else 'imports')
             data=self.envelope(self.invoke('build',source,'-o',output,'--format','json',*mode))
             self.assertEqual(data['status'],'success',data)
-            self.assertEqual(subprocess.run([str(output)],capture_output=True,timeout=10).returncode,exit_code)
+            self.assertEqual(subprocess.run([str(output)],capture_output=True,timeout=10 * SCALE).returncode,exit_code)
         return source
 
     def test_explicit_symbol_imports_and_aliases(self):
@@ -4424,7 +4425,7 @@ fn main():i32{
         def build(expected):
             report=self.envelope(self.invoke('build',source,'-o',output,'--cache-root',cache_root,'--timings',timings,'--format','json'))
             self.assertEqual(report['status'],'success',report)
-            self.assertEqual(subprocess.run([str(output)],timeout=10).returncode,expected)
+            self.assertEqual(subprocess.run([str(output)],timeout=10 * SCALE).returncode,expected)
             records=list((cache_root/'cache').glob('*/metadata.json'))
             self.assertEqual(len(records),1)
             snapshots.append(json.loads(records[0].read_text()))
@@ -4444,7 +4445,7 @@ fn main():i32{
         real bound, INT32_MAX - 1 bytes, would need 2 GiB fixtures)."""
         env=dict(os.environ);env["CRUX_INTERNAL_SOURCE_LIMIT"]=str(limit)
         return subprocess.run([str(COMPILER), *map(str, args)], cwd=WORK, env=env,
-                              capture_output=True, text=True, encoding="utf-8", timeout=20)
+                              capture_output=True, text=True, encoding="utf-8", timeout=20 * SCALE)
 
     def test_bounded_source_reads(self):
         """Entry and imported sources are size-checked before reading and must be regular files."""
@@ -4529,7 +4530,7 @@ fn main():i32{
         result=subprocess.run([str(COMPILER),"build",str(source),"-o",str(executable),"--cache-root",str(cache),
                                "--format","json"],cwd=WORK,env=env,capture_output=True,text=True,timeout=120)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        self.assertEqual(subprocess.run([str(executable)],timeout=10).returncode,150)
+        self.assertEqual(subprocess.run([str(executable)],timeout=10 * SCALE).returncode,150)
         if os.name=="nt":
             # The response file was what made it link: the same build with the threshold raised past
             # the line (the pre-response-file behaviour) cannot launch the linker.
@@ -4558,7 +4559,7 @@ fn main():i32{
                 data=self.envelope(self.invoke("build",source,"-o",executable,"--cache-root",cache,
                                                "--format","json",env={"CRUX_INTERNAL_LINK_RSP_THRESHOLD":threshold}))
                 self.assertEqual(data["status"],"success",data)
-                self.assertEqual(subprocess.run([str(executable)],timeout=10).returncode,42)
+                self.assertEqual(subprocess.run([str(executable)],timeout=10 * SCALE).returncode,42)
                 # Staging (and the response file in it) is gone after the build.
                 self.assertTrue(list(cache.glob("objects/*.o")))
                 self.assertEqual(list(cache.glob("*/*/staging")),[])
@@ -4582,7 +4583,7 @@ fn main():i32{
                 data=self.envelope(self.invoke("build",source,"-o",executable,"--cache-root",folder/("cache "+threshold),
                                                "--format","json",env={"CRUX_INTERNAL_LINK_RSP_THRESHOLD":threshold}))
                 self.assertEqual(data["status"],"success",data)
-                self.assertEqual(subprocess.run([str(executable)],timeout=10).returncode,42)
+                self.assertEqual(subprocess.run([str(executable)],timeout=10 * SCALE).returncode,42)
 
     def test_buckets_large_module(self):
         """fast-builds P1c 12b (D36): a 200 KB module (> 64 KB) is lowered as K = ceil(bytes / 65536)
@@ -4604,7 +4605,7 @@ fn main():i32{
             executable=source.parent/("program%d.exe"%len(flags))
             self.envelope(self.invoke("build",source,"-o",executable,*flags,"--timings",timing,"--format","json",
                                       "--cache-root",source.parent/("cache%d"%len(flags))))
-            self.assertEqual(subprocess.run([str(executable)],timeout=10).returncode,expected,flags)
+            self.assertEqual(subprocess.run([str(executable)],timeout=10 * SCALE).returncode,expected,flags)
             counts.append(json.loads(timing.read_text())["counters"]["cgus_built"])
         # O0: main + 4 buckets of `big` = modules (2) + 3; O2: the one whole-program CGU.
         self.assertEqual(counts,[5,1])
@@ -4879,7 +4880,7 @@ fn main():i32{
     def test_invocation_through_path(self):
         source=self.fixture("module path_lookup; fn main():i32{return 7;}")
         env=dict(os.environ); env["PATH"]=str(COMPILER.parent)+os.pathsep+env.get("PATH","")
-        result=subprocess.run([COMPILER.name,"run",str(source)],cwd=WORK,env=env,capture_output=True,text=True,timeout=30)
+        result=subprocess.run([COMPILER.name,"run",str(source)],cwd=WORK,env=env,capture_output=True,text=True,timeout=30 * SCALE)
         self.assertEqual(result.returncode,7,result.stdout+result.stderr)
 
     def test_floating_programs(self):

@@ -61,7 +61,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 
 ## Tooling (lane C)
 - [ ] bench | T1.5 part 2 publish: Linux T1/T2 CPU + T3 wall rows not finished (stopped fast mode; Windows CPU json kept C:\repos\tmp\t1-timed-keep); T1 phase end gate + push -> HX1 | phase_end.ps1 -Only B0,T1,T2,T3, gate-speed-t1.md ### 5 | T1.7
-- [ ] tests | G2 load scale: sampled once before ctest (load arriving mid-run not seen); test_lsp.py `timeout=60` `crux new` / `timeout=30` tcp runs + other harnesses (lsp-incremental, conformance) not scaled; Stopwatch wall fallback when no CPU reading; no unit test of Get-TimeoutScale | tests/host_timing.py, scripts/gates.ps1 Get-TimeoutScale | C bench 1
+- [x] tests | G2 load scale (closed C bench 2, D337: per-process sample, guards scaled, Stopwatch fallback logged, ctest gates-timeout-scale; residual: load starting inside one long harness process unseen): sampled once before ctest (load arriving mid-run not seen); test_lsp.py `timeout=60` `crux new` / `timeout=30` tcp runs + other harnesses (lsp-incremental, conformance) not scaled; Stopwatch wall fallback when no CPU reading; no unit test of Get-TimeoutScale | tests/host_timing.py, scripts/gates.ps1 Get-TimeoutScale | C bench 1
 - [ ] doc | `](#get)` with item `get` + heading `## get`: no doc-check warning (D335, doc-only rule) | src/doc/html.cpp rename_headings | C bench 1
 - [ ] docs | T1.8 nits: borrow_diff.py:19 docstring ctest filter; editor-tooling-r3.md:624 lsp-incremental now 50 fast / 300 full; native-utf8-core.json:221 substring regex also hits shards | tests/borrow_diff.py, docs | T1.8
 

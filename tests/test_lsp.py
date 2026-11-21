@@ -240,11 +240,11 @@ class LspTests(unittest.TestCase):
 
     def test_capabilities_and_options(self):
         report=json.loads(subprocess.run([str(TOOL),'capabilities','--format','json'],check=True,
-                                         capture_output=True,timeout=30).stdout)
+                                         capture_output=True,timeout=TIMEOUT).stdout)
         self.assertIn('lsp',report['commands'])
         self.assertEqual(report['language_server']['transport'],'stdio')
         self.assertFalse(report['language_server']['code_generation'])
-        rejected=subprocess.run([str(TOOL),'lsp','--tcp'],capture_output=True,timeout=30,
+        rejected=subprocess.run([str(TOOL),'lsp','--tcp'],capture_output=True,timeout=TIMEOUT,
                                 stdin=subprocess.DEVNULL)
         self.assertEqual(rejected.returncode,1)
         self.assertIn(b'unsupported option',rejected.stderr)
@@ -967,9 +967,9 @@ class LspTests(unittest.TestCase):
     def test_project_path_dependency_definition(self):
         app=self.root/'app'; library=self.root/'shared'
         for path,kind in ((app,[]),(library,['--lib'])):
-            subprocess.run([str(TOOL),'new',str(path),*kind],check=True,capture_output=True,timeout=60)
+            subprocess.run([str(TOOL),'new',str(path),*kind],check=True,capture_output=True,timeout=60*SCALE)
         subprocess.run([str(TOOL),'add','shared','--path',str(library),'--manifest-path',str(app/'crux.toml'),
-                        '--offline'],check=True,capture_output=True,timeout=60)
+                        '--offline'],check=True,capture_output=True,timeout=60*SCALE)
         lib_text='module lib;\n\npub fn answer(): i32 {\n    return 42;\n}\n'
         (library/'src/lib.cx').write_text(lib_text)
         helper_text='module helper;\n\npub fn twice(value: i32): i32 {\n    return value * 2;\n}\n'
@@ -2412,9 +2412,9 @@ class LspTests(unittest.TestCase):
         """app (main + helper) depends on the `shared` library under one workspace folder."""
         app=self.root/'app'; library=self.root/'shared'
         for path,kind in ((app,[]),(library,['--lib'])):
-            subprocess.run([str(TOOL),'new',str(path),*kind],check=True,capture_output=True,timeout=60)
+            subprocess.run([str(TOOL),'new',str(path),*kind],check=True,capture_output=True,timeout=60*SCALE)
         subprocess.run([str(TOOL),'add','shared','--path',str(library),'--manifest-path',
-                        str(app/'crux.toml'),'--offline'],check=True,capture_output=True,timeout=60)
+                        str(app/'crux.toml'),'--offline'],check=True,capture_output=True,timeout=60*SCALE)
         files={
             library/'src/lib.cx':'module lib;\n\npub fn answer(): i32 {\n    return helper();\n}\n'
                                  'fn helper(): i32 {\n    return 42;\n}\n',
@@ -3285,7 +3285,7 @@ class LspTests(unittest.TestCase):
     def test_code_action_makes_pub_in_a_nested_module(self):
         # Review carry (D277): the E0111 module match accepts the `::` spelling of `a::b`.
         project=self.root/'nest'
-        subprocess.run([str(TOOL),'new',str(project)],check=True,capture_output=True,timeout=60)
+        subprocess.run([str(TOOL),'new',str(project)],check=True,capture_output=True,timeout=60*SCALE)
         inner=project/'src/a/b.cx'; main=project/'src/main.cx'
         inner.parent.mkdir(parents=True)
         inner_text='module a::b;\n\npub fn visible(): i32 {\n    return 1;\n}\n\nfn hidden(): i32 {\n    return 2;\n}\n'
