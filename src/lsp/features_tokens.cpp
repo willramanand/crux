@@ -17,9 +17,9 @@ enum TokenType : uint32_t {
     Property,
     Variable,
 };
-constexpr std::array<std::string_view, 9> token_types = {
-    "namespace", "type", "struct", "enum", "enumMember", "function", "method", "property",
-    "variable"};
+constexpr std::array<std::string_view, 9> token_types = {"namespace", "type",       "struct",
+                                                         "enum",      "enumMember", "function",
+                                                         "method",    "property",   "variable"};
 enum TokenModifier : uint32_t {
     Declaration = 1u << 0,
     Readonly = 1u << 1,
@@ -104,8 +104,8 @@ std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, s
     const auto& text = analysis->source->text;
     std::vector<Token> tokens;
     for (const auto& reference : analysis->index.references) {
-        if (reference.file != analysis->source->path || reference.span.end <= reference.span.start ||
-            reference.span.end > text.size()) {
+        if (reference.file != analysis->source->path ||
+            reference.span.end <= reference.span.start || reference.span.end > text.size()) {
             continue;
         }
         tokens.push_back({reference.span.start, reference.span.end, type_of(reference.kind),
@@ -161,8 +161,8 @@ std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, s
         }
         const auto length = *end.integer_at("character") - at_character;
         data.push_back(static_cast<uint32_t>(at_line - line));
-        data.push_back(static_cast<uint32_t>(at_line == line ? at_character - character
-                                                             : at_character));
+        data.push_back(
+            static_cast<uint32_t>(at_line == line ? at_character - character : at_character));
         data.push_back(static_cast<uint32_t>(length));
         data.push_back(token.type);
         data.push_back(token.modifiers);
