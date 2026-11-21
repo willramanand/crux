@@ -83,12 +83,11 @@ class Builder {
     }
 
     void expression(Expr& e, bool address) {
-        if (e.kind == Expr::Borrow && !e.args.empty() && e.args[0]) {
+        // `&` operand roots; D401: an `Index` base is held (a shared loan) while the index runs.
+        if ((e.kind == Expr::Borrow || e.kind == Expr::Index) && !e.args.empty() && e.args[0]) {
             address_root(*e.args[0]);
         } else if (e.kind == Expr::Temporary && e.symbol >= 0) {
             graph.addressed.push_back(e.symbol);
-        } else if (e.kind == Expr::Index && !e.args.empty() && e.args[0]) {
-            address_root(*e.args[0]); // D401: the base is held (a shared loan) while the index runs
         }
         if (e.kind == Expr::Match) {
             if (e.args[0]->type.reference()) {
