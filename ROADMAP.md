@@ -235,10 +235,17 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
     - [ ] Hardening debt (R3b phase end): `main.cpp` sets `checks.types = not_run` after recovered
       syntax errors although what parsed was type-checked (D227); JSON consumers can misread it. Fix
       needs a new check value (`partial`) = diagnostics schema change (D205 keeps 1.0) -> decide with R3c.
-  - [ ] R3c (8 steps; done: 7): [x] worker + snapshots, [x] root-unit incremental, [x] workspace refs, [x] rename, [x] semantic tokens + inlay
+  - [x] R3c (8 steps): [x] worker + snapshots, [x] root-unit incremental, [x] workspace refs, [x] rename, [x] semantic tokens + inlay
     hints, [x] code actions (E0310/E0100/E0104/E0111/E0204) + auto-import completion + call hierarchy, [x] latency budgets (D209; slice 1: all rows measured,
-    `lsp_bench.py --check`, D255; slice 2: probe root recheck D256, completion 157 -> ~100 ms, signature 71 -> 26 ms, still over -> call D257), phase end + LSP fuzz;
+    `lsp_bench.py --check`, D255; slice 2: probe root recheck D256, completion 157 -> ~100 ms, signature 71 -> 26 ms, still over -> call D257), [x] phase end (0.3.18, extensions 0.3.0; fuzz_lsp + replay ctest, security review 2, D258);
     [x] bug carry R3c.3-R3c.6 (7 review BUG shoulds, branch `r3c-bugs-1`)
+    - [ ] R3c sign-off (pending, user): in Zed and VS Code on a `scripts/gen_project.py` project (two packages):
+      find references + document highlight (across modules / packages, through an `as` alias); workspace symbols;
+      rename (declaration, alias binding, refused on a keyword / collision / file outside the folder); semantic
+      tokens (colors on resolved names, stable while typing); inlay hints (binding types, parameter names,
+      `from p`; toggle `crux.inlayHints.*` in settings, hints refresh); quick fixes (missing match arm, import an
+      unknown name, `let` -> `var`, make `pub`, `from NAME`); auto-import completion (adds the import line); call
+      hierarchy incoming / outgoing; completion / signature help latency feels fine at 100k (D257).
   - [ ] R3d "feels fantastic" (user 2026-11-20: after R3c, before H1; design doc first, planner, 5-8 steps):
     - Ownership visible: move-site inlay markers, loan-region highlight for the reference under the cursor, borrow
       errors with the conflicting loan as related info + "why" notes

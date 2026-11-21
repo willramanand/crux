@@ -15,7 +15,12 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | whole workspace rebuild per change, no per-file reuse (R3c.7 if D209 `references` budget misses) | D246, src/lsp/workspace.cpp | R3c.3
 - [ ] lsp | `.cx` whose `module` name does not match its path is skipped from the index, only noted | D249, src/lsp/workspace.cpp | R3c.3
 - [ ] lsp | disk edits outside watchers / didSave never refresh the index | D246 | R3c.3
-- [ ] lsp | workspace scan + symbol query = untrusted input: no fuzz yet (fuzz_lsp at R3c.8) | src/lsp/workspace.cpp | R3c.3
+- [x] lsp | workspace scan + symbol query = untrusted input: no fuzz yet (fuzz_lsp at R3c.8) | src/lsp/workspace.cpp | R3c.3
+- [ ] lsp | fuzz_lsp 1 h per host (Linux ASan + a Windows run) not done; 15 min Linux only at R3c.8; Linux Debug + TSan suite not rerun at the R3c phase end | tests/fuzz/fuzz_lsp.cpp, LSP.md Limitations | R3c.8
+- [ ] lsp | Windows libFuzzer build aborts on C++ exceptions thrown on the main thread (static CRT clang_rt.fuzzer) -> CRUX_FUZZ Linux-only; find a fix (ASan + /MD runtime, or -fsanitize=fuzzer with /EHsc) for Windows fuzzing | CMakeLists.txt CRUX_FUZZ | R3c.8
+- [ ] lsp | fuzz_lsp: fixed one-package workspace; no disk mutations, manifests, multi-package or lockfile inputs; raw mode reads files its URIs name | tests/fuzz/fuzz_lsp.cpp | R3c.8
+- [ ] lsp | review nit: completion probe base weak_ptr miss path (base restored when the probe did not consume it) untested | src/lsp/features_completion.cpp:683-690 | R3c.7
+- [ ] lsp | review nit: cancelled / pre-disk-event probe recheck (probe_base dropped) untested | src/lsp/documents.cpp:812-828 | R3c.7
 - [x] lsp | review should: local module named like a dep alias (src/vortex_common.cx + dep vortex_common) resolved by synthetic import, local dropped | src/lsp/workspace.cpp:170, src/modules.cpp:57-75 | R3c.3
 - [x] lsp | review should: `workspaceFolders: null` (no folder open) falls back to rootUri and indexes it | src/lsp/features_workspace.cpp:154-164 | R3c.3
 - [ ] perf | review nit: same_spellings allocates std::set per top-level call; add fast path | src/checker.cpp:287-290 | R3c.3

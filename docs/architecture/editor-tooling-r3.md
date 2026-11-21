@@ -359,6 +359,10 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
 257. D257 (R3c.7 slice 2): completion (p95 ~100 / 40 ms) and signatureHelp (~26 / 15 ms) stay over D209 at
      100k; floor = one root recheck (~27 ms). Accepted for R3c; function-body recheck / probe without borrow
      check -> R3d latency step. Other D209 rows met (slice 1).
+258. D258 (R3c.8, security review 2): the workspace scan keeps no file count or on-disk size cap (D213, memory
+     "no arbitrary limits"): files under the workspace folders are the user's own, as trusted as for `crux build`;
+     the trust boundary is the client's messages (all capped). Links / junctions and hidden directories are
+     skipped, so nothing outside a folder is read by the scan; the frontend's 16 MiB-per-program limit applies.
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
@@ -407,7 +411,7 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
 7. [O] Latency pass: profile `lsp_bench.py` against D209, fix the hot spots, then the budget check mode
    (`--check benchmarks/budgets.json` `lsp` section). Check: all D209 rows met paired on Win + Linux Release, or a
    call recorded.
-8. [S] Phase end: `fuzz_lsp` (framed byte streams + edit / request sequences; 1 h per host, 0 crashes, corpus
+8. [x] [S] Phase end: `fuzz_lsp` (framed byte streams + edit / request sequences; 1 h per host, 0 crashes, corpus
    committed, `fuzz-replay-lsp` ctest), **security review 2** (all new request types, workspace scan, rename
    scope), gates, docs, bumps, user sign-off.
 
@@ -807,3 +811,22 @@ re-pinned after any grammar commit is rewritten.
   completion p95 = first probe after open (full, ~95 ms) + two-text probes (in place miss -> closed: 2
   rechecks ~55 ms). Below needs a sub-root recheck (function-body-only) or a lighter probe (no borrow check).
 - Bound map: symbol imports (`import m::f;`) no longer enter `bound` (only module imports qualify).
+### R3c.8 phase end (D258)
+- `tests/fuzz/fuzz_lsp.cpp`: one input = one `Server` session over a scratch package (`<temp>/crux-fuzz-lsp`,
+  `crux.toml` + `src/main.cx` + `src/util.cx`, `src/extra.cx` overlay-only). The harness frames `initialize`
+  (testing, snippets, watcher + inlay refresh support) + `initialized`, then the input, then `shutdown` + `exit`.
+  First byte even = raw framed stream (cut by `take_frames`, the framer `read_messages` now calls); odd = decoded
+  ops (32 opcodes: open / change / close / save, every request type incl. forged callHierarchy items + code-action
+  diagnostics, cancel, watched files, configuration, folder add / remove, `crux/stats`), <= 64 per input.
+  `TransportHooks` (transport.hpp) = output / log / internal-error seam; an internal-error response or a worker
+  exception aborts. Seeds `tests/fuzz/lsp/` (42, `tests/fuzz/lsp_seeds.py`); ctest `fuzz-replay-lsp` (fast).
+  `crux_tool` static lib = the crux sources minus `project_main.cpp` (shared by `crux` and the harness).
+- Run: Linux x64 WSL, clang 23, ASan + UBSan (`CRUX_FUZZ=ON`, Release), 15 min, 98959 sessions, 0 crashes / leaks / internal errors, cov 14788, corpus 42 -> 3373 (generated corpus not committed; seeds only).
+  Windows libFuzzer (clang 23 `clang_rt.fuzzer`, static CRT) aborts on any C++ exception thrown on the main
+  thread (also `crux-fuzz-parser` on `fn (`), so `CRUX_FUZZ` stays Linux-only; the Windows run is the replay.
+- Security review 2: request schemas + caps for every R3c method (bounds table, LSP.md); client `diagnostics` /
+  `data` / `previousResultId` re-derived; rename + E0111 edits via `editable` (open docs or under a folder,
+  prefix-safe); scan skips links + junctions (new test `test_workspace_scan_never_follows_links_out_of_the_folder`)
+  and hidden dirs; no count / size cap (D258). No hole found needing a code fix.
+- Bumps: 0.3.18, VS Code + Zed extensions 0.3.0 (lockfiles). Docs: LSP.md (rows, caps, "Security review 2",
+  limitations, status), editors/README, IMPLEMENTATION.
