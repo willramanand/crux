@@ -2030,6 +2030,9 @@ class CompilerTests(unittest.TestCase):
             ('fn main(){let v:i32=d::make(1);}',"expected i32, found data::Value"),
             ('struct Mine{m:i32;} fn main(){let q:Mine=1;}',"expected app::Mine, found i32"),
             ('fn main(){let v=d::Hidden{x:1};}',"type 'd::Hidden' is private to module data"),
+            # Never the internal `std.string.StringView` identity.
+            ('fn main(){let v:i32="a";}',"expected i32, found StringView"),
+            ('import std::string::StringView; fn main(){let v:StringView=1;}',"expected StringView, found i32"),
         ]:
             with self.subTest(body=body):
                 source.write_text("module app; import data as d; "+body)

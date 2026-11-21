@@ -61,6 +61,10 @@ std::string module_line(const Module& module) {
 std::string display_type(const Type& type) {
     switch (type.form) {
     case Type::Named:
+        // String literals have type StringView without an import: show the short name.
+        if (type.name == Type::string_view_name) {
+            return "StringView";
+        }
         return display_name(type.name.str());
     case Type::Optional:
         return type.element->form == Type::Optional ? '(' + display_type(*type.element) + ")?"

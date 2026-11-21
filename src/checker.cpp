@@ -352,7 +352,10 @@ std::optional<VisibleAlias> visible_alias(Program& program, Unit& unit, const st
 }
 // Diagnostics show both spellings of an aliased type (top level only): `Bytes (= u8[4])`.
 std::string display(const Type& type) {
-    return type.spelling.empty() ? type.name.str() : type.spelling + " (= " + type.name + ")";
+    // display_type: the user's spelling (`StringView`, `Slice<u8>`), never the internal
+    // `std.string.StringView` / `&u8[]` identity.
+    return type.spelling.empty() ? display_type(type)
+                                 : type.spelling + " (= " + display_type(type) + ")";
 }
 size_t type_depth(const Type& type) {
     size_t depth = 0;
@@ -540,8 +543,8 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         // D558: a callee could store a transient view through `&mut StringView` (`*out = t`),
         // past the call D557 bounds it to. Banned until StringView carries loans.
         if (type.form == Type::MutableReference && stores_borrow(element)) {
-            unit.source->fail("E0901",
-                              "mutable references to a borrowed view are not implemented", span);
+            unit.source->fail("E0901", "mutable references to a borrowed view are not implemented",
+                              span);
         }
         return Type::compose(type.form, std::move(element));
     }
