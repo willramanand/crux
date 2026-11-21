@@ -99,11 +99,39 @@ def main():
     sha_h = out / "include" / "openssl" / "sha.h"
     expect("installed openssl/ tree", sha_h.is_file()
            and sha_h.read_text(encoding="utf-8").startswith('#include "crux_aws_lc_prefix.h"'))
+    evp_h = out / "include" / "openssl" / "evp.h"
+    expect("compat self-define does not undo the rename", evp_h.is_file()
+           and "#define EVP_MD_name EVP_MD_name" not in evp_h.read_text(encoding="utf-8"))
     defined = vendor_c.archive_symbols(vendor_c.find_tool(None, ["llvm-nm"]), archive, "--defined-only")
     expect("no plain SHA256 defined", "SHA256" not in defined and f"{prefix}SHA256" in defined)
     undefined = vendor_c.archive_symbols(vendor_c.find_tool(None, ["llvm-nm"]), archive, "--undefined-only")
     expect("weak allocator hook renamed", "OPENSSL_memory_alloc" not in undefined)
     system_libs = ["-lws2_32", "-ladvapi32"] if windows else ["-lpthread"]
+
+    # libssl (slice 2, D-C24): own archive, C++ only inside bssl::crux_aws_lc_<maj>_<min>, no C++ runtime.
+    ssl_archive = out / f"aws-lc-ssl-{manifest['version']}.a"
+    run = subprocess.run([sys.executable, "-I", str(SCRIPT), "--check-symbols", str(ssl_archive)],
+                         capture_output=True, text=True)
+    expect("--check-symbols aws-lc-ssl", run.returncode == 0 and "symbols ok" in run.stdout, run.stdout + run.stderr)
+    nm = vendor_c.find_tool(None, ["llvm-nm"])
+    ssl_undefined = vendor_c.archive_symbols(nm, ssl_archive, "--undefined-only")
+    own = vendor_c.cxx_namespace_matcher("bssl", prefix)
+    runtime = sorted(n for n in ssl_undefined if vendor_c.CXX_SYMBOL.match(n) and not own(n))
+    expect("libssl references no C++ runtime", not runtime, " ".join(runtime[:10]))
+    expect("libssl API renamed", f"#define SSL_new {prefix}SSL_new" in text)
+    # The relaxed check still refuses a C++ runtime reference and a C++ name outside the namespace.
+    expect("cxx namespace matcher", vendor_c.cxx_namespace_matcher("bssl", prefix)(
+        f"?tls_new@{prefix.rstrip('_')}@bssl@@YA_NPEAUssl_st@@@Z") and not vendor_c.cxx_namespace_matcher(
+        "bssl", prefix)("??2@YAPEAX_K@Z") and not vendor_c.cxx_namespace_matcher("bssl", prefix)("_Znwm"))
+    exe = work / ("ssl_smoke.exe" if windows else "ssl_smoke")
+    # Plain C driver (clang, not clang++): a C++ runtime need would fail this link.
+    build = subprocess.run([clang, "-O1", "-I", str(out / "include"), str(HERE / "aws_lc_ssl_smoke.c"),
+                            str(ssl_archive), str(archive), *system_libs, "-o", str(exe)],
+                           capture_output=True, text=True, env=env)
+    if expect("ssl smoke links (C driver)", build.returncode == 0, build.stdout + build.stderr):
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
+        expect("ssl smoke runs", run.returncode == 0 and "aws-lc ssl smoke ok" in run.stdout,
+               f"rc {run.returncode}: {run.stdout}{run.stderr}")
 
     exe = work / ("smoke.exe" if windows else "smoke")
     build = subprocess.run([clang, "-O1", "-I", str(out / "include"), str(HERE / "aws_lc_smoke.c"), str(archive),

@@ -106,7 +106,14 @@ def read_recipe(directory):
     sources = recipe.get("sources")
     if not isinstance(sources, list) or not sources or not all(isinstance(s, str) for s in sources):
         raise Refused(f"{path}: sources must be a non-empty string list")
-    for rel in sources + [g.get("output", "") for g in recipe.get("generate", [])]:
+    extra = recipe.get("archive", [])
+    for entry in extra:
+        # Extra archives built from the same tree + rename (AWS-LC libssl, D-C24).
+        if not re.fullmatch(r"[a-z][a-z0-9]*", str(entry.get("name", ""))) or not entry.get("sources") \
+                or not all(isinstance(s, str) for s in entry["sources"]):
+            raise Refused(f"{path}: [[archive]] needs a lowercase name and a non-empty sources list")
+    for rel in sources + [s for entry in extra for s in entry["sources"]] \
+            + [g.get("output", "") for g in recipe.get("generate", [])]:
         if not safe_relative(rel):
             raise Refused(f"{path}: unsafe path {rel!r}")
     return recipe
@@ -351,7 +358,7 @@ aligned_alloc _aligned_malloc _aligned_free __stack_chk_fail __stack_chk_guard _
 __security_cookie __security_check_cookie __report_rangecheckfailure
 atexit bsearch clearerr fclose feof ferror fgets fopen fputc fread fseek ftell signal strerror strpbrk
 __acrt_iob_func __stdio_common_vfprintf __stdio_common_vsprintf _close _fileno _lseek _read _setmode
-_time64 _wassert _write qsort_s
+_time64 _wassert _write qsort_s _ftime64
 AcquireSRWLockExclusive AcquireSRWLockShared ReleaseSRWLockExclusive ReleaseSRWLockShared
 TryAcquireSRWLockShared InitializeSRWLock InitOnceExecuteOnce TlsAlloc TlsGetValue TlsSetValue
 FormatMessageA GetConsoleMode SetConsoleMode GetStdHandle ReadConsoleW GetLastError SetLastError
@@ -363,6 +370,7 @@ getentropy lseek madvise mmap munmap open read sigaction stat stdin sysconf tcge
 pthread_getspecific pthread_key_create pthread_key_delete pthread_mutex_lock pthread_mutex_unlock
 pthread_once pthread_rwlock_destroy pthread_rwlock_init pthread_rwlock_rdlock pthread_rwlock_tryrdlock
 pthread_rwlock_unlock pthread_rwlock_wrlock pthread_setspecific
+opendir readdir closedir stdout
 """.split())
 # DLL imports (`__imp_<name>`, COFF) are allowed when <name> is.
 IMPORT_PREFIX = "__imp_"
@@ -395,17 +403,66 @@ def weak_undefined(nm, archive):
     return weak - archive_symbols(nm, archive, "--defined-only")
 
 
-def check_symbols(archive, prefix, nm=None):
+def cxx_namespace_matcher(namespace, prefix):
+    """D-C24: a C++ name is the library's own when it lives in `namespace::<prefix>` (BoringSSL's
+    BSSL_NAMESPACE_BEGIN with BORINGSSL_PREFIX = prefix without its trailing `_`): Itanium
+    `_Z..N4bssl16crux_aws_lc_5_12..` (incl. vtables, thunks, local statics, guards) or MSVC
+    `..@crux_aws_lc_5_12@bssl@@..`. Anything else C++ (std::, operator new/delete, __cxa_*) is not."""
+    inner = prefix.rstrip("_")
+    itanium = re.compile(r"^_Z[^N]*N[rVKRO]*" + re.escape(f"{len(namespace)}{namespace}{len(inner)}{inner}"))
+    msvc = f"@{inner}@{namespace}@@"
+
+    def own(name):
+        if itanium.match(name) or (name.startswith("?") and msvc in name):
+            return True
+        # Global-scope C++ names renamed by macro in pass 2 (cxx_global_identifier): prefixed outer name.
+        ident = cxx_global_identifier(name)
+        return bool(ident and ident.startswith(prefix))
+    return own
+
+
+# D-C24: names the MSVC / Itanium C++ ABI emits without a C++ runtime dependency: deleting-destructor
+# helpers (clang MSVC ABI, COMDAT, call no operator delete) and UCRT inline stdio static locals (D-C21).
+CXX_ABI_HELPER = re.compile(r"^(\?__global_delete@@|\?__empty_global_delete@@|"
+                            r"\?_OptionsStorage@\?1\?\?__local_stdio_(printf|scanf)_options@@)")
+STD_DEFINED = re.compile(r"^(_ZN[KVr]*St|_ZNSt|_ZSt|\?.*@std@@)")
+
+
+def cxx_global_identifier(name):
+    """Outer identifier of a global-scope C++ name (`?f@@...`, `??0T@@` ctor, `??1T@@` dtor, `_Z1f..`,
+    `_ZN1TC2E..`): renamable by a pass-2 macro like a C global. None for namespaced / special names."""
+    msvc = re.match(r"^\?(?:\?[01])?([A-Za-z_]\w*)@@", name)
+    if msvc:
+        return msvc.group(1)
+    itanium = re.match(r"^_Z(N?K?)(\d+)", name)
+    if itanium:
+        start = itanium.end()
+        ident = name[start:start + int(itanium.group(2))]
+        rest = name[start + len(ident):]
+        if re.fullmatch(r"[A-Za-z_]\w*", ident) and (not itanium.group(1) or re.match(r"^(C[12]|D[012])E", rest)):
+            return ident
+    return None
+
+
+def check_symbols(archive, prefix, nm=None, cxx_namespace=None):
     """Hard gate: every defined global carries `prefix` (COMDAT constants exempt), no C++ symbol
-    defined or referenced, every other undefined reference in ALLOWED_UNDEFINED. Returns problems."""
+    defined or referenced, every other undefined reference in ALLOWED_UNDEFINED. Returns problems.
+    With `cxx_namespace` (libssl, D-C24) C++ names inside `<cxx_namespace>::<prefix>` pass; every other
+    C++ name, defined or referenced (the C++ runtime), still fails."""
     nm = find_tool(nm, ["llvm-nm"])
     if not Path(archive).is_file():
         raise Refused(f"no archive {archive}")
     defined = archive_symbols(nm, archive, "--defined-only")
     undefined = archive_symbols(nm, archive, "--undefined-only") - defined
+    own = cxx_namespace_matcher(cxx_namespace, prefix) if cxx_namespace else (lambda name: False)
+    # Defined std:: names = header-only template instantiations (std::atomic<int> members), COMDAT
+    # copies without a runtime reference; an *undefined* std:: name is the runtime and fails (D-C24).
+    header_only = (lambda name: bool(STD_DEFINED.match(name) or CXX_ABI_HELPER.match(name))) \
+        if cxx_namespace else (lambda name: False)
     problems = []
     for name in sorted(defined | undefined):
-        if CXX_SYMBOL.match(name) and not COMDAT_CONSTANT.match(name):
+        if CXX_SYMBOL.match(name) and not COMDAT_CONSTANT.match(name) and not own(name) \
+                and not (name in defined and header_only(name)):
             problems.append(f"C++ symbol {name}")
     for name in sorted(defined):
         if not name.startswith(prefix) and not COMDAT_CONSTANT.match(name) and not CXX_SYMBOL.match(name):
@@ -484,8 +541,15 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None):
     defines = list(recipe.get("defines", [])) + list(recipe.get("defines_windows" if windows else "defines_unix", []))
     prefix_map = f"-ffile-prefix-map={src}=/crux-vendor/{manifest['name']}-{manifest['version']}"
     archive = out / f"{manifest['name']}-{manifest['version']}.a"
+    # Extra archives (recipe [[archive]], e.g. AWS-LC libssl -> aws-lc-ssl-<ver>.a, D-C24): same tree,
+    # same rename pass, own archive + own symbol check (C++ allowed only inside cxx_namespace).
+    groups = [(archive, sorted(recipe["sources"]), None)]
+    for entry in recipe.get("archive", []):
+        groups.append((out / f"{manifest['name']}-{entry['name']}-{manifest['version']}.a",
+                       sorted(entry["sources"]), entry))
     # Both passes archive into a temp path; only a checked archive is renamed onto the final one.
     staging = out / f"{archive.name}.tmp"
+    stagings = [out / f"{path.name}.tmp" for path, _, _ in groups]
     tag = manifest["name"].replace("-", "_")
     header_name = f"crux_{tag}_prefix.h"
     # Internal header (every defined global) is force-included only when compiling the library;
@@ -500,9 +564,15 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None):
         objects.mkdir(parents=True)
         includes = [arg for rel in recipe.get("include_dirs", []) for arg in ("-I", str(src / rel))]
 
-        def compile_one(rel):
-            obj = objects / (rel.replace("/", "__")[:-2] + ".o")
-            command = [clang, f"--target={target}", "-x", "c", f"-std={recipe.get('std', 'c11')}", "-O2",
+        def compile_one(job):
+            rel, entry = job
+            obj = objects / (rel.replace("/", "__").rsplit(".", 1)[0] + ".o")
+            if rel.endswith(".cc"):
+                # C++ (libssl, D-C24): no exceptions, no RTTI -> no C++ runtime references.
+                lang = ["-x", "c++", f"-std={entry.get('std', 'c++17') if entry else 'c++17'}", "-fno-rtti"]
+            else:
+                lang = ["-x", "c", f"-std={recipe.get('std', 'c11')}"]
+            command = [clang, f"--target={target}", *lang, "-O2",
                        "-ffunction-sections", "-fdata-sections", "-fno-exceptions", prefix_map, "-I", str(src),
                        *includes, *[f"-D{d}" for d in defines], *recipe.get("flags", []), *extra,
                        "-c", str(src / rel), "-o", str(obj)]
@@ -512,24 +582,30 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None):
             return rel, str(obj), run
 
         # Parallel compile; the archive member order stays the sorted source order (deterministic).
+        jobs = [(rel, entry) for _, sources, entry in groups for rel in sources]
         with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
-            results = list(pool.map(compile_one, sorted(recipe["sources"])))
+            results = list(pool.map(compile_one, jobs))
         failed = [(rel, run) for rel, _, run in results if run.returncode != 0]
         if failed:
             rel, run = failed[0]
             raise Refused(f"compile failed: {rel} (+{len(failed) - 1} more)\n{run.stderr[-4000:]}")
         built = [obj for _, obj, _ in results]
-        if staging.exists():
-            staging.unlink()
-        run = subprocess.run([ar, "rcsD", str(staging), *built], capture_output=True, text=True)
-        if run.returncode != 0:
-            raise Refused(f"llvm-ar failed: {run.stderr}")
+        start = 0
+        for (_, sources, _), path in zip(groups, stagings):
+            members = built[start:start + len(sources)]
+            start += len(sources)
+            if path.exists():
+                path.unlink()
+            run = subprocess.run([ar, "rcsD", str(path), *members], capture_output=True, text=True)
+            if run.returncode != 0:
+                raise Refused(f"llvm-ar failed: {run.stderr}")
         return built
 
     include = out / "include"
     include_staging = out / "include.tmp"
-    if archive.exists():
-        archive.unlink()  # a failed rebuild never leaves the previous archive looking current
+    for path, _, _ in groups:
+        if path.exists():
+            path.unlink()  # a failed rebuild never leaves the previous archive looking current
     for stale in (include, include_staging):
         if stale.exists():
             shutil.rmtree(stale)  # nor the previous build's headers (prefix header names old symbols)
@@ -538,14 +614,22 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None):
     try:
         compile_all(out / "obj-pass1", [])
         prefix = symbol_prefix(manifest)
-        globals_ = {name for name in archive_symbols(nm, staging, "--defined-only")
-                    if not COMDAT_CONSTANT.match(name)}
-        # Weak undefined hooks (AWS-LC OPENSSL_memory_alloc ..., ELF): a host defining the same name
-        # would capture them, so they rename with the library (D-C22).
-        globals_ |= weak_undefined(nm, staging)
-        cxx = sorted(name for name in globals_ if CXX_SYMBOL.match(name))
-        if cxx:
-            raise Refused(f"C++ symbols in a vendored C build: {', '.join(cxx[:10])}")
+        globals_ = set()
+        for (_, _, entry), path in zip(groups, stagings):
+            names = {name for name in archive_symbols(nm, path, "--defined-only")
+                     if not COMDAT_CONSTANT.match(name)}
+            # Weak undefined hooks (AWS-LC OPENSSL_memory_alloc ..., ELF): a host defining the same name
+            # would capture them, so they rename with the library (D-C22).
+            names |= weak_undefined(nm, path)
+            cxx = sorted(name for name in names if CXX_SYMBOL.match(name))
+            if cxx and not (entry and entry.get("cxx_namespace")):
+                raise Refused(f"C++ symbols in a vendored C build: {', '.join(cxx[:10])}")
+            # Namespaced C++ names rename through BORINGSSL_PREFIX's inline namespace; global-scope
+            # ones (struct ssl_st ctor, lh_*_call_* inline helpers) through a pass-2 macro on their
+            # outer identifier, like a C global (D-C24).
+            globals_ |= {name for name in names if not CXX_SYMBOL.match(name)}
+            globals_ |= {ident for name in cxx if not STD_DEFINED.match(name) and not CXX_ABI_HELPER.match(name)
+                         for ident in [cxx_global_identifier(name)] if ident}
         public_paths = public_headers(recipe, src)
         public_names = public_symbols(globals_, [path for path, _ in public_paths])
         header.write_text(prefix_header(public_names, prefix, f"CRUX_{tag.upper()}_PREFIX_H"), encoding="utf-8",
@@ -557,6 +641,13 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None):
             native = src / "include" / "openssl" / "boringssl_prefix_symbols.h"
             shipped = native.read_bytes()
             native.write_text(boringssl_prefix_header(globals_), encoding="utf-8", newline="\n")
+            # Build-only copy for upstream's C++ tests (crypto_test / ssl_test reach internals by their
+            # plain names, like the library sources do); never installed.
+            native_copy = out / "native-prefix" / "openssl" / native.name
+            if native_copy.parent.parent.exists():
+                shutil.rmtree(native_copy.parent.parent)
+            native_copy.parent.mkdir(parents=True)
+            shutil.copyfile(native, native_copy)
             extra = [f"-DBORINGSSL_PREFIX={prefix.rstrip('_')}"]
         else:
             native = None
@@ -569,25 +660,35 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None):
             # callers rename through crux_<lib>_prefix.h (D-C14), never through BORINGSSL_PREFIX.
             native.write_bytes(shipped)
         shutil.rmtree(out / "obj-pass1")
-        problems = check_symbols(staging, prefix, nm)
-        if problems:
-            raise Refused(f"symbol check failed for {archive}:\n  " + "\n  ".join(problems[:40]))
-        os.replace(staging, archive)
+        for (path, _, entry), staged in zip(groups, stagings):
+            problems = check_symbols(staged, prefix, nm, entry.get("cxx_namespace") if entry else None)
+            if problems:
+                raise Refused(f"symbol check failed for {path}:\n  " + "\n  ".join(problems[:40]))
+        for (path, _, _), staged in zip(groups, stagings):
+            os.replace(staged, path)
     finally:
-        if staging.exists():
-            staging.unlink()
+        for staged in stagings:
+            if staged.exists():
+                staged.unlink()
     # Headers staged beside the archive and renamed in one step: never a half-written include dir.
     include_staging.mkdir()
     shutil.copyfile(header, include_staging / header_name)
     for path, installed in public_paths:
         # Callers see the prefixed names through the same header the archive was built with.
         text = path.read_text(encoding="utf-8")
+        # OpenSSL-compat self-defines (`#define SSL_CTX_set_min_proto_version SSL_CTX_set_min_proto_version`,
+        # for `#ifdef` probes) would undo the rename after the declaration: the prefix header already
+        # defines the name, so drop the self-define (the `#ifdef` probe still sees a macro).
+        text = re.sub(r"(?m)^[ \t]*#[ \t]*define[ \t]+(\w+)[ \t]+(\w+)[ \t]*$",
+                      lambda m: f"/* crux: {m.group(1)} renamed by {header_name} */"
+                      if m.group(1) == m.group(2) and m.group(1) in public_names else m.group(0), text)
         target_path = include_staging / installed
         target_path.parent.mkdir(parents=True, exist_ok=True)
         target_path.write_text(f'#include "{header_name}"\n' + text, encoding="utf-8", newline="\n")
     os.replace(include_staging, include)
     shutil.copyfile(license_path, out / f"{manifest['name']}.notice")
-    print(f"vendor_c: built {archive} ({len(built)} objects, {len(globals_)} symbols -> {prefix}*, {target})")
+    extras = "".join(f" + {path.name}" for path, _, _ in groups[1:])
+    print(f"vendor_c: built {archive}{extras} ({len(built)} objects, {len(globals_)} symbols -> {prefix}*, {target})")
     return archive
 
 
@@ -623,16 +724,27 @@ def main(argv):
             check(args[1], cache)
         elif args[:1] == ["--check-symbols"]:
             prefix = option(args, "--prefix")
+            namespace = option(args, "--cxx-namespace")
             if len(args) != 2:
-                raise Refused("usage: --check-symbols <archive> [--prefix P]")
+                raise Refused("usage: --check-symbols <archive> [--prefix P] [--cxx-namespace NS]")
             archive = Path(args[1])
             if not prefix:
-                # <lib>-<version>.a names its library: the prefix comes from that MANIFEST.
+                # <lib>-<version>.a (or <lib>-<extra>-<version>.a, D-C24) names its library: the
+                # prefix comes from that MANIFEST, the C++ namespace from the recipe's [[archive]].
                 lib = re.match(r"^(.+?)-\d[^-]*\.a$", archive.name)
                 if not lib:
                     raise Refused(f"cannot tell the library from {archive.name}; pass --prefix")
-                prefix = symbol_prefix(read_manifest(lib_dir(lib.group(1))))
-            problems = check_symbols(archive, prefix)
+                name, extra = lib.group(1), None
+                if not (VENDOR / name / "MANIFEST").is_file() and "-" in name:
+                    name, extra = name.rsplit("-", 1)
+                directory = lib_dir(name)
+                prefix = symbol_prefix(read_manifest(directory))
+                if extra:
+                    entries = [e for e in read_recipe(directory).get("archive", []) if e["name"] == extra]
+                    if not entries:
+                        raise Refused(f"{name} recipe has no [[archive]] {extra!r}")
+                    namespace = namespace or entries[0].get("cxx_namespace")
+            problems = check_symbols(archive, prefix, None, namespace)
             if problems:
                 raise Refused(f"symbol check failed for {archive}:\n  " + "\n  ".join(problems[:40]))
             print(f"vendor_c: {archive.name} symbols ok ({prefix}*)")

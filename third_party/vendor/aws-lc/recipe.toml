@@ -261,9 +261,65 @@ sources = [
   "generated-src/err_data.c",
 ]
 defines = ["OPENSSL_NO_ASM", "BORINGSSL_IMPLEMENTATION", "S2N_BN_HIDE_SYMBOLS", "DISABLE_CPU_JITTER_ENTROPY"]
-defines_windows = ["_HAS_EXCEPTIONS=0", "WIN32_LEAN_AND_MEAN", "NOMINMAX", "_CRT_SECURE_NO_WARNINGS"]
+# _USE_STD_VECTOR_ALGORITHMS=0: MSVC STL std::find stays header-only (else __std_find_trivial_1 from
+# msvcprt, a C++ runtime reference; D-C24).
+defines_windows = ["_HAS_EXCEPTIONS=0", "WIN32_LEAN_AND_MEAN", "NOMINMAX", "_CRT_SECURE_NO_WARNINGS",
+                   "_USE_STD_VECTOR_ALGORITHMS=0"]
 # Upstream CMakeLists.txt:1024 sets this on Linux only (pthread_rwlock_t); macOS would need it off.
 defines_unix = ["_XOPEN_SOURCE=700"]
 # Installed tree: include/openssl/*.h (relative to public_root), each led by the crux prefix header.
 public_root = "include"
 public_headers = ["include/openssl/*.h"]
+
+# libssl (step 4 slice 2, D-C24): upstream ssl/CMakeLists.txt `ssl` list, C++17 (ssl_decrepit.c is C),
+# own archive aws-lc-ssl-<ver>.a. Built -fno-exceptions -fno-rtti, without BORINGSSL_ALLOW_CXX_RUNTIME
+# (upstream's own no-libstdc++ mode: HAS_VIRTUAL_DESTRUCTOR / PURE_VIRTUAL abort stubs); C++ names
+# live in bssl::crux_aws_lc_<maj>_<min> (BORINGSSL_PREFIX inline namespace), checked by --check-symbols.
+[[archive]]
+name = "ssl"
+std = "c++17"
+cxx_namespace = "bssl"
+sources = [
+  "ssl/bio_ssl.cc",
+  "ssl/crypto_policy.cc",
+  "ssl/custom_extensions.cc",
+  "ssl/d1_both.cc",
+  "ssl/d1_lib.cc",
+  "ssl/d1_pkt.cc",
+  "ssl/d1_srtp.cc",
+  "ssl/dtls_method.cc",
+  "ssl/dtls_record.cc",
+  "ssl/encrypted_client_hello.cc",
+  "ssl/extensions.cc",
+  "ssl/handoff.cc",
+  "ssl/handshake.cc",
+  "ssl/handshake_client.cc",
+  "ssl/handshake_server.cc",
+  "ssl/s3_both.cc",
+  "ssl/s3_lib.cc",
+  "ssl/s3_pkt.cc",
+  "ssl/ssl_aead_ctx.cc",
+  "ssl/ssl_asn1.cc",
+  "ssl/ssl_buffer.cc",
+  "ssl/ssl_cert.cc",
+  "ssl/ssl_cipher.cc",
+  "ssl/ssl_decrepit.c",
+  "ssl/ssl_file.cc",
+  "ssl/ssl_key_share.cc",
+  "ssl/ssl_lib.cc",
+  "ssl/ssl_privkey.cc",
+  "ssl/ssl_session.cc",
+  "ssl/ssl_stat.cc",
+  "ssl/ssl_text.cc",
+  "ssl/ssl_transcript.cc",
+  "ssl/ssl_transfer_asn1.cc",
+  "ssl/ssl_versions.cc",
+  "ssl/ssl_x509.cc",
+  "ssl/t1_enc.cc",
+  "ssl/tls_method.cc",
+  "ssl/tls_record.cc",
+  "ssl/tls13_both.cc",
+  "ssl/tls13_client.cc",
+  "ssl/tls13_enc.cc",
+  "ssl/tls13_server.cc",
+]
