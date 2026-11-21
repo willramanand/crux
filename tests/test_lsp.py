@@ -4504,6 +4504,28 @@ class LspTests(unittest.TestCase):
                                   (6,'        two'),(7,'        """')])
         self.assertEqual(client.stop(),0)
 
+    def test_interpolated_text_hover_and_tokens(self):
+        # `$"` / `$"""` hover as StringView (no byte count: holes), and a multi-line `$"""` gets
+        # one `string` semantic token per line like plain raw text (decode_text threw on `$`).
+        text=('module main;\n\nfn main(): i32 {\n    let s = $"he{"ll"}o";\n'
+              '    let m = $"""\n        a{"b"}\n        """;\n    return 0;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        value=lambda *args,**kw: self.hover_at(client,main,text,*args,**kw)['contents']['value']
+        single=value('$"he',inside=1)
+        self.assertIn('$"he{"ll"}o": StringView',single)
+        self.assertIn('Interpolated text: constant holes fold',single)
+        multi=value('$"""\n',inside=1)
+        self.assertIn('```crux\n$"""...""": StringView',multi)
+        self.assertIn('Interpolated text (raw)',multi)
+        full=client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(main)}})
+        strings=[(line,word) for line,_,word,kind,_ in self.decoded(client,text,full['data'])
+                 if kind=='string']
+        self.assertEqual(strings,[(4,'$"""'),(5,'        a{"b"}'),(6,'        """')])
+        self.assertEqual(client.stop(),0)
+
     def test_generic_parameter_hover_and_tokens(self):
         # D559: generics are parsed only (E0901), but the parameter names hover with their
         # bounds / const type and get typeParameter tokens.

@@ -141,8 +141,14 @@ std::optional<std::pair<Span, std::string>> Server::literal_site(Analysis& analy
                 note = std::string("Unicode scalar ") + hex + " (" + std::to_string(scalar) + ").";
             }
         } else {
+            // `$"` / `$"""` interpolated text: decode_text does not read holes, so no byte
+            // count; constant holes fold to one static literal (D607), runtime ones are E0901.
+            const bool interpolated = at->text.front() == '$';
+            const size_t prefix = interpolated ? 1 : 0;
             const auto bytes =
-                decode_text(scratch, Token{at->text, {0, at->text.size()}, Token::Text});
+                interpolated
+                    ? std::string()
+                    : decode_text(scratch, Token{at->text, {0, at->text.size()}, Token::Text});
             // Long literals are cut (on a UTF-8 boundary, never inside an escape such as
             // `\u{1F600}`) so the hover stays one short line.
             size_t cut = at->text.size();
@@ -169,9 +175,10 @@ std::optional<std::pair<Span, std::string>> Server::literal_site(Analysis& analy
             }
             // Raw `"""` text (D561): its opening run + first line, so a multi-line literal
             // stays one short line too.
-            const bool raw = at->text.rfind("\"\"\"", 0) == 0;
+            const bool raw = at->text.compare(prefix, 3, "\"\"\"") == 0;
             if (raw) {
-                const auto run = std::min(at->text.find_first_not_of('"'), at->text.size() / 2);
+                const auto run = std::min(at->text.find_first_not_of('"', prefix) - prefix,
+                                          (at->text.size() - prefix) / 2);
                 const auto newline = at->text.find('\n');
                 cut = std::min({cut, newline == std::string::npos ? at->text.size() : newline});
                 while (cut > 0 && (at->text[cut - 1] == '\r' || at->text[cut - 1] == ' ')) {
@@ -184,8 +191,14 @@ std::optional<std::pair<Span, std::string>> Server::literal_site(Analysis& analy
                 code = cut < at->text.size() ? at->text.substr(0, cut) + "...\"" : at->text;
             }
             code += ": StringView";
-            note = "byte_len " + std::to_string(bytes.size()) +
-                   (raw ? " (UTF-8, static, raw)." : " (UTF-8, static).");
+            if (interpolated) {
+                note = std::string("Interpolated text") + (raw ? " (raw)" : "") +
+                       ": constant holes fold to one static literal; runtime holes need R5 "
+                       "`String` (E0901).";
+            } else {
+                note = "byte_len " + std::to_string(bytes.size()) +
+                       (raw ? " (UTF-8, static, raw)." : " (UTF-8, static).");
+            }
         }
     } catch (...) {
         return std::nullopt;

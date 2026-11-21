@@ -210,7 +210,8 @@ std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, s
     // Raw `"""` text (D561) may span lines: one string token per line piece (no client is
     // assumed to support multiline tokens). Other literals stay with the grammars.
     for (const auto& token : analysis->layout.tokens) {
-        if (token.kind != crux::Token::Text || token.text.rfind("\"\"\"", 0) != 0 ||
+        const size_t prefix = token.text.starts_with('$') ? 1 : 0; // `$"""` interpolated raw
+        if (token.kind != crux::Token::Text || token.text.compare(prefix, 3, "\"\"\"") != 0 ||
             token.span.end > text.size()) {
             continue;
         }
