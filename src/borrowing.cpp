@@ -537,7 +537,29 @@ class RefSet {
 
 // sp6g2b: lists holder `key` (a local symbol, RefRegions::kDeferred / kHeld) under `refs`'
 // region in the region -> holders index the C side reads (sparse engine only: no table else).
-void note_holder(const RefSet& refs, int key) {
+// `site` names the call site for the test fault below.
+enum class NoteSite { none, join_deferred, join_local, reinstate, retain, store, defer, field };
+// Test hook (sp6g3): CRUX_INTERNAL_BORROW_SPARSE_FAULT=note_<site> drops every index note from
+// that one call site, so CROSSCHECK's `check_holder_index` (E9000 'a live holder is missing')
+// is shown firing per site (test_sparse_holder_index_fault).
+NoteSite skipped_note_site() {
+    static const NoteSite site = [] {
+        const auto value = environment_value("CRUX_INTERNAL_BORROW_SPARSE_FAULT").value_or("");
+        return value == "note_join_deferred" ? NoteSite::join_deferred
+               : value == "note_join_local"  ? NoteSite::join_local
+               : value == "note_reinstate"   ? NoteSite::reinstate
+               : value == "note_retain"      ? NoteSite::retain
+               : value == "note_store"       ? NoteSite::store
+               : value == "note_defer"       ? NoteSite::defer
+               : value == "note_field"       ? NoteSite::field
+                                             : NoteSite::none;
+    }();
+    return site;
+}
+void note_holder(const RefSet& refs, int key, NoteSite site) {
+    if (site == skipped_note_site()) {
+        return;
+    }
     if (const RefRegions* table = ref_regions()) {
         table->note_holder(refs.region(), key);
     }
@@ -1028,7 +1050,8 @@ struct StateTraits {
                     const JoinSlot slot(key ? key->argument_slot(action.site, i) : 0);
                     target.arguments[i] =
                         unite(std::move(target.arguments[i]), action.arguments[i]);
-                    note_holder(target.arguments[i].references, RefRegions::kDeferred);
+                    note_holder(target.arguments[i].references, RefRegions::kDeferred,
+                                NoteSite::join_deferred);
                 }
             }
         }
@@ -1052,7 +1075,8 @@ struct StateTraits {
     static void join_local(int id, Local& mine, const Local& theirs) {
         const JoinSlot slot(id);
         join_local(mine, theirs);
-        note_holder(mine.value.references, id); // the joined handle (keyed phi / union)
+        note_holder(mine.value.references, id,
+                    NoteSite::join_local); // the joined handle (keyed phi / union)
     }
     static void join_local(Local& mine, const Local& theirs) {
         if (mine.status != theirs.status) {
@@ -1564,6 +1588,9 @@ class BorrowChecker {
     std::unordered_set<uint64_t> child_edges;
     std::unordered_map<int, std::vector<RefRegions::Handle>> loan_bases;
     size_t bases_indexed = 0;
+    // Fault::close (sp6g3 review nit): only the body's first escaping store (by span start) skips
+    // its E0204, so the fault never hides a later store's own escape.
+    std::optional<size_t> close_fault_store;
     // sp6f2 (sp6 §6): a region's escape summary for the store / match / defer checks: the
     // deepest root scope its loans borrow from and whether any borrows a temporary resource /
     // root. Valid while the region's generation and `scope_version` (bumped when root_scopes
@@ -2049,7 +2076,8 @@ class BorrowChecker {
         auto fresh = unknown(*type);
         embed(local->value, prefix, fresh);
         refresh_presence(local->value, local->type);
-        note_holder(local->value.references, path.root.symbol()); // a narrower region
+        note_holder(local->value.references, path.root.symbol(),
+                    NoteSite::reinstate); // a narrower region
         replace_results(local->pending_results, prefix, fresh.results);
         if (!local->pending_results.empty()) {
             state.add_pending(path.root.symbol());
@@ -2146,7 +2174,7 @@ class BorrowChecker {
             kept.absences = value.absences;
             kept.tags = value.tags;
             kept.terminal = value.terminal;
-            note_holder(kept.references, RefRegions::kHeld);
+            note_holder(kept.references, RefRegions::kHeld, NoteSite::retain);
             state.hold({Reference{}, true, std::move(kept)});
             return;
         }
@@ -2963,8 +2991,13 @@ class BorrowChecker {
             if (region_checks) {
                 const auto summary = escape_of(value.references);
                 const bool escape_only = !summary.temp_resource && !summary.temp_root;
-                if ((summary.temp_resource || summary.temp_root || summary.max_scope > level) &&
-                    !(escape_only && sparse_fault() == Fault::close)) {
+                const bool hit =
+                    summary.temp_resource || summary.temp_root || summary.max_scope > level;
+                if (hit && escape_only && sparse_fault() == Fault::close && !close_fault_store) {
+                    close_fault_store = span.start;
+                }
+                if (hit && !(escape_only && sparse_fault() == Fault::close &&
+                             close_fault_store == span.start)) {
                     store_scan(value.references.check(), level, span);
                     throw std::logic_error(
                         "internal error: the replay of a store check raised nothing");
@@ -3019,7 +3052,7 @@ class BorrowChecker {
         if (!value.references.empty()) {
             state.add_borrower(id);
             state.touch(id);
-            note_holder(value.references, id);
+            note_holder(value.references, id, NoteSite::store);
         }
         if (!pending.empty()) {
             state.add_pending(id);
@@ -3738,7 +3771,7 @@ class BorrowChecker {
                                 e.span);
                 }
                 for (const auto& argument : arguments) {
-                    note_holder(argument.references, RefRegions::kDeferred);
+                    note_holder(argument.references, RefRegions::kDeferred, NoteSite::defer);
                 }
                 state.defer({registering_defer, scope, std::move(arguments)});
             } else {
@@ -4016,7 +4049,8 @@ class BorrowChecker {
                     if (!local->value.references.empty()) {
                         state.add_borrower(target.path.root.symbol());
                         state.touch(target.path.root.symbol());
-                        note_holder(local->value.references, target.path.root.symbol());
+                        note_holder(local->value.references, target.path.root.symbol(),
+                                    NoteSite::field);
                     }
                     replace_results(local->pending_results, target.path.fields, value.results);
                     if (!local->pending_results.empty()) {

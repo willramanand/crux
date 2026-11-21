@@ -2821,6 +2821,28 @@ class CompilerTests(unittest.TestCase):
         self.accept("module c_side_ok; fn f(c:bool){var x=1;var r=&mut x;while(c){let s=&mut *r;*s=2;}"
                     "*r=3;x=4;}fn main(){}",env)
 
+    def test_sparse_holder_index_fault(self):
+        # R4a+ sp6g3 (sp6g2b review): CRUX_INTERNAL_BORROW_SPARSE_FAULT=note_<site> drops the
+        # region -> holders index notes of one call site, so CROSSCHECK's index completeness
+        # check raises E9000 at the first C query that meets the unlisted live holder. Without
+        # the fault each program is a plain E0202. field / reinstate / join_deferred: no user
+        # shape found that reaches them with a live holder (hardening-debt.md sp6g3).
+        env={"CRUX_INTERNAL_BORROW_SPARSE":"1","CRUX_INTERNAL_SPARSE_CROSSCHECK":"1"}
+        cases=[
+            ("store","fn f(){var x=1;let r=&mut x;x=2;*r=3;}"),
+            ("join_local","fn f(c:bool){var x=1;var y=1;var r=&mut y;while(c){r=&mut x;}x=2;*r=3;}"),
+            ("defer","fn use(r:&mut i32){}fn f(){var x=1;defer use(&mut x);x=2;}"),
+            ("retain","fn g(p:&i32,q:&mut i32){}fn f(){var x=1;g(&x,&mut x);}"),
+        ]
+        for site,body in cases:
+            with self.subTest(site=site):
+                text="module holder_index; "+body+" fn main(){}"
+                self.reject(text,"E0202","error",env)
+                data=self.reject(text,"E9000","error",
+                                 env|{"CRUX_INTERNAL_BORROW_SPARSE_FAULT":"note_"+site})
+                self.assertIn("missing from the region holders index",
+                              data["diagnostics"][0]["message"])
+
     def test_sparse_stale_snapshot(self):
         # R4a+ sp6e5: r's loop-head phi grows in place on the 3rd head run (r = s carries s's
         # &y one iteration late), so the head entry compares equal and the body's phase-1
