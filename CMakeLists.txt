@@ -210,7 +210,7 @@ endif()
 if(WIN32)
   target_link_libraries(crux_blake3 PUBLIC bcrypt advapi32)
 endif()
-add_library(crux_frontend STATIC src/source.cpp src/hash.cpp src/build_cache.cpp src/file_system.cpp src/process_capture.cpp src/source_plan.cpp src/ir_failure.cpp src/parser.cpp src/modules.cpp src/checker.cpp src/borrowing.cpp src/lowering/builder.cpp src/lowering/text_sink.cpp src/lowering/ir.cpp src/lowering/types.cpp src/lowering/abi.cpp src/lowering/expressions.cpp src/lowering/statements.cpp src/lowering/module.cpp src/formatter.cpp src/formatter_config.cpp src/target.cpp src/stack.cpp src/crash.cpp src/resolution.cpp src/borrow_cfg.cpp src/borrow_place.cpp src/borrow_ssa.cpp src/analysis_session.cpp src/doc/doc_comment.cpp src/doc/check.cpp src/doc/model.cpp src/doc/json.cpp src/doc/markdown.cpp)
+add_library(crux_frontend STATIC src/source.cpp src/hash.cpp src/build_cache.cpp src/file_system.cpp src/process_capture.cpp src/source_plan.cpp src/ir_failure.cpp src/parser.cpp src/modules.cpp src/checker.cpp src/borrowing.cpp src/lowering/builder.cpp src/lowering/text_sink.cpp src/lowering/ir.cpp src/lowering/types.cpp src/lowering/abi.cpp src/lowering/expressions.cpp src/lowering/statements.cpp src/lowering/module.cpp src/formatter.cpp src/formatter_config.cpp src/target.cpp src/stack.cpp src/crash.cpp src/resolution.cpp src/borrow_cfg.cpp src/borrow_place.cpp src/borrow_ssa.cpp src/analysis_session.cpp src/doc/doc_comment.cpp src/doc/check.cpp src/doc/model.cpp src/doc/json.cpp src/doc/markdown.cpp src/doc/html.cpp src/lsp_json.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(crux_frontend PUBLIC Threads::Threads crux_blake3)
 target_include_directories(crux_frontend PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -231,7 +231,7 @@ target_link_libraries(cruxc PRIVATE crux_frontend crux_codegen crux_runtime)
 target_compile_options(cruxc PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 # The crux tool minus its main(): the project driver, formatter and language server, shared
 # with the LSP fuzz harness (tests/fuzz/fuzz_lsp.cpp).
-add_library(crux_tool STATIC src/project.cpp src/format_main.cpp src/lsp_json.cpp
+add_library(crux_tool STATIC src/project.cpp src/format_main.cpp
   src/lsp/diagnostics.cpp src/lsp/docs.cpp src/lsp/documents.cpp src/lsp/features_completion.cpp src/lsp/features_format.cpp
   src/lsp/features_navigation.cpp src/lsp/features_signature.cpp src/lsp/features_structure.cpp
   src/lsp/features_symbols.cpp src/lsp/interval_index.cpp src/lsp/positions.cpp src/lsp/protocol.cpp src/lsp/server.cpp
@@ -331,7 +331,7 @@ if(BUILD_TESTING)
   target_link_libraries(crux-doc-tests PRIVATE crux_frontend)
   target_compile_options(crux-doc-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
   add_test(NAME doc-comment COMMAND crux-doc-tests "${CMAKE_CURRENT_SOURCE_DIR}/tests/doc/basic.cx")
-  add_executable(crux-doc-markdown-tests tests/doc_markdown.cpp src/lsp_json.cpp)
+  add_executable(crux-doc-markdown-tests tests/doc_markdown.cpp)
   target_link_libraries(crux-doc-markdown-tests PRIVATE crux_frontend)
   target_compile_options(crux-doc-markdown-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
   add_test(NAME doc-markdown COMMAND crux-doc-markdown-tests "${CMAKE_CURRENT_SOURCE_DIR}/tests/doc/markdown_cases.json")
@@ -431,6 +431,9 @@ if(BUILD_TESTING)
   # Static manual site (scripts/build_manual.py): builds to a temp dir, every chapter page exists, no dangling links.
   add_test(NAME manual-site COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_manual_site.py")
   set_tests_properties(manual-site PROPERTIES LABELS fast)
+  # API doc site (docs/architecture/crux-doc.md step 6): pages exist, parse, no dangling link.
+  add_test(NAME doc-site COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_doc_site.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-doc-site-work")
+  set_tests_properties(doc-site PROPERTIES LABELS fast)
   # The suite again with every IR build also lowered through the LlvmSink and compared with the
   # TextSink text (fast-builds P1b 10b, D22): a disagreement fails the build with E9000. Full, not
   # fast; a standing gate after the in-process switch too.

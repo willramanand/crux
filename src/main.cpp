@@ -11,6 +11,7 @@
 #include "crash.hpp"
 #include "crux.hpp"
 #include "doc/check.hpp"
+#include "doc/html.hpp"
 #include "doc/model.hpp"
 #include "noop.hpp"
 #include "runtime_embed.hpp"
@@ -51,6 +52,7 @@ void help() {
     std::cout << "Crux " CRUX_COMPILER_VERSION " (LLVM " CRUX_LLVM_VERSION ")\n"
                  "  cruxc check FILE.cx [--format json] [--doc-check]\n"
                  "  cruxc doc FILE.cx [--format json] [--out PATH.json]\n"
+                 "  cruxc doc FILE.cx --format html --out DIR\n"
                  "  cruxc build FILE.cx [-o PATH] [--release] [--format json]\n"
                  "  cruxc run FILE.cx [--release]\n"
                  "  cruxc capabilities [--format json]\n"
@@ -283,7 +285,7 @@ static int run_compiler(int argc, char** argv) {
          doc_check = false;
     std::string command = argc > 1 ? argv[1] : "help", target = host;
     fs::path input, output, timings_path, module_root, source_plan_path, doc_out;
-    bool human_format = false, doc_command = false;
+    bool human_format = false, html_format = false, doc_command = false;
     fs::path cache_root = fs::path(".crux") / "compiler";
     Source source{"<command>", "", {}};
     std::map<std::string, std::string> checks = {
@@ -315,11 +317,12 @@ static int run_compiler(int argc, char** argv) {
             };
             if (arg == "--format") {
                 auto f = value();
-                if (f != "json" && f != "human") {
-                    source.fail("E0005", "format must be json or human", {0, 0});
+                if (f != "json" && f != "human" && f != "html") {
+                    source.fail("E0005", "format must be json, human or html", {0, 0});
                 }
                 json = f == "json";
-                human_format = !json;
+                html_format = f == "html";
+                human_format = f == "human";
             } else if (arg == "--out") {
                 doc_out = value();
             } else if (arg == "--release") {
@@ -395,13 +398,22 @@ static int run_compiler(int argc, char** argv) {
             // "Model + JSON"). `--format` names the doc output; diagnostics go to stderr as
             // human text so stdout carries only the JSON (D318).
             if (human_format || !output.empty()) {
-                source.fail("E0005", "doc writes JSON (--format json, --out PATH)", {0, 0});
+                source.fail("E0005",
+                            "doc writes JSON (--format json, --out PATH) or a site (--format "
+                            "html --out DIR)",
+                            {0, 0});
+            }
+            if (html_format && doc_out.empty()) {
+                source.fail("E0005", "--format html needs --out DIR", {0, 0});
             }
             doc_command = doc_check = true;
             json = false;
             command = "check";
         } else if (!doc_out.empty()) {
             source.fail("E0005", "--out is a doc option (cruxc doc FILE --out PATH.json)", {0, 0});
+        } else if (html_format) {
+            source.fail("E0005", "--format html is a doc option (cruxc doc FILE --format html)",
+                        {0, 0});
         }
         if (command != "check" && command != "build" && command != "run") {
             source.fail("E0901", "command '" + command + "' is not implemented; use capabilities",
@@ -605,6 +617,31 @@ static int run_compiler(int argc, char** argv) {
         if (doc_command) {
             const auto text = doc::doc_json(program);
             source.report(false, checks, "check", target); // warnings, stderr
+            if (html_format) {
+                // Site pages from the same JSON (one source of truth, crux-doc.md step 6).
+                doc::SourceTexts sources;
+                for (const auto& unit : program.units) {
+                    if (unit->package_id == program.units[0]->package_id) {
+                        sources[unit->runtime_path.empty() ? unit->source->path
+                                                           : unit->runtime_path] =
+                            unit->source->text;
+                    }
+                }
+                auto site = doc::render_site(text, sources);
+                if (site.error) {
+                    source.fail("E0005", *site.error, {0, 0});
+                }
+                const auto root = fs::absolute(doc_out).lexically_normal();
+                for (const auto& page : site.pages) {
+                    auto destination = (root / fs::path(page.path)).lexically_normal();
+                    if (protects_input(destination)) {
+                        source.fail("E0005", "doc output must not overwrite an input source",
+                                    {0, 0});
+                    }
+                    write_file(destination, page.html);
+                }
+                return 0;
+            }
             if (doc_out.empty()) {
                 std::cout << text;
             } else {

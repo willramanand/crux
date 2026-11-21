@@ -1,0 +1,149 @@
+"""ctest doc-site (docs/architecture/crux-doc.md step 6): `cruxc doc --format html --out DIR`.
+
+Golden-free structural checks: every expected page exists, every page parses, every relative
+href names an existing page and an existing `id` anchor in it, `{@link}` / signatures / source
+links land on the right targets, badges render.
+
+usage: test_doc_site.py CRUXC WORKDIR
+"""
+
+import html.parser
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from urllib.parse import urldefrag
+
+ROOT = Path(__file__).resolve().parents[1]
+COMPILER = Path(sys.argv[1]).resolve()
+WORK = Path(sys.argv[2]).resolve()
+sys.argv[1:] = sys.argv[3:]
+
+
+class Page(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.ids: set[str] = set()
+        self.hrefs: list[str] = []
+        self.stack: list[str] = []
+        self.void = {"meta", "br", "hr", "img", "input", "link"}
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if "id" in values:
+            assert values["id"] not in self.ids, f"duplicate id {values['id']}"
+            self.ids.add(values["id"])
+        if tag == "a" and "href" in values:
+            self.hrefs.append(values["href"])
+        if tag not in self.void:
+            self.stack.append(tag)
+
+    def handle_endtag(self, tag):
+        assert self.stack and self.stack[-1] == tag, f"</{tag}> closes {self.stack[-1:]}"
+        self.stack.pop()
+
+
+def build_site(source: Path, out: Path) -> dict[str, tuple[Page, str]]:
+    shutil.rmtree(out, ignore_errors=True)
+    result = subprocess.run([COMPILER, "doc", source, "--format", "html", "--out", out],
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
+    pages = {}
+    for path in sorted(out.rglob("*.html")):
+        text = path.read_text(encoding="utf-8")
+        page = Page()
+        page.feed(text)
+        page.close()
+        assert page.stack == [], f"{path}: unclosed {page.stack}"
+        pages[path.relative_to(out).as_posix()] = (page, text)
+    return pages
+
+
+def check_links(case: unittest.TestCase, pages: dict[str, tuple[Page, str]]):
+    for name, (page, _) in pages.items():
+        for href in page.hrefs:
+            if href.startswith(("http://", "https://")):
+                continue
+            target, anchor = urldefrag(href)
+            resolved = (Path(name).parent / target).as_posix() if target else name
+            parts = []
+            for part in resolved.split("/"):
+                if part == "..":
+                    case.assertTrue(parts, f"{name}: {href} leaves the site")
+                    parts.pop()
+                elif part not in ("", "."):
+                    parts.append(part)
+            resolved = "/".join(parts)
+            case.assertIn(resolved, pages, f"{name}: dangling link {href}")
+            if anchor:
+                case.assertIn(anchor, pages[resolved][0].ids, f"{name}: dangling anchor {href}")
+
+
+class DocSiteTests(unittest.TestCase):
+    def test_links_fixture(self):
+        pages = build_site(ROOT / "tests/doc/links/app.cx", WORK / "links")
+        self.assertEqual(sorted(pages), [
+            "index.html", "m/app.html", "m/geo.html", "src/app.cx.html", "src/geo.cx.html",
+            "t/geo.Point.html", "t/geo.Side.html"])
+        check_links(self, pages)
+        geo = pages["m/geo.html"][1]
+        # {@link} -> anchors; a {@link} in a fence stays text; signature types linked.
+        self.assertIn('<a href="../t/geo.Point.html#x"><code>Point.x</code></a>', geo)
+        self.assertIn('<a href="../t/geo.Side.html#left">the left side</a>', geo)
+        self.assertIn("{@link not_a_link_in_a_fence}", geo)
+        self.assertIn('shift(p: <a href="../t/geo.Point.html">Point</a>', geo)
+        self.assertIn('href="../src/geo.cx.html#L22">source</a>', geo)
+        self.assertIn('<section class="item" id="shift">', geo)
+        point = pages["t/geo.Point.html"][1]
+        self.assertIn('<h2>Fields</h2>', point)
+        self.assertIn('id="x"', point)
+        app = pages["m/app.html"][1]
+        self.assertIn('<a href="../t/geo.Side.html#right"><code>geo::Side.right</code></a>', app)
+        self.assertIn('<span class="badge">private</span>', app)
+        source = pages["src/geo.cx.html"][1]
+        self.assertIn('<span id="L22"><a class="n" href="#L22">22</a>pub fn shift(', source)
+        index = pages["index.html"][1]
+        self.assertIn('<a href="m/geo.html"><code>geo</code></a>', index)
+        self.assertNotIn("<script", "".join(text for _, text in pages.values()))
+
+    def test_badges_methods_escaping(self):
+        source = WORK / "badges" / "lib.cx"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text(
+            "/// Badge cases.\nmodule lib;\n"
+            "/// A box.\npub struct Item { /// The value.\n pub value: i32; }\n"
+            "/// Reads `a < b`; see {@link Item}.\n/// @deprecated use something else\n"
+            "pub fn Item.read(self: &Item): i32 { return self.value; }\n"
+            "/// Windows only.\n@target::os(\"windows\") pub fn native() {}\n"
+            "/// Linux only.\n@target::os(\"linux\") pub fn native() {}\n"
+            "/// Raw <b> is not in the subset.\npub fn raw() {}\n"
+            "fn main() {}\n", encoding="utf-8")
+        pages = build_site(source, WORK / "badges" / "site")
+        check_links(self, pages)
+        item = pages["t/lib.Item.html"][1]
+        self.assertIn("<h2>Methods</h2>", item)
+        self.assertIn('<section class="item" id="read">', item)
+        self.assertIn('<span class="badge deprecated">deprecated</span>', item)
+        self.assertIn("<code>a &lt; b</code>", item)
+        self.assertIn('href="../src/lib.cx.html#L', item)
+        lib = pages["m/lib.html"][1]
+        self.assertTrue('<span class="badge">windows</span>' in lib or
+                        '<span class="badge">linux</span>' in lib, lib)
+        # A body outside the Markdown subset falls back to escaped text (D325).
+        self.assertIn("Raw &lt;b&gt; is not in the subset.", lib)
+
+    def test_cli_errors(self):
+        source = ROOT / "tests/doc/links/app.cx"
+        result = subprocess.run([COMPILER, "doc", source, "--format", "html"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("--format html needs --out DIR", result.stderr)
+        result = subprocess.run([COMPILER, "check", source, "--format", "html"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
