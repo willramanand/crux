@@ -32,7 +32,9 @@ bool imported_type(const Unit& unit, const std::string& name) {
 // never a struct / enum field, `own` payload or array element. The borrow engine still sees
 // StringView as a plain value; the storage ban is what keeps a borrowed view from escaping.
 bool stores_borrow(const Type& type) {
-    return type.contains_borrow() || type.string_view() ||
+    // One walk: contains_borrow() here re-walked the whole element chain at every level, so
+    // a 4000-deep alias array cost O(depth^2) per call and O(depth^3) per resolution.
+    return type.reference() || type.string_view() ||
            (type.element && stores_borrow(*type.element)) ||
            (type.error && stores_borrow(*type.error));
 }
