@@ -427,6 +427,10 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(hung0.stdout,log)
         self.assertIn(b'timed out after 1 ms',hung0.stderr)
         self.assertLess(seconds,20)
+        # Non-whole seconds stay in ms, never truncated to "1 s".
+        hung15,seconds=fake('hang15.sh','exec sleep 60',timeout_ms=1500)
+        self.assertIn(b'timed out after 1500 ms',hung15.stderr)
+        self.assertLess(seconds,20)
         # A failing symbolizer: raw + warning.
         failed,_=fake('fail.sh','exit 3')
         self.assertEqual(failed.stdout,log)

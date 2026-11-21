@@ -556,11 +556,11 @@ void replace_file(const std::filesystem::path& path, const std::string& text) {
     publish_file(staged, path);
 }
 namespace {
-// The timeout warning: seconds from 1 s up, else milliseconds (a sub-second bound is not
-// "0 s").
+// The timeout warning: whole seconds as "N s", anything else in milliseconds (500 ms is not
+// "0 s", 1500 ms is not "1 s").
 std::string timeout_text(unsigned timeout_ms) {
-    return timeout_ms >= 1000 ? std::to_string(timeout_ms / 1000) + " s"
-                              : std::to_string(timeout_ms) + " ms";
+    return timeout_ms >= 1000 && timeout_ms % 1000 == 0 ? std::to_string(timeout_ms / 1000) + " s"
+                                                        : std::to_string(timeout_ms) + " ms";
 }
 } // namespace
 int process(const std::vector<std::string>& arguments, unsigned timeout_ms) {
