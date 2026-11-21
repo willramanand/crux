@@ -552,6 +552,14 @@ if(BUILD_TESTING)
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-vendor-clash" "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache")
   set_tests_properties(vendor-clash PROPERTIES LABELS "vendor;network" TIMEOUT 600
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
+  # AWS-LC (vendored-c.md step 4): libcrypto build + symbol check + C smoke + OpenSSL-named host stub clash.
+  add_test(NAME vendor-aws-lc-check COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/vendor_c.py"
+    --check aws-lc --cache "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache")
+  set_tests_properties(vendor-aws-lc-check PROPERTIES LABELS fast)
+  add_test(NAME vendor-aws-lc COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/vendor/test_vendor_aws_lc.py"
+    "${CMAKE_CURRENT_BINARY_DIR}/test-vendor-aws-lc" "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache")
+  set_tests_properties(vendor-aws-lc PROPERTIES LABELS "vendor;network" TIMEOUT 900
+    ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   add_executable(crux-runtime-embed-tests tests/runtime_embed.cpp)
   target_link_libraries(crux-runtime-embed-tests PRIVATE crux_runtime crux_frontend)
   target_compile_options(crux-runtime-embed-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)

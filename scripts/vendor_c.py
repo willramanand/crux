@@ -27,6 +27,7 @@ build: never fetches. Re-verifies the cached tarball, extracts it with path-trav
 Cache: --cache, else $CRUX_VENDOR_CACHE, else ~/.cache/crux/vendor (D-C11).
 Exit codes: 0 ok, 1 refused / failed (message on stderr).
 """
+import concurrent.futures
 import hashlib
 import http.client
 import os
@@ -331,7 +332,12 @@ def generate(recipe, src, windows):
 
 # MSVC-ABI COMDAT constants clang emits for C too (string literals, FP / vector constants). They are
 # `selectany` and named by content, so two copies always fold to identical bytes: never renamed.
-COMDAT_CONSTANT = re.compile(r"^(\?\?_C@_|__real@|__xmm@|__ymm@|__zmm@)")
+COMDAT_CONSTANT = re.compile(r"^(\?\?_C@_|__real@|__xmm@|__ymm@|__zmm@|"
+                             # UCRT stdio inline functions (D-C21): <stdio.h> defines them `inline`,
+                             # clang emits COMDAT any copies; renaming them breaks the SDK's
+                             # "#define snprintf" guard, and every copy is the same SDK body.
+                             r"(_v?s?n?c?printf|_v?f?printf|_v?s?scanf|_v?f?scanf|v?s?n?printf|v?f?printf|"
+                             r"v?s?scanf|v?f?scanf)(_[ls]|_s_l|_p_l)?$|__local_stdio_(printf|scanf)_options$)")
 # C++ runtime / ABI markers: Itanium mangling, MSVC mangling (other than ??_C@ literals), EH runtime.
 CXX_SYMBOL = re.compile(r"^(_Z|\?|__cxa_|__gxx_personality|_Unwind_Resume$|_CxxThrowException$|"
                         r"__CxxFrameHandler|__std_terminate$|__C_specific_handler$)")
@@ -343,7 +349,23 @@ strncpy strrchr strstr strtol strtoul snprintf vsnprintf fprintf printf fputs fw
 errno __errno_location _errno getenv qsort time clock_gettime gettimeofday posix_memalign
 aligned_alloc _aligned_malloc _aligned_free __stack_chk_fail __stack_chk_guard _fltused __chkstk
 __security_cookie __security_check_cookie __report_rangecheckfailure
+atexit bsearch clearerr fclose feof ferror fgets fopen fputc fread fseek ftell signal strerror strpbrk
+__acrt_iob_func __stdio_common_vfprintf __stdio_common_vsprintf _close _fileno _lseek _read _setmode
+_time64 _wassert _write qsort_s
+AcquireSRWLockExclusive AcquireSRWLockShared ReleaseSRWLockExclusive ReleaseSRWLockShared
+TryAcquireSRWLockShared InitializeSRWLock InitOnceExecuteOnce TlsAlloc TlsGetValue TlsSetValue
+FormatMessageA GetConsoleMode SetConsoleMode GetStdHandle ReadConsoleW GetLastError SetLastError
+GetProcAddress LoadLibraryW WideCharToMultiByte
+WSAGetLastError closesocket connect freeaddrinfo getaddrinfo getsockopt ioctlsocket recv recvfrom send
+sendto setsockopt shutdown socket
+__assert_fail __isoc23_strtol __sysv_signal __udivti3 __umodti3 close fcntl fileno fopen64 gai_strerror
+getentropy lseek madvise mmap munmap open read sigaction stat stdin sysconf tcgetattr tcsetattr write
+pthread_getspecific pthread_key_create pthread_key_delete pthread_mutex_lock pthread_mutex_unlock
+pthread_once pthread_rwlock_destroy pthread_rwlock_init pthread_rwlock_rdlock pthread_rwlock_tryrdlock
+pthread_rwlock_unlock pthread_rwlock_wrlock pthread_setspecific
 """.split())
+# DLL imports (`__imp_<name>`, COFF) are allowed when <name> is.
+IMPORT_PREFIX = "__imp_"
 
 
 def symbol_prefix(manifest):
@@ -363,6 +385,16 @@ def archive_symbols(nm, archive, *flags):
             if line.strip() and not line.endswith(":")}
 
 
+def weak_undefined(nm, archive):
+    """Weak undefined globals (nm type `w` / `v`, not defined anywhere in the archive)."""
+    run = subprocess.run([nm, "--extern-only", "--undefined-only", str(archive)], capture_output=True, text=True)
+    if run.returncode != 0:
+        raise Refused(f"llvm-nm failed on {archive}: {run.stderr[-2000:]}")
+    weak = {parts[1] for parts in (line.split() for line in run.stdout.splitlines())
+            if len(parts) == 2 and parts[0] in ("w", "v")}
+    return weak - archive_symbols(nm, archive, "--defined-only")
+
+
 def check_symbols(archive, prefix, nm=None):
     """Hard gate: every defined global carries `prefix` (COMDAT constants exempt), no C++ symbol
     defined or referenced, every other undefined reference in ALLOWED_UNDEFINED. Returns problems."""
@@ -379,7 +411,8 @@ def check_symbols(archive, prefix, nm=None):
         if not name.startswith(prefix) and not COMDAT_CONSTANT.match(name) and not CXX_SYMBOL.match(name):
             problems.append(f"unprefixed defined global {name}")
     for name in sorted(undefined):
-        if name not in ALLOWED_UNDEFINED and not name.startswith(prefix) and not CXX_SYMBOL.match(name) \
+        if name not in ALLOWED_UNDEFINED and name.removeprefix(IMPORT_PREFIX) not in ALLOWED_UNDEFINED \
+                and not name.startswith(prefix) and not CXX_SYMBOL.match(name) \
                 and not COMDAT_CONSTANT.match(name):
             problems.append(f"undefined reference outside the allow-list {name}")
     return problems
@@ -398,6 +431,30 @@ def public_symbols(symbols, headers):
     text = "\n".join(path.read_text(encoding="utf-8") for path in headers if path.is_file())
     named = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text))
     return {name for name in symbols if name in named}
+
+
+def public_headers(recipe, src):
+    """(source path, installed relative path) per public header. Entries may be globs; installed
+    paths are relative to `public_root` (default: the source root), e.g. include/openssl/ssl.h ->
+    openssl/ssl.h."""
+    root = src / recipe.get("public_root", "")
+    found = []
+    for pattern in recipe.get("public_headers", []):
+        matches = sorted(src.glob(pattern)) if any(c in pattern for c in "*?[") else [src / pattern]
+        if not matches:
+            raise Refused(f"public header pattern {pattern!r} matches nothing")
+        for path in matches:
+            found.append((path, path.relative_to(root).as_posix() if path.is_relative_to(root) else path.name))
+    return found
+
+
+def boringssl_prefix_header(symbols):
+    """Upstream util/make_prefix_headers.go output (C part): sym -> <BORINGSSL_PREFIX>_sym."""
+    lines = ["/* Generated by scripts/vendor_c.py (vendored-c.md step 4): BORINGSSL_PREFIX symbols. */",
+             "#define BORINGSSL_ADD_PREFIX(a, b) BORINGSSL_ADD_PREFIX_INNER(a, b)",
+             "#define BORINGSSL_ADD_PREFIX_INNER(a, b) a ## _ ## b", ""]
+    lines += [f"#define {name} BORINGSSL_ADD_PREFIX(BORINGSSL_PREFIX, {name})" for name in sorted(symbols)]
+    return "\n".join(lines + [""])
 
 
 def build(name, out, cache_arg=None, target=None, clang=None, ar=None):
@@ -441,19 +498,27 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None):
         if objects.exists():
             shutil.rmtree(objects)
         objects.mkdir(parents=True)
-        built = []
-        for rel in sorted(recipe["sources"]):
+        includes = [arg for rel in recipe.get("include_dirs", []) for arg in ("-I", str(src / rel))]
+
+        def compile_one(rel):
             obj = objects / (rel.replace("/", "__")[:-2] + ".o")
             command = [clang, f"--target={target}", "-x", "c", f"-std={recipe.get('std', 'c11')}", "-O2",
                        "-ffunction-sections", "-fdata-sections", "-fno-exceptions", prefix_map, "-I", str(src),
-                       *[f"-D{d}" for d in defines], *recipe.get("flags", []), *extra,
+                       *includes, *[f"-D{d}" for d in defines], *recipe.get("flags", []), *extra,
                        "-c", str(src / rel), "-o", str(obj)]
             # COFF objects carry a build timestamp unless incremental-linker compatibility is off.
             command.insert(-4, "-mno-incremental-linker-compatible" if windows else "-fPIC")
             run = subprocess.run(command, capture_output=True, text=True, env=env)
-            if run.returncode != 0:
-                raise Refused(f"compile failed: {rel}\n{run.stderr[-4000:]}")
-            built.append(str(obj))
+            return rel, str(obj), run
+
+        # Parallel compile; the archive member order stays the sorted source order (deterministic).
+        with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+            results = list(pool.map(compile_one, sorted(recipe["sources"])))
+        failed = [(rel, run) for rel, _, run in results if run.returncode != 0]
+        if failed:
+            rel, run = failed[0]
+            raise Refused(f"compile failed: {rel} (+{len(failed) - 1} more)\n{run.stderr[-4000:]}")
+        built = [obj for _, obj, _ in results]
         if staging.exists():
             staging.unlink()
         run = subprocess.run([ar, "rcsD", str(staging), *built], capture_output=True, text=True)
@@ -475,15 +540,33 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None):
         prefix = symbol_prefix(manifest)
         globals_ = {name for name in archive_symbols(nm, staging, "--defined-only")
                     if not COMDAT_CONSTANT.match(name)}
+        # Weak undefined hooks (AWS-LC OPENSSL_memory_alloc ..., ELF): a host defining the same name
+        # would capture them, so they rename with the library (D-C22).
+        globals_ |= weak_undefined(nm, staging)
         cxx = sorted(name for name in globals_ if CXX_SYMBOL.match(name))
         if cxx:
             raise Refused(f"C++ symbols in a vendored C build: {', '.join(cxx[:10])}")
-        internal_header.write_text(prefix_header(globals_, prefix, f"CRUX_{tag.upper()}_PREFIX_INTERNAL_H"),
-                                   encoding="utf-8", newline="\n")
-        public_names = public_symbols(globals_, [src / public for public in recipe.get("public_headers", [])])
+        public_paths = public_headers(recipe, src)
+        public_names = public_symbols(globals_, [path for path, _ in public_paths])
         header.write_text(prefix_header(public_names, prefix, f"CRUX_{tag.upper()}_PREFIX_H"), encoding="utf-8",
                           newline="\n")
-        built = compile_all(out / "obj", ["-include", str(internal_header)])
+        if recipe.get("prefix_mode") == "boringssl":
+            # Native AWS-LC / BoringSSL rename (D-C20): base.h includes boringssl_prefix_symbols.h
+            # when BORINGSSL_PREFIX is set; we write it in make_prefix_headers.go's format (no Go).
+            native = src / "include" / "openssl" / "boringssl_prefix_symbols.h"
+            shipped = native.read_bytes()
+            native.write_text(boringssl_prefix_header(globals_), encoding="utf-8", newline="\n")
+            extra = [f"-DBORINGSSL_PREFIX={prefix.rstrip('_')}"]
+        else:
+            native = None
+            internal_header.write_text(prefix_header(globals_, prefix, f"CRUX_{tag.upper()}_PREFIX_INTERNAL_H"),
+                                       encoding="utf-8", newline="\n")
+            extra = ["-include", str(internal_header)]
+        built = compile_all(out / "obj", extra)
+        if native:
+            # base.h includes it unconditionally: the installed copy stays upstream's empty one and
+            # callers rename through crux_<lib>_prefix.h (D-C14), never through BORINGSSL_PREFIX.
+            native.write_bytes(shipped)
         shutil.rmtree(out / "obj-pass1")
         problems = check_symbols(staging, prefix, nm)
         if problems:
@@ -495,11 +578,12 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None):
     # Headers staged beside the archive and renamed in one step: never a half-written include dir.
     include_staging.mkdir()
     shutil.copyfile(header, include_staging / header_name)
-    for public in recipe.get("public_headers", []):
+    for path, installed in public_paths:
         # Callers see the prefixed names through the same header the archive was built with.
-        text = (src / public).read_text(encoding="utf-8")
-        (include_staging / PurePosixPath(public).name).write_text(f'#include "{header_name}"\n' + text,
-                                                                  encoding="utf-8", newline="\n")
+        text = path.read_text(encoding="utf-8")
+        target_path = include_staging / installed
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.write_text(f'#include "{header_name}"\n' + text, encoding="utf-8", newline="\n")
     os.replace(include_staging, include)
     shutil.copyfile(license_path, out / f"{manifest['name']}.notice")
     print(f"vendor_c: built {archive} ({len(built)} objects, {len(globals_)} symbols -> {prefix}*, {target})")

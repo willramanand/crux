@@ -1,0 +1,12 @@
+# AWS-LC pin (docs/architecture/vendored-c.md step 4). Source = upstream GitHub release tag tarball,
+# fetched into the content-addressed cache by `scripts/vendor_c.py fetch aws-lc`, never committed.
+# Tarball ~148 MB (test vectors + third_party), ~318 MB / ~11k members unpacked.
+name = aws-lc
+version = 5.12.0
+url = https://github.com/aws/aws-lc/archive/refs/tags/v5.12.0.tar.gz
+sha256 = 52c7f98ffd296d267cc015ad4653d1ffae399db65b14421da4f5f7efc44becd2
+max_bytes = 167772160
+archive_root = aws-lc-5.12.0
+license = (Apache-2.0 OR ISC) AND ISC AND Apache-2.0 AND MIT AND BSD-3-Clause
+license_file = LICENSE
+license_sha256 = 977c541bd25ffe36975dde25c028c0cd15ddf3d08243983b58e8a6a3d9447523
