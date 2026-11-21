@@ -3,6 +3,7 @@
 #include "config.hpp"
 #include "crux.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <string_view>
@@ -147,6 +148,14 @@ std::vector<std::string> link_command(const std::vector<std::string>& objects,
             arguments.emplace_back(argument);
         }
     }
+#ifndef _WIN32
+    // H1.6 (D86): panic traces print the ELF NT_GNU_BUILD_ID; ask lld for one unless the
+    // captured driver line already does.
+    if (std::none_of(arguments.begin(), arguments.end(),
+                     [](const std::string& a) { return a.starts_with("--build-id"); })) {
+        arguments.emplace_back("--build-id=sha1");
+    }
+#endif
     arguments.insert(arguments.end(), extra.begin(), extra.end());
     // The joined length as the command line holds it: each argument quoted, space-separated
     // (the response file's newline separators count the same).

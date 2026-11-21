@@ -1,3 +1,6 @@
+#if !defined(_WIN32) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE // dl_iterate_phdr (struct dl_phdr_info) for the panic trace (H1.6)
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -16,8 +19,127 @@
 #define CRUX_RUNTIME_TRACE "0"
 #endif
 const char crux_runtime_variant[] = "crux-runtime-variant opt=" CRUX_RUNTIME_OPT " trace=" CRUX_RUNTIME_TRACE;
+// H1.6 (D86): raw trace after the panic line, symbolized out of process (`crux symbolize`, D85):
+//   crux-trace build-id=<hex>
+//   crux-frame <n> 0x<image-relative return address>
+// Only frames inside the executable image are printed (system DLL / libc frames are dropped);
+// addresses are return addresses (the symbolizer looks up address - 1). Build id: PE RSDS GUID
+// + age (PDB linked) else TimeDateStamp + SizeOfImage; ELF NT_GNU_BUILD_ID (`--build-id`).
+#define CRUX_TRACE_FRAMES 64
+static void crux_hex(const unsigned char* bytes, size_t size) {
+    for (size_t i = 0; i < size; ++i) { fprintf(stderr, "%02x", bytes[i]); }
+}
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+extern IMAGE_DOS_HEADER __ImageBase;
+__attribute__((noinline)) static void crux_trace(void) {
+    const unsigned char* base = (const unsigned char*)&__ImageBase;
+    const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)(base + __ImageBase.e_lfanew);
+    const DWORD image = nt->OptionalHeader.SizeOfImage;
+    fputs("crux-trace build-id=", stderr);
+    const IMAGE_DATA_DIRECTORY* directory =
+        &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
+    int found = 0;
+    if (directory->VirtualAddress && directory->Size) {
+        const IMAGE_DEBUG_DIRECTORY* entry =
+            (const IMAGE_DEBUG_DIRECTORY*)(base + directory->VirtualAddress);
+        for (DWORD i = 0; i < directory->Size / sizeof(*entry) && !found; ++i) {
+            const unsigned char* record = base + entry[i].AddressOfRawData;
+            if (entry[i].Type == IMAGE_DEBUG_TYPE_CODEVIEW && entry[i].AddressOfRawData &&
+                entry[i].SizeOfData >= 24 && !memcmp(record, "RSDS", 4)) {
+                crux_hex(record + 4, 20); // GUID (16) + age (4), as stored
+                found = 1;
+            }
+        }
+    }
+    if (!found) {
+        unsigned char stamp[8];
+        memcpy(stamp, &nt->FileHeader.TimeDateStamp, 4);
+        memcpy(stamp + 4, &image, 4);
+        crux_hex(stamp, sizeof(stamp));
+    }
+    fputc('\n', stderr);
+    void* frames[CRUX_TRACE_FRAMES];
+    const USHORT count = RtlCaptureStackBackTrace(2, CRUX_TRACE_FRAMES, frames, NULL);
+    unsigned printed = 0;
+    for (USHORT i = 0; i < count; ++i) {
+        const unsigned char* pc = (const unsigned char*)frames[i];
+        if (pc >= base && pc < base + image) {
+            fprintf(stderr, "crux-frame %u 0x%llx\n", printed++,
+                    (unsigned long long)(pc - base));
+        }
+    }
+}
+#else
+#include <elf.h>
+#include <link.h>
+#include <unwind.h>
+typedef struct {
+    uintptr_t bias, begin, end;
+    const unsigned char* id;
+    size_t id_size;
+} CruxImage;
+static int crux_image(struct dl_phdr_info* info, size_t size, void* data) {
+    (void)size;
+    CruxImage* image = (CruxImage*)data;
+    image->bias = info->dlpi_addr;
+    for (int i = 0; i < info->dlpi_phnum; ++i) {
+        const ElfW(Phdr)* header = &info->dlpi_phdr[i];
+        if (header->p_type == PT_LOAD) {
+            const uintptr_t begin = info->dlpi_addr + header->p_vaddr;
+            const uintptr_t end = begin + header->p_memsz;
+            if (!image->begin || begin < image->begin) { image->begin = begin; }
+            if (end > image->end) { image->end = end; }
+        } else if (header->p_type == PT_NOTE && !image->id) {
+            const unsigned char* note = (const unsigned char*)(info->dlpi_addr + header->p_vaddr);
+            const unsigned char* limit = note + header->p_memsz;
+            while (note + sizeof(ElfW(Nhdr)) <= limit) {
+                const ElfW(Nhdr)* nh = (const ElfW(Nhdr)*)note;
+                const unsigned char* name = note + sizeof(*nh);
+                const unsigned char* desc = name + ((nh->n_namesz + 3) & ~3u);
+                if (desc + nh->n_descsz > limit) { break; }
+                if (nh->n_type == NT_GNU_BUILD_ID && nh->n_namesz == 4 && !memcmp(name, "GNU", 4)) {
+                    image->id = desc;
+                    image->id_size = nh->n_descsz;
+                    break;
+                }
+                note = desc + ((nh->n_descsz + 3) & ~3u);
+            }
+        }
+    }
+    return 1; // the first object is the executable
+}
+typedef struct {
+    const CruxImage* image;
+    unsigned skip, printed, seen;
+} CruxWalk;
+static _Unwind_Reason_Code crux_frame(struct _Unwind_Context* context, void* data) {
+    CruxWalk* walk = (CruxWalk*)data;
+    const uintptr_t pc = _Unwind_GetIP(context);
+    if (walk->seen++ < walk->skip || !pc) { return _URC_NO_REASON; }
+    if (walk->printed >= CRUX_TRACE_FRAMES) { return _URC_END_OF_STACK; }
+    if (pc >= walk->image->begin && pc < walk->image->end) {
+        fprintf(stderr, "crux-frame %u 0x%llx\n", walk->printed++,
+                (unsigned long long)(pc - walk->image->bias));
+    }
+    return _URC_NO_REASON;
+}
+__attribute__((noinline)) static void crux_trace(void) {
+    CruxImage image = {0, 0, 0, NULL, 0};
+    dl_iterate_phdr(crux_image, &image);
+    fputs("crux-trace build-id=", stderr);
+    crux_hex(image.id, image.id_size);
+    fputc('\n', stderr);
+    CruxWalk walk = {&image, 2, 0, 0};
+    _Unwind_Backtrace(crux_frame, &walk);
+}
+#endif
 _Noreturn void crux_panic(const char* category, const char* file, unsigned line, unsigned column) {
     fprintf(stderr, "%s:%u:%u: %s\n", file, line, column, category);
+    crux_trace();
     fflush(stderr);
 #ifdef _WIN32
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
