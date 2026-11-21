@@ -336,6 +336,15 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      `if let`/`while let`, params). E0111 -> `pub ` at the declaration line's first non-blank, only inside the
      roots / open docs (rename's `editable`). E0204 `from NAME`, auto-import completion items, callHierarchy =
      slice 2.
+254. D254 (R3c.6 slice 2): E0204 `from NAME` only for "ambiguous returned borrow": one action per borrowed
+     param (not preferred), ` from NAME` before the body `{`. Auto-import completion: unqualified Scope probes
+     + unqualified type slots, prefix non-empty; workspace pub top-level fn / struct / enum / const / alias of
+     other modules whose name the scope does not already offer (prefix match, case-folded); detail
+     `import PATH`, `additionalTextEdits` = the E0100 import line (shared `import_insertion` /
+     `import_module_path`); sortText group `4` (last); <= 50 items. Call hierarchy: workspace index only (no
+     index / file outside the folders -> null / []); a call = any non-declaration reference site to a fn /
+     method inside another callable's declaration extent (function values count; import segments do not);
+     items re-resolved from `uri` + `selectionRange.start`, `data` never read; <= 1000 entries per answer.
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
@@ -379,7 +388,7 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
    open-but-unsaved files carry versions, refusal outside roots.
 5. [x] [O] Semantic tokens (full / range / delta, one resultId per doc) + inlay hints (D221). Check: golden token
    streams on examples; delta == full after random edits; hint cases; extension settings round-trip.
-6. [O] Code actions (D215) + auto-import completion items + `callHierarchy` (incoming / outgoing; client `data`
+6. [x] [O] Code actions (D215) + auto-import completion items + `callHierarchy` (incoming / outgoing; client `data`
    re-resolved, never trusted). Check: test_lsp per action (applied edit re-checks clean), hierarchy cases.
 7. [O] Latency pass: profile `lsp_bench.py` against D209, fix the hot spots, then the budget check mode
    (`--check benchmarks/budgets.json` `lsp` section). Check: all D209 rows met paired on Win + Linux Release, or a
@@ -734,3 +743,14 @@ re-pinned after any grammar commit is rewritten.
 - Tests (fast mode): `test_code_action_fills_match_arms` (statement + value), `_let_to_var`,
   `_imports_pub_symbol_and_makes_pub` (cross-package import, E0111 in another open file); each applied edit
   re-checks clean.
+### R3c.6 slice 2 E0204 action, auto-import completion, call hierarchy (D254)
+- `features_actions.cpp`: E0204 branch (function by diagnostic span = `Function::span`, borrowed params);
+  `import_insertion` + `import_module_path` free helpers (declared in `server.hpp`) now shared with completion.
+- `features_completion.cpp`: `auto_imports` lambda after `collect.take()`; `Candidate::import_line` /
+  `import_at` -> `additionalTextEdits` in the document's text; imports from the current analysis, else the
+  probe's when all end before the cursor. Cap `max_auto_import_items` (bounds.hpp).
+- `features_hierarchy.cpp` (new): `prepare_call_hierarchy`, `call_hierarchy(params, incoming)`.
+  `WorkspaceIndex::Symbol::extent` = whole fn decl (workspace.cpp `add`). `ParamShape::Item` (uri +
+  selectionRange). Outgoing = scan of all index references for callable identities (O(refs) per request).
+- Tests (fast mode): `test_code_action_from_name`, `test_completion_auto_imports_pub_symbols`,
+  `test_call_hierarchy_incoming_and_outgoing` (alias call, import segment skipped, forged item, outgoing).

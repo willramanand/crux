@@ -60,5 +60,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] lsp | review should: E0100 import placement without imports used text.find("module ") -> header comment hit | src/lsp/features_actions.cpp E0100 | R3c.6
 - [x] lsp | review should: E0104 `if let` / `while let` check lacked an identifier boundary (`motif let`) | src/lsp/features_actions.cpp E0104 | R3c.6
 - [ ] lsp | code actions: no tests for refusal outside roots, multibyte positions, range filtering, 20-candidate cap | tests/test_lsp.py code_action | R3c.6
+- [ ] lsp | auto-import completion: no tests for 50-item cap, type-slot path, probe-imports fallback, `#`/`@` labels | src/lsp/features_completion.cpp auto_imports | R3c.6 slice 2
+- [ ] lsp | call hierarchy: outgoing scans all index references + `enclosing` linear per site (perf at 100k); no cap / multibyte / method tests; no open-doc overlay newer than index | src/lsp/features_hierarchy.cpp | R3c.6 slice 2
 - [ ] borrow | sp5 slice 2 sparse-work still quadratic on chain / nloops3 / breaks (loan-set growth; needs regions, D158) | src/borrow_sparse.hpp Shadow::enter | R4a+ sp5 slice 3
 - [ ] borrow | sp5 Facts trie fixed depth 8 x 16-way (8 node copies per def, no empty-node pruning) | src/borrow_sparse.hpp Facts::set | R4a+ sp7
