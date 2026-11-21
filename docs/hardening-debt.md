@@ -133,6 +133,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] lsp | review nits: receiver skip assumes value.method(); refreshSupport path untested (done C batch 13, D362: Type.method(value) labels self; refresh test) | src/lsp/features_hints.cpp:355, tests/test_lsp.py:688 | R3c.5b
 
 - [x] lsp | bug-carry review nits: ~~hints walk every call before range end~~ (done C batch 14, D367); no-imports placement matches identifier `module` w/o module decl (done C batch 17: module_declaration_path = first token only, tests/resolution_spans.cpp); modules.cpp:63 dep path probed twice (done C batch 17: one probe per import) | src/lsp/features_hints.cpp:71, features_actions.cpp:287, src/modules.cpp:63 | r3c-bugs-1
+- [ ] lsp | C batch 20 review nits: rename in_comment skips text literals but no subtest (`let s = "/*";` above an import); tag-removal quick fix on a tag that is the whole `///` block leaves the item undocumented (warn or drop block?) | tests/test_lsp.py:3168, src/lsp/features_actions.cpp:705 | C batch 20
 - [ ] lsp | C batch 17: no-decl import placement unreachable over LSP today (no module decl = E0003, no analysis / completion), so pinned by a unit test only; the single local probe (modules.cpp) has no test (duplicate inputs_log entry not observable outside) | tests/resolution_spans.cpp, src/modules.cpp Loader resolve | C batch 17
 
 ## Tooling (lane C)
