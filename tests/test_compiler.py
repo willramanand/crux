@@ -3767,7 +3767,21 @@ fn main():i32{
         data = self.reject("module m; fn f(x: u8): i32 { return match x { 0..=10 => 1, 2..=3 => 2,"
                            " 5..=6 => 3, _ => 4, }; } fn main() {}", "E0311")
         related = data["diagnostics"][0]["related"]
-        self.assertEqual([r["message"] for r in related], ["also overlaps (value 5)"], data)
+        self.assertEqual([r["message"] for r in related],
+                         ["earlier pattern (value 2)", "also overlaps (value 5)"], data)
+
+    def test_match_value_overlap_wide_arm_last(self):
+        # The wide arm is last in source: it is the diagnostic, both earlier arms it covers are
+        # related (not the wide arm pointing at itself).
+        text = ("module m; fn f(x: u8): i32 { return match x { 2..=3 => 1, 5..=6 => 2,"
+                " 0..=10 => 3, _ => 4, }; } fn main() {}")
+        data = self.reject(text, "E0311")
+        diagnostic = data["diagnostics"][0]
+        start = diagnostic["primary_span"]["start_byte"]
+        self.assertEqual(start, text.index("0..=10"), data)
+        related = diagnostic["related"]
+        self.assertEqual([r["message"] for r in related],
+                         ["earlier pattern (value 2)", "earlier pattern (value 5)"], data)
 
     def test_match_negative_char_rejected(self):
         data = self.reject("module m; fn f(c: char): i32 { return match c { -'a' => 1, _ => 2, }; }"

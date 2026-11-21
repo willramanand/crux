@@ -1335,19 +1335,29 @@ class Checker {
         std::sort(intervals.begin(), intervals.end(),
                   [](const Interval& a, const Interval& b) { return a.low < b.low; });
         // Sweep with the interval reaching furthest so far, so a wide pattern clashes with every
-        // later-sorted pattern it covers, not only its sort neighbour. The first clash is the
-        // diagnostic; every further clashing pattern is a related location on it.
+        // later-sorted pattern it covers, not only its sort neighbour. Each clash pairs the arm
+        // later in source order with the earlier one it overlaps. The first clash's later arm is
+        // the diagnostic; every earlier arm it overlaps is related, and every other later arm is
+        // a related "also overlaps" location.
         std::optional<Diagnostic> overlap;
+        Span primary{};
         for (size_t i = 1, reach = 0; i < intervals.size(); ++i) {
             const auto& previous = intervals[reach];
             const auto& next = intervals[i];
             if (next.low <= previous.high) {
-                const auto& later = previous.span.start > next.span.start ? previous : next;
+                const bool next_later = next.span.start > previous.span.start;
+                const auto& later = next_later ? next : previous;
+                const auto& earlier = next_later ? previous : next;
                 const auto value = wide_decimal(next.low);
                 if (!overlap) {
+                    primary = later.span;
                     overlap = Diagnostic{
                         "E0311", "match pattern overlaps an earlier pattern (value " + value + ")",
                         later.span, s.locate(later.span)};
+                }
+                if (later.span.start == primary.start) {
+                    overlap->related.push_back(
+                        {s.locate(earlier.span), "earlier pattern (value " + value + ")"});
                 } else {
                     overlap->related.push_back(
                         {s.locate(later.span), "also overlaps (value " + value + ")"});
