@@ -67,8 +67,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] lsp | polish: mechanical quick fixes not yet offered for E0311 (remove the unreachable arm) and E0006 (close the block comment) (done C bench 8b, D346) | src/lsp/features_actions.cpp | R3d.7
 - [ ] editors | runnables.scm not compiled locally (no tree-sitter-cli in the worktree); editor-grammars ctest compiles it where `npm ci` ran | editors/zed/languages/crux/runnables.scm | R3d.7
 - [ ] editors | run / test lens untested in a VS Code host (test/host covers server start only); `crux test` has no per-file filter, so `Test` runs the whole suite | editors/vscode/src/extension.ts runTask | R3d.7
-- [ ] editors | lens `fn main` scan is text-based: a `fn main(` inside a multi-line string starting a line gets a lens | editors/vscode/src/runnables.ts findMain | R3d.7
-- [ ] lsp | manual_uri cache never invalidates (docs/manual created / removed while the server runs keeps the old answer) | src/lsp/diagnostics.cpp Server::manual_uri | R3d.2b
+- [x] editors | lens `fn main` scan is text-based: a `fn main(` inside a multi-line string starting a line gets a lens (done C batch 12, D358: lexer-style comment / text scan; multi-line text cannot exist, E0007) | editors/vscode/src/runnables.ts findMain | R3d.7
+- [x] lsp | manual_uri cache never invalidates (docs/manual created / removed while the server runs keeps the old answer) (done C batch 12, D357: watched-file event drops it) | src/lsp/diagnostics.cpp Server::manual_uri | R3d.2b
 - [x] lsp | R3c.2 shoulds + nits carried as R3c.3's first commits (refusal-rule tests, import stamp race) | editor-tooling-r3.md ### R3c.2 | R3c.2
 - [ ] lsp | workspace build on the worker thread not run under G10 TSan (preempt / cancel / await paths) | src/lsp/features_workspace.cpp, src/lsp/workspace.cpp | R3c.3
 - [x] lsp | G8 tidy not run on new workspace files | src/lsp/workspace.cpp, src/lsp/features_workspace.cpp | R3c.3 | closed C bench 8
@@ -91,9 +91,9 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] lsp | rename: builtin type names (`i32` ...) not refused; no `changes` fallback when client lacks documentChanges (done C bench 8b, D346) | D250, src/lsp/features_rename.cpp | R3c.4
 - [x] lsp | rename: edit cap (100001 sites) + outside-folder edit site untested (done C bench 8b: lsp-rename-cap slow ctest, outside-folder test); G10 -> line below | src/lsp/features_rename.cpp | R3c.4
 - [ ] lsp | G10 TSan not run on features_rename.cpp; G8 tidy not run on C bench 8b touched files (features_actions / features_rename / server / features_workspace .cpp; FAST MODE) | src/lsp | C bench 8b
-- [ ] lsp | code actions still answer only versioned documentChanges (no `changes` fallback as rename has, D346) | src/lsp/features_actions.cpp action | C bench 8b
-- [ ] lsp | E0311 remove-arm fix: comment lines above the arm stay; arm sharing a line with another arm leaves its own spacing only; no CRLF test | src/lsp/features_actions.cpp E0311 | C bench 8b
-- [ ] lsp | rename builtin refusal covers newName only; no test that the cursor on a builtin type (`i32`) answers no symbol | src/lsp/features_rename.cpp | C bench 8b
+- [x] lsp | code actions still answer only versioned documentChanges (no `changes` fallback as rename has, D346) (done C batch 12, D355) | src/lsp/features_actions.cpp action | C bench 8b
+- [x] lsp | E0311 remove-arm fix: comment lines above the arm stay; arm sharing a line with another arm leaves its own spacing only; no CRLF test (done C batch 12, D356) | src/lsp/features_actions.cpp E0311 | C bench 8b
+- [x] lsp | rename builtin refusal covers newName only; no test that the cursor on a builtin type (`i32`) answers no symbol (done C batch 12: test, no fix needed) | src/lsp/features_rename.cpp | C bench 8b
 - [x] lsp | review should: local-scope collision assumes units[0] = document module; only fn/struct/enum starts, impl blocks missed (no `impl` in the language: consts / aliases / globals added) | src/lsp/features_rename.cpp:218-244 | R3c.4
 - [x] lsp | review should: alias detection needs every SymbolReference.declaration span = exact name bytes (fields, variants, methods, consts?) -> possible wrong edit (spans verified per kind by test; resolver fallback to a whole-item span now refused) | src/lsp/features_rename.cpp:146 | R3c.4
 - [x] H1 (lane B, first commit of H1.4): G11 `debug-info-cdb` red on main 79e8d1f: `bp lines.cx:4` -> cdb "Ambiguous symbol" (line 4 = lines_cdb!twice+0x8 and +0x3c; likely epilogue tagged line 4). Fix line table (one stmt address per line, or epilogue on the closing line). gdb case passes (Linux). (done 5c93951: no CodeView columns, D503)
@@ -225,7 +225,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] borrow | sp5 Facts trie fixed depth 8 x 16-way (8 node copies per def, no empty-node pruning) | src/borrow_sparse.hpp Facts::set | R4a+ sp7
 - [ ] lsp | explain: no embedded chapter text, no `cruxc explain` (feature, open) | src/diagnostic_index.cpp | R3d.2
 - [x] lsp | explain: codeDescription not gated on client codeDescriptionSupport, diagnostic_hover scans all diagnostics + stats the manual dir per hover | src/lsp/diagnostics.cpp | R3d.2 (done C bench 7, D344: gated, explained-span index per analysis; manual dir already cached per directory)
-- [ ] lsp | manual dir lookup cached per directory for the session, never invalidated (docs/manual created / removed later -> stale link until restart; 13-diagnostics.md not watched) | src/lsp/diagnostics.cpp Server::manual_uri | C bench 7
+- [x] lsp | manual dir lookup cached per directory for the session, never invalidated (docs/manual created / removed later -> stale link until restart; 13-diagnostics.md not watched) (done C batch 12, D357; clients without watched files keep the cache) | src/lsp/diagnostics.cpp Server::manual_uri | C bench 7
 - [ ] lsp | cancelled-probe test has no failing-on-old symptom (invariant only); PROBE_STALL hold is timing based (sleep 0.4 s inside 1.5 s hold) | tests/test_lsp.py | R3d.2
 - [ ] check | D267 partial: only example pins (four partial expectations); `cruxc doc` JSON schema_version stays 1.0 (not a check report) | tests/test_compiler.py | R3d.2
 - [ ] lsp | typeDefinition parses the type out of hover detail text (no Type on SymbolReference); aliases / variants / generic args beyond the first struct or enum give no result | src/lsp/features_navigation.cpp detail_type | R3d.7
@@ -245,3 +245,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] tidy | G8 clang-tidy bugprone-exception-escape on `main` in tests/debug_unit.cpp:24 (iostream may throw; from cd355b1 on main, not H1.2b) -> try/catch or noexcept-safe main | tests/debug_unit.cpp:24 | H1.2b fix round 1 (done H1.2c: run() + catch-all in main)
 - [ ] borrow | sp6e2 RefSet `add` in a loop makes one base region per reference added (n intermediate bases, charged + in tables); batch the adds (one base per statement) if chain units matter before e3 | src/borrowing.cpp RefSet::add | R4a+ sp6e3
 - [ ] borrow | sp6e2 chain / depth bench units +3-6% / +1-2% vs sp6e1 (region growth charged), logged not fixed; e3 keyed joins expected to drop chain | docs/architecture/borrow-sparse.md sp6e slices | R4a+ sp6e3
+- [ ] lsp | D353 hover rank (error over doc warning) has no LSP-level test: doc warnings run only on an error-free file, so they never overlap an error (unit test only) | src/lsp/diagnostics.cpp diagnostic_hover | C batch 12
+- [ ] lsp | manual link cache stays for the session on a client without watched-file support (no stat / mtime check) | src/lsp/diagnostics.cpp Server::manual_uri | C batch 12
+- [ ] lsp | E0311 remove-arm: `/* */` comment lines above the arm stay (only `//` lines go) | src/lsp/features_actions.cpp E0311 | C batch 12
+- [ ] lsp | dropped C batch 12 (time box): module-name / path mismatch warning (line 72) + review nits receiver skip / refreshSupport (line 122) | src/lsp/workspace.cpp, src/lsp/features_hints.cpp | C batch 12

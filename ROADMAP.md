@@ -163,6 +163,10 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
         severity; `crux doc` dependency / `--error-limit` / input-guard tests; site CRLF + nested
         source tests; `doc_links` scaling guard (old code fails 20.9 vs bound 9); markdown fuzz
         container shapes (0 divergences). Page-path containment direct test dropped (unreachable)
+        [x] T1.16f (C batch 12, D355-D358): code actions `changes` fallback; builtin-type rename test;
+        E0311 remove-arm comment lines / shared line / CRLF; manual link cache drops on watched event;
+        VS Code lens lexer-style scan; doc_links guard interleaved + retried. D353 LSP test dropped
+        (unreachable); module-path mismatch warning + hints nits dropped (time box, debt lines open)
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
       (frontend time reported, its target moves to P2)
 - Moved out (user 2026-11-18 reorder): old P1d borrow-checker scaling -> R4 CFG worklist; old P1d frontend

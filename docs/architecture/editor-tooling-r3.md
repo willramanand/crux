@@ -404,6 +404,16 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      a client without workspace.workspaceEdit.documentChanges gets `changes` (uri -> edits). E0311
      quick fix deletes the arm (span to its comma; whole line when alone on it), E0006 appends `*/` at
      EOF. A workspace change never shortens a build backoff (ready_at = max(backoff, now + debounce)).
+355. D355 (C batch 12): code actions answer `changes` (uri -> edits) to a client without
+     workspaceEdit.documentChanges, as rename does (D346). The D353 hover rank has no LSP-level test:
+     doc warnings run only when the file has no errors, so an error and a doc warning never overlap.
+356. D356 (C batch 12): E0311 remove-arm on an own-line arm also removes the `//` comment lines right
+     above it (a blank line stops it); the last arm on a shared line takes the spacing before it.
+357. D357 (C batch 12): the manual link cache (manual_uri) drops on any non-source watched-file event;
+     `**/docs/manual/13-diagnostics.md` is watched and its event republishes every document. Clients
+     without watched files keep the session cache.
+358. D358 (C batch 12): VS Code run lens marks comments / text literals like src/parser.cpp lexes them
+     (no `/*` back-search); Crux text cannot span lines (E0007), so no multi-line string case exists.
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
