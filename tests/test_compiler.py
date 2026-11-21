@@ -2455,13 +2455,18 @@ class CompilerTests(unittest.TestCase):
         # and the counter gates them. live_borrowers keeps all n live through the n branches: a
         # scan of every holder at each prune was n x n there too (sp1 base: 437500 at 250).
         # sp3 at 1000: 999 / 3999 (live_borrowers: each b_i is read once, so touched adds n).
+        # D425 (sp6j): the constants are the dense prune's (DENSE=1, the oracle); the sparse default
+        # (index-only prune, sp6d4) scans live_borrowers 1998 / 7998 (8 per n), so it gets the
+        # linear ratio + 2 x the dense constant until sp6k / sp7 measure it.
         for shape,per in ((shapes.borrowers,3),(shapes.live_borrowers,5)):
-            def scans(n):
-                return self.forward_work(shape(n),f"prune_scans_{shape.__name__}_{n}")["prune_scans"]
-            small,large=scans(250),scans(1000)
-            with self.subTest(shape=shape.__name__,scans=(small,large)):
-                self.assertLessEqual(large,per*1000)
-                self.assertLessEqual(large/small,4.4)
+            for engine,bound in (("dense",per),("sparse",2*per)):
+                env={"CRUX_INTERNAL_BORROW_DENSE":"1" if engine=="dense" else ""}
+                def scans(n):
+                    return self.forward_work(shape(n),f"prune_scans_{shape.__name__}_{engine}_{n}",env)["prune_scans"]
+                small,large=scans(250),scans(1000)
+                with self.subTest(shape=shape.__name__,engine=engine,scans=(small,large)):
+                    self.assertLessEqual(large,bound*1000)
+                    self.assertLessEqual(large/small,4.4)
 
     def test_forward_temporaries_close(self):
         # A call temporary (`mk().get()`: an rvalue receiver) lives in the scope of its statement
@@ -2721,7 +2726,7 @@ class CompilerTests(unittest.TestCase):
         # but near the budget: 4,666,374 units of the 5.2M floor (90%, margin ~534K) at sp6e4;
         # CRUX_INTERNAL_CLOSE_CHECK's hook scans push it over (E0002). Margin unpinned until sp7
         # recalibrates: under SPARSE either verdict passes for it (accept, or the E0002 refusal).
-        sparse=bool(os.environ.get("CRUX_INTERNAL_BORROW_SPARSE")) and not os.environ.get("CRUX_INTERNAL_BORROW_DENSE")
+        sparse=not os.environ.get("CRUX_INTERNAL_BORROW_DENSE")  # sp6j: sparse is the default
         for name,(function,text) in shapes.budget_cases().items():
             with self.subTest(case=name):
                 text="module budget; "+text+" fn main() {}"

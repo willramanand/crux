@@ -27,6 +27,8 @@ COMPILER = Path(sys.argv[1]).resolve()
 WORK = work_dir(sys.argv[2])
 sys.argv[1:] = sys.argv[3:]
 
+# sp6j: the sparse engine is the default; the dense oracle (D176) is asked for by name.
+DENSE = {"CRUX_INTERNAL_BORROW_DENSE": "1"}
 REJECTED = "module hook; fn bad(): i32 { var x: i32 = 0; let r: &i32 = &x; x = 1; return *r; } fn good(): i32 { return 1; } fn main() {}"
 
 
@@ -108,10 +110,11 @@ class HookTests(unittest.TestCase):
         self.assertEqual((g["verdict"], g["code"]), ("reject", "E0002"))
 
     def test_engine_switch(self):
-        # sp6b: default dense, SPARSE=1 opts in, DENSE=1 wins; the fault hook only touches the sparse engine.
-        cases = (({}, "dense"), ({"CRUX_INTERNAL_BORROW_SPARSE": "1"}, "sparse"),
+        # sp6j: default sparse (the flip), DENSE=1 = the oracle and wins over SPARSE=1; the fault hook only
+        # touches the sparse engine.
+        cases = (({}, "sparse"), ({"CRUX_INTERNAL_BORROW_SPARSE": "1"}, "sparse"),
                  ({"CRUX_INTERNAL_BORROW_SPARSE": "1", "CRUX_INTERNAL_BORROW_DENSE": "1"}, "dense"),
-                 ({"CRUX_INTERNAL_BORROW_SPARSE_FAULT": "1"}, "dense"))
+                 ({"CRUX_INTERNAL_BORROW_SPARSE_FAULT": "1", "CRUX_INTERNAL_BORROW_DENSE": "1"}, "dense"))
         for i, (env, want) in enumerate(cases):
             _, run = self.check(REJECTED, f"log{i}", engine_env=env)
             self.assertEqual(run.returncode, 1, run.stdout[:1500])
@@ -158,7 +161,7 @@ class HookTests(unittest.TestCase):
         text = (TWO_ERRORS.replace(" fn main() {}", " ") + REJECTED.replace("module hook; ", "")
                 .replace(" fn main() {}", " ") + borrow_shapes.breaks(3) + " fn main() {}")
         pick = lambda lines: [(l["function"], l["verdict"], l.get("code"), l.get("span")) for l in lines]
-        _, dense = self.check(text, "dense", engine_env={})
+        _, dense = self.check(text, "dense", engine_env=DENSE)
         _, fault = self.check(text, "fault", engine_env={"CRUX_INTERNAL_BORROW_SPARSE": "1",
                                                          "CRUX_INTERNAL_BORROW_SPARSE_FAULT": "addressed",
                                                          "CRUX_INTERNAL_CLOSE_CHECK": "0"})  # (E9000 first)
@@ -182,7 +185,7 @@ class HookTests(unittest.TestCase):
         text = ("module hook; fn noop() {} fn g(c: bool) { " + "defer noop(); " * 580 + "if (c) { } " * 580
                 + "var a: i32 = 0; let r: &i32 = &a; discard r; } fn main() {}")
         pick = lambda lines: [(l["function"], l["verdict"], l.get("code")) for l in lines]
-        _, dense = self.check(text, "dense", "--borrow-work-scale", "1", engine_env={})
+        _, dense = self.check(text, "dense", "--borrow-work-scale", "1", engine_env=DENSE)
         _, fault = self.check(text, "fault", "--borrow-work-scale", "1",
                               engine_env={"CRUX_INTERNAL_BORROW_SPARSE": "1",
                                           "CRUX_INTERNAL_BORROW_SPARSE_FAULT": "addressed",
@@ -207,7 +210,7 @@ class HookTests(unittest.TestCase):
         pick = lambda lines: [(l["function"], l["verdict"], l.get("code")) for l in lines]
         # Both sides pin the hooks that charge extra units (CLOSE_CHECK) or run a shadow, so units compare exactly.
         hooks = {"CRUX_INTERNAL_CLOSE_CHECK": "0", "CRUX_INTERNAL_SPARSE_CROSSCHECK": "0"}
-        _, dense = self.check(text, "dense", "--borrow-work-scale", "1", engine_env=dict(hooks))
+        _, dense = self.check(text, "dense", "--borrow-work-scale", "1", engine_env=DENSE | hooks)
         _, fault = self.check(text, "fault", "--borrow-work-scale", "1",
                               engine_env={"CRUX_INTERNAL_BORROW_SPARSE": "1",
                                           "CRUX_INTERNAL_BORROW_SPARSE_FAULT": "addressed", **hooks})
@@ -232,7 +235,7 @@ class HookTests(unittest.TestCase):
         pick = lambda lines: [(l["function"], l["verdict"], l.get("code"), l.get("span")) for l in lines]
         for name, body in shapes.items():
             text = "module hook; struct P { v: i32; } " + body + " fn main() {}"
-            _, dense = self.check(text, f"{name}-d", engine_env={"CRUX_INTERNAL_CLOSE_CHECK": "1"})
+            _, dense = self.check(text, f"{name}-d", engine_env=DENSE | {"CRUX_INTERNAL_CLOSE_CHECK": "1"})
             _, sparse = self.check(text, f"{name}-s", engine_env={"CRUX_INTERNAL_BORROW_SPARSE": "1",
                                                                    "CRUX_INTERNAL_CLOSE_CHECK": "1"})
             self.assertEqual(sparse.returncode, dense.returncode, (name, sparse.stdout[:1500]))
@@ -281,7 +284,7 @@ class HookTests(unittest.TestCase):
             line = next(l for l in run.stderr.splitlines() if l.startswith("forward-work spin "))
             return {k: int(v) for k, v in (item.split("=") for item in line.split()[2:])}, self.lines(log)
 
-        dense, dense_lines = work({}, "dense")
+        dense, dense_lines = work(DENSE, "dense")
         sparse, sparse_lines = work({"CRUX_INTERNAL_BORROW_SPARSE": "1"}, "sparse")
         self.assertEqual((dense["phase2"], dense["validations"]), (0, 0))
         self.assertGreater(sparse["phase2"], 0)
@@ -294,7 +297,7 @@ class HookTests(unittest.TestCase):
     def test_replay_on_reject(self):
         # D182: the sparse engine decides; a rejected body is replayed dense for the diagnostic. In
         # `f` phase 1 (checks off) meets the second `move x` (E0201) before dense's E0202 on `n = 2`.
-        _, dense = self.check(TWO_ERRORS, "dense", engine_env={})
+        _, dense = self.check(TWO_ERRORS, "dense", engine_env=DENSE)
         _, sparse = self.check(TWO_ERRORS, "sparse", engine_env={"CRUX_INTERNAL_BORROW_SPARSE": "1"})
         self.assertEqual(sparse.returncode, 1, sparse.stdout[:1500])
         self.assertEqual(json.loads(sparse.stdout)["diagnostics"], json.loads(dense.stdout)["diagnostics"])
@@ -587,8 +590,8 @@ class ShadowTests(unittest.TestCase):
         source = root / "main.cx"
         source.write_text(text, encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if not k.startswith("CRUX_INTERNAL_")}
-        if crosscheck:
-            env |= {"CRUX_INTERNAL_SPARSE_CROSSCHECK": "1", "CRUX_INTERNAL_LIVENESS_WORK": "1"}
+        if crosscheck:  # sp6j: the shadow runs beside the dense engine only (the oracle since the flip)
+            env |= {"CRUX_INTERNAL_SPARSE_CROSSCHECK": "1", "CRUX_INTERNAL_LIVENESS_WORK": "1"} | DENSE
         return subprocess.run([str(COMPILER), "check", str(source)], capture_output=True, text=True,
                               encoding="utf-8", env=env, cwd=root, timeout=120)
 
@@ -652,7 +655,7 @@ class ShadowTests(unittest.TestCase):
         sparse = {"CRUX_INTERNAL_BORROW_SPARSE": "1"}
         for name, body in cases.items():
             text = "module defs; " + body + " fn main() {}"
-            for extra in ({}, sparse):
+            for extra in (DENSE, sparse):
                 with self.subTest(case=name, sparse=bool(extra)):
                     run = self.run_check_env(text, extra)
                     self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
@@ -660,7 +663,7 @@ class ShadowTests(unittest.TestCase):
                     rows = re.findall(r"^sparse-work g .* static_defs=(\d+)", run.stderr, re.M)
                     self.assertTrue(rows and int(rows[0]) > 0, run.stderr)
         text = "module defs; " + cases["indirect"] + " fn main() {}"
-        for extra in ({}, sparse):
+        for extra in (DENSE, sparse):
             with self.subTest(fault="static_m", sparse=bool(extra)):
                 run = self.run_check_env(text, extra | {"CRUX_INTERNAL_BORROW_SPARSE_FAULT": "static_m"})
                 self.assertIn("static defs miss", run.stdout + run.stderr)

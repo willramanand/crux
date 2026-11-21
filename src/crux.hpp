@@ -1094,6 +1094,10 @@ void recheck_root(Program& program, bool executable, bool& needs_full);
 struct BorrowFacts;
 void check_borrows(Program& program, uint64_t& work, bool root_only = false,
                    BorrowFacts* facts = nullptr);
+// Test only (borrow-sparse.md sp6j, D424; the fuzz differential): this thread's borrow checks run
+// the dense oracle (true) or the sparse engine (false) whatever CRUX_INTERNAL_BORROW_DENSE says;
+// nullopt = the environment's choice again.
+void set_borrow_engine_for_testing(std::optional<bool> dense);
 struct LoweringOptions {
     bool trace_resources = false;
     // Fault injection: lowering emits one mistyped store, which the IR builder must reject.

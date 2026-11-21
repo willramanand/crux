@@ -1900,18 +1900,23 @@ struct Access {
     IdSet parents = {};
 };
 
-// Engine switch (borrow-sparse.md sp6b, D160). CRUX_INTERNAL_BORROW_SPARSE=1 opts into the sp6
-// region-dense engine (filled in by slices sp6c-sp6i; until then it runs the same eager path);
-// CRUX_INTERNAL_BORROW_DENSE=1 forces today's dense path, the oracle `tests/borrow_diff.py
-// --oracle` compares against, and wins over SPARSE. Default dense until the flip (sp6j).
+// Engine switch (borrow-sparse.md sp6b, D160). The sp6 region-dense engine decides by default
+// since the flip (sp6j); CRUX_INTERNAL_BORROW_DENSE=1 forces the dense path, the test-only oracle
+// (D176) `tests/borrow_diff.py --oracle` and the fuzz differential compare against.
+// CRUX_INTERNAL_BORROW_SPARSE=1 still names the default (no effect; deleted in sp6j slice 2).
 enum class Engine : uint8_t { dense, sparse };
+// D424 (sp6j): the fuzz differential picks the engine per input on its thread.
+std::optional<Engine>& engine_override() {
+    thread_local std::optional<Engine> engine;
+    return engine;
+}
 Engine borrow_engine() {
+    if (const auto forced = engine_override()) {
+        return *forced;
+    }
     static const Engine engine = [] {
-        if (environment_value("CRUX_INTERNAL_BORROW_DENSE").value_or("") == "1") {
-            return Engine::dense;
-        }
-        return environment_value("CRUX_INTERNAL_BORROW_SPARSE").value_or("") == "1" ? Engine::sparse
-                                                                                    : Engine::dense;
+        return environment_value("CRUX_INTERNAL_BORROW_DENSE").value_or("") == "1" ? Engine::dense
+                                                                                   : Engine::sparse;
     }();
     return engine;
 }
@@ -5830,6 +5835,11 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
     }
 }
 } // namespace
+
+void set_borrow_engine_for_testing(std::optional<bool> dense) {
+    engine_override() =
+        dense ? std::optional<Engine>(*dense ? Engine::dense : Engine::sparse) : std::nullopt;
+}
 
 void check_borrows(Program& program, uint64_t& work, bool root_only, BorrowFacts* facts) {
     // R3d.5 (D260): the facts sink for this check; one fact per site after the fixpoints.
