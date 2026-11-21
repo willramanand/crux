@@ -157,8 +157,20 @@ class Renderer {
   public:
     Renderer(std::string package, std::vector<ModuleDoc> modules, const SourceTexts& sources)
         : package_(std::move(package)), modules_(std::move(modules)), sources_(sources) {
+        // Page paths first (D327): stems are claimed case-folded, so `Foo` / `foo` or
+        // `a b.cx` / `a_b.cx` never land on one file on a case-insensitive file system.
         for (const auto& module : modules_) {
-            urls_[module.path] = "m/" + module_stem(module.path) + ".html";
+            urls_[module.path] = claim("m/", module_stem(module.path));
+            for (const auto& item : module.items) {
+                if (is_type(item.kind) && item.name.find('.') == std::string::npos) {
+                    urls_[item.id] = claim("t/", module_stem(module.path) + "." + item.name);
+                }
+            }
+        }
+        for (const auto& [file, text] : sources_) {
+            source_pages_[file] = claim("src/", source_stem(file));
+        }
+        for (const auto& module : modules_) {
             for (const auto& item : module.items) {
                 auto dot = item.name.find('.');
                 std::string owner = item.name.substr(0, dot);
@@ -168,7 +180,7 @@ class Renderer {
                                                                   : urls_[module.path]) +
                                      "#" + item.name.substr(dot + 1);
                 } else if (is_type(item.kind)) {
-                    urls_[item.id] = type_page(module, item.name);
+                    // claimed above
                 } else {
                     urls_[item.id] = urls_[module.path] + "#" + item.name;
                 }
@@ -194,7 +206,7 @@ class Renderer {
         }
         for (const auto& [file, text] : sources_) {
             if (used_files_.contains(file)) {
-                auto page = "src/" + source_stem(file) + ".html";
+                const auto& page = source_pages_.at(file);
                 pages.push_back({page, source_page(file, text, page)});
             }
         }
@@ -209,6 +221,24 @@ class Renderer {
     std::map<std::string, std::vector<std::string>, std::less<>> types_by_name_;
     std::set<std::string, std::less<>> type_ids_;
     std::map<std::string, bool, std::less<>> used_files_;
+    std::map<std::string, std::string, std::less<>> source_pages_; // file -> page path
+    std::set<std::string, std::less<>> taken_;                     // case-folded page paths
+
+    // `dir + stem + ".html"`, with `-2`, `-3`, ... when the case-folded path is taken.
+    std::string claim(std::string_view dir, const std::string& stem) {
+        auto fold = [](std::string text) {
+            for (auto& c : text) {
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            }
+            return text;
+        };
+        std::string path = std::string(dir) + stem + ".html";
+        for (int n = 2; taken_.contains(fold(path)); ++n) {
+            path = std::string(dir) + stem + "-" + std::to_string(n) + ".html";
+        }
+        taken_.insert(fold(path));
+        return path;
+    }
 
     static const Item* find(const ModuleDoc& module, std::string_view name) {
         for (const auto& item : module.items) {
@@ -222,8 +252,8 @@ class Renderer {
         const Item* owner = find(module, member.name.substr(0, member.name.find('.')));
         return owner && is_type(owner->kind);
     }
-    static std::string type_page(const ModuleDoc& module, std::string_view name) {
-        return "t/" + module_stem(module.path) + "." + std::string(name) + ".html";
+    std::string type_page(const ModuleDoc& module, std::string_view name) const {
+        return urls_.at(module.path + "::" + std::string(name));
     }
 
     std::string href(std::string_view id, std::string_view page) const {
@@ -250,7 +280,12 @@ class Renderer {
     // placeholders become anchors. A body the subset rejects falls back to escaped text (D325).
     std::string body(std::string_view text, const Block& block, std::string_view page_path) const {
         std::string source;
-        std::vector<std::string> anchors;
+        std::vector<std::string> anchors, urls;
+        // A marker the body cannot already contain, so literal text never turns into a link.
+        std::string marker = "CRUXDOCLINK";
+        while (text.find(marker) != std::string_view::npos) {
+            marker += 'X';
+        }
         bool fence = false, code = false;
         for (size_t line = 0; line <= text.size();) {
             size_t end = std::min(text.find('\n', line), text.size());
@@ -310,7 +345,11 @@ class Renderer {
                     label.empty() ? "<code>" + escape(path) + "</code>" : escape(label);
                 anchors.push_back(
                     url.empty() ? shown : "<a href=\"" + escape(url) + "\">" + shown + "</a>");
-                source += "CRUXDOCLINK" + std::to_string(anchors.size() - 1) + "Z";
+                urls.push_back(escape(url));
+                if (source.ends_with("](")) {
+                    source += '#'; // Markdown link target: `#...` passes the subset's rule
+                }
+                source += marker + std::to_string(anchors.size() - 1) + "Z";
                 at = close + 1;
             }
             source += '\n';
@@ -320,13 +359,31 @@ class Renderer {
         if (rendered.error) {
             return "<pre class=\"raw\">" + escape(text) + "</pre>\n";
         }
-        std::string out = rendered.html;
-        for (size_t i = anchors.size(); i-- > 0;) {
-            auto mark = "CRUXDOCLINK" + std::to_string(i) + "Z";
-            for (size_t at = out.find(mark); at != std::string::npos; at = out.find(mark, at)) {
-                out.replace(at, mark.size(), anchors[i]);
-                at += anchors[i].size();
+        // Swap markers back by context: in text -> the anchor; inside a tag (a Markdown link
+        // target such as `[text]({@link Point})`) -> the bare URL, never markup in an attribute.
+        const auto& html = rendered.html;
+        std::string out;
+        bool in_tag = false;
+        for (size_t at = 0; at < html.size();) {
+            if (html.compare(at, marker.size(), marker) == 0) {
+                size_t digits = at + marker.size(), end = digits;
+                while (end < html.size() && std::isdigit(static_cast<unsigned char>(html[end]))) {
+                    ++end;
+                }
+                if (end > digits && end < html.size() && html[end] == 'Z') {
+                    size_t i = std::stoul(html.substr(digits, end - digits));
+                    if (i < anchors.size()) {
+                        if (in_tag && out.ends_with('#')) {
+                            out.pop_back();
+                        }
+                        out += !in_tag ? anchors[i] : urls[i].empty() ? "#" : urls[i];
+                        at = end + 1;
+                        continue;
+                    }
+                }
             }
+            in_tag = html[at] == '<' ? true : html[at] == '>' ? false : in_tag;
+            out += html[at++];
         }
         return out;
     }
@@ -454,8 +511,8 @@ class Renderer {
             return "";
         }
         used_files_[item.file] = true;
-        return "<a class=\"src-link\" href=\"" + up(page_path) + "src/" +
-               escape(source_stem(item.file)) + ".html#L" + std::to_string(item.line) +
+        return "<a class=\"src-link\" href=\"" + up(page_path) +
+               escape(source_pages_.at(item.file)) + "#L" + std::to_string(item.line) +
                "\">source</a>";
     }
 

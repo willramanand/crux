@@ -632,13 +632,14 @@ static int run_compiler(int argc, char** argv) {
                     source.fail("E0005", *site.error, {0, 0});
                 }
                 const auto root = fs::absolute(doc_out).lexically_normal();
-                for (const auto& page : site.pages) {
-                    auto destination = (root / fs::path(page.path)).lexically_normal();
-                    if (protects_input(destination)) {
+                for (const auto& page : site.pages) { // check every page before writing any
+                    if (protects_input((root / fs::path(page.path)).lexically_normal())) {
                         source.fail("E0005", "doc output must not overwrite an input source",
                                     {0, 0});
                     }
-                    write_file(destination, page.html);
+                }
+                for (const auto& page : site.pages) {
+                    write_file((root / fs::path(page.path)).lexically_normal(), page.html);
                 }
                 return 0;
             }

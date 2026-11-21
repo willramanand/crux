@@ -134,6 +134,30 @@ class DocSiteTests(unittest.TestCase):
         # A body outside the Markdown subset falls back to escaped text (D325).
         self.assertIn("Raw &lt;b&gt; is not in the subset.", lib)
 
+    def test_stems_never_collide(self):
+        # Review carry (D327): `Foo` / `foo` and `a b.cx` / `a_b.cx` must stay separate pages
+        # on case-insensitive file systems; `[x]({@link T})` links in a Markdown link target.
+        folder = WORK / "stems"
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+        (folder / "a_b.cx").write_text(
+            "/// Helper.\nmodule a_b;\n/// One.\npub fn one(): i32 { return 1; }\n",
+            encoding="utf-8")
+        source = folder / "a b.cx"
+        source.write_text(
+            "/// Case pair. CRUXDOCLINK0Z stays text.\nmodule app;\nimport a_b;\n"
+            "/// Upper; see [the lower one]({@link foo}).\npub struct Foo { pub x: i32; }\n"
+            "/// Lower.\npub struct foo { pub y: i32; }\n"
+            "fn main() { let v = a_b::one(); }\n", encoding="utf-8")
+        pages = build_site(source, folder / "site")
+        check_links(self, pages)
+        types = sorted(name for name in pages if name.startswith("t/"))
+        self.assertEqual(len({name.lower() for name in types}), 2, types)
+        sources = sorted(name for name in pages if name.startswith("src/"))
+        self.assertEqual(len({name.lower() for name in sources}), 2, sources)
+        self.assertIn(f'href="../{types[1]}">the lower one</a>', pages["m/app.html"][1])
+        self.assertIn("CRUXDOCLINK0Z stays text.", pages["index.html"][1])
+
     def test_cli_errors(self):
         source = ROOT / "tests/doc/links/app.cx"
         result = subprocess.run([COMPILER, "doc", source, "--format", "html"],
