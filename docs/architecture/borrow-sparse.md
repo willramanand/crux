@@ -337,6 +337,16 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   node (charged as `equal` charges a leaf), so loop states keep sharing nodes and head joins
   visit only changed locals (nloops3 joins were n^2 before). Dense / default untouched. Alt:
   compare at the persistent-node level only (no change: nodes diverge after the first join).
+- D424 (sp6j slice 1, builder call; fuzz differential): `set_borrow_engine_for_testing` (crux.hpp,
+  thread-local override over the env choice) + fuzz stage 5 `crux-fuzz-borrowdiff`: each input
+  through the frontend twice (sparse, then dense), crash on a different borrow diagnostic list
+  (code + primary span start) or E9000 on either side; E0002 on either side skipped (D169).
+  `run-libfuzzer.sh N borrowdiff <seeds>`; ctest `fuzz-replay-borrowdiff` + `fuzz-borrowdiff-fault`.
+  Alt: CROSSCHECK under the borrow stage (state compare, not verdict).
+- D425 (sp6j slice 1, builder call): `test_borrower_scans_linear` keeps the dense prune constants
+  (3 / 5 per n) under DENSE=1; the sparse default (index-only prune) scans live_borrowers 8 per n
+  (1998 / 7998, ratio 4.0), gated at ratio <= 4.4 + 2 x the dense constant until sp6k / sp7.
+  Alt: pin the test to DENSE=1 only.
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -1272,3 +1282,19 @@ ctest 0 E9000, DENSE=1 forward-work 0 diffs, SPARSE 8n chain / depth / nloops3 <
   vs sp6base, forward-work DENSE + default 0 diffs on 28 probes vs main tip binary).
   vs sp6base fast: hard 2 = `mix` bodies of tests/formatter/wrapping.*.cx only in candidate
   (wrapping operators b8a18a8 are E0003 in the sp6base binary; not an engine diff), soft 105.
+
+### sp6j slice 1 (branch `r4ap-sp6j`; flip + checks; deletion = slice 2)
+
+- Carry first: G8 on main tip + sp6i2 nits = PASS (no lane-A tidy errors); `JoinKey::owner` = function
+  pointer + context (no std::function per slot join); tables test keeps `tables >= pools + regions`.
+- Flip: `borrow_engine()` default sparse, DENSE=1 = oracle (D176); SPARSE=1 a no-op until slice 2.
+  `set_borrow_engine_for_testing` + fuzz stage 5 `borrowdiff` (D424). Tests that meant dense via an
+  unset env now name DENSE=1 (harness references, Shadow tests); budget test D409 expectations by
+  default; scans test D425.
+- Checks on the flipped default: vs `C:\repos\tmp\r4ap\base` (2291c06) fast: hard 2 (both `missing`
+  `mix` = tests/formatter/wrapping.*.cx, E0003 in the base binary, not engine), soft 105 (related:
+  extra "moved here" notes), expected 4 (budget: g model/s30 E0002 -> accept + its file's bodies);
+  slow: 127398 bodies, hard 2 (same two `mix`), soft 6480 (related), expected 4 (budget); replays
+  14849, sparse first error differs 1627 (info). libFuzzer `run-libfuzzer.sh 600000 borrowdiff
+  C:\repos\tmp\r4a8\snap\corpus` (8 jobs x 75000, WSL, ~25 min, ~50 exec/s/job): 0 findings, cov
+  34956 -> 35691, corpus 1257 -> 2943. Full Win ctest (G3) + --oracle / model: see report.
