@@ -1261,10 +1261,12 @@ Engine borrow_engine() {
     }();
     return engine;
 }
-// Test hook (sp6b): CRUX_INTERNAL_BORROW_SPARSE_FAULT=1 makes the sparse engine reject every body
-// it accepted with E9000, so a harness test can show `borrow_diff --oracle` sees a difference.
-// Reject only: it can never turn a rejected program into an accepted one. Ignored by the dense
-// engine.
+// Test hook (sp6b): CRUX_INTERNAL_BORROW_SPARSE_FAULT=1 makes the sparse engine raise E9000 on
+// every body whose analyse() returned without an error, so a harness test can show
+// `borrow_diff --oracle` sees a difference. A body analyse() rejected (any error, E0002 included)
+// keeps its own first error. The fault is raised before the cross-function E0210 destructor pass,
+// which still runs on the faulted bodies. Reject only: it can never turn a rejected program into
+// an accepted one. Ignored by the dense engine.
 bool sparse_fault() {
     static const bool on =
         environment_value("CRUX_INTERNAL_BORROW_SPARSE_FAULT").value_or("") == "1";
@@ -3553,8 +3555,10 @@ class BorrowChecker {
                             " source bytes); split the function or pass --borrow-work-scale 0",
                         function.span);
         }
-        // After analyse(): a body that fails before it sizes replaces_parameters breaks the
-        // destructor E0210 pass, so the fault only rejects bodies the engine accepted.
+        // Only reached when analyse() returned (every error throws Stop out of run()), so the
+        // fault hits exactly the bodies analyse() raised nothing on; a rejected body keeps its
+        // own error. Raising it before analyse() would leave replaces_parameters unsized, and
+        // the E0210 destructor pass indexes [0] (hardening-debt.md, sp6b).
         if (borrow_engine() == Engine::sparse && sparse_fault()) {
             source.fail("E9000",
                         "internal error: forced sparse borrow-engine fault in '" + function.name +

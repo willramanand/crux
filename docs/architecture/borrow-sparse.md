@@ -623,8 +623,10 @@ Calls (planner defaults, lead-accepted 2026-11-21; user may overrule):
 ### sp6b (branch `r4ap-sp6b`)
 - `borrow_engine()` (borrowing.cpp, before `BorrowChecker`): `CRUX_INTERNAL_BORROW_SPARSE=1` -> sparse, `CRUX_INTERNAL_BORROW_DENSE=1`
   -> dense and wins; default dense. Both run the same eager path until sp6c gives sparse its phases. Borrow log gains
-  `"engine"` (never compared). `CRUX_INTERNAL_BORROW_SPARSE_FAULT=1` (sparse only): E9000 after `analyse()` on bodies it
-  accepted (before `analyse()` breaks the E0210 destructor pass: `replaces_parameters` unsized -> Debug assert hang).
+  `"engine"` (never compared). `CRUX_INTERNAL_BORROW_SPARSE_FAULT=1` (sparse only): E9000 raised once `analyse()` returns, i.e. on
+  every body `analyse()` raised nothing on; a rejected body (E0002 included) keeps its first error; the cross-function
+  E0210 destructor pass still runs afterwards (raising before `analyse()` breaks it: `replaces_parameters` unsized ->
+  Debug assert hang).
 - `borrow_diff --oracle <cruxc>`: one binary, reference DENSE=1 + SPARSE="", candidate SPARSE=1 + DENSE=""; a record from
   the wrong engine = hard `engine` diff. ctest `borrow-diff` (fast) + `borrow-diff-slow` (slow model tier).
 - Check: --oracle fast 414 programs / 2175 bodies hard 0 soft 0, units differ 0; forced (SPARSE_FAULT=1) hard 1918 =
