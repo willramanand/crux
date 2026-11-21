@@ -1493,7 +1493,9 @@ class BorrowChecker {
             throw AddressedMiss{};
         }
         place_index.add_loan(loan.path.root, loan.path.fields, loan.mut);
-        loans_by_root[loan.path.root].push_back(static_cast<int>(loans.size()));
+        if (body_engine == Engine::sparse) { // the C side's index: the default dense pays nothing
+            loans_by_root[loan.path.root].push_back(static_cast<int>(loans.size()));
+        }
         record_loan(source, loan.span, loan.mut); // R3d.5 facts hook (D260)
         loans.push_back(std::move(loan));
     }
@@ -1536,7 +1538,9 @@ class BorrowChecker {
     // (every loan taken through a place permitting p) + p are the loans whose references can
     // permit p. `loans_by_root`: loan ids per root (add_loan). `loan_bases`: loan -> the base
     // regions holding a reference to it, indexed from `made_bases()` as they come
-    // (`bases_indexed`). All O(source), freed with the checker.
+    // (`bases_indexed`). All O(source), freed with the checker. Filled only in a sparse body:
+    // `loans_by_root` is guarded in add_loan, and the region table (whose `made_bases()` and
+    // `Region::ups` the others read) is installed only for the sparse engine (`Symbolic`).
     std::unordered_map<Root, std::vector<int>, RootHash> loans_by_root;
     std::unordered_map<int, std::vector<int>> loan_children;
     std::unordered_set<uint64_t> child_edges;
