@@ -2994,6 +2994,31 @@ fn main():i32{
         lines = [d["primary_span"]["start_line"] for d in found]
         self.assertEqual(lines, sorted(lines), found)
 
+    def test_doc_checks_alias_target_anchor(self):
+        # C batch 9: `@fails` through a type alias of an enum checks the enum's cases.
+        enum = "module m;\n/// E.\npub enum E {\n/// A.\na,\n/// B.\nb,\n}\n/// F.\ntype F = E;\n"
+        both = self.fixture(enum + "/// G.\n/// @fails a x\n/// @fails b y\nfn g() fails F { return ok(); }\nfn main() {}")
+        self.assertEqual(self.doc_check(both), [])
+        one = self.fixture(enum + "/// G.\n/// @fails a x\n/// @fails c z\nfn g() fails F { return ok(); }\nfn main() {}")
+        found = self.doc_check(one)
+        self.assertEqual([(d["code"], d["message"]) for d in found],
+                         [("E0704", "@fails 'c' is not a case of 'E'"),
+                          ("W0706", "'fails' case 'b' has no @fails")], found)
+        # A link to an item `@target` drops on this host fails cleanly (E0705); one kept per OS
+        # under the same name resolves.
+        dropped = "linux" if sys.platform.startswith("win") else "windows"
+        targeted = self.fixture(f"module m;\n/// L.\n@target::os(\"linux\") fn only() {{}}\n"
+                                f"/// W.\n@target::os(\"windows\") fn only() {{}}\n/// Ok {{@link only}}.\nfn f() {{}}\n"
+                                f"/// X.\n@target::os(\"{dropped}\") fn gone() {{}}\n/// See {{@link gone}}.\nfn main() {{}}\n")
+        found = self.doc_check(targeted)
+        self.assertEqual([(d["code"], d["message"]) for d in found],
+                         [("E0705", "doc link 'gone' names nothing in module scope")], found)
+        # D335: `](#get)` beside an item `get` and a heading `## get` is a doc-only rule (the link
+        # lands on the item anchor; tests/doc_markdown.cpp "anchors"), no doc-check warning.
+        anchored = self.fixture("module m;\n/// G.\npub fn get() {}\n/// F.\n///\n/// ## get\n///\n"
+                                "/// See [it](#get).\npub fn f() {}\nfn main() {}")
+        self.assertEqual(self.doc_check(anchored), [])
+
     def test_doc_json(self):
         # crux-doc.md step 3: `cruxc doc --format json` schema 1.1 (1.0 + examples[]) on the two-module fixture.
         # Golden = tests/doc/links/expected.json (compared as parsed JSON).
