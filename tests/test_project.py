@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -94,6 +95,42 @@ class ProjectTests(unittest.TestCase):
         self.assertTrue((self.root/'site/m/main.html').is_file())
         failed=self.invoke('check','--manifest-path',app/'crux.toml','--out',self.root/'x',expected=1)
         self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+
+    def test_doc_dependency_project_and_error_limit(self):
+        # Debt (crux doc): a project with a path dependency documents the entry package only
+        # (its source pages too); `--error-limit` reaches cruxc doc.
+        app=self.new('doc-dep-app')
+        library=self.new('doc-dep-lib',True)
+        self.invoke('add','doc_dep_lib','--path',library,'--manifest-path',app/'crux.toml','--offline')
+        (library/'src/lib.cx').write_text('/// The library.\nmodule lib;\n/// Forty-two.\npub fn value(): i32 { return 42; }\n')
+        (app/'src/main.cx').write_text('/// The app.\nmodule main;\nimport doc_dep_lib;\n/// Entry.\nfn main(): i32 { return doc_dep_lib::value() - 42; }\n')
+        self.invoke('doc','--manifest-path',app/'crux.toml','--offline')
+        site=app/'build/doc'
+        pages=sorted(p.relative_to(site).as_posix() for p in site.rglob('*.html'))
+        self.assertEqual(pages,['all.html','index.html','m/main.html','src/main.cx.html'])
+        self.assertNotIn('Forty-two',(site/'all.html').read_text(encoding='utf-8'))
+        # Three parse errors: the default limit reports them all, --error-limit 1 only the first.
+        (app/'src/main.cx').write_text('module main;\nfn a( {}\nfn b( {}\nfn c( {}\nfn main(): i32 { return 0; }\n')
+        def errors(*extra):
+            failed=self.invoke('doc','--manifest-path',app/'crux.toml','--offline',*extra,expected=1)
+            return re.findall(r'error (E\d+)',failed['compiler_stderr'])
+        self.assertEqual(errors().count('E0002'),0)
+        self.assertGreater(len(errors()),1)
+        self.assertEqual(errors('--error-limit','1'),['E0003','E0002']) # E0002 = the cutoff note
+
+    def test_cruxc_doc_refuses_a_page_over_an_input(self):
+        # Debt (crux doc protects_input): pages are `.html` and project inputs `.cx`, so only a
+        # direct cruxc run can aim a page at an input: an entry named index.html, --out its folder.
+        # Every page is checked before any is written, so nothing changes.
+        folder=self.root/'over'
+        folder.mkdir()
+        entry=folder/'index.html'
+        entry.write_bytes(b'/// M.\nmodule index;\nfn main(): i32 { return 0; }\n')
+        before=self.snapshot(folder)
+        run=subprocess.run([str(COMPILER),'doc',str(entry),'--format','html','--out',str(folder)],capture_output=True,text=True,timeout=45*SLOW)
+        self.assertEqual(run.returncode,1,run.stdout+run.stderr)
+        self.assertIn('E0005: doc output must not overwrite an input source',run.stderr)
+        self.assertEqual(self.snapshot(folder),before)
 
     def test_package_graph_size_is_not_capped(self):
         # A 130-package dependency chain: the prototype refused more than 128 packages (graph,
