@@ -56,6 +56,10 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] debug | no perf-gate counter row at debug full (counters pinned none, D506) | scripts/perf_gate.py | H1.4b
 - [ ] debug | benchmark_project.py (+ other `crux build` callers outside perf_gate / incremental_fuzz / benchmark_builds) now build dev at full (D298) | scripts/benchmark_project.py:71 | H1.4b
 - [ ] debug | no CodeView test that each line has one line record (only cdb bp proves it); DWARF keeps columns | src/codegen/llvm_sink.cpp location | H1.4
+- [ ] sanitize | ASan DLL beside exe checked by size only (same-size swapped copy not caught; same-dir trust) | src/noop.cpp sanitizer_runtime_missing | H1.5a
+- [ ] sanitize | ASan DLL publish over a copy a running exe holds fails on Windows (rename over loaded DLL) -> E9xxx message / retry | src/main.cpp staged_dll | H1.5a
+- [ ] sanitize | --sanitize=address untested at --release (O2 + asan pipeline), with --trace-resources, under CRUX_INTERNAL_SINK_CHECK, and with --debug=none (no file:line, no PDB) | tests/test_sanitizers.py | H1.5a
+- [ ] sanitize | ASan link extras = token diff vs the plain line (order-free assumption for lld-link); `-debug` / `-incremental:no` dropped | scripts/link_command.cmake | H1.5a
 
 ## Review carries
 - [ ] lsp | D277 `::` respelling skips loader-phase diagnostics (E0110 / E0112 paths) and warnings; a local / field named like a module or import alias (`d.n` with alias `d`) is respelled | src/checker.cpp spell_item_paths | R3d.2b

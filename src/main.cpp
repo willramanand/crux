@@ -59,6 +59,7 @@ void help() {
                  "  cruxc run FILE.cx [--release]\n"
                  "  cruxc build|run FILE.cx [--debug=none|lines|full] "
                  "[--remap-path-prefix=FROM=TO]...\n"
+                 "  cruxc build|run FILE.cx [--sanitize=address]\n"
                  "  cruxc capabilities [--format json]\n"
                  "Options: --module-root DIRECTORY or --source-plan INPUTS.toml, --cache-root "
                  "DIRECTORY, --target "
@@ -317,6 +318,8 @@ static int run_compiler(int argc, char** argv) {
     // -j: codegen worker threads (D37); 0 = default_workers (one per hardware thread).
     size_t jobs = 0;
     auto debug_level = LoweringOptions::Debug::None;
+    // H1.5: `--sanitize=` set (empty = off).
+    std::string sanitize;
     std::vector<std::pair<std::string, std::string>> remap;
     // Detect JSON preference even if an earlier argument is invalid.
     for (int i = 2; i + 1 < argc; ++i) {
@@ -368,6 +371,17 @@ static int run_compiler(int argc, char** argv) {
                     debug_level = LoweringOptions::Debug::Full;
                 } else {
                     source.fail("E0005", "--debug must be none, lines or full", {0, 0});
+                }
+            } else if (arg.starts_with("--sanitize=")) {
+                // H1.5 (D508): the set names; which ones build is checked per target below.
+                sanitize = arg.substr(11);
+                if (sanitize == "fuzzer,address") {
+                    sanitize = "address,fuzzer";
+                }
+                if (sanitize != "address" && sanitize != "fuzzer" && sanitize != "address,fuzzer" &&
+                    sanitize != "thread") {
+                    source.fail("E0005", "--sanitize must be address, fuzzer or address,fuzzer",
+                                {0, 0});
                 }
             } else if (arg.starts_with("--remap-path-prefix=")) {
                 const auto pair = arg.substr(20);
@@ -471,6 +485,9 @@ static int run_compiler(int argc, char** argv) {
         if (command == "check" && debug_level != LoweringOptions::Debug::None) {
             source.fail("E0005", "--debug is a build option (check emits no code)", {0, 0});
         }
+        if (command == "check" && !sanitize.empty()) {
+            source.fail("E0005", "--sanitize is a build option (check emits no code)", {0, 0});
+        }
         if (command == "run" && json) {
             source.fail(
                 "E0005",
@@ -491,9 +508,26 @@ static int run_compiler(int argc, char** argv) {
                             "' is unavailable; use check for cross-target analysis",
                         {0, 0});
         }
+        // H1.5 (D508): sets whose slice has not landed, and thread (no TSan for Crux programs).
+        if (sanitize == "thread") {
+            source.fail("E0816", "--sanitize=thread is not supported for Crux programs", {0, 0});
+        }
+        if (sanitize.find("fuzzer") != std::string::npos) {
+            source.fail("E0816", "--sanitize=" + sanitize + " is not built yet (H1.5 slice 5d)",
+                        {0, 0});
+        }
+        const bool address_sanitizer = sanitize == "address";
+        if (address_sanitizer && (std::string_view(selected->os) != "windows" ||
+                                  asan_link_arguments().empty() || asan_runtime_dll().empty())) {
+            source.fail("E0816",
+                        "--sanitize=address is not available for target '" + target +
+                            "' on this compiler (Windows only until H1.5 slice 5b)",
+                        {0, 0});
+        }
         std::string_view runtime_bytes;
         if (command != "check") {
-            runtime_bytes = embedded_runtime(selected->llvm_triple, release, trace_resources);
+            runtime_bytes = embedded_runtime(selected->llvm_triple, release, trace_resources,
+                                             address_sanitizer);
             if (runtime_bytes.empty()) {
                 source.fail("E9000",
                             "this compiler embeds no panic runtime for target '" + target +
@@ -551,9 +585,13 @@ static int run_compiler(int argc, char** argv) {
             // H1.1 (D76): the debug level shapes the link (Windows /DEBUG + PDB).
             link_identity = "crux-link-2\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
                             runtime_context + "\ndebug=" + debug_name;
+            if (!sanitize.empty()) {
+                // H1.5 (D509): the ASan link arguments + runtime DLL shape the executable.
+                link_identity += "\nsanitize=" + sanitize + "\n" + asan_runtime_dll().string();
+            }
         }
         const auto slot_for = [&](const fs::path& destination) {
-            return cache_slot(source.path, destination, release, trace_resources);
+            return cache_slot(source.path, destination, release, trace_resources, sanitize);
         };
         std::optional<FileLock> output_lock;
         std::optional<Digest> secret_value;
@@ -572,6 +610,7 @@ static int run_compiler(int argc, char** argv) {
         request.trace = trace_resources;
         request.debug = debug_name;
         request.remap = remap_text;
+        request.sanitize = sanitize;
         request.jobs = jobs;
         request.borrow_work_scale = borrow_work_scale();
         const auto request_slot = slot_for(request.requested_output);
@@ -834,7 +873,8 @@ static int run_compiler(int argc, char** argv) {
         const bool hit = timings.measure("artifact_validation", [&] {
             keys = cgu_keys(secret,
                             {compiler_identity, llvm_identity, target_description_json(*selected),
-                             triple, release, trace_resources, emit_llvm, debug_name, remap_text},
+                             triple, release, trace_resources, emit_llvm, debug_name, remap_text,
+                             sanitize},
                             program, cgus, &timings.counters.bytes_hashed);
             if (use_store) {
                 manifest = read_manifest(secret, manifest_file, manifest_read_entries(cgu_count));
@@ -866,7 +906,8 @@ static int run_compiler(int argc, char** argv) {
             // A deleted PDB of a Windows debug build relinks (H1.3a).
             const auto record = executable_record(secret, link_identity, keys, output);
             return record && digest_equal(*record, manifest->executable) &&
-                   !debug_pdb_missing(*selected, debug_name, output);
+                   !debug_pdb_missing(*selected, debug_name, output) &&
+                   !sanitizer_runtime_missing(*selected, sanitize, output);
         });
         // The record of the executable this build linked (none on a hit).
         std::optional<Digest> linked;
@@ -894,7 +935,8 @@ static int run_compiler(int argc, char** argv) {
                                                    fault == IrFault::Verify,
                                                    llvm_fatal_fault(fault),
                                                    debug_level,
-                                                   remap};
+                                                   remap,
+                                                   address_sanitizer};
             const bool check_sinks_enabled =
                 environment_value("CRUX_INTERNAL_SINK_CHECK") == std::optional<std::string>("1");
             // A module LLVM rejects is a compiler bug (E9000): reported with a bounded excerpt,
@@ -1068,8 +1110,8 @@ static int run_compiler(int argc, char** argv) {
                 if (fault == IrFault::LlvmAbort && cgu == crash_cgu) {
                     abort_for_test();
                 }
-                const auto emitted =
-                    emit_object(built->module, {triple, release, true, check_sinks_enabled});
+                const auto emitted = emit_object(
+                    built->module, {triple, release, true, check_sinks_enabled, address_sanitizer});
                 if (emitted.error.empty()) {
                     write_file(staging.path / object_name(cgu), emitted.object);
                     outcome.digest = product_digest(secret, emitted.object);
@@ -1177,6 +1219,11 @@ static int run_compiler(int argc, char** argv) {
                 link_extra = {"/DEBUG:GHASH", "/PDB:" + staged_pdb.path.string(),
                               "/PDBALTPATH:" + pdb_name.string(), "/NATVIS:" + natvis.string()};
             }
+            if (address_sanitizer) {
+                // H1.5 (D82): the ASan runtime import lib + thunk the driver would add.
+                const auto asan = asan_link_arguments();
+                link_extra.insert(link_extra.end(), asan.begin(), asan.end());
+            }
             const auto link_args = link_command(link_inputs, staged_output.path,
                                                 staging.path / "link.rsp", link_extra);
             ++timings.counters.processes_spawned;
@@ -1242,6 +1289,17 @@ static int run_compiler(int argc, char** argv) {
                     // A debug-off build retires the PDB an earlier debug build left.
                     fs::remove(pdb, ignored);
                 }
+            }
+            if (sanitizer_runtime_missing(*selected, sanitize, output)) {
+                // H1.5 (D510): the ASan DLL beside the executable (the loader's first search
+                // dir), copied from the configured absolute path, never found on PATH; before
+                // the executable, so a published sanitized exe always has its runtime.
+                const auto dll = asan_runtime_dll();
+                const RemoveOnExit staged_dll(
+                    output.parent_path() /
+                    ("." + dll.filename().string() + ".crux-staged-" + unique_suffix()));
+                fs::copy_file(dll, staged_dll.path, fs::copy_options::overwrite_existing);
+                publish_file(staged_dll.path, output.parent_path() / dll.filename());
             }
             publish_file(staged_output.path, output);
             // A good build retires the slot's earlier failed module.

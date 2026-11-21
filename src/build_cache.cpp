@@ -155,6 +155,9 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
     field(base, context.emit_llvm ? "emit_llvm=1" : "emit_llvm=0");
     field(base, "debug=" + context.debug);
     field(base, context.remap);
+    if (!context.sanitize.empty()) {
+        field(base, "sanitize=" + context.sanitize);
+    }
     std::vector<Digest> keys;
     keys.reserve(cgus.cgus.size());
     for (const auto& cgu : cgus.cgus) {

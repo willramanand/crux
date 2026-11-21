@@ -178,8 +178,9 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
     unbuilt set is E0816 naming the slice: Linux address (5b), `fuzzer` / `address,fuzzer` (5d).
     `thread` stays E0816 (no TSan for Crux programs in H1). Alt: hide the flag until 5e.
 - D509 (5a): `--sanitize=address` is a cruxc build option (`check` E0005, like `--debug`); its set
-    name enters CGU keys, the slot, link identity and the no-op context (`crux-input-4`). Runtime
-    = 4 ASan variants (O0 / O2 x trace) compiled `-fsanitize=address`. Alt: separate slot only.
+    name enters CGU keys, the slot, link identity and the no-op context, each appended only when
+    set (off = keys / slots / manifests as before, no format bump). Runtime = 4 ASan variants
+    (O0 / O2 x trace) compiled `-fsanitize=address`. Alt: always-present field + `crux-input-4`.
 - D510 (5a): the ASan DLL is copied beside the output from the dir the ASan link line names
     (configure-time capture, absolute), on every build incl. no-op hits when missing or different;
     never searched on PATH. The exe loads it from its own dir (first in the loader's search

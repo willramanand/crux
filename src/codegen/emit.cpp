@@ -92,9 +92,11 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
         api.LLVMPassBuilderOptionsSetLoopInterleaving(pass_options.handle, 1);
         api.LLVMPassBuilderOptionsSetLoopUnrolling(pass_options.handle, 1);
     }
+    const char* const pipeline = options.address_sanitizer
+                                     ? (options.optimize ? "default<O2>,asan" : "default<O0>,asan")
+                                     : (options.optimize ? "default<O2>" : "default<O0>");
     if (LLVMErrorRef error =
-            api.LLVMRunPasses(module, options.optimize ? "default<O2>" : "default<O0>",
-                              machine.handle, pass_options.handle)) {
+            api.LLVMRunPasses(module, pipeline, machine.handle, pass_options.handle)) {
         char* text = api.LLVMGetErrorMessage(error);
         result.error = text ? text : "LLVM pass pipeline failed";
         if (text) {

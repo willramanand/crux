@@ -970,6 +970,23 @@ LLVMModuleRef lower_to_llvm(const Program& program, const Partition& partition, 
     if (counts) {
         *counts = emitted;
     }
-    return sink.take();
+    auto* module = sink.take();
+    if (options.address_sanitizer) {
+        // H1.5 (D81): the `asan` pass instruments only functions with `sanitize_address`.
+        const auto& api = llvm_api();
+        const unsigned kind = api.LLVMGetEnumAttributeKindForName("sanitize_address", 16);
+        if (kind == 0) {
+            throw std::runtime_error("LLVM has no attribute sanitize_address");
+        }
+        auto* attribute = api.LLVMCreateEnumAttribute(context, kind, 0);
+        for (auto* function = api.LLVMGetFirstFunction(module); function;
+             function = api.LLVMGetNextFunction(function)) {
+            if (api.LLVMCountBasicBlocks(function) != 0) {
+                api.LLVMAddAttributeAtIndex(
+                    function, static_cast<unsigned>(LLVMAttributeFunctionIndex), attribute);
+            }
+        }
+    }
+    return module;
 }
 } // namespace crux

@@ -175,5 +175,8 @@ CRUX_LLVM_FN(LLVMMetadataReplaceAllUsesWith)
 // H1.2c fixed arrays (views are structs of a pointer + length).
 CRUX_LLVM_FN(LLVMDIBuilderCreateArrayType)
 CRUX_LLVM_FN(LLVMDIBuilderGetOrCreateSubrange)
+// H1.5 ASan (D81): `sanitize_address` on every defined function.
+CRUX_LLVM_FN(LLVMGetFirstFunction)
+CRUX_LLVM_FN(LLVMGetNextFunction)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT

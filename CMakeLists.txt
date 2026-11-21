@@ -144,18 +144,23 @@ if(CRUX_RUNTIME_TRIPLE)
     endforeach()
   endif()
   set(CRUX_RUNTIME_OBJECTS "")
-  foreach(variant O0 O0_TRACE O2 O2_TRACE)
+  # H1.5 (D509): *_ASAN variants for --sanitize=address (same flags + -fsanitize=address).
+  foreach(variant O0 O0_TRACE O2 O2_TRACE O0_ASAN O0_TRACE_ASAN O2_ASAN O2_TRACE_ASAN)
     string(REGEX MATCH "^O[02]" level "${variant}")
     set(trace 0)
     if(variant MATCHES "TRACE")
       set(trace 1)
+    endif()
+    set(sanitize "")
+    if(variant MATCHES "ASAN")
+      set(sanitize -fsanitize=address)
     endif()
     set(object "${CRUX_RUNTIME_DIR}/panic-${variant}.o")
     add_custom_command(
       OUTPUT "${object}"
       COMMAND "${CRUX_CLANG}" -target "${CRUX_RUNTIME_TRIPLE}" "-${level}" -ffunction-sections
               -fdata-sections -c "${CMAKE_CURRENT_SOURCE_DIR}/runtime/panic.c" ${CRUX_RUNTIME_INCLUDES}
-              "-DCRUX_TRACE_RESOURCES=${trace}" -MD -MF "${object}.d" -o "${object}"
+              "-DCRUX_TRACE_RESOURCES=${trace}" ${sanitize} -MD -MF "${object}.d" -o "${object}"
       DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/panic.c"
       DEPFILE "${object}.d"
       COMMENT "Precompiling the panic runtime (${variant})"
@@ -398,6 +403,10 @@ if(BUILD_TESTING)
     add_test(NAME debug-info-pdb COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_debugger.py"
       "$<TARGET_FILE:cruxc>" "${CRUX_DEBUG_LLVM_BIN}" "${CMAKE_CURRENT_BINARY_DIR}/test-debug-pdb" pdb)
     set_tests_properties(debug-info-pdb PROPERTIES LABELS fast TIMEOUT 300)
+    # H1.5 slice 5a: --sanitize=address (D84 report, D510 PATH DLL, D509 slot, D508 errors).
+    add_test(NAME sanitize-address COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sanitizers.py"
+      "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-sanitize-address")
+    set_tests_properties(sanitize-address PROPERTIES LABELS fast TIMEOUT 300)
     find_program(CRUX_CDB NAMES cdb HINTS "C:/Program Files (x86)/Windows Kits/10/Debuggers/x64")
     set(CRUX_EXT_DEBUGGER cdb)
     set(CRUX_EXT_DEBUGGER_PATH "${CRUX_CDB}")

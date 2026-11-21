@@ -134,10 +134,12 @@ std::string NoopToolchain::identity() const {
 }
 
 fs::path cache_slot(const std::string& source_path, const fs::path& destination, bool release,
-                    bool trace) {
+                    bool trace, const std::string& sanitize) {
+    // H1.5 (D509): a sanitizer set gets its own slot; off keeps the slot name it always had.
     return fs::path("cache") /
            fingerprint("crux-cache-5\n" + source_path + '\n' + destination.string() + '\n' +
-                       (release ? "-O2" : "-O0") + "\ntrace=" + (trace ? "1" : "0"));
+                       (release ? "-O2" : "-O0") + "\ntrace=" + (trace ? "1" : "0") +
+                       (sanitize.empty() ? std::string() : "\nsanitize=" + sanitize));
 }
 
 // The default cache root is relative to the working directory, possibly an untrusted checkout
@@ -191,6 +193,10 @@ std::vector<std::string> noop_context_fields(const NoopRequest& request) {
           "CRUX_INTERNAL_STACK_SIZE", "CRUX_INTERNAL_STACK_THREAD"}) {
         fields.push_back(environment_value(name).value_or("\x01unset"));
     }
+    if (!request.sanitize.empty()) {
+        // H1.5 (D509): appended only when set, so sanitize-off manifests stay valid.
+        fields.push_back("sanitize=" + request.sanitize);
+    }
     if (const auto* plan = request.source_plan) {
         fields.push_back(plan->identity);
         fields.push_back(plan->entry_package);
@@ -215,10 +221,10 @@ std::vector<std::string> noop_context_fields(const NoopRequest& request) {
 }
 
 fs::path noop_manifest_file(const NoopRequest& request) {
-    return fs::absolute(
-        request.cache_root /
-        cache_slot(request.source_path, request.requested_output, request.release, request.trace) /
-        "input-manifest");
+    return fs::absolute(request.cache_root /
+                        cache_slot(request.source_path, request.requested_output, request.release,
+                                   request.trace, request.sanitize) /
+                        "input-manifest");
 }
 
 bool debug_pdb_missing(const TargetDescription& target, const std::string& debug,
@@ -230,6 +236,22 @@ bool debug_pdb_missing(const TargetDescription& target, const std::string& debug
     pdb.replace_extension(".pdb");
     std::error_code ignored;
     return !fs::is_regular_file(pdb, ignored);
+}
+
+bool sanitizer_runtime_missing(const TargetDescription& target, const std::string& sanitize,
+                               const fs::path& output) {
+    if (sanitize.find("address") == std::string::npos || std::string_view(target.os) != "windows") {
+        return false;
+    }
+    const fs::path configured(CRUX_ASAN_DLL);
+    std::error_code error;
+    const auto copy = output.parent_path() / configured.filename();
+    const auto size = fs::file_size(copy, error);
+    if (error || !fs::is_regular_file(copy, error)) {
+        return true;
+    }
+    const auto expected = fs::file_size(configured, error);
+    return error || size != expected;
 }
 
 bool noop_allowed(const NoopRequest& request) {
@@ -248,8 +270,8 @@ std::optional<NoopHit> check(const NoopRequest& request, Timings& timings,
                              std::optional<BoundedRead>& entry_read) {
     secret_value = cache_secret();
     const auto& secret = *secret_value;
-    const auto request_slot =
-        cache_slot(request.source_path, request.requested_output, request.release, request.trace);
+    const auto request_slot = cache_slot(request.source_path, request.requested_output,
+                                         request.release, request.trace, request.sanitize);
     check_cache_links(request.cache_root, request_slot);
     const auto recorded =
         read_input_manifest(secret, noop_manifest_file(request), input_manifest_size_bound());
@@ -338,11 +360,12 @@ std::optional<NoopHit> check(const NoopRequest& request, Timings& timings,
                          ("." + recorded_output.filename().string() + ".crux-lock"));
     const auto executable = file_product_digest(secret, recorded_output, UINT64_MAX);
     if (!executable || !digest_equal(executable->digest, recorded->executable) ||
-        debug_pdb_missing(*request.target, request.debug, recorded_output)) {
+        debug_pdb_missing(*request.target, request.debug, recorded_output) ||
+        sanitizer_runtime_missing(*request.target, request.sanitize, recorded_output)) {
         return std::nullopt;
     }
-    const auto slot_now =
-        cache_slot(request.source_path, recorded_output, request.release, request.trace);
+    const auto slot_now = cache_slot(request.source_path, recorded_output, request.release,
+                                     request.trace, request.sanitize);
     check_cache_links(request.cache_root, slot_now);
     const auto cgu_manifest =
         read_bounded(fs::absolute(request.cache_root / slot_now / "manifest"),

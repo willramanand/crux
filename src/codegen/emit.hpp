@@ -16,6 +16,8 @@ struct EmitOptions {
     // CRUX_INTERNAL_SINK_CHECK: run the LLVM verifier after the pass pipeline too (H1.2a: inlined
     // call sites in functions with debug info must keep `!dbg`); failure -> `error`.
     bool verify_after_passes = false;
+    // H1.5 (D81): append the `asan` module pass after default<Ox> (clang's OptimizerLast slot).
+    bool address_sanitizer = false;
 };
 struct EmitResult {
     std::string object, error; // error non-empty -> object empty

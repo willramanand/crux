@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 // Variant marker for tests/runtime_embed.cpp (clang defines __OPTIMIZE__ at -O1 and up).
 // Unreferenced and in its own section (-fdata-sections): linker GC drops it from programs.
 #ifdef __OPTIMIZE__
@@ -46,6 +47,21 @@ void* crux_allocate(size_t bytes, const char* type, const char* file, unsigned l
     (void)type;
     void* pointer = malloc(bytes);
     if (!pointer) { crux_panic("P0005: allocation failed", file, line, column); }
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+    // H1.5 (D84, D511): test-only fault, ASan variants only: one byte read past the new block,
+    // so ASan reports heap-buffer-overflow with the Crux allocation site as the caller frame.
+    static int fault = -1;
+    if (fault < 0) {
+        const char* value = getenv("CRUX_INTERNAL_RUNTIME_FAULT");
+        fault = value && value[0] == 'h' && !strcmp(value, "heap-overflow");
+    }
+    if (fault) {
+        volatile const char* past = (const char*)pointer + bytes;
+        (void)*past;
+    }
+#endif
+#endif
     return pointer;
 #endif
 }

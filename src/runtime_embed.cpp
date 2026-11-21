@@ -25,10 +25,16 @@ std::string_view embedded_runtime_triple() {
 }
 
 std::string_view embedded_runtime(std::string_view llvm_triple, bool optimized,
-                                  bool trace_resources) {
+                                  bool trace_resources, bool address_sanitizer) {
 #ifdef CRUX_RUNTIME_TRIPLE
     if (llvm_triple != CRUX_RUNTIME_TRIPLE) {
         return {};
+    }
+    if (address_sanitizer) {
+        if (optimized) {
+            return trace_resources ? bytes(runtime_o2_trace_asan) : bytes(runtime_o2_asan);
+        }
+        return trace_resources ? bytes(runtime_o0_trace_asan) : bytes(runtime_o0_asan);
     }
     if (optimized) {
         return trace_resources ? bytes(runtime_o2_trace) : bytes(runtime_o2);
@@ -38,6 +44,7 @@ std::string_view embedded_runtime(std::string_view llvm_triple, bool optimized,
     (void)llvm_triple;
     (void)optimized;
     (void)trace_resources;
+    (void)address_sanitizer;
     return {};
 #endif
 }

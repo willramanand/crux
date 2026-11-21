@@ -79,8 +79,8 @@ NoopToolchain noop_toolchain(const std::filesystem::path& compiler);
 
 // The per-output cache slot (crux-cache-5) under the cache root.
 std::filesystem::path cache_slot(const std::string& source_path,
-                                 const std::filesystem::path& destination, bool release,
-                                 bool trace);
+                                 const std::filesystem::path& destination, bool release, bool trace,
+                                 const std::string& sanitize = {});
 // Refuses a cache root / slot reached through a link (see main.cpp history: staging is emptied
 // with remove_all and artifacts are renamed into the slot).
 void check_cache_links(const std::filesystem::path& cache_root, const std::filesystem::path& slot);
@@ -99,6 +99,8 @@ struct NoopRequest {
     bool release = false, trace = false;
     // H1.3a (D76 rest): --debug level + --remap-path-prefix pairs (`from=to\n` each, in order).
     std::string debug = "none", remap;
+    // H1.5 (D509): sanitizer set (`address`); empty = off (context + slot unchanged).
+    std::string sanitize;
     size_t jobs = 0; // 0 = default_workers
     // --borrow-work-scale (D53): a cached build must not skip the refusal a smaller scale gives.
     size_t borrow_work_scale = default_borrow_work_scale;
@@ -112,6 +114,10 @@ std::filesystem::path noop_manifest_file(const NoopRequest& request);
 // record later (debt). Off / ELF (DWARF inside the executable): never missing.
 bool debug_pdb_missing(const TargetDescription& target, const std::string& debug,
                        const std::filesystem::path& output);
+// H1.5 (D510): a Windows ASan build's executable loads the ASan DLL from its own directory; with
+// that copy gone or of another size than the configured one, the executable is not current.
+bool sanitizer_runtime_missing(const TargetDescription& target, const std::string& sanitize,
+                               const std::filesystem::path& output);
 // Fault-injection environments and a missing LLVM / linker disable the fast path (D68).
 bool noop_allowed(const NoopRequest& request);
 

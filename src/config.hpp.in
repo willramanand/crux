@@ -11,6 +11,10 @@
 #define CRUX_LINKER_PATH R"(@CRUX_LINKER@)"
 // clang-format off: CMake substitutes @...@ at configure time; the formatter splits it.
 #define CRUX_LINK_ARGUMENTS @CRUX_LINK_ARGUMENTS_CXX@
+// H1.5 (D82): what the driver's -fsanitize=address line adds (empty: no ASan on this host).
+#define CRUX_LINK_ASAN_ARGUMENTS @CRUX_LINK_ASAN_ARGUMENTS_CXX@
 // clang-format on
+// H1.5 (D510): absolute path of the ASan runtime DLL copied beside a sanitized exe; "" if none.
+#define CRUX_ASAN_DLL R"(@CRUX_ASAN_DLL@)"
 #define CRUX_LINK_INPUT_PLACEHOLDER "crux-link-input.o"
 #define CRUX_LINK_OUTPUT_PLACEHOLDER "@crux_link_output@"

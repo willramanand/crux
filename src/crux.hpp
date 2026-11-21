@@ -1107,6 +1107,9 @@ struct LoweringOptions {
     // `--remap-path-prefix=<from>=<to>`, in command order: the last matching prefix of a source
     // path is replaced in debug info and in panic source paths (GCC / Clang, D294).
     std::vector<std::pair<std::string, std::string>> remap = {};
+    // H1.5 (D81): `--sanitize=address`: `sanitize_address` on every defined Crux function (the
+    // emit pipeline adds the `asan` pass). Off = no call at all, IR byte-identical.
+    bool address_sanitizer = false;
 };
 // `path` with the last `remap` prefix that matches on a component boundary replaced (or
 // unchanged). Windows: `/` and `\` equal, ASCII case-insensitive.

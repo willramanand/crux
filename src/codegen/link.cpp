@@ -109,6 +109,19 @@ std::string response_file_argument(std::string_view argument) {
     return quoted;
 }
 
+std::vector<std::string> asan_link_arguments() {
+    static const char* const captured[] = {CRUX_LINK_ASAN_ARGUMENTS nullptr};
+    std::vector<std::string> arguments;
+    for (const auto* const* at = captured; *at; ++at) {
+        arguments.emplace_back(*at);
+    }
+    return arguments;
+}
+
+fs::path asan_runtime_dll() {
+    return fs::path(CRUX_ASAN_DLL);
+}
+
 std::vector<std::string> link_command(const std::vector<std::string>& objects,
                                       const fs::path& output, const fs::path& response_file,
                                       const std::vector<std::string>& extra) {
