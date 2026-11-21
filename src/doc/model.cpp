@@ -110,8 +110,11 @@ std::vector<DocLink> doc_links(std::string_view text, Span doc) {
                  open != std::string_view::npos && open < end;
                  open = text.find("{@link", open + 6)) {
                 size_t start = open + 6;
-                if (start < end && !blank(text[start])) {
+                if (start < end && !blank(text[start]) && text[start] != '}') {
                     continue; // `{@linkx`
+                }
+                if (std::count(text.begin() + at, text.begin() + open, '`') % 2 == 1) {
+                    continue; // inside an inline code span
                 }
                 while (start < end && blank(text[start])) {
                     ++start;
@@ -152,6 +155,15 @@ std::optional<std::string> resolve_link(const Program& program, size_t from,
         at = next + 2;
     }
     const Unit& unit = *program.units[from];
+    // In package mode the loader names units `<package id>.<module>` (modules.cpp), so a
+    // written `geo::shift` also looks for `<package id>.geo` of the linking unit's package.
+    auto module_unit = [&](std::string_view dotted) {
+        auto found = unit_named(program, dotted);
+        if (!found && !unit.package_id.empty()) {
+            found = unit_named(program, unit.package_id + "." + std::string(dotted));
+        }
+        return found;
+    };
     std::optional<size_t> found;
     std::string name; // empty = the module itself
     if (segments.size() == 1) {
@@ -164,7 +176,7 @@ std::optional<std::string> resolve_link(const Program& program, size_t from,
         } else if (auto alias = unit.imports.find(only); alias != unit.imports.end()) {
             found = alias->second;
         } else {
-            found = unit_named(program, only);
+            found = module_unit(only);
         }
     } else {
         std::string full;
@@ -174,9 +186,9 @@ std::optional<std::string> resolve_link(const Program& program, size_t from,
         for (size_t i = 1; i < segments.size(); ++i) {
             full += "." + segments[i];
         }
-        if (!(found = unit_named(program, full))) {
+        if (!(found = module_unit(full))) {
             auto dot = full.find_last_of('.');
-            auto owner = unit_named(program, std::string_view(full).substr(0, dot));
+            auto owner = module_unit(std::string_view(full).substr(0, dot));
             if (owner && has_item(program.units[*owner]->module, full.substr(dot + 1))) {
                 found = owner, name = full.substr(dot + 1);
             }

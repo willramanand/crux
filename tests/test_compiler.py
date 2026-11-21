@@ -2872,7 +2872,7 @@ fn main():i32{
                                 "/// L.\n    @target::os(\"linux\") fn f() {}\nfn main() {}")
         data = self.envelope(self.invoke("check", targeted, "--format", "json", "--doc-check"))
         self.assertEqual(data["diagnostics"], [])
-        human =self.invoke("check", self.fixture("module m;\npub fn f() {}\nfn main() {}"), "--doc-check")
+        human = self.invoke("check", self.fixture("module m;\npub fn f() {}\nfn main() {}"), "--doc-check")
         self.assertEqual(human.returncode, 0)
         self.assertIn(": warning W0700: missing docs on pub fn 'f'", human.stderr)
         self.assertEqual(self.invoke("build", clean, "--doc-check").returncode, 1)
@@ -2902,6 +2902,20 @@ fn main():i32{
         self.assertIn(": error E0705: doc link 'nope'", result.stderr)
         self.assertEqual(self.invoke("doc", broken, "--format", "human").returncode, 1)
         self.assertEqual(self.invoke("check", broken, "--out", out).returncode, 1)
+        # Package mode: units are named `<package>.<module>`; links still spell plain modules.
+        # Empty `{@link}` gets its own message; `{@link` inside inline code is not a link.
+        main = self.module_fixture({
+            "main.cx": "module main;\nimport geo;\nimport util;\nfn main() {}\n",
+            "geo.cx": "/// Uses {@link util} and {@link util::f}, not `{@link nope}`.\nmodule geo;\n",
+            "util.cx": "module util;\n/// F.\npub fn f() {}\n"})
+        plan = main.parent / "plan.toml"
+        plan.write_text('schema_version=1\nentry_package="p_main"\n[[packages]]\nid="p_main"\nroot=' +
+                        json.dumps(main.parent.as_posix()) + '\nsource_root="."\nentry="main.cx"\n')
+        result = self.invoke("doc", main, "--source-plan", plan, "--format", "json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        empty = self.fixture("module m;\n/// F {@link}.\nfn main() {}")
+        result = self.invoke("doc", empty, "--format", "json")
+        self.assertIn(": error E0705: empty doc link", result.stderr)
 
     def test_negative_cases(self):
         cases = [

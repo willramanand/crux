@@ -248,7 +248,9 @@ void links(const Program& program, size_t index, std::vector<Diagnostic>& out) {
         for (const auto& link : doc_links(unit.source->text, doc)) {
             if (!resolve_link(program, index, link.path)) {
                 out.push_back({"E0705",
-                               "doc link '" + link.path + "' names nothing in module scope",
+                               link.path.empty()
+                                   ? std::string("empty doc link")
+                                   : "doc link '" + link.path + "' names nothing in module scope",
                                link.span, unit.source->locate(link.span)});
             }
         }
