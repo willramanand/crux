@@ -276,7 +276,7 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
       (slices: 01-04, 05-09, 10-13 incl. error code index; 75 doctest blocks)
 - [x] Manual rule active (header): later phases (R2 text, R4 generics/closures/`=>`, R5+) each ship their chapter
 - [x] Static site `scripts/build_manual.py` (offline HTML, one page per chapter, links `.md` -> `.html`); ctest `manual-site`
-- [ ] `crux doc` (user 2026-11-18: Javadoc / C# docs style), own design doc `docs/architecture/crux-doc.md`:
+- [x] `crux doc` (user 2026-11-18: Javadoc / C# docs style; step 4 LSP docs = lane B after R3d), own design doc `docs/architecture/crux-doc.md`:
       - Source: `///` comments (spec §2), Markdown text + Javadoc-style tags: `@param`, `@returns`, `@fails`
         (per error case, like `@throws` / `<exception>`), `@panics`, `@example` (doc-tested), `@see`, `@since`,
         `@deprecated`; `{@link path::Item}` cross-links resolved by the compiler (broken link = error)
@@ -286,8 +286,14 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
         items; search; source links; `@target` availability badges
       - JSON output (versioned schema) feeds LSP hover / completion docs -> same text in editor and site
       - [x] Design doc `docs/architecture/crux-doc.md` (D307-D314, 8 steps)
-      - [ ] Steps 1-8 per crux-doc.md `## Steps` (1 done: `///` spans in AST + body/tag split; 2 done: `cruxc check --doc-check`; 3 done: E0705 links + `cruxc doc --format json`; 5 done: C++ Markdown `src/doc/markdown.cpp` + shared vectors; 6 done: HTML site `cruxc doc --format html`; 7 done: `crux doc` wrapper + `all.html` + search, `@example` doc-tests (`test_manual.py --doc-json`); 8 done: std doc errors E0700 / E0707 + ctest `doc-examples-std`; 4 = lane B after R3d)
+      - [x] Steps 1-8 per crux-doc.md `## Steps` (1 done: `///` spans in AST + body/tag split; 2 done: `cruxc check --doc-check`; 3 done: E0705 links + `cruxc doc --format json`; 5 done: C++ Markdown `src/doc/markdown.cpp` + shared vectors; 6 done: HTML site `cruxc doc --format html`; 7 done: `crux doc` wrapper + `all.html` + search, `@example` doc-tests (`test_manual.py --doc-json`); 8 done: std doc errors E0700 / E0707 + ctest `doc-examples-std`; 4 = lane B after R3d)
+- [x] Phase end (branch `m-phase-end`, crux-doc.md notes `### Phase end`): gates G1 G8 G2 G7 G3, offline site
+      check script, `--doc-check` off = 0 cost on build, security review of the doc parsers / renderer (D332)
 - [ ] Sign-off: user reads tour + ownership chapters, writes a small program from the manual alone
+- [ ] Sign-off `crux doc`: automated `ctest --test-dir build -R "doc-|manual"` green; manual: `cruxc doc
+      examples/imports/main.cx --format html --out C:\repos\tmp\docsite --std-root examples/imports/std`, open
+      `index.html` in a browser offline -> module / type / source links work, search box finds `String`
+      (JS on), page readable with JS off (search box hidden)
 
 ## R4 Compiler foundations for library growth
 

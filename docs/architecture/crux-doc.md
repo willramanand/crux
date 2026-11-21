@@ -210,6 +210,9 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   groups are refused. Each example carries `file` + `line`, so the runner reads nothing else.
 - D329: interface impls on type pages wait for interfaces (parser reserves `interface` / `impl`,
   E0901; ROADMAP R4d `&Interface`). The type page gains an "Implements" table then.
+- D332 (M phase end, supersedes D331's "std" test): std = units whose source file lies inside the std tree
+  given as `cruxc check|doc --std-root DIR`; a module merely named `std::x` elsewhere keeps warnings. No
+  root = no std unit (no shipped std until R2; R2 bakes the installed `stdlib/` root in as the default).
 - D331: "std" = module `std` or `std::*` in the checked (entry) package; there a promoted check keeps its
   number and takes the `E` letter (`W0700` -> `E0700`, `W0707` -> `E0707`, message ends "(an error in
   std)"), so channel / exit code / `checks.docs` follow the code-letter rule. Not a lint-level flag
@@ -341,3 +344,34 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   (any doc error fails), keeps the `std::*` modules of the JSON, runs their examples via
   `run_doc_json(..., module_root=examples/imports)`; 0 examples run = fail. `test_manual.py` gains
   `--module-root DIR` (doc-json only). Shown failing on a dropped field doc (E0700) and an edited expect-exit.
+
+### Phase end (branch `m-phase-end`)
+
+- Carry first: std promotion keyed on the source location (`--std-root DIR`, D332), was any module
+  named `std::x` (test_doc_checks: std-named module without the root keeps W, fails on old);
+  `test_manual.py` option without a value = usage error exit 2 (was IndexError) + selftest.
+- Offline site (Verify step 6/7): `cruxc doc examples/imports/main.cx --format html` -> 15 files; scratch
+  checker (every `href` / `src` -> existing file + `id`, search-index urls -> pages, no `http(s)` / `//`
+  / CSS `url()` / `@import`, `<script>` stripped -> every item name + summary still on a page, search box
+  `hidden`): 149 local links, 0 bad, 0 remote, 12 search rows, 0 missing with JS off. JS-on search = user
+  sign-off (no browser launched by agents).
+- Perf: `cruxc build --timings` has no doc phase / counter, `checks` has no `docs`; `--doc-check` is
+  rejected outside `check` and doc code runs only under it -> 0 cost on build; G7 perf-gate unchanged.
+- Step 4 (LSP hover == JSON body) not in this phase end: `src/lsp/` = lane B after R3d.
+- Security review (untrusted input = doc text, names, paths in the entry package; JSON fed to
+  `render_site`):
+  - HTML escaping: html.cpp `escape` on every name / path / summary / badge / signature token / url;
+    Markdown escapes text + code, rejects raw HTML tags + images, link targets only `http(s)`, `#`, known
+    `.md` (no `javascript:`); `search-index.js` strings via `json_string` (quotes, `\`, control bytes);
+    attributes all double-quoted. No change needed.
+  - JSON reader: `lsp::parse_json` depth 64, nodes / arrays 2^26, strings 2^28; malformed -> E0005
+    (type id check from step 7). Doc JSON is self-produced by `cruxc doc`; limits cover crafted input.
+  - Fixed: emphasis quadratic on unclosed `*` / `**` (first failed scan proves none closes; 300k-opener
+    test in crux-doc-markdown-tests). Fixed: page stems from JSON names could leave the site
+    (`..\..\x`, `C:/evil`): `claim` keeps `[A-Za-z0-9._-]`, no leading dot (test), and `cruxc doc` refuses
+    any page path outside `--out` before writing (defense in depth).
+  - Source pages: `source_stem` drops `.` / `..` segments, maps other bytes to `_` (step 6). `--out` =
+    user path, protects_input keeps `.cx` inputs.
+  - `@example` extraction: bounded by the block (linear scan); `test_manual.py --doc-json`: work dir =
+    12-hex hash / int line (no traversal), runs example code by design (repo JSON only).
+  - Debt: `[[[` link scan quadratic, Windows device-name stems, no example caps (hardening-debt.md).
