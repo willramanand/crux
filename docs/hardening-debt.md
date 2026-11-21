@@ -115,3 +115,6 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] borrow | sp5 slice 3 references crosschecked only at block entries after the fixpoint (per-step = non-reference facts); stale dead / erased versions trusted via liveness, no test of a dead-then-redef-by-field path | src/borrow_sparse.hpp verify / finish | HX1
 - [ ] borrow | sp5 slice 3 no slow corpora / full ctest / libFuzzer run with the crosscheck (fast tier only) | tests/borrow_diff.py | HX1
 - [ ] borrow | sp5 Facts trie fixed depth 8 x 16-way (8 node copies per def, no empty-node pruning) | src/borrow_sparse.hpp Facts::set | R4a+ sp7
+- [ ] lsp | explain: no embedded chapter text, no `cruxc explain`, codeDescription not gated on client codeDescriptionSupport, diagnostic_hover scans all diagnostics + stats the manual dir per hover | src/diagnostic_index.cpp, src/lsp/diagnostics.cpp | R3d.2
+- [ ] lsp | cancelled-probe test has no failing-on-old symptom (invariant only); PROBE_STALL hold is timing based (sleep 0.4 s inside 1.5 s hold) | tests/test_lsp.py | R3d.2
+- [ ] check | D267 partial: only example pins (four partial expectations); `cruxc doc` JSON schema_version stays 1.0 (not a check report) | tests/test_compiler.py | R3d.2
