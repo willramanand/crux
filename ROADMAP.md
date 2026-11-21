@@ -294,7 +294,10 @@ Why here: every later lowering feature ships its debug info from day one (rule a
       panic prints symbolized frames; symbolizer fuzz run or delegation test
   - [x] 6a raw frames + build id + `crux symbolize` + `crux run|test` symbolize (D519-D522: nested panic
         symbolized Win + Linux; 5f nits: capture tail boundary, `crux fuzz` waits on Ctrl-C)
-  - [ ] 6b security audit + bounds + log-parser fuzz (debug-sanitizers.md Notes `### H1.6 slices`)
+  - [~] 6b security audit + bounds + log-parser fuzz (debug-sanitizers.md Notes `### H1.6 slices`):
+        6a review fixes + bounds + build-id check + fuzz harness / tests/fuzz/h1 replay done (D523-D525, Win)
+  - [ ] 6c Linux leg of 6b: symbolized test + --release frames (D86) + 10 min libFuzzer + audit doc +
+        bound-disabled proofs (hardening-debt.md H1.6b lines)
 - [ ] H1.7 [O] Phase end: gates Win + Linux, reviewer high. Sign-off: user steps through an `examples/` program in
       VS / VS Code (Win) and lldb (Linux), locals + slices shown
 

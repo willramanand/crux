@@ -256,6 +256,19 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
 - D522 (6a): text `crux fuzz` installs a no-op Ctrl-C / SIGINT handler while the fuzzer runs
     (handler, not ignore: an ignored SIGINT / NULL console handler is inherited by the child),
     waits, returns the child's code.
+- D523 (6b): PE link adds `/PDBSOURCEPATH:.` (lld would make the remapped relative DIFile paths
+    absolute against the link cwd, naming a nonexistent file); `crux symbolize` passes
+    `--relativenames` (DWARF). Symbolized location = the panic line's remapped path. No IR change
+    (link flag only; `crux-link-3` link identity). Alt: real package dir in DIFile (breaks remap).
+- D524 (6b): symbolize bounds (`symbolize_limits`, src/project.hpp): 256 frames (rest raw +
+    warning), 4096-byte frame / header line, 64 inlined entries per frame, 1 MiB symbolizer
+    stdout (over -> raw + warning), 30 s symbolizer wall time (`process(args, timeout_ms)`: kill +
+    warning), 64 MiB `crux symbolize` log (exit 1), 1 GiB image read (over -> raw + warning).
+- D525 (6b): build-id check: trace header id != exe id (PE RSDS / stamp, ELF NT_GNU_BUILD_ID,
+    parsed bounds-checked from the file) -> raw + warning; empty id (macOS fallback header, unknown
+    format) skips the check. Non-Linux non-Windows hosts print `crux-trace build-id=` + no frames.
+    Frame output: numbering restarts at each `crux-frame 0`; line-0 / `??` file frames dropped;
+    frames after the Crux `main` dropped (CRT / libc); every non-frame byte copied as is (CRLF).
 
 ## File map
 - New: `src/codegen/debug_info.{hpp,cpp}` (DIBuilder wrapper, type cache per CGU), `runtime/debug/crux.natvis`,
