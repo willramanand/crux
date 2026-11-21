@@ -1167,7 +1167,7 @@ struct      = [ "pub" ] [ "c" | "reflect" | "linear" | "ref" | "linear" "ref" ] 
 destructor  = "drop" identifier block ;
 target_annotation = "@" "target" "::" ( "os" | "arch" | "family" ) "(" string_literal ")" ;
 type        = prefix_type [ "?" ] ;
-prefix_type = "own" prefix_type | "&" [ "mut" ] prefix_type | postfix_type ;
+prefix_type = "own" prefix_type | "&" [ "mut" ] prefix_type | raw_pointee | postfix_type ;
 postfix_type= atom_type { "*" | "[" const_expr "]" } ;
 atom_type   = module_path [ "<" type { "," type } ">" ] | "(" type ")"
             | "extern" "C" "fn" "(" [ fn_ptr_param { "," fn_ptr_param } ] ")" [ ":" type ] ;
