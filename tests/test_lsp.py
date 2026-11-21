@@ -1339,6 +1339,34 @@ class LspTests(unittest.TestCase):
                 self.assertEqual(stats['probe_body_rechecks'],stats['probe_rechecks'])
                 self.assertEqual(fresh.stop(),0)
 
+    def test_completion_at_the_module_name_runs_no_probe(self):
+        # D339 (C bench 5): the module declaration's name answers top-level keywords from the current
+        # analysis, as the probe did; no probe analysis, and the next probe still finds a base it rechecks.
+        client,path=self.completion_client()
+        def at(offset):
+            return client.result('textDocument/completion',{'textDocument':{'uri':uri(path)},
+                                                            'position':position(self.COMPLETION_MAIN,offset,False)})
+        before=client.result('crux/stats',{})
+        got=sorted(i['label'] for i in at(len('module ma'))['items'])
+        self.assertEqual(got,sorted(['fn','pub','const','type','struct','enum','import']))
+        stats=client.result('crux/stats',{})
+        self.assertEqual(stats['probe_analyses'],before['probe_analyses'])
+        self.complete(client,path,'    let r = |;')
+        self.complete(client,path,'    let r = pt.|;')
+        after=client.result('crux/stats',{})
+        self.assertEqual(after['probe_fallbacks'].get('module name',0),0)
+        self.assertGreaterEqual(after['probe_rechecks']-stats['probe_rechecks'],1)
+        self.assertEqual(client.stop(),0)
+        # A fresh server whose text is not analyzed yet still probes: same answer.
+        fresh,_=self.completion_client()
+        fresh.version+=1
+        fresh.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':fresh.version},
+                                               'contentChanges':[{'text':self.COMPLETION_MAIN}]})
+        probed=fresh.result('textDocument/completion',{'textDocument':{'uri':uri(path)},
+                                                       'position':position(self.COMPLETION_MAIN,len('module ma'),False)})
+        self.assertEqual(sorted(i['label'] for i in probed['items']),got)
+        self.assertEqual(fresh.stop(),0)
+
     def test_completion_probe_body_scope_matches_unscoped_rechecks(self):
         # D270 differential: the same chained probes with the body scope on (other bodies of the
         # multi-body main.cx skipped) and off (every body rechecked) answer item for item alike.

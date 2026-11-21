@@ -103,6 +103,32 @@ Lexical scan(const std::string& text, size_t end) {
     }
     return result;
 }
+// The word at `start` is (part of) the module declaration's name: `module a::b|;` on its own
+// line. A probe there renames the root module: the checker records nothing for it and the
+// recheck refuses its base ("module name"), so it costs full analyses for keywords only (D339).
+bool module_name_slot(const std::string& text, size_t start) {
+    size_t line = start;
+    while (line > 0 && text[line - 1] != '\n') {
+        --line;
+    }
+    size_t at = text.find_first_not_of(" \t", line);
+    constexpr std::string_view keyword = "module";
+    if (at == std::string::npos || at >= start || text.compare(at, keyword.size(), keyword) != 0) {
+        return false;
+    }
+    at += keyword.size();
+    if (at >= start || (text[at] != ' ' && text[at] != '\t')) {
+        return false;
+    }
+    for (; at < start; ++at) {
+        const char c = text[at];
+        if (c != ' ' && c != '\t' && c != ':' && c != '_' &&
+            !std::isalnum(static_cast<unsigned char>(c))) {
+            return false;
+        }
+    }
+    return true;
+}
 // Probe texts tried in order until the checker records the probe (D232): in place; as an
 // initializer field name (`name: 0`); with the open calls / indexes closed and the statement
 // ended, for a statement still being typed.
@@ -671,7 +697,11 @@ Json Server::completion(Document& document, const Json& params) {
     }
     // Probe analyses (D207): a text that already spells the probe gets scope completion only.
     std::shared_ptr<Analysis> analyzed;
-    if (text.find(probe_identifier) == std::string::npos) {
+    // D339: the module declaration's name offers top-level keywords only (probe kind None), which
+    // the current analysis answers as well; no probe, and the probe base stays this module's.
+    if (current(document) && module_name_slot(text, start)) {
+        analyzed = document.analysis;
+    } else if (text.find(probe_identifier) == std::string::npos) {
         // Each probe text with its probe identifier's offset (the recheck's focus, D270): every
         // in-place variant spells it at `start`.
         std::vector<std::pair<std::string, size_t>> texts;
