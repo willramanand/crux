@@ -75,6 +75,11 @@ std::string manual_directory_uri(const std::string& file) {
 }
 // manual_directory_uri per directory, looked up once (up to 32 stats; hover asks on every move).
 std::string Server::manual_uri(const std::string& file) const {
+    // D363: a client without watched files never reports docs/manual coming or going, so
+    // nothing would ever drop the cache: look up again on each use (a few stats per publish).
+    if (!watch_files) {
+        return manual_directory_uri(file);
+    }
     const auto directory = fs::path(file).parent_path().string();
     const std::lock_guard guard(manual_lock);
     const auto found = manual_uris.find(directory);

@@ -1682,6 +1682,22 @@ class LspTests(unittest.TestCase):
         self.assertEqual(href(),[local+'03-types.md#conversions'])
         self.assertEqual(client.stop(),0)
 
+    def test_manual_link_follows_the_disk_without_watchers(self):
+        # D363: no watched files -> no cache: a manual created later links on the next publish.
+        text='module main;\n\nfn main(): i32 {\n    let flag: i32 = true;\n    return flag;\n}\n'
+        path=self.write('mn/main.cx',text)
+        supports={'textDocument':{'publishDiagnostics':{'codeDescriptionSupport':True}}}
+        client=self.client(extra={'capabilities':supports})
+        client.open(path,text)
+        local=uri(self.root/'mn'/'docs'/'manual')+'/'
+        href=lambda version: [d['codeDescription']['href'] for d in client.diagnostics(path,version)['diagnostics']
+                              if d.get('code')=='E0102' and 'codeDescription' in d]
+        self.assertFalse(any(h.startswith(local) for h in href(1)))
+        self.write('mn/docs/manual/13-diagnostics.md','# stub\n')
+        self.change(client,path,2,text+'\n')
+        self.assertEqual(href(2),[local+'03-types.md#conversions'])
+        self.assertEqual(client.stop(),0)
+
     def test_only_the_docs_manual_chapter_is_the_manual(self):
         # D360: a `13-diagnostics.md` outside docs/manual is any other non-source file (full
         # restale, project graph resolved again); the real chapter keeps the resolved graph.
