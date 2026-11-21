@@ -6,6 +6,8 @@
 #include "server.hpp"
 #include "text_scan.hpp"
 
+#include <unordered_set>
+
 namespace crux::lsp {
 namespace {
 bool space(char c) {
@@ -17,13 +19,7 @@ size_t skip_space(const std::string& text, size_t at, size_t end) {
     }
     return at;
 }
-struct Hint {
-    size_t offset = 0;
-    std::string label;
-    int kind = 1; // 1 = Type, 2 = Parameter, 0 = none (a custom hint)
-    bool pad_left = false, pad_right = false;
-    std::string tooltip;
-};
+using Hint = InlayHintItem;
 // The type of a `let x: T` / `var x: T` binding detail, or empty.
 std::string binding_type(const std::string& detail) {
     if (detail.rfind("let ", 0) != 0 && detail.rfind("var ", 0) != 0) {
@@ -120,152 +116,230 @@ Json Server::inlay_hints(Document& document, const Json& params) {
     const auto& text = analysis->source->text;
     const LineIndex lines(text);
     const auto* range = params.get("range");
-    const auto from = lines.offset(range->get("start"), utf8);
-    const auto to = lines.offset(range->get("end"), utf8);
-    if (!from || !to || *to < *from) {
+    const auto range_from = lines.offset(range->get("start"), utf8);
+    const auto range_to = lines.offset(range->get("end"), utf8);
+    if (!range_from || !range_to || *range_to < *range_from) {
         return Json::array();
     }
-    const auto inside = [&](size_t offset) { return *from <= offset && offset <= *to; };
-    const auto& path = analysis->source->path;
-    std::vector<Hint> hints;
-    if (!analysis->hint_index) {
-        analysis->hint_index = build_hint_index(*analysis);
-    }
-    const auto& index = *analysis->hint_index;
-    const auto* scan = &index.scan;
-    const auto& references = analysis->index.references;
-    // D367: only references ending inside the range, plus calls whose callee ends before it
-    // and whose argument list reaches into it, instead of every reference before the end.
-    std::vector<uint32_t> visit;
-    for (const auto id : index.calls.containing(*from)) {
-        if (references[id].span.end < *from) {
-            visit.push_back(static_cast<uint32_t>(id));
+    const auto collect = [&](size_t from, size_t to) {
+        const auto inside = [&](size_t offset) { return from <= offset && offset <= to; };
+        const auto& path = analysis->source->path;
+        std::vector<Hint> hints;
+        if (!analysis->hint_index) {
+            analysis->hint_index = build_hint_index(*analysis);
         }
-    }
-    const auto first =
-        std::lower_bound(index.by_end.begin(), index.by_end.end(), *from,
-                         [&](uint32_t id, size_t at) { return references[id].span.end < at; });
-    for (auto at = first; at != index.by_end.end() && references[*at].span.end <= *to; ++at) {
-        visit.push_back(*at);
-    }
-    stats.hint_references += static_cast<int64_t>(visit.size());
-    for (const auto id : visit) {
-        const auto& reference = references[id];
-        const bool declaration = reference.target == path &&
-                                 reference.span.start == reference.declaration.start &&
-                                 reference.span.end == reference.declaration.end;
-        if (reference.kind == SymbolReference::Local && declaration) {
-            if (!hint_settings.binding_types || !inside(reference.span.end)) {
+        const auto& index = *analysis->hint_index;
+        const auto* scan = &index.scan;
+        const auto& references = analysis->index.references;
+        // D367: only references ending inside the range, plus calls whose callee ends before it
+        // and whose argument list reaches into it, instead of every reference before the end.
+        std::vector<uint32_t> visit;
+        for (const auto id : index.calls.containing(from)) {
+            if (references[id].span.end < from) {
+                visit.push_back(static_cast<uint32_t>(id));
+            }
+        }
+        const auto first =
+            std::lower_bound(index.by_end.begin(), index.by_end.end(), from,
+                             [&](uint32_t id, size_t at) { return references[id].span.end < at; });
+        for (auto at = first; at != index.by_end.end() && references[*at].span.end <= to; ++at) {
+            visit.push_back(*at);
+        }
+        stats.hint_references += static_cast<int64_t>(visit.size());
+        for (const auto id : visit) {
+            const auto& reference = references[id];
+            const bool declaration = reference.target == path &&
+                                     reference.span.start == reference.declaration.start &&
+                                     reference.span.end == reference.declaration.end;
+            if (reference.kind == SymbolReference::Local && declaration) {
+                if (!hint_settings.binding_types || !inside(reference.span.end)) {
+                    continue;
+                }
+                // Written type (`let x: T`, parameters) -> no hint.
+                const auto next = skip_space(text, reference.span.end, text.size());
+                if (next < text.size() && text[next] == ':') {
+                    continue;
+                }
+                const auto type = binding_type(reference.detail);
+                if (!type.empty()) {
+                    hints.push_back({reference.span.end, ": " + type, 1, false, false, {}});
+                }
                 continue;
             }
-            // Written type (`let x: T`, parameters) -> no hint.
-            const auto next = skip_space(text, reference.span.end, text.size());
-            if (next < text.size() && text[next] == ':') {
+            if (declaration || !hint_settings.parameter_names || !analysis->program ||
+                (reference.kind != SymbolReference::Function &&
+                 reference.kind != SymbolReference::Method)) {
                 continue;
             }
-            const auto type = binding_type(reference.detail);
-            if (!type.empty()) {
-                hints.push_back({reference.span.end, ": " + type, 1, false, false, {}});
+            const auto open = skip_space(text, reference.span.end, text.size());
+            if (open >= text.size() || text[open] != '(') {
+                continue; // named, not called
             }
-            continue;
-        }
-        if (declaration || !hint_settings.parameter_names || !analysis->program ||
-            (reference.kind != SymbolReference::Function &&
-             reference.kind != SymbolReference::Method)) {
-            continue;
-        }
-        const auto open = skip_space(text, reference.span.end, text.size());
-        if (open >= text.size() || text[open] != '(') {
-            continue; // named, not called
-        }
-        const auto callee = function_at(*analysis->program, reference);
-        if (!callee) {
-            continue;
-        }
-        const auto frame_at =
-            std::lower_bound(scan->frames.begin(), scan->frames.end(), open,
-                             [](const ScanFrame& frame, size_t at) { return frame.start < at; });
-        if (frame_at == scan->frames.end() || frame_at->start != open ||
-            frame_at->end == TextScan::unclosed || frame_at->end < *from) {
-            continue;
-        }
-        const auto frame = static_cast<int32_t>(frame_at - scan->frames.begin());
-        const auto& parameters = callee->function->parameters;
-        // `value.method(...)`: the receiver is not an argument. `Type.method(value, ...)` passes
-        // it first, so it is labelled like any parameter (D362).
-        size_t parameter = callee->function->receiver && !type_qualified(text, reference.span.start,
-                                                                         callee->function->name)
-                               ? 1
-                               : 0;
-        size_t argument = open + 1;
-        const auto label = [&](size_t start, size_t end) {
-            start = skip_space(text, start, end);
-            if (parameter >= parameters.size() || start >= end || !inside(start)) {
-                return;
-            }
-            const auto& name = parameters[parameter].name;
-            auto finish = end;
-            while (finish > start && space(text[finish - 1])) {
-                --finish;
-            }
-            const bool same = text.compare(start, finish - start, name) == 0;
-            if (!same && !name.empty() && name != "_") {
-                hints.push_back({start, name + ":", 2, false, true, {}});
-            }
-        };
-        for (const auto& cut : scan->cuts(frame)) {
-            if (!cut.comma) {
+            const auto callee = function_at(*analysis->program, reference);
+            if (!callee) {
                 continue;
             }
-            label(argument, cut.end);
-            ++parameter;
-            argument = cut.next;
-        }
-        label(argument, frame_at->end);
-    }
-    // Borrow sources the checker inferred (D221): root unit signatures without `from`.
-    if (hint_settings.borrow_sources && analysis->program && !analysis->program->units.empty() &&
-        analysis->program->units[0]->source->path == path) {
-        for (const auto& function : analysis->program->units[0]->module.functions) {
-            if (!function.borrow_from.empty() || !function.borrow_source || !function.body ||
-                function.poisoned || function.placeholder ||
-                *function.borrow_source >= function.parameters.size() ||
-                !function.result.contains_borrow() ||
-                (function.receiver && *function.borrow_source == 0)) {
-                // D252: a receiver source is the obvious default; only parameter sources show.
+            const auto frame_at = std::lower_bound(
+                scan->frames.begin(), scan->frames.end(), open,
+                [](const ScanFrame& frame, size_t at) { return frame.start < at; });
+            if (frame_at == scan->frames.end() || frame_at->start != open ||
+                frame_at->end == TextScan::unclosed || frame_at->end < from) {
                 continue;
             }
-            auto at = std::min(function.body->span.start, text.size());
-            while (at > function.span.start && space(text[at - 1])) {
-                --at;
+            const auto frame = static_cast<int32_t>(frame_at - scan->frames.begin());
+            const auto& parameters = callee->function->parameters;
+            // `value.method(...)`: the receiver is not an argument. `Type.method(value, ...)`
+            // passes it first, so it is labelled like any parameter (D362).
+            size_t parameter =
+                callee->function->receiver &&
+                        !type_qualified(text, reference.span.start, callee->function->name)
+                    ? 1
+                    : 0;
+            size_t argument = open + 1;
+            const auto label = [&](size_t start, size_t end) {
+                start = skip_space(text, start, end);
+                if (parameter >= parameters.size() || start >= end || !inside(start)) {
+                    return;
+                }
+                const auto& name = parameters[parameter].name;
+                auto finish = end;
+                while (finish > start && space(text[finish - 1])) {
+                    --finish;
+                }
+                const bool same = text.compare(start, finish - start, name) == 0;
+                if (!same && !name.empty() && name != "_") {
+                    hints.push_back({start, name + ":", 2, false, true, {}});
+                }
+            };
+            for (const auto& cut : scan->cuts(frame)) {
+                if (!cut.comma) {
+                    continue;
+                }
+                label(argument, cut.end);
+                ++parameter;
+                argument = cut.next;
             }
-            if (at >= 2 && text.compare(at - 2, 2, "=>") == 0) {
-                at -= 2;
+            label(argument, frame_at->end);
+        }
+        // Borrow sources the checker inferred (D221): root unit signatures without `from`.
+        if (hint_settings.borrow_sources && analysis->program &&
+            !analysis->program->units.empty() &&
+            analysis->program->units[0]->source->path == path) {
+            for (const auto& function : analysis->program->units[0]->module.functions) {
+                if (!function.borrow_from.empty() || !function.borrow_source || !function.body ||
+                    function.poisoned || function.placeholder ||
+                    *function.borrow_source >= function.parameters.size() ||
+                    !function.result.contains_borrow() ||
+                    (function.receiver && *function.borrow_source == 0)) {
+                    // D252: a receiver source is the obvious default; only parameter sources show.
+                    continue;
+                }
+                auto at = std::min(function.body->span.start, text.size());
                 while (at > function.span.start && space(text[at - 1])) {
                     --at;
                 }
-            }
-            if (inside(at)) {
-                hints.push_back({at,
-                                 "from " + function.parameters[*function.borrow_source].name,
-                                 1,
-                                 true,
-                                 false,
-                                 {}});
+                if (at >= 2 && text.compare(at - 2, 2, "=>") == 0) {
+                    at -= 2;
+                    while (at > function.span.start && space(text[at - 1])) {
+                        --at;
+                    }
+                }
+                if (inside(at)) {
+                    hints.push_back({at,
+                                     "from " + function.parameters[*function.borrow_source].name,
+                                     1,
+                                     true,
+                                     false,
+                                     {}});
+                }
             }
         }
-    }
-    // Move sites the borrow check reported (D261, D282): `moved` after the value of each `move`.
-    // A file the check never reached (syntax error, stopped earlier) has no facts and no hints.
-    if (hint_settings.moves) {
-        for (const auto& move : analysis->facts.moves) {
-            if (move.source->path == path && move.value.end <= text.size() &&
-                inside(move.value.end)) {
-                hints.push_back(
-                    {move.value.end, "moved", 0, true, false,
-                     "`" + text.substr(move.value.start, move.value.end - move.value.start) +
-                         "` moves here: later uses are errors"});
+        // Move sites the borrow check reported (D261, D282): `moved` after the value of each
+        // `move`. A file the check never reached (syntax error, stopped earlier) has no facts and
+        // no hints.
+        if (hint_settings.moves) {
+            for (const auto& move : analysis->facts.moves) {
+                if (move.source->path == path && move.value.end <= text.size() &&
+                    inside(move.value.end)) {
+                    hints.push_back(
+                        {move.value.end, "moved", 0, true, false,
+                         "`" + text.substr(move.value.start, move.value.end - move.value.start) +
+                             "` moves here: later uses are errors"});
+                }
             }
+        }
+        return hints;
+    };
+    const auto from = *range_from, to = *range_to;
+    auto hints = collect(from, to);
+    // Last-good hints per function (D375, editor-r3d.md "Last-good inlay hints"): a syntax error
+    // anywhere skips the borrow check, so `moved` / `from` hints would drop file-wide.
+    if (analysis->program && !analysis->program->units.empty() &&
+        analysis->program->units[0]->source->path == analysis->source->path) {
+        const auto& functions = analysis->program->units[0]->module.functions;
+        std::unordered_set<std::string> present;
+        for (const auto& function : functions) {
+            const auto lo = std::min(function.span.start, text.size());
+            const auto hi =
+                std::min(std::max(function.span.end, function.body ? function.body->span.end : 0),
+                         text.size());
+            const auto key = (function.receiver ? "method " : "fn ") + function.name;
+            present.insert(key);
+            const auto cover_from = std::max(lo, from), cover_to = std::min(hi, to);
+            if (lo >= hi || cover_from > cover_to) {
+                continue;
+            }
+            const auto own = [&](const Hint& hint) {
+                return cover_from <= hint.offset && hint.offset <= cover_to;
+            };
+            const std::string_view spelled(text.data() + lo, hi - lo);
+            auto found = document.hint_memo.find(key);
+            if (!analysis->syntax_failed) {
+                if (function.placeholder || function.partial_body) {
+                    continue;
+                }
+                auto& memo = document.hint_memo[key];
+                const bool extend = found != document.hint_memo.end() && memo.text == spelled &&
+                                    memo.covered_from <= cover_to - lo + 1 &&
+                                    cover_from - lo <= memo.covered_to + 1;
+                if (!extend) {
+                    memo = HintMemo{std::string(spelled), cover_from - lo, cover_to - lo, {}};
+                }
+                std::erase_if(memo.hints, [&](const Hint& hint) {
+                    return cover_from - lo <= hint.offset && hint.offset <= cover_to - lo;
+                });
+                for (const auto& hint : hints) {
+                    if (own(hint)) {
+                        memo.hints.push_back(hint);
+                        memo.hints.back().offset -= lo;
+                    }
+                }
+                memo.covered_from = std::min(memo.covered_from, cover_from - lo);
+                memo.covered_to = std::max(memo.covered_to, cover_to - lo);
+                continue;
+            }
+            if (found == document.hint_memo.end() || found->second.text != spelled) {
+                continue; // changed (the broken function itself): its current hints only
+            }
+            const auto& memo = found->second;
+            const auto kept_from = std::max(cover_from, lo + memo.covered_from);
+            const auto kept_to = std::min(cover_to, lo + memo.covered_to);
+            if (kept_from > kept_to) {
+                continue;
+            }
+            std::erase_if(hints, [&](const Hint& hint) {
+                return kept_from <= hint.offset && hint.offset <= kept_to;
+            });
+            for (const auto& hint : memo.hints) {
+                if (kept_from <= hint.offset + lo && hint.offset + lo <= kept_to) {
+                    hints.push_back(hint);
+                    hints.back().offset += lo;
+                }
+            }
+        }
+        if (!analysis->syntax_failed) {
+            std::erase_if(document.hint_memo,
+                          [&](const auto& entry) { return !present.contains(entry.first); });
         }
     }
     std::stable_sort(hints.begin(), hints.end(),

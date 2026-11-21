@@ -501,6 +501,7 @@ std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& 
         // Recovered syntax errors: what parsed still loads and type-checks, so hover and
         // definition keep working while one function is mid-edit (D227).
         const bool syntax_failed = !source.diagnostics.empty();
+        result->syntax_failed = syntax_failed;
         auto context = project_context(path);
         result->context_note = std::move(context.note);
         result->outside_roots = context.outside_roots;

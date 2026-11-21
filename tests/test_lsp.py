@@ -3752,6 +3752,37 @@ class LspTests(unittest.TestCase):
         self.assertEqual(len(moved()),2)
         self.assertEqual(client.stop(),0)
 
+    def test_hints_last_good_per_declaration(self):
+        # D375: a syntax error skips the borrow check file-wide; `b`'s `moved` hint comes back
+        # from the last good analysis at its shifted place, the broken `a`'s own is dropped.
+        text=self.OWNER_HEAD+('fn a(): i32 {\n    let x = new Item { value: 1 };\n    return take(move x);\n}\n\n'
+                              'fn b(): i32 {\n    let y = new Item { value: 2 };\n    return take(move y);\n}\n\n'
+                              'fn main(): i32 {\n    return a() + b();\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        def hints(current):  # (offset, label) of every hint
+            lines=current.split('\n')
+            return [(sum(len(l)+1 for l in lines[:h['position']['line']])+h['position']['character'],h['label'])
+                    for h in self.raw_hints(client,main,current)]
+        after=lambda current,needle: current.index(needle)+len(needle)
+        good=hints(text)
+        self.assertEqual([o for o,l in good if l=='moved'],[after(text,'move x'),after(text,'move y')])
+        broken=text.replace('    let x = new','    let half = Item.\n    let x = new')
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(main),'version':2},
+                                                'contentChanges':[{'text':broken}]})
+        self.assertTrue(errors(client.diagnostics(main,version=2)))
+        got=hints(broken)
+        self.assertEqual([o for o,l in got if l=='moved'],[after(broken,'move y')])
+        # `b`'s binding hint stays too, shifted like its move.
+        self.assertIn((after(broken,'let y'),': own main::Item'),got)
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(main),'version':3},
+                                                'contentChanges':[{'text':text}]})
+        self.assertEqual(errors(client.diagnostics(main,version=3)),[])
+        self.assertEqual(hints(text),good)
+        self.assertEqual(client.stop(),0)
+
     def test_loan_region_highlight(self):
         text=self.OWNER_HEAD+('fn main(): i32 {\n    var n: i32 = 1;\n    let r = &n;\n    let a = *r;\n    let b = *r;\n'
                               '    let w = &mut n;\n    *w = a + b;\n    return n;\n}\n')

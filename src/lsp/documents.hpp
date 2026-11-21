@@ -17,6 +17,22 @@ class Overlays final : public SourceProvider {
     }
 };
 struct HintIndex; // features_hints.cpp
+struct InlayHintItem {
+    size_t offset = 0;
+    std::string label;
+    int kind = 1; // 1 = Type, 2 = Parameter, 0 = none (a custom hint)
+    bool pad_left = false, pad_right = false;
+    std::string tooltip;
+};
+// Last-good inlay hints of one root-unit function (D375): its text and hints (offsets relative
+// to its start) from syntax-clean analyses that answered hint requests over it. Only
+// [covered_from, covered_to] (relative, inclusive) was asked for: ranges are never widened
+// (D367 keeps a request to the references near it).
+struct HintMemo {
+    std::string text;
+    size_t covered_from = 0, covered_to = 0;
+    std::vector<InlayHintItem> hints;
+};
 struct Analysis {
     int64_t version = 0;
     std::unique_ptr<Source> source;
@@ -36,7 +52,8 @@ struct Analysis {
     // publishing bind it, so a later analysis of another document never respells this one.
     std::shared_ptr<const PackageSpellings> spellings;
     std::string target;
-    bool complete = false; // every stage ran; otherwise checking stopped at the first error
+    bool complete = false;      // every stage ran; otherwise checking stopped at the first error
+    bool syntax_failed = false; // the own text had parse errors: never borrow-checked (D227)
     // Position lookups (resolve_at): built on first use, then reused for this analysis.
     std::optional<IntervalIndex> reference_spans, type_path_spans;
     // Own-file diagnostics with an explanation, by span (hover, D344); ids index
@@ -84,6 +101,9 @@ struct Document {
     // Outline of the last text that parsed; answers documentSymbol while the current text has
     // no syntax tree (D227).
     std::optional<Json> symbols;
+    // Inlay hints per function ("fn name" / "method name") while a syntax error hides the borrow
+    // facts (D375, editor-r3d.md "Last-good inlay hints").
+    std::unordered_map<std::string, HintMemo> hint_memo;
     // Semantic tokens (R3c.5, D251): the last stream answered and its resultId, the base of the
     // next full/delta request. One per document; an id the client sends is only compared.
     std::string tokens_id;
