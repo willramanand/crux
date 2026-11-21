@@ -309,6 +309,13 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   Reborrows' dead listed holder keys are not pruned: H decides there now (4n/n 4.02), and a per-state
   prune of the shared index is unsound across states (another path may still hold the region). Alt:
   cap 64 / per-side budgets carried across queries; prune at a join point where every state is known.
+- D419 (sp6h, builder call; static defs): M of a step also holds the pointee closure of a borrowed
+  match scrutinee and of a reference-typed if-let condition (binding `ok(n)` through `&r` writes the
+  referent's slots; seeds R3 / R12 raised the hook without it). Carry: memo / index fills made under
+  `MeterPause` (and by CROSSCHECK reruns / the oracle pass) are undone at scope exit by a journal
+  (`borrow_undo.hpp`), so a later charged query never finds a free hit; a nested dovetail caps at
+  min(own, outer) and rethrows the outer cut. Alt: charge paused fills (meter then differs from the
+  plain run anyway); M as a full Steensgaard pointee closure of every operand (bigger rows, same hook).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -720,7 +727,7 @@ Slices (Opus, check each; "bench" = borrow_bench units under SPARSE=1, 4n/n <= 4
   (messages listed); tests: E0202 certain / may, E0902 site, E0204 close via replay.
 - [ ] sp6g [O] C side, child edges, permits hook, dovetail. Check: H == C 0 E9000; bench nloops2, reborrows, defers,
   indirect; --oracle hard 0.
-- [ ] sp6h [O] static-defs CSR + tightened hook. Check: CROSSCHECK fast ctest 0 E9000; `test_may_defs` + 1 case per
+- [x] sp6h [O] static-defs CSR + tightened hook. Check: CROSSCHECK fast ctest 0 E9000; `test_may_defs` + 1 case per
   step kind; stub M = {} -> E9000 on `indirect` (by hand, Notes).
 - [ ] sp6i [O] Forward forest, owners, anticipated phis, guard. Check: bench nloops3; Notes counterexample sample = no
   share, 0 E9000, verdict == oracle; CROSSCHECK fast ctest 0 E9000; --oracle hard 0.
@@ -1179,3 +1186,30 @@ ctest 0 E9000, DENSE=1 forward-work 0 diffs, SPARSE 8n chain / depth / nloops3 <
   expected 4; slow hard 0 soft 0 expected 4; slow + CLOSE_CHECK hard 0 soft 0 expected 2; vs sp6base hard 0 soft 105 expected 4;
   forward-work DENSE + default 0 diffs (28 probe programs x 2 envs vs sp6g3 tip). Units only (no
   CPU A/B: deterministic meter, debt).
+
+### sp6h (branch `r4ap-sp6h`; static-defs CSR + every-step hook, D419)
+
+- Carry (sp6g3b review): `borrow_undo::MemoUndoScope` journal; `MeterPause` owns one, the oracle pass
+  opens one, the explicit H / C compare in `active_h` runs paused. Fills undone: SetPool unions /
+  differences, Regions closure memo + `unseen`, permit / escape / exit memos, `index_bases` loan bases.
+  Proof: `test_sparse_crosscheck_meter` (units plain == CROSSCHECK on 4 shapes; E0002 budget point on
+  live_borrowers(752) + pads refuses at the same pad both ways; old code: chain 15 2810 vs 2616, budget
+  CROSSCHECK accepts pad 240 the plain run refuses). Dovetail: nested limit = min(own, outer), outer
+  cut rethrown, `DovetailCounts` on the sparse-work line; `test_sparse_dovetail` C-first (h, c) =
+  (0, 2) with cut units >= 32 charged, H-first (1, 0, 0).
+- `StaticDefs` (CSR, CROSSCHECK only, built off the meter in `forward`): one row per step + one branch
+  row per non-Goto block. Simple = named symbols of the statement (temporaries incl.) + reach of call /
+  method args + slot class members of an indirect Assign target + D419 reach; Close = scope list;
+  ArmExpr / Return = expr symbols. Hook `static_defs_check` after every step and branch: WriteLog
+  writes minus died must be in the row (replaces `MayDefs::reaches`); the hook's own log takes no
+  charged eager copy (`copy_source` guard on `shadow`).
+- Checks: `test_static_defs` (simple / indirect / call / close / arms / branches, dense + sparse
+  CROSSCHECK, static_defs > 0) + FAULT=static_m (M stubbed {}) -> "static defs miss" on indirect; by
+  hand on bench indirect n=50: E9000 "static defs miss symbol 0 (block 0, step 5)", clean without
+  the fault. SPARSE 8n units == sp6g3b (chain 26820 / depth 27768 / nloops3 324352 / breaks 21914 /
+  nloops2 34213 / reborrows 27356 / defers 18110 / indirect 46848), same under CROSSCHECK; 4n/n
+  chain 4.14 / depth 3.93 / nloops3 11.38 / breaks 4.02 / nloops2 4.34 / reborrows 4.02 / defers
+  3.93 / indirect 3.99. forward-work DENSE + default 0 diffs (28 programs vs sp6g3b).
+- Slice checks: SPARSE + CROSSCHECK + CLOSE_CHECK fast ctest 80/80, 0 E9000; CROSSCHECK fast ctest
+  80/80, 0 E9000; --oracle fast hard 0 soft 0 expected 4; slow hard 0 soft 0 expected 4; slow +
+  CLOSE_CHECK hard 0 soft 0 expected 2; vs sp6base hard 0 soft 105 expected 4.
