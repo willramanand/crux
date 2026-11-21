@@ -8,11 +8,14 @@
 #include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <exception>
 #include <fstream>
 #include <sstream>
 #include <string>
 
-int main(int argc, char** argv) {
+namespace {
+
+int run(int argc, char** argv) {
     if (argc != 2) {
         std::fprintf(stderr, "usage: crux-doc-markdown-tests <markdown_cases.json>\n");
         return 2;
@@ -160,4 +163,19 @@ int main(int argc, char** argv) {
     }
     std::printf("%d failures, %d markdown cases\n", failures, cases);
     return failures ? 1 : 0;
+}
+
+} // namespace
+
+// A throw (bad JSON in the cases file ...) is a clean failure, never an escaped exception
+// (clang-tidy bugprone-exception-escape).
+int main(int argc, char** argv) {
+    try {
+        return run(argc, argv);
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "crux-doc-markdown-tests: %s\n", error.what());
+    } catch (...) {
+        std::fprintf(stderr, "crux-doc-markdown-tests: unknown exception\n");
+    }
+    return 2;
 }
