@@ -229,8 +229,8 @@ Json Server::signature_help(Document& document, const Json& params) {
         });
         if (tag != comment.tags.end()) {
             auto value = "`" + name + "`";
-            if (auto text = doc::tag_line(tag->text); !text.empty()) {
-                value += " " + text;
+            if (auto line = doc::tag_line(tag->text); !line.empty()) {
+                value += " " + line;
             }
             if (value.size() > max_completion_doc_bytes) {
                 size_t cut = max_completion_doc_bytes;
