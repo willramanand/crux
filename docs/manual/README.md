@@ -13,11 +13,11 @@ Design + authoring rules: `docs/architecture/manual.md`. Chapters land in ROADMA
 | 02 | [Toolchain: `cruxc`, `crux` projects, `crux fmt`](02-toolchain.md) | written |
 | 03 | [Types and numeric checks](03-types.md) | written |
 | 04 | [Structs and methods](04-structs-methods.md) | written |
-| 05 | Ownership and moves (`05-ownership.md`) | planned |
-| 06 | Borrowing and `from` (`06-borrowing.md`) | planned |
-| 07 | Cleanup: `defer` and destructors (`07-cleanup.md`) | planned |
-| 08 | Optionals, enums and `match` (`08-optionals-enums.md`) | planned |
-| 09 | Errors: `fails` and `try` (`09-errors.md`) | planned |
+| 05 | [Ownership and moves](05-ownership.md) | written |
+| 06 | [Borrowing and `from`](06-borrowing.md) | written |
+| 07 | [Cleanup: `defer` and destructors](07-cleanup.md) | written |
+| 08 | [Optionals, enums and `match`](08-optionals-enums.md) | written |
+| 09 | [Errors: `fails` and `try`](09-errors.md) | written |
 | 10 | Modules, `pub` and imports (`10-modules.md`) | planned |
 | 11 | Arrays and views (`11-arrays-views.md`) | planned |
 | 12 | Targets and `@target` (`12-targets.md`) | planned |
