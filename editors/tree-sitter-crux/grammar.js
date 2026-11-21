@@ -488,6 +488,7 @@ module.exports = grammar({
       $.scoped_identifier,
       $.integer_literal,
       $.float_literal,
+      $.char_literal,
       $.string_literal,
       $.boolean_literal,
       $.null_literal,
@@ -586,7 +587,7 @@ module.exports = grammar({
     )),
 
     unary_expression: $ => prec(PREC.unary, seq(
-      field('operator', choice('-', '+', '!', '~')),
+      field('operator', choice('-', '-%', '+', '!', '~')),
       field('operand', $._expression),
     )),
 
@@ -622,8 +623,8 @@ module.exports = grammar({
         [PREC.equality, choice('==', '!=')],
         [PREC.comparison, choice('<', '<=', '>', '>=')],
         [PREC.shift, choice('<<', '>>')],
-        [PREC.additive, choice('+', '-')],
-        [PREC.multiplicative, choice('*', '/', '%')],
+        [PREC.additive, choice('+', '-', '+%', '-%')],
+        [PREC.multiplicative, choice('*', '/', '%', '*%')],
       ];
       return choice(
         // `??` is right associative and short-circuits.
@@ -645,7 +646,7 @@ module.exports = grammar({
     // updates and recovery stay simple.
     assignment_expression: $ => prec.right(PREC.assign, seq(
       field('left', $._expression),
-      field('operator', choice('=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=')),
+      field('operator', choice('=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=', '+%=', '-%=', '*%=')),
       field('right', $._expression),
     )),
 
@@ -701,12 +702,32 @@ module.exports = grammar({
       $.variant_pattern,
       $.constructor_pattern,
       $.integer_literal,
+      $.char_literal,
+      $.negative_literal,
+      $.range_pattern,
+      $.or_pattern,
       $.string_literal,
       $.boolean_literal,
       $.null_literal,
     ),
 
     wildcard_pattern: _ => '_',
+
+    // Value patterns (R2 step 2, parser.cpp pattern_literal): an optional `-` before a number;
+    // `-'a'` is E0003, half-open `a..b` is E0003 (D541), so neither is accepted here.
+    negative_literal: $ => seq('-', $.integer_literal),
+
+    _value_bound: $ => choice($.integer_literal, $.char_literal, $.negative_literal),
+
+    // `'a'..='z'`, `0..=9`, `-5..=-1`
+    range_pattern: $ => seq(
+      field('low', $._value_bound),
+      '..=',
+      field('high', $._value_bound),
+    ),
+
+    // `1 | 3 | 5..=7`: alternatives over literals / ranges only (D542).
+    or_pattern: $ => prec.left(seq($._pattern, '|', $._pattern)),
 
     // `.quit`, `.resize { width, height }`, `.resize { width: w }`
     variant_pattern: $ => seq(
@@ -752,6 +773,16 @@ module.exports = grammar({
     escape_sequence: _ => token.immediate(seq(
       '\\',
       choice(/u\{[0-9A-Fa-f]*\}/, /[^\r\n]/),
+    )),
+
+    // Mirrors scan_char_literal (src/source.cpp): `'x'`, `b'x'`, `'\n'`, `'\u{1F600}'`, one scalar.
+    // Validation (empty, several scalars, bad escapes, non-ASCII `b'..'`) is the compiler's job
+    // (E0008 / E0009); the token only needs to end at the closing quote.
+    char_literal: _ => token(seq(
+      optional('b'),
+      '\'',
+      choice(/[^'\\\r\n]/, seq('\\', choice(/u\{[0-9A-Fa-f]*\}/, /[^\r\n]/))),
+      '\'',
     )),
 
     boolean_literal: _ => choice('true', 'false'),

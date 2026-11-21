@@ -57,6 +57,19 @@
             { "name": "constant.character.escape.crux", "match": "\\\\[nrt0\\\\\"]" },
             { "name": "invalid.illegal.escape.crux", "match": "\\\\(?:u\\{[^}\"]*\\}?|.)?" }
           ]
+        },
+        {
+          "comment": "Char / byte literals `'x'`, `b'A'`, `'\\n'`, `'\\u{1F600}'` (scan_char_literal, R2 step 1).",
+          "name": "constant.character.crux",
+          "match": "(?:\\b(b))?(')(?:[^'\\\\\\r\\n]|(\\\\u\\{[0-9A-Fa-f]{1,6}\\})|(\\\\[nrt0\\\\\"'])|(\\\\[^\\r\\n]?))(')",
+          "captures": {
+            "1": { "name": "storage.type.string.crux" },
+            "2": { "name": "punctuation.definition.char.begin.crux" },
+            "3": { "name": "constant.character.escape.unicode.crux" },
+            "4": { "name": "constant.character.escape.crux" },
+            "5": { "name": "invalid.illegal.escape.crux" },
+            "6": { "name": "punctuation.definition.char.end.crux" }
+          }
         }
       ]
     },
@@ -248,6 +261,11 @@
           "match": "\\b(?:Slice|SliceMut)\\b(?=\\s*<)"
         },
         {
+          "comment": "Compiler-known text view `std::string::StringView` (R2 step 3, D544).",
+          "name": "storage.type.view.crux",
+          "match": "\\bStringView\\b"
+        },
+        {
           "comment": "`std::collection::Array`, `target::os` - path prefixes",
           "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(::)",
           "captures": {
@@ -288,6 +306,7 @@
       "patterns": [
         { "name": "keyword.operator.null-coalescing.crux", "match": "\\?\\?" },
         { "name": "keyword.operator.arrow.crux", "match": "=>" },
+        { "name": "keyword.operator.range.crux", "match": "\\.\\.=?" },
         { "name": "keyword.operator.assignment.compound.crux", "match": "(?:<<|>>|[-+*/%&|^])=" },
         { "name": "keyword.operator.comparison.crux", "match": "==|!=|<=|>=" },
         { "name": "keyword.operator.logical.crux", "match": "&&|\\|\\||!" },

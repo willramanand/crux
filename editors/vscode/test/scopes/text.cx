@@ -1,0 +1,23 @@
+// SYNTAX TEST "source.crux" "char literals, StringView, value patterns"
+fn kind(c: char, s: StringView): i32 {
+//         ^^^^ storage.type.primitive.crux
+//                  ^^^^^^^^^^ storage.type.view.crux
+    let a = 'x';
+//          ^^^ constant.character.crux
+    let b = b'A';
+//          ^ storage.type.string.crux
+//           ^^^ constant.character.crux
+    let n = '\n';
+//           ^^ constant.character.escape.crux
+    let e = '\u{1F600}';
+//           ^^^^^^^^^ constant.character.escape.unicode.crux
+    return match c {
+        'a'..='z' | 'A'..='Z' => 1,
+//      ^^^ constant.character.crux
+//         ^^^ keyword.operator.range.crux
+//            ^^^ constant.character.crux
+        -5..=-1 => 2,
+//        ^^^ keyword.operator.range.crux
+        _ => 0,
+    };
+}
