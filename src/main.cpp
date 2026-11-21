@@ -638,7 +638,8 @@ static int run_compiler(int argc, char** argv) {
             runtime_context = "crux-runtime-4\n" + fingerprint(runtime_bytes);
             // What the executable is linked with besides the CGU objects (D40 executable record).
             // H1.1 (D76): the debug level shapes the link (Windows /DEBUG + PDB).
-            link_identity = "crux-link-2\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
+            // crux-link-3: H1.6b /PDBSOURCEPATH (D523) changes the PDB.
+            link_identity = "crux-link-3\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
                             runtime_context + "\ndebug=" + debug_name;
             if (!sanitize.empty()) {
                 // H1.5 (D509): the ASan link arguments + runtime DLL shape the executable.
@@ -1296,7 +1297,11 @@ static int run_compiler(int argc, char** argv) {
                 const auto natvis = staging.path / "crux.natvis";
                 write_file(natvis, natvis_for(program, embedded_natvis()));
                 link_extra = {"/DEBUG:GHASH", "/PDB:" + staged_pdb.path.string(),
-                              "/PDBALTPATH:" + pdb_name.string(), "/NATVIS:" + natvis.string()};
+                              "/PDBALTPATH:" + pdb_name.string(), "/NATVIS:" + natvis.string(),
+                              // H1.6b (D523): keep the remapped relative source paths (as
+                              // the panic line prints them); lld would make them absolute
+                              // against the link's cwd, naming a file that does not exist.
+                              "/PDBSOURCEPATH:."};
             }
             if (!sanitize.empty()) {
                 // H1.5 (D82): the runtime libs the driver's -fsanitize=<set> line would add.

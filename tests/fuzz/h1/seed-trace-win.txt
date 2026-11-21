@@ -1,0 +1,26 @@
+main.cx:4:8: P0006: index out of bounds
+crux-trace build-id=52d4fc4bea49d8bb4c4c44205044422e01000000
+crux-frame 0 0x1044
+crux-frame 1 0x1073
+crux-frame 2 0x10be
+crux-frame 3 0x10d9
+crux-frame 4 0x17ff
+
+--crux-symbolizer--
+inner
+main.cx:4:0
+
+outer
+main.cx:6:0
+
+main
+main.cx:8:0
+
+main
+main.cx:0:0
+
+invoke_main
+D:\a\_work\1\s\src\vctools\crt\vcstartup\src\startup\exe_common.inl:78:0
+__scrt_common_main_seh
+D:\a\_work\1\s\src\vctools\crt\vcstartup\src\startup\exe_common.inl:288:0
+

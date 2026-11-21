@@ -1,0 +1,16 @@
+first
+crux-trace build-id=
+crux-frame 0 0x10
+crux-frame 1 0xffffffffffffffff
+crux-frame 99999999999 0x1
+crux-frame 2 0x0
+crux-frame 2 0x
+crux-trace build-id=ZZ
+crux-frame 0 0x20
+tail without newline
+--crux-symbolizer--
+??
+??:0:0
+
+crux_fn_p_ab.main$inner
+??:0

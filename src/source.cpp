@@ -20,7 +20,15 @@
 #include <utility>
 #ifdef _WIN32
 #include <process.h>
+// Process wait / kill for the timed process() (no <windows.h>: its macros clash here).
+extern "C" {
+__declspec(dllimport) unsigned long __stdcall WaitForSingleObject(void*, unsigned long);
+__declspec(dllimport) int __stdcall TerminateProcess(void*, unsigned);
+__declspec(dllimport) int __stdcall GetExitCodeProcess(void*, unsigned long*);
+__declspec(dllimport) int __stdcall CloseHandle(void*);
+}
 #else
+#include <csignal>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -547,7 +555,7 @@ void replace_file(const std::filesystem::path& path, const std::string& text) {
     stage_file(staged, text, path);
     publish_file(staged, path);
 }
-int process(const std::vector<std::string>& arguments) {
+int process(const std::vector<std::string>& arguments, unsigned timeout_ms) {
     // Direct argv invocation: source paths are never interpreted by a shell.
     std::vector<const char*> argv;
     argv.reserve(arguments.size() + 1);
@@ -583,11 +591,33 @@ int process(const std::vector<std::string>& arguments) {
         argv.push_back(a.c_str());
     }
     argv.push_back(nullptr);
-    auto status = _spawnv(_P_WAIT, arguments[0].c_str(), argv.data());
-    if (status == -1) {
+    if (timeout_ms == 0) {
+        auto status = _spawnv(_P_WAIT, arguments[0].c_str(), argv.data());
+        if (status == -1) {
+            throw std::runtime_error("cannot launch " + arguments[0]);
+        }
+        return static_cast<int>(status);
+    }
+    // H1.6b (D524): bounded wait; a child past the deadline is terminated.
+    const auto handle = _spawnv(_P_NOWAIT, arguments[0].c_str(), argv.data());
+    if (handle == -1) {
         throw std::runtime_error("cannot launch " + arguments[0]);
     }
-    return static_cast<int>(status);
+    auto* const child = reinterpret_cast<void*>(handle);
+    const bool late = WaitForSingleObject(child, timeout_ms) != 0; // WAIT_OBJECT_0
+    unsigned long code = 0;
+    if (late) {
+        TerminateProcess(child, 1);
+        WaitForSingleObject(child, 0xFFFFFFFFul);
+    } else {
+        GetExitCodeProcess(child, &code);
+    }
+    CloseHandle(child);
+    if (late) {
+        throw std::runtime_error(arguments[0] + " timed out after " +
+                                 std::to_string(timeout_ms / 1000) + " s");
+    }
+    return static_cast<int>(code);
 #else
     auto pid = fork();
     if (pid < 0) {
@@ -598,6 +628,28 @@ int process(const std::vector<std::string>& arguments) {
         _exit(127);
     }
     int status = 0;
+    if (timeout_ms != 0) {
+        // H1.6b (D524): poll until the deadline, then SIGKILL + reap.
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        for (;;) {
+            const auto done = waitpid(pid, &status, WNOHANG);
+            if (done < 0) {
+                throw std::runtime_error("waitpid failed");
+            }
+            if (done == pid) {
+                break;
+            }
+            if (std::chrono::steady_clock::now() >= deadline) {
+                kill(pid, SIGKILL);
+                waitpid(pid, &status, 0);
+                throw std::runtime_error(arguments[0] + " timed out after " +
+                                         std::to_string(timeout_ms / 1000) + " s");
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    }
     if (waitpid(pid, &status, 0) < 0) {
         throw std::runtime_error("waitpid failed");
     }

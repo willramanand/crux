@@ -327,6 +327,18 @@ if(BUILD_TESTING OR CRUX_FUZZ)
              "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/manifest")
     set_tests_properties(fuzz-replay-manifest PROPERTIES LABELS fast)
   endif()
+  # Panic-trace log parser (H1.6b): logs, images and symbolizer output fed to `crux symbolize`.
+  add_executable(crux-fuzz-symbolize tests/fuzz/fuzz_symbolize.cpp src/project_symbolize.cpp)
+  target_link_libraries(crux-fuzz-symbolize PRIVATE crux_tool)
+  target_compile_options(crux-fuzz-symbolize PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+  if(CRUX_FUZZ)
+    target_compile_definitions(crux-fuzz-symbolize PRIVATE CRUX_LIBFUZZER)
+    target_link_options(crux-fuzz-symbolize PRIVATE -fsanitize=fuzzer)
+  elseif(BUILD_TESTING)
+    add_test(NAME fuzz-replay-symbolize COMMAND crux-fuzz-symbolize
+             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/h1")
+    set_tests_properties(fuzz-replay-symbolize PROPERTIES LABELS fast)
+  endif()
   # Language server sessions (editor-tooling-r3.md R3c.8): raw framed streams and decoded edit /
   # request sequences; the replay runs the committed corpus.
   add_executable(crux-fuzz-lsp tests/fuzz/fuzz_lsp.cpp)

@@ -237,7 +237,9 @@ class FileLock {
     int handle = -1;
 #endif
 };
-int process(const std::vector<std::string>& arguments);
+// `timeout_ms` 0 = wait forever; else a child still running at the deadline is killed and this
+// throws "<tool> timed out" (H1.6b, D524).
+int process(const std::vector<std::string>& arguments, unsigned timeout_ms = 0);
 struct ProcessOutput {
     int exit_code;
     std::string out, err;
@@ -248,7 +250,7 @@ struct ProcessOutput {
 // unparseable) and the user's own program. Callers that excerpt output pass a limit. `tail` keeps
 // the last `limit` bytes instead of the first (a fuzzer's final crash report ends its output).
 ProcessOutput capture_process(const std::vector<std::string>& arguments, size_t limit = SIZE_MAX,
-                              bool tail = false);
+                              bool tail = false, unsigned timeout_ms = 0);
 // Two FNV-1a lanes: a deterministic partition parameter (CGU buckets, D36), not a security hash.
 std::pair<uint64_t, uint64_t> fnv_pair(std::string_view text);
 // BLAKE3 of `text` as 64 lower-case hex digits (hash.hpp, D39): content identity for caches.

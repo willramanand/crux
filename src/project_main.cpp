@@ -6,14 +6,18 @@
 #include "project.hpp"
 #include "stack.hpp"
 
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <memory>
 #include <random>
 #include <string_view>
 #ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
 #include <process.h>
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -267,6 +271,8 @@ void help() {
            "sanitize, else none; crux capabilities lists the sets)\n"
            "  crux fuzz MODULE::FN [--sanitize=fuzzer|address,fuzzer] [-- LIBFUZZER-ARGS]  "
            "(default address,fuzzer; corpus target/fuzz/MODULE.FN/corpus)\n"
+           "  crux symbolize EXE [LOG]  (panic trace -> function at file:line; LOG default "
+           "stdin)\n"
            "  crux doc [--out DIR] [--open]  (API doc site, default build/doc)\n"
            "  crux migrate [DIRECTORY]  (explicit legacy format migration)\n"
            "  crux fmt [FILE|DIR|@LIST]... [--check] [--config PATH]  (no operand = package)\n"
@@ -368,11 +374,29 @@ int run_project(int argc, char** argv) {
             return 2;
         }
         try {
+            // H1.6b (D524): the log is bounded (file or stdin), read in chunks up to the cap.
+            // Bytes in, bytes out: non-frame lines (CRLF included) pass through unchanged.
+#ifdef _WIN32
+            _setmode(_fileno(stdin), _O_BINARY);
+            _setmode(_fileno(stdout), _O_BINARY);
+#endif
             std::string log;
+            std::ifstream file;
             if (argc == 4) {
-                log = crux::read_file(argv[3]);
-            } else {
-                log.assign(std::istreambuf_iterator<char>(std::cin), {});
+                file.open(argv[3], std::ios::binary);
+                if (!file) {
+                    throw std::runtime_error(std::string("cannot read ") + argv[3]);
+                }
+            }
+            std::istream& in = argc == 4 ? static_cast<std::istream&>(file) : std::cin;
+            std::array<char, 65536> chunk{};
+            while (in) {
+                in.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+                log.append(chunk.data(), static_cast<size_t>(in.gcount()));
+                if (log.size() > cp::symbolize_limits::log) {
+                    throw std::runtime_error(
+                        "log over " + std::to_string(cp::symbolize_limits::log >> 20) + " MiB");
+                }
             }
             std::string warning;
             std::cout << cp::symbolize_log(fs::path(argv[2]), log, warning);

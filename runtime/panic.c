@@ -1,4 +1,4 @@
-#if !defined(_WIN32) && !defined(_GNU_SOURCE)
+#if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE // dl_iterate_phdr (struct dl_phdr_info) for the panic trace (H1.6)
 #endif
 #include <stdio.h>
@@ -73,7 +73,7 @@ __attribute__((noinline)) static void crux_trace(void) {
         }
     }
 }
-#else
+#elif defined(__linux__)
 #include <elf.h>
 #include <link.h>
 #include <unwind.h>
@@ -136,6 +136,10 @@ __attribute__((noinline)) static void crux_trace(void) {
     CruxWalk walk = {&image, 2, 0, 0};
     _Unwind_Backtrace(crux_frame, &walk);
 }
+#else
+// H1.6b (D525): other hosts (macOS) print the header only, no frames, until an image walk exists
+// for them (Mach-O LC_UUID + dyld image base).
+static void crux_trace(void) { fputs("crux-trace build-id=\n", stderr); }
 #endif
 _Noreturn void crux_panic(const char* category, const char* file, unsigned line, unsigned column) {
     fprintf(stderr, "%s:%u:%u: %s\n", file, line, column, category);

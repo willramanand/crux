@@ -95,7 +95,8 @@ std::string contents(FILE* file, size_t limit, bool& truncated, bool tail) {
         const size_t skip = length > limit ? length - limit : 0;
         skipped = skip > 0;
         truncated = truncated || skipped;
-        if (std::fseek(file, static_cast<long>(skip), SEEK_SET) != 0) {
+        // H1.6b: one byte before the cut too, so a cut exactly at a line start keeps that line.
+        if (std::fseek(file, static_cast<long>(skipped ? skip - 1 : 0), SEEK_SET) != 0) {
             throw std::runtime_error("cannot seek captured tool output");
         }
     } else if (std::fseek(file, 0, SEEK_SET) != 0) {
@@ -103,9 +104,10 @@ std::string contents(FILE* file, size_t limit, bool& truncated, bool tail) {
     }
     std::array<char, 4096> buffer{};
     std::string result;
+    const size_t read_limit = skipped ? limit + 1 : limit;
     while (!std::feof(file) && !std::ferror(file)) {
         const auto count = std::fread(buffer.data(), 1, buffer.size(), file);
-        const auto available = limit - result.size();
+        const auto available = read_limit - result.size();
         result.append(buffer.data(), std::min(count, available));
         if (count > available) {
             truncated = true;
@@ -121,8 +123,9 @@ std::string contents(FILE* file, size_t limit, bool& truncated, bool tail) {
     if (tail && skipped) {
         // The cut may land mid-line or mid UTF-8 sequence: start at the next line, or, with no
         // line break in the tail, at the next UTF-8 lead byte, so the kept text stays valid.
+        // result[0] is the byte before the cut (not part of the kept tail).
         const auto line = result.find('\n');
-        size_t start = line == std::string::npos ? 0 : line + 1;
+        size_t start = line == std::string::npos ? 1 : line + 1;
         if (line == std::string::npos) {
             while (start < result.size() &&
                    (static_cast<unsigned char>(result[start]) & 0xC0) == 0x80) {
@@ -134,7 +137,8 @@ std::string contents(FILE* file, size_t limit, bool& truncated, bool tail) {
     return result;
 }
 } // namespace
-ProcessOutput capture_process(const std::vector<std::string>& arguments, size_t limit, bool tail) {
+ProcessOutput capture_process(const std::vector<std::string>& arguments, size_t limit, bool tail,
+                              unsigned timeout_ms) {
     // The project driver is serial. Parallel scheduling needs child-local redirection,
     // rather than changing this process's descriptors while other threads may write.
     auto output = temporary(), error = temporary();
@@ -147,7 +151,7 @@ ProcessOutput capture_process(const std::vector<std::string>& arguments, size_t 
         if (redirect(descriptor(output.get()), 1) < 0 || redirect(descriptor(error.get()), 2) < 0) {
             throw std::runtime_error("cannot redirect tool output");
         }
-        status = process(arguments);
+        status = process(arguments, timeout_ms);
     }
     ProcessOutput result{status, {}, {}};
     result.out = contents(output.get(), limit, result.truncated, tail);
