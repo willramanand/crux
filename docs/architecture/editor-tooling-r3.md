@@ -241,6 +241,40 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      `workspace.didChangeWatchedFiles.dynamicRegistration`. Cancel polls: loader module step, each declaration in
      `recover`, analysis start. Alt: one worker per document (rejected: frontend thread-local state per thread and
      more memory for no latency gain on one active document).
+241. D241 (R3c.2): root recheck. An own edit hands the job the document's latest finished analysis of an older
+     version (`Document::base`; no request reads it again); the worker re-checks only units[0] of its program:
+     `forget_root_checking` (drop root nominal types, root-only result shapes, root layout / depth entries, memos,
+     the root's result-position share) -> second target selection + package prefix -> install new source + module
+     -> `recheck_root` (every phase, units[0] only; import state untouched: nothing imports the root) -> root-only
+     borrow pass when the base's borrow pass ran over all units (BorrowChecker never reads callee bits), else full.
+     Base usable only when: it finished every phase once (root errors allowed), same target object + name, same
+     project identity (module root + every plan field), every loader probe answers the same now (overlays count as
+     files, as the loader asks), every import's text is what the loader would read now (open document text equal,
+     else disk size + write time stamped right after the read; a size other than the text's = unstamped), no import
+     diagnostic; the new root keeps module name and the (path, alias) import list in order and declares no import
+     alias name. Rerun full (same call) when the recheck: needs a shape another unit would create (D242), hits any
+     E0002, leaves an import diagnostic, or throws. Cancel keeps the base reusable (forget is idempotent); anything
+     else retires it. A text that does not parse keeps the earlier base. Alt: per-unit dependency graph recheck
+     (rejected for now: R3c.3 workspace program owns multi-unit; root-only is the hot path for typing).
+242. D242 (R3c.2): result shapes. A shape's creator (spellings, `module_name`) = the unit resolving it first:
+     constants run root last, signatures root first, bodies root last. Each shape records the earliest phase a
+     non-root unit resolved it; forget keeps a root-created shape that another unit resolved (`reclaim`) and drops
+     the rest. On the recheck's first root resolution: root first (phase order) -> spellings must equal the shape's;
+     else a reclaimed shape fails (a full check would spell it from the other unit). Fail or a reclaimed shape the
+     new root never resolves -> rerun full. Nested spellings do not reach LSP output today (display drops them), so
+     the rule is conservative; test_lsp_incremental asserts the fallback is taken (64 / 1343 edits on the fixture).
+243. D243 (R3c.2): budgets. Type-name bytes: the recheck starts from what the checks before it spent (prior +
+     spent; a reset interning table between counts as 0 new) against a budget recomputed from the new program size;
+     base refused when spent > budget / 2. Result positions: the root's share is given back on forget, the import
+     share must fit the new budget. A recheck spends at least what the full check would, so it never passes where
+     full fails; any E0002 reruns full, so it never fails where full passes.
+244. D244 (R3c.2): counters + dump. `crux/stats`: `finished_analyses` (was `full_analyses`: every finished non-probe
+     job), `full_analyses` / `incremental_analyses` (of those with a result), `units_rechecked` (units the rechecks
+     checked), `fallbacks` {reason: count}. Testing-only `crux/dumpAnalysis {textDocument, full?}` -> `{state,
+     incremental, units_checked, fallback}`: state = version, complete, LSP + raw diagnostics (report order),
+     references, imports, units (load order), nominal + shape keys (shapes by spelling, not creator), layouts, root
+     function signatures + parameter-replacement bits, root inactive spans, result positions (sorted lists); `full`
+     runs a detached full analysis of the current text (never installed, never a base).
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
@@ -273,7 +307,7 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
 1. [x] [O] Analysis worker + snapshots + cooperative cancel (atomic flag polled at declaration boundaries) + project
    context cache (invalidated on manifest / lock change and `didChangeWatchedFiles`). Check: test_lsp (hover answers
    during a long dependent analysis; superseded work stops); Linux TSan build of `crux` + test_lsp.
-2. [O] `analysis_session` root-unit recheck + fallback rules + counters. Check: `test_lsp_incremental.py`: 300
+2. [x] [O] `analysis_session` root-unit recheck + fallback rules + counters. Check: `test_lsp_incremental.py`: 300
    seeded edit sequences (gen_project edit ops + random in-body edits), and after each edit the incremental
    `crux/dumpAnalysis` == a fresh full analysis; counters show units_rechecked == 1 for non-import edits. If R4
    generics landed first, the recheck also drops root-owned instantiations.
@@ -530,3 +564,24 @@ re-pinned after any grammar commit is rewritten.
   `test_watchers_are_registered_when_the_client_supports_it`.
 - Gates: G1, G2 38/38, G3 Win Debug 47/47, G10 Linux TSan 46/46 (lsp 78 s; first run caught a missing `<utility>`
   on libstdc++), check-cpp rc 0.
+
+### R3c.2 root-unit recheck + fallbacks + counters (D241-D244)
+- `src/checker.cpp` / `crux.hpp`: `forget_root_checking` + `recheck_root(program, syntax_stop, needs_full)` run
+  every phase over units[0] only; `Program::checking_phase`, `root_rechecking`, `reclaim_failed`; shapes carry
+  `import_phase` / `reclaim` / `root_seen` (D242 creator rule). `src/borrowing.cpp`: `check_borrows(root_only)`
+  checks units[0] functions + root callers only when the base's borrow pass covered every unit.
+- `src/analysis_session.*`: `UnitOrigin` per non-root unit (path, text or disk size + write time),
+  `base_blocker` (probes, import texts, import diagnostics, budgets D243), `root_blocker` (module name, import list,
+  alias names), `prepare_root` / `install_root`.
+- `src/lsp/documents.*`: `Document::base` (latest reusable finished analysis, older version), `recheck` ->
+  Refused / Rerun / Complete / Stopped; `Hold` guard restores the base's root on any exit; cancel keeps it reusable;
+  Rerun -> same call runs full and records `fallback`. Counters + `crux/dumpAnalysis` per D244; test_lsp /
+  test_lsp_bench read `finished_analyses`.
+- Test `tests/test_lsp_incremental.py` (ctest `lsp-incremental`, fast label, ~140-220 s): 300 seeded sequences
+  over gen projects (seeds 3/4/5, 7 modules, 2 packages) + a shapes fixture; per edit dumpAnalysis equals
+  `full: true` dump and `units_checked == 1` when imports unchanged. Tip run: 1343 edits, 1032 root rechecks,
+  fallbacks {imports 117, import changed 113, shape 64}, 0 failures.
+- RED: forget skipped -> 10 FAIL (alias_result_positions, layouts, nominal) then a "string too long" throw; spelling
+  rule off -> only the "shape fallback taken" meta-assert fails (nested spellings unobservable, D242).
+- R3c.1 tests rechecked: all 8 pass on the tip (lsp 63 s).
+- Gates: G1, G8 73 files, G2 41/41, G7 1/1, G10 Linux TSan 49/49 (1152 s); each commit builds alone.
