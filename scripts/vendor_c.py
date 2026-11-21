@@ -288,12 +288,16 @@ def find_tool(explicit, names):
     if configured:
         return configured
     hints = [Path(r"C:\Program Files\LLVM\bin")] if os.name == "nt" else []
+    if os.environ.get("CRUX_CLANG"):
+        # Linux packages name tools llvm-nm-23 etc.; the configured clang's real directory
+        # (/usr/lib/llvm-23/bin) holds the plain names, so ctest needs no extra variable.
+        hints.insert(0, Path(os.environ["CRUX_CLANG"]).resolve().parent)
     for name in names:
         found = shutil.which(name)
         if found:
             return found
         for hint in hints:
-            candidate = hint / (name + ".exe")
+            candidate = hint / (name + (".exe" if os.name == "nt" else ""))
             if candidate.is_file():
                 return str(candidate)
     raise Refused(f"tool not found: {names[0]}")
