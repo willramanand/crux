@@ -171,6 +171,15 @@ void charge(uint64_t units) {
 // units (+ the first cap): H's O(1) accesses never pay C's walk and the reverse (reborrows:
 // H; long holder lists: C). The answer of a cut attempt is discarded, its units stay charged.
 constexpr uint64_t dovetail_first_cap = 16;
+// Which side decided and the units cut attempts spent (printed + reset on the CROSSCHECK
+// `sparse-work` line; tests pin the dovetail with them).
+struct DovetailCounts {
+    uint64_t h = 0, c = 0, cut_units = 0;
+};
+DovetailCounts& dovetail_counts() {
+    thread_local DovetailCounts counts;
+    return counts;
+}
 template <class H, class C> auto dovetail(H h_query, C c_query) -> decltype(h_query()) {
     struct Restore {
         uint64_t limit = dovetail_limit();
@@ -181,12 +190,18 @@ template <class H, class C> auto dovetail(H h_query, C c_query) -> decltype(h_qu
     for (uint64_t cap = dovetail_first_cap;; cap = cap > UINT64_MAX / 2 ? UINT64_MAX : cap * 2) {
         for (int side = 0; side < 2; ++side) {
             const uint64_t start = borrow_work();
-            dovetail_limit() = cap > UINT64_MAX - start ? UINT64_MAX : start + cap;
+            // A nested dovetail never lifts an outer attempt's limit (min).
+            dovetail_limit() =
+                std::min(restore.limit, cap > UINT64_MAX - start ? UINT64_MAX : start + cap);
             try {
-                auto answer = side == 0 ? h_query() : c_query();
-                dovetail_limit() = restore.limit;
+                auto answer = side == 0 ? h_query() : c_query(); // Restore resets the limit
+                ++(side == 0 ? dovetail_counts().h : dovetail_counts().c);
                 return answer;
-            } catch (const DovetailCap&) { // NOLINT(bugprone-empty-catch): cut, next turn
+            } catch (const DovetailCap&) {
+                if (borrow_work() > restore.limit) {
+                    throw; // the outer attempt's cap: cut there, not a turn of this one
+                }
+                dovetail_counts().cut_units += borrow_work() - start;
             }
         }
     }
@@ -5003,7 +5018,11 @@ class BorrowChecker {
                 std::cerr << "sparse-work " << function.name << " runs=" << sparse_work.runs
                           << " edges=" << sparse_work.edges << " updates=" << sparse_work.updates
                           << " may_defs=" << sparse_work.may_defs
-                          << " checks=" << sparse_work.checks << "\n";
+                          << " checks=" << sparse_work.checks
+                          << " dovetail_h=" << dovetail_counts().h
+                          << " dovetail_c=" << dovetail_counts().c
+                          << " dovetail_cut_units=" << dovetail_counts().cut_units << "\n";
+                dovetail_counts() = {};
             }
         }
     }

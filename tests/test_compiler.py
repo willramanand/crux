@@ -2937,6 +2937,32 @@ class CompilerTests(unittest.TestCase):
                 data=self.reject(text,"E9000","error",env|{"CRUX_INTERNAL_BORROW_SPARSE_FAULT":"edges"})
                 self.assertIn("I7 permits",data["diagnostics"][0]["message"])
 
+    def sparse_work_line(self,text,name):
+        """The CROSSCHECK `sparse-work` fields of body `g` (SPARSE + CROSSCHECK), as ints."""
+        source=self.fixture(text,name)
+        env={"CRUX_INTERNAL_BORROW_SPARSE":"1","CRUX_INTERNAL_SPARSE_CROSSCHECK":"1",
+             "CRUX_INTERNAL_LIVENESS_WORK":"1"}
+        result=self.invoke("check",source,env=env)
+        self.assertEqual(result.returncode,0,result.stderr[:1500])
+        line=next(l for l in result.stderr.splitlines() if l.startswith("sparse-work g "))
+        return {k:int(v) for k,v in (f.split("=") for f in line.split()[2:])}
+
+    def test_sparse_dovetail(self):
+        # R4a+ sp6h (sp6g3b review nit): pins the H / C dovetail. An access whose only overlapping
+        # loan is dead, beside 60 live borrowers of another root: H (scan every holder) is cut
+        # at the first cap, C (no live candidate) decides; the cut attempt's units stay charged
+        # (dovetail_cut_units = meter deltas). A lone access: H decides at once, nothing cut.
+        c_first=("module dovetail; fn g(c: bool) { var a: i32 = 0; var x: i32 = 0; "
+                 "let r: &i32 = &x; discard r; "+"".join(f"let b{i}: &i32 = &a; " for i in range(60))
+                 +"x = 1; x = 2; "+"".join(f"discard b{i}; " for i in range(60))+"} fn main() {}")
+        counts=self.sparse_work_line(c_first,"dovetail_c")
+        self.assertEqual((counts["dovetail_h"],counts["dovetail_c"]),(0,2),counts)
+        self.assertGreaterEqual(counts["dovetail_cut_units"],2*16,counts)
+        h_first="module dovetail; fn g() { var x: i32 = 0; let r: &i32 = &x; x = 1; } fn main() {}"
+        counts=self.sparse_work_line(h_first,"dovetail_h")
+        self.assertEqual((counts["dovetail_h"],counts["dovetail_c"],counts["dovetail_cut_units"]),
+                         (1,0,0),counts)
+
     def test_sparse_crosscheck_meter(self):
         # R4a+ sp6h (sp6g3b review should): CROSSCHECK's reruns run off the meter and their memo /
         # index fills are undone (borrow_undo.hpp), so units and the E0002 budget point are the
