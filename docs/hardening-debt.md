@@ -430,7 +430,6 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] utf8 | `let b = s.bytes();` E0902 (lane A) -> literal bytes only as call args in tests | tests/test_compiler.py test_utf8_literal_bytes | R2.4
 - [ ] utf8 | no `@example` doc blocks / crux-doc check over stdlib/, no manual section; G4 full suite not run (targeted Linux only) | stdlib/std/string/utf8.cx | R2.4
 - [ ] char | sp6k G4 (Linux Debug): conformance + ir-sink-equivalence fail test_char_cast_ir (IR body regex finds no `main` body on Linux; lane B char tests never ran on G4; not borrow) | tests/test_compiler.py:3739 | R2.3
-- [ ] strview | no Linux (G4) run of test_string_view_*; no debugger test of the StringView debug type; text literal bytes not fuzzed beyond lexer escapes | tests/test_compiler.py | R2.3
 - [ ] char | `char.from_u32` recognised by spelling only (`char` local shadows it; no `char` type-member namespace, no other char methods) | src/checker.cpp:2420 | R2.1
 - [ ] char | `char?` from_u32 constant folds only to E0501 (no constant optional): valid constant still checks at run time (LLVM folds) | src/lowering/expressions.cpp:404 | R2.1
 - [ ] char | match on char (literal arms + ranges, D650) not in step 1 -> R2 step 2 (D538) | docs/architecture/r2-text.md | R2.1
