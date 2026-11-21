@@ -378,6 +378,13 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      it), not any line starting `module` (a body line, a later top-level line probe as before); doc
      `plain_text` pairs mixed emphasis runs per CommonMark (closer keeps pairing, strong first, rule of 3),
      unpaired marks stay literal (`**a*` -> `*a`). Notes `### C bench 6`.
+341. D341 (C bench 6): idle prewarm. With no stale document and no job, the active document (last opened
+     / edited) whose analysis is current and has no probe base gets one background probe of its text;
+     a reusable result becomes its probe base (disk view + overlay keys as of submission, D272). Any
+     invalidation cancels it; a request needing the worker cancels it (make_room); other requests never
+     wait. One prewarmed base at a time. Default on; `crux.testing` -> off unless `crux.prewarm: true`
+     (probe counters in tests stay deterministic). Cost: RSS +1 program (~+45 MiB at 100k). Notes
+     `### C bench 6`.
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
@@ -865,6 +872,26 @@ re-pinned after any grammar commit is rewritten.
 - Left: the first completion after open still runs one full probe (no probe base yet) = the row's max (Win
   82-118, Linux 66-71 ms), outside p95 at 30 samples. Plan: idle prewarm of the active doc's probe base
   (cancellable background probe job) -> debt line `C bench 5: first completion after open`.
+### C bench 6 prewarm + carry (D340, D341)
+- Carry (D340): `module_name_slot` = file's first token `module` (blanks / comments before); a body or
+  later `module` line probes (test `test_completion_module_line_that_is_not_the_declaration_probes`, fails on
+  old: 0 probes). `emphasis_marks` pairs mixed runs (closer keeps pairing, strong first, rule of 3); cases in
+  `tests/doc_comment.cpp` plain_text.
+- Prewarm (D341): `Server::submit_prewarm` (documents.cpp) from `run()` idle after `next_stale`, before the
+  workspace index; installed in `collect()` (`flight->prewarm`). Stats `prewarms` / `_kept` / `_cancelled`.
+  Test `test_completion_prewarm_makes_the_first_probe_a_recheck`: answers identical to prewarm off, every
+  probe a recheck, a hover during the prewarm answers at once. First cut lacked the D272 disk view on the
+  installed base -> first recheck revalidated disk (Win sample 2: 24-71 ms); fixed before measuring.
+- A/B (100k, 30 samples, 10 edits, 3 starts, host lease, same Release binary, base = `--no-prewarm`,
+  base/new/base/new, Win then Linux, 2026-11-21 -> `benchmarks/lsp/2026-11-21/{windows,linux}-release-
+  c-bench-6.json` = new run 1): completion max ms base -> new: Win 78.2 / 76.2 -> 8.8 / 8.5, Linux 68.5 /
+  64.5 -> 10.7 / 11.9 (< 40 both); p95 Win 8.2 / 8.7 -> 6.0 / 6.2, Linux 9.7 / 5.2 -> 6.2 / 6.3. Probe
+  rechecks 34 -> 35 of 36. `--check` all met every run. Other rows within noise (edit p95 Win 29 / 29 vs
+  29 / 30). Peak RSS Win 505 -> 550, Linux 486 -> 532 MiB (the prewarmed program).
+- Cap test (debt `C bench 3: cap test`): shown failing with the cap removed (temp patch `false &&` at
+  features_tokens.cpp cap check: 1067500 != 1000000), not committed. Test time not cut (left in debt).
+- `same_spellings` leaf fast path (checker.cpp): leaf pair (no element / error) compares fields, no set;
+  micro-measure (clang -O2 Win, 5M calls x 3) 47.5 -> 6.3 ns / leaf call.
 ### R3c.8 phase end (D258)
 - `tests/fuzz/fuzz_lsp.cpp`: one input = one `Server` session over a scratch package (`<temp>/crux-fuzz-lsp`,
   `crux.toml` + `src/main.cx` + `src/util.cx`, `src/extra.cx` overlay-only). The harness frames `initialize`

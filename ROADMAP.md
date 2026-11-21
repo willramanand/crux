@@ -139,6 +139,9 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
         [x] T1.13 completion tail (C bench 5, D339): no probe at the module name -> D257 completion p95 met Win
         + Linux (9.7 / 6.9 vs 40 ms, editor-tooling-r3.md `### C bench 5`); plain_text literal `*` / `_`;
         odd --edits restore asserted
+        [x] T1.14 completion prewarm (C bench 6, D340-D341): idle prewarm of the active doc's probe base ->
+        100k completion max Win 77 -> 9, Linux 67 -> 11 ms (editor-tooling-r3.md `### C bench 6`); module
+        slot = first token; mixed emphasis runs; cap test shown failing; same_spellings leaf fast path
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
       (frontend time reported, its target moves to P2)
 - Moved out (user 2026-11-18 reorder): old P1d borrow-checker scaling -> R4 CFG worklist; old P1d frontend
