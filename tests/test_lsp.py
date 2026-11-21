@@ -2878,6 +2878,28 @@ class LspTests(unittest.TestCase):
         self.assertEqual(stale['data'],again['data'])
         self.assertEqual(client.stop(),0)
 
+    def test_semantic_tokens_cut_at_the_cap(self):
+        # bounds.hpp max_semantic_tokens (200000): a ~1 MiB generated doc of ~215000 identifier
+        # references -> the first 200000 in document order, counted + announced once per response.
+        body='    var x = a;\n'+'    x = x + a;\n'*100+'    return x;\n'
+        text='module main;\n\n'+''.join(f'fn g{i}(a: i32): i32 {{\n{body}}}\n' for i in range(700))
+        main=self.write('main.cx',text)
+        client=self.client(options={'crux':{'testing':True}})
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        full=client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(main)}})
+        self.assertEqual(len(full['data']),5*200000)
+        last_line=sum(full['data'][0::5])
+        self.assertLess(last_line,text.count('\n')-100,'cut before the end of the document')
+        notice=client.wait(lambda m: m.get('method')=='window/showMessage')
+        self.assertIn('cut at 200000',notice['params']['message'])
+        self.assertEqual(client.result('crux/stats',{})['truncated_responses'],1)
+        # A range past the cut still answers: the cap counts tokens inside the range only.
+        tail={'start':{'line':last_line+10,'character':0},'end':{'line':last_line+20,'character':0}}
+        ranged=client.result('textDocument/semanticTokens/range',{'textDocument':{'uri':uri(main)},'range':tail})
+        self.assertGreater(len(ranged['data']),0)
+        self.assertEqual(client.stop(),0)
+
     # ----- inlay hints (R3c.5 slice 2, D221, D252) -----
     HINT_MAIN=('module main;\n\nstruct Inventory {\n    selected: i32;\n}\n\n'
                'fn Inventory.item(self: &Inventory): &i32 {\n    return &self.selected;\n}\n\n'
