@@ -20,7 +20,7 @@ Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = RO
   quadratic, D158) + Steensgaard may-defs + static versions (Notes `### sp5` "Slice 3"). sp5 slices 1-2 done (branches
   `r4ap-5-shadow`, `r4ap-5b-shadow`; `src/borrow_sparse.hpp`). Base `C:\repos\tmp\r4ap\base\` kept to sp8. User review: D151-D157, D158.
 **NEXT B:** R3c step 6 slice 2: E0204 `from NAME` action, auto-import completion items, `callHierarchy` (editor-tooling-r3.md
-  `## Steps: R3c` step 6, D215, D253; Notes `### R3c.6 slice 1`); then step 7. Done: R3c.1-5, R3c.6 slice 1 (actions). R3b sign-off pending (ROADMAP R3b checklist, Zed + VS Code). User review:
+  `## Steps: R3c` step 6, D215, D253; Notes `### R3c.6 slice 1`); then step 7. Done: R3c.1-5, R3c.6 slice 1 (actions), bug carry R3c.3-6 (`r3c-bugs-1`). R3b sign-off pending (ROADMAP R3b checklist, Zed + VS Code). User review:
   D227-D236, D237 (hover `::` vs diag `lib.Point`), D238, D239-D244 (worker, root recheck), D245-D249 (workspace refs), D250 (rename), D251 (tokens), D252 (hints), D253 (actions).
 **NEXT C:** T1.5 part 2 publish (`phase_end.ps1 -Baseline 0.3.13 -Only B0,T1,T2,T3`, Notes `### 5`; Windows T1/T2 CPU need no lease; Linux T1/T2 + all T3 wall rows lease + wait-idle, D198) -> T1 phase end -> M manual (ROADMAP M). T1.6 done (gate-speed-t1.md `### 6`), T1.8 G2 trim done (`### 8`). User review: D190-D199
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
