@@ -2,8 +2,8 @@
 
 // The borrow rules' only window on a flow state (borrow-sparse.md sp4, D156). Rule code in
 // borrowing.cpp reads and writes a state through the methods below, never its members, so a
-// second implementation (sp5 sparse shadow) can observe every def and query behind the same
-// calls. Dense impl = `Dense<Traits>`: borrowing.cpp's State, a CoW trie of locals plus the
+// hook (sp6h static defs; the sp5 sparse shadow until sp6j) can observe every def behind the
+// same calls. Dense impl = `Dense<Traits>`: borrowing.cpp's State, a CoW trie of locals plus the
 // per-path lists (holder / pending indexes, held temporaries, defers, prune candidates).
 //
 // Whole-state uses (sp4 inventory, Notes `### sp4`): `for_each_local` (borrower debug scan, exit
@@ -14,7 +14,7 @@
 // not interpret: Locals (find / at / set / erase / for_each / merge / ==), Local, Ids (IdSet),
 // Held, Deferred, charge(units), facts(Deferred), join_local(int symbol, Local&, const Local&),
 // join_deferred(std::vector<Deferred>&, const std::vector<Deferred>&), wrote(id) (each local def
-// the mutators make: the sp5 sparse shadow's version log), masked() / has_refs(Local) /
+// the mutators make: the static-defs hook's write log), masked() / has_refs(Local) /
 // drop_refs(Local&) (D186 stale-reference mask, on under the sparse engine), revived() (a write
 // that cleared a stale local's references first: the forward-work `revives` counter).
 

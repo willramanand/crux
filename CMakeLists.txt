@@ -795,7 +795,7 @@ if(BUILD_TESTING)
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-borrow-harness-work")
   set_tests_properties(borrow-harness PROPERTIES LABELS fast)
   # R4a+ sp6b (borrow-sparse.md): same binary, dense engine (CRUX_INTERNAL_BORROW_DENSE=1) vs the opt-in
-  # sp6 engine (CRUX_INTERNAL_BORROW_SPARSE=1) over the borrow_diff corpora; any hard difference fails.
+  # sp6 engine (the default since sp6j) over the borrow_diff corpora; any hard difference fails.
   # Fast = the fast model tier; slow = the model's slow tier (like borrow-model-slow).
   add_test(NAME borrow-diff COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/borrow_diff.py"
     --oracle "$<TARGET_FILE:cruxc>" --work "${CMAKE_CURRENT_BINARY_DIR}/test-borrow-diff-work" --tier fast --jobs 4)

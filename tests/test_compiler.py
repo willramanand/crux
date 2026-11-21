@@ -2433,18 +2433,16 @@ class CompilerTests(unittest.TestCase):
         return {key:int(value) for key,value in (item.split("=") for item in line.split()[2:])}
 
     def sparse_pools(self,text,name):
-        """`tables`, `regions` (forward-work) + `pools` (sparse-work) of body `g` from one SPARSE +
+        """`tables`, `regions` + `pools` (forward-work) of body `g` from one sparse (default) +
         CROSSCHECK run, budget lifted."""
-        env={"CRUX_INTERNAL_BORROW_SPARSE":"1","CRUX_INTERNAL_SPARSE_CROSSCHECK":"1"}
+        env={"CRUX_INTERNAL_SPARSE_CROSSCHECK":"1"}
         source=self.fixture("module probe; "+text+" fn main() {}",name)
         result=subprocess.run([str(COMPILER),"check",str(source),"--format","json","--borrow-work-scale","0"],
                               cwd=WORK,capture_output=True,text=True,encoding="utf-8",timeout=300,
                               env=dict(os.environ,CRUX_INTERNAL_LIVENESS_WORK="1",**env))
         self.assertEqual(result.returncode,0,result.stdout[:2000])
-        fields={}
-        for prefix in ("forward-work g ","sparse-work g "):
-            line=next(l for l in result.stderr.splitlines() if l.startswith(prefix))
-            fields.update({k:int(v) for k,v in (f.split("=") for f in line.split()[2:])})
+        line=next(l for l in result.stderr.splitlines() if l.startswith("forward-work g "))
+        fields={k:int(v) for k,v in (f.split("=") for f in line.split()[2:])}
         return {key:fields[key] for key in ("tables","regions","pools")}
 
     def test_borrower_scans_linear(self):
@@ -2541,7 +2539,7 @@ class CompilerTests(unittest.TestCase):
         # R4a+ sp6e4 (D165): the sparse engine retains one Held per value (its RefSet handle, 1
         # unit), not one per reference: chain / depth units at 4n / n were 4.57 / 4.60 (sp6e3c),
         # 4.17 / 3.88 with it.
-        sparse={"CRUX_INTERNAL_BORROW_SPARSE":"1"}
+        sparse={}
         for name in ("chain","depth"):
             def units(n):
                 probe=shapes.scaling_probes(n)[name].replace("fn main() {}","").replace("fn f(","fn g(")
@@ -2596,10 +2594,10 @@ class CompilerTests(unittest.TestCase):
         # holders map is in `tables`, one entry per charged miss, and belongs to the body: breaks(30)
         # (30 breaks + the loop condition share one c) misses once; after 8 other breaks bodies (their
         # (loop, point) keys collide with g's) g still misses once (a kept memo would hit).
-        sparse={"CRUX_INTERNAL_BORROW_SPARSE":"1"}
+        sparse={}
         # sp6e2: the sparse engine's loan-region table (RefSet handles) is charged and in `tables` too:
         # its footprint (`regions`) is non-zero, at most the units, and on top of the run's own id /
-        # loan / place pools (CROSSCHECK `sparse-work pools=`, read at the same moment), so dropping
+        # loan / place pools (`forward-work pools=`, read at the same moment), so dropping
         # it from `tables` fails here. D420 (sp6i): compared with the run's own pools, not the dense
         # run's tables: since sp6g3b's shared pools + dovetail the sparse pools can be smaller than
         # dense's (nloops2(30): sparse tables 500 < dense 464 + regions 90), not a growth bug.
@@ -2632,7 +2630,7 @@ class CompilerTests(unittest.TestCase):
         # sp6d5 (D185): each break of breaks(n) (n holders live around the loop) leaves it at one
         # canonical point, so the n plain holders are walked once (memo miss) and every other
         # exit costs 1: prune_scans 2160 -> 391 at 30, linear in n (was n^2: 7920 at 60).
-        sparse={"CRUX_INTERNAL_BORROW_SPARSE":"1"}
+        sparse={}
         small,large=(self.forward_work(shapes.breaks(n),f"memo_scans_{n}",sparse)["prune_scans"] for n in (30,60))
         self.assertLessEqual(small,400)
         self.assertLessEqual(large/small,2.2)
@@ -2721,7 +2719,7 @@ class CompilerTests(unittest.TestCase):
         # cost ~1.1 us each until sp7 recalibrates them, so its cap is 15 s until then.
         caps={"nested loops":15}
         # D409: the sparse engine fits the 240-link loan chain (~186K units), so under
-        # CRUX_INTERNAL_BORROW_SPARSE=1 (DENSE unset) it is accepted, not refused. sp6e4 (D165,
+        # the sparse default (DENSE unset) it is accepted, not refused. sp6e4 (D165,
         # one Held per value): the 480-level nested loops chain fits it too (D409 expected class),
         # but near the budget: 4,666,374 units of the 5.2M floor (90%, margin ~534K) at sp6e4;
         # CRUX_INTERNAL_CLOSE_CHECK's hook scans push it over (E0002). Margin unpinned until sp7
@@ -2822,7 +2820,7 @@ class CompilerTests(unittest.TestCase):
         # be the dense diagnostic (code + span), so the step replay, not D182, produced it.
         log=RUN/"h_side_log"
         log.mkdir()
-        env={"CRUX_INTERNAL_BORROW_SPARSE":"1","CRUX_INTERNAL_SPARSE_CROSSCHECK":"1",
+        env={"CRUX_INTERNAL_SPARSE_CROSSCHECK":"1",
              "CRUX_INTERNAL_BORROW_LOG":str(log)}
         self.check_conflict_messages(env)
         # A certain conflict no rest fact precedes (the read of x leaves r's loan intact).
@@ -2848,7 +2846,7 @@ class CompilerTests(unittest.TestCase):
         # field is the sparse engine's own first error: it must equal the dense code + span.
         log=RUN/"escape_log"
         log.mkdir()
-        env={"CRUX_INTERNAL_BORROW_SPARSE":"1","CRUX_INTERNAL_SPARSE_CROSSCHECK":"1",
+        env={"CRUX_INTERNAL_SPARSE_CROSSCHECK":"1",
              "CRUX_INTERNAL_BORROW_LOG":str(log)}
         cases=[
             # store: a reference escapes its source storage's scope
@@ -2892,7 +2890,7 @@ class CompilerTests(unittest.TestCase):
         # cases the store check raises E0204 first, so both sides find nothing at the close.
         # CROSSCHECK also asserts C's set is non-empty exactly when H hits, so a stubbed C
         # (returning nothing) fails every reject here (Notes sp6g2).
-        env={"CRUX_INTERNAL_BORROW_SPARSE":"1","CRUX_INTERNAL_SPARSE_CROSSCHECK":"1",
+        env={"CRUX_INTERNAL_SPARSE_CROSSCHECK":"1",
              "CRUX_INTERNAL_CLOSE_CHECK":"1"}
         rejects=[
             ("direct","fn f(){var x=1;let r=&mut x;x=2;*r=3;}fn main(){}","E0202"),
@@ -2933,7 +2931,7 @@ class CompilerTests(unittest.TestCase):
         # check raises E9000 at the first C query that meets the unlisted live holder. Without
         # the fault each program is a plain E0202. field / reinstate / join_deferred: no user
         # shape found that reaches them with a live holder (hardening-debt.md sp6g3).
-        env={"CRUX_INTERNAL_BORROW_SPARSE":"1","CRUX_INTERNAL_SPARSE_CROSSCHECK":"1"}
+        env={"CRUX_INTERNAL_SPARSE_CROSSCHECK":"1"}
         cases=[
             ("store","fn f(){var x=1;let r=&mut x;x=2;*r=3;}"),
             ("join_local","fn f(c:bool){var x=1;var y=1;var r=&mut y;while(c){r=&mut x;}x=2;*r=3;}"),
@@ -2954,7 +2952,7 @@ class CompilerTests(unittest.TestCase):
         # child-loan graph (every permit = its own loan or an ancestor). FAULT=edges records no
         # edge, so the first reference taken through another one raises E9000; without the
         # fault the same programs check clean (the dovetail answer == H == C at every query).
-        env={"CRUX_INTERNAL_BORROW_SPARSE":"1","CRUX_INTERNAL_SPARSE_CROSSCHECK":"1",
+        env={"CRUX_INTERNAL_SPARSE_CROSSCHECK":"1",
              "CRUX_INTERNAL_CLOSE_CHECK":"1"}
         cases=[
             ("child","fn f(){var x=1;let r=&mut x;let c=&mut *r;*c=3;}"),
@@ -2968,13 +2966,13 @@ class CompilerTests(unittest.TestCase):
                 self.assertIn("I7 permits",data["diagnostics"][0]["message"])
 
     def sparse_work_line(self,text,name):
-        """The CROSSCHECK `sparse-work` fields of body `g` (SPARSE + CROSSCHECK), as ints."""
+        """The `forward-work` fields of body `g` (sparse default + CROSSCHECK), as ints."""
         source=self.fixture(text,name)
-        env={"CRUX_INTERNAL_BORROW_SPARSE":"1","CRUX_INTERNAL_SPARSE_CROSSCHECK":"1",
+        env={"CRUX_INTERNAL_SPARSE_CROSSCHECK":"1",
              "CRUX_INTERNAL_LIVENESS_WORK":"1"}
         result=self.invoke("check",source,env=env)
         self.assertEqual(result.returncode,0,result.stderr[:1500])
-        line=next(l for l in result.stderr.splitlines() if l.startswith("sparse-work g "))
+        line=next(l for l in result.stderr.splitlines() if l.startswith("forward-work g "))
         return {k:int(v) for k,v in (f.split("=") for f in line.split()[2:])}
 
     def test_sparse_dovetail(self):
@@ -2998,7 +2996,7 @@ class CompilerTests(unittest.TestCase):
         # (and whose exit runs straight to the parent's one latch) joins into its owner head's
         # phi; the owner anticipates it on its first run. nloops3 then keeps one handle per
         # r_k: work linear (sp6h 4n/n 11.38), plain units == CROSSCHECK (0 E9000).
-        sparse={"CRUX_INTERNAL_BORROW_SPARSE":"1"}
+        sparse={}
         def units(n,env):
             text="module scaling; "+shapes.scaling_probes(n)["nloops3"]
             source=self.fixture(text,f"shared_{n}_{len(env)}")
@@ -3046,7 +3044,7 @@ class CompilerTests(unittest.TestCase):
         # index fills are undone (borrow_undo.hpp), so units and the E0002 budget point are the
         # same with the hook on or off. Old code: the reruns pre-filled memos (chain n=15: 2810
         # units plain, 2616 with CROSSCHECK; live borrowers ~7K fewer near the budget).
-        plain={"CRUX_INTERNAL_BORROW_SPARSE":"1"}
+        plain={}
         cross=plain|{"CRUX_INTERNAL_SPARSE_CROSSCHECK":"1"}
         def units(text,name,env,*extra):
             source=self.fixture(text,name)
@@ -3100,8 +3098,8 @@ class CompilerTests(unittest.TestCase):
         text=("module stale; fn a(c:bool){var x:i32=1;var y:i32=2;var r:&i32=&x;var s:&i32=&x;"
               "var k:&i32=&x;while(c){let t:&i32=&*r;k=t;r=s;s=&y;}discard k;} fn main(){}")
         source=self.fixture(text)
-        for env in ({"CRUX_INTERNAL_BORROW_DENSE":"1"},{"CRUX_INTERNAL_BORROW_SPARSE":"1"},
-                    {"CRUX_INTERNAL_BORROW_SPARSE":"1","CRUX_INTERNAL_SPARSE_CROSSCHECK":"1",
+        for env in ({"CRUX_INTERNAL_BORROW_DENSE":"1"},{},
+                    {"CRUX_INTERNAL_SPARSE_CROSSCHECK":"1",
                      "CRUX_INTERNAL_CLOSE_CHECK":"1"}):
             with self.subTest(env=env):
                 result=self.invoke("check",source,env=env|{"CRUX_INTERNAL_LIVENESS_WORK":"1"})

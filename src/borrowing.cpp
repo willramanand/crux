@@ -172,8 +172,8 @@ void charge(uint64_t units) {
 // units (+ the first cap): H's O(1) accesses never pay C's walk and the reverse (reborrows:
 // H; long holder lists: C). The answer of a cut attempt is discarded, its units stay charged.
 constexpr uint64_t dovetail_first_cap = 16;
-// Which side decided and the units cut attempts spent (printed + reset on the CROSSCHECK
-// `sparse-work` line; tests pin the dovetail with them).
+// Which side decided and the units cut attempts spent (printed + reset on the
+// `forward-work` line; tests pin the dovetail with them).
 struct DovetailCounts {
     uint64_t h = 0, c = 0, cut_units = 0;
 };
@@ -577,10 +577,6 @@ class RefSet {
         return loans();
     }
     LoanSet message() const {
-        return loans();
-    }
-    // The sp5 shadow's view (`SparseOps`, `copy_source`); goes with the shadow at sp6j.
-    LoanSet eager() const {
         return loans();
     }
     // D410: the same loans as an eager set (handle materialized), valid with or without a
@@ -1169,26 +1165,6 @@ struct StateTraits {
     }
 };
 using State = borrow_view::Dense<StateTraits>;
-struct SparseOps {
-    using Local = crux::Local;
-    using Refs = LoanSet;
-    static Refs refs(const Local& local) {
-        return local.value.references.eager();
-    }
-    static void clear_refs(Local& local) {
-        local.value.references.clear();
-    }
-    static void join(Local& mine, const Local& theirs) {
-        StateTraits::join_local(mine, theirs);
-    }
-    static void unite(Refs& mine, const Refs& theirs) {
-        mine.merge(theirs);
-    }
-    static uint64_t key(const Refs& refs) {
-        return refs.key();
-    }
-};
-using SparseShadow = borrow_sparse::Shadow<State, SparseOps>;
 // sp5 slice 6 (D174): flow-insensitive Steensgaard points-to over one body. A class (union-find
 // node) stands for the storage of some locals, field-insensitive (a struct, array or owner
 // payload is its local's storage); its pointee class holds what that storage's references
@@ -1206,15 +1182,6 @@ class MayDefs {
         if (function.body) {
             statement(*function.body);
         }
-    }
-    // Locals the indirect write at `st` may define (0: a direct write or not an Assign), counted
-    // once per statement: a loop body re-run by the fixpoint asks again and gets 0.
-    uint64_t may_defs(const Stmt& st) {
-        auto slot = slots.find(&st);
-        if (slot == slots.end() || !counted.insert(&st).second) {
-            return 0;
-        }
-        return symbols[find(static_cast<uint32_t>(slot->second))];
     }
     // sp6h (sp6 §7): the locals of the indirect Assign `st`'s slot class (none: not indirect).
     void slot_members(const Stmt& st, std::vector<int>& out) {
@@ -1264,10 +1231,8 @@ class MayDefs {
   private:
     std::vector<uint32_t> parent, size;
     std::vector<int32_t> pointee;
-    std::vector<uint64_t> symbols; // locals per class (at its root)
     std::unordered_map<int, uint32_t> nodes;
     std::unordered_map<const Stmt*, int32_t> slots;          // indirect Assign -> its place's class
-    std::unordered_set<const Stmt*> counted;                 // Assigns already in the may_defs stat
     std::unordered_map<uint32_t, std::vector<int>> members_; // class root -> its locals (lazy)
 
     void append_members(uint32_t root, std::vector<int>& out) {
@@ -1293,7 +1258,6 @@ class MayDefs {
         parent.push_back(id);
         size.push_back(1);
         pointee.push_back(-1);
-        symbols.push_back(0);
         return static_cast<int32_t>(id);
     }
     int32_t node(int symbol) {
@@ -1304,7 +1268,6 @@ class MayDefs {
             return static_cast<int32_t>(find(at->second));
         }
         const int32_t id = fresh();
-        symbols[static_cast<size_t>(id)] = 1;
         nodes.emplace(symbol, static_cast<uint32_t>(id));
         return id;
     }
@@ -1331,7 +1294,6 @@ class MayDefs {
             }
             parent[y] = x;
             size[x] += size[y];
-            symbols[x] += symbols[y];
             if (pointee[x] < 0) {
                 pointee[x] = pointee[y];
             } else if (pointee[y] >= 0) {
@@ -1859,8 +1821,8 @@ class ShareForest {
     }
 };
 
-// The shadow's own work (joins, copies) stays off the meter: units and E0002 must not depend on
-// a test hook.
+// Test hooks' own work (crosscheck, static defs) stays off the meter: units and E0002 must not
+// depend on a test hook.
 struct MeterPause {
     // sp6h (sp6g3b review): memo / index fills made while paused are undone too, so a hook's
     // rerun never pre-pays the metered pass (borrow_undo.hpp).
@@ -1904,7 +1866,6 @@ struct Access {
 // Engine switch (borrow-sparse.md sp6b, D160). The sp6 region-dense engine decides by default
 // since the flip (sp6j); CRUX_INTERNAL_BORROW_DENSE=1 forces the dense path, the test-only oracle
 // (D176) `tests/borrow_diff.py --oracle` and the fuzz differential compare against.
-// CRUX_INTERNAL_BORROW_SPARSE=1 still names the default (no effect; deleted in sp6j slice 2).
 enum class Engine : uint8_t { dense, sparse };
 // D424 (sp6j): the fuzz differential picks the engine per input on its thread.
 std::optional<Engine>& engine_override() {
@@ -2081,17 +2042,13 @@ class BorrowChecker {
     uint64_t phase2_runs = 0, validations = 0;
     borrow_cfg::Graph cfg;                        // outlives `liveness`, which points into it
     std::optional<borrow_ssa::Liveness> liveness; // built by compute_liveness
-    SparseShadow* shadow = nullptr;               // CRUX_INTERNAL_SPARSE_CROSSCHECK=1 only (sp5)
-    uint32_t shadow_block = 0;
-    std::optional<MayDefs> may_def_sets; // with the shadow (D174)
     // sp6h static-defs hook (CROSSCHECK): the running forward pass's rows, the write log the
-    // hook installs when no shadow log is (sparse engine, oracle pass) and the rows' total.
+    // hook installs per block transfer and the rows' total.
     const StaticDefs* step_defs = nullptr;
     borrow_sparse::WriteLog static_log;
     uint64_t static_def_count = 0;
     uint64_t shared_joins = 0; // sp6i (D422): head joins keyed by an owner head
-    borrow_sparse::Work sparse_work;
-    size_t end_locals = 0; // most locals still in a state when the body ends or returns
+    size_t end_locals = 0;     // most locals still in a state when the body ends or returns
     int scope = 0;
     // Set by `move` for its projected operand: that place evaluation consumes its obligations.
     bool consume_next = false;
@@ -3303,7 +3260,7 @@ class BorrowChecker {
         if (dead.empty()) {
             return;
         }
-        if (borrow_sparse::writes()) { // shadow version log: one death per dropped holder
+        if (borrow_sparse::writes()) { // static-defs write log: one death per dropped holder
             for (const int id : dead) {
                 const auto* local = state.local(id);
                 if (local && !local->value.references.empty() && state.borrowers().contains(id)) {
@@ -4490,7 +4447,6 @@ class BorrowChecker {
                     access(place, false, state, st.span);
                 }
             }
-            const auto copied = copy_source(state, st);
             auto value = expression(st.op == "=" ? *st.expr : *st.expr->args[1], state);
             if (!state.reachable()) {
                 return;
@@ -4537,7 +4493,6 @@ class BorrowChecker {
                 }
                 const int level = state.local_at(id).scope;
                 store(state, id, st.type, std::move(value), level, st.span);
-                copy_hint(state, id, st, copied);
             } else if (st.place->kind != Expr::Index) {
                 // Array elements are copyable values without references or result obligations.
                 for (const auto& target : targets) {
@@ -4588,10 +4543,6 @@ class BorrowChecker {
                     }
                 }
             }
-            if (shadow) {
-                MeterPause pause;
-                shadow->work.may_defs += may_def_sets->may_defs(st);
-            }
             break;
         }
         case Stmt::Expression:
@@ -4627,55 +4578,6 @@ class BorrowChecker {
         }
         return borrow_ssa::none;
     }
-    // sp5 slice 3 (D159): `x = y` of whole locals left x's references == y's -> x's sparse
-    // version shares y's loan region (checked here, so the hint never claims a false copy).
-    // The read of `y` may end y's life (its references cleared in the same step): the source's
-    // version is taken before the right side runs (`copy_source`), the copy claimed after.
-    std::optional<LoanSet> copy_source(const State& state, const Stmt& st) const {
-        // The shadow's log only: the static-defs hook's own log (sp6h) takes no charged copy.
-        if (!shadow || !borrow_sparse::writes() || st.op != "=" || st.place->kind != Expr::Name ||
-            st.expr->kind != Expr::Name || !st.expr->link_name.empty() || st.expr->symbol < 0 ||
-            st.expr->symbol == st.place->symbol) {
-            return std::nullopt;
-        }
-        const Local* from = state.local(st.expr->symbol);
-        if (!from) {
-            return std::nullopt;
-        }
-        borrow_sparse::snapshot(st.expr->symbol);
-        return from->value.references.eager();
-    }
-    void copy_hint(const State& state, int id, const Stmt& st,
-                   const std::optional<LoanSet>& copied) const {
-        if (!copied || !state.reachable()) {
-            return;
-        }
-        if (const Local* target = state.local(id);
-            target && target->value.references.eager() == *copied) {
-            borrow_sparse::copied(id, st.expr->symbol);
-        }
-    }
-    // After the fixpoint: each block's live entry locals == the sparse entry phis, references
-    // materialized from their regions (mid-iteration regions already hold later rounds' loans).
-    void shadow_verify(const borrow_cfg::Forward& graph,
-                       const std::vector<std::optional<State>>& entry) {
-        MeterPause pause;
-        for (uint32_t at = 0; at < graph.blocks.size(); ++at) {
-            if (!entry[at] || !entry[at]->reachable()) {
-                continue;
-            }
-            uint32_t point = borrow_ssa::none;
-            for (const auto& step : graph.blocks[at].steps) {
-                point = record_point(step);
-                if (point != borrow_ssa::none) {
-                    break;
-                }
-            }
-            if (point != borrow_ssa::none) {
-                shadow->verify(at, *entry[at], [&](int id) { return liveness->live(id, point); });
-            }
-        }
-    }
     // sp6h (replaces the D174 Assign-only `reaches` check): every step's writes, less the
     // symbols it found dead, stay inside its static-defs row (sp6 §7, I6) else E9000.
     void static_defs_check(uint32_t block, size_t index, size_t mark) {
@@ -4692,24 +4594,13 @@ class BorrowChecker {
         }
         for (size_t i = mark; i < log.size(); ++i) {
             const auto [id, origin] = log[i];
-            if (origin == -2 || origin == -3 || died.contains(id) ||
-                step_defs->contains(block, index, id)) {
+            if (origin == -3 || died.contains(id) || step_defs->contains(block, index, id)) {
                 continue;
             }
             throw std::logic_error("internal error: static defs miss symbol " + std::to_string(id) +
                                    " (block " + std::to_string(block) + ", step " +
                                    std::to_string(index) + ")");
         }
-    }
-    void shadow_check(const borrow_cfg::Step& step, const State& state) {
-        const uint32_t point = record_point(step);
-        if (point == borrow_ssa::none) {
-            return;
-        }
-        auto* log = std::exchange(borrow_sparse::writes(), nullptr);
-        MeterPause pause;
-        shadow->check(shadow_block, state, [&](int id) { return liveness->live(id, point); });
-        borrow_sparse::writes() = log;
     }
     void transfer(const borrow_cfg::Forward& graph, const borrow_cfg::ForwardBlock& block,
                   State state, std::vector<std::optional<State>>& outs) {
@@ -4788,9 +4679,6 @@ class BorrowChecker {
                 return;
             }
             defs_check();
-            if (shadow && state.reachable()) {
-                shadow_check(step, state);
-            }
         }
         if (!state.reachable()) {
             return;
@@ -4942,7 +4830,6 @@ class BorrowChecker {
                 work.emplace(rank[block], block);
             }
         };
-        std::optional<SparseShadow> sparse;
         // sp6i slice 2 (D422): shared loop-head phis under the sparse engine. Guard: the head's
         // entry edge brings the owner's phi (or the owner's entry handle, before its phi is
         // made), else the head keeps its own phi (exact either way; sharing saves the
@@ -4991,28 +4878,12 @@ class BorrowChecker {
                 return (*static_cast<const decltype(shared_owner)*>(context))(key, slot);
             };
         }
-        struct WritesReset {
-            SparseShadow*& slot;
-            ~WritesReset() {
-                borrow_sparse::writes() = nullptr;
-                slot = nullptr;
-            }
-        } writes_reset{shadow};
         // D410 (sp6e5 pulled into sp6e3): under the sparse engine the crosscheck is oracle-first
-        // (the dense pass runs first, its fixpoint entries are compared at this one's fixpoint);
-        // the sp5 shadow (per-step compare) runs with a dense body only, since keyed phis grow
-        // in place mid-fixpoint (and in the oracle pass it would only add its unmetered cost).
+        // (the dense pass runs first, its fixpoint entries are compared at this one's fixpoint).
         std::vector<std::optional<State>> oracle;
         const bool oracle_first = engine == Engine::sparse && sparse_crosscheck();
         if (oracle_first) {
             oracle = oracle_pass(start);
-        }
-        if (sparse_crosscheck() && body_engine == Engine::dense) {
-            MeterPause pause;
-            sparse.emplace(count);
-            sparse->start(start);
-            shadow = &*sparse;
-            may_def_sets.emplace(function);
         }
         std::optional<State> initial = std::move(start);
         // Sparse engine (sp6 §4): the worklist below is phase 1, checks off; once it drains,
@@ -5037,7 +4908,6 @@ class BorrowChecker {
                 return false;
             }
             region_checks = true;
-            SparseShadow* const saved = std::exchange(shadow, nullptr);
             bool stale = false;
             std::vector<std::optional<State>> again;
             for (const uint32_t at : order) {
@@ -5056,7 +4926,6 @@ class BorrowChecker {
                     }
                 }
             }
-            shadow = saved;
             if (!stale) {
                 return false;
             }
@@ -5133,34 +5002,12 @@ class BorrowChecker {
             entry[at] = std::move(joined);
             ++forward_runs;
             forward_steps += block.steps.size();
-            if (sparse) {
-                MeterPause pause;
-                sparse->enter(at, block.loop_head, block.predecessors,
-                              [&](uint32_t from, uint32_t index) -> const State* {
-                                  if (index >= outs[from].size() || !outs[from][index] ||
-                                      !outs[from][index]->reachable()) {
-                                      return nullptr;
-                                  }
-                                  return &*outs[from][index];
-                              });
-                shadow_block = at;
-                borrow_sparse::writes() = &sparse->written;
-            }
             transfer(graph, block, *entry[at], outs[at]);
-            if (sparse) {
-                borrow_sparse::writes() = nullptr;
-                MeterPause pause;
-                sparse->finish(at, outs[at]);
-            }
             for (size_t i = 0; i < block.successors.size(); ++i) {
                 if (outs[at][i]) {
                     enqueue(block.successors[i]);
                 }
             }
-        }
-        if (sparse) {
-            shadow_verify(graph, entry);
-            sparse_work = sparse->work;
         }
         if (oracle_first && !oracle.empty()) {
             oracle_verify(graph, entry, oracle);
@@ -5262,7 +5109,7 @@ class BorrowChecker {
         return entries;
     }
     // D410: at the sparse fixpoint, each block both passes reached has the same live entry
-    // locals (record point as shadow_verify), references compared materialized.
+    // locals (at the block's first record point), references compared materialized.
     void oracle_verify(const borrow_cfg::Forward& graph,
                        const std::vector<std::optional<State>>& entry,
                        const std::vector<std::optional<State>>& oracle) {
@@ -5443,8 +5290,9 @@ class BorrowChecker {
     // Test hook (a5): CRUX_INTERNAL_CLOSE_CHECK=1 makes close() verify its no-loan shortcut
     // with the full E0204 scan, prune() its death-list walk with a scan of every holder, and
     // the sparse liveness its own invariants (consistency checks for tests; no verdict changes).
-    // Test hook (borrow-sparse.md sp5): CRUX_INTERNAL_SPARSE_CROSSCHECK=1 runs the sparse shadow
-    // beside the dense pass and compares them per forward step (mismatch -> E9000).
+    // Test hook (borrow-sparse.md sp5, D410): CRUX_INTERNAL_SPARSE_CROSSCHECK=1 runs the dense
+    // oracle pass beside a sparse body and the consistency hooks (static defs, index, permits,
+    // region invariants), all off the meter (mismatch -> E9000).
     // Test / A-B hook (sp6i, D422): CRUX_INTERNAL_BORROW_SHARE=0 turns shared head phis off.
     static bool share_disabled() {
         static const bool off = environment_value("CRUX_INTERNAL_BORROW_SHARE").value_or("") == "0";
@@ -5526,20 +5374,14 @@ class BorrowChecker {
                              escape_memo.size()
                       << " regions=" << region_table.footprint() << " exit_hits=" << exit_hits
                       << " exit_misses=" << exit_misses << " revives=" << revive_count()
-                      << " addressed_misses=" << addressed_misses << "\n";
-            if (sparse_crosscheck()) {
-                std::cerr << "sparse-work " << function.name << " runs=" << sparse_work.runs
-                          << " edges=" << sparse_work.edges << " updates=" << sparse_work.updates
-                          << " may_defs=" << sparse_work.may_defs
-                          << " checks=" << sparse_work.checks << " static_defs=" << static_def_count
-                          << " pools="
-                          << id_table.footprint() + loan_table.footprint() + place_index.footprint()
-                          << " dovetail_h=" << dovetail_counts().h
-                          << " dovetail_c=" << dovetail_counts().c
-                          << " dovetail_cut_units=" << dovetail_counts().cut_units
-                          << " shared_joins=" << shared_joins << "\n";
-                dovetail_counts() = {};
-            }
+                      << " addressed_misses=" << addressed_misses
+                      << " static_defs=" << static_def_count << " pools="
+                      << id_table.footprint() + loan_table.footprint() + place_index.footprint()
+                      << " dovetail_h=" << dovetail_counts().h
+                      << " dovetail_c=" << dovetail_counts().c
+                      << " dovetail_cut_units=" << dovetail_counts().cut_units
+                      << " shared_joins=" << shared_joins << "\n";
+            dovetail_counts() = {};
         }
     }
 };

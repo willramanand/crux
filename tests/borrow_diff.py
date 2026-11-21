@@ -15,8 +15,8 @@ function start). Corpora (--only picks by name, default all):
   shapes     borrow_shapes.scaling_probes at n = 15 and 60 (budget lifted), the loan chain with a rejecting tail,
              the nested-loop depth cases
   budget     borrow_shapes.budget_cases at the default budget (the E0002 refusals)
-`--oracle <cruxc>` (sp6b) runs one compiler on both sides: reference CRUX_INTERNAL_BORROW_DENSE=1 (today's dense
-engine), candidate CRUX_INTERNAL_BORROW_SPARSE=1 (the sp6 engine); --*-env adds to either side. Every log record
+`--oracle <cruxc>` (sp6b) runs one compiler on both sides: reference CRUX_INTERNAL_BORROW_DENSE=1 (the dense
+oracle, D176), candidate the default (the sp6 sparse engine); --*-env adds to either side. Every log record
 must name the engine its side asked for (`engine`), else a hard `engine` difference: the switch never reached it.
 The sparse engine replays a body it rejects with the dense engine for the diagnostic (D182); the `info:` line counts
 those replays, their time and how often the sparse engine's own first error differs (informational, never a diff).
@@ -62,8 +62,8 @@ SHAPE_SIZES = (15, 60)
 SHOWN = 20
 CORPORA = ("model", "seeds", "examples", "shapes", "budget")
 # --oracle: both engine switches set on both sides, so an inherited variable cannot pick the engine.
-ORACLE_ENV = {"reference": {"CRUX_INTERNAL_BORROW_DENSE": "1", "CRUX_INTERNAL_BORROW_SPARSE": ""},
-              "candidate": {"CRUX_INTERNAL_BORROW_DENSE": "", "CRUX_INTERNAL_BORROW_SPARSE": "1"}}
+ORACLE_ENV = {"reference": {"CRUX_INTERNAL_BORROW_DENSE": "1"},
+              "candidate": {"CRUX_INTERNAL_BORROW_DENSE": ""}}
 
 
 def baseline_tier(tier):
