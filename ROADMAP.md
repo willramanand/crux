@@ -42,7 +42,7 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
     core step lands; core-adjacent steps that only need the landed core go to lane B. Lead checks file overlap
     per brief (no two lanes in the same core file at once).
     - R4c: A = c2 interfaces + impls, c3 checked-once, c4 monomorphize, c5 generic structs / associated types,
-      c6 const generics. B = c1 parse + represent (parser / AST only, before c2), c7 operators table (after c4).
+      c6 const generics. B = [x] c1 parse + represent (parser / AST only, before c2; done `r4c-1-parse`, D559-D560), c7 operators table (after c4).
       Lane B runs c1 right after R2 step 5, before R2 steps 6-7 (lead 2026-11-21, user "do what's best"): lane A
       starts c2 the moment R4a+ ends.
       C = per landed c-step: formatter + grammars + LSP (hover / completion of generic params) + manual + conformance;

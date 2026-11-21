@@ -202,6 +202,17 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      units ratio <= 4.4 already gates linearity. Unset elsewhere (= 1): no bound moves outside TSan. Evidence:
      G10 `seqloops` 1000 -> 4000 CPU 0.52 -> 4.18 s (8.0 > 6) under parallel ctest, 0.39 -> 1.52 s (3.9) alone;
      units 35004 -> 140004 (4.0). Alt: per-test TSan skips (lose coverage) or a host-load retry (masks regressions).
+559. D559 (c1): a type argument is a type, or an integer / char literal (optionally `-`) for a `const` parameter
+     (`Mat<3, -4>`); a bare name (`Mat<R, C>`) parses as a type and the checker decides later whether it names a
+     const parameter. Braced `{ expr }` const arguments wait for c6. Bounds are `+`-joined paths; no `where`.
+     `Type::args` / `Expr::type_args` are shared, null when absent, so non-generic trees pay one pointer.
+     Alt: an expression grammar for const arguments now (formatter / ambiguity work with no checker to use it).
+560. D560 (c1): the spec §11 expression rule runs as a token scan before parsing: from `<` to its matching `>`
+     only type tokens may appear (names, `::`, `,`, `&`, `mut`, `own`, `?`, `[ ]`, literals, `-` before a number
+     after `<` / `,`, `(` only where a type starts), `>>` closes two lists, `>=` / `>>=` close none; the list is
+     generic iff that `>` is followed by `(`, `.`, `::` or `{`. So `g(a < b, c > (a))` is one generic call
+     (spec-deterministic) and `a < h(a) > (a)` stays a comparison chain (E0004). No backtracking parse.
+     Alt: speculative parse + rewind (needs parser state + layout rollback).
 
 ## Steps
 ### R4a borrow engine + M2
@@ -495,3 +506,20 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   build, 72 s / 85 s, so a load-dependent flake in a test D152 did not touch); run 2 PASS 46/46 (1165 s). The D152
   tests (seqloops, loan-chain bounds) passed in both runs. Unexplained TSan stack-overflow -> hardening debt.
 - Debt collected: ROADMAP R4 "Hardening debt (R4a phase end)"; manual sign-off: ROADMAP "R4a sign-off".
+
+### c1 (branch `r4c-1-parse`; D559, D560)
+- Parser: `generic_params()` after the name of fn / struct / enum / `type` alias; `type_arguments()` after a type
+  path (not `Result` / `Slice` / `SliceMut`, which keep their fixed forms), after `new Path`, and after an
+  expression name when `type_arguments_follow()` (D560 scan) says so. `>>` splits through `close_angle`.
+- AST: `GenericParam { name, span, bounds, const_type }` on `Function` / `Structure` / `Enumeration` /
+  `TypeAlias` `generics`; `TypeArgument { type | value, span }` lists on `Type::args` / `Expr::type_args`.
+- Checker: E0901 "parsed but not checked yet" at the first generic parameter (declaration registered, then
+  poisoned, so uses stay quiet), at the first type argument (`resolve_type_shape`), at an expression with type
+  arguments (`validate_qualification`, also run on `new` targets). Never a crash; the borrow seed K7 stays E0901.
+- Formatter: no formatter code; `AngleOpen` / `AngleClose` marks give `insert<K: Hash + Eq, V>(..)`,
+  `size_of<i32>()`, `Pair<u8, i32> { .. }`. Golden `tests/formatter/generics.*.cx` (idempotent via `stable`).
+- Interface generic params: not in c1 (an `interface` declaration itself is still parse-time E0901 until c2,
+  which designs the interface AST); debt line. Grammars / editors: lane C follow-up (debt line).
+- Also in this branch: checker diagnostics show `StringView`, not `std.string.StringView` (`display()` ->
+  `display_type`, r2-5 review carry). sp6k Linux G4 `test_char_cast_ir` failure was already fixed on main by
+  4d2d544 (IR regex accepts function attributes) and the perf-gate Linux counters by the sp6k re-record.
