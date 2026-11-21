@@ -371,8 +371,9 @@ class Renderer {
         return url.substr(url.find('#') + 1);
     }
 
-    // Heading ids of a doc body that equal an item anchor on the same page become `doc-<id>`
-    // (and `](#id)` links to them follow), so a `## get` never shadows the item `get`.
+    // Heading ids of a doc body that equal an item anchor on the same page become `doc-<id>`, so a
+    // `## get` never shadows the item `get`. Links stay: `](#get)` names the item (the anchor the
+    // page owns), `](#doc-get)` the heading.
     std::string rename_headings(std::string html, std::string_view page_path) const {
         auto taken = anchors_.find(page_path);
         if (taken == anchors_.end()) {
@@ -393,15 +394,9 @@ class Renderer {
                 fresh += '-';
             }
             ids.insert(fresh);
-            for (const char* use : {"id", "href"}) {
-                const std::string from =
-                    std::string(use) + "=\"" + (use[0] == 'h' ? "#" : "") + id + "\"";
-                const std::string to =
-                    std::string(use) + "=\"" + (use[0] == 'h' ? "#" : "") + fresh + "\"";
-                for (size_t at = 0; (at = html.find(from, at)) != std::string::npos;
-                     at += to.size()) {
-                    html.replace(at, from.size(), to);
-                }
+            const std::string from = "id=\"" + id + "\"", to = "id=\"" + fresh + "\"";
+            for (size_t at = 0; (at = html.find(from, at)) != std::string::npos; at += to.size()) {
+                html.replace(at, from.size(), to);
             }
         }
         return html;
