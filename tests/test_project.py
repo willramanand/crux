@@ -407,7 +407,7 @@ class ProjectTests(unittest.TestCase):
             script.write_text('#!/bin/sh\n'+body+'\n')
             script.chmod(0o755)
             env=dict(os.environ,CRUX_INTERNAL_SYMBOLIZER=str(script))
-            if timeout_ms:
+            if timeout_ms is not None:
                 env['CRUX_INTERNAL_SYMBOLIZER_TIMEOUT_MS']=str(timeout_ms)
             start=time.monotonic()
             run=subprocess.run([str(TOOL),'symbolize',str(executable)],input=log,capture_output=True,env=env,timeout=30*SLOW)
@@ -421,6 +421,11 @@ class ProjectTests(unittest.TestCase):
         hung,seconds=fake('hang.sh','exec sleep 60',timeout_ms=500)
         self.assertEqual(hung.stdout,log)
         self.assertIn(b'timed out',hung.stderr)
+        self.assertLess(seconds,20)
+        # A 0 override clamps to 1 ms, never "no timeout" (D529): still killed, not a 60 s hang.
+        hung0,seconds=fake('hang0.sh','exec sleep 60',timeout_ms=0)
+        self.assertEqual(hung0.stdout,log)
+        self.assertIn(b'timed out',hung0.stderr)
         self.assertLess(seconds,20)
         # A failing symbolizer: raw + warning.
         failed,_=fake('fail.sh','exit 3')
