@@ -4,6 +4,7 @@
   vendor_c.py build <lib> --out DIR [--cache DIR] [--target TRIPLE] [--clang PATH] [--ar PATH]
   vendor_c.py --check <lib>|<libdir> [--cache DIR]
   vendor_c.py --check-symbols <archive> [--prefix P]
+  vendor_c.py stage <lib> --built DIR --into VENDOR_ROOT   (toolchain layout, step 6)
 
 <lib> names third_party/vendor/<lib>/ (MANIFEST + recipe.toml + license text).
 
@@ -932,6 +933,34 @@ def check(name, cache_arg=None):
     print(f"vendor_c: {manifest['name']} {manifest['version']} ok ({manifest['license']})")
 
 
+def stage(name, built, into):
+    """Toolchain layout (vendored-c.md step 6, D-C32): <into>/<lib>/ gets the built archives, ARCHIVES
+    (their link order, one file name per line: extra archives such as aws-lc-ssl before the main one),
+    DEPS (recipe `deps`, one vendored library per line) and NOTICE.txt (the pinned license text).
+    `built` is the `build --out` dir of that library. cruxc reads exactly these files (link.cpp)."""
+    directory = lib_dir(name)
+    manifest = read_manifest(directory)
+    recipe = read_recipe(directory)
+    built, dest = Path(built), Path(into) / manifest["name"]
+    main_archive = built / f"{manifest['name']}-{manifest['version']}.a"
+    archives = [built / f"{manifest['name']}-{e['name']}-{manifest['version']}.a" for e in recipe.get("archive", [])]
+    archives.append(main_archive)
+    missing = [str(p) for p in archives if not p.is_file()]
+    if missing:
+        raise Refused(f"stage {name}: not built: {', '.join(missing)}")
+    shutil.rmtree(dest, ignore_errors=True)
+    dest.mkdir(parents=True)
+    for path in archives:
+        shutil.copyfile(path, dest / path.name)
+    (dest / "ARCHIVES").write_text("".join(f"{p.name}\n" for p in archives), encoding="utf-8", newline="\n")
+    (dest / "DEPS").write_text("".join(f"{d}\n" for d in recipe.get("deps", [])), encoding="utf-8", newline="\n")
+    license_text = (directory / manifest["license_file"]).read_text(encoding="utf-8", errors="replace")
+    (dest / "NOTICE.txt").write_text(f"{manifest['name']} {manifest['version']} ({manifest['license']}), "
+                                     f"{manifest['url']}\n\n{license_text}", encoding="utf-8", newline="\n")
+    print(f"vendor_c: staged {manifest['name']} {manifest['version']} -> {dest}")
+    return dest
+
+
 def option(args, flag, default=None):
     if flag in args:
         index = args.index(flag)
@@ -986,6 +1015,12 @@ def main(argv):
             if len(args) != 2:
                 raise Refused("usage: fetch <lib> [--cache DIR] [--url URL] [--offline]")
             fetch(args[1], cache, url, offline)
+        elif args[:1] == ["stage"]:
+            built = option(args, "--built")
+            into = option(args, "--into")
+            if len(args) != 2 or not built or not into:
+                raise Refused("usage: stage <lib> --built DIR --into VENDOR_ROOT")
+            stage(args[1], built, into)
         elif args[:1] == ["build"]:
             out = option(args, "--out")
             target = option(args, "--target")

@@ -34,4 +34,27 @@ std::size_t link_response_threshold();
 // rules: backslashes literal unless they precede a quote) or ld.lld (GNU rules: backslash
 // escapes the next character).
 std::string response_file_argument(std::string_view argument);
+
+// Vendored C archives (vendored-c.md step 6, D-C32). Installed layout, written by
+// `scripts/vendor_c.py stage`: `<vendor_root>/<lib>/` holds the archives, `ARCHIVES` (their link
+// order, one file name per line), `DEPS` (vendored libraries this one calls, one per line) and
+// `NOTICE.txt`. The toolchain's vendor root is `<prefix>/lib/crux/vendor` (bin/../lib/crux/vendor).
+struct VendorLink {
+    std::vector<std::string> libs;               // closure of `needed`, link order, each once
+    std::vector<std::filesystem::path> archives; // every lib's ARCHIVES, in that order
+    std::string error;                           // non-empty: unknown lib, bad name, cycle, I/O
+};
+// `needed` = the `links = [...]` names of the used std modules (any order, duplicates allowed).
+// A library comes before every library it depends on (an archive resolves only earlier
+// references: curl before nghttp2 / c-ares / aws-lc), each archive once. Empty `needed` -> empty
+// result and no file access, so a program without vendored code links byte-identically.
+VendorLink vendor_link_inputs(const std::vector<std::string>& needed,
+                              const std::filesystem::path& vendor_root);
+// `bin/../lib/crux/vendor` for a compiler at `compiler`.
+std::filesystem::path vendor_root_for(const std::filesystem::path& compiler);
+// D-C8: writes `THIRD_PARTY_NOTICES.txt` beside `output` (each lib's NOTICE.txt under a header)
+// when `libs` is non-empty; nothing otherwise. Returns false + `error` on I/O failure.
+bool write_third_party_notices(const std::filesystem::path& output,
+                               const std::vector<std::string>& libs,
+                               const std::filesystem::path& vendor_root, std::string& error);
 } // namespace crux

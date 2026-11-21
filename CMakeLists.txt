@@ -326,6 +326,11 @@ install(FILES third_party/llvm/LICENSE.TXT DESTINATION share/licenses/crux RENAM
 # int128.a helpers built from it are embedded in cruxc and linked into every program.
 install(FILES third_party/compiler-rt/LICENSE.TXT DESTINATION share/licenses/crux RENAME LICENSE-compiler-rt.txt)
 install(FILES third_party/blake3/LICENSE_A2 DESTINATION share/licenses/crux RENAME LICENSE-BLAKE3.txt)
+# Vendored C (vendored-c.md step 6, D-C32): `scripts/vendor_c.py stage <lib> --into` this dir lays
+# out <lib>/{archives, ARCHIVES, DEPS, NOTICE.txt}; installed as lib/crux/vendor/<lib>/ (cruxc
+# looks there, link.cpp vendor_root_for). Empty / absent stage = no vendored libs shipped.
+set(CRUX_VENDOR_STAGE "${CMAKE_CURRENT_BINARY_DIR}/vendor-stage" CACHE PATH "Staged vendored C libraries")
+install(DIRECTORY "${CRUX_VENDOR_STAGE}/" DESTINATION lib/crux/vendor OPTIONAL)
 if(WIN32)
   # Every executable that runs frontend code reserves main_thread_stack_size (src/stack.hpp,
   # 8 MiB; the Windows default is 1 MiB): the depth guards of a thread not started by
@@ -598,6 +603,18 @@ if(BUILD_TESTING)
     set_tests_properties(vendor-${lib} PROPERTIES LABELS "vendor;network" TIMEOUT 600
       ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   endforeach()
+  # Vendored C step 6 slice 1 (D-C32): link inputs (closure, order, each once) + notices.
+  add_executable(crux-vendor-link-tests tests/vendor_link.cpp)
+  target_link_libraries(crux-vendor-link-tests PRIVATE crux_codegen crux_frontend)
+  target_compile_options(crux-vendor-link-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+  add_test(NAME vendor-link COMMAND crux-vendor-link-tests "${CMAKE_CURRENT_BINARY_DIR}/test-vendor-link")
+  set_tests_properties(vendor-link PROPERTIES LABELS "fast;vendor")
+  # Install tree: stage zlib-ng (built from the cache) + cmake --install a scratch prefix.
+  add_test(NAME vendor-install COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/vendor/test_vendor_install.py"
+    "${CMAKE_COMMAND}" "${CMAKE_CURRENT_BINARY_DIR}" "${CRUX_VENDOR_STAGE}" "${CMAKE_CURRENT_BINARY_DIR}/test-vendor-install"
+    "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache")
+  set_tests_properties(vendor-install PROPERTIES LABELS "vendor;network" TIMEOUT 600
+    ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   add_executable(crux-runtime-embed-tests tests/runtime_embed.cpp)
   target_link_libraries(crux-runtime-embed-tests PRIVATE crux_runtime crux_frontend)
   target_compile_options(crux-runtime-embed-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)

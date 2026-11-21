@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
+#include <fstream>
+#include <sstream>
 #include <string_view>
 
 #ifdef _WIN32
@@ -170,5 +172,140 @@ std::vector<std::string> link_command(const std::vector<std::string>& objects,
     }
     write_file(response_file, response_file_bytes(listed));
     return {arguments[0], "@" + response_file.string()};
+}
+
+namespace {
+// Library names as vendor_c.py lib_dir() accepts them: never a path, never `..`.
+bool vendor_name(std::string_view name) {
+    if (name.empty() || name.size() > 64) {
+        return false;
+    }
+    for (const char c : name) {
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) {
+            return false;
+        }
+    }
+    return name.front() != '-' && name.front() != '_';
+}
+
+// Non-empty, trimmed lines of a small text file (ARCHIVES / DEPS); false if unreadable.
+bool read_lines(const fs::path& path, std::vector<std::string>& lines) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        return false;
+    }
+    std::string line;
+    while (std::getline(in, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
+            line.pop_back();
+        }
+        if (!line.empty()) {
+            lines.push_back(line);
+        }
+    }
+    return true;
+}
+} // namespace
+
+VendorLink vendor_link_inputs(const std::vector<std::string>& needed, const fs::path& vendor_root) {
+    VendorLink result;
+    // Depth-first post-order (deps first), reversed: every library before its deps, each once.
+    // A library on the current path again = cycle.
+    enum class Mark { None, Active, Done };
+    std::vector<std::pair<std::string, Mark>> marks;
+    std::vector<std::string> post;
+    auto mark_of = [&](const std::string& name) -> Mark& {
+        for (auto& entry : marks) {
+            if (entry.first == name) {
+                return entry.second;
+            }
+        }
+        return marks.emplace_back(name, Mark::None).second;
+    };
+    auto visit = [&](auto& self, const std::string& name, std::size_t depth) -> bool {
+        if (!vendor_name(name) || depth > 64) {
+            result.error = "invalid vendored library name '" + name + "'";
+            return false;
+        }
+        if (mark_of(name) == Mark::Done) {
+            return true;
+        }
+        if (mark_of(name) == Mark::Active) {
+            result.error = "vendored library dependency cycle through '" + name + "'";
+            return false;
+        }
+        mark_of(name) = Mark::Active;
+        std::vector<std::string> deps;
+        if (!read_lines(vendor_root / name / "DEPS", deps)) {
+            result.error = "vendored library '" + name + "' is not installed under " +
+                           vendor_root.string() + " (no DEPS)";
+            return false;
+        }
+        // Reverse so the reversed post-order keeps DEPS order (curl: aws-lc, nghttp2, c-ares).
+        for (auto dep = deps.rbegin(); dep != deps.rend(); ++dep) {
+            if (!self(self, *dep, depth + 1)) {
+                return false;
+            }
+        }
+        mark_of(name) = Mark::Done;
+        post.push_back(name);
+        return true;
+    };
+    for (auto lib = needed.rbegin(); lib != needed.rend(); ++lib) {
+        if (!visit(visit, *lib, 0)) {
+            return {{}, {}, result.error};
+        }
+    }
+    result.libs.assign(post.rbegin(), post.rend());
+    for (const auto& lib : result.libs) {
+        std::vector<std::string> names;
+        if (!read_lines(vendor_root / lib / "ARCHIVES", names) || names.empty()) {
+            return {{}, {}, "vendored library '" + lib + "' lists no ARCHIVES"};
+        }
+        for (const auto& name : names) {
+            const fs::path file = vendor_root / lib / name;
+            std::error_code error;
+            if (name.find_first_of("/\\:") != std::string::npos || name == ".." ||
+                !fs::is_regular_file(file, error)) {
+                return {{}, {}, "vendored archive '" + name + "' of '" + lib + "' is missing"};
+            }
+            result.archives.push_back(file);
+        }
+    }
+    return result;
+}
+
+fs::path vendor_root_for(const fs::path& compiler) {
+    return compiler.parent_path().parent_path() / "lib" / "crux" / "vendor";
+}
+
+bool write_third_party_notices(const fs::path& output, const std::vector<std::string>& libs,
+                               const fs::path& vendor_root, std::string& error) {
+    if (libs.empty()) {
+        return true;
+    }
+    std::string text = "Third-party software linked into " + output.filename().string() +
+                       " (vendored by the Crux toolchain).\n";
+    for (const auto& lib : libs) {
+        std::ifstream in(vendor_root / lib / "NOTICE.txt", std::ios::binary);
+        if (!in) {
+            error = "vendored library '" + lib + "' has no NOTICE.txt";
+            return false;
+        }
+        std::ostringstream body;
+        body << in.rdbuf();
+        text += "\n==== " + lib + " ====\n" + body.str();
+        if (!text.empty() && text.back() != '\n') {
+            text += '\n';
+        }
+    }
+    const fs::path path = output.parent_path() / "THIRD_PARTY_NOTICES.txt";
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << text;
+    if (!out.flush()) {
+        error = "cannot write " + path.string();
+        return false;
+    }
+    return true;
 }
 } // namespace crux
