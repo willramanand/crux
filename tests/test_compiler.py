@@ -2612,6 +2612,7 @@ class CompilerTests(unittest.TestCase):
                 self.assertLessEqual(work["regions"],work["units"])
                 self.assertEqual(dense["regions"],0)
                 self.assertGreater(pools["pools"],0)
+                self.assertGreaterEqual(pools["tables"],pools["pools"]+pools["regions"])
                 self.assertLessEqual(work["tables"],4*dense["tables"])
         alone=self.forward_work(shapes.breaks(30),"memo_alone",sparse)
         before="".join(shapes.breaks(20+k).replace("fn g(",f"fn h{k}(")+" " for k in range(8))
