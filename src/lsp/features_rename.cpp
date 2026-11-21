@@ -283,7 +283,13 @@ Json Server::rename(Document& document, const Json& params) {
                        .set("newText", Json::string(name)));
     }
     flush(sites.back());
-    return document_changes ? Json::object().set("documentChanges", std::move(changes))
-                            : Json::object().set("changes", std::move(by_uri));
+    if (document_changes) {
+        auto result = Json::object();
+        result.set("documentChanges", std::move(changes));
+        return result;
+    }
+    auto result = Json::object();
+    result.set("changes", std::move(by_uri));
+    return result;
 }
 } // namespace crux::lsp
