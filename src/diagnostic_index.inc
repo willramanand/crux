@@ -122,5 +122,5 @@ static const DiagnosticCode diagnostic_codes[] = {
     {"W0706", "doc check: a `fails` case without `@fails`", 46, 1},
     {"W0707", "doc check: unknown doc tag", 47, 1},
     {"W0709", "doc check: `@since` is not a dotted version", 49, 1},
-    {"W0711", "doc check: `@example` without a ```` ```crux ```` fence (nothing runs)", 50, 1},
+    {"W0711", "doc check: `@example` without a `crux` code fence (nothing runs)", 50, 1},
 };

@@ -47,7 +47,7 @@ line saying so.
 
 `cruxc check FILE --doc-check` also checks `///` doc comments: tags against the signature (`@param`,
 `@returns`, `@fails`), unknown tags, `{@link path}` / `@see path` targets, and missing docs on `pub`
-items, and an `@example` with no ```` ```crux ```` fence after it (`W0711`: no doc-test runs). Names that
+items, and an `@example` with no `crux` code fence after it (`W0711`: no doc-test runs). Names that
 point at nothing are errors (`E0702`, `E0704`, `E0705`); the rest are warnings
 (`W07xx`), printed as `file:line:col: warning W0700: ...` after the errors. Warnings never change the
 exit code. In the std tree (source files under `--std-root DIR`) a missing doc and an unknown tag are
@@ -141,7 +141,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `W0707` | doc check: unknown doc tag | 13 |
 | `E0707` | doc check: `W0707` in a `std` module (an error there) | 13 |
 | `W0709` | doc check: `@since` is not a dotted version | 13 |
-| `W0711` | doc check: `@example` without a ```` ```crux ```` fence (nothing runs) | 13 |
+| `W0711` | doc check: `@example` without a `crux` code fence (nothing runs) | 13 |
 | `E9000` | file / tool error, or internal compiler error | 13 |
 | `E9001` | object generation failed | |
 | `E9002` | linking failed | |
