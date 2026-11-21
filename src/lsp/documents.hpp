@@ -59,6 +59,10 @@ struct Document {
     // next edit's root recheck base (D241). Once a job takes it, only the worker reads its
     // program: requests use `analysis` only at the document's current version.
     std::shared_ptr<Analysis> base;
+    // The completion / signature probes' own recheck base (R3c.7, D256): the latest reusable
+    // probe analysis. Never `base` or `analysis` (a probe consumes its base's program), and
+    // offered to the next probe only while nothing else holds it.
+    std::shared_ptr<Analysis> probe_base;
     // Outline of the last text that parsed; answers documentSymbol while the current text has
     // no syntax tree (D227).
     std::optional<Json> symbols;

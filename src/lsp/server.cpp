@@ -458,6 +458,10 @@ Json Server::stats_result(const Json&) {
     for (const auto& [reason, count] : stats.fallbacks) {
         fallbacks.set(reason, Json::number(count));
     }
+    auto probe_fallbacks = Json::object();
+    for (const auto& [reason, count] : stats.probe_fallbacks) {
+        probe_fallbacks.set(reason, Json::number(count));
+    }
     return Json::object()
         .set("finished_analyses", Json::number(stats.finished_analyses))
         .set("full_analyses", Json::number(stats.full_analyses))
@@ -474,6 +478,8 @@ Json Server::stats_result(const Json&) {
         .set("truncated_responses", Json::number(stats.truncated_responses))
         .set("probe_analyses", Json::number(stats.probe_analyses))
         .set("probe_hits", Json::number(stats.probe_hits))
+        .set("probe_rechecks", Json::number(stats.probe_rechecks))
+        .set("probe_fallbacks", std::move(probe_fallbacks))
         .set("workspace_builds", Json::number(stats.workspace_builds))
         .set("cancelled_workspace_builds", Json::number(stats.cancelled_workspace_builds))
         .set("workspace_programs", Json::number(stats.workspace_programs))

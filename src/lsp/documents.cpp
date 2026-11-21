@@ -419,6 +419,7 @@ std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& 
     auto result = std::make_shared<Analysis>();
     result->version = version;
     result->target = target.name;
+    result->index.probing = probing; // a probe recheck records into this index too (D256)
     try {
         result->source = std::make_unique<Source>(Source{path.string(), text, {}});
     } catch (const std::exception& error) {
@@ -469,11 +470,8 @@ std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& 
                 result->inputs.insert(path_key(unit->source->path));
             }
             result->units_checked = program.units.size();
-            if (!probing) {
-                result->origins = unit_origins(program, overlays); // right after the reads
-            }
+            result->origins = unit_origins(program, overlays); // right after the reads
             program.resolutions = &result->index;
-            result->index.probing = probing;
             check(program, false);
             if (syntax_failed) {
                 throw Stop{}; // an incomplete file is never borrow-checked (D227)
@@ -494,8 +492,8 @@ std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& 
         index_declarations(*result->program, 0, result->index);
     }
     // D241: a base needs every phase run over every unit (root errors allowed: checking went
-    // on past them) and its imports' origins.
-    result->reusable = !probing && result->program && !result->program->units.empty() &&
+    // on past them) and its imports' origins. A probe's serves only the next probe (D256).
+    result->reusable = result->program && !result->program->units.empty() &&
                        result->program->phases_complete &&
                        result->origins.size() + 1 == result->program->units.size();
     return result;
@@ -509,8 +507,7 @@ std::shared_ptr<Analysis> analyze(const fs::path& path, const std::string& text,
         stall_for_tests(path);
     }
     std::string rerun;
-    auto result = analyze_once(path, text, version, overlays, target, probing,
-                               probing ? nullptr : base.get(), rerun);
+    auto result = analyze_once(path, text, version, overlays, target, probing, base.get(), rerun);
     if (!result) {
         result = analyze_once(path, text, version, overlays, target, probing, nullptr, rerun);
         result->fallback = rerun;
@@ -581,6 +578,7 @@ void Server::mark_dependents_stale(const std::string& key, bool disk) {
                 // D241: a same-size write within the stamp's tick (or during the read) is
                 // invisible to the base's stamps; the event is not.
                 document.base.reset();
+                document.probe_base.reset();
             }
         }
     }
@@ -591,6 +589,7 @@ void Server::forget_bases() {
     for (auto& [key, document] : documents) {
         (void)key;
         document.base.reset();
+        document.probe_base.reset();
     }
 }
 void Server::mark_all_stale() {
@@ -606,6 +605,7 @@ void Server::refuse(Document& document, const std::string& reason) {
     document.text_changed();
     document.analysis.reset();
     document.base.reset();
+    document.probe_base.reset();
     document.symbols.reset();
     invalidate(document, true);
     show_message(1, document.uri + ": " + reason);
@@ -664,6 +664,11 @@ AnalysisJob Server::job_for(const Document& document, std::shared_ptr<const std:
     // D241: only an older version's analysis, which no request reads again.
     if (!probing && document.base && document.base->version < document.version) {
         job.base = document.base;
+    }
+    // D256: probes recheck the previous probe's program, never the edits' base; one a request
+    // still holds (an earlier miss kept by completion) is not taken from under it.
+    if (probing && document.probe_base && document.probe_base.use_count() == 1) {
+        job.base = document.probe_base;
     }
     return job;
 }
@@ -804,7 +809,24 @@ std::shared_ptr<Analysis> Server::probe(const Document& document, std::string te
     in_flight = InFlight{ticket, document.key, document.generation, true, false, job.cancel};
     ++stats.probe_analyses;
     worker.submit(std::move(job));
-    return await(ticket);
+    auto result = await(ticket);
+    if (result && result->incremental) {
+        ++stats.probe_rechecks;
+    }
+    if (result && !result->fallback.empty()) {
+        ++stats.probe_fallbacks[result->fallback];
+    }
+    // The next probe's base (D256); a base this probe consumed or broke is dropped. A job
+    // submitted before the latest disk event may have read a changed file: never a base.
+    if (auto found = documents.find(document.key); found != documents.end()) {
+        auto& slot = found->second.probe_base;
+        if (result && result->reusable && ticket > disk_event_ticket) {
+            slot = result;
+        } else if (slot && !slot->reusable) {
+            slot.reset();
+        }
+    }
+    return result;
 }
 // The next document to analyze in the background: own edits first, then dependents whose
 // debounce passed. `deadline` = when the earliest waiting dependent becomes ready.

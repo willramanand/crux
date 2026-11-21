@@ -1314,6 +1314,25 @@ class LspTests(unittest.TestCase):
             self.assertFalse({'limit','area'}&got)
         self.assertEqual(client.stop(),0)
 
+    def test_completion_probe_rechecks_match_fresh_probes(self):
+        # D256: probes after the first recheck the previous probe's root; each answer equals the
+        # one a fresh server (a full probe analysis) gives for the same text.
+        fragments=('    let r = |;','    let r = pt.|;','    let r = geo::|;','    let r = Kind.|;',
+                   '    let x: |','    let r = Crate { | };','    let r = |;')
+        chained,path=self.completion_client()
+        before=chained.result('crux/stats',{})
+        got=[sorted(i['label'] for i in self.complete(chained,path,f)['items']) for f in fragments]
+        after=chained.result('crux/stats',{})
+        self.assertGreaterEqual(after['probe_rechecks']-before['probe_rechecks'],len(fragments)-1)
+        self.assertEqual(chained.stop(),0)
+        for fragment,labels in zip(fragments,got):
+            with self.subTest(fragment=fragment):
+                fresh,_=self.completion_client()
+                self.assertEqual(sorted(i['label'] for i in self.complete(fresh,path,fragment)['items']),labels)
+                stats=fresh.result('crux/stats',{})
+                self.assertLess(stats['probe_rechecks'],stats['probe_analyses'],'the first probe is full')
+                self.assertEqual(fresh.stop(),0)
+
     def test_completion_details_docs_snippets_and_counters(self):
         client,path=self.completion_client()
         stats=client.result('crux/stats',{})
@@ -1485,6 +1504,7 @@ class LspTests(unittest.TestCase):
         self.assertGreater(stats['probe_analyses'],before['probe_analyses'])
         self.assertGreater(stats['probe_hits'],before['probe_hits'])
         self.assertLessEqual(stats['probe_hits'],stats['probe_analyses'])
+        self.assertGreater(stats['probe_rechecks'],before['probe_rechecks'],'D256: chained probes recheck')
         self.assertEqual(client.stop(),0)
 
     def test_signature_help_uses_the_documents_own_analysis_for_a_complete_call(self):

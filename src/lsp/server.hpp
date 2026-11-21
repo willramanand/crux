@@ -41,6 +41,8 @@ class Server {
         int64_t truncated_responses = 0;
         int64_t probe_analyses = 0; // completion re-analyses with the probe identifier (D207)
         int64_t probe_hits = 0;     // completions whose probe the checker recorded
+        int64_t probe_rechecks = 0; // probes that rechecked the previous probe's root (D256)
+        std::map<std::string, int64_t> probe_fallbacks; // why an offered probe base was not reused
         // Workspace index (R3c.3): finished / cancelled builds, and of the latest finished one
         // the programs built and files indexed.
         int64_t workspace_builds = 0, cancelled_workspace_builds = 0;

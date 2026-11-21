@@ -677,7 +677,15 @@ Json Server::completion(Document& document, const Json& params) {
             }
         }
         for (auto& candidate : texts) {
+            // D256: an earlier miss is let go so this probe may recheck its program; kept only
+            // if this probe did not consume it.
+            // A base the recheck rejected after committing keeps a half-rechecked program.
+            const bool offered = analyzed && analyzed->reusable;
+            const std::weak_ptr<Analysis> miss = std::exchange(analyzed, nullptr);
             auto result = probe(document, std::move(candidate)); // on the worker (D212)
+            if (auto kept = miss.lock(); kept && kept->program && (kept->reusable || !offered)) {
+                analyzed = std::move(kept);
+            }
             if (!result) {
                 continue; // failed (logged)
             }
