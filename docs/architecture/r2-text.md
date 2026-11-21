@@ -18,8 +18,8 @@ text syntax. Owned `String`, allocation and lossy replacement wait for R5 (alloc
 - Literals decode in the lexer (bounded: at most one scalar + one escape), so the checker never re-parses
   them. `'x'` -> `Expr::Integer` with `literal = Char`, `b'x'` -> `Expr::Integer` with `literal = Byte`
   (type `u8`). No new `Expr` kind: borrow analysis (lane A) and lowering see an ordinary constant.
-- `c as <integer>` = `c as u32` then the normal checked integer cast; `as u32` / `as i64` / `as u64` emit no
-  instruction (same width or zext). `x as char` is rejected: `char.from_u32(x): char?` is the one checked
+- `c as <integer>` = `c as u32` then the normal checked integer cast; `as u32` emits no instruction (same
+  width); `as i64` / `as u64` emit one `zext`. `x as char` is rejected: `char.from_u32(x): char?` is the one checked
   entry (constant out of range = E0501; run time -> `null`). It is a `Cast` node with an optional target, so
   no new node kind either.
 - `StringView` (step 3) = `{ptr, len}` like `Slice<u8>` with a UTF-8 invariant; literals are static data.
@@ -31,7 +31,7 @@ text syntax. Owned `String`, allocation and lossy replacement wait for R5 (alloc
 
 | Area | Files |
 | --- | --- |
-| Lexer char / byte literals | `src/parser.cpp` (`lex`, primary), `src/source.cpp` (`decode_char`), `src/crux.hpp` (`Token::Char`, `Expr::literal`) |
+| Lexer char / byte literals (`'` / `b'` always start one) | `src/parser.cpp` (`lex`, primary), `src/source.cpp` (`decode_char`), `src/crux.hpp` (`Token::Char`, `Expr::literal`) |
 | `char` type predicates | `src/source.cpp` (`Type::bits`), `src/crux.hpp` (`Type::character`) |
 | Checker | `src/checker.cpp` (Integer literal, `hint`, Binary compare / reject, Cast, `char.from_u32`) |
 | Lowering | `src/lowering/expressions.cpp` (`Backend::cast`, optional `into`) |
@@ -49,7 +49,7 @@ text syntax. Owned `String`, allocation and lossy replacement wait for R5 (alloc
   typed without import, `StringView` name needs import (ROADMAP line). Check: IR = one private constant +
   `{ptr, len}`, run tests, E0901 removed for text expressions.
 - [ ] 4 `stdlib/` package `std` + `std::string::utf8` in Crux: `validate`, `decode_next(Slice<u8>, usize):
-  ?Decoded` (yields `char`), `encode(char, SliceMut<u8>)`, `scalar_count`. Check: oracle vectors (shared JSON ->
+  Decoded?` (yields `char`), `encode(char, SliceMut<u8>)`, `scalar_count`. Check: oracle vectors (shared JSON ->
   generated Crux fixtures), O0/O2, Windows + Linux.
 - [ ] 5 minimal `unsafe fn` + one reviewed retype primitive -> `utf8::view(Slice<u8>): StringView fails
   Utf8Error`. Check: safe callers cannot retype; unsafe call outside `unsafe` = diagnostic.
@@ -90,8 +90,8 @@ fuzz seeds, security audit.
 
 ## Implementation notes
 
-- 1: `'` starts a char literal only when a closing `'` follows the scalar / escape (no lifetimes in Crux, so
-  `'` has no other use). The token text stays the source spelling (formatter prints it verbatim); the parser
+- 1: `'` (and `b'`) always starts a char literal (no lifetimes in Crux, so `'` has no other use);
+  `scan_char_literal` reports E0008 when no closing `'` follows the scalar / escape. The token text stays the source spelling (formatter prints it verbatim); the parser
   turns it into `Expr::Integer` with decimal `text` and `literal`. `scan_char_literal` (source.cpp) is
   shared by both, so validation lives in one place. `Type::bits("char") = 32`, `integer()` false: IR `i32`,
   layout 4 bytes, compares unsigned. `char.from_u32` is intercepted by spelling in the checker (`hint`,
