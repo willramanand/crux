@@ -80,7 +80,7 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
 5. [x] (done D281; `live` spans + D279 action -> step 6) Borrow seam (D260): `borrow_facts.hpp`, hooks in borrowing.cpp, E0201 / E0203 `moved here` note.
    Coordinate with lane A (sp6 branch must add the same hooks; contract test `test_borrow_facts` in
    borrow-harness). Tests: facts for move + shared / exclusive loan, note on E0201. Reviewer high (borrow code).
-6. [S] Ownership in editor (D261): move inlay hints + setting, loan-region documentHighlight, related info
+6. [x] (done D282 / D283; D279 `&` action stays out: no mechanical case) Ownership in editor (D261): move inlay hints + setting, loan-region documentHighlight, related info
    already mapped (check both notes reach `relatedInformation`). Tests in test_lsp.py.
 7. [S] Run / test (D265) + polish pass (D268) + R3d phase end: code lens VS Code, Zed runnables + tasks; checklist
    fixes; version bump (0.3.19, extensions 0.4.0), docs, sign-off checklist in ROADMAP, phase-end gates.
@@ -183,6 +183,19 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
      `LoanFact.live` stays empty until step 6 fills it for documentHighlight. The whole-local move site
      lives in `Local::move_site` (`MoveSite`, == always true: state equality / fixpoints unchanged); a join
      keeps either side's site. Note text "moved here" (field moves keep "field moved here"). User review.
+282. D282 (R3d.6): `LoanFact.live` = the reads of a holder that keep the loan live, not a flow region. New
+     hook (8) `record_loan_use(source, loan.span, loan.mut, e.span)` in the `Expr::Name` read of
+     borrowing.cpp: every loan in the read local's `references[].permits` (reborrows keep the origin
+     loan). Raw `BorrowFacts::uses` are folded into `loans[].live` (sorted, unique) by `dedupe_borrow_facts`.
+     Not live: writes through a holder (`*w = ..` is a place, no Name read), reads through a member path
+     that never evaluates the Name. The LSP keeps the facts of the last full borrow check in
+     `Analysis::facts` (probes skip the check, a syntax error stops before it: no facts, no hints). User review.
+283. D283 (R3d.6): editor surface. Hint `moved` (no kind, padded left, tooltip "`x` moves here: later uses
+     are errors") at the end of each moved value, setting `crux.inlayHints.moves` default on. Loan region =
+     `documentHighlight` with the cursor on the `&` / `&mut` characters of a borrow (the operand keeps the
+     symbol highlight; implicit argument borrows have no `&` and no region): the borrow + `live` spans,
+     kind Read for `&`, Write for `&mut`. Both notes ("moved here", "field moved here") already reach
+     `relatedInformation` (test). D279 action stays unbuilt. User review.
 
 ## Notes (filled per step)
 ### R3d.1 slice 1 latency (D259, D270, D271)
@@ -233,3 +246,8 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
 - **Hook points sp6 must keep** (borrowing.cpp; `FactsTests.test_hooks_stay_in_the_engine` pins the text): (1) `#include "borrow_facts.hpp"`; (2) `check_borrows(.., BorrowFacts* facts)` + its `Sink` guard; (3) `record_move(source, e.span, e.args[0]->span);` in `Expr::Move` whole-local branch, next to `move_site = {e.span}`; (4) the same call in `move_field` before the moved-field insert; (5) `record_loan(source, loan.span, loan.mut);` in `add_loan`; (6) `Local::move_site` + the `join_local` keep-either-side line; (7) `fail_local_moved` at both whole-local E0201 / E0203 sites (`require_ready`, `place_paths` Name). A sparse engine that reports moves / loans itself calls (3)-(5) at its own points; `test_facts_same_under_sparse_crosscheck` compares facts with the shadow on.
 - borrow_diff fast vs `C:\repos\tmp\r4ap\sp6base`: 2175 bodies, hard 0, units differ 0, soft 105 = all `related [] -> [moved here]` (the new note; no verdict / code / span change).
 - Left to step 6: `LoanFact.live`, LSP consumers (inlay hints, documentHighlight), D279 `&` action (needs a user call: a later read-only use of a moved value is not equivalent to borrowing at the move).
+### R3d.6 ownership in editor (D282, D283)
+- Review carry first: `Server::new_site` picks the token that holds the offset (hover on `new` right after `(`; test `test_systems_hover_new_right_after_a_token`, fails on the step-5 binary); `check_borrows` Sink restores the previous thread-local sink.
+- Hook (8) for sp6, pinned by `FactsTests.test_hooks_stay_in_the_engine`: `record_loan_use(source, loan.span, loan.mut, e.span)` where a local is read (`Expr::Name`), once per loan in `references[].permits`. A sparse engine reports holder reads at its own read points (same calls (3)-(5) rule). `test_move_and_loan_facts` pins `&n` live = 1.
+- LSP: `Analysis::facts` (both `check_borrows` calls in documents.cpp, root-only recheck too); `features_hints.cpp` move hints; `features_workspace.cpp` `Server::loan_region` (called first in `document_highlight`); VS Code `crux.inlayHints.moves` (package.json, extension.ts), Zed README, docs/LSP.md. Tests: `test_move_inlay_hints_and_setting`, `test_loan_region_highlight`, `test_moved_here_notes_reach_related_information`.
+- D279 `&` action: kept in debt (no mechanical case; the diagnostic sits on the later use, replacing the earlier `move x` by `&x` is a semantic change).
