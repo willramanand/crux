@@ -152,6 +152,9 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
         [x] T1.16b slice 2 (C bench 8b, D346): rename builtin names + `changes` fallback + cap / outside-folder
         tests; E0311 / E0006 quick fixes; workspace backoff kept across changes (editor-tooling-r3.md
         `### C bench 8`)
+        [x] T1.16c (C batch 9, D347): LSP publishes open-file doc checks as warnings; E0311 trailing
+        comment + test-helper capability merge (8b carry); doc-check tests (enum alias `@fails`,
+        `@target`-dropped links, D335 anchors); running-prewarm preemption test
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
       (frontend time reported, its target moves to P2)
 - Moved out (user 2026-11-18 reorder): old P1d borrow-checker scaling -> R4 CFG worklist; old P1d frontend
