@@ -126,3 +126,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | explain: no embedded chapter text, no `cruxc explain`, codeDescription not gated on client codeDescriptionSupport, diagnostic_hover scans all diagnostics + stats the manual dir per hover | src/diagnostic_index.cpp, src/lsp/diagnostics.cpp | R3d.2
 - [ ] lsp | cancelled-probe test has no failing-on-old symptom (invariant only); PROBE_STALL hold is timing based (sleep 0.4 s inside 1.5 s hold) | tests/test_lsp.py | R3d.2
 - [ ] check | D267 partial: only example pins (four partial expectations); `cruxc doc` JSON schema_version stays 1.0 (not a check report) | tests/test_compiler.py | R3d.2
+- [ ] lsp | typeDefinition parses the type out of hover detail text (no Type on SymbolReference); aliases / variants / generic args beyond the first struct or enum give no result | src/lsp/features_navigation.cpp detail_type | R3d.7
+- [ ] lsp | E0102 `as` fix only for a whole primary expression; binary operands, literals with suffix, `?` / reference targets get none | src/lsp/features_actions.cpp E0102 | R3d.7
+- [ ] lsp | E0101 fix is client command `editor.action.rename` without arguments (VS Code only; renames the symbol under the cursor); E0110 import offers only an exact path match, no alias; E0108 stub only for scalar / bool / optional results | src/lsp/features_actions.cpp | R3d.7
+- [ ] lsp | D279 E0201 / E0203 borrow-instead-of-move action not built (no mechanical case) | src/lsp/features_actions.cpp | R3d.5

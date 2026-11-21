@@ -2914,7 +2914,8 @@ class LspTests(unittest.TestCase):
             'range':{'start':position(text,0,False),'end':position(text,len(text),False)},
             'context':{'diagnostics':[]}})
         for action in got: self.assertEqual(action['kind'],'quickfix')
-        return {a['title']:a['edit']['documentChanges'] for a in got}
+        # A client-command fix (D278) has no edit: its command stands in.
+        return {a['title']:a['edit']['documentChanges'] if 'edit' in a else a['command'] for a in got}
 
     def applied(self,text,change):
         """`text` with one documentChanges entry's edits applied (UTF-16 = ASCII here)."""
@@ -3036,6 +3037,125 @@ class LspTests(unittest.TestCase):
         self.assertIn('fn pick(first: &i32, second: &i32): &i32 from first {',fixed)
         self.assertEqual(self.recheck(client,main,fixed,2),[])
         self.assertEqual(self.actions(client,main,fixed),{})
+        self.assertEqual(client.stop(),0)
+
+    def test_code_action_makes_pub_in_a_nested_module(self):
+        # Review carry (D277): the E0111 module match accepts the `::` spelling of `a::b`.
+        project=self.root/'nest'
+        subprocess.run([str(TOOL),'new',str(project)],check=True,capture_output=True,timeout=60)
+        inner=project/'src/a/b.cx'; main=project/'src/main.cx'
+        inner.parent.mkdir(parents=True)
+        inner_text='module a::b;\n\npub fn visible(): i32 {\n    return 1;\n}\n\nfn hidden(): i32 {\n    return 2;\n}\n'
+        text='module main;\nimport a::b;\n\nfn main(): i32 {\n    return b::hidden() + b::visible();\n}\n'
+        inner.write_text(inner_text); main.write_text(text)
+        client=self.client(folders=[self.root])
+        client.open(main,text)
+        client.open(inner,inner_text,version=3)
+        self.assertEqual([d['message'] for d in client.diagnostics(main)['diagnostics']],
+                         ["function 'b::hidden' is private to module a::b"])
+        got=self.actions(client,main,text)
+        self.assertEqual(list(got),["Make 'hidden' public"])
+        made=self.applied(inner_text,got["Make 'hidden' public"][0])
+        self.assertIn('\npub fn hidden(): i32 {',made)
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(inner),'version':4},
+                                                'contentChanges':[{'text':made}]})
+        self.assertEqual(self.recheck(client,main,text,2),[])
+        self.assertEqual(client.stop(),0)
+
+    def test_code_action_return_stub(self):
+        # D278: a zero-value `return` before the closing brace; no action for a type with no zero.
+        for i,(result,value) in enumerate((('i32','0'),('f64','0.0'),('bool','false'),('i32?','null'))):
+            with self.subTest(result=result):
+                text=f'module main;\n\nfn half(x: i32): {result} {{\n    let y = x;\n}}\n\nfn main(): i32 {{\n    return 0;\n}}\n'
+                main=self.write(f'r{i}/main.cx',text)
+                client=self.client()
+                client.open(main,text)
+                self.assertEqual([d['code'] for d in client.diagnostics(main)['diagnostics']],['E0108'])
+                got=self.actions(client,main,text)
+                title=f"Add a 'return {value};' stub"
+                self.assertEqual(list(got),[title])
+                fixed=self.applied(text,got[title][0])
+                self.assertIn(f'    let y = x;\n    return {value};\n}}',fixed)
+                self.assertEqual(self.recheck(client,main,fixed,2),[])
+                self.assertEqual(client.stop(),0)
+        text='module main;\n\nstruct Box {\n    n: i32;\n}\n\nfn make(): Box {\n    let y = 1;\n}\n\nfn main(): i32 {\n    return 0;\n}\n'
+        main=self.write('rs/main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual([d['code'] for d in client.diagnostics(main)['diagnostics']],['E0108'])
+        self.assertEqual(self.actions(client,main,text),{})
+        self.assertEqual(client.stop(),0)
+
+    def test_code_action_duplicate_name_starts_rename(self):
+        text='module main;\n\nfn main(): i32 {\n    let total = 1;\n    let total = 2;\n    return total;\n}\n'
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual([d['code'] for d in client.diagnostics(main)['diagnostics']],['E0101'])
+        got=self.actions(client,main,text)
+        self.assertEqual(got,{'Rename the duplicate name':{'title':'Rename the duplicate name',
+                                                           'command':'editor.action.rename'}})
+        self.assertEqual(client.stop(),0)
+
+    def test_code_action_imports_module_for_unknown_alias(self):
+        app,library,files=self.packages()
+        main=app/'src/main.cx'
+        text='module main;\nimport shared;\n\nfn main(): i32 {\n    return helper::twice() + shared::answer();\n}\n'
+        main.write_text(text)
+        client=self.client(folders=[self.root])
+        client.open(main,text)
+        self.assertEqual([d['code'] for d in client.diagnostics(main)['diagnostics']],['E0110'])
+        got=self.actions(client,main,text)
+        self.assertEqual(list(got),['Import helper'])
+        fixed=self.applied(text,got['Import helper'][0])
+        self.assertEqual(fixed.split('\n')[:3],['module main;','import shared;','import helper;'])
+        self.assertEqual(self.recheck(client,main,fixed,2),[])
+        self.assertEqual(client.stop(),0)
+
+    def test_code_action_numeric_conversion(self):
+        text=('module main;\n\nfn main(): i32 {\n    let wide: i64 = 7;\n    let a: i32 = wide;\n'
+              '    let b: i32 = wide + 1;\n    return a + b;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        # A function stops at its first error: fix `a`, then `b` shows up.
+        self.assertEqual([d['code'] for d in client.diagnostics(main)['diagnostics']],['E0102'])
+        got=self.actions(client,main,text)
+        self.assertEqual(list(got),["Convert to i32 with 'as'"])
+        fixed=self.applied(text,got["Convert to i32 with 'as'"][0])
+        self.assertIn('    let a: i32 = wide as i32;',fixed)
+        self.assertEqual([d['code'] for d in self.recheck(client,main,fixed,2)],['E0102'])
+        # A binary operand is not the whole expression: no action (decide-later, D278).
+        self.assertEqual(self.actions(client,main,fixed),{})
+        self.assertEqual(client.stop(),0)
+
+    # ----- typeDefinition (R3d.3, D278) -----
+    def test_type_definition(self):
+        text=('module main;\n\nstruct Point {\n    x: i32;\n}\n\nenum Shape {\n    dot,\n}\n\n'
+              'fn make(): Point {\n    return { x: 1 };\n}\n\n'
+              'fn pick(shape: &Shape, count: i32): i32 {\n    return count;\n}\n\n'
+              'fn main(): i32 {\n    let p = make();\n    let s: Shape = .dot;\n    let n = pick(&s, p.x);\n    return n;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        self.assertTrue(client.capabilities['typeDefinitionProvider'])
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        def target(needle,occurrence=0):
+            index=-1
+            for _ in range(occurrence+1): index=text.index(needle,index+1)
+            got=client.result('textDocument/typeDefinition',{'textDocument':{'uri':uri(main)},
+                                                             'position':position(text,index,False)})
+            if not got: return None
+            got=got[0] if isinstance(got,list) else got
+            return got['range']['start']['line']
+        point=text[:text.index('struct Point')].count('\n')
+        shape=text[:text.index('enum Shape')].count('\n')
+        self.assertEqual(target('p = make',0),point)        # a local of struct type
+        self.assertEqual(target('make()',1),point)          # a function: its result type
+        self.assertEqual(target('shape: &Shape'),shape)     # a parameter through a reference
+        self.assertEqual(target('s: Shape'),shape)
+        self.assertEqual(target('x: i32'),None)             # a field of a builtin type
+        self.assertEqual(target('Point {\n    x'),point)     # a type name goes to its own declaration
         self.assertEqual(client.stop(),0)
 
     # ----- auto-import completion (R3c.6, D254) -----

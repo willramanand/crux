@@ -5,7 +5,8 @@
 //   - E0100 import the pub symbol, one action per workspace candidate;
 //   - E0104 `let` -> `var` on the binding the immutable place names;
 //   - E0204 `from NAME` on an ambiguous returned borrow, one action per borrowed input;
-//   - E0111 make the private declaration `pub` (only inside the workspace roots / open files).
+//   - E0111 make the private declaration `pub` (only inside the workspace roots / open files);
+//   - E0108 `return` stub, E0101 start rename, E0110 import the module, E0102 numeric `as` (D278).
 #include "server.hpp"
 #include "workspace.hpp"
 
@@ -194,6 +195,15 @@ Json Server::code_actions(Document& document, const Json& params) {
         }
         actions.push(std::move(item));
     };
+    // A quick fix that is a client command (no edit).
+    const auto action_command = [&](std::string title, std::string command) {
+        actions.push(Json::object()
+                         .set("title", Json::string(title))
+                         .set("kind", Json::string("quickfix"))
+                         .set("command", Json::object()
+                                             .set("title", Json::string(std::move(title)))
+                                             .set("command", Json::string(std::move(command)))));
+    };
     for (const auto& diagnostic : source.diagnostics) {
         if (diagnostic.location && path_key(diagnostic.location->file) != path_key(source.path)) {
             continue; // another module's error: its own document offers the fix
@@ -362,6 +372,133 @@ Json Server::code_actions(Document& document, const Json& params) {
                                    found->declaration.end - found->declaration.start) +
                        "' mutable (var)",
                    source.path, text, {{Span{at - 3, at}, "var"}}, true);
+        } else if (diagnostic.code == "E0108" && root) {
+            // D278: a `return` stub of the result type's zero value before the body's `}`; types
+            // with no obvious zero get no action.
+            for (const auto& function : root->module.functions) {
+                if (function.span.start != span.start || function.span.end != span.end ||
+                    !function.body) {
+                    continue;
+                }
+                const auto& result = function.result;
+                std::string value;
+                if (result.form == Type::Optional) {
+                    value = "null";
+                } else if (result.form == Type::Named && result.integer()) {
+                    value = "0";
+                } else if (result.form == Type::Named && result.floating()) {
+                    value = "0.0";
+                } else if (result.form == Type::Named && result.name == "bool") {
+                    value = "false";
+                }
+                auto close = std::min(function.body->span.end, text.size());
+                while (close > 0 && std::isspace(static_cast<unsigned char>(text[close - 1]))) {
+                    --close;
+                }
+                if (value.empty() || close == 0 || text[close - 1] != '}') {
+                    break;
+                }
+                --close; // the `}`
+                auto line = close;
+                while (line > 0 && (text[line - 1] == ' ' || text[line - 1] == '\t')) {
+                    --line;
+                }
+                const bool own_line = line == 0 || text[line - 1] == '\n';
+                const auto stub = "return " + value + ";";
+                if (own_line) {
+                    action("Add a 'return " + value + ";' stub", source.path, text,
+                           {{Span{line, line}, line_indent(text, close) + "    " + stub + "\n"}},
+                           true);
+                } else {
+                    action("Add a 'return " + value + ";' stub", source.path, text,
+                           {{Span{close, close}, stub + " "}}, true);
+                }
+                break;
+            }
+        } else if (diagnostic.code == "E0101" &&
+                   message.starts_with("duplicate name in the same block")) {
+            // D278: the fix is a choice of name, so the action starts the editor's rename on the
+            // binding (`editor.action.rename`, a client command; no `executeCommand` here, D265).
+            action_command("Rename the duplicate name", "editor.action.rename");
+        } else if (diagnostic.code == "E0110") {
+            // D278: import the module the workspace knows under the written path.
+            std::optional<std::string> written;
+            for (const auto* prefix :
+                 {"unknown module alias ", "unknown or unimported module path "}) {
+                if ((written = quoted_after(message, prefix))) {
+                    break;
+                }
+            }
+            const auto index = current_workspace();
+            if (!written || written->empty() || !index || !root) {
+                continue;
+            }
+            for (size_t dot = written->find('.'); dot != std::string::npos;
+                 dot = written->find('.', dot + 2)) {
+                written->replace(dot, 1, "::");
+            }
+            std::set<std::string> paths;
+            for (const auto& symbol : index->symbols) {
+                if (symbol.module.empty() || symbol.module == root->module.name) {
+                    continue;
+                }
+                const auto path = import_module_path(symbol.module, symbol.package_entry);
+                if (path && *path == *written) {
+                    paths.insert(*path);
+                }
+            }
+            const auto place = import_insertion(text, analysis->imports);
+            for (const auto& path : paths) {
+                action("Import " + path, source.path, text,
+                       {{Span{place.at, place.at}, place.line("import " + path + ';')}},
+                       paths.size() == 1);
+            }
+        } else if (diagnostic.code == "E0102" && message.starts_with("expected ") &&
+                   message.ends_with("; use an explicit checked 'as' conversion")) {
+            // D278: a numeric mismatch gets the conversion the message asks for.
+            const auto found = message.find(", found ");
+            const auto target =
+                found == std::string::npos ? std::string() : message.substr(9, found - 9);
+            if (!plain_identifier(target) || span.end > text.size() || span.end <= span.start) {
+                continue;
+            }
+            // Mechanical only for a whole primary expression (a name, member path or call) that
+            // is the entire right-hand side / argument: a binary operand's span covers just the
+            // operand, so `as` there would change the arithmetic.
+            const auto written = text.substr(span.start, span.end - span.start);
+            int depth = 0;
+            bool primary = identifier_char(written.front());
+            for (const char c : written) {
+                depth += (c == '(' || c == '[') - (c == ')' || c == ']');
+                primary = primary && depth >= 0 &&
+                          (identifier_char(c) ||
+                           std::string_view(".()[], ").find(c) != std::string_view::npos);
+            }
+            primary =
+                primary && depth == 0 &&
+                (identifier_char(written.back()) || written.back() == ')' || written.back() == ']');
+            auto before = span.start;
+            while (before > 0 && std::isspace(static_cast<unsigned char>(text[before - 1]))) {
+                --before;
+            }
+            auto after = span.end;
+            while (after < text.size() && std::isspace(static_cast<unsigned char>(text[after]))) {
+                ++after;
+            }
+            const bool opens =
+                before > 0 &&
+                (std::string_view("=(,[:").find(text[before - 1]) != std::string_view::npos ||
+                 (before >= 6 && text.compare(before - 6, 6, "return") == 0));
+            const bool closes = after < text.size() && std::string_view(";,)]}").find(
+                                                           text[after]) != std::string_view::npos;
+            const bool compared =
+                before > 1 && text[before - 1] == '=' &&
+                std::string_view("=!<>").find(text[before - 2]) != std::string_view::npos;
+            if (!primary || !opens || !closes || compared) {
+                continue;
+            }
+            action("Convert to " + target + " with 'as'", source.path, text,
+                   {{Span{span.end, span.end}, " as " + target}}, true);
         } else if (diagnostic.code == "E0111") {
             const auto private_to = message.find(" is private to module ");
             if (private_to == std::string::npos) {

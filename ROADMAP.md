@@ -252,6 +252,7 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
     - [x] step 1 slice 2 latency: probes trust disk until an event + move refs (D272); signature `--check` pass, completion p95 miss = full probes only (D273)
     - [x] step 2 slice 1 error codes: `crux explain`, generated index + sync test, codeDescription + hover, `checks.types = partial` / schema 1.1 (D274, D275, D267)
     - [x] step 2 slice 2: diagnostics `pkg::mod::Name` spelling (D266, D276, D277) + slice 1 review carry (href anchor, cached manual dir)
+    - [x] step 3 quick fixes (E0108 stub, E0101 rename, E0110 import, E0102 `as`) + `textDocument/typeDefinition` (D278); E0201 / E0203 `&` action has no mechanical case (D279)
     - Ownership visible: move-site inlay markers, loan-region highlight for the reference under the cursor, borrow
       errors with the conflicting loan as related info + "why" notes
     - Systems hover: struct size / align / padding, const values, active `@target` branch, allocation sites

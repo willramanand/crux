@@ -70,7 +70,7 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
 2. [x] (slice 1 done: explain, index, codeDescription, hover, `partial`; slice 2 done: D266 `::`, D276, D277) Error codes (D263, D264) + D266 + D267: `crux explain`, generated index + sync test, codeDescription,
    diagnostic hover; diagnostics `::` spelling (update goldens, reason in commit); `partial` check value.
    Tests: explain E0202 / unknown code, LSP codeDescription present, JSON `partial` after recovered syntax error.
-3. [S] Quick fixes + type definition: actions for E0108 (insert `return` stub), E0201 / E0203 borrow instead of
+3. [x] (done D278 / D279: E0201 / E0203 action has no mechanical case) Quick fixes + type definition: actions for E0108 (insert `return` stub), E0201 / E0203 borrow instead of
    move (insert `&` only when mechanical: the moving use is an argument whose callee parameter type is `&T` /
    `&mut T` of the moved value's type `T`; any other move site -> no action, decide-later note), E0101 (rename
    duplicate, triggers rename), E0110 (add import), E0102 literal width mismatch (cast suffix) - only where the
@@ -153,6 +153,21 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
      (`lib::Point.create`, source spelling, not hover's `lib::Point::create`); a run equal to a module
      -> all `::`; `alias.X` (import alias) -> `alias::X`. Loader-phase (E0110 / E0112) text unchanged.
 
+278. D278 (R3d.3): quick fixes beyond the plan text: E0108 `return` stub (zero value of an integer / float /
+     `bool` / optional result, inserted before the body's `}`; no action for other result types), E0101 =
+     client command `editor.action.rename` (no edit, D265: no `executeCommand` runner; Zed shows it but
+     cannot run it), E0110 `import X;` when a workspace module spells exactly the written path, E0102
+     numeric mismatch -> `as T` after a whole primary expression (name / member / call) that is the entire
+     right-hand side or argument. A binary operand gets no action (its span is the operand only, `as` there
+     changes the arithmetic). `typeDefinition`: the first struct / enum named in the value's type (through
+     `&`, `own`, `?`, `Result`) from the hover detail; a type name goes to its own declaration; builtins none.
+279. D279 (R3d.3): E0201 / E0203 "borrow instead of move" has NO mechanical case, so no action: a `move x`
+     argument to a `&T` parameter is a type error (E0102) before ownership runs (`expected &(T), found own
+     (T)`), and the diagnostic sits on the later use, not the move. The plan's condition cannot hold. Needs the
+     step-5 `moved here` note to find the move site; then "replace `move x` by `&x`" where the callee takes
+     `&T` is never reached either. Decide later: offer `&x` at a later use (read-only use of a moved value)
+     is not equivalent. User review.
+
 ## Notes (filled per step)
 ### R3d.1 slice 1 latency (D259, D270, D271)
 - Probes skip `check_borrows` (full + recheck path, `src/lsp/documents.cpp`). Probe recheck sets
@@ -190,3 +205,6 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
 - LSP: `diagnostics.cpp` `codeDescription` + `Server::diagnostic_hover`, merged into `hover` (features_navigation.cpp). Test `test_diagnostic_code_description_and_hover_explain`; `test_hover_after_a_semantic_error` now expects the E0100 explain text on an unresolved name (new feature, was None).
 - D267: `main.cpp` sets `checks.types = partial` when syntax recovered and types passed; diagnostics JSON `schema_version` 1.1 (schema accepts 1.0 + 1.1, enum gains `partial`); four test_compiler pins not_run -> partial, test_project pins compiler report 1.1.
 - Slice 2 (D266, D276, D277): review carry first: `manual_link` (diagnostic_index) picks the href (chapter file without a fragment when the chapter shows the code under no section; E0005 had `02-toolchain.md#code-index`), ctest `diagnostic-index-links`; `Server::manual_uri` caches the manual dir per parent directory (hover no longer stats per move); test_explain pins the generator's section / anchor / slug pick. Then `spell_item_paths` (checker.cpp) at the checker + borrow merges; `user_text` accepts `p_<id>::`. Pins changed only by the spelling: test_project `test_diagnostics_spell_packages_by_name` (3), test_lsp vortex dependency + own-package (3). New `test_diagnostics_spell_item_paths_with_colons` (dependency type, own type, alias, text + JSON).
+### R3d.3 quick fixes + typeDefinition (D278, D279)
+- Review carry first: `spell_item_paths` (checker.cpp) builds `ItemPaths` lazily, on the first diagnostic text with a dotted run (it copied every item name per merge run); new `test_code_action_makes_pub_in_a_nested_module` (E0111 on `a::b`).
+- `features_actions.cpp`: E0108 / E0101 / E0110 / E0102 branches + `action_command` (a command-only quick fix). `features_navigation.cpp` `Server::type_definition` (capability `typeDefinitionProvider`, request in `server.cpp`): reads the type out of the hover `detail`, looks the struct / enum up by `display_name(key)`, resolves with `resolve_type_reference`. Tests: `test_code_action_return_stub` / `_duplicate_name_starts_rename` / `_imports_module_for_unknown_alias` / `_numeric_conversion` / `_makes_pub_in_a_nested_module`, `test_type_definition`.

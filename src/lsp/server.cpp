@@ -123,6 +123,7 @@ Json Server::initialize(const Json& params) {
             .set("textDocumentSync", std::move(sync))
             .set("hoverProvider", Json::boolean(true))
             .set("definitionProvider", Json::boolean(true))
+            .set("typeDefinitionProvider", Json::boolean(true))
             .set("completionProvider",
                  Json::object()
                      .set("triggerCharacters",
@@ -312,6 +313,13 @@ const std::vector<Server::RequestSpec>& Server::request_table() {
          .document_handler =
              [](Server& server, Document& document, const Json& params) {
                  return server.definition(document, params);
+             }},
+        {.method = "textDocument/typeDefinition",
+         .params = ParamShape::Position,
+         .answers_refused = true,
+         .document_handler =
+             [](Server& server, Document& document, const Json& params) {
+                 return server.type_definition(document, params);
              }},
         {.method = "textDocument/completion",
          .params = ParamShape::Position,

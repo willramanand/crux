@@ -144,4 +144,110 @@ Json Server::definition(Document& document, const Json& params) {
     where.bytes = found->declaration;
     return location(*analysis, where);
 }
+namespace {
+bool type_word_char(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == ':';
+}
+// The spelled type of a hover detail: `let x: T`, `Struct.field: T`, `const N: T`, or the result
+// of `fn f(...): T`; empty when there is none (a void function, a name that is no value).
+std::string detail_type(const SymbolReference& found) {
+    auto line = found.detail.substr(found.detail.rfind('\n') + 1);
+    switch (found.kind) {
+    case SymbolReference::Local:
+    case SymbolReference::Field:
+    case SymbolReference::Constant: {
+        const auto colon = line.find(": ");
+        return colon == std::string::npos ? std::string() : line.substr(colon + 2);
+    }
+    case SymbolReference::Function:
+    case SymbolReference::Method: {
+        const auto open = line.find('(');
+        if (open == std::string::npos) {
+            return {};
+        }
+        size_t depth = 0, at = open;
+        for (; at < line.size(); ++at) {
+            depth += line[at] == '(';
+            depth -= line[at] == ')';
+            if (depth == 0) {
+                break;
+            }
+        }
+        const auto rest = line.substr(std::min(at + 1, line.size()));
+        return rest.starts_with(": ") ? rest.substr(2) : std::string();
+    }
+    default:
+        return {};
+    }
+}
+} // namespace
+// D278: the declaration of the structure / enumeration a value's type names (the first one inside
+// a reference, owner, optional or `Result`); a type name itself goes to its own declaration.
+Json Server::type_definition(Document& document, const Json& params) {
+    auto* analysis = current(document);
+    if (!analysis || !analysis->program) {
+        return {};
+    }
+    const LineIndex lines(analysis->source->text);
+    const auto offset = lines.offset(params.get("position"), utf8);
+    if (!offset) {
+        return {};
+    }
+    auto found = resolve_at(*analysis, *offset);
+    if (!found) {
+        return {};
+    }
+    Location where;
+    if (found->kind == SymbolReference::Structure || found->kind == SymbolReference::Enumeration ||
+        found->kind == SymbolReference::Alias) {
+        where.file = found->target;
+        where.bytes = found->declaration;
+        return found->target.empty() ? Json() : location(*analysis, where);
+    }
+    const auto type = detail_type(*found);
+    auto& program = *analysis->program;
+    if (type.empty() || !program.structures || !program.enumerations) {
+        return {};
+    }
+    for (size_t at = 0; at < type.size();) {
+        if (!type_word_char(type[at])) {
+            ++at;
+            continue;
+        }
+        auto end = at;
+        while (end < type.size() && type_word_char(type[end])) {
+            ++end;
+        }
+        const auto word = type.substr(at, end - at);
+        at = end;
+        std::string module, name;
+        for (const auto& [key, structure] : *program.structures) {
+            if (display_name(key) == word) {
+                module = structure->module_name;
+                name = key.substr(module.size() + 1);
+            }
+        }
+        for (const auto& [key, enumeration] : *program.enumerations) {
+            if (module.empty() && display_name(key) == word) {
+                module = enumeration->module_name;
+                name = key.substr(module.size() + 1);
+            }
+        }
+        if (module.empty()) {
+            continue;
+        }
+        for (size_t unit = 0; unit < program.units.size(); ++unit) {
+            if (program.units[unit]->module.name != module) {
+                continue;
+            }
+            if (const auto type_reference = resolve_type_reference(program, unit, name);
+                type_reference && !type_reference->target.empty()) {
+                where.file = type_reference->target;
+                where.bytes = type_reference->declaration;
+                return location(*analysis, where);
+            }
+        }
+    }
+    return {};
+}
 } // namespace crux::lsp

@@ -177,6 +177,7 @@ class Server {
     std::optional<SymbolReference> resolve_at(Analysis& analysis, size_t offset);
     Json hover(Document& document, const Json& params);
     Json definition(Document& document, const Json& params);
+    Json type_definition(Document& document, const Json& params);
     std::optional<std::string> formatted(const Document& document);
     Json formatting(const Document& document);
     static std::vector<std::string> split_lines(const std::string& text);
