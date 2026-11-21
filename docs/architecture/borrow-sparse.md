@@ -1041,10 +1041,19 @@ fast ctest 0 E9000; bench chain / depth / breaks / nloops2 / nloops3 units <= sp
 ### sp6f slices (builder 2026-11-21; from sp6 §6 + Steps sp6f; each < 1 h)
 Always: --oracle fast hard 0 soft 0 (expected <= 4, D409); vs sp6base hard 0 (soft <= 105); SPARSE + CROSSCHECK +
 CLOSE_CHECK fast ctest 0 E9000; DENSE=1 forward-work 0 diffs; SPARSE 8n chain / depth / nloops3 <= sp6e4 +1%.
-- [ ] sp6f1 H side + replay (D414): P2 `active` = H query (per-holder permit union memo per region handle,
+- [x] sp6f1 H side + replay (D414): P2 `active` = H query (per-holder permit union memo per region handle,
   no `certain`); access hit -> replay = the explicit dense query on the same step state raises the exact
   diagnostic (certain / may, E0902), replay raising nothing -> E9000; close E0204 = H `all` (no wording).
   CROSSCHECK: H == explicit per query. Tests: E0202 certain / may, E0902 site, E0204 close under SPARSE.
+  Done (`r4ap-sp6f`): carry first (nested-loops budget 4,666,374 / 5.2M under SPARSE, either verdict until
+  sp7; held `refs.size() == 1` dropped). `Region::generation` bumped per `changed` mark; `permits_of` /
+  `active_h` / `access_explicit` / `conflicting` in borrowing.cpp. test_sparse_h_side_replay: the sparse
+  engine's own first error == dense on the may / E0902 / certain-read cases (the table's certain case meets
+  the P1 rest-fact E0205 first, D161). No source reaches close E0204 past store (debt; CLOSE_CHECK covers
+  it). SPARSE units == main tip (8n chain 26578 / depth 27647 / nloops3 324110; sp6e4 numbers were
+  pre-rebase, -24). --oracle fast hard 0 soft 0 expected 4 (CLOSE_CHECK: expected 2); slow hard 0 soft 0
+  expected 4 (20120 programs, replays 14849); vs sp6base hard 0 soft 105; DENSE=1 forward-work 0 diffs (28
+  probes); SPARSE + CROSSCHECK + CLOSE_CHECK fast ctest 75/75, 0 E9000.
 - [ ] sp6f2 summaries + store checks: frozen per-region summaries (iterative SCC, charged): max root scope,
   temp-resource / temp-root flags; `store` :2447 + return / defer / match per-ref checks read them; hit ->
   replay (per-ref scan). CROSSCHECK: summary verdict == per-ref scan. sp6e5 stale-snapshot sample rides here.
