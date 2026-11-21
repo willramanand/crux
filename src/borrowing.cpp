@@ -4509,6 +4509,7 @@ class BorrowChecker {
                 if (st.expr) {
                     auto value = expression(*st.expr, state);
                     if (!state.reachable()) {
+                        defs_check(); // the expression's writes before it diverged
                         return;
                     }
                     verify_return(value, st.span);
