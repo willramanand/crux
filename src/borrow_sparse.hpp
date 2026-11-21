@@ -190,7 +190,7 @@ template <class Refs, class Ops> class Regions {
         auto [found, fresh] = bases_.try_emplace(Ops::key(refs), nullptr);
         if (fresh) {
             spend(1, 0);
-            regions_.push_back({refs, {}, refs});
+            regions_.push_back({refs, {}, refs, {}, true, 0, {}});
             found->second = &regions_.back();
         }
         return found->second;
@@ -224,7 +224,7 @@ template <class Refs, class Ops> class Regions {
                 }
             }
             spend(1, 2);
-            regions_.push_back({std::nullopt, {a, b}, std::move(fixed)});
+            regions_.push_back({std::nullopt, {a, b}, std::move(fixed), {}, true, 0, {}});
             found->second = &regions_.back();
             link(&regions_.back(), a);
             link(&regions_.back(), b);
@@ -319,7 +319,7 @@ template <class Refs, class Ops> class Regions {
         }
         if (operands.size() > 1) {
             spend(1, operands.size());
-            regions_.push_back({std::nullopt, operands, std::nullopt});
+            regions_.push_back({std::nullopt, operands, std::nullopt, {}, true, 0, {}});
             Region* own = &regions_.back();
             for (Handle sub : operands) {
                 link(own, sub);
