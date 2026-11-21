@@ -81,7 +81,7 @@ Std Imports, Target Platform, Arrays Text (records only) -> D3 verifies each rul
 | `Crux_Std_Imports_Amendment.md` | §4 imports, §10, §16 std root, §19 | done D3.1, archived |
 | `Crux_Target_Platform_Requirements.md` | §13 target annotations, §16 platform API, §19, §20 | done D3.1, archived |
 | `Crux_Arrays_Text_Amendment.md` | §5 aliases, §10 arrays / views / text, stack exhaustion | done D3.1 (folded), archived |
-| `Crux_Systems_Hardware_Amendment.md` | §1-2, 4, 5, 6, 8, 11, 12, 13, 14, 15, 16 + CI §1-3, 6, 10 + TARGETS | separate, fold |
+| `Crux_Systems_Hardware_Amendment.md` | §1-2, 4, 5, 6, 8, 11, 12, 13, 14, 15, 16 + CI §1-3, 6, 10 + TARGETS | §0-4 done D3.4 (D393); §5-10 + Calls slices 5-6 |
 | `Crux_Rename_Update.md`, `..._and_Toolchain_Update.md` | names only (already applied) | archive |
 
 Slices (< 1 h each, each = one commit, spec builds as one file from slice 1):
@@ -166,6 +166,15 @@ comments keep resolving). `IMPLEMENTATION.md` / `PERFORMANCE.md`: drop per-step 
   volatile §3) keep the addendum text plus a **Pending (Systems Hardware §n)** marker; slices 4-6 replace them
   (pure later-wins, no conflict). Crux names: `public` -> `pub`, `.crn` -> `.cx`, `cairn bind-c` -> `crux
   bind-c`, `cairn_*` / `CAIRN_*` example symbols -> `crux_*`. User review.
+- D393: Systems Hardware §0-4 placement (D3.4): tenet tags -> §1 `### Systems tenet tags` (tags `[Tn]` kept
+  on folded rules); `never` -> §7 after divergent loops; built-in annotations + static assertions -> §13
+  (before Future design); §2 codegen control + §3 raw memory -> §15 subsections; §1 freestanding -> §16; §4
+  debug info + sanitizers -> §17. Text moved by script, line refs (`spec l.N`, `CI:N`, Arrays amendment) ->
+  section refs; "Problem:" paragraphs dropped (linked). Later-wins edits, no conflict: §6 global allocator =
+  `@runtime::allocate`/`deallocate` hooks in the root package (manifest declaration dropped), E0814; §8 panic
+  hook -> `@runtime::panic`, E0811; §13 other annotations E0901; §14 configuration-only conventions rule
+  amended (source directives allowed, conflict E0803), §2 + §3 volatile Pending markers replaced; §19 E08xx
+  area; §20 `declaration` + `directive` + `static_assert` + `abi` productions. User review.
 
 ## Implementation notes
 - D3.2 (`d-3b-spec`): pure later-wins inside the fold (no D-call): addendum "one named interface per generic

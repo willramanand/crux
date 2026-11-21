@@ -24,6 +24,20 @@ The words MUST, MUST NOT, SHOULD, and MAY express requirements on a conforming i
 10. The native-runtime and compilation-performance requirements above are acceptance requirements. Neither permits hidden costs, unproved optimizer attributes, removed safety checks, altered arithmetic, or a substantially slower implementation accepted without investigation.
 11. Feature filter (user 2026-11-21). Crux is a low-level language: simple, safe, modern. A new language feature MUST pass every test, else it is redesigned or becomes a library: (a) no hidden allocation - allocation and allocator choice are visible at the call; (b) works freestanding - no required runtime, scheduler, GC or OS; optional runtime pieces are libraries a program opts into; (c) lowers to code a C programmer could write by hand; (d) cost is visible at the use site; (e) what you see runs - no evaluation silently skipped or reordered; laziness only where the construct's name says so; (f) one obvious way; (g) worth its parser / checker / tooling complexity. High-level capability is welcome when it passes: async (section 12) = compiler-generated state machines with library executors, nothing linked by synchronous or freestanding programs; reflection (section 13) = compile-time queries, no runtime metadata unless a program asks for it.
 
+### Systems tenet tags
+
+Tenet tags (every rule names the tenet it serves):
+`T1` safe source never UB, unsafe ops only in `unsafe` (spec §1.1-2) · `T2` unsupported -> specific diagnostic ·
+`T3` dev and release keep semantics and checks (§1.4) · `T4` mostly local analysis (§1.5) · `T5` no macros,
+preprocessor, implicit conversions or automatic refcount (§1.6-7) · `T6` platform claim = host + runtime + link +
+execution tests (§1.8) · `T7` few orthogonal features, explicit limitation over complex claim (§1.9) · `T8` no
+hidden costs, no unproved optimizer attributes (§1.10, §15) · `T9` fast builds: no whole-program analysis,
+per-module CGUs and caches keep working · `T10` no arbitrary limits · `T11` library rule: no global side effects,
+embeddable · `T12` std bar: vendor/RFC specs, conformance vectors, fuzzing · `T13` C interop and predictable
+performance on par with C/C++/Rust.
+
+The tags appear in square brackets after rules folded from the Systems Hardware amendment (19 November 2026).
+
 ## 2. Implementation stages and conformance
 
 | Stage | Required capability |
@@ -221,7 +235,7 @@ fn example() {
 
 `new T { ... }` returns `own T` with deterministic destruction. Moving that owning handle does not move the allocation. Safe access through an owner uses `.`; `*owner` dereferences it as a place. Mutable access requires a mutable owner binding or an existing exclusive reference. At a typed borrow boundary, `&owner` and `&mut owner` may borrow the owned payload when `&T` or `&mut T` is expected; borrowing the handle itself requires an expected `&(own T)` or `&mut (own T)`. This is a built-in owner coercion, not a user-defined implicit conversion. Without an expected payload type, an explicit `&*owner` or `&mut *owner` identifies the payload unambiguously.
 
-`new` always allocates from the program's global allocator, so `own T` is one pointer wide and is released through that allocator. A program replaces the global allocator at most once, by a declaration in its main module or manifest; it cannot be swapped at run time, and there is no implicit per-call allocator context. On freestanding targets `new` is a compile error unless the program declares a global allocator. Other allocators are used through their own APIs, never through `new`: `arena.create(T { ... })` returns a borrow tied to the arena (section 6 loan and `ref struct` rules), pools return pool-specific owners, and containers take their allocator at construction.
+`new` always allocates from the program's global allocator, so `own T` is one pointer wide and is released through that allocator. A program replaces the global allocator at most once, by `@runtime::allocate` / `@runtime::deallocate` hooks in its root package (section 16, Freestanding targets and runtime hooks); it cannot be swapped at run time, and there is no implicit per-call allocator context. On freestanding targets `new` is a compile error (E0814) unless the program declares the allocator hooks. Other allocators are used through their own APIs, never through `new`: `arena.create(T { ... })` returns a borrow tied to the arena (section 6 loan and `ref struct` rules), pools return pool-specific owners, and containers take their allocator at construction.
 
 Destroying an owning allocation destroys the payload and its fields, then releases storage with the allocator that created it. An allocator's context must remain valid for all outstanding resources. Containers may retain an owned, safely shared, or static allocator context; they cannot store an untracked borrowed allocator. Scoped arena APIs must prevent reset/destruction while dependent loans or owned region resources remain live. Region/arena lifetime inference beyond these audited APIs is outside v0.
 
@@ -312,6 +326,13 @@ fn handle_event(event: GameEvent) {
 
 Divergent loops: `while (true)` (literal `true`) with no `break` targeting it never completes normally, so code after it is unreachable and a missing return after it is not an error.
 
+### `never` result
+
+`fn f(): never` never returns normally. `never` is valid only as a result type (including `extern <abi> fn` types).
+A body that can reach its end or a `return` -> E0815. A call to a `never` function ends reachability, like
+`while (true)` without `break` (divergent loops above). Used by panic hooks, `std::process::abort`/`exit` and entry
+points. [T7: smallest form, not a general bottom type; T4]
+
 No unchecked optional-unwrapping punctuation is introduced. A checked library unwrap may trap, but normal code uses matching or a default.
 
 ## 8. Errors and panics
@@ -343,7 +364,7 @@ fn load_profile(path: StringView): Profile fails LoadError {
 
 Error-return traces are a tooling aid, not semantics. When enabled, each failing `try` and each `return err(...)` records its return address in a per-thread buffer, reset when a new error starts; success paths pay nothing. Enabled by default in debug and fast-dev profiles, disabled by default in O2 release (opt-in flag). Buffer size is a build setting (default 32 most recent frames). `crux test` failures and, later, fallible `main` print the trace with source locations from debug info; `std::debug::error_trace()` exposes it. Enabling or disabling traces never changes program behavior.
 
-Panics represent violated runtime safety checks or unrecoverable programmer errors. Default behavior records location and aborts without unwinding. Freestanding targets supply the required panic hook, which cannot return normally. No safe API may turn a panic hook into resumption past a failed safety check. Stack traces are best-effort tooling, not guaranteed portable semantics.
+Panics represent violated runtime safety checks or unrecoverable programmer errors. Default behavior records location and aborts without unwinding. Freestanding targets supply the required panic hook (`@runtime::panic`, section 16 Freestanding targets and runtime hooks; missing hook E0811), which cannot return normally. No safe API may turn a panic hook into resumption past a failed safety check. Stack traces are best-effort tooling, not guaranteed portable semantics.
 
 Stack exhaustion (deep recursion or large local values) is a panic category: `P0007 stack overflow`, reported with a best-effort source location. Implementations must probe stack frames so exhaustion never skips a guard page or corrupts memory. Until the runtime handler exists (OS layer), the probed OS fault ends the process without the message. Maximum value size and default stack size are implementation limits, documented by each implementation and diagnosed at compile time where static.
 
@@ -642,6 +663,22 @@ The default guidance is to omit `inline` from application code unless profiling/
 
 Closures are specified in section 11. Expression bodies (`=> expression`, section 4) for named functions can land before closures. Implement closures incrementally: non-capturing function expressions (block and `=>` bodies) and `fn(...)` pointer types, then borrowing closures (`ref struct` captures) with `Fn`/`FnMut`/`FnOnce` static dispatch, then `&Fn` references, then `[move]` captures and `own Fn…` stored callbacks. Each stage requires ownership rejection tests and clear diagnostics for unsupported forms. The current compiler reports function expressions and closures as unsupported.
 
+### Built-in annotations
+
+The approved `@target::` mechanism (sections 13 and 16) becomes the only carrier for compiler directives.
+Fixed built-in namespaces: `target`, `build`, `link`, `codegen`, `layout`, `runtime`. Each name declares its
+attachment targets and typed compile-time arguments. Order within a stack never matters. Unknown name or wrong
+attachment -> E0801, bad argument -> E0802, repeated or conflicting directive -> E0803. Every other namespace stays
+a user annotation (E0901 until the section 13 annotation design). Directives that affect ABI or layout enter the module
+interface hash; `capabilities` lists all built-ins. [T7: one mechanism instead of a dozen keywords; T2; T4; T9]
+
+### Static assertions and layout queries
+
+`static_assert(condition, "message");` is a module item or block statement. `condition` is a section 5 constant
+`bool` expression; failure or non-constant -> E0835 with the message. `std::memory::size_of<T>()`,
+`align_of<T>()` and `offset_of<T>(.field.path)` are compile-time `usize` constants (explicit import, section 4), valid in array lengths and `static_assert`. `offset_of` respects field privacy and never goes through
+references or pointers (E0834). [T7: C11 `_Static_assert` shape; T13]
+
 ### Future design: namespaced annotations
 
 Compiler-built-in `target::os`, `target::arch` and `target::family` conditions are an approved independent feature described in section 16. They do not enable general user-defined annotations, reflection or adapter generation.
@@ -654,7 +691,7 @@ Metadata annotations and explicit derivation requests are distinct concepts. Met
 
 Future generated adapters must preserve ownership, module privacy and normal type checking. They do not authorize arbitrary syntax rewriting, bypasses around private declarations, or hidden public methods. Generated code must pass the same semantic and safety checks as ordinary code. Merely attaching metadata does not request adapter generation.
 
-The current compiler rejects annotations explicitly as unsupported. It does not implement annotation metadata, attachment validation, derivation or generation yet.
+Built-in annotation namespaces (above) are compiler directives, not general annotations. The current compiler rejects other annotations explicitly as unsupported (E0901). It does not implement annotation metadata, attachment validation, derivation or generation yet.
 
 ## 14. C interoperability and ABI
 
@@ -691,7 +728,7 @@ No exception unwinding crosses the C boundary. A `fails` API needs an explicit w
 
 **LLVM is not a complete C ABI frontend.** The compiler must implement/validate aggregate argument and result lowering against platform conventions. Verify calls in both directions against Clang, and on Windows against MSVC-compatible consumers where available. Native Crux ABI is unstable during v0; only an explicitly versioned C API is a compatibility promise.
 
-The subsections below fold the C interoperability addendum (design draft 0.2, 16 November 2026; D3 slice 3). The goal is bidirectional C interoperability for functions, storage, constants, types, aggregates, callbacks, and target-specific ABIs. Crux does not inherit C's preprocessor or weaken safe ownership rules. Unsupported C features must be identified or bridged explicitly. Rules marked **Pending (Systems Hardware §n)** are amended by the later Systems Hardware amendment, which D3 slices 4-6 fold; until then the amendment's text wins where they differ.
+The subsections below fold the C interoperability addendum (design draft 0.2, 16 November 2026; D3 slice 3). The goal is bidirectional C interoperability for functions, storage, constants, types, aggregates, callbacks, and target-specific ABIs. Crux does not inherit C's preprocessor or weaken safe ownership rules. Unsupported C features must be identified or bridged explicitly. Rules marked **Pending (Systems Hardware §n)** are amended by the later Systems Hardware amendment, whose sections 5-10 are not folded here yet (sections 0-4 are folded into sections 1, 7, 13, 15, 16 and 17); until then the amendment's text wins where they differ.
 
 ### Supported C surface and implementation order
 
@@ -710,7 +747,7 @@ The subsections below fold the C interoperability addendum (design draft 0.2, 16
 | C varargs, TLS, volatile, C atomics | Explicit unsupported diagnostics or C shims initially | Not silently exposed as ordinary functions/storage |
 | Header importing | Explicit, cached Clang-based binding generation | Deterministic generated public headers |
 
-**Pending (Systems Hardware §6, §7, §8.2, §3):** packed layouts and bitfields become `@layout::packed` / `@layout::bits(W)` (flexible array members stay E0607); C atomics import as `Atomic<T>`; C variadic imports are accepted with already-promoted arguments; volatile access goes through the raw-memory volatile operations. TLS stays unsupported (deferred to R8).
+Volatile access goes through the raw-memory volatile operations `read_volatile` / `write_volatile` (section 15, Raw memory rule 6); C `volatile` storage is still not imported as ordinary `let`/`var`. **Pending (Systems Hardware §6, §7, §8.2):** packed layouts and bitfields become `@layout::packed` / `@layout::bits(W)` (flexible array members stay E0607); C atomics import as `Atomic<T>`; C variadic imports are accepted with already-promoted arguments. TLS stays unsupported (deferred to R8).
 
 Split M3 into implementation checkpoints without delaying the first working ABI slice:
 
@@ -732,7 +769,7 @@ export C fn crux_api_version(): u32 {
 
 `extern C` declares a symbol supplied by another object/library. `export C` defines a symbol supplied by Crux. Default exported linker names equal the declared function name, with required platform-level decoration handled by the ABI backend. Module qualification does not silently prefix a C linker name. Duplicate final symbol names are errors.
 
-The target's default C calling convention is selected unless a binding manifest explicitly overrides it. The compiler must preserve recognized imported calling conventions on functions and function pointers. Unsupported conventions produce E0608; they are not treated as the default convention. Calling-convention overrides, unusual linker names, symbol versions, and platform visibility/import attributes belong in binding/export configuration rather than proliferating source annotations. **Pending (Systems Hardware §2):** named ABIs `extern <abi> fn` and `@link::name` on `export`/`extern` items (final-name collisions E0611).
+The target's default C calling convention is selected unless a binding manifest explicitly overrides it. The compiler must preserve recognized imported calling conventions on functions and function pointers. Unsupported conventions produce E0608; they are not treated as the default convention. Named ABIs (`extern <abi> fn`, `export <abi> fn`, `extern <abi> fn(...)` types) and source link directives (`@link::name` on `export`/`extern` items, final-name collisions E0611; `@link::section`, `@link::weak`, `@link::visibility`, `@link::used`) are defined in section 15, Codegen control. Binding/export configuration may still set calling-convention overrides, unusual linker names, symbol versions, and platform visibility/import attributes in bulk, and generated bindings spell them as source; a conflict between source and configuration is E0803.
 
 `extern C` does not parse a header, download a library, discover a library by filename, or invoke a dynamic loader. The project declares target libraries and search paths. Dynamically loading plugins is a separate runtime facility with explicit handle and symbol lifetimes (**Pending (Systems Hardware §8.3):** `std::dylib`).
 
@@ -976,6 +1013,170 @@ LLVM attributes such as nonnull, alignment, noalias, and arithmetic overflow fla
 
 Unsafe dependencies are part of the trusted computing base. Tests and sanitizers help find defects but do not constitute a soundness proof. Review and document every unsafe primitive used to implement safe containers, views, task frames, and synchronization.
 
+### Codegen control
+
+Rules:
+1. ABI names. The `C` slot of `extern C`, `export C` and `extern C fn(...)` types accepts an ABI name: `C` (target
+   default), `sysv64`, `win64`, `efiapi`, `vectorcall`, `interrupt`.
+   - A name the target does not support -> E0608 (section 14 registry).
+   - `stdcall`, `fastcall` and `thiscall` exist only on 32-bit x86 -> E0608 with the note "on x86-64 this is C".
+     The header importer maps them to `C`.
+   - The ABI is part of function-pointer type identity. [T2, T13]
+2. `extern <abi> fn name(...) { body }` (with a body) defines a Crux function with that ABI. It keeps ordinary Crux
+   visibility, gets a mangled name and is not exported; these are the section 14 "local C-ABI-only functions". Without a
+   body it stays an import, and `export <abi> fn` defines and exports. [T7: reuses existing syntax]
+3. `interrupt` (x86-64 `x86_intrcc`, riscv64 interrupt attribute; aarch64 -> E0608, use a vector table in asm):
+   - Definitions only.
+   - x86-64 signature: `(frame: &InterruptFrame)` or `(frame: &InterruptFrame, code: u64)`.
+   - Bodies are compiled general-registers-only.
+   - Calling one from Crux, or float/vector use in the body -> E0824. [T1]
+4. Link directives on functions, statics and exported storage: `@link::section("name")`, `@link::weak`,
+   `@link::visibility("hidden" | "default" | "protected")`, `@link::name("symbol")`, `@link::used`.
+   - Section names are validated per object format: COFF `name$suffix` grouping, Mach-O `segment,section`.
+     `protected` is ELF only. Violations -> E0825.
+   - `@link::name` is allowed only on `export`/`extern` items. Final-name collisions -> E0611.
+   - A weak definition is `export` + `@link::weak`.
+   - A weak import is `extern <abi> fn` + `@link::weak`; the name then has type `(extern <abi> fn(...))?` and must
+     be checked before a call. [T1: an absent symbol is a null, never a jump to zero]
+5. Source directives are allowed (this amends the section 14 configuration-only rule). Binding/export configuration may still set them in bulk, and
+   generated bindings spell them as source. A conflict between source and configuration -> E0803. [T2]
+6. Inline asm. `asm(...)` is a statement inside `unsafe` (E0821 outside). It is also a module-level item (global
+   asm, `sym`/`const` operands only).
+   - Arguments: template string literals (joined with newlines), then operands, then optional `options(...)`.
+   - Operands: `in(class) expr`, `out(class) place`, `inout(class) place`, `lateout(class) place`, `sym path`,
+     `const expr`, and `clobber_abi("C")`. Operands may be named (`top: sym STACK_TOP`).
+   - Classes: x86-64 `reg`, `reg_byte`, `xmm`, `ymm`, `zmm`, `kreg`; aarch64 `reg`, `vreg`; riscv64 `reg`, `freg`,
+     `vreg`; or explicit registers such as `"eax"`.
+   - Options: `pure`, `nomem`, `readonly`, `nostack`, `preserves_flags`, `noreturn`, `att_syntax`. x86 defaults to
+     Intel syntax.
+   - Placeholders are `{0}` or `{name}`. An unknown or unused operand, a type/class mismatch or a bad option
+     combination -> E0822 at check time. [T4]
+   - Assembler errors come from LLVM at codegen and are mapped back through `!srcloc` to E0822 with the asm span,
+     never an internal compiler error. [T2]
+   - Without `nomem`/`readonly`, asm is a full compiler memory barrier. `out` places may be deferred-initialized.
+   - Not a macro: fixed grammar, typed operands. [T5]
+7. `@codegen::naked`: the body is exactly one `asm(...)` with `options(noreturn)`. There is no prologue, and
+   parameters are reachable only as ABI registers in the template (E0823). [T8]
+8. Linker inputs: `linker_script` (section 16 target key) passes `-T` to lld for ELF only (other formats -> E0816). Linker
+   scripts and an explicit `link_args` list are honored only from the root package manifest; a dependency
+   declaring them -> PKG0011. [security: dependencies cannot inject linker inputs]
+
+```c
+fn read_tsc(): u64 {
+    var low: u32 = 0;
+    var high: u32 = 0;
+    unsafe {
+        asm("rdtsc", out("eax") low, out("edx") high, options(nomem, nostack));
+    }
+    return (high as u64) << 32 | (low as u64);
+}
+
+@link::section(".text.boot")
+@codegen::naked
+export C fn _start(): never {
+    unsafe {
+        asm("lea rsp, [rip + {top}]", "call {main}", "ud2",
+            top: sym BOOT_STACK_TOP, main: sym kernel_main, options(noreturn));
+    }
+}
+
+type EfiOutputString = extern efiapi fn(this: TextOutput*, text: const u16*): usize;
+
+@link::weak
+extern C fn vendor_optional_hook(code: c_int);
+```
+
+Safety: asm and naked bodies are unsafe-only. Link directives are safe to write but are listed as trusted items,
+since symbol interposition can break invariants. [T1]
+Build speed: asm templates are parsed once in the frontend for placeholders and assembled by in-process LLVM with
+no external assembler. Conventions and directives are per function. [T9]
+Deferred: `preserve_most`/`preserve_all`/`preserve_none`, `asm goto`, weak data imports, symbol versioning, ifunc
+(runtime dispatch lives in Systems Hardware §5).
+
+### Raw memory
+
+Rules:
+1. Pointer types: `T*` is a non-null raw pointer to a mutable pointee, `const T*` to a read-only pointee (section 14),
+   `T*?` nullable with the null representation. They are copyable and not lifetime-tracked (above).
+2. Making pointers is safe: `&raw place` -> `const T*`, `&raw mut place` -> `T*` (needs a mutable place). No
+   reference is created, so packed fields (Systems Hardware §6), `Uninit<T>` contents and places under a live loan can be
+   addressed. `&raw *r` takes a reference's address. A non-place operand -> E0836. [T1: references keep their
+   validity invariant]
+3. Unsafe operations (E0830 outside `unsafe`):
+   - `*p` as a place.
+   - `p.add(n)`, `p.sub(n)`, `p.offset(n: isize)`: the result stays within or one past the same allocation;
+     lowered as `getelementptr inbounds`.
+   - `p.diff(origin): isize` (same allocation).
+   - `p.read()` (bitwise move-out), `p.write(v)` (no destructor runs on the old value), `read_unaligned`,
+     `write_unaligned`, `read_volatile`, `write_volatile`.
+   - `memory::copy` (memmove), `memory::copy_nonoverlapping` (memcpy), `memory::set_bytes`, `p.drop_in_place()`.
+   - `memory::with_exposed_provenance<T>(addr)` and `memory::without_provenance<T>(addr)`: integer-to-pointer is
+     unsafe (above).
+   - `memory::transmute<U>(v)` and `u.assume_init()`.
+4. Safe operations:
+   - `p.wrapping_add/wrapping_sub/wrapping_offset` (no `inbounds`), `p.cast<U>()`.
+   - `p.addr(): usize` (no expose), `p.with_addr(a)` (keeps `p`'s provenance, lowered as GEP from `p`),
+     `p.expose_provenance(): usize` (ptrtoint, exposes the allocation).
+   - Pointer `==`, `!=` and `<` compare addresses. `memory::forget(v)` (a leak is allowed by §1.3).
+   - Only for `Plain` types: `memory::bitcast<U>(v)`, `bytes_of(&v): Slice<u8>`,
+     `bytes_of_mut(&mut v): SliceMut<u8>`, `zeroed<T>()`, and `read_from<T>(bytes: Slice<u8>, offset: usize): T`
+     (bounds-checked unaligned copy, `P0006`).
+5. Provenance model, strict with explicit expose:
+   - Every pointer carries the provenance of the allocation it came from. Arithmetic and `with_addr` keep it;
+     `addr()` drops it. Access outside that allocation is UB, which only unsafe code can reach.
+   - `with_exposed_provenance(addr)` may access any previously exposed allocation, or memory outside every
+     Crux-visible allocation (MMIO, firmware tables).
+   - Rationale: this matches LLVM semantics (GEP-based alias analysis stays valid on the common path and
+     `inttoptr` appears only where asked), carries over to capability hardware (CHERI), and covers kernels and
+     MMIO with one explicit call. [T8, T13, T1]
+6. Volatile:
+   - A scalar, pointer or `Simd` access that the target can perform natively is exactly one access of that width.
+     It is never merged, split or elided, and never reordered against other volatile accesses.
+   - Other `Plain` aggregates become a sequence of accesses; order and tearing are unspecified.
+   - Volatile is not atomic and gives no inter-thread ordering (Systems Hardware §7). [T13]
+7. `Plain` is a compiler-inferred property published in the interface, like copy eligibility (section 5).
+   - Plain: integers, floats, `f16`/`bf16`, `Simd` of Plain, arrays of Plain, `distinct` over Plain, and structs
+     whose fields are all Plain with no padding bytes and no destructor.
+   - Not Plain: `bool`, enums, pointers, references, owners, optionals, views.
+   - Every bit pattern of a Plain type is a valid value, which is what makes the byte-level operations safe.
+   - Size mismatch in `bitcast`/`transmute` -> E0831; a safe byte operation on a non-Plain type -> E0832. [T1]
+8. `std::memory::Uninit<T>` has no destructor and the size and alignment of `T`. API: `Uninit<T>.new()`,
+   `.as_ptr()`, `.as_mut_ptr()`, `.write(v)` (safe, never drops), and unsafe `.assume_init(): T`.
+   `Uninit<T[N]>` gives placement initialization of large arrays without a temporary. [T13]
+9. Unsafe checks (`--unsafe-checks`; on in dev, opt-in in release) cover alignment of `*p`/`read`/`write`, address
+   overflow in `add`/`offset`, overlap in `copy_nonoverlapping`, and address zero from integer-to-pointer. A
+   failure -> `P0008 unsafe precondition violated` with its location. The checks fire only on UB, so a correct
+   program behaves the same with them on or off. [T3]
+10. There are no pointer operators. `p + n` and `p[i]` -> E0830 with the note "use `p.add(n)`". [T7: one spelling,
+    element-scaled, visibly unsafe]
+
+```c
+import std::memory;
+
+const UART0: usize = 0x0900_0000;
+
+fn uart_put(byte: u8) {
+    unsafe {
+        let data = memory::with_exposed_provenance<u32>(UART0);
+        data.write_volatile(byte);
+    }
+}
+
+c struct Header {
+    magic: u32;
+    count: u32;
+}
+static_assert(memory::size_of<Header>() == 8, "Header is the on-disk layout");
+
+fn parse_header(bytes: Slice<u8>): Header {
+    return memory::read_from<Header>(bytes, 0);
+}
+```
+
+Build speed: every rule is local and adds no new analysis pass. [T4, T9]
+Deferred: `NonNull`-style std wrappers and a `Volatile<T>` register type (std, after this phase); allocation APIs
+(R5); an executable provenance model or interpreter (may grow from the R4 reference model).
+
 ## 16. Platform and library architecture
 
 | Layer | Contract |
@@ -1003,6 +1204,83 @@ Before implementing a platform-dependent public API, document its portable input
 
 For the proposed filesystem read operation: return bytes without text conversion, produce an empty array for an empty file, handle short native reads, never convert read failures into successful truncated output, and release owned resources on success and ordinary errors. Specify file kinds and concurrent-change behavior without implying an atomic snapshot. Shared public-API conformance covers real platform backends, binary/empty/larger contents, controlled access/missing cases, resources, injected short operations/mid-operation failures, mappings and documented platform differences. Environment skips have reasons. A backend is supported only after applicable shared/platform tests pass there; cross-checking, cross-compilation and fixtures are not runtime validation. The first milestone combines target selection with one small real filesystem operation, a written contract and conformance tests.
 
+### Freestanding targets and runtime hooks
+
+Rules:
+1. Profiles (`TARGETS.md` rows): `none-x64` (os `none`, ELF), `none-arm64` (ELF), `none-riscv64` (rv64gc, ELF),
+   `uefi-x64` (os `uefi`, PE32+, ABI `efiapi`). Family `freestanding` = os `none` + `uefi`. A profile counts as
+   supported only after its QEMU (OVMF for UEFI) execution tests pass; before that `capabilities` reports it
+   codegen-only. [T6]
+2. Target configuration keys: manifest `[target.<profile>]` plus matching `cruxc` flags. Keys: `cpu`, `features`,
+   `red_zone` (x86-64), `float` (`hard` | `soft`), `code_model` (LLVM names valid for the arch), `relocation`
+   (`pic` | `pie` | `static`), `linker_script` (section 15, Codegen control).
+   - Hosted defaults stay as today.
+   - `none-*` defaults are kernel-safe: `float = "soft"` (no FP or vector registers touched), red zone off,
+     `relocation = "static"`, `code_model = "small"`.
+   - Invalid combinations -> E0816: soft float with a float or vector `target_feature`, `kernel` code model off
+     x86-64, a linker script on COFF/Mach-O, or objects with different `float` in one link. [T1: ABI mismatch is UB]
+   - All keys are part of target identity, so they enter cache keys and interface hashes. [T9]
+3. Freestanding programs link no CRT and no OS layer. Importing an OS-dependent std module -> E0813, naming the
+   module and its section 16 layer. Compiler helpers (soft float, 128-bit, `memcpy`/`memset`/`memmove`) come from
+   the toolchain's shipped compiler-rt builtins and need no flags (same rule as the section 5 `i128`/`u128` helpers). [T2, T7]
+4. Runtime hooks are functions annotated `@runtime::entry`, `@runtime::panic`, `@runtime::allocate`,
+   `@runtime::deallocate` or `@runtime::reallocate`.
+   - Only the root package of an executable may define hooks. A library defining one -> E0810. [T11]
+   - At most one hook per role per program. Each module interface lists its hooks and the driver checks the union
+     in O(modules). [T9]
+   - Signatures (E0811):
+     - entry: any `export <abi> fn` whose parameters the boot protocol dictates; result `never` on `none-*`, and a
+       status integer is allowed on UEFI.
+     - panic: `fn(info: &std::panic::PanicInfo): never`. `PanicInfo` carries code, message, file, line, column.
+     - allocate: `fn(size: usize, align: usize): u8*?`.
+     - deallocate: `fn(pointer: u8*, size: usize, align: usize)`.
+     - reallocate (optional; the default is allocate + copy + free):
+       `fn(pointer: u8*, old_size: usize, align: usize, new_size: usize): u8*?`.
+     - allocate and deallocate come as a pair.
+   - Hosted programs keep today's defaults (print + abort, malloc). A hosted executable may override `panic` and
+     the allocator pair (crash reporters, game allocators). `@runtime::entry` on a hosted target -> E0812.
+   - Freestanding executables: no `@runtime::entry`, or a `fn main` -> E0812. Using `new` without allocator hooks
+     -> E0814 (section 6 global allocator, now with a code). No panic hook -> E0811.
+   - Panic semantics (section 8): the hook runs once. A panic inside the hook executes the target trap
+     instruction and never re-enters the hook. A null from the allocator -> `P0005` through the panic hook, while
+     `try_` APIs return `AllocError`.
+   - Embeddable libraries for C hosts receive hooks as C symbols (`crux_rt_*`, names fixed by the R6
+     embeddable-library design). The host defines them, or the linked hosted runtime supplies them. Nothing is
+     registered at load time. [T11]
+5. Stack probes stay on (section 8 stack exhaustion). On freestanding targets the program sets up guard
+   pages; this is documented, not silently dropped. [T2]
+
+```c
+@runtime::entry
+export C fn kernel_main(boot: BootInfo*): never {
+    serial::init();
+    scheduler::run();
+}
+
+@runtime::panic
+fn on_panic(info: &PanicInfo): never {
+    serial::write_line(info.message);
+    cpu::halt_forever();
+}
+
+@runtime::allocate
+fn heap_allocate(size: usize, align: usize): u8*? {
+    return HEAP.allocate(size, align);
+}
+
+@runtime::deallocate
+fn heap_free(pointer: u8*, size: usize, align: usize) {
+    HEAP.free(pointer, size, align);
+}
+```
+
+Safety: hooks are trusted code. The allocator promises memory that is valid and unaliased for `size`/`align` until
+it is freed, and the compiler cannot check that. `crux api` lists trusted items (hooks, `unsafe` blocks, asm,
+`@link` directives) for review. Hook bodies use ordinary `unsafe` blocks for raw work. [T1]
+Build speed: knobs add one cache-key dimension; hook bookkeeping is O(1) per module. [T9]
+Deferred: hosted custom entry and no-CRT hosted executables; 32-bit and Cortex-M targets; hosted `linux-riscv64`;
+`relocation = "pie"` on `none-*` (allowed only after a relocating-loader test).
+
 ## 17. Compiler architecture and build performance
 
 The standalone compiler is `cruxc`; the everyday project tool is `crux`. The compiler owns parsing, source/module identity, type/ownership checking, lowering, LLVM generation, semantic/incremental caches and structured diagnostics from explicitly resolved inputs. It remains usable without a manifest or registry. It must not acquire packages, resolve registry versions or execute native recipes. The project tool owns the package graph, acquisition, lockfiles, build scheduling, native preparation and package/native artifact caches. It passes explicit source/module mappings, target/options/output paths and native link inputs to the compiler/linker through a documented, versioned interface. Shared frontend/checker services remain reusable; dispatch must not duplicate semantic checking or weaken read-only/network rules. Both executables ship together. Final linking may be compiler-driven from explicit inputs or a dedicated step.
@@ -1018,6 +1296,44 @@ Cache keys include compiler/IR/schema versions, target/ABI configuration, compil
 Development builds minimize optimization, preserve debugging, and retain safety. Release builds use a more extensive LLVM pipeline and retain safety. LTO is an explicit additional option. Independent modules may compile in parallel. Dependency metadata must distinguish build-host executables from target libraries.
 
 Build benchmarks cover cold builds, no-op builds, private-function edits, public-interface edits, one generic instantiation, and link-only changes. Record machine, target, compiler build, flags, median, and tail latency. Do not invent C/C++/Rust comparisons or promise absolute subsecond builds before measurement. Establish regression budgets from real baseline workloads; runtime performance and binary size are measured alongside compilation time.
+
+### Debug info and sanitizers
+
+Rules:
+1. Levels are `none` | `lines` | `full`, set per profile by manifest `debug` or `--debug=<level>`. Defaults: dev
+   `full`, release `none`. Formats: CodeView + PDB on Windows (lld-link), DWARF 5 on ELF and Mach-O.
+2. Debug info never changes generated code. Gate: `.text` is byte-identical with and without debug info at O0
+   and O2. [T3, T8]
+3. `full` covers every function, inlined scope, parameter and local (including aggregates in memory), and these
+   types: scalars, `i128`, structs, enums (DWARF variant parts, CodeView union + tag), optionals, results, arrays,
+   views, `own T`, references, raw pointers, aliases, `distinct`, `Simd`. Generated checks map to the checked
+   operation, cleanup and `defer` map to the scope end, and panic calls map to the failing site.
+4. Paths are module-relative with a compilation directory. `--remap-path-prefix` keeps rebuilds byte-identical.
+   [T9]
+5. The toolchain ships debugger support: `crux.natvis` (embedded into PDBs) and LLDB/GDB formatters for views,
+   optionals, results, enums and `own T`.
+6. Rule for every later phase: a lowering feature is done only with its debug info and a scripted debugger test.
+   [T6]
+7. Programs record raw return addresses plus a module build id. Symbolization happens out of process in `crux`
+   (`crux run`, `crux test`, `crux symbolize`), never through debug libraries loaded at run time (R6 lesson: no
+   load-time dbghelp). The symbolizer reads untrusted binaries, so it is either bounded and fuzzed or delegated
+   to a shipped `llvm-symbolizer` (design-doc call). [T11, security]
+8. Sanitizers for Crux programs and the Crux runtime:
+   - `--sanitize=address` on Windows and Linux.
+   - `--sanitize=fuzzer` (SanitizerCoverage + libFuzzer) with `crux fuzz <target>`. A target is
+     `export C fn LLVMFuzzerTestOneInput(data: const u8*, size: usize): c_int` or a std wrapper.
+   - `--sanitize=thread` arrives with threads (R8).
+   - Sanitized builds use their own cache keys and runtime variants.
+   - The Crux-side UB checks are section 15 Raw memory rule 9, so there is no separate UBSan mode. [T7]
+9. Budgets, on the 100k-line generated project: a `full`
+   one-body-edit rebuild (codegen + link) is at most 1.3x the `none` time, and a cold build at most 1.5x. A miss
+   needs a named cause.
+   - Debug info is emitted per CGU, so P1c caching keeps working.
+   - Type deduplication happens at link time (lld `/DEBUG:GHASH`, or split DWARF on ELF if measured faster). [T9]
+
+Diagnostics: bad flag combinations -> E0005; a sanitizer the target does not support -> E0816.
+Deferred: MSan (needs an instrumented libc), source-based coverage reports, hot-patchable debug builds (P2),
+validated Mach-O debugging until macOS execution.
 
 ## 18. CLI, packages, and reproducibility
 
@@ -1120,7 +1436,7 @@ Ownership diagnostics should identify the move/loan origin, conflicting use, and
 
 Edits include applicability (`machine_applicable` or `requires_review`) and the hash of the exact original file bytes. Multi-file fixes are atomic proposals; stale inputs are rejected rather than patched approximately. A compile error may have no safe automatic fix.
 
-Area code blocks are listed with their rules: E06xx C interop (section 14, C interop diagnostics), E07xx interfaces (section 11).
+Area code blocks are listed with their rules: E06xx C interop (section 14, C interop diagnostics), E07xx interfaces (section 11), E08xx systems and hardware (sections 7, 13, 15, 16, 17).
 
 ### Discovery and context
 
@@ -1156,8 +1472,12 @@ This grammar summarizes the core parser contract; the typed rules above resolve 
 module      = "module" module_path ";" { import } { declaration } ;
 import      = "import" module_path [ "as" identifier ] ";" ;
 module_path = identifier { "::" identifier } ;
-declaration = { target_annotation } ( function | constant | struct | destructor | type_alias
-              | c_storage | c_enum | c_union | c_opaque ) ;
+declaration = { target_annotation | directive } ( function | constant | struct | destructor | type_alias
+              | c_storage | c_enum | c_union | c_opaque | static_assert ) ;
+directive   = "@" ( "build" | "link" | "codegen" | "layout" | "runtime" ) "::" identifier
+              [ "(" [ const_expr { "," const_expr } ] ")" ] ;
+static_assert = "static_assert" "(" const_expr "," string_literal ")" ";" ;
+abi         = "C" | "sysv64" | "win64" | "efiapi" | "vectorcall" | "interrupt" ;
 function    = modifiers "fn" [ identifier "." ] identifier
               [ generic_params ] "(" [ parameters ] ")"
               [ ":" type ] [ "fails" type ] [ "from" identifier ] ( block | "=>" expression ";" | ";" ) ;
@@ -1173,7 +1493,7 @@ type        = prefix_type [ "?" ] ;
 prefix_type = "own" prefix_type | "&" [ "mut" ] prefix_type | raw_pointee | postfix_type ;
 postfix_type= atom_type { "*" | "[" const_expr "]" } ;
 atom_type   = module_path [ "<" type { "," type } ">" ] | "(" type ")"
-            | "extern" "C" "fn" "(" [ fn_ptr_param { "," fn_ptr_param } ] ")" [ ":" type ] ;
+            | "extern" abi "fn" "(" [ fn_ptr_param { "," fn_ptr_param } ] ")" [ ":" type ] ;
 fn_ptr_param= [ identifier ":" ] type ;
 raw_pointee = "const" atom_type { "[" const_expr "]" } "*" { "*" | "[" const_expr "]" } ;
 type_alias  = [ "pub" ] "type" identifier "=" type ";" ;
@@ -1194,7 +1514,7 @@ await_expr  = "await" unary_expression ;
 spawn_expr  = "spawn" unary_expression ;
 ```
 
-Prefix type parsing consumes the reference/owner expression before an unparenthesized optional suffix, giving the grouping defined in section 5. `&mut` is two tokens, `&` followed by `mut`; the EBNF spelling is shorthand. `try await f()` parses as `try (await f())`. C interop items (section 14): `extern C`/`export C` functions use `function` with those modifiers; `raw_pointee` spells `const T*`, `const T**` and `const T[N]*` (the `const` qualifies the innermost pointee; parenthesize it before `?`: `(const T*)?`); C item productions are `declaration` alternatives, so the grammar has one closed top level (statement and expression productions below `function` bodies are summarized, not exhaustive); function-pointer parameter names do not affect type identity. `T[N]*` is a pointer to a fixed array; explicit parentheses may be used for clarity. Angle-bracket nesting is parsed in type context without treating two closing generic brackets as a shift. Declaration modifier combinations are validated rather than accepting all permutations; the formatter emits `pub`, `export C`/`extern C`, `unsafe`, `async`, `inline`/`noinline`, `const` in that order where legal. Zero or more target annotations may precede an import/declaration and combine with AND semantics. Imports with no alias introduce the last path component as their module binding or selected symbol name.
+Prefix type parsing consumes the reference/owner expression before an unparenthesized optional suffix, giving the grouping defined in section 5. `&mut` is two tokens, `&` followed by `mut`; the EBNF spelling is shorthand. `try await f()` parses as `try (await f())`. C interop items (section 14): `extern <abi>`/`export <abi>` functions use `function` with those modifiers (`abi` names, section 15 Codegen control; storage stays `C`); `directive` covers the built-in annotation namespaces (section 13), whose argument forms each directive defines; `asm(...)` statements and module-level items follow section 15 Codegen control rule 6; `raw_pointee` spells `const T*`, `const T**` and `const T[N]*` (the `const` qualifies the innermost pointee; parenthesize it before `?`: `(const T*)?`); C item productions are `declaration` alternatives, so the grammar has one closed top level (statement and expression productions below `function` bodies are summarized, not exhaustive); function-pointer parameter names do not affect type identity. `T[N]*` is a pointer to a fixed array; explicit parentheses may be used for clarity. Angle-bracket nesting is parsed in type context without treating two closing generic brackets as a shift. Declaration modifier combinations are validated rather than accepting all permutations; the formatter emits `pub`, `export C`/`extern C`, `unsafe`, `async`, `inline`/`noinline`, `const` in that order where legal. Zero or more target annotations may precede an import/declaration and combine with AND semantics. Imports with no alias introduce the last path component as their module binding or selected symbol name.
 
 ## 21. Conformance and validation gates
 

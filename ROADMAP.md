@@ -446,7 +446,10 @@ Goal: lean, current docs. Move superseded files to `docs/archive/`; never delete
             matcher guards (vacuous rule, code word boundary, `superseded by` links; ctest `doc-spec-rules-selftest`)
       - [x] D3.3 C Interop -> §14 subsections (Supported C surface .. C interop diagnostics), §19 pointer, §20
             C items; Systems Hardware overrides marked Pending (D392); superseded links need exact heading
-      - [ ] D3.4-6 Systems Hardware; D3.7 repoint + line refs -> `§n.k`
+      - [x] D3.4 Systems Hardware §0-4 -> §1 tenet tags, §7 `never`, §13 built-in annotations + static asserts,
+            §15 codegen control + raw memory, §16 freestanding, §17 debug info (D393); §20 grammar closed
+            (`declaration`, C items, `raw_pointee` suffixes, optional `c_enum` comma)
+      - [ ] D3.5-6 Systems Hardware §5-10 + Calls; D3.7 repoint + line refs -> `§n.k`
 - [ ] D4 Condense done-phase design docs to decisions + short notes; detail stays in git history / archive
 - [ ] D5 Active-phase docs (borrow-sparse, debug-sanitizers, editor docs) condensed at their phase ends
 - [ ] Check: link checker 0 dead links, `manual-doctest` green, no spec rule lost (diff of rule ids / section map)
