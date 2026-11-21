@@ -738,8 +738,15 @@ class Renderer {
                 row.remove_suffix(1);
             }
             auto n = std::to_string(number);
-            out += "<span id=\"L" + n + "\"><a class=\"n\" href=\"#L" + n + "\">" + n + "</a>" +
-                   escape(row) + "</span>";
+            out += "<span id=\"L";
+            out += n;
+            out += "\"><a class=\"n\" href=\"#L";
+            out += n;
+            out += "\">";
+            out += n;
+            out += "</a>";
+            out += escape(row);
+            out += "</span>";
             line = end + 1;
         }
         return page(file, path, "", out + "</pre>\n");
