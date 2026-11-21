@@ -16,6 +16,9 @@ pass (ROADMAP `HX`, after H9, before G1 Rhift) works this list top to bottom. On
 - [ ] lsp | `.cx` whose `module` name does not match its path is skipped from the index, only noted | D249, src/lsp/workspace.cpp | R3c.3
 - [ ] lsp | disk edits outside watchers / didSave never refresh the index | D246 | R3c.3
 - [ ] lsp | workspace scan + symbol query = untrusted input: no fuzz yet (fuzz_lsp at R3c.8) | src/lsp/workspace.cpp | R3c.3
+- [ ] lsp | review should: local module named like a dep alias (src/vortex_common.cx + dep vortex_common) resolved by synthetic import, local dropped | src/lsp/workspace.cpp:170, src/modules.cpp:57-75 | R3c.3
+- [ ] lsp | review should: `workspaceFolders: null` (no folder open) falls back to rootUri and indexes it | src/lsp/features_workspace.cpp:154-164 | R3c.3
+- [ ] perf | review nit: same_spellings allocates std::set per top-level call; add fast path | src/checker.cpp:287-290 | R3c.3
 
 ## Parked
 - (none yet)
