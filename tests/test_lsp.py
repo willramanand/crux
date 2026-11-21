@@ -2972,6 +2972,23 @@ class LspTests(unittest.TestCase):
         self.assertEqual({h[1] for h in got},{3})
         self.assertEqual(client.stop(),0)
 
+    def test_loan_region_highlight_spaced_mut(self):
+        # `& mut n`: the cursor on `mut` still names the exclusive loan (token span, not 4 chars).
+        text=self.OWNER_HEAD+('fn main(): i32 {\n    var n: i32 = 1;\n    let w = & mut n;\n    *w = 2;\n    return n;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        index=text.index('& mut n')
+        def kinds(at):
+            got=client.result('textDocument/documentHighlight',{'textDocument':{'uri':uri(main)},
+                                                                'position':position(text,at,False)})
+            return {item['kind'] for item in got}
+        self.assertEqual(kinds(index),{3})
+        self.assertEqual(kinds(index+4),{3})   # the `t` of `mut`
+        self.assertEqual(kinds(index+6),{1})   # the operand `n`: symbol highlight
+        self.assertEqual(client.stop(),0)
+
     def test_moved_here_notes_reach_related_information(self):
         for body,note,needle in (
             ('    let x = new Item { value: 3 };\n    let c = take(move x);\n    return c + take(move x);\n','moved here','move x'),

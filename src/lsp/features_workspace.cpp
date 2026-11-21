@@ -332,6 +332,22 @@ Json Server::references(Document& document, const Json& params) {
 std::optional<Json> Server::loan_region(const Analysis& analysis, size_t offset,
                                         const LineIndex& lines) {
     const auto& text = analysis.source->text;
+    const auto& tokens = analysis.layout.tokens;
+    // The end of the borrow operator at `start`: `&`, or through the `mut` token of `&mut` /
+    // `& mut` (parser tokens, so spacing between them does not matter).
+    const auto operator_end = [&](size_t start, bool exclusive) {
+        auto at = std::partition_point(tokens.begin(), tokens.end(), [&](const Token& token) {
+            return token.span.start < start;
+        });
+        if (at == tokens.end() || at->span.start != start) {
+            return start + 1;
+        }
+        if (exclusive && at + 1 != tokens.end() && at[1].kind == Token::Word &&
+            at[1].text == "mut") {
+            return at[1].span.end;
+        }
+        return at->span.end;
+    };
     std::vector<Span> spans;
     bool mut = false;
     for (const auto& loan : analysis.facts.loans) {
@@ -340,7 +356,7 @@ std::optional<Json> Server::loan_region(const Analysis& analysis, size_t offset,
             text[start] != '&') {
             continue; // an implicit borrow of an argument has no `&` to point at
         }
-        if (offset < start || offset >= start + (loan.mut ? 4 : 1)) { // `&mut` / `&`
+        if (offset < start || offset >= operator_end(start, loan.mut)) { // `&mut` / `&`
             continue;
         }
         mut = mut || loan.mut;
