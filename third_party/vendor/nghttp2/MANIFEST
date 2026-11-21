@@ -1,0 +1,12 @@
+# nghttp2 pin (docs/architecture/vendored-c.md step 5). Source = upstream GitHub release tarball,
+# fetched into the content-addressed cache by `scripts/vendor_c.py fetch nghttp2`, never committed.
+# Only lib/ is compiled (no apps, no C++ asio, no python bindings).
+name = nghttp2
+version = 1.66.0
+url = https://github.com/nghttp2/nghttp2/releases/download/v1.66.0/nghttp2-1.66.0.tar.gz
+sha256 = e178687730c207f3a659730096df192b52d3752786c068b8e5ee7aeb8edae05a
+max_bytes = 8388608
+archive_root = nghttp2-1.66.0
+license = MIT
+license_file = COPYING
+license_sha256 = 6b94f3abc1aabd0c72a7c7d92a77f79dda7c8a0cb3df839a97890b4116a2de2a

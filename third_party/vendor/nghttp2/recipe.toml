@@ -1,0 +1,47 @@
+# nghttp2 1.66.0 recipe (vendored-c.md step 5): lib/ only (upstream lib/CMakeLists.txt NGHTTP2_SOURCES),
+# static (NGHTTP2_STATICLIB: no dllimport), no config.h (HAVE_CONFIG_H unset; the few host checks lib/
+# reads are defines below). Upstream CMake / configure never run.
+std = "c11"
+sources = [
+  "lib/nghttp2_alpn.c",
+  "lib/nghttp2_buf.c",
+  "lib/nghttp2_callbacks.c",
+  "lib/nghttp2_debug.c",
+  "lib/nghttp2_extpri.c",
+  "lib/nghttp2_frame.c",
+  "lib/nghttp2_hd.c",
+  "lib/nghttp2_hd_huffman.c",
+  "lib/nghttp2_hd_huffman_data.c",
+  "lib/nghttp2_helper.c",
+  "lib/nghttp2_http.c",
+  "lib/nghttp2_map.c",
+  "lib/nghttp2_mem.c",
+  "lib/nghttp2_option.c",
+  "lib/nghttp2_outbound_item.c",
+  "lib/nghttp2_pq.c",
+  "lib/nghttp2_priority_spec.c",
+  "lib/nghttp2_queue.c",
+  "lib/nghttp2_ratelim.c",
+  "lib/nghttp2_rcbuf.c",
+  "lib/nghttp2_session.c",
+  "lib/nghttp2_stream.c",
+  "lib/nghttp2_submit.c",
+  "lib/nghttp2_time.c",
+  "lib/nghttp2_version.c",
+  "lib/sfparse.c",
+]
+include_dirs = ["lib", "lib/includes"]
+defines = ["NGHTTP2_STATICLIB", "BUILDING_NGHTTP2"]
+# MSVC has no ssize_t; upstream config.h defines it from a type-size check (D-C27: SSIZE_T width).
+defines_windows = ["_CRT_SECURE_NO_WARNINGS", "WIN32_LEAN_AND_MEAN", "ssize_t=__int64"]
+defines_unix = ["HAVE_ARPA_INET_H", "HAVE_NETINET_IN_H", "HAVE_UNISTD_H", "HAVE_TIME_H",
+                "HAVE_DECL_CLOCK_MONOTONIC=1", "HAVE_CLOCK_GETTIME", "_GNU_SOURCE"]
+# Installed tree: include/nghttp2/{nghttp2,nghttp2ver}.h, each led by the crux prefix header.
+public_root = "lib/includes"
+public_headers = ["lib/includes/nghttp2/nghttp2.h", "lib/includes/nghttp2/nghttp2ver.h"]
+
+# configure_file equivalent (lib/includes/CMakeLists.txt): version string + 0xMMmmpp number.
+[[generate]]
+input = "lib/includes/nghttp2/nghttp2ver.h.in"
+output = "lib/includes/nghttp2/nghttp2ver.h"
+replace = { "@PACKAGE_VERSION@" = "1.66.0", "@PACKAGE_VERSION_NUM@" = "0x014200" }

@@ -372,6 +372,16 @@ pthread_getspecific pthread_key_create pthread_key_delete pthread_mutex_lock pth
 pthread_once pthread_rwlock_destroy pthread_rwlock_init pthread_rwlock_rdlock pthread_rwlock_tryrdlock
 pthread_rwlock_unlock pthread_rwlock_wrlock pthread_setspecific
 opendir readdir closedir stdout
+CancelMibChangeNotify2 CloseHandle ConvertInterfaceIndexToLuid ConvertInterfaceLuidToNameA CreateEventA
+CreateIoCompletionPort CreateThread DeleteCriticalSection EnterCriticalSection ExpandEnvironmentStringsA
+FreeMibTable GetAdaptersAddresses GetBestRoute2 GetModuleHandleA GetQueuedCompletionStatusEx
+GetUnicastIpAddressTable InitializeConditionVariable InitializeCriticalSection LeaveCriticalSection
+NotifyIpInterfaceChange PostQueuedCompletionStatus QueryPerformanceCounter QueryPerformanceFrequency
+RegCloseKey RegEnumKeyExA RegNotifyChangeKeyValue RegOpenKeyExA RegOpenKeyExW RegQueryValueExA
+RegisterWaitForSingleObject SetFileCompletionNotificationModes SleepConditionVariableCS SystemFunction036
+UnregisterWait WSAIoctl WSASetLastError WaitForSingleObject WakeAllConditionVariable WakeConditionVariable
+__WSAFDIsSet _stat64i32 atoi bind gethostname getservbyname getservbyport getsockname htonl htons
+if_indextoname if_nametoindex ntohl ntohs rand srand stricmp strncat strnicmp
 """.split())
 # DLL imports (`__imp_<name>`, COFF) are allowed when <name> is.
 IMPORT_PREFIX = "__imp_"
@@ -521,7 +531,10 @@ STL_DIRECTIVE = re.compile(r'^/(DEFAULTLIB:(libcpmt|msvcprt)\w*(\.lib)?|'
 # `/INCLUDE:<sym>` (thread_win.c TLS callback + `_tls_used`, clang's `__empty_global_delete`) is kept by
 # the strip; check_symbols allows it only for `_tls_used` (CRT TLS directory, every CRT) or a symbol the
 # archive defines itself.
+# Windows system import libraries (c-ares ares.h `#pragma comment(lib, ...)`, D-C28): OS DLL imports,
+# the same for every CRT, so a host link pulls them the way it pulls ws2_32 for its own sockets.
 CRT_NEUTRAL_DIRECTIVE = re.compile(r'^/(FAILIFMISMATCH:_CRT_STDIO_ISO_WIDE_SPECIFIERS=0|'
+                                   r'DEFAULTLIB:(ws2_32|advapi32|iphlpapi)(\.lib)?|'
                                    r'alternatename:_Avx2WmemEnabled=_Avx2WmemEnabledWeakValue|INCLUDE:\S+)$')
 
 

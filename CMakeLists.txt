@@ -580,6 +580,23 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_BINARY_DIR}/test-vendor-aws-lc-upstream" "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache")
   set_tests_properties(vendor-aws-lc-upstream PROPERTIES LABELS "vendor;network" TIMEOUT 1800
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
+  # Step 5 slice 1: nghttp2 + c-ares (build, --check-symbols, offline smoke, clash with plain API names).
+  # c-ares on Linux needs an ares_config.h (step 5 slice 2), so its build ctest is Windows-only for now.
+  set(crux_vendor_net_libs nghttp2)
+  if(WIN32)
+    list(APPEND crux_vendor_net_libs c-ares)
+  endif()
+  foreach(lib nghttp2 c-ares)
+    add_test(NAME vendor-${lib}-check COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/vendor_c.py"
+      --check ${lib} --cache "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache")
+    set_tests_properties(vendor-${lib}-check PROPERTIES LABELS fast)
+  endforeach()
+  foreach(lib IN LISTS crux_vendor_net_libs)
+    add_test(NAME vendor-${lib} COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/vendor/test_vendor_net.py"
+      ${lib} "${CMAKE_CURRENT_BINARY_DIR}/test-vendor-${lib}" "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache")
+    set_tests_properties(vendor-${lib} PROPERTIES LABELS "vendor;network" TIMEOUT 600
+      ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
+  endforeach()
   add_executable(crux-runtime-embed-tests tests/runtime_embed.cpp)
   target_link_libraries(crux-runtime-embed-tests PRIVATE crux_runtime crux_frontend)
   target_compile_options(crux-runtime-embed-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
