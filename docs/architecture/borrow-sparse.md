@@ -159,6 +159,12 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   compare the non-reference facts only and `verify` after the fixpoint compares every block entry's live locals
   incl. materialized references. Entry phis re-join only symbols an operand changed since the block's last run
   (same reachable edges). Alt: per-step reference checks (impossible with regions mid-iteration).
+- D181 (gate fix, builder call): `test_borrow_work_budget` nested-loops case CPU cap 15 s (other cases keep 10 s)
+  until sp7 recalibrates forward units. Debug, alone, paired: sp3 7.11-8.80 / 735f079 7.12-9.17 / main f4d38c7
+  7.61-8.81 s (sp1 / sp2 refuse the sp3-enlarged 480-level shape in ~0.7 s: cheap a3 liveness units); no
+  regression after sp3, shadow already behind `CRUX_INTERNAL_SPARSE_CROSSCHECK`. Lifted (scale 0) 8.2 s vs refused
+  7.1 s: refusal lands near the floor F, ~1.1 us / unit. Inside G3 it measures 11.9-12.8 s (contention). D87
+  (refusal <= 10 s Debug CPU) holds alone. Alt: shrink the shape (must stay over F, so CPU barely moves).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -603,12 +609,12 @@ Calls (planner defaults, lead-accepted 2026-11-21; user may overrule):
   move out of Shadow at sp6e, the handle comes with them). Accessors = tags: Copy/Join `= == empty clear join`;
   Def `add def()`; Check `check()`; Message `message()`; shadow bridge `eager()` (dies sp6j). `SparseOps::Refs`
   stays LoanSet (via `eager()`).
-- Tags by script (`.references` uses, lines of main 26fb563 before the RefSet insert; 53 = 12 + 31 + 9 + 1):
+- Tags by script (`.references` uses, lines of main 26fb563 before the RefSet insert; 53 = 14 + 31 + 7 + 1; gate fix moved the two CLOSE_CHECK hooks Check -> Copy/Join: they test `empty()`, never read loans):
 | tag | sites (line: what) |
 | --- | --- |
-| Copy/Join (12) | 473 unite merge; 839 842 SparseOps::refs (shadow); 1734 require_ready empty; 1897 1898 prune empty / clear; 2030 store empty -> add_borrower; 2239 subslice inherit copy; 2514 move clear; 2991 field write empty -> add_borrower; 3054 copy_source, 3061 copy_hint == (shadow) |
+| Copy/Join (14) | 473 unite merge; 839 842 SparseOps::refs (shadow); 1734 require_ready empty; 1777 CLOSE_CHECK holder index empty; 1897 1898 prune empty / clear; 1927 CLOSE_CHECK kept dead holder empty; 2030 store empty -> add_borrower; 2239 subslice inherit copy; 2514 move clear; 2991 field write empty -> add_borrower; 3054 copy_source, 3061 copy_hint == (shadow) |
 | Def (31) | 1401 1406 projection `at` strip + add; 1462 1464 embed (field write); 1478 available; 1601 1606 discharge; 1617 1620 borrowed_referent; 1740 1741 retain (1 Held/value sp6e); 2152 2156 place_paths; 2214 2215 2244 subslice; 2260 2262 2265 scrutinee_value reborrow; 2285 2287 2289 borrowed_payload; 2482 Expr::Borrow; 2637 2640 2643 call reborrow permits; 2656 call arg places -> access; 2737 2741 2757 returned_input; 3505 analyse parameter |
-| Check (9) | 1541 verify_return E0204; 1769 active holders; 1777 CLOSE_CHECK holder index; 1785 active deferred args; 1927 CLOSE_CHECK kept dead holder; 2007 2008 store; 2426 match result E0204 arm-local; 2696 defer capture E0902 |
+| Check (7) | 1541 verify_return E0204; 1769 active holders; 1785 active deferred args; 2007 2008 store; 2426 match result E0204 arm-local; 2696 defer capture E0902 |
 | Message (1) | 420 certain_reference |
 - Check vs 735f079 Debug build (`C:\repos\tmp\r4ap\sp6base\`, `cruxc.exe` + `crux.exe`): borrow_diff fast 411 programs /
   2170 bodies, hard 0 soft 0, units differ 0; forward-work counters (LIVENESS_WORK, 32 shape programs n = 15 / 60,

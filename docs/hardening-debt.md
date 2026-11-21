@@ -23,8 +23,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | fuzz_lsp: fixed one-package workspace; no disk mutations, manifests, multi-package or lockfile inputs; raw mode reads files its URIs name | tests/fuzz/fuzz_lsp.cpp | R3c.8
 - [ ] lsp | review nit: completion probe base weak_ptr miss path (base restored when the probe did not consume it) untested | src/lsp/features_completion.cpp:683-690 | R3c.7
 - [ ] lsp | review nit: cancelled / pre-disk-event probe recheck (probe_base dropped) untested | src/lsp/documents.cpp:812-828 | R3c.7
-- [ ] build | G8 clang-tidy fails on main in lane-A borrow files (shadow, sign-conversion, unnecessary-value-param, use-std-move); seen at R3c.8, not from that branch | src/borrowing.cpp, src/borrow_view.hpp, src/borrow_sparse.hpp | R3c.8
-- [ ] test | test_borrow_work_budget nested-loops CPU cap (10 s) fails at 11.9-12.8 s CPU on the R3c.8 base (also run alone, host 26% load); branch touches no borrow code -> borrow cost regression or cap too tight on this host; bisect lane-A borrow commits | tests (conformance, ir-sink-equivalence) | R3c.8
+- [x] build | G8 clang-tidy fails on main in lane-A borrow files (shadow, sign-conversion, unnecessary-value-param, use-std-move); seen at R3c.8, not from that branch | src/borrowing.cpp, src/borrow_view.hpp, src/borrow_sparse.hpp | R3c.8
+- [x] test | test_borrow_work_budget nested-loops CPU cap (10 s) (gate fix: no regression after sp3, cap 15 s for that case, D181) fails at 11.9-12.8 s CPU on the R3c.8 base (also run alone, host 26% load); branch touches no borrow code -> borrow cost regression or cap too tight on this host; bisect lane-A borrow commits | tests (conformance, ir-sink-equivalence) | R3c.8
 - [x] lsp | review should: local module named like a dep alias (src/vortex_common.cx + dep vortex_common) resolved by synthetic import, local dropped | src/lsp/workspace.cpp:170, src/modules.cpp:57-75 | R3c.3
 - [x] lsp | review should: `workspaceFolders: null` (no folder open) falls back to rootUri and indexes it | src/lsp/features_workspace.cpp:154-164 | R3c.3
 - [ ] perf | review nit: same_spellings allocates std::set per top-level call; add fast path | src/checker.cpp:287-290 | R3c.3
@@ -37,6 +37,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 ## Borrow engine (lane A)
 - [ ] perf | Linux perf-gate borrow_work pin stale since sp2 (+ sp3 per-reference charges 2.67x on Win) -> re-record at next G4 | tests perf-gate | R4a+ sp2/sp3
 - [ ] borrow | CLOSE_CHECK hook-only depth scaling fails (no gate runs it) | borrow-sparse.md Notes ### sp3 | R4a+ sp3
+- [ ] test | nested-loops budget case cap 15 s (D181) -> back to 10 s once sp7 recalibrates forward units (~1.1 us / unit Debug) | tests/test_compiler.py test_borrow_work_budget | R4a+ sp7
+- [ ] borrow | review nit: RefSet def() / check() / message() all return const LoanSet&, so a wrong-tag use compiles; distinct view types when sp6e+ give tags meaning | src/borrowing.cpp RefSet | R4a+ sp6a
 - [ ] borrow | sp3 fix verified by builder evidence (borrow_diff hard 0 on 127k bodies, CLOSE_CHECK sweep), no re-review | src/borrowing.cpp branch_if / Binary | R4a+ sp3
 
 - [x] lsp | review should: inlay call skipped when callee name end outside range though args inside | src/lsp/features_hints.cpp:309 | R3c.5b

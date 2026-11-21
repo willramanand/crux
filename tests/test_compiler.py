@@ -2529,11 +2529,15 @@ class CompilerTests(unittest.TestCase):
         # max(F, k x source bytes) work units is refused with E0002 naming it, within a CPU bound
         # (Debug <= 10 s, D87).
         # --borrow-work-scale N multiplies the budget, 0 lifts it (a user cutoff, not a cap).
+        # D181: nested loops refuses near the floor at 7.1-9.2 s Debug CPU alone (D87 holds) but
+        # 11.9-12.8 s inside G3 (conformance + ir-sink-equivalence beside it); its forward units
+        # cost ~1.1 us each until sp7 recalibrates them, so its cap is 15 s until then.
+        caps={"nested loops":15}
         for name,(function,text) in shapes.budget_cases().items():
             with self.subTest(case=name):
                 text="module budget; "+text+" fn main() {}"
                 data=self.reject(text,"E0002")
-                self.assertLess(self.last_cpu,10*CPU_FACTOR,name)
+                self.assertLess(self.last_cpu,caps.get(name,10)*CPU_FACTOR,name)
                 messages=[d["message"] for d in data["diagnostics"] if d["code"]=="E0002"]
                 self.assertEqual(len(messages),1,messages)
                 self.assertRegex(messages[0],
