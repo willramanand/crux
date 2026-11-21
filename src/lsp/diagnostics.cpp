@@ -211,7 +211,9 @@ std::optional<std::pair<Span, std::string>> Server::diagnostic_hover(Analysis& a
     if (ids.empty()) {
         return std::nullopt;
     }
-    const auto id = ids.front();
+    // D353: an error wins over a doc warning by severity, not by id order.
+    const auto id =
+        lowest_rank(ids, [&](size_t hit) { return hit < source.diagnostics.size() ? 1 : 2; });
     const auto& diagnostic = id < source.diagnostics.size()
                                  ? source.diagnostics[id]
                                  : source.warnings[id - source.diagnostics.size()];

@@ -49,6 +49,15 @@ void run() {
         }
     }
     std::printf("interval index: %zu queries match brute force\n", checked);
+    // D353: overlapping hits pick by rank, not id order: warning id 0 and error id 2 both
+    // contain offset 5; ids 1 / 2 tie on rank, so the lower id wins.
+    const IntervalIndex overlap({{0, 10, 0}, {4, 6, 1}, {5, 5, 2}});
+    const auto hits = overlap.containing(5);
+    require(hits.size() == 3 && hits.front() == 0, "overlap hits");
+    require(crux::lsp::lowest_rank(hits, [](size_t id) { return id == 0 ? 2 : 1; }) == 1,
+            "error over warning");
+    require(crux::lsp::lowest_rank(hits, [](size_t id) { return id == 2 ? 1 : 2; }) == 2,
+            "rank beats id");
 }
 } // namespace
 
