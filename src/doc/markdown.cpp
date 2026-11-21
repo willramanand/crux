@@ -198,8 +198,7 @@ std::string emphasis(std::string_view text) {
     std::string strong;
     bool no_strong = false, no_em = false;
     for (size_t i = 0; i < text.size();) {
-        if (!no_strong && text.substr(i, 2) == "**" && i + 2 < text.size() &&
-            !space(text[i + 2])) {
+        if (!no_strong && text.substr(i, 2) == "**" && i + 2 < text.size() && !space(text[i + 2])) {
             size_t j = i + 3;
             while (j + 1 < text.size() &&
                    !(text[j] == '*' && text[j + 1] == '*' && !space(text[j - 1]))) {

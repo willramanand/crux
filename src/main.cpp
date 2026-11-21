@@ -676,8 +676,8 @@ static int run_compiler(int argc, char** argv) {
                         place.lexically_relative(root.has_filename() ? root : root.parent_path());
                     if (fs::path(page.path).is_absolute() || inside.empty() ||
                         *inside.begin() == "..") {
-                        source.fail("E0005", "doc page path leaves the output directory: " +
-                                                 page.path,
+                        source.fail("E0005",
+                                    "doc page path leaves the output directory: " + page.path,
                                     {0, 0});
                     }
                     if (protects_input(place)) {
