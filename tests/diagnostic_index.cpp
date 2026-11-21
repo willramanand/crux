@@ -4,6 +4,7 @@
 #include "diagnostic_index.hpp"
 
 #include <cstdio>
+#include <exception>
 #include <string>
 
 namespace {
@@ -19,10 +20,15 @@ void expect_link(const char* code, const std::string& expected) {
 } // namespace
 
 int main() {
-    expect_link("E0005", "02-toolchain.md");                  // chapter without a section
-    expect_link("E0003", "13-diagnostics.md#code-index");     // the index chapter without a section
-    expect_link("E0001", "13-diagnostics.md#code-index");     // no chapter
-    expect_link("E0004", "03-types.md#bool-and-comparisons"); // a chapter section
+    try {
+        expect_link("E0005", "02-toolchain.md");              // chapter without a section
+        expect_link("E0003", "13-diagnostics.md#code-index"); // the index chapter without a section
+        expect_link("E0001", "13-diagnostics.md#code-index"); // no chapter
+        expect_link("E0004", "03-types.md#bool-and-comparisons"); // a chapter section
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "diagnostic-index-links: %s\n", error.what());
+        return 1;
+    }
     if (failures == 0) {
         std::puts("diagnostic-index-links: ok");
     }
