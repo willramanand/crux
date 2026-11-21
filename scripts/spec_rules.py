@@ -11,8 +11,9 @@ Modes (python -I scripts/spec_rules.py ...):
                                  every rule of the named sources in MAP (default: all but the spec itself)
                                  must hit SPEC: by text (most of its words + code spans inside one spec rule
                                  or one spec subsection) or by an entry in LINKS ({"<source id>":
-                                 "§n.k PREFIX: why"} or "superseded by §n.k PREFIX: why"; PREFIX = start of
-                                 a heading / rule in spec section n, k informational). A rule with no
+                                 "§n.k PREFIX: why"} or "superseded by §n.k HEADING: why"; PREFIX = start of
+                                 a heading / rule in spec section n, HEADING = exact heading text there,
+                                 k informational). A rule with no
                                  content words and no code spans is never text-matched (needs a link).
                                  Prints unmapped ids; exit 1 if any.
   --selftest                     matcher guard checks (vacuous rule, code word boundary, link forms)
@@ -154,12 +155,19 @@ LINK = re.compile(r"^(?:superseded by )?§(\d+)\.\d+\s+(.+?)(?::\s|$)")
 
 
 def link_resolves(target, spec_rules):
-    """'§n.k PREFIX: why' resolves when a rule of spec section n starts with PREFIX (k may drift)."""
+    """'§n.k PREFIX: why' resolves when a rule of spec section n starts with PREFIX (k may drift).
+
+    'superseded by §n.k HEADING: why' names the winning unit by its exact heading text: a prefix would keep
+    resolving after the heading is renamed / repurposed, silently detaching the supersession record.
+    """
     match = LINK.match(target)
     if not match:
         return False
     section, prefix = match.group(1), match.group(2).strip()
-    return any(r["id"].split(".")[0] == f"§{section}" and r["text"].startswith(prefix) for r in spec_rules)
+    in_section = [r for r in spec_rules if r["id"].split(".")[0] == f"§{section}"]
+    if target.startswith("superseded by "):
+        return any(r["kind"] == "heading" and r["text"] == prefix for r in in_section)
+    return any(r["text"].startswith(prefix) for r in in_section)
 
 
 def diff(map_path, spec_path, sources, links_path):
@@ -208,7 +216,10 @@ def selftest():
         ("E0001 does not match inside E00012", hit({"kind": "code", "text": "E0001"}, units, "") is None),
         ("E0002 matches whole code", hit({"kind": "code", "text": "E0002"}, units, "") == "§1.2"),
         ("plain link resolves", link_resolves("§3.9 Interfaces: why", spec_rules)),
-        ("superseded link resolves", link_resolves("superseded by §3.1 Interfaces and: why", spec_rules)),
+        ("superseded link resolves", link_resolves("superseded by §3.1 Interfaces and impl blocks: why",
+                                                   spec_rules)),
+        ("superseded link to a renamed heading fails",
+         not link_resolves("superseded by §3.1 Interfaces: why", spec_rules)),
         ("wrong section link fails", not link_resolves("§4.1 Interfaces: why", spec_rules)),
     ]
     failed = [name for name, ok in checks if not ok]
