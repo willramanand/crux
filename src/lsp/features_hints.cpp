@@ -250,7 +250,8 @@ Json Server::inlay_hints(Document& document, const Json& params) {
                                      1,
                                      true,
                                      false,
-                                     {}});
+                                     {},
+                                     true});
                 }
             }
         }
@@ -264,7 +265,8 @@ Json Server::inlay_hints(Document& document, const Json& params) {
                     hints.push_back(
                         {move.value.end, "moved", 0, true, false,
                          "`" + text.substr(move.value.start, move.value.end - move.value.start) +
-                             "` moves here: later uses are errors"});
+                             "` moves here: later uses are errors",
+                         true});
                 }
             }
         }
@@ -280,10 +282,8 @@ Json Server::inlay_hints(Document& document, const Json& params) {
         std::unordered_set<std::string> present;
         std::unordered_map<std::string, size_t> seen;
         // Hints only the borrow check produces (`moved`, inferred `from p`): the ones a syntax
-        // error drops and the memo keeps.
-        const auto borrow_derived = [](const Hint& hint) {
-            return (hint.kind == 0 && hint.label == "moved") || hint.label.starts_with("from ");
-        };
+        // error drops and the memo keeps. Flagged where made, not matched by label text.
+        const auto borrow_derived = [](const Hint& hint) { return hint.borrow; };
         for (const auto& function : functions) {
             const auto lo = std::min(function.span.start, text.size());
             const auto hi =

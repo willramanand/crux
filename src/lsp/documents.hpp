@@ -23,6 +23,9 @@ struct InlayHintItem {
     int kind = 1; // 1 = Type, 2 = Parameter, 0 = none (a custom hint)
     bool pad_left = false, pad_right = false;
     std::string tooltip;
+    // Made from borrow-check facts (`moved`, inferred `from p`), not from bindings / parameters:
+    // the hints a syntax error drops and the last-good memo keeps (D375).
+    bool borrow = false;
 };
 // Last-good inlay hints of one root-unit function (D375): its text and hints (offsets relative
 // to its start) from syntax-clean analyses that answered hint requests over it. Only
