@@ -2902,11 +2902,18 @@ fn main():i32{
             "main.cx": "module app;\nimport std::s::T;\nimport other::U;\nfn main() {}\n",
             "std/s.cx": "module std::s;\npub struct T {\n/// X.\npub x: i32;\n}\n/// F.\n/// @bogus z\npub fn f() {}\n",
             "other.cx": "module other;\npub struct U {}\n"})
-        result = self.invoke("check", std, "--format", "json", "--doc-check")
+        std_root = str(Path(std).parent / "std")
+        result = self.invoke("check", std, "--format", "json", "--doc-check", "--std-root", std_root)
         data = self.envelope(result)
         found = sorted((d["code"], d["severity"]) for d in data["diagnostics"])
         self.assertEqual(found, [("E0700", "error"), ("E0707", "error"), ("W0700", "warning")], data)
         self.assertEqual((result.returncode, data["checks"]["docs"]), (1, "failed"))
+        # D332: std = source inside the real std root, not a module named `std::x` (here: no root).
+        result = self.invoke("check", std, "--format", "json", "--doc-check")
+        data = self.envelope(result)
+        found = sorted((d["code"], d["severity"]) for d in data["diagnostics"])
+        self.assertEqual(found, [("W0700", "warning"), ("W0700", "warning"), ("W0707", "warning")], data)
+        self.assertEqual(result.returncode, 0)
         # E0705 span = the link path (crux-doc.md Verify, step 3).
         broken = self.fixture("module m;\n/// F {@link nope label}.\nfn f() {}\nfn main() {}")
         data = self.envelope(self.invoke("check", broken, "--format", "json", "--doc-check"))

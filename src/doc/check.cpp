@@ -258,10 +258,24 @@ void links(const Program& program, size_t index, std::vector<Diagnostic>& out) {
     }
 }
 
-// `std` and its submodules (crux-doc.md "Tags": missing docs, unknown tags, raw HTML are errors
-// there). Module names are stored `.`-joined (`std.string`).
-bool is_std(std::string_view module) {
-    return module == "std" || module.starts_with("std.");
+// A unit of the std tree (crux-doc.md "Tags": missing docs, unknown tags, raw HTML are errors
+// there). D332: keyed on where the source lives (inside `root`, the real std tree), never on the
+// module name, so a package naming its own module `std::x` keeps plain warnings.
+bool is_std(const std::filesystem::path& root, const std::string& source_path) {
+    if (root.empty()) {
+        return false;
+    }
+    std::error_code error;
+    const auto base = std::filesystem::weakly_canonical(root, error);
+    if (error) {
+        return false;
+    }
+    const auto file = std::filesystem::weakly_canonical(source_path, error);
+    if (error) {
+        return false;
+    }
+    const auto relative = file.lexically_relative(base);
+    return !relative.empty() && *relative.begin() != "..";
 }
 
 // D331: a promoted check keeps its number and takes the `E` letter (`W0700` -> `E0700`), so the
@@ -279,7 +293,7 @@ void promote_std(std::vector<Diagnostic>& out, size_t first) {
 
 } // namespace
 
-std::vector<Diagnostic> check_docs(Program& program) {
+std::vector<Diagnostic> check_docs(Program& program, const std::filesystem::path& std_root) {
     std::vector<Diagnostic> out;
     if (program.units.empty()) {
         return out;
@@ -300,7 +314,7 @@ std::vector<Diagnostic> check_docs(Program& program) {
         }
         Checker{program, *unit->source, out}.unit(*unit);
         links(program, static_cast<size_t>(&unit - program.units.data()), out);
-        if (is_std(unit->module.name)) {
+        if (is_std(std_root, unit->source->path)) {
             promote_std(out, first);
         }
     }

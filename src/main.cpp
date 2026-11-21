@@ -51,7 +51,7 @@ namespace {
 const char* const host = host_target().name;
 void help() {
     std::cout << "Crux " CRUX_COMPILER_VERSION " (LLVM " CRUX_LLVM_VERSION ")\n"
-                 "  cruxc check FILE.cx [--format json] [--doc-check]\n"
+                 "  cruxc check FILE.cx [--format json] [--doc-check] [--std-root DIR]\n"
                  "  cruxc doc FILE.cx [--format json] [--out PATH.json]\n"
                  "  cruxc doc FILE.cx --format html --out DIR\n"
                  "  cruxc build FILE.cx [-o PATH] [--release] [--format json]\n"
@@ -303,7 +303,7 @@ static int run_compiler(int argc, char** argv) {
     bool json = false, release = false, trace_resources = false, emit_llvm = false,
          doc_check = false;
     std::string command = argc > 1 ? argv[1] : "help", target = host;
-    fs::path input, output, timings_path, module_root, source_plan_path, doc_out;
+    fs::path input, output, timings_path, module_root, source_plan_path, doc_out, std_root;
     bool human_format = false, html_format = false, doc_command = false;
     fs::path cache_root = fs::path(".crux") / "compiler";
     Source source{"<command>", "", {}};
@@ -358,6 +358,8 @@ static int run_compiler(int argc, char** argv) {
                 timings_path = value();
             } else if (arg == "--module-root") {
                 module_root = value();
+            } else if (arg == "--std-root") {
+                std_root = value();
             } else if (arg == "--source-plan") {
                 source_plan_path = value();
             } else if (arg == "--cache-root") {
@@ -640,7 +642,7 @@ static int run_compiler(int argc, char** argv) {
         if (doc_check) {
             // Opt-in (D309): plain checks and builds never build doc data.
             active = "docs";
-            for (auto& d : doc::check_docs(program)) {
+            for (auto& d : doc::check_docs(program, std_root)) {
                 (d.code.starts_with('W') ? source.warnings : source.diagnostics)
                     .push_back(std::move(d));
             }

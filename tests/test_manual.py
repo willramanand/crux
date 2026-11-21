@@ -332,18 +332,19 @@ def main(argv: list[str]) -> int:
     docs = ROOT / "docs" / "manual"
     doc_json: Path | None = None
     module_root: Path | None = None
-    if "--docs" in args:
-        position = args.index("--docs")
-        docs = Path(args[position + 1])
-        del args[position:position + 2]
-    if "--doc-json" in args:
-        position = args.index("--doc-json")
-        doc_json = Path(args[position + 1])
-        del args[position:position + 2]
-    if "--module-root" in args:
-        position = args.index("--module-root")
-        module_root = Path(args[position + 1])
-        del args[position:position + 2]
+    values: dict[str, Path] = {}
+    for option in ("--docs", "--doc-json", "--module-root"):
+        if option in args:
+            position = args.index(option)
+            if position + 1 >= len(args):
+                print(f"missing value after {option}", file=sys.stderr)
+                print(__doc__, file=sys.stderr)
+                return 2
+            values[option] = Path(args[position + 1])
+            del args[position:position + 2]
+    docs = values.get("--docs", docs)
+    doc_json = values.get("--doc-json")
+    module_root = values.get("--module-root")
     if module_root is not None and doc_json is None:
         print("--module-root needs --doc-json", file=sys.stderr)
         return 2

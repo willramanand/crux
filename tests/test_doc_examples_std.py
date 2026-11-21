@@ -30,7 +30,8 @@ def main(argv: list[str]) -> int:
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     full = work / "doc.json"
-    result = subprocess.run([cruxc, "doc", str(ENTRY), "--format", "json", "--out", str(full)],
+    result = subprocess.run([cruxc, "doc", str(ENTRY), "--format", "json", "--out", str(full),
+                             "--std-root", str(STD_ROOT / "std")],
                             capture_output=True, text=True, timeout=120)
     if result.returncode != 0:
         print(f"cruxc doc failed (exit {result.returncode}):\n{result.stderr}")

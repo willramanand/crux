@@ -135,6 +135,13 @@ class DocJsonTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(manual.main(["x", CRUXC, str(WORK / "docjson-cli"), "--doc-json", str(path)]), 0)
 
+    def test_option_without_value_is_a_usage_error(self):
+        # Was an IndexError traceback when the option was the last argument.
+        for option in ("--module-root", "--doc-json", "--docs"):
+            with self.subTest(option=option), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(manual.main(["x", CRUXC, str(WORK / "usage"), option]), 2)
+                self.assertIn(f"missing value after {option}", err.getvalue())
+
     def test_edited_example_fails_at_its_line(self):
         with tempfile.TemporaryDirectory(dir=WORK.parent) as raw:
             source = Path(raw) / "edited.cx"
