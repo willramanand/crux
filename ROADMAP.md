@@ -342,6 +342,10 @@ Why here: every later lowering feature ships its debug info from day one (rule a
 
 ## R2 Bounded text slice (allocation-free)
 
+- [ ] Built-in `char` (user 2026-11-21: missing; spec §10 + core-ergonomics D650 + string-format D612 already
+      assume it): Unicode scalar value (0..=0x10FFFF minus surrogates, 4 bytes), literals `'a'` / `'\n'` /
+      `'\u{1F600}'`, byte literal `b'a'`: u8; `c as u32` free, `u32 -> char` checked (`char.from_u32(): ?char`,
+      constant out of range = E0501), compares + ranges, no arithmetic; `decode-next` yields `char`. First R2 step.
 - [ ] String literal -> static `StringView` (no allocation), `.bytes(): Slice<u8>`, `.byte_len()`
 - [ ] `stdlib/` package (`std`), `std::string::utf8` in Crux: validate, decode-next, encode, scalar count
 - [ ] Shared oracle vectors -> generated Crux fixtures, O0/O2, Windows + Linux
