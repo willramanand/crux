@@ -127,9 +127,11 @@ int64_t analysis_holds();      // test holds begun inside a root recheck so far 
 // its arguments, and stops with AnalysisCancelled when the thread's cancellation flag is set.
 // `base`: the document's latest earlier analysis (an older version, never read by the main
 // thread again), whose program a root recheck takes over when the rules allow (D241); an
-// interrupted recheck leaves it reusable.
+// interrupted recheck leaves it reusable. `focus`: a probe's cursor byte offset; a probe
+// recheck then checks only the root function body holding it (D270).
 std::shared_ptr<Analysis> analyze(const fs::path& path, const std::string& text, int64_t version,
                                   const SourceProvider& overlays, const TargetDescription& target,
                                   bool probing = false,
-                                  const std::shared_ptr<Analysis>& base = nullptr);
+                                  const std::shared_ptr<Analysis>& base = nullptr,
+                                  std::optional<size_t> focus = std::nullopt);
 } // namespace crux::lsp

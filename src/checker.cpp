@@ -3239,10 +3239,19 @@ class Checker {
                 }
             });
         }
+        // A body-scoped probe recheck (D270) checks only the root body holding the cursor.
+        auto* index = program.resolutions;
+        const bool focused = index && index->probing && index->probe_focus &&
+                             !program.units.empty() && &unit == program.units[0].get();
         for (auto& f : module.functions) {
             // A body the parser resynced (D227) lost statements: checking it would report
             // their missing bindings, so only its signature is checked.
             if (f.poisoned || f.partial_body) {
+                continue;
+            }
+            if (focused && !(f.body && f.body->span.start <= *index->probe_focus &&
+                             *index->probe_focus <= f.body->span.end)) {
+                ++index->probe_bodies_skipped;
                 continue;
             }
             const Unwind restore(*this);

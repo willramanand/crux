@@ -374,8 +374,10 @@ Recheck recheck(Analysis& result, Analysis& base, Module& module, const ProjectC
             if (syntax_failed) {
                 throw Stop{}; // an incomplete file is never borrow-checked (D227)
             }
-            uint64_t borrow_work = 0;
-            check_borrows(program, borrow_work, true);
+            if (!result.index.probing) { // probes skip the borrow check (D259)
+                uint64_t borrow_work = 0;
+                check_borrows(program, borrow_work, true);
+            }
         } catch (const Stop&) {
             stopped = true;
         }
@@ -415,7 +417,8 @@ Recheck recheck(Analysis& result, Analysis& base, Module& module, const ProjectC
 std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& text,
                                        int64_t version, const SourceProvider& overlays,
                                        const TargetDescription& target, bool probing,
-                                       Analysis* base, std::string& rerun) {
+                                       Analysis* base, std::optional<size_t> focus,
+                                       std::string& rerun) {
     auto result = std::make_shared<Analysis>();
     result->version = version;
     result->target = target.name;
@@ -453,6 +456,11 @@ std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& 
         spelling.emplace(result->spellings);
         // Selecting here keeps inactive ranges even when loading later stops.
         select_target(source, module, target, result->inactive);
+        // D270: a probe recheck checks only the root body holding the cursor; a full probe
+        // checks every body (it is the reference a recheck must match).
+        if (base && probing) {
+            result->index.probe_focus = focus;
+        }
         const auto outcome =
             base ? recheck(*result, *base, module, context, target, overlays, syntax_failed, rerun)
                  : Recheck::Refused;
@@ -462,6 +470,8 @@ std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& 
         if (outcome != Recheck::Refused) {
             result->complete = outcome == Recheck::Complete;
         } else {
+            result->index.probe_focus.reset();
+            result->index.probe_bodies_skipped = 0;
             result->program.emplace(load_program(source, std::move(module), context.root,
                                                  context.plan.get(), target, overlays));
             auto& program = *result->program;
@@ -476,8 +486,10 @@ std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& 
             if (syntax_failed) {
                 throw Stop{}; // an incomplete file is never borrow-checked (D227)
             }
-            uint64_t borrow_work = 0; // the editor reports no timings
-            check_borrows(program, borrow_work);
+            if (!probing) {               // probes skip the borrow check (D259)
+                uint64_t borrow_work = 0; // the editor reports no timings
+                check_borrows(program, borrow_work);
+            }
             result->complete = true;
         }
     } catch (const Stop&) {
@@ -501,15 +513,18 @@ std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& 
 } // namespace
 std::shared_ptr<Analysis> analyze(const fs::path& path, const std::string& text, int64_t version,
                                   const SourceProvider& overlays, const TargetDescription& target,
-                                  bool probing, const std::shared_ptr<Analysis>& base) {
+                                  bool probing, const std::shared_ptr<Analysis>& base,
+                                  std::optional<size_t> focus) {
     poll_cancellation(); // superseded before it started
     if (!probing) {
         stall_for_tests(path);
     }
     std::string rerun;
-    auto result = analyze_once(path, text, version, overlays, target, probing, base.get(), rerun);
+    auto result =
+        analyze_once(path, text, version, overlays, target, probing, base.get(), focus, rerun);
     if (!result) {
-        result = analyze_once(path, text, version, overlays, target, probing, nullptr, rerun);
+        result =
+            analyze_once(path, text, version, overlays, target, probing, nullptr, focus, rerun);
         result->fallback = rerun;
     }
     result->interned_type_name_bytes = interned_type_name_bytes();
@@ -802,9 +817,16 @@ void Server::make_room(const Document& document) {
     }
     await(in_flight->ticket);
 }
-std::shared_ptr<Analysis> Server::probe(const Document& document, std::string text) {
+std::shared_ptr<Analysis> Server::probe(const Document& document, std::string text,
+                                        std::optional<size_t> focus) {
     make_room(document);
+    if (!focus) {
+        if (const auto at = text.find(probe_identifier); at != std::string::npos) {
+            focus = at;
+        }
+    }
     auto job = job_for(document, std::make_shared<const std::string>(std::move(text)), true);
+    job.focus = focus;
     const auto ticket = job.ticket;
     in_flight = InFlight{ticket, document.key, document.generation, true, false, job.cancel};
     ++stats.probe_analyses;
@@ -812,6 +834,9 @@ std::shared_ptr<Analysis> Server::probe(const Document& document, std::string te
     auto result = await(ticket);
     if (result && result->incremental) {
         ++stats.probe_rechecks;
+        if (result->index.probe_bodies_skipped > 0) {
+            ++stats.probe_body_rechecks;
+        }
     }
     if (result && !result->fallback.empty()) {
         ++stats.probe_fallbacks[result->fallback];

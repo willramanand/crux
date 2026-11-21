@@ -39,9 +39,10 @@ class Server {
         int64_t cancelled_analyses = 0; // superseded or preempted jobs that stopped early
         int64_t position_indexes = 0;   // interval indexes built for resolve_at
         int64_t truncated_responses = 0;
-        int64_t probe_analyses = 0; // completion re-analyses with the probe identifier (D207)
-        int64_t probe_hits = 0;     // completions whose probe the checker recorded
-        int64_t probe_rechecks = 0; // probes that rechecked the previous probe's root (D256)
+        int64_t probe_analyses = 0;      // completion re-analyses with the probe identifier (D207)
+        int64_t probe_hits = 0;          // completions whose probe the checker recorded
+        int64_t probe_rechecks = 0;      // probes that rechecked the previous probe's root (D256)
+        int64_t probe_body_rechecks = 0; // of those, rechecks that skipped other bodies (D270)
         std::map<std::string, int64_t> probe_fallbacks; // why an offered probe base was not reused
         // Workspace index (R3c.3): finished / cancelled builds, and of the latest finished one
         // the programs built and files indexed.
@@ -99,7 +100,9 @@ class Server {
     std::optional<AnalysisDone> collect();
     std::shared_ptr<Analysis> await(uint64_t ticket);
     void make_room(const Document& document);
-    std::shared_ptr<Analysis> probe(const Document& document, std::string text);
+    // `focus`: the cursor byte offset in `text` (default: where the probe identifier is).
+    std::shared_ptr<Analysis> probe(const Document& document, std::string text,
+                                    std::optional<size_t> focus = std::nullopt);
     Document* next_stale(std::chrono::steady_clock::time_point now,
                          std::optional<std::chrono::steady_clock::time_point>& deadline);
     // ----- workspace index (R3c.3, D245-D249) -----

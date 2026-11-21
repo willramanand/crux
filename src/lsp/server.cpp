@@ -479,6 +479,7 @@ Json Server::stats_result(const Json&) {
         .set("probe_analyses", Json::number(stats.probe_analyses))
         .set("probe_hits", Json::number(stats.probe_hits))
         .set("probe_rechecks", Json::number(stats.probe_rechecks))
+        .set("probe_body_rechecks", Json::number(stats.probe_body_rechecks))
         .set("probe_fallbacks", std::move(probe_fallbacks))
         .set("workspace_builds", Json::number(stats.workspace_builds))
         .set("cancelled_workspace_builds", Json::number(stats.cancelled_workspace_builds))

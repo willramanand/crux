@@ -1316,7 +1316,8 @@ class LspTests(unittest.TestCase):
 
     def test_completion_probe_rechecks_match_fresh_probes(self):
         # D256: probes after the first recheck the previous probe's root; each answer equals the
-        # one a fresh server (a full probe analysis) gives for the same text.
+        # one a fresh server (a full probe analysis) gives for the same text. D270: those rechecks
+        # check only main's body (add, Point.sum, ... skipped); a full probe checks every body.
         fragments=('    let r = |;','    let r = pt.|;','    let r = geo::|;','    let r = Kind.|;',
                    '    let x: |','    let r = Crate { | };','    let r = |;')
         chained,path=self.completion_client()
@@ -1324,6 +1325,7 @@ class LspTests(unittest.TestCase):
         got=[sorted(i['label'] for i in self.complete(chained,path,f)['items']) for f in fragments]
         after=chained.result('crux/stats',{})
         self.assertGreaterEqual(after['probe_rechecks']-before['probe_rechecks'],len(fragments)-1)
+        self.assertGreaterEqual(after['probe_body_rechecks']-before['probe_body_rechecks'],len(fragments)-1)
         self.assertEqual(chained.stop(),0)
         for fragment,labels in zip(fragments,got):
             with self.subTest(fragment=fragment):
@@ -1331,6 +1333,7 @@ class LspTests(unittest.TestCase):
                 self.assertEqual(sorted(i['label'] for i in self.complete(fresh,path,fragment)['items']),labels)
                 stats=fresh.result('crux/stats',{})
                 self.assertLess(stats['probe_rechecks'],stats['probe_analyses'],'the first probe is full')
+                self.assertEqual(stats['probe_body_rechecks'],stats['probe_rechecks'])
                 self.assertEqual(fresh.stop(),0)
 
     def test_completion_details_docs_snippets_and_counters(self):

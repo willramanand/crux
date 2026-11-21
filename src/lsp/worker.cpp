@@ -61,7 +61,7 @@ void AnalysisWorker::loop() {
                 result.workspace = build_workspace(*job->workspace);
             } else {
                 result.analysis = analyze(job->path, *job->text, job->version, *job->overlays,
-                                          *job->target, job->probing, job->base);
+                                          *job->target, job->probing, job->base, job->focus);
             }
         } catch (const AnalysisCancelled&) {
             result.cancelled = true;

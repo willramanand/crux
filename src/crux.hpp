@@ -1214,6 +1214,11 @@ struct ResolutionIndex {
     std::vector<SymbolReference> references;
     bool probing = false; // set by the editor before checking a probe text
     CompletionProbe probe;
+    // Body-scoped probe recheck (editor-r3d.md R3d.1, D259 / D270): set -> the root unit checks
+    // only the function body containing this byte offset; its other bodies are skipped (a probe
+    // reads none of their results). `probe_bodies_skipped` counts them.
+    std::optional<size_t> probe_focus;
+    size_t probe_bodies_skipped = 0;
 };
 std::string display_type(const Type& type);
 std::string display_function(const Function& function);

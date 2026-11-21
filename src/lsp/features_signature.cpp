@@ -163,7 +163,7 @@ Json Server::signature_help(Document& document, const Json& params) {
     if (!resolved) {
         auto closed = closed_call(text, scan, call, offset);
         if (!closed.empty()) {
-            probed = probe(document, std::move(closed)); // on the worker (D212)
+            probed = probe(document, std::move(closed), callee.start); // on the worker (D212)
             if (probed) {
                 resolved = locate(*probed);
             }
