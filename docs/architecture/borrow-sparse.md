@@ -408,6 +408,10 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   added: pools grow n log n (4.90 at 30 -> 120, 5.46 at 60 -> 240) from materialize's prefix
   LoanSets, not from the fold (units linear: 3.84). Recorded in Notes; the pools gate moves to
   slice 3b (or a pools-side fix). Alt: gate at the measured ratio (4.9).
+- D444 (sp7 slice 3b, builder call; gate, D441 default part 1): `borrow_scaling`'s u/B ceiling is a
+  per-call linearity bound (default 7 = D144 k), decoupled from the budget's k; nloops3 joins the
+  D106 gate at ceiling 8 (1.13 x its 7.1 u/B at 120), `borrow_growth` deleted (no users left). k / F
+  recal on the legit corpus stays the D441 call (slice 3c). Alt: wait for the new k, gate at k.
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -1607,3 +1611,16 @@ Build, fast ctest, full Win Debug on tip. borrow-diff `--oracle` fast + slow (CM
 - Perf gate Win: cold / one-body borrow_work +20 -> re-recorded (reason in expected.json);
   Linux not re-run (hardening-debt). libFuzzer borrowdiff is Linux-only (CRUX_FUZZ): Windows ran
   the replay / fault tests only (hardening-debt).
+
+### sp7 slice 3b (branch `r4ap-sp7f`; sp7e review carry + nloops3 gate; k / F recal = 3c)
+
+- Carry: Linux perf gate takes the sp7e +20 (524726 -> 524746, 524744 -> 524764; borrow_work
+  deterministic, Win == Linux every record), checked by the G4 leg. `permits_of` CROSSCHECK:
+  hit or fold (`permit_fold`) == per-reference permit union of `refs.check()`, off the meter;
+  `test_sparse_crosscheck_meter` adds repoint(15) next to chain (units equal, no E9000).
+- D444: nloops3 into `borrow_scaling` (fast 15, slow 30 + CPU ratio 6), ceiling 8; Debug scale 0
+  units 15 / 30 / 60 / 120 = 5047 / 9940 / 19758 / 39424 (4n/n 3.91 / 3.97; u/B 6.58 -> 7.10).
+  Base 2291c06: 17917 -> 277462 (x15.5, 99.4 u/B) -> fails. Slow borrow-scaling green.
+- Left for 3c: D441 k / F on the legit corpus (gen 100k 1.47 u/B, lowering_mix, examples; stopgap
+  `### R4a+.7` table), refusal fixtures at the new k, `--borrow-work-scale 0` drops, 580 defer + if
+  plain-default pin, CPU ratio on every slow shape, D443 pools, A/B vs base 10k / 100k.
