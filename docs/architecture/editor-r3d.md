@@ -202,6 +202,11 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
      like `crux test`), one lens per file, `crux test` runs the whole suite (no per-file filter in `crux
      test` yet). Zed: one tag `crux-main` with both tasks, cwd `$ZED_WORKTREE_ROOT` (Zed tasks cannot look
      up `crux.toml`). Polish probes = D268 default list as tests. User review.
+285. D285 (R3d review carry, supersedes D284's Zed cwd): Zed tasks run with cwd `$ZED_DIRNAME`; `crux run` /
+     `crux test` walk up to the nearest `crux.toml` themselves, so a project nested in the worktree works
+     like the VS Code lens. VS Code `findMain` also skips same-line `@...` annotations and the modifiers
+     `pub export inline noinline unsafe async` before `fn`; the lens refreshes on `crux.toml` create /
+     delete. Dev `npm test` needs node >= 23.6 (type stripping), documented; bundle stays node 20. User review.
 
 ## Notes (filled per step)
 ### R3d.1 slice 1 latency (D259, D270, D271)
