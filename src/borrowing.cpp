@@ -2742,15 +2742,37 @@ class BorrowChecker {
             charge(1);
             return found->second.permits;
         }
-        IdSet permits;
+        // D432: a miss folds the region DAG (one entry per region visited, each a charged
+        // unit), so a region built on memoized ones costs its own edges, not its references.
         charge(1);
-        for (const auto& reference : refs.check()) {
-            charge(1);
-            permits.merge(reference.permits);
-        }
-        borrow_undo::note_fill(permit_memo, region);
-        permit_memo[region] = {region->generation, permits};
-        return permits;
+        return region_table.fold<IdSet>(
+            region,
+            [this](RefRegions::Handle at) -> const IdSet* {
+                const auto memo = permit_memo.find(at);
+                return memo != permit_memo.end() && memo->second.generation == at->generation
+                           ? &memo->second.permits
+                           : nullptr;
+            },
+            [this](RefRegions::Handle at, const IdSet& permits) {
+                borrow_undo::note_fill(permit_memo, at);
+                permit_memo[at] = {at->generation, permits};
+            },
+            [this](const LoanSet& base) {
+                IdSet permits;
+                for (const auto& reference : base) {
+                    charge(1);
+                    permits.merge(reference.permits);
+                }
+                return permits;
+            },
+            [](IdSet& into, const IdSet& from) { into.merge(from); });
+    }
+    // D432: the escape summary join (OR / OR / OR / max): a region's = its parts'.
+    static void join_escape(EscapeSummary& into, const EscapeSummary& from) {
+        into.max_scope = std::max(into.max_scope, from.max_scope);
+        into.temp_resource = into.temp_resource || from.temp_resource;
+        into.temp_root = into.temp_root || from.temp_root;
+        into.foreign = into.foreign || from.foreign;
     }
     // The escape summary of explicit references (one unit each): the per-reference scan.
     EscapeSummary escape_explicit(const LoanSet& refs) {
@@ -2788,10 +2810,23 @@ class BorrowChecker {
             charge(1);
             summary = found->second.summary;
         } else {
+            // D432: fold the region DAG; every region visited gets its (generation,
+            // scope_version) entry, so the next region built on it misses only its own edges.
             charge(1);
-            summary = escape_explicit(refs.check());
-            borrow_undo::note_fill(escape_memo, region);
-            escape_memo[region] = {region->generation, scope_version, summary};
+            summary = region_table.fold<EscapeSummary>(
+                region,
+                [this](RefRegions::Handle at) -> const EscapeSummary* {
+                    const auto memo = escape_memo.find(at);
+                    return memo != escape_memo.end() && memo->second.generation == at->generation &&
+                                   memo->second.scopes == scope_version
+                               ? &memo->second.summary
+                               : nullptr;
+                },
+                [this](RefRegions::Handle at, const EscapeSummary& value) {
+                    borrow_undo::note_fill(escape_memo, at);
+                    escape_memo[at] = {at->generation, scope_version, value};
+                },
+                [this](const LoanSet& base) { return escape_explicit(base); }, join_escape);
         }
         if (sparse_crosscheck()) {
             MeterPause pause;

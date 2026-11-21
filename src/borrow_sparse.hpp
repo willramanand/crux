@@ -282,8 +282,124 @@ template <class Refs, class Ops> class Regions {
         if (!fresh && found->second.first) {
             return found->second.second; // D411: a valid entry is a fixed set (D407): uncharged
         }
-        closure(region);
-        return memo_.at(region).second;
+        return fold<Refs>(
+            region,
+            [this](Handle at) -> const Refs* {
+                const auto memo = memo_.find(at);
+                return memo != memo_.end() && memo->second.first ? &memo->second.second : nullptr;
+            },
+            [this](Handle at, const Refs& loans) {
+                borrow_undo::note_fill(memo_, at);
+                memo_[at] = {true, loans};
+            },
+            [](const Refs& loans) { return loans; },
+            [](Refs& into, const Refs& from) { Ops::unite(into, from); }, true);
+    }
+    // D411 / D432 (SCC fold): Tarjan over the regions under `region` with no valid memo entry
+    // (`hit(handle)` -> the entry or null); every region of a finished strongly connected
+    // component (one loop's phis: they hold each other) gets the component's value (`put`), so
+    // each region is walked once until a change it reaches. A region's value = `leaf(base)`
+    // joined with its subs' values. 1 unit per region visited and per memoized (or, with
+    // `stop_fixed`, fixed) region it stops at. `stop_fixed` (materialize): a fixed sub
+    // contributes `leaf(*fixed)` without a visit; else (summaries: escape, permits) a fixed
+    // region is walked like any other (its subs, or its base at a leaf), memoized too (fixed
+    // regions never change: their generation stays 0). Every non-fixed region visited is
+    // marked seen (`unseen = false`), so a later change below it bumps the generations above:
+    // a caller's memo keyed by (handle, generation) stays exact.
+    template <class V, class Hit, class Put, class Leaf, class Join>
+    V fold(Handle region, Hit&& hit, Put&& put, Leaf&& leaf, Join&& join,
+           bool stop_fixed = false) const {
+        struct Info {
+            uint32_t index;
+            uint32_t low;
+            bool open;
+            V value;
+        };
+        std::unordered_map<Handle, Info> info;
+        std::vector<Handle> open;
+        std::vector<std::pair<Handle, size_t>> frames;
+        uint32_t next = 0;
+        auto enter = [&](Handle at) {
+            if (charge_) {
+                charge_(1);
+            }
+            if (!at->fixed) {
+                borrow_undo::note_value(at->unseen);
+                at->unseen = false;
+            }
+            auto& mine = info.emplace(at, Info{next, next, true, V()}).first->second;
+            if (at->base) {
+                join(mine.value, leaf(*at->base));
+            }
+            ++next;
+            open.push_back(at);
+            frames.emplace_back(at, 0);
+        };
+        enter(region);
+        while (!frames.empty()) {
+            auto& [at, sub_at] = frames.back();
+            Info& mine = info.at(at);
+            if (sub_at < at->subs.size()) {
+                Handle sub = at->subs[sub_at++];
+                if (!sub) {
+                    continue;
+                }
+                if (stop_fixed && sub->fixed) {
+                    if (charge_) {
+                        charge_(1);
+                    }
+                    join(mine.value, leaf(*sub->fixed));
+                    continue;
+                }
+                if (auto seen = info.find(sub); seen != info.end()) {
+                    if (seen->second.open) {
+                        mine.low = std::min(mine.low, seen->second.index);
+                    } else {
+                        join(mine.value, seen->second.value);
+                    }
+                    continue;
+                }
+                if (const auto* memo = hit(sub)) {
+                    if (charge_) {
+                        charge_(1);
+                    }
+                    join(mine.value, *memo);
+                    continue;
+                }
+                enter(sub);
+                continue;
+            }
+            const Handle done = at;
+            frames.pop_back();
+            if (mine.low == mine.index) {
+                V value{};
+                size_t from = open.size();
+                while (open[from - 1] != done) {
+                    --from;
+                }
+                --from;
+                for (size_t i = from; i < open.size(); ++i) {
+                    join(value, info.at(open[i]).value);
+                }
+                for (size_t i = from; i < open.size(); ++i) {
+                    Info& member = info.at(open[i]);
+                    member.open = false;
+                    member.value = value;
+                    put(open[i], value);
+                }
+                open.resize(from);
+            }
+            if (!frames.empty()) {
+                Info& parent = info.at(frames.back().first);
+                const Info& child = info.at(done);
+                if (child.open) {
+                    parent.low = std::min(parent.low, child.low);
+                } else {
+                    join(parent.value, child.value);
+                }
+            }
+        }
+        return info.at(region).value;
     }
     // materialize off the meter: consistency checks (CROSSCHECK) only.
     Refs peek(Handle region) const {
@@ -339,96 +455,6 @@ template <class Refs, class Ops> class Regions {
     }
 
   private:
-    // D411 (SCC memo): Tarjan over the regions under `region` not memoized yet; every region of a
-    // finished strongly connected component (one loop's phis: they hold each other) gets the
-    // component's loans memoized, so each region is walked once until a change it reaches.
-    // 1 unit per region visited and per memoized or fixed region it stops at (as walk + hit).
-    void closure(Handle region) const {
-        struct Info {
-            uint32_t index;
-            uint32_t low;
-            bool open;
-            Refs loans;
-        };
-        std::unordered_map<Handle, Info> info;
-        std::vector<Handle> open;
-        std::vector<std::pair<Handle, size_t>> frames;
-        uint32_t next = 0;
-        auto enter = [&](Handle at) {
-            if (charge_) {
-                charge_(1);
-            }
-            borrow_undo::note_value(at->unseen);
-            at->unseen = false;
-            info.emplace(at, Info{next, next, true, Refs()});
-            ++next;
-            open.push_back(at);
-            frames.emplace_back(at, 0);
-        };
-        enter(region);
-        while (!frames.empty()) {
-            auto& [at, sub_at] = frames.back();
-            Info& mine = info.at(at);
-            if (sub_at < at->subs.size()) {
-                Handle sub = at->subs[sub_at++];
-                if (!sub) {
-                    continue;
-                }
-                if (sub->fixed) {
-                    if (charge_) {
-                        charge_(1);
-                    }
-                    Ops::unite(mine.loans, *sub->fixed);
-                    continue;
-                }
-                if (auto seen = info.find(sub); seen != info.end()) {
-                    if (seen->second.open) {
-                        mine.low = std::min(mine.low, seen->second.index);
-                    } else {
-                        Ops::unite(mine.loans, memo_.at(sub).second);
-                    }
-                    continue;
-                }
-                if (auto memo = memo_.find(sub); memo != memo_.end() && memo->second.first) {
-                    if (charge_) {
-                        charge_(1);
-                    }
-                    Ops::unite(mine.loans, memo->second.second);
-                    continue;
-                }
-                enter(sub);
-                continue;
-            }
-            const Handle done = at;
-            frames.pop_back();
-            if (mine.low == mine.index) {
-                Refs loans;
-                size_t from = open.size();
-                while (open[from - 1] != done) {
-                    --from;
-                }
-                --from;
-                for (size_t i = from; i < open.size(); ++i) {
-                    Ops::unite(loans, info.at(open[i]).loans);
-                }
-                for (size_t i = from; i < open.size(); ++i) {
-                    info.at(open[i]).open = false;
-                    borrow_undo::note_fill(memo_, open[i]);
-                    memo_[open[i]] = {true, loans};
-                }
-                open.resize(from);
-            }
-            if (!frames.empty()) {
-                Info& parent = info.at(frames.back().first);
-                const Info& child = info.at(done);
-                if (child.open) {
-                    parent.low = std::min(parent.low, child.low);
-                } else {
-                    Ops::unite(parent.loans, memo_.at(done).second);
-                }
-            }
-        }
-    }
     Refs walk(Handle region, bool charged) const {
         if (region && region->fixed) { // O(1), like an eager set copy: uncharged
             return *region->fixed;

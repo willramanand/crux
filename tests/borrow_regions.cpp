@@ -4,10 +4,12 @@
 // the failed check and exits 1.
 #include "borrow_sparse.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <initializer_list>
+#include <map>
 #include <stdexcept>
 
 namespace {
@@ -44,6 +46,7 @@ void check(bool ok, const char* what) {
 static void charged_check();
 static void nary_check();
 static void nits_check();
+static void fold_check();
 
 static void run() {
     Table table;
@@ -86,6 +89,64 @@ static void run() {
     table.phi({2, 7}, {loop}, true);
     check(table.materialize(loop) == Refs({1, 2, 3, 4}), "cycle materializes once");
     charged_check();
+    fold_check();
+}
+
+// D432 (sp7 slice 4b): `fold` over a summary (the highest loan, memo keyed by handle +
+// generation, as the escape / permit memos) == the walk's (`peek`) on a cyclic phi DAG with a
+// fixed union under it; after a head grows, the regions it reaches miss (their generation
+// moved) and refold to the new value, while the fixed ones keep their entries.
+static int top(const Refs& refs) {
+    int best = -1;
+    for (int i = 0; i < 64; ++i) {
+        if (refs.bits >> i & 1) {
+            best = i;
+        }
+    }
+    return best;
+}
+static void fold_check() {
+    Table table;
+    std::map<Table::Handle, std::pair<uint64_t, int>> memo;
+    int puts = 0;
+    auto summary = [&](Table::Handle region) {
+        return table.fold<int>(
+            region,
+            [&](Table::Handle at) -> const int* {
+                const auto found = memo.find(at);
+                return found != memo.end() && found->second.first == at->generation
+                           ? &found->second.second
+                           : nullptr;
+            },
+            [&](Table::Handle at, const int& value) {
+                ++puts;
+                memo[at] = {at->generation, value};
+            },
+            [](const Refs& base) { return top(base); },
+            [](int& into, const int& from) { into = std::max(into, from); });
+    };
+    const auto a = table.base({1});
+    const auto b = table.base({2});
+    const auto c = table.base({5});
+    const auto d = table.base({7});
+    const auto h = table.phi({10, 1}, {a, b}, true);
+    const auto inner = table.phi({11, 1}, {h, c}, false);
+    table.phi({10, 1}, {inner}, true); // h <-> inner: one component
+    const auto u = table.unite(b, d);  // fixed
+    const auto outer = table.phi({12, 1}, {inner, u}, false);
+    check(u->fixed && !outer->fixed, "fold: fixed union under a phi");
+    check(summary(outer) == top(table.peek(outer)) && summary(outer) == 7, "fold == walk");
+    check(memo.contains(u) && memo.contains(a) && memo.contains(h), "fold memoizes every region");
+    check(memo.at(h).second == memo.at(inner).second, "one component, one value");
+    const auto e = table.base({9});
+    table.phi({10, 1}, {e}, true); // h grows: h, inner, outer marked
+    const auto hit = [&](Table::Handle at) { return memo.at(at).first == at->generation; };
+    check(!hit(outer) && !hit(inner) && !hit(h), "stale memo misses after changed");
+    check(hit(u) && hit(a), "fixed entries stay valid");
+    puts = 0;
+    const int refold = summary(outer);
+    check(refold == top(table.peek(outer)) && refold == 9, "refold == walk");
+    check(puts == 4, "refold visits outer, the component and the new base only");
 }
 
 // sp6e2: growth is charged (a region 1, a sub edge 1) and footprint == units charged for it;

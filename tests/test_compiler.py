@@ -2571,7 +2571,11 @@ class CompilerTests(unittest.TestCase):
         # repoint (D442) is linear with it too (4.05; pre-D431 4.87): the evidence that the D433
         # loan-liveness seam is not needed, pinned.
         self.borrow_scaling({"nloops2":30,"repoint":30})
-        self.borrow_growth({"nloops3":(15,11),"chain":(15,10)})
+        # sp7 slice 4b (D432): escape / permit misses fold the region DAG (one memo entry per
+        # region) instead of scanning each store's materialized set, so chain is linear (30 ->
+        # 120: 3.84, region units 215 -> 845; main 4.87, region 834 -> 8860).
+        self.borrow_scaling({"chain":30})
+        self.borrow_growth({"nloops3":(15,11)})
 
     def test_sparse_retains_linear(self):
         # R4a+ sp6e4 (D165): the sparse engine retains one Held per value (its RefSet handle, 1
@@ -2612,9 +2616,9 @@ class CompilerTests(unittest.TestCase):
         # O(source). They belong to the body's checker: a later body starts from empty tables,
         # so `g` after 8 copies of itself reports about its own size, not 9 x.
         for name,n in (("indirect",200),("reborrows",200),("nloops2",30),("breaks",30),("defers",60),
-                       ("borrowers",200)):
+                       ("borrowers",200),("chain",30)):
             probe=shapes.scaling_probes(n)[name]
-            work=self.forward_work(probe.replace("fn main() {}",""),f"tables_{name}")
+            work=self.forward_work(probe.replace("fn main() {}","").replace("fn f(","fn g("),f"tables_{name}")
             with self.subTest(probe=name,tables=work["tables"],units=work["units"]):
                 self.assertGreater(work["tables"],0)
                 self.assertLessEqual(work["tables"],2*work["units"])
@@ -2642,8 +2646,10 @@ class CompilerTests(unittest.TestCase):
         # D421 (sp6i slice 2): the sparse tables are at most 4 x the dense run's on the same body
         # (measured: indirect 2.42, reborrows 1.54, nloops2 1.08, borrowers 2.98), so a sparse
         # table that grows faster than dense's (nloops3(30) before shared phis: 7.27) fails here.
-        for name,n in (("indirect",200),("reborrows",200),("nloops2",30),("borrowers",200)):
-            probe=shapes.scaling_probes(n)[name].replace("fn main() {}","")
+        # sp7 slice 4b (D432): chain's fold entries (escape / permit memo, one per charged region
+        # visit) are in `tables` too, so chain(30) joins the bounds.
+        for name,n in (("indirect",200),("reborrows",200),("nloops2",30),("borrowers",200),("chain",30)):
+            probe=shapes.scaling_probes(n)[name].replace("fn main() {}","").replace("fn f(","fn g(")
             work=self.forward_work(probe,f"regions_{name}",sparse)
             dense=self.forward_work(probe,f"regions_dense_{name}",{"CRUX_INTERNAL_BORROW_DENSE":"1"})
             pools=self.sparse_pools(probe,f"regions_pools_{name}")
@@ -2729,7 +2735,9 @@ class CompilerTests(unittest.TestCase):
         self.borrow_scaling({"depth":30,"breaks":30,"defers":200})
         # sp7 slice 4 (D431): nloops2 linear (see test_borrow_scaling), Release CPU ratio <= 6.
         self.borrow_scaling({"nloops2":60,"repoint":60},cpu_ratio=6)
-        self.borrow_growth({"nloops3":(30,11),"chain":(30,11)})
+        # sp7 slice 4b (D432): chain linear (60 -> 240: 4.01), Release CPU ratio <= 6.
+        self.borrow_scaling({"chain":60},cpu_ratio=6)
+        self.borrow_growth({"nloops3":(30,11)})
 
     def test_borrow_work_counter(self):
         # Borrow stopgap S1 (borrow-stopgap.md): the timings counter `borrow_work` is
