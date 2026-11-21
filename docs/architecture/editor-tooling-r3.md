@@ -350,7 +350,7 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      Signature / highlight / references / prepareRename at the hover positions (prepareRename refusals count
      as answers); semantic tokens on the active doc (~500-line mid-DAG unit, not a 2k-line file) full + a
      50-line range; workspace warm = initialize -> `crux/stats` `workspace_fresh` (one sample per run).
-     Import-set change (500 ms) and importing-docs refresh (1 s) rows not measured yet (R3c.7 slice 2).
+     Import-set change (500 ms), importing-docs refresh (1 s) + 2k-line tokens rows: D338 (C bench 3).
      Auto-import of a symbol whose module the document already imports whole -> `insertText` `m::x` (alias
      when `import m as a;`), no import edit.
 256. D256 (R3c.7 slice 2): probes recheck against their own `Document::probe_base` (latest reusable probe
@@ -364,6 +364,11 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      "no arbitrary limits"): files under the workspace folders are the user's own, as trusted as for `crux build`;
      the trust boundary is the client's messages (all capped). Links / junctions and hidden directories are
      skipped, so nothing outside a folder is read by the scan; the frontend's 16 MiB-per-program limit applies.
+338. D338 (C bench 3): the last three D209 rows in `lsp_bench.py` (budgets.json judges them): import-set change =
+     add / remove an unused `import` of a lower same-package module (no cycle, no error; full analysis of the
+     active doc); importing docs refreshed = edit (trailing newline) an open module the active doc imports ->
+     the active doc's next publishDiagnostics; semantic tokens 2k = a generated 2000-line module opened beside
+     the active doc (`semantic_tokens_full_2k` / `_range_2k`; the ~500-line rows stay). Notes `### C bench 3`.
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
@@ -812,6 +817,16 @@ re-pinned after any grammar commit is rewritten.
   completion p95 = first probe after open (full, ~95 ms) + two-text probes (in place miss -> closed: 2
   rechecks ~55 ms). Below needs a sub-root recheck (function-body-only) or a lighter probe (no borrow check).
 - Bound map: symbol imports (`import m::f;`) no longer enter `bound` (only module imports qualify).
+### C bench 3 D209 rows (D338)
+- `lsp_bench.py`: rows `import_set_change`, `importing_docs_refresh`, `semantic_tokens_full_2k` / `_range_2k`;
+  workspace warm one sample per start + the run. Smoke (`tests/test_lsp_bench.py`) checks counts, 0 < sample
+  < 60 s, p50 <= p95 <= max, exact analysis count. Cap test `test_semantic_tokens_cut_at_the_cap` (200000).
+- Measured (Win Release 100k, 30 samples, 10 edits, 3 starts, leased, one run, 2026-11-21 ->
+  `benchmarks/lsp/2026-11-21/windows-release-c-bench-3.json`), p95 ms vs D209: import-set change 309 (p50
+  153) / 500, importing docs refreshed 621 (p50 310) / 1000, tokens 2k full 5.6 / 20, range 0.98 / 5,
+  workspace warm 3001 (3 + 1 samples) / 5000. `--check`: 1 miss = completion 74.9 / 40 (D257, known).
+  Refresh = active-doc recheck + whole workspace rebuild (D246) behind it; std case 231 ms.
+- Linux: no current Linux Release build in WSL (only an old Debug) -> paired Win + Linux run stays debt.
 ### R3c.8 phase end (D258)
 - `tests/fuzz/fuzz_lsp.cpp`: one input = one `Server` session over a scratch package (`<temp>/crux-fuzz-lsp`,
   `crux.toml` + `src/main.cx` + `src/util.cx`, `src/extra.cx` overlay-only). The harness frames `initialize`

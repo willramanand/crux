@@ -130,6 +130,9 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
         guards in server CPU time, project-tool ctest TIMEOUT 600 (gate-speed-t1.md `### G2 load flake`)
         [x] T1.10 G2 load follow-ups (C bench 2): per-process load sample (D337), more guards scaled, ctest
         gates-timeout-scale (fixed int-overload scale bug), doc-site runs search.js under node, T1.8 nits
+        [x] T1.11 bench / LSP debt (C bench 3): lazy SCALE + 120 s guards scaled; lsp_bench value checks + D209
+        import-set / importing-refresh / 2k-token rows measured Win (D338, editor-tooling-r3.md `### C bench 3`);
+        semantic-token 200000 cap test
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
       (frontend time reported, its target moves to P2)
 - Moved out (user 2026-11-18 reorder): old P1d borrow-checker scaling -> R4 CFG worklist; old P1d frontend
