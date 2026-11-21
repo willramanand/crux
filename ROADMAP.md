@@ -255,7 +255,9 @@ Why here: every later lowering feature ships its debug info from day one (rule a
   - [x] 5b Linux `cruxc --sanitize=address` (D512-D513: static runtime link, report names Crux line on WSL)
   - [x] 5c `crux --sanitize=` + `[profile.*] sanitize` + capabilities `sanitizers` (D514-D515: baked
         llvm-symbolizer, project run reports Crux line, no-op per set)
-  - [ ] 5d fuzzer passes + shim, 5e `crux fuzz`, 5f close
+  - [x] 5d fuzzer passes + shim (D516-D517: `--fuzz-target`, libFuzzer finds planted P0001 Win +
+        Linux, ELF ctors into `.init_array`)
+  - [ ] 5e `crux fuzz`, 5f close
         (debug-sanitizers.md Notes `### H1.5 slices`)
 - [ ] H1.6 [O] Traces: programs emit raw frames + build id; out-of-process symbolization (`crux run|test|symbolize`);
       security review `docs/audits/<date>-h1-security.md` (debug-format parsing = untrusted input). Check: nested

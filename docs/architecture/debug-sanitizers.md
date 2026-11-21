@@ -175,7 +175,8 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
     the exe's PDB GUID + timestamps (20 bytes) follow it. ELF (Linux) is identical (H1.3a test).
     Fix (debt): deterministic staged names under the output lock. Alt: post-link patch the PDB.
 - D508 (5a): H1.5 lands in slices (Notes `### H1.5 slices`); until its slice lands, a parsed but
-    unbuilt set is E0816 naming the slice: Linux address (5b), `fuzzer` / `address,fuzzer` (5d).
+    unbuilt set is E0816 naming the slice: Linux address (5b), `fuzzer` / `address,fuzzer` (5d;
+    since 5d a fuzzer set builds where captured, D516; Windows plain `fuzzer` stays E0816).
     `thread` stays E0816 (no TSan for Crux programs in H1). Alt: hide the flag until 5e.
 - D509 (5a): `--sanitize=address` is a cruxc build option (`check` E0005, like `--debug`); its set
     name enters CGU keys, the slot, link identity and the no-op context, each appended only when
@@ -213,6 +214,19 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
     Off forwards nothing; `crux check` never forwards a profile set. Capabilities (crux +
     cruxc) `sanitizers` = sets buildable for the target (`["address"]` on Win / Linux hosts).
     Alt: a profile table per set.
+- D516 (5d): cruxc `--fuzz-target=FN` names a root-module `fn FN(data: Slice<u8>)` returning
+    void; lowering emits `LLVMFuzzerTestOneInput(ptr, i64)` packing the slice view (D83) in place
+    of the `main` shim (libFuzzer owns `main`). A fuzzer set without a target, a target without
+    one, or a missing / wrong-shaped target is E0005. The target joins the sanitize key
+    (`<set> target=<fn>`: CGU keys, slot, link identity, no-op context). Windows builds
+    `address,fuzzer` only: COFF `__start___sancov_*` bounds live in the asan / ubsan thunks, so
+    plain `fuzzer` fails to link (clang's own driver too) -> E0816, not in capabilities. Linux:
+    `fuzzer` + `address,fuzzer`. Alt: define the COFF section bounds in the Crux runtime.
+- D517 (5d): the C API target machine leaves UseInitArray off, so on ELF `llvm.global_ctors`
+    lowered to `.ctors.65533`, never run by glibc (sancov + asan module ctors were dead since 5b).
+    After the sanitizer passes (Linux, any set) each ctor becomes an internal pointer in
+    `.init_array[.<prio>]` and the list is deleted. Sanitize off: untouched (G5). Alt: a C++
+    shim setting `TargetOptions::UseInitArray` (no C API setter).
 
 ## File map
 - New: `src/codegen/debug_info.{hpp,cpp}` (DIBuilder wrapper, type cache per CGU), `runtime/debug/crux.natvis`,
@@ -409,6 +423,12 @@ Each < 1 h, own check; D508 E0816 for sets whose slice has not landed.
   toolchains outside the runtime's default search (e.g. `/opt/llvm`).
 - 5d (fuzzer passes): `sancov-module` cl::opts once per process (D81), fuzzer + address,fuzzer
   capture lines (D82), D83 `LLVMFuzzerTestOneInput` shim; check: shim linked, libFuzzer runs N.
+  Done (`h1-5d-fuzzer`, D516-D517): `--fuzz-target`, `tests/test_fuzzer.py` (Win address,fuzzer;
+  Linux fuzzer + address,fuzzer: shim + sancov in CGU objects, miss / hit / key per target,
+  2000 runs with inline 8-bit counters, planted `FUZ` -> P0001 `fuzz.cx:9`, E0005 cases).
+  5c carries: one spelling list (`sanitizer_names`, messages generated), capabilities test vs
+  configured build (`CRUX_TEST_SANITIZERS`), empty `ASAN_SYMBOLIZER_PATH` = unset. Finding:
+  Linux ELF ctors were never run (D517); fixing it also arms asan global registration.
 - 5e (`crux fuzz`): `crux fuzz <module>::<fn> [-- args]`, corpus `target/fuzz/<target>`; check:
   planted P0001 found < 60 s (Win + Linux).
 - 5f (close): docs TOOLCHAIN / IMPLEMENTATION, G4 + G5 with sanitize off, debt sweep.
