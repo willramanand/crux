@@ -1,0 +1,133 @@
+# Reading diagnostics
+
+Every compile error has a stable code (`E` + four digits) and every runtime trap a category code (`P` + four
+digits). Codes are the contract; message text can improve between versions. Tools, tests and this manual match
+on codes only.
+
+## The human format
+
+```text
+main.cx:14:16: error E0202: access conflicts with exclusive loan at 13:16
+main.cx:13:16: note: exclusive loan taken here
+```
+
+- `file:line:col` is 1-based; columns count characters, not bytes (`é` is one column). Editors that understand
+  the GCC / Clang `file:line:col:` shape jump to it.
+- `error CODE: message` is the diagnostic itself. `note:` lines that follow belong to it and point at a related
+  place: the loan, the other definition, the earlier move.
+- `cruxc check` exits 0 with no output on success and 1 on any error. Host and tool failures (a missing file,
+  a failed link) use the `E9xxx` codes and the same shape.
+
+## How many errors you see
+
+```crux expect-error=E0108
+module diagnostics::several;
+
+fn half(value: i32): i32 {
+    if (value > 0) {
+        return value / 2;
+    }
+}
+
+fn main(): i32 {
+    let flag: i32 = true;
+    return flag;
+}
+```
+
+This file reports two errors: `E0108` (`half` does not return on every path) and `E0102` (`bool` where `i32`
+was declared). The parser recovers at statement and declaration boundaries, so several syntax errors in one
+file are all reported; the type checker reports the first error in a function and continues with the next
+declaration. Ownership checking (moves, loans) runs only when types check, so fix type errors first.
+
+`--error-limit N` caps parser errors per file (default 32, `0` = unlimited); hitting the cap adds an `E0002`
+line saying so.
+
+## JSON
+
+`cruxc check FILE --format json` (also `build`) prints one JSON object instead (`schema_version` `"1.0"`,
+schema `docs/diagnostics.schema.json`):
+
+```text
+{"schema_version":"1.0","command":"check","status":"error","target":"windows-x64",
+ "checks":{"syntax":"passed","types":"passed","ownership":"failed"},
+ "diagnostics":[{"code":"E0202","severity":"error","message":"access conflicts with exclusive loan at 13:16",
+   "primary_span":{"file":"main.cx","start_line":14,"start_column":16,"end_line":14,"end_column":28,...},
+   "related":[{"message":"exclusive loan taken here","span":{...}}],"notes":[],"fixes":[]}]}
+```
+
+(wrapped here; the real output is one line, and spans also carry byte offsets.) `checks` says which stages
+ran: a stage after a failed one is `not_run`. `related` holds the `note:` lines. `fixes` is empty: the
+compiler offers no automatic fixes yet. `cruxc run` has no JSON mode; use `check` or `build`.
+
+## Runtime traps
+
+A failed runtime check prints `file:line:col: PXXXX: category` to stderr and the process exits with code 3:
+
+```text
+main.cx:4:18: P0001: integer overflow
+```
+
+The path is relative to the module root, so binaries embed no absolute source path. Traps fire in debug and
+release builds alike (chapter 3).
+
+## Code index
+
+Generated from the codes in `src/` and `runtime/` (compiler 0.3.17). "Chapter" is where the code is shown.
+
+| Code | Meaning | Chapter |
+|---|---|---|
+| `E0001` | source is not valid UTF-8 | |
+| `E0002` | implementation limit hit (error cutoff, borrow-check work budget, value over 1 MiB, ...) | 13 |
+| `E0003` | syntax error | 13 |
+| `E0004` | chained comparison (`a < b < c`) | [3](03-types.md) |
+| `E0005` | invalid command-line arguments or formatter configuration | [2](02-toolchain.md) |
+| `E0006` | unterminated block comment | |
+| `E0007` | malformed text literal (unterminated, raw newline) | |
+| `E0100` | unknown name (or invalid character) | [12](12-targets.md) |
+| `E0101` | duplicate name | [4](04-structs-methods.md) |
+| `E0102` | type mismatch | [3](03-types.md), [9](09-errors.md) |
+| `E0103` | missing initializer field or enum payload field | [4](04-structs-methods.md) |
+| `E0104` | assignment to an immutable place (`let`, `&`, `Slice<T>`) | [1](01-tour.md), [11](11-arrays-views.md) |
+| `E0105` | `break` / `continue` outside a loop | |
+| `E0106` | borrow or move of something that is not a place | |
+| `E0107` | bad entry point: needs `fn main()` or `fn main(): i32`, no parameters | |
+| `E0108` | non-void function does not return on every path | 13 |
+| `E0110` | unknown or unimported module path | [10](10-modules.md) |
+| `E0111` | private item, field or type used from another module | [10](10-modules.md) |
+| `E0112` | imported file declares a different module identity | [10](10-modules.md) |
+| `E0113` | dependency alias conflicts with a local module | [10](10-modules.md) |
+| `E0114` | module resolves outside the declared module root | [10](10-modules.md) |
+| `E0115` | both legacy `.crn` and `.cx` sources exist for one module | [10](10-modules.md) |
+| `E0120` | unknown `@target` predicate | [12](12-targets.md) |
+| `E0121` | invalid `@target` value | [12](12-targets.md) |
+| `E0122` | `@target` on an unsupported place, or a non-literal argument | [12](12-targets.md) |
+| `E0123` | several active definitions for one target | [12](12-targets.md) |
+| `E0201` | use of a moved value | [5](05-ownership.md) |
+| `E0202` | access conflicts with a live loan | [6](06-borrowing.md), [7](07-cleanup.md) |
+| `E0203` | use of a value moved on some paths | [5](05-ownership.md) |
+| `E0204` | reference outlives its source, or returned borrow not from the declared input | [6](06-borrowing.md) |
+| `E0205` | overlapping move / reassignment | [5](05-ownership.md) |
+| `E0206` | use of a partly moved value, or partial move out of a type with a destructor | [5](05-ownership.md) |
+| `E0210` | invalid destructor result or effect | [7](07-cleanup.md) |
+| `E0301` | unhandled result | [9](09-errors.md) |
+| `E0302` | `try` outside a matching fallible function | [9](09-errors.md) |
+| `E0303` | fallible deferred call | [7](07-cleanup.md) |
+| `E0310` | non-exhaustive enum `match` | [8](08-optionals-enums.md) |
+| `E0311` | duplicate or unreachable `match` arm | [8](08-optionals-enums.md) |
+| `E0501` | bad constant arithmetic (overflow, constant index) | [3](03-types.md), [11](11-arrays-views.md) |
+| `E0901` | unsupported feature or target route | [12](12-targets.md) |
+| `E0902` | analysis cannot prove a pattern safe (conservative ownership limit) | [6](06-borrowing.md) |
+| `E9000` | file / tool error, or internal compiler error | 13 |
+| `E9001` | object generation failed | |
+| `E9002` | linking failed | |
+| `P0001` | runtime: integer overflow | [3](03-types.md) |
+| `P0002` | runtime: division by zero | [3](03-types.md) |
+| `P0003` | runtime: shift count out of range | [3](03-types.md) |
+| `P0004` | runtime: conversion out of range | [3](03-types.md) |
+| `P0005` | runtime: allocation failed | [5](05-ownership.md) |
+| `P0006` | runtime: index out of bounds | [11](11-arrays-views.md) |
+
+An `E9000` that says "internal compiler error" is a compiler bug: the message names the saved IR file to
+attach to a report. `crux` project commands add their own `PKG` codes (for example `PKG0901` for an
+unsupported native route); `crux fmt` uses `FMT` codes.

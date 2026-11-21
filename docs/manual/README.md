@@ -18,10 +18,10 @@ Design + authoring rules: `docs/architecture/manual.md`. Chapters land in ROADMA
 | 07 | [Cleanup: `defer` and destructors](07-cleanup.md) | written |
 | 08 | [Optionals, enums and `match`](08-optionals-enums.md) | written |
 | 09 | [Errors: `fails` and `try`](09-errors.md) | written |
-| 10 | Modules, `pub` and imports (`10-modules.md`) | planned |
-| 11 | Arrays and views (`11-arrays-views.md`) | planned |
-| 12 | Targets and `@target` (`12-targets.md`) | planned |
-| 13 | Reading diagnostics (`13-diagnostics.md`) | planned |
+| 10 | [Modules, `pub` and imports](10-modules.md) | written |
+| 11 | [Arrays and views](11-arrays-views.md) | written |
+| 12 | [Targets and `@target`](12-targets.md) | written |
+| 13 | [Reading diagnostics](13-diagnostics.md) (error code index) | written |
 
 ## Authoring rules (short)
 

@@ -45,6 +45,9 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] manual | a failing file= group counts as one failure (N blocks); blocks with an unknown attribute are not counted in `blocks` | tests/test_manual.py:217-233 | M step 1 review
 - [ ] manual | contradictory attrs accepted: `compile run`, duplicate `file=` path inside one group (later block overwrites) | tests/test_manual.py parse_attrs / mode_of / run_group | M step 1 review
 - [ ] manual | `--docs` as last arg without a value -> IndexError, not usage text | tests/test_manual.py:278 | M step 1 review
+- [ ] manual | ch. 13 code index hand-built from a grep of `src/` + `runtime/`: no test that it lists every emitted E/P code (drift when a code is added) | docs/manual/13-diagnostics.md `## Code index` | M step 2 slice 3
+- [ ] manual | invalid-annotation blocks (12-targets E0120 / E0121) cannot pass `crux fmt --check` (FMT0003, unformattable by design); runner has no fmt check anyway | docs/manual/12-targets.md | M step 2 slice 3
+- [ ] manual | `--target` / packages (`crux` + crux.toml) shown only as `text` / `ignore` blocks: runner has no flags or multi-package mode | docs/manual/10-modules.md, 12-targets.md | M step 2 slice 3
 
 ## Parked
 - (none yet)

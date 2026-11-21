@@ -254,10 +254,10 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
       format (`docs/manual/*.md`), doc-test harness (` ```crux ` blocks: compile / run / expect-output / expect-error
       code), site build (static HTML, offline), versioning vs spec
 - [x] Doc-test ctest (`manual-doctest`): extracts blocks, runs with private `cruxc`, fails on drift; fail-on-old shown (`tests/test_manual.py` + `-selftest`, D306)
-- [ ] M1 chapters for what exists: tour, toolchain + `crux` project/fmt, types + numeric checks, structs/methods,
+- [x] M1 chapters for what exists: tour, toolchain + `crux` project/fmt, types + numeric checks, structs/methods,
       ownership + moves, borrowing + `from`, cleanup/`defer`/destructors, optionals + enums + `match`, `fails`/`try`,
       modules + `pub` + imports, arrays/views, `@target`, diagnostics guide
-      (slice 1 done: 01 tour, 02 toolchain, 03 types, 04 structs/methods; slice 2 = 05-13)
+      (slices: 01-04, 05-09, 10-13 incl. error code index; 75 doctest blocks)
 - [ ] Manual rule active (header): later phases (R2 text, R4 generics/closures/`=>`, R5+) each ship their chapter
 - [ ] `crux doc` (user 2026-11-18: Javadoc / C# docs style), own design doc `docs/architecture/crux-doc.md`:
       - Source: `///` comments (spec §2), Markdown text + Javadoc-style tags: `@param`, `@returns`, `@fails`
