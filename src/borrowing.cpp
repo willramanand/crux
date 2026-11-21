@@ -198,7 +198,7 @@ class IdSet {
     }
     IdSet minus(const IdSet& other) const {
         IdSet result;
-        result.id = id ? ids().minus(id, ids(), other.id) : 0;
+        result.id = id ? ids().minus(id, other.id) : 0;
         return result;
     }
     borrow_place::IdPool::Id raw() const {
@@ -1372,18 +1372,24 @@ class BorrowChecker {
     }
     // A global's root: its link name interned to an index (one per name and body).
     std::unordered_map<std::string, int> global_roots;
+    std::vector<const std::string*> global_names; // index -> link name (keys of global_roots)
     Root global_root(const std::string& name) {
         charge(1);
         const auto [found, fresh] =
             global_roots.try_emplace(name, static_cast<int>(global_roots.size()));
-        (void)fresh;
+        if (fresh) {
+            global_names.push_back(&found->first);
+        }
         return Root::global(found->second);
     }
-    static std::string root_name(Root root) {
-        const char* kind = root.is_local()       ? "local:"
-                           : root.is_parameter() ? "parameter:"
-                                                 : "global:#";
-        return kind + std::to_string(root.symbol());
+    // Internal-error text: a global root keeps its link name (the pre-interning "global:name").
+    std::string root_name(Root root) const {
+        if (!root.is_local() && !root.is_parameter()) {
+            const auto index = static_cast<size_t>(root.symbol());
+            return "global:" + (index < global_names.size() ? *global_names[index]
+                                                            : "#" + std::to_string(index));
+        }
+        return (root.is_local() ? "local:" : "parameter:") + std::to_string(root.symbol());
     }
     std::optional<size_t> whole_parameter(const Path& path, const Type& type) const {
         auto found = parameter_roots.find(path.root);

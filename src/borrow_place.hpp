@@ -127,22 +127,21 @@ template <class Item, class Traits> class SetPool {
         unions.emplace(key, result);
         return result;
     }
-    // a minus the keys of b (b's items are ignored: whole keys leave).
-    template <class OtherPool> Id minus(Id a, const OtherPool& other, typename OtherPool::Id b) {
+    // a minus the keys of b (b's items are ignored: whole keys leave). One pool only: the memo key
+    // is the id pair, so both sides must be ids of this pool.
+    Id minus(Id a, Id b) {
         if (a == 0 || b == 0) {
             return a;
         }
-        if constexpr (std::is_same_v<OtherPool, SetPool>) {
-            if (&other == this && a == b) {
-                return 0;
-            }
+        if (a == b) {
+            return 0;
         }
         const uint64_t key = (static_cast<uint64_t>(a) << 32) | b;
         if (auto found = differences.find(key); found != differences.end()) {
             return found->second;
         }
         charge(1);
-        const Id result = subtract(a, other, b);
+        const Id result = subtract(a, b);
         differences.emplace(key, result);
         return result;
     }
@@ -302,6 +301,14 @@ template <class Item, class Traits> class SetPool {
             if (na.prefix != nb.prefix) {
                 return join(na.prefix, a, nb.prefix, b);
             }
+            // The bucket union reads every item of both sides: |A| + |B| (+ their words), not 1.
+            uint64_t words = 0;
+            for (const auto* side : {&na.bucket, &nb.bucket}) {
+                for (const auto& item : *side) {
+                    words += 1 + Traits::words(item);
+                }
+            }
+            charge(words);
             std::vector<Item> bucket;
             bucket.reserve(na.bucket.size() + nb.bucket.size());
             std::set_union(na.bucket.begin(), na.bucket.end(), nb.bucket.begin(), nb.bucket.end(),
@@ -331,33 +338,33 @@ template <class Item, class Traits> class SetPool {
         }
         return join(pa, a, pb, b);
     }
-    template <class OtherPool> Id subtract(Id a, const OtherPool& other, typename OtherPool::Id b) {
-        // `other` may be this pool: copy the fields before recursion appends nodes.
+    Id subtract(Id a, Id b) {
+        // Copy the fields before recursion appends nodes.
         const auto& na = nodes[a];
-        const auto& nb = other.node(b);
+        const auto& nb = nodes[b];
         const uint32_t pa = na.prefix, ma = na.mask, pb = nb.prefix, mb = nb.mask;
         const Id al = na.left, ar = na.right;
-        const auto bl = nb.left, br = nb.right;
+        const Id bl = nb.left, br = nb.right;
         if (ma == 0) {
-            return other.contains(b, static_cast<int>(pa)) ? 0 : a;
+            return contains(b, static_cast<int>(pa)) ? 0 : a;
         }
         if (mb == 0) {
             if (!match(pb, pa, ma)) {
                 return a;
             }
-            return (pb & ma) == 0 ? branch(pa, ma, minus(al, other, b), ar)
-                                  : branch(pa, ma, al, minus(ar, other, b));
+            return (pb & ma) == 0 ? branch(pa, ma, minus(al, b), ar)
+                                  : branch(pa, ma, al, minus(ar, b));
         }
         if (ma == mb && pa == pb) {
-            const Id left = minus(al, other, bl);
-            return branch(pa, ma, left, minus(ar, other, br));
+            const Id left = minus(al, bl);
+            return branch(pa, ma, left, minus(ar, br));
         }
         if (ma > mb && match(pb, pa, ma)) {
-            return (pb & ma) == 0 ? branch(pa, ma, minus(al, other, b), ar)
-                                  : branch(pa, ma, al, minus(ar, other, b));
+            return (pb & ma) == 0 ? branch(pa, ma, minus(al, b), ar)
+                                  : branch(pa, ma, al, minus(ar, b));
         }
         if (mb > ma && match(pa, pb, mb)) {
-            return minus(a, other, (pa & mb) == 0 ? bl : br);
+            return minus(a, (pa & mb) == 0 ? bl : br);
         }
         return a;
     }
