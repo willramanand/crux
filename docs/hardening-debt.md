@@ -62,6 +62,11 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] doc | markdown: non-ASCII = word char / never space (D322; Python uses Unicode classes, ` ` / `—*x*` differ); no fuzz / differential run vs build_manual.py beyond 45 vectors + 14 chapters; no size cap on input | src/doc/markdown.cpp | M step 8
 - [ ] doc | links: dependency-package modules not linkable by alias path (`{@link dep::x}` without import; resolver has no source plan) | src/doc/model.cpp resolve_link | M step 8
 - [ ] doc | `Source::warnings` reported only by cruxc check; LSP does not surface doc warnings | src/crux.hpp Source, src/lsp/diagnostics.cpp | M step 6
+- [ ] doc | markdown `repr`: non-ASCII non-printable code points pass through (Python escapes them, e.g. `\xa0`) | src/doc/markdown.cpp repr | M step 9
+- [ ] doc | site anchors: member anchor may clash with a free item / body heading id on the module page (alias methods, `## x` headings); placeholder text lands in heading ids | src/doc/html.cpp detail / body | M step 9
+- [ ] doc | site signatures: type linking by identifier scan (same module -> id -> unique name), no resolved type ids in JSON; ambiguous names unlinked | src/doc/html.cpp signature | M step 9
+- [ ] doc | site: no interface impls on type pages, no `crux doc` wrapper / `--open`, pages of dependency packages not built; stale pages in DIR not removed | src/doc/html.cpp, src/project_main.cpp | M step 10
+- [ ] doc | site tests: no JS-off / offline browser check, no multi-directory source paths, no CRLF source page case | tests/test_doc_site.py | M step 9
 - [ ] manual | `--target` / packages (`crux` + crux.toml) shown only as `text` / `ignore` blocks: runner has no flags or multi-package mode | docs/manual/10-modules.md, 12-targets.md | M step 2 slice 3
 
 ## Parked

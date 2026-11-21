@@ -128,9 +128,10 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
    hover text == JSON body for the fixture.
    Order (lead 2026-11-21): step 5 ran before step 4; step 4 touches `src/lsp/` (lane B) -> lane B after R3d.
 5. [x] C++ Markdown subset + shared vectors (`tests/doc/markdown_cases.json`) run by C++ test + `test_manual_site.py`.
-6. HTML site: `crux doc` -> overview / module / type pages, summary tables, linked signatures, source pages,
+6. [x] HTML site (`cruxc doc --format html --out DIR`; `crux doc` wrapper + interface impls -> step 7): overview / module / type pages, summary tables, linked signatures, source pages,
    `@target` + deprecated badges; ctest `doc-site` (build fixture, every page exists, no dangling link).
-7. Search index + `all.html` + vanilla JS search; `@example` doc-tests via `test_manual.py --doc-json`;
+7. `crux doc [--out DIR] [--open]` project wrapper (manifest version, D319) + interface impls on type pages;
+   search index + `all.html` + vanilla JS search; `@example` doc-tests via `test_manual.py --doc-json`;
    manual ch. 02 `crux doc` section.
 8. std pass: `--doc-check` as error on std, ctest `doc-examples-std`; fill missing std docs (may split by module).
 
@@ -179,6 +180,15 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   silent loss. Manual `.md` link rule kept behind `MarkdownOptions::known` (empty for doc comments).
 - D322: emphasis boundaries use Python `\w` / `\s` on ASCII; any non-ASCII byte counts as a word
   character (Python: by Unicode class, so `—*x*` differs). Vectors stay ASCII-boundary there.
+- D323: the site renderer (`src/doc/html.cpp`) reads the doc JSON (one source of truth) and ships in
+  cruxc as `cruxc doc --format html --out DIR`; `crux doc` (step 7) only wraps it. Page stems spell
+  modules with `.` (`m/a.b.html`, `t/a.b.Type.html`): `::` is not a legal Windows file name.
+- D324: the site lists private items too (`private` badge), since links may name them (D320); a
+  pub-only filter (rustdoc default) = later flag.
+- D325: a body outside the Markdown subset (raw HTML, images, ...) renders as escaped
+  `<pre class="raw">` text so the site still builds; a doc-check code for it = step 8 (std pass).
+- D326: member anchors = bare member name on the type page (`t/geo.Point.html#x`); members of a
+  non-struct / enum owner (alias methods) sit on the module page under the member name.
 
 ## Implementation notes
 
@@ -243,3 +253,19 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   check: all 14 manual chapters render byte-identical in both.
 - Step 6 uses it for doc bodies: the site renderer must map `{@link}` to `<a>` before (or around)
   Markdown, since `{@link x}` is plain text to the subset.
+
+### Step 6 (branch `m-9-doc-html`)
+
+- Carry first: `doc_links` carries backtick parity across a paragraph's `///` lines (reset at blank,
+  tag line, fence); `repr` escapes control bytes; build_manual.py fails (not ValueError) when a
+  link target takes a backtick; 2 new vectors (47).
+- `src/doc/html.{hpp,cpp}` `render_site(json, sources)` -> `{path, html}` pages (D323). Parses the
+  JSON with `src/lsp_json.cpp` (moved from crux_tool into crux_frontend, limits raised). `{@link}`
+  outside fences / code spans -> placeholder `CRUXDOCLINK<n>Z`, `render_markdown`, then `<a>` to the
+  link's resolved target (label or `<code>path</code>`). Tags -> sections (Parameters, Returns,
+  Fails, Panics, See also, Since). Signatures: identifiers that name a struct / enum / alias
+  (same module, then id, then unique name) linked. Badges: `private`, `@target` value, deprecated.
+- `cruxc doc FILE --format html --out DIR` writes the pages (source pages = units of the entry
+  package, `src/<safe file>.html`, lines `id="L<n>"`); no `--out` = E0005.
+- ctest `doc-site` (`tests/test_doc_site.py`, fast): page set, HTML well-nested, unique ids, every
+  relative href -> existing page + anchor, link / signature / source targets, badges, raw fallback.
