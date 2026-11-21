@@ -127,6 +127,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] borrow | sp6c review perf nit: nested-loops CPU A/B Debug, 3 runs, no host lease, vs sp6base 735f079 (not main tip; same code at the 3 sites) | src/borrowing.cpp store / match arm / capture | R4a+ sp7
 - [ ] borrow | sp6e1: `Regions` bases / unions / phis uncharged + outside `tables` (shadow only, CROSSCHECK) until e2 owns one per body; slow-tier --oracle + G8 full tidy not run (fast mode; touched files tidy clean) | src/borrow_sparse.hpp Regions | R4a+ sp6e1
 - [ ] borrow | sp3 fix verified by builder evidence (borrow_diff hard 0 on 127k bodies, CLOSE_CHECK sweep), no re-review | src/borrowing.cpp branch_if / Binary | R4a+ sp3
+- [ ] borrow | sp6f1 review nits: test_sparse_h_side_replay can't tell H from explicit (same first error); permits_of memo hit copies IdSet but charged 1 unit; active_h CLOSE_CHECK hook copied from active() -> shared helper; E0204 close-via-H no source test; SPARSE+CLOSE_CHECK live_borrowers(720) 5,200,687 > 5.2M; permit memo per handle not per SCC | tests/test_compiler.py test_sparse_h_side_replay, src/borrowing.cpp permits_of / active_h | R4a+ sp6f1
 
 - [x] lsp | review should: inlay call skipped when callee name end outside range though args inside | src/lsp/features_hints.cpp:309 | R3c.5b
 - [x] lsp | review nits: receiver skip assumes value.method(); refreshSupport path untested (done C batch 13, D362: Type.method(value) labels self; refresh test) | src/lsp/features_hints.cpp:355, tests/test_lsp.py:688 | R3c.5b
