@@ -692,6 +692,35 @@ bool legacy_declaration(const fs::path& root, const fs::path& workspace,
                    .declaration == declaration;
     });
 }
+// One `[[packages]]` row of crux.lock, checked without touching the package it names.
+struct LockedEntry {
+    std::string id, name, version, declaration, path;
+    fs::path selected; // weakly canonical root / path
+    std::map<std::string, std::string> edges;
+};
+// `lock_fingerprint` spelling: two unpadded lowercase hex FNV-64 values (2..32 digits).
+bool lock_digest(std::string_view value) {
+    return value.size() >= 2 && value.size() <= 32 &&
+           std::all_of(value.begin(), value.end(),
+                       [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+// Audit #13 (D-C1): a recorded path is relative to the project (`..` allowed: sibling path
+// dependencies are legal), or absolute only on another root name (lexically_relative has no
+// spelling for it, so `portable` writes it absolute). No NUL bytes, never empty.
+void check_locked_path(const fs::path& root, const std::string& path) {
+    if (path.empty() || path.find('\0') != std::string::npos) {
+        fail("PKG0007", "invalid locked package path");
+    }
+    const fs::path selected(path);
+    if (selected.has_root_path() &&
+        !(selected.is_absolute() && selected.root_name() != root.root_name())) {
+        fail("PKG0007", "locked package paths must be relative to the project: " + path);
+    }
+}
+// Audit #13: every lock entry is validated (fields, digests, paths) and reached from the root
+// over the lock's own edges before any package is loaded. Loading then walks from the root and
+// opens a package only when a loaded manifest declares its path, so a lock can never make the
+// tool read a directory the manifests do not name; any mismatch is a stale lock.
 std::optional<Graph> locked_selection(const fs::path& root, const toml::table& data,
                                       bool migration = false) {
     const auto* nodes = data["packages"].as_array();
@@ -711,9 +740,8 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
                                 std::string(key.str()));
         }
     }
-    Graph graph;
-    graph.root = root;
-    graph.entry = required(data, "root");
+    const auto entry = required(data, "root");
+    std::map<std::string, LockedEntry> entries;
     std::set<fs::path> paths;
     for (const auto& node : *nodes) {
         const auto* selection = node.as_table();
@@ -729,23 +757,23 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
                      "unsupported locked package metadata requires an explicit migration");
             }
         }
-        const auto selected_path = fs::weakly_canonical(root / required(*selection, "path"));
-        if (!paths.insert(selected_path).second) {
+        LockedEntry row{required(*selection, "id"),
+                        required(*selection, "name"),
+                        required(*selection, "version"),
+                        required(*selection, "declaration"),
+                        required(*selection, "path"),
+                        {},
+                        {}};
+        if (!row.id.starts_with("p_") || !lock_digest(std::string_view(row.id).substr(2))) {
+            fail("PKG0007", "invalid locked package identity: " + row.id);
+        }
+        if (!lock_digest(row.declaration)) {
+            fail("PKG0007", "invalid locked declaration digest: " + row.id);
+        }
+        check_locked_path(root, row.path);
+        row.selected = fs::weakly_canonical(root / row.path);
+        if (!paths.insert(row.selected).second) {
             fail("PKG0007", "the lock duplicates one local package source");
-        }
-        auto package = package_at(selected_path, root, nullptr, migration);
-        const auto id = required(*selection, "id");
-        if (migration) {
-            const auto declaration = required(*selection, "declaration");
-            if (declaration == package.declaration ||
-                legacy_declaration(selected_path, root, declaration)) {
-                package.declaration = declaration;
-            }
-        }
-        if (package.id != id || package.name != required(*selection, "name") ||
-            package.version != required(*selection, "version") ||
-            package.declaration != required(*selection, "declaration")) {
-            return {};
         }
         const auto* dependencies = (*selection)["dependencies"].as_table();
         if (!dependencies) {
@@ -756,31 +784,74 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
             if (!valid_alias(std::string(alias.str())) || !selected) {
                 fail("PKG0007", "invalid locked dependency edge");
             }
-            package.dependencies.emplace(alias.str(), *selected);
+            row.edges.emplace(alias.str(), *selected);
         }
-        if (!graph.packages.emplace(id, package).second) {
+        const auto id = row.id;
+        if (!entries.emplace(id, std::move(row)).second) {
             fail("PKG0007", "duplicate locked package identity");
         }
     }
-    if (!graph.packages.contains(graph.entry) || graph.packages.at(graph.entry).root != root) {
+    if (!entries.contains(entry) || entries.at(entry).selected != root) {
         fail("PKG0007", "lock root does not select the current project");
     }
-    for (const auto& [id, package] : graph.packages) {
-        (void)id;
-        if (package.requirements.size() != package.dependencies.size()) {
+    // Reachability over the lock alone (no package loaded yet).
+    std::set<std::string> reached{entry};
+    for (std::vector<std::string> work{entry}; !work.empty();) {
+        const auto id = work.back();
+        work.pop_back();
+        for (const auto& [alias, target] : entries.at(id).edges) {
+            (void)alias;
+            if (!entries.contains(target)) {
+                fail("PKG0007", "lock refers to an unavailable package identity: " + target);
+            }
+            if (reached.insert(target).second) {
+                work.push_back(target);
+            }
+        }
+    }
+    if (reached.size() != entries.size()) {
+        for (const auto& [id, unused] : entries) {
+            (void)unused;
+            if (!reached.contains(id)) {
+                fail("PKG0007", "lock contains a package unreachable from its root: " + id);
+            }
+        }
+    }
+    Graph graph;
+    graph.root = root;
+    graph.entry = entry;
+    std::set<std::string> queued{entry};
+    for (std::vector<std::string> work{entry}; !work.empty();) {
+        const auto id = work.back();
+        work.pop_back();
+        const auto& row = entries.at(id);
+        auto package = package_at(row.selected, root, nullptr, migration);
+        if (migration && (row.declaration == package.declaration ||
+                          legacy_declaration(row.selected, root, row.declaration))) {
+            package.declaration = row.declaration;
+        }
+        if (package.id != id || package.name != row.name || package.version != row.version ||
+            package.declaration != row.declaration ||
+            package.requirements.size() != row.edges.size()) {
             return {};
         }
         for (const auto& [alias, requirement] : package.requirements) {
-            auto edge = package.dependencies.find(alias);
-            if (edge == package.dependencies.end() || !graph.packages.contains(edge->second)) {
+            const auto edge = row.edges.find(alias);
+            if (edge == row.edges.end()) {
                 return {};
             }
-            const auto& target = graph.packages.at(edge->second);
-            if (target.root != requirement.path ||
+            const auto& target = entries.at(edge->second);
+            // Checked before the target loads: only declared paths are ever opened.
+            if (target.selected != requirement.path ||
                 (!requirement.version.empty() && target.version != requirement.version)) {
                 return {};
             }
+            if (queued.insert(edge->second).second) {
+                work.push_back(edge->second);
+            }
         }
+        package.dependencies = row.edges;
+        graph.packages.emplace(id, std::move(package));
     }
     validate_cycle(graph);
     if (data != locked_graph(graph)) {

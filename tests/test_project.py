@@ -640,6 +640,46 @@ class ProjectTests(unittest.TestCase):
         self.invoke('build','--manifest-path',app/'crux.toml','--locked','--offline',expected=1)
         self.assertEqual(self.snapshot(app),before)
 
+    def test_lock_entries_validated_before_loading(self):
+        # Audit #13 (2026-11-16 project audit, D-C1): every lock entry is checked and reached
+        # from the root before any package loads; a package opens only at a path its declaring
+        # manifest names. The decoy's manifest is invalid: reading it would fail differently.
+        app=self.new('app')
+        library=self.new('common',True)
+        self.invoke('add','common','--path',library,'--manifest-path',app/'crux.toml','--offline')
+        decoy=self.root/'decoy'
+        decoy.mkdir()
+        (decoy/'crux.toml').write_text('[package]\nname = 1\n')
+        original=(app/'crux.lock').read_text()
+        common=next(p for p in tomllib.loads(original)['packages'] if p['name']=='common')
+        cid,cdecl=common['id'],common['declaration']
+        def path_line(text,value):
+            return re.sub(r"(\[\[packages\]\]\ndeclaration = '"+cdecl+r"'\nid = '"+cid+r"'\nname = 'common'\npath = )'[^']*'",
+                          lambda m: m.group(1)+value,text)
+        extra="\n[[packages]]\ndeclaration = '0123456789abcdef'\nid = 'p_0123456789abcdef'\nname = 'decoy'\npath = '../decoy'\nsource = 'path'\nversion = '0.1.0'\n\n    [packages.dependencies]\n"
+        cases=[
+            ('unreachable entry',original+extra,'unreachable from its root: p_0123456789abcdef'),
+            ('edge to missing id',original.replace("common = '"+cid+"'","common = 'p_00ff'"),'unavailable package identity: p_00ff'),
+            ('malformed id',original.replace(cid,'p_NOT-HEX'),'invalid locked package identity: p_NOT-HEX'),
+            ('malformed declaration digest',original.replace(cdecl,'zz'),'invalid locked declaration digest'),
+            ('absolute path',path_line(original,"'"+decoy.resolve().as_posix()+"'"),'locked package paths must be relative'),
+            ('NUL in path',path_line(original,'"a\\u0000b"'),'invalid locked package path'),
+            # Reachable, well-formed, but not where `common`'s declaring manifest points: stale,
+            # and the decoy is never opened.
+            ('undeclared path',path_line(original,"'../decoy'"),'lockfile is stale'),
+        ]
+        for name,text,message in cases:
+            with self.subTest(name):
+                self.assertNotEqual(text,original)
+                (app/'crux.lock').write_text(text)
+                before=self.snapshot(app)
+                failed=self.invoke('build','--manifest-path',app/'crux.toml','--locked','--offline',expected=1)
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0007',failed)
+                self.assertIn(message,failed['diagnostics'][0]['message'],failed)
+                self.assertEqual(self.snapshot(app),before)
+        (app/'crux.lock').write_text(original)
+        self.invoke('build','--manifest-path',app/'crux.toml','--locked','--offline')
+
     def test_dependency_cycles_do_not_change_declarations(self):
         app=self.new('app')
         library=self.new('library',True)
