@@ -130,6 +130,13 @@ bool outside(const Json& value) {
     }
     return false;
 }
+bool names_outside(const std::string& body) {
+    try {
+        return outside(crux::lsp::parse_json(body));
+    } catch (const crux::lsp::JsonError&) {
+        return false; // the server rejects it unread
+    }
+}
 
 [[noreturn]] void crash(const char* what, const std::string& detail) {
     std::fprintf(stderr, "fuzz_lsp: %s: %s\n", what, detail.c_str());
@@ -324,12 +331,8 @@ class Session {
         std::vector<crux::lsp::Frame> frames;
         (void)crux::lsp::take_frames(rest, frames);
         for (const auto& frame : frames) {
-            try {
-                if (outside(crux::lsp::parse_json(frame.body))) {
-                    return false;
-                }
-            } catch (const crux::lsp::JsonError&) {
-                // The server rejects it unread.
+            if (names_outside(frame.body)) {
+                return false;
             }
         }
         stream.append(reinterpret_cast<const char*>(data), size);
@@ -613,14 +616,14 @@ int main(int argc, char** argv) {
                 replay(path);
             }
         }
+        std::error_code error;
+        fs::remove_all(workspace_root(), error);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "input %zu escaped with an exception: %s\n", inputs + 1, error.what());
         return 1;
     }
     std::printf("replayed %zu lsp sessions (%zu raw skipped: outside paths)\n", inputs,
                 skipped_raw);
-    std::error_code error;
-    fs::remove_all(workspace_root(), error);
     return inputs ? 0 : 1;
 }
 #endif
