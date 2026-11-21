@@ -424,7 +424,9 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   shared by get / leaf, `enter` lost its unused State param. sparse-work n = 15 / 60: chain 262 / 982 3.75 (was
   12.88), breaks 99 / 369 3.73 (13.79), borrowers 3.74, nloops2 3.95, whiles / seqloops / widematch / depth
   3.93-3.94, one-block shapes 1.00; nloops3 3167 / 46412 14.65 (9.22: n nested heads each re-join the n - j
-  symbols their inner loops define = n^2/2 phis, dead versions kept now differ per head). Checks: see report.
+  symbols their inner loops define = n^2/2 phis, dead versions kept now differ per head). Checks: fast ctest with crosscheck 46/46, 0 E9000; borrow_diff
+  fast vs base (candidate crosscheck): 2167 bodies, hard 0, soft 2 (budget message units); ShadowTests incl.
+  `test_regions_linear` (chain / breaks <= 4.4) + `parameter` sample (initial versions keep references).
 - Slice 4 (open): nloops3 phi collapse (a head phi whose back-edge region already contains the preheader's ->
   no new phi; or static versions D173 so heads get phis only for symbols defined in their own body); Steensgaard
   may-defs (D174, may_defs = 0) + static versions for D173 partial / move / may-defs; def-use worklist; then
