@@ -883,7 +883,7 @@ Calls (planner defaults, lead-accepted 2026-11-21; user may overrule):
   sides: CLOSE_CHECK charges units). D181 nested loops (Debug CPU, SPARSE, paired, host quiet): new 7.20 = main
   tip 7.20 (min of 5, memo neutral), sp6c 6.97 (min of 3) -> MISS +3%, inherited from sp6d2-sp6d4 (debt line).
 
-### sp6e slices (builder 2026-11-21; from sp6 Â§1-Â§3 + Steps sp6e; each < 1 h)
+### sp6e slices (builder 2026-11-21; from sp6 §1-§3 + Steps sp6e; each < 1 h)
 Always: --oracle fast hard 0 soft 0; vs sp6base hard 0 (soft 105 `moved here`); SPARSE + CROSSCHECK + CLOSE_CHECK
 fast ctest 0 E9000; bench chain / depth / breaks / nloops2 / nloops3 units <= sp6d5 +1% unless the slice line says.
 - [x] sp6e1 `Regions` (borrow_sparse.hpp) out of Shadow: base hash-consed by `Ops::key` (LoanSet id), pair union
@@ -902,7 +902,7 @@ fast ctest 0 E9000; bench chain / depth / breaks / nloops2 / nloops3 units <= sp
   keyed joins land, RefSet `==` = same handle or equal materialized sets (charged), so the dense fixpoint converges
   as today (unnormalized unions would make loop-head handles churn). `tables` += regions. Check: always-list;
   bench units logged (materialize cost, chain unchanged until e3).
-- [ ] sp6e3 keyed joins (Â§2): `Locals::merge` passes id; `join_local` / `join_deferred` -> `Regions::phi`, ctx
+- [ ] sp6e3 keyed joins (§2): `Locals::merge` passes id; `join_local` / `join_deferred` -> `Regions::phi`, ctx
   (block, loop_head) thread-local set by `forward` before `unite`; head keeps all operands, non-head = this run's,
   self-sub grows, operand == phi or a sub -> no-op; drop D406's materialize `==` (handle only, I1). Check: bench
   chain + depth 4n/n <= 4.4 (expected drop, logged); always-list.
