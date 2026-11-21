@@ -24,7 +24,7 @@
      "cgus_reused": 0,
      "processes_spawned": 1,
      "bytes_hashed": 1088486,
-     "borrow_work": 524726
+     "borrow_work": 524746
     },
     "noop": {
      "functions_lowered": 0,
@@ -42,11 +42,11 @@
      "cgus_reused": 20,
      "processes_spawned": 1,
      "bytes_hashed": 1088498,
-     "borrow_work": 524744
+     "borrow_work": 524764
     }
    },
-   "recorded_utc": "2026-11-21T22:01:30+00:00",
-   "reason": "sp6j / sp6k carried to Linux: the sparse engine is the default, its borrow work units replace dense (141483 -> 524726, 141489 -> 524744; same as Windows, Linux was not re-recorded at sp6j)",
+   "recorded_utc": "2026-11-21T23:30:00+00:00",
+   "reason": "R4a+ sp7 slice 4b D432 carried to Linux: escape / permit misses fold the region DAG, +20 borrow_work (524726 -> 524746, 524744 -> 524764); borrow_work is deterministic and platform-independent (Windows == Linux at every record since S1), derived from the Windows record like sp2 / sp6j, confirmed by the sp7f G4 perf-gate leg",
    "crux_version": "crux 0.3.21-prototype"
   },
   "windows-amd64": {
@@ -233,6 +233,11 @@
    "platform": "windows-amd64",
    "recorded_utc": "2026-11-21T23:03:20+00:00",
    "reason": "R4a+ sp7 slice 4b D432: escape / permit misses fold the region DAG (one charged unit per region visited instead of per reference of the materialized set): +20 borrow_work on the gate project"
+  },
+  {
+   "platform": "linux-x86_64",
+   "recorded_utc": "2026-11-21T23:30:00+00:00",
+   "reason": "R4a+ sp7 slice 4b D432 carried to Linux: escape / permit misses fold the region DAG, +20 borrow_work (524726 -> 524746, 524744 -> 524764); borrow_work is deterministic and platform-independent (Windows == Linux at every record since S1), derived from the Windows record like sp2 / sp6j, confirmed by the sp7f G4 perf-gate leg"
   }
  ]
 }
