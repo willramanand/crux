@@ -286,6 +286,15 @@ bool same_spellings(const Type& a, const Type& b,
            (!a.error || same_spellings(*a.error, *b.error, seen));
 }
 bool same_spellings(const Type& a, const Type& b) {
+    // Fast path: a leaf pair (no element, no error: most types) compares its own fields only;
+    // the set is built just for nested types, where shared subtrees need it.
+    if (&a == &b) {
+        return true;
+    }
+    if (!a.element && !a.error && !b.element && !b.error) {
+        return a.form == b.form && a.name == b.name && a.spelling == b.spelling &&
+               a.length_text == b.length_text;
+    }
     std::set<std::pair<const Type*, const Type*>> seen;
     return same_spellings(a, b, seen);
 }
