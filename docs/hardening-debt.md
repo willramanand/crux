@@ -22,6 +22,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] debug | struct / alias DI nodes have line 0 + file scope (no decl line, no module namespace) | src/codegen/llvm_sink.cpp debug_type | H1.2a
 - [ ] debug | `if let` / arm bindings + statement locals get no variable record (2b) | src/lowering/statements.cpp statement_local | H1.2a
 - [ ] debug | same-scope shadowing (`let x` twice in one block) gives two same-name vars in one scope | src/lowering/debug_types.cpp | H1.2a
+- [ ] debug | clang-tidy not run on H1.2a touched C++ (bash env lacks MSVC includes; G8 at phase end) | src/lowering/debug_types.cpp, src/codegen/llvm_sink.cpp, src/codegen/emit.cpp, src/main.cpp | H1.2a
 - [ ] debug | `char` DI type (DW_ATE_UTF) untested: no char literal syntax yet | src/codegen/llvm_sink.cpp debug_type | H1.2a
 - [ ] debug | RED for key field (lines build must not reuse none objects) not shown failing on old code (fast mode) | src/build_cache.cpp cgu_keys | H1.1
 
