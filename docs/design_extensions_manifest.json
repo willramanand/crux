@@ -176,12 +176,13 @@
     {
       "name": "diagnostics.schema.json",
       "original_path": "original/diagnostics.schema.json",
-      "bytes": 5605,
-      "sha256": "35e5d43b01da1d57b9ccc2a453f5bf9d810729f95df267081286731ff2f87bc7",
+      "bytes": 5814,
+      "sha256": "ef23cf9520dd0386820f8fe5b05b5440bc79e40fbfe19306663f3e96589124eb",
       "authority": "User rename to Crux, 2026-11-17: every name changes, including the protocol identity",
       "sections": [
         "$id",
-        "title"
+        "title",
+        "schema_version 1.1 + checks.types partial (R3d D267, additive; pending user review)"
       ],
       "original_name": "diagnostics.schema.json",
       "prior_authorities": [
