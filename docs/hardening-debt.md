@@ -179,6 +179,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] doc | site tests: no JS-off / offline browser check (~~multi-directory source paths, CRLF source page~~ done C batch 11: `test_crlf_and_nested_source_pages`) | tests/test_doc_site.py | M step 9
 - [ ] manual | `--target` / packages (`crux` + crux.toml) shown only as `text` / `ignore` blocks: runner has no flags or multi-package mode | docs/manual/10-modules.md, 12-targets.md | M step 2 slice 3
 - [x] lsp | C bench 6 prewarm: no test that a request needing the worker during a running prewarm answers within budget (cancel latency = next declaration boundary; small test doc finishes first) (closed C batch 9: test_completion_cancels_a_running_prewarm_within_budget, 5000-fn doc, completion on another doc < 2 s, prewarms_cancelled 1; same-doc request awaits it by design) | tests/test_lsp.py test_completion_prewarm_makes_the_first_probe_a_recheck | C bench 6
+- [ ] lsp | BUG (lead, C batch 13 first): tests/test_lsp.py test_doc_check_findings_publish_as_warnings leaks `doc_check_findings/lsp work-*` dirs into the CWD (found in main tree after a G2 run; moved to C:\repos\tmp\stray) -> create under the test's temp dir, assert CWD clean | tests/test_lsp.py:3596 | C batch 9
 
 ## Parked
 - (none yet)
