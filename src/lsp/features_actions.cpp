@@ -425,7 +425,8 @@ Json Server::code_actions(Document& document, const Json& params) {
             std::optional<std::string> written;
             for (const auto* prefix :
                  {"unknown module alias ", "unknown or unimported module path "}) {
-                if ((written = quoted_after(message, prefix))) {
+                written = quoted_after(message, prefix);
+                if (written) {
                     break;
                 }
             }
@@ -457,9 +458,9 @@ Json Server::code_actions(Document& document, const Json& params) {
                    message.ends_with("; use an explicit checked 'as' conversion")) {
             // D278: a numeric mismatch gets the conversion the message asks for.
             const auto found = message.find(", found ");
-            const auto target =
+            const auto width =
                 found == std::string::npos ? std::string() : message.substr(9, found - 9);
-            if (!plain_identifier(target) || span.end > text.size() || span.end <= span.start) {
+            if (!plain_identifier(width) || span.end > text.size() || span.end <= span.start) {
                 continue;
             }
             // Mechanical only for a whole primary expression (a name, member path or call) that
@@ -472,7 +473,7 @@ Json Server::code_actions(Document& document, const Json& params) {
                 depth += (c == '(' || c == '[') - (c == ')' || c == ']');
                 primary = primary && depth >= 0 &&
                           (identifier_char(c) ||
-                           std::string_view(".()[], ").find(c) != std::string_view::npos);
+                           std::string_view(".:()[], ").find(c) != std::string_view::npos);
             }
             primary =
                 primary && depth == 0 &&
@@ -497,8 +498,8 @@ Json Server::code_actions(Document& document, const Json& params) {
             if (!primary || !opens || !closes || compared) {
                 continue;
             }
-            action("Convert to " + target + " with 'as'", source.path, text,
-                   {{Span{span.end, span.end}, " as " + target}}, true);
+            action("Convert to " + width + " with 'as'", source.path, text,
+                   {{Span{span.end, span.end}, " as " + width}}, true);
         } else if (diagnostic.code == "E0111") {
             const auto private_to = message.find(" is private to module ");
             if (private_to == std::string::npos) {

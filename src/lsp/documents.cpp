@@ -357,23 +357,31 @@ Recheck recheck(Analysis& result, Analysis& base, Module& module, const ProjectC
         Analysis& base;
         Analysis& result;
         bool taken = false, moved = false;
-        std::vector<SymbolReference> root_references; // the root's, erased from the base's list
+        std::vector<SymbolReference> root_references{}; // the root's, erased from the base's list
         ~Hold() {
             if (!taken) {
-                base.program->units[0]->source = base.source.get();
-                base.program->resolutions = &base.index;
-                if (moved) {
-                    // The other units' links move back with the root's own: the base stays
-                    // reusable, so its list must be complete again (index.references invariant).
-                    const std::string root = result.source->path;
-                    base.index.references = std::move(result.index.references);
-                    std::erase_if(base.index.references, [&](const SymbolReference& reference) {
-                        return reference.file == root;
-                    });
-                    base.index.references.insert(base.index.references.end(),
-                                                 std::make_move_iterator(root_references.begin()),
-                                                 std::make_move_iterator(root_references.end()));
+                try {
+                    restore();
+                } catch (...) {
+                    base.reusable =
+                        false; // allocation failed mid-restore: the base list is partial
                 }
+            }
+        }
+        void restore() {
+            base.program->units[0]->source = base.source.get();
+            base.program->resolutions = &base.index;
+            if (moved) {
+                // The other units' links move back with the root's own: the base stays
+                // reusable, so its list must be complete again (index.references invariant).
+                const std::string root = result.source->path;
+                base.index.references = std::move(result.index.references);
+                std::erase_if(base.index.references, [&](const SymbolReference& reference) {
+                    return reference.file == root;
+                });
+                base.index.references.insert(base.index.references.end(),
+                                             std::make_move_iterator(root_references.begin()),
+                                             std::make_move_iterator(root_references.end()));
             }
         }
     } hold{base, result};

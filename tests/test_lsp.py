@@ -3158,6 +3158,21 @@ class LspTests(unittest.TestCase):
         self.assertEqual(target('Point {\n    x'),point)     # a type name goes to its own declaration
         self.assertEqual(client.stop(),0)
 
+    # ----- numeric conversion across a module path (R3d.4 carry) -----
+    def test_code_action_numeric_conversion_qualified_name(self):
+        self.write('wide.cx','module wide;\n\npub const WIDE: i64 = 7;\n')
+        text=('module main;\nimport wide;\n\nfn main(): i32 {\n    let a: i32 = wide::WIDE;\n'
+              '    return a;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual([d['code'] for d in client.diagnostics(main)['diagnostics']],['E0102'])
+        got=self.actions(client,main,text)
+        self.assertEqual(list(got),["Convert to i32 with 'as'"])
+        fixed=self.applied(text,got["Convert to i32 with 'as'"][0])
+        self.assertIn('    let a: i32 = wide::WIDE as i32;',fixed)
+        self.assertEqual(client.stop(),0)
+
     # ----- auto-import completion (R3c.6, D254) -----
     def test_completion_auto_imports_pub_symbols(self):
         app,library,files=self.packages()
