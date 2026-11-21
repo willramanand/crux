@@ -9,6 +9,7 @@
 import ctypes
 import os
 import sys
+import time
 
 SCALE = float(os.environ.get('CRUX_TEST_TIMEOUT_SCALE', '1'))
 if not SCALE >= 1:
@@ -45,14 +46,17 @@ class Stopwatch:
         self.pid = pid
 
     def __enter__(self):
-        import time
         self._wall = time.monotonic()
         self._cpu = cpu_seconds(self.pid)
         return self
 
     def __exit__(self, *exc):
-        import time
         cpu = cpu_seconds(self.pid)
         self.cpu = self._cpu is not None and cpu is not None
-        self.seconds = (cpu - self._cpu) if self.cpu else time.monotonic() - self._wall
+        if self.cpu:
+            self.seconds = cpu - self._cpu
+        else:
+            self.seconds = time.monotonic() - self._wall
+            print(f'host_timing: no CPU reading for pid {self.pid}; Stopwatch fell back to wall time '
+                  f'({self.seconds:.3f} s, load-sensitive)', file=sys.stderr)
         return False
