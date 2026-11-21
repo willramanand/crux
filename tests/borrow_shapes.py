@@ -146,6 +146,8 @@ def budget_cases():
     return {
         # 240-link loan chain (10.5M units lifted): ~3 s Debug to refuse. sp3: was 160 links
         # (21.5M), most of it the a3 liveness worklist; without it 160 links fit the budget.
+        # sp6e3 (D409): the sparse engine fits it (186K units; borrow_diff `expected budget`);
+        # 1920 links refuse under both but CROSSCHECK's shadow takes > 90 s per run there.
         "loan chain": ("f",loan_chain(240).split(";",1)[1].rsplit(" fn main()",1)[0]),
         # A loan chain carried one level per nested loop (nloops3), 480 levels (6.3M units
         # lifted): ~7 s Debug to refuse. sp3: was 240 levels (7.6M, ~0.8 s), most of it the a3

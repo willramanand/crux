@@ -31,7 +31,8 @@ are compared as multisets of verdicts, so log / pid order never matters (a diffe
 Hard differences (exit 1): a body on one side only, a different verdict (accept / reject), and for bodies with
 exactly one error on both sides a different code or primary span (D171). Soft, listed: error count, message,
 related notes (multi-error bodies may name another real error). Work units are summarised, never a difference:
-a candidate engine changes them by design.
+a candidate engine changes them by design. Expected (D409, counted + listed, never hard / soft): a reference E0002
+budget refusal the candidate accepts, and the bodies only the candidate checked in that file.
 Prints the counts and the first 20 differences.
 """
 
@@ -183,14 +184,23 @@ def compare(reference, candidate):
     diffs = []
 
     def note(hard, kind, key, detail):
-        counts[("hard" if hard else "soft", kind)] += 1
+        # hard None = expected (D409): counted + printed, neither hard nor soft
+        counts[("hard" if hard else "expected" if hard is None else "soft", kind)] += 1
         diffs.append((hard, kind, key, detail))
+
+    budget_files = set()
 
     def pair(key, a, b):
         stats["compared"] += 1
         stats["accept" if a["verdict"] == "accept" else "reject"] += 1
         if a["units"] != b["units"]:
             stats["units_differ"] += 1
+        if a["verdict"] == "reject" and a.get("code") == "E0002" and b["verdict"] == "accept":
+            # D409: the reference ran out of its work budget, the candidate fit it: an engine-cost
+            # difference, not a verdict bug (a candidate E0002 the reference accepts stays hard)
+            budget_files.add(key[0])
+            note(None, "budget", key, "reject E0002 -> accept")
+            return
         if a["verdict"] != b["verdict"]:
             note(True, "verdict", key, f"{a['verdict']} {a.get('code', '')} -> {b['verdict']} {b.get('code', '')}")
             return
@@ -226,6 +236,15 @@ def compare(reference, candidate):
         for side, rest in (("reference", only_a[len(only_b):]), ("candidate", only_b[len(only_a):])):
             for sig in rest:
                 note(True, "missing", key, f"{sig[0]} {sig[1]} only in {side}")
+    # D409: a body only the candidate checked, in a file whose reference stopped at a budget refusal
+    # (the check stops there), is part of that expected difference
+    for i, (hard, kind, key, detail) in enumerate(diffs):
+        if hard and kind == "missing" and key[0] in budget_files and detail == "only in candidate":
+            counts[("hard", kind)] -= 1
+            counts[("expected", "budget")] += 1
+            diffs[i] = (None, "budget", key, "only in candidate (reference refused the file's budget)")
+    for level_kind in [k for k, v in counts.items() if v == 0]:
+        del counts[level_kind]
     return stats, counts, diffs
 
 
@@ -235,10 +254,13 @@ def report(stats, counts, diffs, sizes, labels):
     print(f"bodies: reference {sizes[0]}, candidate {sizes[1]}, compared {stats['compared']} "
           f"(accept {stats['accept']}, reject {stats['reject']}), units differ in {stats['units_differ']}")
     detail = lambda level: ", ".join(f"{kind} {v}" for (lv, kind), v in sorted(counts.items()) if lv == level) or "-"
-    print(f"diffs: hard {hard} ({detail('hard')}); soft {soft} ({detail('soft')})")
+    expected = sum(v for (level, _), v in counts.items() if level == "expected")
+    print(f"diffs: hard {hard} ({detail('hard')}); soft {soft} ({detail('soft')})"
+          + (f"; expected {expected} ({detail('expected')})" if expected else ""))
     for hard_flag, kind, key, text in sorted(diffs, key=lambda d: not d[0])[:SHOWN]:
         where = labels.get(key, "")
-        print(f"  {'HARD' if hard_flag else 'soft'} {kind} {key[1]}@{key[2]} {where} {key[0][:12]}: {text[:300]}")
+        tag = "HARD" if hard_flag else "expected" if hard_flag is None else "soft"
+        print(f"  {tag} {kind} {key[1]}@{key[2]} {where} {key[0][:12]}: {text[:300]}")
     if len(diffs) > SHOWN:
         print(f"  ... {len(diffs) - SHOWN} more")
     return hard

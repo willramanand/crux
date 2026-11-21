@@ -411,6 +411,18 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(self.hard([record()], [self.reject()]), (["verdict"], []))
         self.assertEqual(self.hard([record()], []), (["missing"], []))
 
+    def test_reference_budget_refusal_is_expected(self):
+        """D409: reference E0002 -> candidate accept (and the bodies after it in that file) = expected, not
+        hard / soft; candidate E0002 -> reference accept stays hard."""
+        refused = self.reject() | {"code": "E0002"}
+        _, counts, diffs = self.compare([refused], [record(), record(function="main", start=9)])
+        self.assertEqual(dict(counts), {("expected", "budget"): 2})
+        self.assertEqual([hard for hard, _, _, _ in diffs], [None, None])
+        self.assertEqual(self.hard([record()], [refused]), (["verdict"], []))
+        # another file's missing body stays hard
+        _, counts, _ = self.compare([refused], [record(), record(hash="other")])
+        self.assertEqual(counts[("hard", "missing")], 1)
+
     def test_one_error_code_and_span_hard(self):
         changed = self.reject() | {"code": "E0204", "span": [3, 4]}
         self.assertEqual(self.hard([self.reject()], [changed]), (["code", "span"], []))
