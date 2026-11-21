@@ -3738,7 +3738,13 @@ class BorrowChecker {
 struct Replay {
     std::optional<Diagnostic> sparse_first;
     uint64_t sparse_units = 0, micros = 0;
+    bool out_of_budget = false; // the dense replay ran out of the shared budget (E0002 dropped)
 };
+uint64_t elapsed_micros(std::chrono::steady_clock::time_point start) {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                     std::chrono::steady_clock::now() - start)
+                                     .count());
+}
 void check_body(Source& source, Function& function, Program& program, Replay& replay) {
     const Engine engine = borrow_engine();
     const size_t first = source.diagnostics.size();
@@ -3775,24 +3781,23 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
     replay.sparse_first = sparse.front();
     replay.sparse_units = borrow_work();
     const auto start = std::chrono::steady_clock::now();
-    const auto stop = [&] {
-        replay.micros = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
-                                                  std::chrono::steady_clock::now() - start)
-                                                  .count());
-    };
     // The replay continues the sparse run's meter (one budget per body, not two). A replay that
     // runs out of it keeps the sparse diagnostics: the body is rejected either way, and the
-    // sparse error is real, where E0002 would only say the diagnostic got too expensive.
+    // sparse error is real, where E0002 would only say the diagnostic got too expensive; the
+    // borrow log records the cut ("out":true). Any other Stop (E9000 from a check hook, a
+    // failure in another source) is the replay's own verdict and propagates unchanged.
     try {
         BorrowChecker(source, function, program, Engine::dense, replay.sparse_units).run();
     } catch (const Stop&) {
-        stop();
-        if (source.diagnostics.size() > first && source.diagnostics[first].code != "E0002") {
+        if (source.diagnostics.size() <= first || last_failure().source != &source ||
+            source.diagnostics[first].code != "E0002") {
+            replay.micros = elapsed_micros(start);
             throw;
         }
         source.diagnostics.erase(source.diagnostics.begin() + offset, source.diagnostics.end());
+        replay.out_of_budget = true;
     }
-    stop();
+    replay.micros = elapsed_micros(start);
     source.diagnostics.insert(source.diagnostics.end(), sparse.begin(), sparse.end());
     throw Stop{};
 }
@@ -3826,7 +3831,8 @@ class BorrowLog {
     }
     // `first` = index of the body's first diagnostic in source.diagnostics (before the body ran).
     // A replayed body (D182) adds "replay":{"code","span","units","us"}: the sparse engine's own
-    // first error, the dense replay's units (inside "units") and its wall time.
+    // first error, the dense replay's units (inside "units"), its wall time and "out":true when
+    // the replay ran out of the shared budget (the sparse diagnostics stand).
     void record(const Source& source, const Function& function, size_t first, uint64_t units,
                 const Replay& replay) {
         std::lock_guard guard(lock);
@@ -3859,7 +3865,8 @@ class BorrowLog {
             line += ",\"replay\":{\"code\":" + json_string(d.code) + ",\"span\":[" +
                     std::to_string(d.span.start) + "," + std::to_string(d.span.end) +
                     "],\"units\":" + std::to_string(units - replay.sparse_units) +
-                    ",\"us\":" + std::to_string(replay.micros) + "}";
+                    ",\"us\":" + std::to_string(replay.micros) +
+                    (replay.out_of_budget ? ",\"out\":true}" : "}");
         }
         line += ",\"units\":" + std::to_string(units) +
                 ",\"engine\":" + (borrow_engine() == Engine::sparse ? "\"sparse\"" : "\"dense\"") +

@@ -196,6 +196,12 @@ class HookTests(unittest.TestCase):
         g = next(l for l in self.lines("budget") if l["function"] == "g")
         self.assertEqual((g["code"], g["replay"]["code"]), ("E0202", "E0202"))
         self.assertLessEqual(g["units"], 5_200_000 + 100_000)
+        # sp6d2 carry: the budget cut is recorded, not silently swallowed.
+        self.assertIs(g["replay"].get("out"), True)
+        # A replay that does not run out records no cut.
+        _, ok = self.check(TWO_ERRORS, "nocut", engine_env={"CRUX_INTERNAL_BORROW_SPARSE": "1"})
+        f = next(l for l in self.lines("nocut") if l["function"] == "f")
+        self.assertNotIn("out", f["replay"])
 
     def test_off_by_default(self):
         _, run = self.check(REJECTED, log=None)
