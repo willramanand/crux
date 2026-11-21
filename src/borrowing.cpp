@@ -2737,13 +2737,32 @@ class BorrowChecker {
         if (!region) {
             return {};
         }
+        IdSet result;
         auto found = permit_memo.find(region);
         if (found != permit_memo.end() && found->second.generation == region->generation) {
             charge(1);
-            return found->second.permits;
+            result = found->second.permits;
+        } else {
+            result = permit_fold(region);
         }
-        // D432: a miss folds the region DAG (one entry per region visited, each a charged
-        // unit), so a region built on memoized ones costs its own edges, not its references.
+        // CROSSCHECK (off the meter, like escape_of): hit or fold == the per-reference permit
+        // scan of the materialized set (E9000 on a difference).
+        if (sparse_crosscheck()) {
+            MeterPause pause;
+            IdSet scan;
+            for (const auto& reference : refs.check()) {
+                scan.merge(reference.permits);
+            }
+            if (scan != result) {
+                throw std::logic_error(
+                    "internal error: the permit fold differs from the per-reference scan");
+            }
+        }
+        return result;
+    }
+    // D432: a miss folds the region DAG (one entry per region visited, each a charged
+    // unit), so a region built on memoized ones costs its own edges, not its references.
+    IdSet permit_fold(RefRegions::Handle region) {
         charge(1);
         return region_table.fold<IdSet>(
             region,

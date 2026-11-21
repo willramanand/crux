@@ -3113,9 +3113,11 @@ class CompilerTests(unittest.TestCase):
             if not timing.exists(): # a refusal writes no timings
                 return None,data
             return json.loads(timing.read_text())["counters"].get("borrow_work"),data
-        for shape,n in (("chain",15),("nloops2",15),("reborrows",50),("indirect",50)):
+        # chain / repoint drive permits_of (hit + fold miss), whose CROSSCHECK compare (sp7f) must
+        # pass: a mismatch is E9000 -> no timings -> unequal units.
+        for shape,n in (("chain",15),("nloops2",15),("reborrows",50),("indirect",50),("repoint",15)):
             with self.subTest(shape=shape):
-                text="module scaling; "+shapes.scaling_probes(n)[shape]
+                text="module scaling; "+shapes.gated_probes(n)[shape]
                 got=[units(text,f"meter_{shape}",env,"--borrow-work-scale","0")[0] for env in (plain,cross)]
                 self.assertEqual(got[0],got[1],got)
         # Budget point: live borrowers padded with cheap `discard b0;` statements up to the first
