@@ -35,7 +35,8 @@ def expect(name, condition, detail=""):
 HOST_STUB = r"""#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
-/* AWS-LC's weak allocator hook (ELF): renamed with the library, so the vendored copy never calls it. */
+/* AWS-LC's weak allocator hook (ELF): renamed with the library, so the vendored copy never calls it;
+   vendored_sha256_abc_ok() allocates through OPENSSL_malloc, which would abort here if captured. */
 void* OPENSSL_memory_alloc(size_t n) { (void)n; abort(); }
 unsigned char* SHA256(const unsigned char* data, size_t len, unsigned char* out) {
     (void)data; (void)len; memset(out, 0x5a, 32); return out; }
@@ -58,10 +59,16 @@ int main(void) {
 """
 # Vendored side: installed headers, so the same API names resolve to the prefixed archive.
 VENDORED_USER = r"""#include <openssl/crypto.h>
+#include <openssl/mem.h>
 #include <openssl/sha.h>
 int vendored_sha256_abc_ok(void) {
     unsigned char d[SHA256_DIGEST_LENGTH];
-    SHA256((const unsigned char*)"abc", 3, d);
+    /* Heap path: OPENSSL_malloc consults the (renamed) OPENSSL_memory_alloc hook. */
+    unsigned char* p = (unsigned char*)OPENSSL_malloc(64);
+    if (p == NULL) return 0;
+    p[0] = 'a'; p[1] = 'b'; p[2] = 'c';
+    SHA256(p, 3, d);
+    OPENSSL_free(p);
     return d[0] == 0xba && d[1] == 0x78 && d[31] == 0xad; }
 const char* vendored_version(void) { return OpenSSL_version(OPENSSL_VERSION); }
 """
@@ -89,9 +96,9 @@ def main():
     text = header.read_text(encoding="utf-8") if header.is_file() else ""
     expect("prefix header renames the API", f"#define SHA256 {prefix}SHA256" in text
            and f"#define EVP_AEAD_CTX_seal {prefix}EVP_AEAD_CTX_seal" in text, text[:400])
-    ssl_h = out / "include" / "openssl" / "sha.h"
-    expect("installed openssl/ tree", ssl_h.is_file()
-           and ssl_h.read_text(encoding="utf-8").startswith('#include "crux_aws_lc_prefix.h"'))
+    sha_h = out / "include" / "openssl" / "sha.h"
+    expect("installed openssl/ tree", sha_h.is_file()
+           and sha_h.read_text(encoding="utf-8").startswith('#include "crux_aws_lc_prefix.h"'))
     defined = vendor_c.archive_symbols(vendor_c.find_tool(None, ["llvm-nm"]), archive, "--defined-only")
     expect("no plain SHA256 defined", "SHA256" not in defined and f"{prefix}SHA256" in defined)
     undefined = vendor_c.archive_symbols(vendor_c.find_tool(None, ["llvm-nm"]), archive, "--undefined-only")

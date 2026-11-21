@@ -131,8 +131,9 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   internal all-globals header is build-only. Alt: hand-listed API per recipe (drifts on update), or
   rename callers too (breaks a caller's own same-named globals: the step 2 bug).
 - D-C18: AWS-LC step 4 builds `OPENSSL_NO_ASM` on Windows and Linux. The tarball ships pre-generated
-  perlasm (`generated-src/<os>-<arch>/`, 199 `.S` / `.asm`, no Perl needed), but Windows `.asm` needs
-  NASM (not on the dev host, no system-wide installs), and Linux `.S` (clang assembles them) plus
+  perlasm (`generated-src/<os>-<arch>/`, 199 `.S` / `.asm`, no Perl needed); Windows `.asm` needs
+  NASM (since installed per-user at `%LOCALAPPDATA%\bin\NASM\nasm.exe`, on PATH; no system-wide
+  install), and Linux `.S` (clang assembles them) plus
   s2n-bignum asm go in the same asm slice with the perf A/B vs no-asm (std-standards), so both targets
   keep one recipe shape until then; D-C9 stays the target. Alt: Linux-only asm now, or install NASM.
 - D-C19: `DISABLE_CPU_JITTER_ENTROPY`: OS entropy only (BCrypt / ProcessPrng, getentropy); the

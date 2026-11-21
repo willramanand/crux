@@ -552,7 +552,8 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None):
                           newline="\n")
         if recipe.get("prefix_mode") == "boringssl":
             # Native AWS-LC / BoringSSL rename (D-C20): base.h includes boringssl_prefix_symbols.h
-            # when BORINGSSL_PREFIX is set; we write it in make_prefix_headers.go's format (no Go).
+            # unconditionally (upstream ships it empty); BORINGSSL_PREFIX only names the C++ inline
+            # namespace. We fill it in make_prefix_headers.go's format (no Go) for pass 2.
             native = src / "include" / "openssl" / "boringssl_prefix_symbols.h"
             shipped = native.read_bytes()
             native.write_text(boringssl_prefix_header(globals_), encoding="utf-8", newline="\n")
