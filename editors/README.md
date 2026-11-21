@@ -47,8 +47,12 @@ Details, including a development host and Restricted Mode behaviour:
 Language server (both editors, `crux lsp`): diagnostics while typing (several per file,
 syntax errors included), hover with `///` docs, go to definition, completion (scope,
 members, `module::`, variants, every type slot, call snippets), signature help, document
-symbols, folding, smart select (selection ranges), formatting (`crux fmt` rules). Package
-names appear by name, never as internal ids. Bounds and limitations: docs/LSP.md.
+symbols, folding, smart select (selection ranges), formatting (`crux fmt` rules). Since R3c:
+find references, document highlight, workspace symbols, rename (refused outside the
+workspace folders), semantic tokens, inlay hints (types, parameter names, borrow sources;
+settings `crux.inlayHints.*`), quick fixes (fill match arms, import, `let` -> `var`, make
+`pub`, `from NAME`), auto-import completion and call hierarchy. Package names appear by name,
+never as internal ids. Bounds and limitations: docs/LSP.md.
 
 Grammars:
 
@@ -64,9 +68,8 @@ Grammars:
 
 ## Pending
 
-- Code actions and call hierarchy (R3c, docs/architecture/editor-tooling-r3.md); references,
-  rename, semantic tokens, inlay hints, workspace symbols and incremental analysis are in
-  `crux lsp` (docs/LSP.md).
+- Manual check of the R3c features in Zed and VS Code (sign-off checklist in `ROADMAP.md`);
+  until then they are covered by protocol tests only.
 - No download or auto-update of the server: both extensions look for `crux` on PATH (VS Code:
   setting `crux.server.path`), warn once when it is missing or exits, and keep syntax
   features working.
