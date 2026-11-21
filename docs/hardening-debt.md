@@ -9,6 +9,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] all | RED / mutant proofs for feature guards, seeded oracles, fuzz harnesses for new features | brief.md | fast mode
 
 ## Review carries
+- [ ] lsp | D277 `::` respelling skips loader-phase diagnostics (E0110 / E0112 paths) and warnings; a local / field named like a module or import alias (`d.n` with alias `d`) is respelled | src/checker.cpp spell_item_paths | R3d.2b
+- [ ] lsp | manual_uri cache never invalidates (docs/manual created / removed while the server runs keeps the old answer) | src/lsp/diagnostics.cpp Server::manual_uri | R3d.2b
 - [x] lsp | R3c.2 shoulds + nits carried as R3c.3's first commits (refusal-rule tests, import stamp race) | editor-tooling-r3.md ### R3c.2 | R3c.2
 - [ ] lsp | workspace build on the worker thread not run under G10 TSan (preempt / cancel / await paths) | src/lsp/features_workspace.cpp, src/lsp/workspace.cpp | R3c.3
 - [ ] lsp | G8 tidy not run on new workspace files | src/lsp/workspace.cpp, src/lsp/features_workspace.cpp | R3c.3

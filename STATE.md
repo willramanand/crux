@@ -19,9 +19,8 @@ Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = RO
 **NEXT A:** R4a+ sp6b oracle env + borrow_diff --oracle (borrow-sparse.md Notes `### sp6 engine design` slice sp6b).
   sp6a done (`r4ap-6a-refset`, Notes `### sp6a`: RefSet eager, 53 sites tagged). Baseline 735f079 `C:\repos\tmp\r4ap\sp6base\`
   (vs it hard 0 per slice); base `C:\repos\tmp\r4ap\base\` kept to sp8. nloops3 14.65 debt to sp6i. User review: D151-D170.
-**NEXT B:** R3d step 2 slice 2: D266 diagnostics `pkg::mod::Name` (`docs/architecture/editor-r3d.md` Calls D276, Notes `### R3d.2`), then step 3 (`## Steps: R3d` step 3). Step 2 slice 1 done on `r3d-2-explain` (explain, codeDescription, hover, `partial`; Lane B next free D277).
-  R3d.1 done: slice 2 = `r3d-1b-probe-disk` (Notes `### R3d.1 slice 2`, D272 probe disk trust, D273 completion p95 miss = full probes).
-  R3b + R3c sign-offs pending. User review: D227-D258, D259-D273 (editor-r3d.md Calls). Lane B next free D274.
+**NEXT B:** R3d step 3 quick fixes + typeDefinition (`docs/architecture/editor-r3d.md` `## Steps: R3d` step 3). Step 2 done (slice 2 `r3d-2b-names`: D266 `::` spelling via `spell_item_paths`, D277; carry: `manual_link`, cached manual dir; Notes `### R3d.2`).
+  R3b + R3c sign-offs pending. User review: D227-D258, D259-D277 (editor-r3d.md Calls). Lane B next free D278.
 **NEXT C:** M step 10 slice 2: crux doc 7 `@example` doc-tests (`docs/architecture/crux-doc.md` `## Steps` step 7 slice 2 + `### `@example` doc-tests`: JSON `examples[]`, `tests/test_manual.py --doc-json`). Then M step 11: crux doc 8 std pass (crux-doc.md `## Steps` step 8). Slice 1 done (branch `m-10-doc-wrap`, notes `### Step 7 slice 1`): stem/link-target carry, `crux doc [--out DIR] [--open]`, `all.html` + search; D327-D329 (impls -> R4d). crux-doc step 4 (LSP docs, `src/lsp`) -> lane B after R3d. T1.5 Linux timed publish + T1 phase end -> HX1 (hardening-debt.md Tooling). Lane C next free D330. User review: D190-D199, D300-D306 (manual.md Calls), D307-D329 (crux-doc.md Calls)
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =

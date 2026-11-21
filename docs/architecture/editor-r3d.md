@@ -67,7 +67,7 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
    bodies + declarations reused from `probe_base`), counter `probe_body_rechecks`. Check: `lsp_bench.py` Win
    Release 100k paired base/new, completion <= 40 / signature <= 15 ms p95 or new call with the floor measured;
    completion suite + `test_completion_probe_rechecks_match_fresh_probes` pass.
-2. [S] (slice 1 done: explain, index, codeDescription, hover, `partial`; slice 2 = D266 `::`, D276) Error codes (D263, D264) + D266 + D267: `crux explain`, generated index + sync test, codeDescription,
+2. [x] (slice 1 done: explain, index, codeDescription, hover, `partial`; slice 2 done: D266 `::`, D276, D277) Error codes (D263, D264) + D266 + D267: `crux explain`, generated index + sync test, codeDescription,
    diagnostic hover; diagnostics `::` spelling (update goldens, reason in commit); `partial` check value.
    Tests: explain E0202 / unknown code, LSP codeDescription present, JSON `partial` after recovered syntax error.
 3. [S] Quick fixes + type definition: actions for E0108 (insert `return` stub), E0201 / E0203 borrow instead of
@@ -146,6 +146,12 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
      `p_<id>.mod.Name` (with a plan) or `mod.Name` (single file, no plan), so the `.` -> `::` rewrite
      needs a module-aware token rule at the output boundary (`user_text`) plus golden churn across
      test_compiler / test_lsp; D237 mix (hover `::`, diagnostics `.`) stays until then.
+277. D277 (R3d.2 slice 2): the `::` respelling runs when the checker / borrow phase merges its
+     diagnostics (`spell_item_paths`, it knows the program's items), not in `user_text` (which only
+     knows package identities); `user_text` then spells `p_<id>::`. Rule: a dotted run whose shortest
+     prefix is an item (struct / enum / fn / const / alias) -> `::` up to that item, later dots stay
+     (`lib::Point.create`, source spelling, not hover's `lib::Point::create`); a run equal to a module
+     -> all `::`; `alias.X` (import alias) -> `alias::X`. Loader-phase (E0110 / E0112) text unchanged.
 
 ## Notes (filled per step)
 ### R3d.1 slice 1 latency (D259, D270, D271)
@@ -183,4 +189,4 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
 - `scripts/gen_diagnostic_index.py` (+ `--check`) -> `src/diagnostic_index.inc` -> `src/diagnostic_index.{hpp,cpp}` (`explain_diagnostic`, `explain_text`, `explain_markdown`, `run_explain`). ctest `diagnostic-index` = `tests/test_explain.py` (output, unknown code exit 1, usage exit 2, every manual code, .inc in sync).
 - LSP: `diagnostics.cpp` `codeDescription` + `Server::diagnostic_hover`, merged into `hover` (features_navigation.cpp). Test `test_diagnostic_code_description_and_hover_explain`; `test_hover_after_a_semantic_error` now expects the E0100 explain text on an unresolved name (new feature, was None).
 - D267: `main.cpp` sets `checks.types = partial` when syntax recovered and types passed; diagnostics JSON `schema_version` 1.1 (schema accepts 1.0 + 1.1, enum gains `partial`); four test_compiler pins not_run -> partial, test_project pins compiler report 1.1.
-- Slice 2: D266 `::` spelling (D276).
+- Slice 2 (D266, D276, D277): review carry first: `manual_link` (diagnostic_index) picks the href (chapter file without a fragment when the chapter shows the code under no section; E0005 had `02-toolchain.md#code-index`), ctest `diagnostic-index-links`; `Server::manual_uri` caches the manual dir per parent directory (hover no longer stats per move); test_explain pins the generator's section / anchor / slug pick. Then `spell_item_paths` (checker.cpp) at the checker + borrow merges; `user_text` accepts `p_<id>::`. Pins changed only by the spelling: test_project `test_diagnostics_spell_packages_by_name` (3), test_lsp vortex dependency + own-package (3). New `test_diagnostics_spell_item_paths_with_colons` (dependency type, own type, alias, text + JSON).
