@@ -1200,7 +1200,10 @@ void Server::did_change_watched_files(const Json& params) {
         if (!path) {
             continue;
         }
-        if (path->filename() == "13-diagnostics.md") {
+        // Only docs/manual/13-diagnostics.md is the chapter (D360); a same-named file elsewhere
+        // is any other non-source change.
+        if (path->filename() == "13-diagnostics.md" && path->parent_path().filename() == "manual" &&
+            path->parent_path().parent_path().filename() == "docs") {
             manual = true;
             continue;
         }

@@ -1682,6 +1682,26 @@ class LspTests(unittest.TestCase):
         self.assertEqual(href(),[local+'03-types.md#conversions'])
         self.assertEqual(client.stop(),0)
 
+    def test_only_the_docs_manual_chapter_is_the_manual(self):
+        # D360: a `13-diagnostics.md` outside docs/manual is any other non-source file (full
+        # restale, project graph resolved again); the real chapter keeps the resolved graph.
+        self.write('crux.toml','[package]\nname = "demo"\nversion = "0.1.0"\n')
+        text='module main;\nfn main() {}\n'
+        main=self.write('src/main.cx',text)
+        client=self.client(options={'crux':{'testing':True}})
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main,1)),[])
+        resolutions=lambda: client.result('crux/stats',{})['project_resolutions']
+        self.assertEqual(resolutions(),1)
+        for name,expected in (('notes/13-diagnostics.md',2),('docs/manual/13-diagnostics.md',2),
+                              ('manual/13-diagnostics.md',3)):
+            with self.subTest(name=name):
+                chapter=self.write(name,'# stub\n')
+                client.notify('workspace/didChangeWatchedFiles',{'changes':[{'uri':uri(chapter),'type':1}]})
+                self.assertEqual(errors(client.diagnostics(main,1)),[])
+                self.assertEqual(resolutions(),expected)
+        self.assertEqual(client.stop(),0)
+
     def test_completion_probe_double_miss_keeps_the_first_result(self):
         # D256 miss path (features_completion.cpp): both probe texts of `foo(` miss; the first
         # miss is let go for the second probe and taken back when that probe did not consume it,
