@@ -214,6 +214,28 @@ class DocSiteTests(unittest.TestCase):
         self.assertIn(f'href="../{types[1]}">the lower one</a>', pages["m/app.html"][1])
         self.assertIn("CRUXDOCLINK0Z stays text.", pages["index.html"][1])
 
+    def test_crlf_and_nested_source_pages(self):
+        # Debt (site tests): a CRLF source renders without `\r` and one `#L<n>` per line; a
+        # module in a subdirectory gets a nested source page whose relative links still resolve.
+        folder = WORK / "nested"
+        shutil.rmtree(folder, ignore_errors=True)
+        (folder / "util").mkdir(parents=True)
+        (folder / "util" / "math.cx").write_bytes(
+            b"/// Math.\nmodule util::math;\n/// Two.\npub fn two(): i32 { return 2; }\n")
+        source = folder / "app.cx"
+        source.write_bytes(b"/// App.\r\nmodule app;\r\nimport util::math;\r\n"
+                           b"/// Entry.\r\nfn main() { let v = util::math::two(); }\r\n")
+        pages = build_site(source, folder / "site")
+        check_links(self, pages)
+        self.assertIn("src/util/math.cx.html", pages)
+        app_source = pages["src/app.cx.html"][1]
+        self.assertNotIn(b"\r", (folder / "site/src/app.cx.html").read_bytes())  # read_text drops \r
+        self.assertEqual(re.findall(r'<span id="(L\d+)">', app_source), [f"L{n}" for n in range(1, 6)])
+        self.assertIn('<a class="n" href="#L5">5</a>fn main()', app_source)
+        math = pages["src/util/math.cx.html"][1]
+        self.assertIn('<script src="../../search.js" data-root="../../"></script>', math)
+        self.assertIn('href="../src/util/math.cx.html#L4">source</a>', pages["m/util.math.html"][1])
+
     def test_cli_errors(self):
         source = ROOT / "tests/doc/links/app.cx"
         result = subprocess.run([COMPILER, "doc", source, "--format", "html"],
