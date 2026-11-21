@@ -27,7 +27,7 @@ The words MUST, MUST NOT, SHOULD, and MAY express requirements on a conforming i
 ### Systems tenet tags
 
 Tenet tags (every rule names the tenet it serves):
-`T1` safe source never UB, unsafe ops only in `unsafe` (spec §1.1-2) · `T2` unsupported -> specific diagnostic ·
+`T1` safe source never UB, unsafe ops only in `unsafe` (§1.1-2) · `T2` unsupported -> specific diagnostic ·
 `T3` dev and release keep semantics and checks (§1.4) · `T4` mostly local analysis (§1.5) · `T5` no macros,
 preprocessor, implicit conversions or automatic refcount (§1.6-7) · `T6` platform claim = host + runtime + link +
 execution tests (§1.8) · `T7` few orthogonal features, explicit limitation over complex claim (§1.9) · `T8` no
@@ -676,8 +676,9 @@ interface hash; `capabilities` lists all built-ins. [T7: one mechanism instead o
 
 `static_assert(condition, "message");` is a module item or block statement. `condition` is a section 5 constant
 `bool` expression; failure or non-constant -> E0835 with the message. `std::memory::size_of<T>()`,
-`align_of<T>()` and `offset_of<T>(.field.path)` are compile-time `usize` constants (explicit import, section 4), valid in array lengths and `static_assert`. `offset_of` respects field privacy and never goes through
-references or pointers (E0834). [T7: C11 `_Static_assert` shape; T13]
+`align_of<T>()` and `offset_of<T>(.field.path)` are compile-time `usize` constants (explicit import, section 4),
+valid in array lengths and `static_assert`. `offset_of` respects field privacy and never goes through references
+or pointers (E0834). [T7: C11 `_Static_assert` shape; T13]
 
 ### Future design: namespaced annotations
 
@@ -1038,8 +1039,8 @@ Rules:
    - A weak definition is `export` + `@link::weak`.
    - A weak import is `extern <abi> fn` + `@link::weak`; the name then has type `(extern <abi> fn(...))?` and must
      be checked before a call. [T1: an absent symbol is a null, never a jump to zero]
-5. Source directives are allowed (this amends the section 14 configuration-only rule). Binding/export configuration may still set them in bulk, and
-   generated bindings spell them as source. A conflict between source and configuration -> E0803. [T2]
+5. Source directives are allowed. Binding/export configuration may still set them in bulk, and generated
+   bindings spell them as source. A conflict between source and configuration -> E0803. [T2]
 6. Inline asm. `asm(...)` is a statement inside `unsafe` (E0821 outside). It is also a module-level item (global
    asm, `sym`/`const` operands only).
    - Arguments: template string literals (joined with newlines), then operands, then optional `options(...)`.
@@ -1325,9 +1326,8 @@ Rules:
    - `--sanitize=thread` arrives with threads (R8).
    - Sanitized builds use their own cache keys and runtime variants.
    - The Crux-side UB checks are section 15 Raw memory rule 9, so there is no separate UBSan mode. [T7]
-9. Budgets, on the 100k-line generated project: a `full`
-   one-body-edit rebuild (codegen + link) is at most 1.3x the `none` time, and a cold build at most 1.5x. A miss
-   needs a named cause.
+9. Budgets, on the 100k-line generated project: a `full` one-body-edit rebuild (codegen + link) is at most 1.3x
+   the `none` time, and a cold build at most 1.5x. A miss needs a named cause.
    - Debug info is emitted per CGU, so P1c caching keeps working.
    - Type deduplication happens at link time (lld `/DEBUG:GHASH`, or split DWARF on ELF if measured faster). [T9]
 
@@ -1472,8 +1472,9 @@ This grammar summarizes the core parser contract; the typed rules above resolve 
 module      = "module" module_path ";" { import } { declaration } ;
 import      = "import" module_path [ "as" identifier ] ";" ;
 module_path = identifier { "::" identifier } ;
-declaration = { target_annotation | directive } ( function | constant | struct | destructor | type_alias
-              | c_storage | c_enum | c_union | c_opaque | static_assert ) ;
+declaration = { target_annotation | directive } ( function | constant | static | struct | enum | distinct
+              | interface | impl | destructor | type_alias | c_storage | c_enum | c_union | c_opaque
+              | static_assert | global_asm ) ;
 directive   = "@" ( "build" | "link" | "codegen" | "layout" | "runtime" ) "::" identifier
               [ "(" [ const_expr { "," const_expr } ] ")" ] ;
 static_assert = "static_assert" "(" const_expr "," string_literal ")" ";" ;
@@ -1488,6 +1489,16 @@ constant    = [ "pub" ] "const" identifier ":" type "=" const_expr ";" ;
 struct      = [ "pub" ] [ "c" | "reflect" | "linear" | "ref" | "linear" "ref" ] "struct" identifier [ generic_params ]
               "{" { [ "pub" ] identifier ":" type [ "=" const_expr ] ";" } "}" ;
 destructor  = "drop" identifier block ;
+static      = [ "pub" ] "static" identifier ":" type "=" const_expr ";" ;
+enum        = [ "pub" ] "enum" identifier [ generic_params ] "{" [ variant { "," variant } [ "," ] ] "}" ;
+variant     = identifier [ "{" [ field_decl { "," field_decl } [ "," ] ] "}" ] ;
+field_decl  = identifier ":" type ;
+distinct    = [ "pub" ] "distinct" identifier ":" type ";" ;
+interface   = [ "pub" ] "interface" identifier [ generic_params ]
+              "{" { "type" identifier ";" | function } "}" ;
+impl        = "impl" module_path [ "<" type { "," type } ">" ] "for" type
+              "{" { "type" identifier "=" type ";" | function } "}" ;
+global_asm  = "asm" "(" string_literal { "," ( string_literal | asm_operand | asm_options ) } ")" ";" ;
 target_annotation = "@" "target" "::" ( "os" | "arch" | "family" ) "(" string_literal ")" ;
 type        = prefix_type [ "?" ] ;
 prefix_type = "own" prefix_type | "&" [ "mut" ] prefix_type | raw_pointee | postfix_type ;
@@ -1514,7 +1525,7 @@ await_expr  = "await" unary_expression ;
 spawn_expr  = "spawn" unary_expression ;
 ```
 
-Prefix type parsing consumes the reference/owner expression before an unparenthesized optional suffix, giving the grouping defined in section 5. `&mut` is two tokens, `&` followed by `mut`; the EBNF spelling is shorthand. `try await f()` parses as `try (await f())`. C interop items (section 14): `extern <abi>`/`export <abi>` functions use `function` with those modifiers (`abi` names, section 15 Codegen control; storage stays `C`); `directive` covers the built-in annotation namespaces (section 13), whose argument forms each directive defines; `asm(...)` statements and module-level items follow section 15 Codegen control rule 6; `raw_pointee` spells `const T*`, `const T**` and `const T[N]*` (the `const` qualifies the innermost pointee; parenthesize it before `?`: `(const T*)?`); C item productions are `declaration` alternatives, so the grammar has one closed top level (statement and expression productions below `function` bodies are summarized, not exhaustive); function-pointer parameter names do not affect type identity. `T[N]*` is a pointer to a fixed array; explicit parentheses may be used for clarity. Angle-bracket nesting is parsed in type context without treating two closing generic brackets as a shift. Declaration modifier combinations are validated rather than accepting all permutations; the formatter emits `pub`, `export C`/`extern C`, `unsafe`, `async`, `inline`/`noinline`, `const` in that order where legal. Zero or more target annotations may precede an import/declaration and combine with AND semantics. Imports with no alias introduce the last path component as their module binding or selected symbol name.
+Prefix type parsing consumes the reference/owner expression before an unparenthesized optional suffix, giving the grouping defined in section 5. `&mut` is two tokens, `&` followed by `mut`; the EBNF spelling is shorthand. `try await f()` parses as `try (await f())`. C interop items (section 14): `extern <abi>`/`export <abi>` functions use `function` with those modifiers (`abi` names, section 15 Codegen control; storage stays `C`); `directive` covers the built-in annotation namespaces (section 13), whose argument forms each directive defines; `asm(...)` statements and `global_asm` items follow section 15 Codegen control rule 6 (`asm_operand` / `asm_options` spelled there; module level takes `sym`/`const` operands only); `enum` = tagged unions (section 7), `distinct` = nominal value types (section 5), `interface` / `impl` = section 11, `static` = section 4; `raw_pointee` spells `const T*`, `const T**` and `const T[N]*` (the `const` qualifies the innermost pointee; parenthesize it before `?`: `(const T*)?`); C item productions are `declaration` alternatives, so the grammar has one closed top level (statement and expression productions below `function` bodies are summarized, not exhaustive); function-pointer parameter names do not affect type identity. `T[N]*` is a pointer to a fixed array; explicit parentheses may be used for clarity. Angle-bracket nesting is parsed in type context without treating two closing generic brackets as a shift. Declaration modifier combinations are validated rather than accepting all permutations; the formatter emits `pub`, `export C`/`extern C`, `unsafe`, `async`, `inline`/`noinline`, `const` in that order where legal. Zero or more target annotations may precede an import/declaration and combine with AND semantics. Imports with no alias introduce the last path component as their module binding or selected symbol name.
 
 ## 21. Conformance and validation gates
 
