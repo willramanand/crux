@@ -706,16 +706,43 @@ bool lock_digest(std::string_view value) {
 }
 // Audit #13 (D-C1): a recorded path is relative to the project (`..` allowed: sibling path
 // dependencies are legal), or absolute only on another root name (lexically_relative has no
-// spelling for it, so `portable` writes it absolute). No NUL bytes, never empty.
-void check_locked_path(const fs::path& root, const std::string& path) {
+// spelling for it, so `portable` writes it absolute). No NUL bytes, never empty. Returns the
+// selected directory; a path the OS cannot represent or resolve is PKG0007, never a throw.
+bool same_root_name(const fs::path& left, const fs::path& right) {
+#ifdef _WIN32
+    // Drive letters and UNC server names are case-insensitive: `c:` is the project's `C:`.
+    const auto& a = left.native();
+    const auto& b = right.native();
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](auto x, auto y) {
+               const auto fold = [](auto c) { return c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c; };
+               return fold(x) == fold(y);
+           });
+#else
+    return left == right;
+#endif
+}
+fs::path locked_path(const fs::path& root, const std::string& path) {
     if (path.empty() || path.find('\0') != std::string::npos) {
         fail("PKG0007", "invalid locked package path");
     }
-    const fs::path selected(path);
-    if (selected.has_root_path() &&
-        !(selected.is_absolute() && selected.root_name() != root.root_name())) {
+    bool allowed = false;
+    std::optional<fs::path> selected;
+    try {
+        const fs::path recorded(path);
+        allowed =
+            !recorded.has_root_path() ||
+            (recorded.is_absolute() && !same_root_name(recorded.root_name(), root.root_name()));
+        if (allowed) {
+            selected = fs::weakly_canonical(root / recorded);
+        }
+    } catch (const std::system_error&) {
+        // fs::filesystem_error (invalid name characters, too long) and path conversion errors.
+        fail("PKG0007", "invalid locked package path");
+    }
+    if (!allowed) {
         fail("PKG0007", "locked package paths must be relative to the project: " + path);
     }
+    return *selected;
 }
 // Audit #13: every lock entry is validated (fields, digests, paths) and reached from the root
 // over the lock's own edges before any package is loaded. Loading then walks from the root and
@@ -770,8 +797,7 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
         if (!lock_digest(row.declaration)) {
             fail("PKG0007", "invalid locked declaration digest: " + row.id);
         }
-        check_locked_path(root, row.path);
-        row.selected = fs::weakly_canonical(root / row.path);
+        row.selected = locked_path(root, row.path);
         if (!paths.insert(row.selected).second) {
             fail("PKG0007", "the lock duplicates one local package source");
         }
