@@ -3918,6 +3918,36 @@ fn main():i32{
         self.accept("module m; import std::string::utf8::validate;"
                     " fn main() { var b: u8[1] = [65]; let ok = validate(&b); }")
 
+    def test_string_view_static_provenance(self):
+        # D427: a literal view's bytes borrow the static-text root (program lifetime, read-only):
+        # index, len, a bound view and a returned view pass; 8 + 3 + 4 + 5 = 20.
+        program = ("module views_static; fn lit(p: &i32): Slice<u8> { return \"xyz\".bytes(); }"
+                   " fn main(): i32 { let a = \"abc\".bytes()[1]; let n = \"abc\".bytes().len();"
+                   " let s = \"hello\"; let b = s.bytes(); let c = b[0]; let x: i32 = 1;"
+                   " let l = lit(&x); return (a as i32) - 90 + (n as i32) + (c as i32) - 100"
+                   " + (l[0] as i32) - 115; }")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=20, mode=mode)
+        self.accept(program, env={"CRUX_INTERNAL_SPARSE_CROSSCHECK": "1"})
+        self.accept(program, env={"CRUX_INTERNAL_BORROW_DENSE": "1"})
+        cases = {
+            # writes through the static view stay rejected
+            "fn main() { let b = \"abc\".bytes(); b[0] = 1; }": "E0104",
+            # static provenance never leaks to a local array's view: its loan still conflicts
+            "fn main() { var arr: u8[3] = [1, 2, 3]; let s = arr.slice(0, 3); arr[0] = 5;"
+            " discard s[0]; }": "E0202",
+            "fn f(c: bool) { var arr: u8[3] = [1, 2, 3]; var s = \"ab\".bytes();"
+            " if (c) { s = arr.slice(0, 2); } arr[0] = 5; discard s[0]; } fn main() {}": "E0202",
+            # nor to a returned local view
+            "fn f(p: &i32): Slice<u8> { var arr: u8[2] = [1, 2]; return arr.slice(0, 2); }"
+            " fn main() {}": "E0204",
+        }
+        for body, code in cases.items():
+            for env in (None, {"CRUX_INTERNAL_SPARSE_CROSSCHECK": "1"}):
+                with self.subTest(body=body, crosscheck=bool(env)):
+                    self.reject("module s; " + body, code, env=env)
+
     def test_string_view_ir(self):
         # One private NUL-terminated constant per distinct literal (identical literals share
         # it) and the view is {ptr, len} built from it: no allocation call.

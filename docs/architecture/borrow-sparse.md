@@ -353,6 +353,13 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   own counters (runs / edges / updates / may_defs / checks) and the D174 may_defs stat. The
   shadow-only tests go too (regions_linear, may_defs, off_by_default); CROSSCHECK on the sparse
   default = the D410 oracle pass + the consistency hooks. Alt: keep `sparse-work` as an alias.
+- D427 (sp6k, builder call; lane B D547 gap): `view.bytes()` (the checker's Cast from StringView to
+  Slice<u8>) takes a shared loan on one interned global root `static text` (no link name has a
+  space): dense + sparse share `evaluate`, so both engines see it. Program lifetime -> the return
+  check (`verify_return` + the escape summary's `foreign`) skips that root; writes stay E0104 in
+  the checker; local views keep their own loans. Sound only while every StringView is a static
+  literal (D544: the type carries no borrow facts); a non-static view (String::as_view) must give
+  the type borrow facts and narrow this rule. Alt: a dedicated Root kind (more code, same effect).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON

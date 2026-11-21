@@ -2369,7 +2369,8 @@ class BorrowChecker {
         const auto& parameter = function.parameters[*function.borrow_source];
         const auto origin = Root::parameter(parameter.symbol);
         for (const auto& reference : value.references.check()) {
-            if (loans.at(static_cast<size_t>(reference.loan)).path.root != origin) {
+            const Root root = loans.at(static_cast<size_t>(reference.loan)).path.root;
+            if (root != origin && !static_text_root(root)) {
                 source.fail("E0204",
                             "returned reference must borrow from input '" + parameter.name + "'",
                             span);
@@ -2520,6 +2521,15 @@ class BorrowChecker {
             global_names.push_back(&found->first);
         }
         return Root::global(found->second);
+    }
+    // D427: the static-text root (literal views' bytes) outlives the body, so a returned view
+    // may borrow from it whatever the `from` input.
+    bool static_text_root(Root root) const {
+        if (root.is_local() || root.is_parameter()) {
+            return false;
+        }
+        const auto index = static_cast<size_t>(root.symbol());
+        return index < global_names.size() && *global_names[index] == static_text_name;
     }
     // Internal-error text: a global root keeps its link name (the pre-interning "global:name").
     std::string root_name(Root root) const {
@@ -2706,7 +2716,8 @@ class BorrowChecker {
         for (const auto& reference : refs) {
             charge(1);
             const auto& root = loans.at(static_cast<size_t>(reference.loan)).path.root;
-            summary.foreign = summary.foreign || (origin && root != *origin);
+            summary.foreign =
+                summary.foreign || (origin && root != *origin && !static_text_root(root));
             summary.temp_resource = summary.temp_resource || temporary_resources.contains(root);
             summary.temp_root = summary.temp_root || temporary_roots.contains(root);
             if (auto found = root_scopes.find(root); found != root_scopes.end()) {
@@ -4410,10 +4421,22 @@ class BorrowChecker {
                 auto value = expression(*arg, state);
                 result.moves.insert(value.moves.begin(), value.moves.end());
             }
+            // D427: `view.bytes()` (a Cast from StringView to Slice<u8>) borrows the view's
+            // bytes. Every StringView is a static text literal (D544: the type carries no borrow
+            // facts, so no other view can exist yet) -> a shared loan on the static-text root:
+            // program lifetime, never written (writes through it stay E0104 in the checker),
+            // and no local root, so the view outlives every scope and may be returned.
+            if (e.kind == Expr::Cast && e.args.size() == 1 && e.args[0]->type.string_view() &&
+                e.type.contains_borrow() && state.reachable()) {
+                const Access text{{global_root(static_text_name), {}}, {}, false, true};
+                result.references.add(borrow(e, text, false, state));
+            }
             return result;
         }
         }
     }
+    // The static-text root's name (D427): no link name contains a space.
+    static constexpr const char* static_text_name = "static text";
     // A straight-line statement (the forward graph's Simple step); its Enter step charged it and
     // pruned at its Before point.
     void simple(const Stmt& st, State& state) {

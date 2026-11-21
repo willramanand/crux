@@ -418,7 +418,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] match | value patterns: no named-constant bounds, no enum or-patterns (D542), no guards (D649); LSP / resolution index never walks `MatchArm::values` | src/checker.cpp check_value_match | R2.2
 - [ ] match | formatter not checked on `..=` / `..` / pattern `|` spacing (lane C); no fuzz seeds for `..` lexing | src/parser.cpp lex | R2.2
 - [ ] match | no i128 / u128 full-domain coverage run test (overlap now lists every clash, R2.3) | src/checker.cpp check_value_match | R2.2
-- [ ] strview | `let b = "x".bytes();` = E0902 (no loan on the view's slice, D547); needs lane A static provenance | src/borrowing.cpp require_ready | R2.3
+- [x] strview | `let b = "x".bytes();` = E0902 (no loan on the view's slice, D547); needs lane A static provenance -> sp6k D427 static-text root | src/borrowing.cpp require_ready | R2.3
+- [ ] strview | D427: a fn with no borrowed input returning `"x".bytes()` is still E0204 (checker signature rule, no static lifetime); D427 static root assumes every StringView is a literal (revisit when a non-static view exists); static text consts (E0901) get no provenance yet | src/checker.cpp:4022, src/borrowing.cpp static_text_root | R2.4
 - [ ] strview | StringView field allowed in plain struct (D548); user `std` module could shadow the built-in path; text literal `const` = E0901 | src/checker.cpp resolve_type_shape | R2.3
 - [ ] strview | checker diagnostics show the internal `std.string.StringView` spelling (display() not display_type); no LSP hover / grammar / formatter / manual for StringView (lane C) | src/checker.cpp | R2.3
 - [ ] strview | Linux targeted run only (R2.4), no G4; no debugger test of the StringView debug type; text literal bytes not fuzzed beyond lexer escapes | tests/test_compiler.py | R2.3
