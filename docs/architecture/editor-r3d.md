@@ -1,0 +1,115 @@
+# R3d editor "feels fantastic"
+
+ROADMAP R3d (after R3c, before H1). Builds on `editor-tooling-r3.md` (R3a-R3c, D201-D258); calls here D259+.
+
+## Problem
+R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, actions) but "feels okay"
+(`docs/editor-feedback.md`). Crux's edge = ownership + systems detail; editor hides both:
+- Ownership invisible: borrow checker stops at the first error per body (`source.fail`), `Diagnostic::related`
+  carries one note (E0202 `"<kind> loan taken here"`, borrowing.cpp:1853; moved field `"field moved here"`,
+  :2099). Plain E0201 / E0203 (`require_ready`, :1727) = no move site. No move / loan data leaves the checker.
+- Systems facts hidden: `StorageLayout {size, align}` per nominal type exists (crux.hpp:942, checker layout pass),
+  hover shows none of it; const values, active `@target` branch, `new T {}` sites not shown.
+- Error codes = bare strings; manual ch.13 "Code index" table is the only explanation; no `crux explain`.
+- No run / test entry from the editor; no `textDocument/typeDefinition`.
+- Latency: completion p95 ~100 ms, signature ~26 ms vs D209 40 / 15 (D257): floor = one root recheck (~27 ms).
+- Open decisions: D237 (hover `pkg::mod::Name` vs diagnostics `pkg::mod.Name`), D227 (`checks.types = not_run`
+  after recovered syntax errors although what parsed was checked).
+
+## Approach
+- Latency first: probes (completion / signature) skip the borrow check and recheck only the function body that
+  contains the cursor when the edit stays inside it; full root recheck otherwise (D259).
+- Borrow export seam, not borrow internals: lane A rewrites the engine (borrow-sparse.md sp6). R3d adds one small
+  header `src/borrow_facts.hpp`: `struct BorrowFacts { std::vector<MoveFact> moves; std::vector<LoanFact> loans; }`
+  (`MoveFact {Span site; Span value; bool certain;}`, `LoanFact {Span taken; bool mut; std::vector<Span> live;}`),
+  optional `BorrowFacts*` sink on the borrow-check entry. Engine fills it at its existing report points (move
+  recorded, loan created, loan live at a point); null sink = zero cost. Diagnostics side: E0201 / E0203 gain a
+  related `"moved here"` note from the same move record. Only these hooks touch borrowing.cpp; sp6 keeps them
+  (one contract test both engines pass) (D260).
+- Ownership in editors: move-site inlay hints (`moved` label, kind = custom, setting `crux.inlayHints.moves`);
+  loan region for the reference under the cursor = `documentHighlight` ranges of the loan's live spans (works in
+  Zed + VS Code with no custom request) (D261).
+- Systems hover = extra markdown block under the declaration: `size N, align A` + per-field offset / padding for
+  structs (from the layout pass, active target); `const` folded value; on a `@target` item which branch is active
+  for the configured target; on `new T {}` -> `allocates own T (N bytes)`. Values for the active target only (D262).
+- Error codes: `crux explain E0202` prints the ch.13 index row + the linked chapter section. Text compiled in from
+  a generated table `src/diagnostic_index.inc` (`scripts/gen_diagnostic_index.py` from
+  `docs/manual/13-diagnostics.md`; ctest checks it is in sync) (D263). LSP: diagnostic `codeDescription.href`
+  = manual page anchor (site URL from M step 3; local file URI until published) + hover on a diagnostic range
+  shows the explain text (D264).
+- Quick fixes: one code action per common code with a mechanical edit (step 3 list); no guessing fixes.
+- Run / test: VS Code `codeLens` (`Run` above `fn main`; tests = `tests/*.cx` files, one program each, so
+  `Test` sits above `fn main` of a file under `tests/` and runs `crux test`; terminal task); Zed `runnables.scm` query + `tasks.json` with `crux run` / `crux test` (D265).
+- Type definition: `textDocument/typeDefinition` -> the nominal declaration of the expression's type (through
+  `own` / `&` / `?` / arrays to the element). Implementations wait for R4 interfaces.
+- D237 default: diagnostics spell `pkg::mod::Name` like source + hover (D266). D227 default: new check value
+  `partial`, diagnostics JSON schema 1.0 -> 1.1 (additive value) (D267).
+- Polish pass: checklist = `docs/editor-feedback.md` rows + R3b / R3c sign-off notes; if the user has listed
+  nothing by then, default list in step 7 (D268).
+- DAP last: needs H1 debug info (PDB / DWARF 5); wraps `lldb-dap` / VS Code `cppvsdbg` config with Crux source
+  maps, no own debug engine (D269).
+
+## File map
+- `src/lsp/documents.cpp` probe recheck (function-body scope, borrow skip); `src/lsp/worker.cpp` job kinds.
+- `src/borrow_facts.hpp` (new seam); `src/borrowing.cpp` hook calls only; sp6 engine same hooks.
+- `src/lsp/features_hints.cpp` move hints; `features_navigation.cpp` loan highlight + typeDefinition;
+  `features_symbols.cpp` / hover renderer for systems block; `features_actions.cpp` quick fixes;
+  `src/lsp/diagnostics.cpp` codeDescription + related; `src/lsp/server.cpp` capabilities.
+- `src/project_main.cpp` `explain` subcommand; `src/diagnostic_index.inc` + `scripts/gen_diagnostic_index.py`.
+- `src/source.cpp` D237 spelling; `src/main.cpp` + diagnostics JSON writer D227 `partial`.
+- `editors/vscode/src/extension.ts` code lens + commands, `package.json` settings; `editors/zed/languages/crux/`
+  `runnables.scm`, `editors/zed/` tasks; `docs/LSP.md`, `docs/manual/13-diagnostics.md`, `editors/*/README.md`.
+- Tests: `tests/test_lsp.py`, `tests/test_compiler.py`, `editors/vscode/test/`, `scripts/lsp_bench.py`.
+
+## Steps: R3d (FAST MODE, each < 1 h; slice if over)
+1. [O] Latency (D257, D259): probe skips borrow check; edit inside one fn body -> recheck that body only (other
+   bodies + declarations reused from `probe_base`), counter `probe_body_rechecks`. Check: `lsp_bench.py` Win
+   Release 100k paired base/new, completion <= 40 / signature <= 15 ms p95 or new call with the floor measured;
+   completion suite + `test_completion_probe_rechecks_match_fresh_probes` pass.
+2. [S] Error codes (D263, D264) + D266 + D267: `crux explain`, generated index + sync test, codeDescription,
+   diagnostic hover; diagnostics `::` spelling (update goldens, reason in commit); `partial` check value.
+   Tests: explain E0202 / unknown code, LSP codeDescription present, JSON `partial` after recovered syntax error.
+3. [S] Quick fixes + type definition: actions for E0108 (insert `return` stub), E0201 / E0203 when the type is
+   copyable via `&` (borrow instead of move), E0101 (rename duplicate, triggers rename), E0110 (add import),
+   E0102 literal width mismatch (cast suffix) - only where the edit is mechanical; `typeDefinition`. One test each.
+4. [S] Systems hover (D262): layout block (size / align / field offsets / padding), const value, active
+   `@target` branch, `new` site. Tests: struct with padding on x64, const, `@target` item, `new`.
+5. [O] Borrow seam (D260): `borrow_facts.hpp`, hooks in borrowing.cpp, E0201 / E0203 `moved here` note.
+   Coordinate with lane A (sp6 branch must add the same hooks; contract test `test_borrow_facts` in
+   borrow-harness). Tests: facts for move + shared / exclusive loan, note on E0201. Reviewer high (borrow code).
+6. [S] Ownership in editor (D261): move inlay hints + setting, loan-region documentHighlight, related info
+   already mapped (check both notes reach `relatedInformation`). Tests in test_lsp.py.
+7. [S] Run / test (D265) + polish pass (D268) + R3d phase end: code lens VS Code, Zed runnables + tasks; checklist
+   fixes; version bump (0.3.19, extensions 0.4.0), docs, sign-off checklist in ROADMAP, phase-end gates.
+   Default checklist: hover never empty on a name, no flicker of tokens / hints while typing, quick fix on every
+   error with a mechanical edit, completion first item = right one in common slots, error squiggle narrow.
+8. [O] DAP (D269), after H1.3 debug output: launch config (VS Code `crux` debug type -> lldb-dap / cppvsdbg),
+   Zed debug adapter config, breakpoints / stepping / locals on a sample; scripted debugger test (H1 rule).
+   May run inside H1; R3d sign-off does not wait for it.
+
+## Verification
+- Per step: build + targeted tests above; exit gate `gates.ps1 -Gates G1,G2` on the rebased tip.
+- Step 1 keeps its own measurement (paired, `scripts/host_lease.py`, CPU time). Phase end (step 7): G1 G8 G2 G7 G3,
+  fuzz_lsp replay, security review (new request schemas: typeDefinition, codeLens, explain args; caps in bounds.hpp).
+- Sign-off (user, both editors): moved-value markers, loan highlight, hover layout, explain link, run / test lens,
+  quick fixes, completion feel at 100k.
+
+## Calls (planner defaults; user may overrule)
+259. D259: probes skip borrow check (borrow errors come from the edit analysis, not probes) + function-body-only
+     recheck when the change stays inside one body; root recheck otherwise.
+260. D260: borrow export seam = `src/borrow_facts.hpp` POD facts + optional sink; no LSP reads of engine state.
+     Both engines (dense + sp6 sparse) fill it; contract test guards it. Facts for the first failing body stop at
+     the error (fail-fast stays).
+261. D261: loan region via `documentHighlight` (no custom request, works in Zed); move markers = inlay hints.
+262. D262: systems hover values for the configured target only; padding listed per gap, not per byte.
+263. D263: `crux explain` text generated from manual ch.13 (single source), committed `.inc` + sync ctest.
+264. D264: `codeDescription.href` -> manual page anchor; until the site URL exists, a local `file://` URI of
+     `docs/manual/13-diagnostics.md` when inside the repo, else omitted (hover text still works).
+265. D265: run / test via VS Code code lens + Zed runnables / tasks, both shelling out to `crux`; no LSP
+     `workspace/executeCommand` runner.
+266. D266 (closes D237): diagnostics switch to `pkg::mod::Name` (source + hover spelling); goldens re-recorded.
+267. D267 (closes D227): new check value `partial` (types checked on what parsed); JSON schema 1.1, additive.
+268. D268: "feels great" checklist = editor-feedback.md + sign-off notes; default list (step 7) if empty.
+269. D269: DAP = config over existing adapters (lldb-dap, cppvsdbg), no own adapter; after H1.3.
+
+## Notes (filled per step)
