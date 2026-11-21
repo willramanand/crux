@@ -313,6 +313,12 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      also refuses. Modules refuse (renamed by moving files). Refusals = error -32803 with the reason, for both
      prepareRename and rename. `newName` > 256 B -> -32602; > 100000 edits -> refused whole (never cut).
      Builtin type names (`i32`, ...) are not refused (not parser keywords).
+251. D251 (R3c.5): semantic tokens = resolved identifiers only (checker references of the document + type paths
+     the checker resolves); one token per identifier start, first recorded wins. Locals and constants are
+     `variable` (`readonly` on constants, `mutable` on `var`); parameters are not split out. `public` from the
+     declaration's `pub`; `declaration` where the use is the defining identifier. One resultId per document (the
+     latest full / delta answer); a delta against another id answers the full stream; `range` carries no id.
+     Delta = one edit (common prefix / suffix of the uint stream). > 200000 tokens -> cut + showMessage.
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
@@ -354,7 +360,7 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
    identities, stale-version refusal.
 4. [x] [O] `prepareRename` / `rename` per D214. Check: test_lsp alias, shadowing, collision refusal, cross-module,
    open-but-unsaved files carry versions, refusal outside roots.
-5. [O] Semantic tokens (full / range / delta, one resultId per doc) + inlay hints (D221). Check: golden token
+5. [~] [O] Semantic tokens (full / range / delta, one resultId per doc) + inlay hints (D221). Check: golden token
    streams on examples; delta == full after random edits; hint cases; extension settings round-trip.
 6. [O] Code actions (D215) + auto-import completion items + `callHierarchy` (incoming / outgoing; client `data`
    re-resolved, never trusted). Check: test_lsp per action (applied edit re-checks clean), hierarchy cases.
@@ -674,3 +680,15 @@ re-pinned after any grammar commit is rewritten.
   renamed with version 2; declaration in a dependency outside the folders refused.
 - Gaps: collision check is file-granular (conservative); no client `documentChanges` capability fallback to
   `changes`; edits from the index assume its texts match disk for closed files (D246 freshness).
+
+### R3c.5 semantic tokens (D251; slice 1 of 2, inlay hints = slice 2)
+- `src/lsp/features_tokens.cpp` (new): legend, `semantic_data` (references + type paths -> sorted, overlap-free,
+  encoded in the negotiated position encoding, `max_semantic_tokens` cap), `semantic_tokens_full` / `_delta` /
+  `_range`. `Document::tokens_id` / `tokens` hold the one result per document. `server.cpp`: provider capability
+  (legend, range, full.delta) + 3 table rows (range = `ParamShape::Range`).
+- Tests (`tests/test_lsp.py`, fast mode): golden stream over `FEATURE_MAIN` (every kind + modifiers) + a range +
+  invalid range -32602; delta after an edit applied to the old stream == a fresh full; empty delta on unchanged
+  text; stale id -> full.
+- Gaps: import module prefixes and the `Point` of `fn Point.sum` are not tokenized (index records only the last
+  segment); field uses carry no `public` (use detail lacks `pub`); `defaultLibrary` unset until std ships; no
+  random-edit delta oracle; inlay hints (D221) + editor settings = slice 2.

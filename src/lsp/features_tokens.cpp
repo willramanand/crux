@@ -1,0 +1,255 @@
+// textDocument/semanticTokens/{full,full/delta,range} (editor-tooling-r3.md R3c.5, D220, D251):
+// resolved identifiers only, from the checker's references of this document plus the type paths
+// it resolved. Keywords, literals and comments stay with tree-sitter / TextMate.
+#include "server.hpp"
+
+namespace crux::lsp {
+namespace {
+// Legend order is the wire encoding: the index into these arrays.
+enum TokenType : uint32_t {
+    Namespace,
+    TypeName,
+    Struct,
+    Enum,
+    EnumMember,
+    FunctionName,
+    MethodName,
+    Property,
+    Variable,
+};
+constexpr std::array<std::string_view, 9> token_types = {
+    "namespace", "type", "struct", "enum", "enumMember", "function", "method", "property",
+    "variable"};
+enum TokenModifier : uint32_t {
+    Declaration = 1u << 0,
+    Readonly = 1u << 1,
+    DefaultLibrary = 1u << 2, // legend slot reserved (D220); set once std ships (hardening debt)
+    Mutable = 1u << 3,
+    Public = 1u << 4,
+};
+constexpr std::array<std::string_view, 5> token_modifiers = {"declaration", "readonly",
+                                                             "defaultLibrary", "mutable", "public"};
+uint32_t type_of(SymbolReference::Kind kind) {
+    switch (kind) {
+    case SymbolReference::Local:
+        return Variable;
+    case SymbolReference::Function:
+        return FunctionName;
+    case SymbolReference::Method:
+        return MethodName;
+    case SymbolReference::Structure:
+        return Struct;
+    case SymbolReference::Field:
+        return Property;
+    case SymbolReference::Enumeration:
+        return Enum;
+    case SymbolReference::Variant:
+        return EnumMember;
+    case SymbolReference::Constant:
+        return Variable;
+    case SymbolReference::Module:
+        return Namespace;
+    case SymbolReference::Alias:
+        return TypeName;
+    }
+    return Variable;
+}
+bool declared_public(const std::string& detail) {
+    return detail.rfind("pub ", 0) == 0 || detail.find("\npub ") != std::string::npos;
+}
+uint32_t modifiers_of(const SymbolReference& reference) {
+    uint32_t bits = 0;
+    if (reference.file == reference.target && reference.span.start == reference.declaration.start &&
+        reference.span.end == reference.declaration.end) {
+        bits |= Declaration;
+    }
+    if (reference.kind == SymbolReference::Constant) {
+        bits |= Readonly;
+    }
+    if (reference.kind == SymbolReference::Local && reference.detail.rfind("var ", 0) == 0) {
+        bits |= Mutable;
+    }
+    if (reference.kind != SymbolReference::Local && declared_public(reference.detail)) {
+        bits |= Public;
+    }
+    return bits;
+}
+struct Token {
+    size_t start = 0, end = 0;
+    uint32_t type = 0, modifiers = 0;
+};
+} // namespace
+
+Json Server::semantic_tokens_legend() {
+    auto types = Json::array();
+    for (const auto name : token_types) {
+        types.push(Json::string(std::string(name)));
+    }
+    auto modifiers = Json::array();
+    for (const auto name : token_modifiers) {
+        modifiers.push(Json::string(std::string(name)));
+    }
+    return Json::object()
+        .set("tokenTypes", std::move(types))
+        .set("tokenModifiers", std::move(modifiers));
+}
+// The encoded token stream of the document's analysis over [from, to) bytes, at most
+// max_semantic_tokens tokens (more -> cut, counted, announced).
+std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, size_t from,
+                                                           size_t to) {
+    auto* analysis = current(document);
+    if (!analysis) {
+        return {};
+    }
+    const auto& text = analysis->source->text;
+    std::vector<Token> tokens;
+    for (const auto& reference : analysis->index.references) {
+        if (reference.file != analysis->source->path || reference.span.end <= reference.span.start ||
+            reference.span.end > text.size()) {
+            continue;
+        }
+        tokens.push_back({reference.span.start, reference.span.end, type_of(reference.kind),
+                          modifiers_of(reference)});
+    }
+    // Type paths the checker resolved (signatures, annotations): module segments + the type.
+    if (analysis->program && !analysis->program->units.empty()) {
+        const auto& unit = *analysis->program->units[0];
+        for (const auto& type_path : analysis->layout.type_paths) {
+            const auto segments = path_spans(text, type_path.start, type_path.end);
+            std::string name;
+            for (size_t i = 0; i < segments.size(); ++i) {
+                name += (i ? "." : "") +
+                        text.substr(segments[i].start, segments[i].end - segments[i].start);
+                std::optional<SymbolReference> found;
+                if (i + 1 == segments.size()) {
+                    found = resolve_type_reference(*analysis->program, 0, name);
+                } else if (unit.imports.contains(name)) {
+                    found.emplace();
+                    found->kind = SymbolReference::Module;
+                }
+                if (found) {
+                    tokens.push_back({segments[i].start, segments[i].end, type_of(found->kind),
+                                      found->kind == SymbolReference::Module
+                                          ? 0
+                                          : modifiers_of(*found) & ~uint32_t{Declaration}});
+                }
+            }
+        }
+    }
+    // Sorted, one token per identifier: the first recorded wins at a start, overlaps dropped.
+    std::stable_sort(tokens.begin(), tokens.end(),
+                     [](const Token& a, const Token& b) { return a.start < b.start; });
+    const LineIndex lines(text);
+    std::vector<uint32_t> data;
+    size_t previous_end = 0, kept = 0;
+    int64_t line = 0, character = 0;
+    bool truncated = false;
+    for (const auto& token : tokens) {
+        if ((kept && token.start < previous_end) || token.end <= from || token.start >= to) {
+            continue;
+        }
+        if (kept == max_semantic_tokens) {
+            truncated = true;
+            break;
+        }
+        const auto start = lines.position(token.start, utf8);
+        const auto end = lines.position(token.end, utf8);
+        const auto at_line = *start.integer_at("line");
+        const auto at_character = *start.integer_at("character");
+        if (*end.integer_at("line") != at_line) {
+            continue; // identifiers never span lines; defensive
+        }
+        const auto length = *end.integer_at("character") - at_character;
+        data.push_back(static_cast<uint32_t>(at_line - line));
+        data.push_back(static_cast<uint32_t>(at_line == line ? at_character - character
+                                                             : at_character));
+        data.push_back(static_cast<uint32_t>(length));
+        data.push_back(token.type);
+        data.push_back(token.modifiers);
+        line = at_line;
+        character = at_character;
+        previous_end = token.end;
+        ++kept;
+    }
+    if (truncated) {
+        ++stats.truncated_responses;
+        show_message(2, "Crux semantic tokens cut at " + std::to_string(max_semantic_tokens) +
+                            " tokens for " + document.uri);
+    }
+    return data;
+}
+namespace {
+Json encoded(const std::vector<uint32_t>& data, size_t from = 0, size_t to = SIZE_MAX) {
+    auto result = Json::array();
+    for (size_t i = from; i < std::min(to, data.size()); ++i) {
+        result.push(Json::number(static_cast<int64_t>(data[i])));
+    }
+    return result;
+}
+} // namespace
+Json Server::semantic_tokens_full(Document& document) {
+    auto data = semantic_data(document, 0, SIZE_MAX);
+    if (!data) {
+        return {};
+    }
+    // One resultId per document (D251): the latest full / delta answer replaces the last.
+    document.tokens_id = std::to_string(++token_results);
+    document.tokens = std::move(*data);
+    return Json::object()
+        .set("resultId", Json::string(document.tokens_id))
+        .set("data", encoded(document.tokens));
+}
+Json Server::semantic_tokens_delta(Document& document, const Json& params) {
+    const auto* previous = params.string_at("previousResultId");
+    // Client ids are only compared, never trusted (editor-tooling-r3.md "Security"): an unknown
+    // or older id answers the full stream.
+    if (!previous || document.tokens_id.empty() || *previous != document.tokens_id) {
+        return semantic_tokens_full(document);
+    }
+    auto data = semantic_data(document, 0, SIZE_MAX);
+    if (!data) {
+        return {};
+    }
+    const auto& old = document.tokens;
+    size_t prefix = 0;
+    while (prefix < old.size() && prefix < data->size() && old[prefix] == (*data)[prefix]) {
+        ++prefix;
+    }
+    size_t suffix = 0;
+    while (suffix < old.size() - prefix && suffix < data->size() - prefix &&
+           old[old.size() - 1 - suffix] == (*data)[data->size() - 1 - suffix]) {
+        ++suffix;
+    }
+    auto edits = Json::array();
+    if (prefix != old.size() || prefix != data->size()) {
+        edits.push(Json::object()
+                       .set("start", Json::number(static_cast<int64_t>(prefix)))
+                       .set("deleteCount",
+                            Json::number(static_cast<int64_t>(old.size() - prefix - suffix)))
+                       .set("data", encoded(*data, prefix, data->size() - suffix)));
+    }
+    document.tokens_id = std::to_string(++token_results);
+    document.tokens = std::move(*data);
+    return Json::object()
+        .set("resultId", Json::string(document.tokens_id))
+        .set("edits", std::move(edits));
+}
+Json Server::semantic_tokens_range(Document& document, const Json& params) {
+    auto* analysis = current(document);
+    if (!analysis) {
+        return {};
+    }
+    const LineIndex lines(analysis->source->text);
+    const auto* range = params.get("range");
+    const auto from = lines.offset(range->get("start"), utf8);
+    const auto to = lines.offset(range->get("end"), utf8);
+    if (!from || !to || *to < *from) {
+        return Json::object().set("data", Json::array());
+    }
+    auto data = semantic_data(document, *from, *to);
+    if (!data) {
+        return {};
+    }
+    return Json::object().set("data", encoded(*data));
+}
+} // namespace crux::lsp

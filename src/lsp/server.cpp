@@ -138,6 +138,11 @@ Json Server::initialize(const Json& params) {
             .set("documentHighlightProvider", Json::boolean(true))
             .set("workspaceSymbolProvider", Json::boolean(true))
             .set("renameProvider", Json::object().set("prepareProvider", Json::boolean(true)))
+            .set("semanticTokensProvider",
+                 Json::object()
+                     .set("legend", semantic_tokens_legend())
+                     .set("range", Json::boolean(true))
+                     .set("full", Json::object().set("delta", Json::boolean(true))))
             .set("workspace",
                  Json::object().set("workspaceFolders",
                                     Json::object()
@@ -347,6 +352,22 @@ const std::vector<Server::RequestSpec>& Server::request_table() {
          .params = ParamShape::Rename,
          .document_handler = [](Server& server, Document& document,
                                 const Json& params) { return server.rename(document, params); }},
+        {.method = "textDocument/semanticTokens/full",
+         .params = ParamShape::Document,
+         .document_handler = [](Server& server, Document& document,
+                                const Json&) { return server.semantic_tokens_full(document); }},
+        {.method = "textDocument/semanticTokens/full/delta",
+         .params = ParamShape::Document,
+         .document_handler =
+             [](Server& server, Document& document, const Json& params) {
+                 return server.semantic_tokens_delta(document, params);
+             }},
+        {.method = "textDocument/semanticTokens/range",
+         .params = ParamShape::Range,
+         .document_handler =
+             [](Server& server, Document& document, const Json& params) {
+                 return server.semantic_tokens_range(document, params);
+             }},
         {.method = "workspace/symbol",
          .params = ParamShape::Query,
          .handler = [](Server& server,

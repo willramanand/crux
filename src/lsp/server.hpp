@@ -176,6 +176,13 @@ class Server {
     Json signature_help(Document& document, const Json& params);
     Json folding_ranges(Document& document); // counts + announces its own truncation
     Json selection_ranges(Document& document, const Json& params) const;
+    // ----- semantic tokens (R3c.5, D220, D251) -----
+    uint64_t token_results = 0; // resultIds handed out
+    static Json semantic_tokens_legend();
+    std::optional<std::vector<uint32_t>> semantic_data(Document& document, size_t from, size_t to);
+    Json semantic_tokens_full(Document& document);
+    Json semantic_tokens_delta(Document& document, const Json& params);
+    Json semantic_tokens_range(Document& document, const Json& params);
     Json stats_result(const Json& params);
     // crux/dumpAnalysis (testing only, D244): the document's analysis as comparable state; with
     // `full`, a fresh full analysis of its current text that is never installed.

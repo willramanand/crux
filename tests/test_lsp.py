@@ -118,6 +118,7 @@ class Client:
             params['workspaceFolders']=[{'uri':uri(f),'name':Path(f).name} for f in folders]
         if options is not None: params['initializationOptions']=options
         result=self.result('initialize',params)
+        self.capabilities=result['capabilities']
         self.notify('initialized',{})
         return result
 
@@ -2500,6 +2501,101 @@ class LspTests(unittest.TestCase):
         self.assertEqual(got,{uri_key(uri(main)):(2,{self.at(main,edited,'twice')[1:],
                                                      self.at(main,edited,'twice',1)[1:]},{'double'}),
                               uri_key(uri(helper)):(None,{self.at(helper,files[helper],'twice')[1:]},{'double'})})
+        self.assertEqual(client.stop(),0)
+
+    # ----- semantic tokens (R3c.5, D220, D251) -----
+    def decoded(self,client,text,data):
+        """A semantic token stream as (line, character, text, type, [modifiers])."""
+        legend=client.capabilities['semanticTokensProvider']['legend']
+        lines=text.split('\n')
+        out=[];line=0;char=0
+        for i in range(0,len(data),5):
+            dl,dc,length,kind,bits=data[i:i+5]
+            line+=dl; char=dc if dl else char+dc
+            word=lines[line][char:char+length]
+            out.append((line,char,word,legend['tokenTypes'][kind],
+                        [m for b,m in enumerate(legend['tokenModifiers']) if bits>>b&1]))
+        return out
+
+    def test_semantic_tokens_full_golden(self):
+        self.write('shapes/geometry.cx',self.FEATURE_LIBRARY)
+        text=self.FEATURE_MAIN
+        main=self.write('main.cx',text)
+        client=self.client()
+        provider=client.capabilities['semanticTokensProvider']
+        self.assertEqual(provider['legend']['tokenModifiers'],
+                         ['declaration','readonly','defaultLibrary','mutable','public'])
+        self.assertEqual((provider['range'],provider['full']),(True,{'delta':True}))
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        full=client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(main)}})
+        self.assertIn('resultId',full)
+        got=[(word,kind,mods) for _,_,word,kind,mods in self.decoded(client,text,full['data'])]
+        self.assertEqual(got,[
+            # Imports: the last path segment and the alias (module prefixes stay syntax colour).
+            ('Box','struct',['public']),('Crate','struct',['public']),
+            ('geometry','namespace',[]),('geo','namespace',[]),
+            ('local_limit','variable',['declaration','readonly']),
+            ('Point','struct',['declaration']),('x','property',['declaration']),
+            ('sum','method',['declaration']),
+            ('self','variable',['declaration']),('Point','struct',[]),
+            ('self','variable',[]),('x','property',[]),
+            ('Kind','enum',['declaration']),('small','enumMember',['declaration']),
+            ('large','enumMember',['declaration']),
+            ('measure','function',['declaration']),('item','variable',['declaration']),
+            ('Crate','struct',['public']),('count','variable',['declaration']),
+            ('item','variable',[]),('width','property',[]),('count','variable',[]),
+            ('local_limit','variable',['readonly']),('geo','namespace',[]),
+            ('limit','variable',['readonly','public']),
+            ('pick','function',['declaration']),('kind','variable',['declaration']),
+            ('Kind','enum',[]),('kind','variable',[]),('small','enumMember',[]),
+            ('large','enumMember',[]),('size','variable',['declaration']),('size','variable',[]),
+            ('main','function',['declaration']),
+            ('pt','variable',['declaration']),('Point','struct',[]),('x','property',[]),
+            ('k','variable',['declaration']),('Kind','enum',[]),('large','enumMember',[]),
+            ('c','variable',['declaration']),('Crate','struct',['public']),('width','property',[]),
+            ('pt','variable',[]),('sum','method',[]),('measure','function',[]),('c','variable',[]),
+            ('pick','function',[]),('k','variable',[]),
+        ])
+        # A range answers only the tokens inside it, with no resultId (D251).
+        start=text.index('fn measure'); end=text.index('fn pick')
+        ranged=client.result('textDocument/semanticTokens/range',{'textDocument':{'uri':uri(main)},
+            'range':{'start':position(text,start,False),'end':position(text,end,False)}})
+        self.assertNotIn('resultId',ranged)
+        self.assertEqual([w for _,_,w,_,_ in self.decoded(client,text,ranged['data'])],
+                         ['measure','item','Crate','count','item','width','count','local_limit','geo','limit'])
+        bad=client.request('textDocument/semanticTokens/range',{'textDocument':{'uri':uri(main)},
+                                                                'range':{'start':{'line':-1,'character':0}}})
+        self.assertEqual(bad['error']['code'],-32602)
+        self.assertEqual(client.stop(),0)
+
+    def test_semantic_tokens_delta_matches_full_after_an_edit(self):
+        text='module main;\n\nfn add(a: i32, b: i32): i32 {\n    var total = a;\n    total = total + b;\n'\
+             '    return total;\n}\n\nfn main(): i32 {\n    return add(1, 2);\n}\n'
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        doc={'textDocument':{'uri':uri(main)}}
+        first=client.result('textDocument/semanticTokens/full',doc)
+        self.assertIn(('total','variable',['declaration','mutable']),
+                      [(w,k,m) for _,_,w,k,m in self.decoded(client,text,first['data'])])
+        edited=text.replace('    return add(1, 2);','    let x = add(1, 2);\n    return x + add(x, 3);')
+        self.change(client,main,2,edited)
+        self.assertEqual(errors(client.diagnostics(main,2)),[])
+        delta=client.result('textDocument/semanticTokens/full/delta',{**doc,'previousResultId':first['resultId']})
+        self.assertIn('edits',delta)
+        self.assertNotEqual(delta['resultId'],first['resultId'])
+        data=list(first['data'])
+        for edit in sorted(delta['edits'],key=lambda e:-e['start']):
+            data[edit['start']:edit['start']+edit['deleteCount']]=edit.get('data',[])
+        again=client.result('textDocument/semanticTokens/full',doc)
+        self.assertEqual(data,again['data'])
+        # Unchanged text: an empty delta against the latest id; an unknown or older id -> full.
+        same=client.result('textDocument/semanticTokens/full/delta',{**doc,'previousResultId':again['resultId']})
+        self.assertEqual(same['edits'],[])
+        stale=client.result('textDocument/semanticTokens/full/delta',{**doc,'previousResultId':first['resultId']})
+        self.assertEqual(stale['data'],again['data'])
         self.assertEqual(client.stop(),0)
 
 if __name__=='__main__':

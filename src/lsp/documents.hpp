@@ -62,6 +62,10 @@ struct Document {
     // Outline of the last text that parsed; answers documentSymbol while the current text has
     // no syntax tree (D227).
     std::optional<Json> symbols;
+    // Semantic tokens (R3c.5, D251): the last stream answered and its resultId, the base of the
+    // next full/delta request. One per document; an id the client sends is only compared.
+    std::string tokens_id;
+    std::vector<uint32_t> tokens;
     bool stale = true;
     std::optional<int64_t> published;
     // Scheduling (D212). `generation` counts invalidations, so a finished analysis knows whether

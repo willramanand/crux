@@ -57,6 +57,9 @@ constexpr size_t max_workspace_folders = 64;
 // sites than max_rename_edits is refused whole (a cut rename would leave the code broken).
 constexpr size_t max_rename_name_bytes = 256;
 constexpr size_t max_rename_edits = 100000;
+// Semantic tokens (R3c.5): tokens per full / delta / range answer (more -> cut + showMessage);
+// a range request reads only the tokens inside its range (positions bounded by ParamShape::Range).
+constexpr size_t max_semantic_tokens = 200000;
 constexpr auto workspace_debounce = std::chrono::milliseconds(200);
 // D212: a document made stale by another document's change waits this long after the last such
 // change before its background analysis starts; its own edits and requests never wait.
