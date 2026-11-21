@@ -382,6 +382,14 @@ RegisterWaitForSingleObject SetFileCompletionNotificationModes SleepConditionVar
 UnregisterWait WSAIoctl WSASetLastError WaitForSingleObject WakeAllConditionVariable WakeConditionVariable
 __WSAFDIsSet _stat64i32 atoi bind gethostname getservbyname getservbyport getsockname htonl htons
 if_indextoname if_nametoindex ntohl ntohs rand srand stricmp strncat strnicmp
+BCryptGenRandom CertCloseStore CertEnumCertificatesInStore CertFreeCertificateContext CertGetEnhancedKeyUsage
+CertGetIntendedKeyUsage CertOpenSystemStoreA CompareFileTime FormatMessageW FreeLibrary GetEnvironmentVariableA
+GetFullPathNameW GetSystemDirectoryA GetSystemTimeAsFileTime GetTickCount LoadLibraryA MoveFileExA
+MultiByteToWideChar Sleep SleepEx VerSetConditionMask VerifyVersionInfoW WSACleanup WSACloseEvent WSACreateEvent
+WSAEnumNetworkEvents WSAEventSelect WSAResetEvent WSASetEvent WSAStartup WSAWaitForMultipleEvents accept
+getpeername listen select
+__sys_errlist __sys_nerr _fseeki64 _fstat64 _fullpath _gmtime64 _open _stat64 fdopen mbstowcs setvbuf strcpy
+strcspn strdup strftime strspn unlink wcscpy wcslen wcsncmp wcsncpy wcstombs
 """.split())
 # DLL imports (`__imp_<name>`, COFF) are allowed when <name> is.
 IMPORT_PREFIX = "__imp_"
@@ -534,7 +542,7 @@ STL_DIRECTIVE = re.compile(r'^/(DEFAULTLIB:(libcpmt|msvcprt)\w*(\.lib)?|'
 # Windows system import libraries (c-ares ares.h `#pragma comment(lib, ...)`, D-C28): OS DLL imports,
 # the same for every CRT, so a host link pulls them the way it pulls ws2_32 for its own sockets.
 CRT_NEUTRAL_DIRECTIVE = re.compile(r'^/(FAILIFMISMATCH:_CRT_STDIO_ISO_WIDE_SPECIFIERS=0|'
-                                   r'DEFAULTLIB:(ws2_32|advapi32|iphlpapi)(\.lib)?|'
+                                   r'DEFAULTLIB:(ws2_32|advapi32|iphlpapi|bcrypt)(\.lib)?|'
                                    r'alternatename:_Avx2WmemEnabled=_Avx2WmemEnabledWeakValue|INCLUDE:\S+)$')
 
 
@@ -561,7 +569,13 @@ def strip_stl_directives(obj):
         raise Refused(f"llvm-objcopy failed on {obj}: {run.stderr[-2000:]}")
 
 
-def check_symbols(archive, prefix, nm=None, cxx_namespace=None):
+def dep_prefixes(recipe):
+    """Prefixes of the vendored libraries a recipe builds against (`deps`, curl -> aws-lc ...): the
+    archive's undefined references into them are the renamed API, allowed by check_symbols."""
+    return tuple(symbol_prefix(read_manifest(lib_dir(dep))) for dep in recipe.get("deps", []))
+
+
+def check_symbols(archive, prefix, nm=None, cxx_namespace=None, allowed_prefixes=()):
     """Hard gate: every defined global carries `prefix` (COMDAT constants exempt), no C++ symbol
     defined or referenced, every other undefined reference in ALLOWED_UNDEFINED, no COFF linker
     directive except CRT_NEUTRAL_DIRECTIVE (a /DEFAULTLIB or RuntimeLibrary pin would bind the host's
@@ -596,7 +610,8 @@ def check_symbols(archive, prefix, nm=None, cxx_namespace=None):
     for name in sorted(undefined):
         if name not in ALLOWED_UNDEFINED and name.removeprefix(IMPORT_PREFIX) not in ALLOWED_UNDEFINED \
                 and not name.startswith(prefix) and not CXX_SYMBOL.match(name) \
-                and not COMDAT_CONSTANT.match(name):
+                and not COMDAT_CONSTANT.match(name) \
+                and not (allowed_prefixes and name.removeprefix(IMPORT_PREFIX).startswith(allowed_prefixes)):
             problems.append(f"undefined reference outside the allow-list {name}")
     return problems
 
@@ -710,6 +725,12 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None, asm=None)
     if not target:
         target = subprocess.run([clang, "-dumpmachine"], capture_output=True, text=True, env=env).stdout.strip()
     out = Path(out).resolve()
+    # Vendored dependencies (recipe `deps`, curl -> aws-lc / nghttp2 / c-ares) are built first into
+    # sibling dirs `<out>/../<dep>`; their installed (prefixed) headers are what this build sees.
+    dep_includes = [out.parent / dep / "include" for dep in recipe.get("deps", [])]
+    missing = [str(path) for path in dep_includes if not path.is_dir()]
+    if missing:
+        raise Refused(f"{manifest['name']} needs its deps built first (sibling dirs): {', '.join(missing)}")
     src = out / "src"
     if src.exists():
         shutil.rmtree(src)
@@ -746,6 +767,7 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None, asm=None)
             shutil.rmtree(objects)
         objects.mkdir(parents=True)
         includes = [arg for rel in recipe.get("include_dirs", []) for arg in ("-I", str(src / rel))]
+        includes += [arg for path in dep_includes for arg in ("-I", str(path))]
 
         def compile_one(job):
             rel, entry = job
@@ -831,6 +853,10 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None, asm=None)
                          for ident in [cxx_global_identifier(name)] if ident}
         public_paths = public_headers(recipe, src)
         public_names = public_symbols(globals_, [path for path, _ in public_paths])
+        # API declared through macros (AWS-LC DECLARE_PEM_rw / ASN1 function families, D-C29): the
+        # name never appears whole in a header, so the recipe names its families by pattern.
+        patterns = [re.compile(p) for p in recipe.get("public_symbol_patterns", [])]
+        public_names |= {name for name in globals_ if any(p.match(name) for p in patterns)}
         header.write_text(prefix_header(public_names, prefix, f"CRUX_{tag.upper()}_PREFIX_H"), encoding="utf-8",
                           newline="\n")
         if recipe.get("prefix_mode") == "boringssl":
@@ -866,7 +892,8 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None, asm=None)
                 path.write_bytes(data)
         shutil.rmtree(out / "obj-pass1")
         for (path, _, entry), staged in zip(groups, stagings):
-            problems = check_symbols(staged, prefix, nm, entry.get("cxx_namespace") if entry else None)
+            problems = check_symbols(staged, prefix, nm, entry.get("cxx_namespace") if entry else None,
+                                     dep_prefixes(recipe))
             if problems:
                 raise Refused(f"symbol check failed for {path}:\n  " + "\n  ".join(problems[:40]))
         for (path, _, _), staged in zip(groups, stagings):
@@ -933,6 +960,7 @@ def main(argv):
             if len(args) != 2:
                 raise Refused("usage: --check-symbols <archive> [--prefix P] [--cxx-namespace NS]")
             archive = Path(args[1])
+            allowed = ()
             if not prefix:
                 # <lib>-<version>.a (or <lib>-<extra>-<version>.a, D-C24) names its library: the
                 # prefix comes from that MANIFEST, the C++ namespace from the recipe's [[archive]].
@@ -944,12 +972,13 @@ def main(argv):
                     name, extra = name.rsplit("-", 1)
                 directory = lib_dir(name)
                 prefix = symbol_prefix(read_manifest(directory))
+                allowed = dep_prefixes(read_recipe(directory))
                 if extra:
                     entries = [e for e in read_recipe(directory).get("archive", []) if e["name"] == extra]
                     if not entries:
                         raise Refused(f"{name} recipe has no [[archive]] {extra!r}")
                     namespace = namespace or entries[0].get("cxx_namespace")
-            problems = check_symbols(archive, prefix, None, namespace)
+            problems = check_symbols(archive, prefix, None, namespace, allowed)
             if problems:
                 raise Refused(f"symbol check failed for {archive}:\n  " + "\n  ".join(problems[:40]))
             print(f"vendor_c: {archive.name} symbols ok ({prefix}*)")

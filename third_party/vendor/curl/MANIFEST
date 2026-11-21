@@ -1,0 +1,12 @@
+# curl pin (docs/architecture/vendored-c.md step 5). Source = upstream GitHub release tarball,
+# fetched into the content-addressed cache by `scripts/vendor_c.py fetch curl`, never committed.
+# Only lib/ is compiled (no curl tool, no tests, no docs).
+name = curl
+version = 8.14.1
+url = https://github.com/curl/curl/releases/download/curl-8_14_1/curl-8.14.1.tar.gz
+sha256 = 6766ada7101d292b42b8b15681120acd68effa4a9660935853cf6d61f0d984d4
+max_bytes = 16777216
+archive_root = curl-8.14.1
+license = curl
+license_file = COPYING
+license_sha256 = e18f1989333b70044b2adfb7dc2f905d0119dbdcac3bc9f4bc9d540e3a29de5b

@@ -335,6 +335,9 @@ defines_unix = ["_XOPEN_SOURCE=700"]
 # Installed tree: include/openssl/*.h (relative to public_root), each led by the crux prefix header.
 public_root = "include"
 public_headers = ["include/openssl/*.h"]
+# Macro-declared API (DECLARE_PEM_rw, ASN1 / d2i / i2d families: no whole name in a header) renames
+# too: every uppercase-led global (the OpenSSL API naming) + d2i_ / i2d_; lowercase internals stay (D-C29).
+public_symbol_patterns = ["^[A-Z]", "^(d2i|i2d)_"]
 
 # libssl (step 4 slice 2, D-C24): upstream ssl/CMakeLists.txt `ssl` list, C++17 (ssl_decrepit.c is C),
 # own archive aws-lc-ssl-<ver>.a. Built -fno-exceptions -fno-rtti, without BORINGSSL_ALLOW_CXX_RUNTIME
