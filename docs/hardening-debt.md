@@ -23,6 +23,10 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] debug | `if let` / arm bindings + statement locals get no variable record (2b) | src/lowering/statements.cpp statement_local | H1.2a (done H1.2b: if-let + arm bindings; checker temporaries stay unnamed)
 - [ ] debug | D289 DWARF variant parts (text-IR parse + named metadata) not tried (time box): DWARF uses D296 struct form, gdb / lldb show all payloads | src/codegen/llvm_sink.cpp debug_type | H1.2b
 - [ ] debug | H1.2b lldb-enums not run on WSL Linux (DWARF enum / forward-decl path untested) | tests/test_debugger.py check_enums | H1.2b
+- [ ] debug | H1.2c lldb-arrays not run on WSL Linux (DWARF array / view / `i32` signature names untested; H1.2 Linux check open) | tests/test_debugger.py check_arrays | H1.2c
+- [ ] debug | gdb / cdb variants of lldb-arrays not written (debugger-ext, G11; cdb + gdb absent) | tests/test_debugger.py | H1.2c
+- [ ] debug | fn pointer / fn value DI types: language has no `fn(...)` type yet (D297); add Pointer -> subroutine when it lands | src/lowering/debug_types.cpp | H1.2c
+- [ ] debug | arrays: zero-length `T[0]`, saturated-size arrays, array of `own T` into an open struct, `SliceMut` naming untested | src/lowering/debug_types.cpp | H1.2c
 - [ ] debug | gdb / cdb variants of lldb-enums not written (debugger-ext, G11; cdb absent) | tests/test_debugger.py | H1.2b
 - [ ] debug | arm bindings declared in the match's enclosing scope: same-name bindings of different arms collide in one scope; pooled statement slots may alias two bindings | src/lowering/expressions.cpp matching | H1.2b
 - [ ] debug | enum / tag / variant DI nodes: line 0, file scope; tag of 128-bit-sized enums untested; recursion through `&T` field (structs cannot hold refs yet) untested | src/lowering/debug_types.cpp | H1.2b
@@ -199,4 +203,4 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] doc | unnamed `@fails text` (non-enum fails) shows its first word as a code name in editor Markdown (DocTag.argument) | src/doc/editor.cpp editor_markdown | crux-doc 4
 - [ ] lsp | `////` no longer shows as docs: no LSP test; VS Code extension.ts manifest watcher not type-checked (no node_modules in worktree), test:host not run | src/lsp/docs.cpp, editors/vscode/src/extension.ts | crux-doc 4
 - [ ] lsp | Docs::entry byte budget counts lines but no longer cuts them (parse_doc_comment copies whole `///` lines) -> one huge doc line bypasses max_completion_doc_bytes | src/lsp/docs.cpp:30-38 | crux-doc 4 review
-- [ ] tidy | G8 clang-tidy bugprone-exception-escape on `main` in tests/debug_unit.cpp:24 (iostream may throw; from cd355b1 on main, not H1.2b) -> try/catch or noexcept-safe main | tests/debug_unit.cpp:24 | H1.2b fix round 1
+- [x] tidy | G8 clang-tidy bugprone-exception-escape on `main` in tests/debug_unit.cpp:24 (iostream may throw; from cd355b1 on main, not H1.2b) -> try/catch or noexcept-safe main | tests/debug_unit.cpp:24 | H1.2b fix round 1 (done H1.2c: run() + catch-all in main)

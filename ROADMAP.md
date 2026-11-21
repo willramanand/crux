@@ -189,7 +189,9 @@ Why here: every later lowering feature ships its debug info from day one (rule a
       - [x] H1.2b enums / optionals / results (variant parts, D289), recursive types, `if let` / arm bindings
         (done: D296 tag + per-variant struct form both formats, `own T` pointer, lldb Win; D289 DWARF
         variant parts + Linux lldb -> debt)
-      - [ ] H1.2c arrays, views, `own T`, real subroutine types (D293)
+      - [x] H1.2c arrays, views, `own T`, real subroutine types (D293)
+        (done: array + subrange, view `{ptr, len}`, signatures at full, lldb Win; fn pointer types wait for
+        the language (D297); Linux lldb -> debt, so H1.2 stays open for the Linux run)
 - [ ] H1.3 [O] Output + config: PDB / DWARF 5, `debug = none|lines|full` (manifest + `--debug`), cache key bump,
       `crux.natvis` + LLDB / GDB formatters. Check: cache invalidation tests; formatter output tests
 - [ ] H1.4 [S] Budgets (SH17): `benchmark_builds.py` debug rows (cold, one-body edit, link), byte-identical

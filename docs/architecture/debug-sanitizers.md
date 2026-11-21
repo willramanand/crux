@@ -130,6 +130,13 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
     fieldless = plain enumeration); optionals / results the same shape with shared `OptionalTag` /
     `ResultTag` enumerations. Debuggers print every payload (inactive = stale bytes) + the tag names the
     active one; formatters (H1.3) hide inactive ones. Alt: union form once storage overlaps payloads.
+- D297 (2c): Crux has no `fn(...)` pointer / fn value types yet (spec l.455, not implemented), so H1.2c's
+    real subroutine types go on subprograms only (debug = full; `lines` keeps the empty `void ()` like
+    clang `-gline-tables-only`). A debugger's `&f` already reads as a typed fn pointer
+    (`i64 (*)(Slice<i32>, i64)`). When the language adds fn types: a `Pointer` to the same
+    `DebugSignature` subroutine. Views are `{ptr: *T, len: usize}` structs named `Slice<T>` /
+    `SliceMut<T>` (as stored); H1.3 formatters show them as element lists. Alt: DWARF `DW_TAG_array_type`
+    with a `DW_AT_count` expression over `len` (Fortran-style; lldb / CodeView support is thin).
 
 ## File map
 - New: `src/codegen/debug_info.{hpp,cpp}` (DIBuilder wrapper, type cache per CGU), `runtime/debug/crux.natvis`,
@@ -253,6 +260,16 @@ Opus `builder`: 1, 2, 3, 5, 6, 7; Sonnet: 4. Reviewer high: 1, 2, 5, 6, 7; mediu
   `list->next.value->value = 2`. D289 text-IR variant parts not tried (time box) -> DWARF uses D296 too
   (debt). Tests: `debug-info-lldb-enums` (fast), `code` adds enums.cx, `corpus` at full O0 + O2. G5
   38/38 identical (frozen examples + debugger fixtures, base = main).
+- 2c (`h1-2c-arrays`): carry first: `tests/debug_unit.cpp` main catches (G8 exception-escape). Types:
+  `T[N]` = `DebugType::Array` (element + count) -> `CreateArrayType` with one `GetOrCreateSubrange(0, N)`
+  (nested arrays nest); a view = struct `{ptr: *T (key "crux.view.ptr T"), len: usize}`; the unsized
+  `T[]` referent stays Opaque. `Sink::debug_function` takes a `DebugSignature` (return, null = void, then
+  params), filled at full only -> one `CreateSubroutineType` per fn (D293 done, D297). Windows lldb
+  (CodeView) shows: `(int[4]) numbers = ([0] = 11, ...)`, `(arrays::Pair[2])` / `(long long[3][2])`
+  element lists, `(Slice<i32>) view = {ptr = 0x..., len = 2}`, `view.ptr[1] = 30`, `p &total` ->
+  `(long long (*)(Slice<i32>, long long))`, `&reset` -> `(void (*)(arrays::Pair *))` (`&main` is
+  ambiguous with the C shim). Tests: `debug-info-lldb-arrays` (fast), `code` adds arrays.cx, `corpus`
+  at full O0 + O2. G5 40/40 identical (frozen examples + debugger fixtures, base = carry commit).
 - 4: A/B table. 5: captured link lines. 6: CFI measurement (D86), audit link.
 
 ## Feasibility audit (H1.0)
