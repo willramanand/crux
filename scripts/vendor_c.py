@@ -454,8 +454,20 @@ def std_header_only(name, prefix):
                 "?load@?$_Atomic_storage@H$03@std@@QEBAHW4memory_order@2@@Z"):
         return True
     inner = prefix.rstrip("_")
-    return bool(re.fullmatch(rf"_ZNSt10unique_ptrIN4bssl{len(inner)}{re.escape(inner)}\d+\w+?"
-                             r"ENS1_8internal7DeleterEE(?:5resetEPS2_|D[12]Ev|aSEOS5_)", name))
+    head = f"_ZNSt10unique_ptrIN4bssl{len(inner)}{inner}"
+    if not name.startswith(head):
+        return False
+    # Exactly one <length><source-name> (the bssl type): a template-id (`3FooIiE`) or a deeper nested
+    # name would hide behind a lazy `\w+?`, so the length is parsed and the name consumed by count.
+    digits = re.match(r"[1-9]\d*", name[len(head):])
+    if not digits:
+        return False
+    at = len(head) + len(digits.group())
+    source = name[at:at + int(digits.group())]
+    if len(source) != int(digits.group()) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", source):
+        return False
+    return bool(re.fullmatch(r"ENS1_8internal7DeleterEE(?:5resetEPS2_|D[12]Ev|aSEOS5_)",
+                             name[at + len(source):]))
 
 
 def cxx_global_identifier(name):

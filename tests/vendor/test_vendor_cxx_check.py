@@ -144,7 +144,10 @@ def main():
         expect(f"std listed {name}", vendor_c.std_header_only(name, PREFIX))
     for name in ("_ZNSt6thread6detachEv", "?_Xlength_error@std@@YAXPEBD@Z",
                  "_ZNSt10unique_ptrIiSt14default_deleteIiEED2Ev",
-                 f"_ZNSt10unique_ptrIN{inner}13SSL_HANDSHAKEENS1_8internal7DeleterEE7releaseEv"):
+                 f"_ZNSt10unique_ptrIN{inner}13SSL_HANDSHAKEENS1_8internal7DeleterEE7releaseEv",
+                 # templated / nested bssl type: more than one <len><name> before the Deleter tail
+                 f"_ZNSt10unique_ptrIN{inner}3FooIiEENS1_8internal7DeleterEED2Ev",
+                 f"_ZNSt10unique_ptrIN{inner}3Foo3BarENS1_8internal7DeleterEED2Ev"):
         expect(f"std not listed {name}", not vendor_c.std_header_only(name, PREFIX))
 
     # Real archives, both formats.
