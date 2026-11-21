@@ -666,7 +666,7 @@ re-pinned after any grammar commit is rewritten.
   Refused / Rerun / Complete / Stopped; `Hold` guard restores the base's root on any exit; cancel keeps it reusable;
   Rerun -> same call runs full and records `fallback`. Counters + `crux/dumpAnalysis` per D244; test_lsp /
   test_lsp_bench read `finished_analyses`.
-- Test `tests/test_lsp_incremental.py` (ctest `lsp-incremental`, fast label, ~140-220 s): 300 seeded sequences
+- Test `tests/test_lsp_incremental.py` (ctest `lsp-incremental`, fast label, 50 sequences; `lsp-incremental-full`, G3 / phase ends, 300): seeded sequences
   over gen projects (seeds 3/4/5, 7 modules, 2 packages) + a shapes fixture; per edit dumpAnalysis equals
   the full analysis of a second `crux lsp` with the same documents open (a `full: true` dump on the server under
   test reset its table before every recheck) and `units_checked == 1` when imports unchanged. Plus a bounded

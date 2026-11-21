@@ -217,9 +217,9 @@
   ],
   "commands": {
     "windows_full": "ctest --test-dir build --output-on-failure",
-    "windows_release": "scripts/build.ps1 -Configuration Release -SkipTests; ctest --test-dir build-release -E conformance --output-on-failure; tests/test_compiler.py with four named source regression groups",
-    "linux_debug": "ctest --test-dir build-linux -E \"conformance|project-tool\"; ctest --test-dir build-linux -R project-tool; tests/test_compiler.py with four named source regression groups",
-    "linux_release": "cmake --build build-linux-release; ctest --test-dir build-linux-release -E conformance; python3 tests/test_compiler.py build-linux-release/cruxc /tmp/crux-utf8-validation.XXXXXX",
+    "windows_release": "scripts/build.ps1 -Configuration Release -SkipTests; ctest --test-dir build-release -E \"^conformance$\" --output-on-failure; tests/test_compiler.py with four named source regression groups",
+    "linux_debug": "ctest --test-dir build-linux -E \"^(conformance|project-tool-[0-9]+)$\"; ctest --test-dir build-linux -R \"^project-tool-[0-9]+$\"; tests/test_compiler.py with four named source regression groups",
+    "linux_release": "cmake --build build-linux-release; ctest --test-dir build-linux-release -E \"^conformance$\"; python3 tests/test_compiler.py build-linux-release/cruxc /tmp/crux-utf8-validation.XXXXXX",
     "source_regression_groups": [
       "test_utf8_source_and_text_escape_scalars",
       "test_utf8_spans_and_determinism",

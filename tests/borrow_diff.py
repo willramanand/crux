@@ -22,7 +22,7 @@ The sparse engine replays a body it rejects with the dense engine for the diagno
 those replays, their time and how often the sparse engine's own first error differs (informational, never a diff).
 `--logs` compares two existing log directories instead (e.g. the CRUX_INTERNAL_BORROW_LOG directories of two full
 ctest runs: the variable passes through ctest to every compiler invocation). Run those with
-`ctest -L fast -E "^(lsp|lsp-bench)$"`: the language-server tests are timing driven (which intermediate document
+`ctest -L fast -E "^lsp-([0-9]+|bench|incremental)$"`: the language-server tests are timing driven (which intermediate document
 versions get analysed varies run to run), so their bodies differ even base against base.
 
 A body checked several times (different flags, e.g. the borrow-work scale) keeps every record: per key the two sides
