@@ -940,7 +940,10 @@ fast ctest 0 E9000; bench chain / depth / breaks / nloops2 / nloops3 units <= sp
   (+13..67%, 4n/n 5.7), nloops3 12023 / 35789 / 119122 / 428918 -> 11538 / 39121 / 169919 / 922945 (+115% 8n);
   breaks, nloops2 equal. --oracle (CLOSE_CHECK) + vs sp6base: hard 2, both budget/loan-chain (dense E0002 -> sparse
   accepts: chain now under the budget; gate expects hard 0 -> lead call), soft 0 / 105; DENSE=1 forward-work 0
-  diffs (18 probe programs). Slice 2: per-region / SCC-local memo invalidation (D408) for depth / nloops3, chain
+  diffs (18 probe programs). CROSSCHECK under SPARSE: E9000 "sparse shadow differs from the dense state" (chain(60),
+  nloops3(30); sp6e2 clean): the per-step shadow compare reads in-place-grown phis mid-fixpoint, so it needs sp6e5's
+  oracle-first crosscheck (or a P2-only compare); fast ctest SPARSE + CROSSCHECK: borrow-diff failed, run stopped.
+  Slice 2: per-region / SCC-local memo invalidation (D408) for depth / nloops3, chain
   4n/n, budget/loan-chain oracle expectation.
 - [ ] sp6e4 Held/value (D165): `retain` :1739 keeps one Held per value carrying the RefSet handle (not per ref);
   `certain` only at message time. Check: chain retains linear (units logged); always-list.

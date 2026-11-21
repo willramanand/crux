@@ -16,7 +16,7 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
-**NEXT A:** R4a+ sp6e3 slice 2: per-region / SCC-local materialize memo invalidation (D408) for depth / nloops3 units, chain 4n/n <= 4.4, budget/loan-chain oracle hard 2 (lead call) (borrow-sparse.md Notes `### sp6e slices` sp6e3 "Slice 1" line; D408).
+**NEXT A:** R4a+ sp6e3 slice 2: SPARSE+CROSSCHECK E9000 (shadow compare vs in-place phis -> sp6e5 oracle-first or P2-only compare), per-region / SCC-local materialize memo invalidation (D408) for depth / nloops3 units, chain 4n/n <= 4.4, budget/loan-chain oracle hard 2 (lead call) (borrow-sparse.md Notes `### sp6e slices` sp6e3 "Slice 1" line; D408).
   sp6e3 slice 1 PARTIAL (`r4ap-sp6e3`): review carry + keyed joins (`JoinKey` / `JoinSlot` -> `Regions::phi`, == handle only) + D408 global-version materialize memo; chain 8n 918471 -> 56900, depth +67% / nloops3 +115% (8n). sp6e2: RefSet = region handle (D407). Lane A next free D409.
   sp6a + gate fix done (`r4ap-gatefix`: G8 clean to f4d38c7, ~32 newer lane B/C tidy errors -> debt; nested-loops cap 15 s D181 -> 10 s at sp7). Baseline 735f079 `C:\repos\tmp\r4ap\sp6base\`
   (vs it hard 0 per slice); base `C:\repos\tmp\r4ap\base\` kept to sp8. nloops3 14.65 debt to sp6i. User review: D151-D170, D181-D189, D400-D407.
