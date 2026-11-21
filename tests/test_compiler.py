@@ -2597,6 +2597,9 @@ class CompilerTests(unittest.TestCase):
         # it from `tables` fails here. D420 (sp6i): compared with the run's own pools, not the dense
         # run's tables: since sp6g3b's shared pools + dovetail the sparse pools can be smaller than
         # dense's (nloops2(30): sparse tables 500 < dense 464 + regions 90), not a growth bug.
+        # D421 (sp6i slice 2): the sparse tables are at most 4 x the dense run's on the same body
+        # (measured: indirect 2.42, reborrows 1.54, nloops2 1.08, borrowers 2.98), so a sparse
+        # table that grows faster than dense's (nloops3(30) before shared phis: 7.27) fails here.
         for name,n in (("indirect",200),("reborrows",200),("nloops2",30),("borrowers",200)):
             probe=shapes.scaling_probes(n)[name].replace("fn main() {}","")
             work=self.forward_work(probe,f"regions_{name}",sparse)
@@ -2608,7 +2611,7 @@ class CompilerTests(unittest.TestCase):
                 self.assertLessEqual(work["regions"],work["units"])
                 self.assertEqual(dense["regions"],0)
                 self.assertGreater(pools["pools"],0)
-                self.assertGreaterEqual(pools["tables"],pools["pools"]+pools["regions"])
+                self.assertLessEqual(work["tables"],4*dense["tables"])
         alone=self.forward_work(shapes.breaks(30),"memo_alone",sparse)
         before="".join(shapes.breaks(20+k).replace("fn g(",f"fn h{k}(")+" " for k in range(8))
         after=self.forward_work(before+shapes.breaks(30),"memo_after",sparse)
