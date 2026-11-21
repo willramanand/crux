@@ -1287,12 +1287,15 @@ class Checker {
         struct Interval {
             Wide low, high;
             Span span;
+            size_t arm;
         };
         std::vector<Interval> intervals;
         bool wildcard = false;
         bool all_return = true;
         std::optional<Type> common = std::move(expected);
+        size_t arm_index = 0;
         for (auto& arm : e.arms) {
+            ++arm_index;
             if (wildcard) {
                 s.fail("E0311", "a match arm after the catch-all is unreachable", arm->span);
             }
@@ -1326,7 +1329,7 @@ class Checker {
                                wide_decimal(high),
                            pattern.span);
                 }
-                intervals.push_back({low, high, pattern.span});
+                intervals.push_back({low, high, pattern.span, arm_index});
             }
             scopes.emplace_back();
             match_arm_body(*arm, common, statement_context, all_return);
@@ -1339,8 +1342,17 @@ class Checker {
         // later in source order with the earlier one it overlaps. The first clash's later arm is
         // the diagnostic; every earlier arm it overlaps is related, and every other later arm is
         // a related "also overlaps" location.
+        // Related locations are keyed by arm (an or-pattern has one interval per alternative), and
+        // each pattern is listed once.
         std::optional<Diagnostic> overlap;
-        Span primary{};
+        size_t primary = 0;
+        std::vector<size_t> listed;
+        auto relate = [&](const Interval& at, std::string message) {
+            if (std::find(listed.begin(), listed.end(), at.span.start) == listed.end()) {
+                listed.push_back(at.span.start);
+                overlap->related.push_back({s.locate(at.span), std::move(message)});
+            }
+        };
         for (size_t i = 1, reach = 0; i < intervals.size(); ++i) {
             const auto& previous = intervals[reach];
             const auto& next = intervals[i];
@@ -1350,17 +1362,15 @@ class Checker {
                 const auto& earlier = next_later ? previous : next;
                 const auto value = wide_decimal(next.low);
                 if (!overlap) {
-                    primary = later.span;
+                    primary = later.arm;
                     overlap = Diagnostic{
                         "E0311", "match pattern overlaps an earlier pattern (value " + value + ")",
                         later.span, s.locate(later.span)};
                 }
-                if (later.span.start == primary.start) {
-                    overlap->related.push_back(
-                        {s.locate(earlier.span), "earlier pattern (value " + value + ")"});
+                if (later.arm == primary) {
+                    relate(earlier, "earlier pattern (value " + value + ")");
                 } else {
-                    overlap->related.push_back(
-                        {s.locate(later.span), "also overlaps (value " + value + ")"});
+                    relate(later, "also overlaps (value " + value + ")");
                 }
             }
             if (next.high > previous.high) {

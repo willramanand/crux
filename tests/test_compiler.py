@@ -3814,6 +3814,14 @@ fn main():i32{
         self.assertEqual([r["message"] for r in related],
                          ["earlier pattern (value 2)", "also overlaps (value 5)"], data)
 
+    def test_match_value_overlap_or_pattern_related_once(self):
+        # Both alternatives of the later arm overlap 0..=10: one diagnostic, the earlier arm listed
+        # once, and the primary arm's second alternative is not an "also overlaps" location.
+        data = self.reject("module m; fn f(x: u8): i32 { return match x { 0..=10 => 1, 2 | 5 => 2,"
+                           " _ => 4, }; } fn main() {}", "E0311")
+        related = data["diagnostics"][0]["related"]
+        self.assertEqual([r["message"] for r in related], ["earlier pattern (value 2)"], data)
+
     def test_match_value_overlap_wide_arm_last(self):
         # The wide arm is last in source: it is the diagnostic, both earlier arms it covers are
         # related (not the wide arm pointing at itself).
