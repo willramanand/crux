@@ -269,6 +269,13 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
     format) skips the check. Non-Linux non-Windows hosts print `crux-trace build-id=` + no frames.
     Frame output: numbering restarts at each `crux-frame 0`; line-0 / `??` file frames dropped;
     frames after the Crux `main` dropped (CRT / libc); every non-frame byte copied as is (CRLF).
+- D526 (6c): a trace counts as symbolized only when one frame has a file:line; names-only answers
+    (unstripped --release ELF: `<fn>` + `??:0:0`) leave the log raw + the D520 no-debug-info
+    warning. Alt: print `#n <fn> at ??` (names without lines; mixes with the glue-frame drop).
+- D527 (6c, D86): no `uwtable`. Linux measurement: every Crux function has an FDE at O0 and O2;
+    nested panic = 5 raw frames O0 / 2 O2 (inlined), 3 named frames with debug info. No G5 re-freeze.
+- D528 (6c): test-only `CRUX_INTERNAL_SYMBOLIZER` (fake symbolizer path) +
+    `CRUX_INTERNAL_SYMBOLIZER_TIMEOUT_MS` (can only lower the 30 s bound) for the bound tests.
 
 ## File map
 - New: `src/codegen/debug_info.{hpp,cpp}` (DIBuilder wrapper, type cache per CGU), `runtime/debug/crux.natvis`,
@@ -494,7 +501,9 @@ Each < 1 h.
 - 6b: audit `docs/audits/<date>-h1-security.md` + bounds (frames, line length, output, symbolizer
   timeout, stdin / log size, build-id mismatch -> raw + warning), each shown failing with the
   check disabled; `tests/fuzz/h1/` replay; 10 min Linux libFuzzer on the log parser.
-- 6c only if needed.
+- 6c (done): Linux leg: 6b review BUG (name-only frames deleted the trace, D526), Linux symbolized
+  test, D86 CFI measurement (D527), fake-symbolizer bound tests (D528), every bound shown failing
+  with its check off, 10 min libFuzzer, audit `docs/audits/2026-11-21-h1-security.md`.
 
 ## Feasibility audit (H1.0)
 Verified 2026-11-21 against real files, not docs: headers `C:\repos\llvm-cairn-23\llvm\include\llvm-c` (HEAD
