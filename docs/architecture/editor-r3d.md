@@ -268,3 +268,23 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
 - Polish (D268 default list, `test_polish_*` in test_lsp.py): hover non-empty on every name, tokens / hints of other declarations hold while one function is half-typed, completion first filtered item (field / local / type), E0102 / E0100 squiggle = the expression. All passed on the step-6 server; misses -> hardening-debt.md (hints inside the broken function drop; E0311 / E0006 have mechanical fixes not yet offered).
 - Security review 3: LSP.md `### Security review 3 (R3d phase end)`; fix: `crux explain` argument bound (diagnostic_index.cpp).
 - Bumps: 0.3.19, VS Code + Zed extensions 0.4.0 (lockfiles).
+
+### Last-good inlay hints per declaration (C batch 18, D375)
+Problem: one syntax error anywhere -> no borrow check for the file (D227) -> `moved` / `from p` hints of
+every function drop, not only the broken one's; hints inside the broken function drop too.
+Approach (features_hints.cpp `inlay_hints`, Document::hint_memo):
+- Good analysis (`Analysis::syntax_failed` false): the requested range widens to whole root-unit functions
+  it touches; their hints are stored per function, keyed by name + kind (`fn` / method), with the
+  function's text and offsets relative to its start. Answer = the widened set filtered to the range.
+  Functions gone from the unit drop from the memo.
+- Syntax-failed analysis: per function touching the range, a memo entry with the same key and byte-identical
+  text replaces that function's current hints, shifted to its new start. Text changed (the broken function,
+  or any edit inside it) -> no reuse: its current hints (the binding / parameter ones that still resolve).
+- Remap = text identity + start shift, not an edit-delta log: an edit outside the function only moves its
+  start; an edit inside it changes the text and drops the entry. Same outcome as "apply deltas since that
+  version, drop on overlap", without tracking incremental didChange ranges.
+- Stale-label risk: a kept function's labels come from the last good check; a signature edit elsewhere
+  (another callee's parameter names) is not reflected until the file parses. Bounded: one memo per open
+  document, one string per function (<= document size).
+Verification: test_lsp `test_hints_last_good_per_declaration` (break fn A's body -> fn B's `moved` and
+`from` hints kept at shifted positions; A's own moved hint dropped; fix -> fresh hints).

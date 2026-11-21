@@ -455,6 +455,10 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      `::`-qualified and its target lives in another file than the renamed symbol (its qualifier
      keeps it); a symbol import `import m::name;` without `as` still collides (it binds the name).
      Text test, not a scope index. Alt: real scope index (debt hardening-debt.md rename line).
+375. D375 (C batch 18): inlay hints keep last-good hints per root-unit function (name + kind, same
+     text) while the file has a syntax error; remap = text identity + start shift, not an edit-delta
+     log (editor-r3d.md "Last-good inlay hints"). Labels of kept functions may lag a signature edit
+     elsewhere until the file parses. Alt: delta log per didChange; statement-level recovery.
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
