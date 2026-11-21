@@ -27,6 +27,15 @@ def invoke(tool, *arguments):
     return json.loads(result.stdout)
 
 
+def debug_flag(tool):
+    """True when this crux takes --debug (H1.3a+); older ones build debug off already."""
+    try:
+        run = subprocess.run([str(tool), "--help"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return "--debug[=" in (run.stdout or "") + (run.stderr or "")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--before", type=Path, required=True)
@@ -52,6 +61,7 @@ def main():
             "project_tool": str(tool), "compiler": str(compiler),
             "project_sha256": digest(tool), "compiler_sha256": digest(compiler),
             "project_capabilities": project, "compiler_capabilities": capabilities,
+            "debug_flag": debug_flag(tool),
         }
     for key in ("host", "llvm_version"):
         if metadata["before"]["compiler_capabilities"][key] != metadata["after"]["compiler_capabilities"][key]:
@@ -72,6 +82,10 @@ def main():
                        "--offline", "--locked", "--format", "json"]
             if args.release:
                 command.append("--release")
+            if metadata[variant]["debug_flag"]:
+                # D370 (as D506): dev builds default to debug full since H1.4 (D298); rows stay
+                # debug off so a tool before and after the flip measure the same work.
+                command.append("--debug=none")
 
             def objects():
                 # P1c 14b: the CGU keys each slot's metadata.json records (objects sit in the shared store).
