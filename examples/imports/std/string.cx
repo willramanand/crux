@@ -1,6 +1,20 @@
+/// Import fixture standing in for `std::string` (scalar-backed; not a string implementation).
 module std::string;
 
-// Scalar-backed import fixture; this is not a string implementation.
+/// A string reduced to its length, so import examples have a `std` type to name.
+///
+/// @example run expect-exit=3
+/// ```crux
+/// module demo;
+///
+/// import std::string::String;
+///
+/// fn main(): i32 {
+///     let label = String { length: 3 };
+///     return label.length;
+/// }
+/// ```
 pub struct String {
+    /// Length in bytes.
     pub length: i32;
 }

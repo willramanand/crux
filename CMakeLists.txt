@@ -442,6 +442,9 @@ if(BUILD_TESTING)
   # API doc site (docs/architecture/crux-doc.md step 6): pages exist, parse, no dangling link.
   add_test(NAME doc-site COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_doc_site.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-doc-site-work")
   set_tests_properties(doc-site PROPERTIES LABELS fast)
+  # std docs (crux-doc.md step 8): `cruxc doc` on the std tree (doc errors fail) + its @examples run.
+  add_test(NAME doc-examples-std COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_doc_examples_std.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-doc-examples-std-work")
+  set_tests_properties(doc-examples-std PROPERTIES LABELS fast)
   # The suite again with every IR build also lowered through the LlvmSink and compared with the
   # TextSink text (fast-builds P1b 10b, D22): a disagreement fails the build with E9000. Full, not
   # fast; a standing gate after the in-process switch too.
