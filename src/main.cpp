@@ -590,8 +590,9 @@ static int run_compiler(int argc, char** argv) {
         active = "types";
         timings.measure("resolve_and_typecheck", [&] { check(program, command != "check"); });
         if (syntax_failed) {
-            // Types covered only what parsed (it stays not_run unless it failed); an incomplete
-            // file is never borrow-checked or lowered (D227).
+            // Types covered only what parsed: `partial` (a type error there makes it `failed`,
+            // above); an incomplete file is never borrow-checked or lowered (D227, D267).
+            checks[active] = "partial";
             active.clear();
             throw Stop{};
         }

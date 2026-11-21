@@ -457,7 +457,7 @@ void Source::report(bool json, const std::map<std::string, std::string>& checks,
     bool unsupported = std::any_of(diagnostics.begin(), diagnostics.end(), [](const auto& d) {
         return d.code == "E0901" || d.code == "E0902";
     });
-    out << "{\"schema_version\":\"1.0\",\"language_version\":\"" CRUX_LANGUAGE_VERSION
+    out << "{\"schema_version\":\"1.1\",\"language_version\":\"" CRUX_LANGUAGE_VERSION
            "\",\"compiler_version\":\"" CRUX_COMPILER_VERSION "\",\"command\":"
         << json_string(command) << ",\"status\":"
         << json_string(diagnostics.empty() ? "success"

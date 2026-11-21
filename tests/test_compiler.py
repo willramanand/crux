@@ -666,7 +666,7 @@ class CompilerTests(unittest.TestCase):
         result=self.invoke("check",source,"--format","json")
         data=self.envelope(result)
         self.assertGreaterEqual(sum(d["code"]=="E0003" for d in data["diagnostics"]),3)
-        self.assertEqual(data["checks"]["types"],"not_run")
+        self.assertEqual(data["checks"]["types"],"partial")
         # No variant count cap (the old one was 4096): the tag is i32.
         variants=",".join(f"v{i}" for i in range(5000))
         self.native("module enum_bounds; enum Large{"+variants+",} fn pick(e:Large):i32{return match e{.v4999=>42,_=>0,};} fn main():i32{return pick(.v4999);}",42)
@@ -3178,7 +3178,7 @@ fn main():i32{
         source.write_text('module app; import data; fn one(){data::;} fn two(){let x=;}')
         result=self.envelope(self.invoke('check',source,'--format','json'))
         self.assertGreaterEqual(len(result['diagnostics']),2)
-        self.assertEqual(result['checks']['types'],'not_run')
+        self.assertEqual(result['checks']['types'],'partial')
 
     def test_future_annotations_are_explicitly_unsupported(self):
         source=self.fixture('module metadata; @json::object @json::member("full_name") struct Item{} fn main(){}')
@@ -4989,7 +4989,7 @@ fn main(): i32 {
         result=self.invoke("build",source,"-o",executable,"--format","json")
         data=self.envelope(result)
         self.assertEqual([d["code"] for d in data["diagnostics"]],["E0003","E0003"])
-        self.assertEqual(data["checks"]["syntax"],"failed"); self.assertEqual(data["checks"]["types"],"not_run")
+        self.assertEqual(data["checks"]["syntax"],"failed"); self.assertEqual(data["checks"]["types"],"partial")
         self.assertFalse(executable.exists())
         self.assertEqual(result.stdout,self.invoke("build",source,"-o",executable,"--format","json").stdout)
         declaration=self.fixture("module recovery; fn broken(value:){} fn main(){let value=;}")
@@ -5050,7 +5050,7 @@ fn main(): i32 {
                 data = self.envelope(self.invoke("build", source, "-o", executable, "--format", "json"))
                 self.assertEqual(data["status"], "error", data)
                 self.assertTrue(all(d["code"] == "E0003" for d in data["diagnostics"]), data)
-                self.assertEqual(data["checks"]["types"], "not_run", data)
+                self.assertEqual(data["checks"]["types"], "partial", data)
                 self.assertNotEqual(data["checks"].get("code_generation"), "passed", data)
                 self.assertFalse(executable.exists())
 

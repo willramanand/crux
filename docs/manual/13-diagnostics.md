@@ -54,11 +54,11 @@ checks and writes the API docs as JSON (`schema_version` `"1.0"`).
 
 ## JSON
 
-`cruxc check FILE --format json` (also `build`) prints one JSON object instead (`schema_version` `"1.0"`,
+`cruxc check FILE --format json` (also `build`) prints one JSON object instead (`schema_version` `"1.1"`,
 schema `docs/diagnostics.schema.json`):
 
 ```text
-{"schema_version":"1.0","command":"check","status":"error","target":"windows-x64",
+{"schema_version":"1.1","command":"check","status":"error","target":"windows-x64",
  "checks":{"syntax":"passed","types":"passed","ownership":"failed"},
  "diagnostics":[{"code":"E0202","severity":"error","message":"access conflicts with exclusive loan at 13:16",
    "primary_span":{"file":"main.cx","start_line":14,"start_column":16,"end_line":14,"end_column":28,...},
@@ -66,7 +66,8 @@ schema `docs/diagnostics.schema.json`):
 ```
 
 (wrapped here; the real output is one line, and spans also carry byte offsets.) `checks` says which stages
-ran: a stage after a failed one is `not_run`. `related` holds the `note:` lines. `fixes` is empty: the
+ran: a stage after a failed one is `not_run`. When the parser recovered from syntax errors, `types` is `partial`
+(types were checked on what parsed; a type error there makes it `failed`) and `ownership` is `not_run`. `related` holds the `note:` lines. `fixes` is empty: the
 compiler offers no automatic fixes yet. `cruxc run` has no JSON mode; use `check` or `build`.
 
 ## Runtime traps

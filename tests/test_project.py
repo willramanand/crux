@@ -37,7 +37,7 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(data['component'],'crux')
         if expected==0 and data.get('compiler_report_json'):
             compiler=json.loads(data['compiler_report_json'])
-            self.assertEqual(compiler['schema_version'],'1.0')
+            self.assertEqual(compiler['schema_version'],'1.1') # D267: `partial` check value
             self.assertEqual(compiler['status'],'success',compiler)
         return data
 

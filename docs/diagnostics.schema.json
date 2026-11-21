@@ -17,7 +17,10 @@
   ],
   "properties": {
     "schema_version": {
-      "const": "1.0"
+      "enum": [
+        "1.0",
+        "1.1"
+      ]
     },
     "language_version": {
       "type": "string"
@@ -61,6 +64,7 @@
         "types": {
           "enum": [
             "passed",
+            "partial",
             "failed",
             "not_run",
             "unsupported"
