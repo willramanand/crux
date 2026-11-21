@@ -311,14 +311,15 @@ void promote_std(std::vector<Diagnostic>& out, size_t first) {
 
 } // namespace
 
-std::vector<Diagnostic> check_docs(Program& program, const std::filesystem::path& std_root) {
+std::vector<Diagnostic> check_docs(Program& program, const std::filesystem::path& std_root,
+                                   const Source* only) {
     std::vector<Diagnostic> out;
     if (program.units.empty()) {
         return out;
     }
     const auto& package = program.units[0]->package_id;
     for (auto& unit : program.units) {
-        if (unit->package_id != package) {
+        if (unit->package_id != package || (only && unit->source != only)) {
             continue;
         }
         const size_t first = out.size();

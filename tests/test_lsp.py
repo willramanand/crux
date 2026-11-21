@@ -3564,6 +3564,30 @@ class LspTests(unittest.TestCase):
             text=text[:start]+edit['newText']+text[end:]
         return text
 
+    def test_doc_check_findings_publish_as_warnings(self):
+        # D347: the open file's doc checks publish as warnings with their codes (E07xx too);
+        # W0700 missing docs stays a CI lint; the imported module's doc problems stay its own.
+        self.write('docs9/util.cx','module util;\n/// U.\n/// @bogus x\npub fn u() {}\n')
+        text=('module main;\nimport util;\n/// F.\n/// @param y none\nfn f(x: i32) {}\n'
+              'pub fn bare() {}\n/// G.\n/// @bogus z\nfn g() {}\nfn main() {}\n')
+        main=self.write('docs9/main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        found=client.diagnostics(main,1)['diagnostics']
+        self.assertEqual([(d['code'],d['severity']) for d in found],[('E0702',2),('W0707',2)],found)
+        self.assertEqual(found[0]['message'],"@param 'y' names no parameter")
+        at=text.index('@param y')
+        self.assertEqual(found[0]['range']['start'],position(text,at,False))
+        # Incremental recheck path: fixed tags clear the warnings.
+        fixed=text.replace('/// @param y none','/// @param x some').replace('/// @bogus z\n','')
+        self.change(client,main,2,fixed)
+        self.assertEqual(client.diagnostics(main,2)['diagnostics'],[])
+        # A type error stops checking: no doc warnings beside it.
+        broken=fixed.replace('fn main() {}','fn main() {\n    let a: i32 = true;\n}')+'/// H.\n/// @bogus\nfn h() {}\n'
+        self.change(client,main,3,broken)
+        self.assertEqual([d['code'] for d in client.diagnostics(main,3)['diagnostics']],['E0102'])
+        self.assertEqual(client.stop(),0)
+
     def recheck(self,client,path,text,version):
         client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':version},
                                                 'contentChanges':[{'text':text}]})

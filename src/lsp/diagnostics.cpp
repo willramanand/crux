@@ -140,6 +140,14 @@ Json Server::diagnostics(const Analysis& analysis) const {
         }
         diagnostics.push(std::move(item));
     }
+    for (const auto& warning : source.warnings) { // D347: own-file doc checks, warning severity
+        diagnostics.push(Json::object()
+                             .set("range", lines.range(warning.span, utf8))
+                             .set("severity", Json::number(2))
+                             .set("code", Json::string(warning.code))
+                             .set("source", Json::string("crux"))
+                             .set("message", Json::string(user_text(warning.message))));
+    }
     if (!analysis.context_note.empty()) {
         diagnostics.push(Json::object()
                              .set("range", lines.range({0, 0}, utf8))

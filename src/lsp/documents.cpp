@@ -1,5 +1,6 @@
 // Documents and analysis: the store, overlays, project context and
 // the document-sync notifications.
+#include "doc/check.hpp"
 #include "server.hpp"
 
 namespace crux::lsp {
@@ -544,6 +545,15 @@ std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& 
                 check_borrows(program, borrow_work, false, &result->facts);
             }
             result->complete = true;
+        }
+        // D347: the open file's doc checks (`cruxc check --doc-check`) as warnings, once the
+        // program checked clean; W0700 (missing docs) stays a CI lint, not an as-you-type one.
+        if (!probing && result->complete && source.diagnostics.empty() && result->program) {
+            for (auto& d : doc::check_docs(*result->program, {}, &source)) {
+                if (d.code != "W0700") {
+                    source.warnings.push_back(std::move(d));
+                }
+            }
         }
     } catch (const Stop&) {
         result->complete = false; // first error already recorded in source.diagnostics

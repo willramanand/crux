@@ -15,6 +15,8 @@ namespace crux::doc {
 // `std_root` (D332: the real std tree, `cruxc --std-root DIR`); a module merely named `std::x`
 // elsewhere is not std. Empty `std_root` = no unit is std.
 // A code starting with `W` is a warning, `E` an error; each carries its location.
-std::vector<Diagnostic> check_docs(Program& program, const std::filesystem::path& std_root = {});
+// `only` (the editor, D347): check just the unit whose source it is, leaving the others untouched.
+std::vector<Diagnostic> check_docs(Program& program, const std::filesystem::path& std_root = {},
+                                   const Source* only = nullptr);
 
 } // namespace crux::doc

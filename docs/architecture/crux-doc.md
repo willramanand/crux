@@ -222,6 +222,10 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
 - D335 (C bench 1): `](#get)` on a page that has both an item `get` and a doc heading `## get` stays a
   doc-only rule (manual ch. 2 "Pages"), no doc-check warning: cheaper, and the link still lands on a real
   anchor. A warning (next free `W07xx`) is debt for HX if writers trip on it.
+- D347 (C batch 9): `crux lsp` publishes the open file's doc checks (`check_docs` limited to that unit)
+  as warnings (severity 2) with their codes, E07xx included, after a full (non-probe) analysis with no
+  errors; a file with errors shows none (cruxc runs docs after ownership too). W0700 missing docs is
+  left out: a CI lint (`cruxc check --doc-check`), noise while typing. No std root in the editor.
 - D332 (M phase end, supersedes D331's "std" test): std = units whose source file lies inside the std tree
   given as `cruxc check|doc --std-root DIR`; a module merely named `std::x` elsewhere keeps warnings. No
   root = no std unit (no shipped std until R2; R2 bakes the installed `stdlib/` root in as the default).
