@@ -603,6 +603,9 @@ class ShadowTests(unittest.TestCase):
             "close": "fn g(): i32 { var x: i32 = 1; { let a: i32 = 2; let r: &i32 = &x; x = a; } return x; }",
             "arms": "fn add(p: &mut i32, v: i32) { *p = *p + v; } enum E { a, b, } fn g(e: E): i32 { "
                     "var t: i32 = 0; match e { .a => add(&mut t, 1), .b => { t = 2; }, } return t; }",
+            # sp6j slice 2: `*q` of a Result observes r's result obligation (a write through q).
+            "deref_result": "enum E { bad, } fn g(): i32 { let r: Result<i32, E> = ok(42); let q = &r; "
+                            "let s = *q; return match s { ok(n) => n, err(_) => 0, }; }",
             "branches": "fn g(c: bool): i32 { var o: i32? = 3; var t: i32 = 0; if let v = o { t = v; } "
                         "while (c) { t = t + 1; if (t > 3) { break; } } return t; }",
         }

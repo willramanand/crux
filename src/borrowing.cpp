@@ -1568,8 +1568,10 @@ class StaticDefs {
     static void calls(MayDefs& classes, const Expr& e, std::vector<int>& row) {
         // D419: a borrowed `match` scrutinee's payload bindings write the referent's local
         // (the classes its references reach), like a call's `&mut` argument.
-        const bool borrowed =
-            e.kind == Expr::Match && !e.args.empty() && e.args[0] && e.args[0]->type.reference();
+        // sp6j slice 2: a read through a reference (`*q` of a Result) may write the referent
+        // (its result obligation is observed), so a dereference reaches like one too.
+        const bool borrowed = (e.kind == Expr::Match || e.kind == Expr::Dereference) &&
+                              !e.args.empty() && e.args[0] && e.args[0]->type.reference();
         if (e.kind == Expr::Call || e.kind == Expr::MethodCall || borrowed) {
             std::vector<int> args;
             for (const auto& arg : e.args) {
