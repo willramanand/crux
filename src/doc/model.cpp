@@ -82,7 +82,10 @@ std::vector<DocLink> doc_links(std::string_view text, Span doc) {
     size_t line = doc.start;
     while (line < doc.end && line < text.size()) {
         size_t end = std::min(text.find('\n', line), std::min<size_t>(doc.end, text.size()));
-        size_t at = text.find("///", line);
+        // D348: every search stops at the line end; an unbounded `find` scanned the rest of the
+        // file per doc line (quadratic: +3.6 s on a 100k-line documented file, Debug).
+        const std::string_view upto = text.substr(0, end);
+        size_t at = upto.find("///", line);
         if (at == std::string_view::npos || at >= end) {
             line = end + 1;
             continue;
@@ -108,9 +111,9 @@ std::vector<DocLink> doc_links(std::string_view text, Span doc) {
                     links.push_back({std::string(target), "", {start, stop}});
                 }
             }
-            for (size_t open = text.find("{@link", at);
+            for (size_t open = upto.find("{@link", at);
                  open != std::string_view::npos && open < end;
-                 open = text.find("{@link", open + 6)) {
+                 open = upto.find("{@link", open + 6)) {
                 size_t start = open + 6;
                 if (start < end && !blank(text[start]) && text[start] != '}') {
                     continue; // `{@linkx`
@@ -122,7 +125,7 @@ std::vector<DocLink> doc_links(std::string_view text, Span doc) {
                     ++start;
                 }
                 size_t stop = word_end(text, start, '}');
-                size_t close = text.find('}', stop);
+                size_t close = upto.find('}', stop);
                 size_t label_end = close == std::string_view::npos || close > end ? end : close;
                 links.push_back({std::string(text.substr(start, stop - start)),
                                  std::string(trim(text.substr(stop, label_end - stop))),

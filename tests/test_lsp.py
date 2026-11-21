@@ -3621,6 +3621,24 @@ class LspTests(unittest.TestCase):
         self.assertEqual([d['code'] for d in client.diagnostics(main,4)['diagnostics']],['E0102'])
         self.assertEqual(client.stop(),0)
 
+    def test_doc_warning_code_description_and_hover_explain(self):
+        # D348: a doc warning links its manual section and its range hovers the explain text.
+        self.write('docsw/docs/manual/13-diagnostics.md','# stub\n')
+        text='module main;\n/// G.\n/// @bogus z\nfn g() {}\nfn main() {}\n'
+        path=self.write('docsw/main.cx',text)
+        supports={'textDocument':{'publishDiagnostics':{'codeDescriptionSupport':True}}}
+        client=self.client(extra={'capabilities':supports})
+        client.open(path,text)
+        found=client.diagnostics(path)['diagnostics']
+        self.assertEqual([d['code'] for d in found],['W0707'],found)
+        self.assertTrue(found[0]['codeDescription']['href'].startswith(
+            uri(self.root/'docsw'/'docs'/'manual')+'/'),found[0])
+        hover=client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                                                  'position':found[0]['range']['start']})
+        self.assertIn('**W0707**: doc check: unknown doc tag',hover['contents']['value'])
+        self.assertEqual(hover['range'],found[0]['range'])
+        self.assertEqual(client.stop(),0)
+
     def recheck(self,client,path,text,version):
         client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':version},
                                                 'contentChanges':[{'text':text}]})

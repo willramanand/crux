@@ -226,6 +226,10 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   as warnings (severity 2) with their codes, E07xx included, after a full (non-probe) analysis with no
   errors; a file with errors shows none (cruxc runs docs after ownership too). W0700 missing docs is
   left out: a CI lint (`cruxc check --doc-check`), noise while typing. No std root in the editor.
+- D348 (C batch 10): doc warnings take the errors' editor help: `codeDescription` to the manual section
+  (codeDescriptionSupport clients) and hover on the range explains the code. Cost measured at 100k lines
+  (Debug, one file, 12.5k documented fns): the re-lex = 400 ms, all doc checks +0.56 s over a 3.1 s
+  check, after fixing a quadratic `doc_links` scan (was +4.2 s); kept per full analysis, no cache.
 - D332 (M phase end, supersedes D331's "std" test): std = units whose source file lies inside the std tree
   given as `cruxc check|doc --std-root DIR`; a module merely named `std::x` elsewhere keeps warnings. No
   root = no std unit (no shipped std until R2; R2 bakes the installed `stdlib/` root in as the default).

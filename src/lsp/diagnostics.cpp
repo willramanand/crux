@@ -141,12 +141,25 @@ Json Server::diagnostics(const Analysis& analysis) const {
         diagnostics.push(std::move(item));
     }
     for (const auto& warning : source.warnings) { // D347: own-file doc checks, warning severity
-        diagnostics.push(Json::object()
-                             .set("range", lines.range(warning.span, utf8))
-                             .set("severity", Json::number(2))
-                             .set("code", Json::string(warning.code))
-                             .set("source", Json::string("crux"))
-                             .set("message", Json::string(user_text(warning.message))));
+        auto item = Json::object()
+                        .set("range", lines.range(warning.span, utf8))
+                        .set("severity", Json::number(2))
+                        .set("code", Json::string(warning.code))
+                        .set("source", Json::string("crux"))
+                        .set("message", Json::string(user_text(warning.message)));
+        // D348: doc warnings link their manual section like errors do (W07xx / E07xx indexed).
+        if (const auto explanation =
+                code_descriptions ? explain_diagnostic(warning.code) : std::nullopt) {
+            if (!manual) {
+                manual = manual_uri(source.path);
+            }
+            if (!manual->empty()) {
+                item.set(
+                    "codeDescription",
+                    Json::object().set("href", Json::string(*manual + manual_link(*explanation))));
+            }
+        }
+        diagnostics.push(std::move(item));
     }
     if (!analysis.context_note.empty()) {
         diagnostics.push(Json::object()
@@ -184,13 +197,24 @@ std::optional<std::pair<Span, std::string>> Server::diagnostic_hover(Analysis& a
                 entries.push_back({diagnostic.span.start, diagnostic.span.end, i});
             }
         }
+        // D348: the open file's doc warnings explain too (ids after the errors').
+        for (size_t i = 0; i < source.warnings.size(); ++i) {
+            const auto& warning = source.warnings[i];
+            if (explain_diagnostic(warning.code)) {
+                entries.push_back(
+                    {warning.span.start, warning.span.end, source.diagnostics.size() + i});
+            }
+        }
         analysis.explained_spans.emplace(std::move(entries));
     }
     const auto ids = analysis.explained_spans->containing(offset);
     if (ids.empty()) {
         return std::nullopt;
     }
-    const auto& diagnostic = source.diagnostics[ids.front()];
+    const auto id = ids.front();
+    const auto& diagnostic = id < source.diagnostics.size()
+                                 ? source.diagnostics[id]
+                                 : source.warnings[id - source.diagnostics.size()];
     return std::pair{diagnostic.span, explain_markdown(*explain_diagnostic(diagnostic.code),
                                                        manual_uri(source.path))};
 }
