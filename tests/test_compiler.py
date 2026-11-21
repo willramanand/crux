@@ -2556,9 +2556,9 @@ class CompilerTests(unittest.TestCase):
         # region) instead of scanning each store's materialized set, so chain is linear (30 ->
         # 120: 3.84, region units 215 -> 845; main 4.87, region 834 -> 8860).
         self.borrow_scaling({"chain":30})
-        # sp7 slice 3b (D441 / D444): nloops3 is linear (units 4n/n ~3.97, u/B 6.5 -> 7.07 at
-        # 15 -> 120, constant only); its growth pin becomes the D106 gate with a u/B ceiling of 8
-        # (1.13 x 7.07). Base (dense, 2291c06): u/B 99.4 at 60 -> fails.
+        # sp7 slice 3b (D441 / D444): nloops3 is linear (units 4n/n ~3.97, u/B 6.58 -> 7.10 at
+        # 15 -> 120 measured at sp7f, constant only); its growth pin becomes the D106 gate with a
+        # u/B ceiling of 8 (1.13 x 7.10). Base (dense, 2291c06): u/B 99.4 at 60 -> fails.
         self.borrow_scaling({"nloops3":15},ceiling=8)
 
     def test_sparse_retains_linear(self):
@@ -3000,6 +3000,16 @@ class CompilerTests(unittest.TestCase):
                 self.accept(text,env)
                 data=self.reject(text,"E9000","error",env|{"CRUX_INTERNAL_BORROW_SPARSE_FAULT":"edges"})
                 self.assertIn("I7 permits",data["diagnostics"][0]["message"])
+
+    def test_sparse_permit_fold_fault(self):
+        # R4a+ sp7g (sp7f review should): FAULT=permit_fold adds a bogus id to each permits_of
+        # fold miss, so CROSSCHECK's fold == per-reference scan compare raises E9000 (the check
+        # can fire); the same program checks clean without the fault.
+        env={"CRUX_INTERNAL_SPARSE_CROSSCHECK":"1"}
+        text="module permit_fold; "+shapes.gated_probes(15)["repoint"]
+        self.accept(text,env)
+        data=self.reject(text,"E9000","error",env|{"CRUX_INTERNAL_BORROW_SPARSE_FAULT":"permit_fold"})
+        self.assertIn("permit fold differs",data["diagnostics"][0]["message"])
 
     def sparse_work_line(self,text,name):
         """The `forward-work` fields of body `g` (sparse default + CROSSCHECK), as ints."""

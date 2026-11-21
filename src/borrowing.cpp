@@ -1943,7 +1943,9 @@ Engine borrow_engine() {
 // raises E9000 at the first reference taken through another one.
 // static_m (sp6h): static-defs rows without M (no slot class / call reach), so the hook's
 // E9000 on an indirect write can be shown.
-enum class Fault { off, on, replay, replay_stop, addressed, close, edges, static_m };
+// permit_fold (sp7g): a permits_of fold miss adds a bogus permit id, so CROSSCHECK's fold ==
+// per-reference scan compare is shown firing (E9000); without CROSSCHECK the forced E9000 above.
+enum class Fault { off, on, replay, replay_stop, addressed, close, edges, static_m, permit_fold };
 Fault sparse_fault() {
     static const Fault fault = [] {
         const auto value = environment_value("CRUX_INTERNAL_BORROW_SPARSE_FAULT").value_or("");
@@ -1954,6 +1956,7 @@ Fault sparse_fault() {
                : value == "close"       ? Fault::close
                : value == "edges"       ? Fault::edges
                : value == "static_m"    ? Fault::static_m
+               : value == "permit_fold" ? Fault::permit_fold
                                         : Fault::off;
     }();
     return fault;
@@ -2744,6 +2747,9 @@ class BorrowChecker {
             result = found->second.permits;
         } else {
             result = permit_fold(region);
+            if (sparse_fault() == Fault::permit_fold) {
+                result.insert(INT32_MAX); // no body reaches that loan id
+            }
         }
         // CROSSCHECK (off the meter, like escape_of): hit or fold == the per-reference permit
         // scan of the materialized set (E9000 on a difference).
