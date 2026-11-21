@@ -631,6 +631,16 @@ void LlvmSink::debug_variable(const std::string& name, size_t line, size_t colum
     const auto at = static_cast<unsigned>(line);
     auto* scope = argument ? di_scopes.front() : di_scopes.back();
     auto* described = debug_type(type);
+    // CodeView: an aggregate parameter not 1, 2, 4 or 8 bytes is by reference in the MSVC ABI,
+    // so cdb reads a param S_LOCAL of that type as the hidden pointer and dereferences our
+    // copy's bytes. Crux spills the value into a frame slot: describe it as a local there.
+    const bool aggregate =
+        type.kind == lowering::DebugType::Struct || type.kind == lowering::DebugType::Array ||
+        type.kind == lowering::DebugType::Typedef || type.kind == lowering::DebugType::Forward;
+    const auto bits = type.size_bits;
+    if (codeview && aggregate && bits != 8 && bits != 16 && bits != 32 && bits != 64) {
+        argument = 0;
+    }
     auto* variable =
         argument ? api.LLVMDIBuilderCreateParameterVariable(di, scope, name.data(), name.size(),
                                                             argument, di_file, at, described, 1,
@@ -653,7 +663,10 @@ void LlvmSink::apply_location() {
 }
 void LlvmSink::location(size_t line, size_t column) {
     di_line = static_cast<unsigned>(line);
-    di_column = static_cast<unsigned>(column);
+    // CodeView: no columns on instruction locations (clang-cl's -gno-column-info default).
+    // A column change starts a new line record, and cdb reads two records of one line as an
+    // ambiguous `bp file:line` (e.g. a check's branch and the `ret` both on line 4).
+    di_column = codeview ? 0 : static_cast<unsigned>(column);
     apply_location();
 }
 void LlvmSink::scope_open(size_t line, size_t column) {

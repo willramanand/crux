@@ -35,7 +35,7 @@
   <Type Name="Result&lt;*,*&gt;">
     <DisplayString Condition="tag == 0" Optional="true">ok({ok})</DisplayString>
     <DisplayString Condition="tag == 0">ok</DisplayString>
-    <DisplayString>err({err})</DisplayString>
+    <DisplayString>err({err,en})</DisplayString>
     <Expand>
       <Item Name="ok" Condition="tag == 0" Optional="true">ok</Item>
       <Item Name="err" Condition="tag == 1">err</Item>
