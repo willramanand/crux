@@ -286,6 +286,34 @@ Not yet: `let b = s.bytes();` (the view's bytes as a named local; `E0902` until 
 origin). Pass `.bytes()` straight to a call, as the [UTF-8 section](#utf-8-stdstringutf8) does. Not yet: an
 owned `String` (`E0901`), text literals in `const`.
 
+### Raw text literals
+
+A raw literal opens with three or more quotes and closes at the next run of exactly as many; its
+content may hold any shorter run of quotes, and has no escapes (`\n` is two bytes). It is the same
+static `StringView` as `"..."`.
+
+- Single-line: opening and closing quotes on one line (`"""She said "hi" """`).
+- Multi-line: the opening quotes end their line and the closing quotes start their own line. The
+  closing line's leading whitespace is removed from every content line; a non-blank line that does
+  not start with exactly that whitespace is `E0007` (blank lines may be shorter). The first and the
+  last line break are not part of the value, and every line break reads as LF, even in a CRLF
+  checkout (a lone CR is `E0007`).
+
+```crux run expect-exit=31
+module types::raw_text;
+
+fn main(): i32 {
+    let quote = """She said "hi" \n""";   // 16 bytes: `\n` stays a backslash and an n
+    let poem = """
+        roses
+          violets
+        """;                                  // "roses\n  violets": 15 bytes
+    return (quote.byte_len() + poem.byte_len()) as i32;
+}
+```
+
+Not yet: interpolated `$"..."` / `$"""..."""` text (R2 step 6).
+
 ## UTF-8: `std::string::utf8`
 
 `std::string::utf8` checks and walks UTF-8 bytes (RFC 3629: no overlong forms, no surrogates, nothing

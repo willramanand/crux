@@ -149,3 +149,58 @@ fn main(): i32 {
 
 Not yet: `=> expression` bodies for short methods (spec §4; ROADMAP R4). Not yet: interfaces (spec §11;
 ROADMAP R4).
+
+## Generics (parsed, not checked yet)
+
+Functions, structs, enums and `type` aliases take generic parameters after their name: type
+parameters with optional `+`-joined interface bounds, and `const` parameters with an integer type.
+Type arguments follow a type name (`Pair<u8, i32>`, `Mat<3, -4>`: a type, or an integer / char
+literal for a `const` parameter). In an expression, `name<...>` reads as type arguments only when
+the matching `>` is followed by `(`, `.`, `::` or `{` (`size_of<i32>()`); otherwise `<` is a
+comparison.
+
+The compiler parses all of this today (editors and the formatter handle it) but does not check it:
+the first generic parameter, type argument or generic call is `E0901`.
+
+```crux expect-error=E0901
+module structs::generic_pair;
+
+struct Pair<A, B> {
+    first: A;
+    second: B;
+}
+
+fn largest<T: Ord + Copy, const N: usize>(items: &T[N]): T {
+    return items[0];
+}
+
+fn main(): i32 {
+    return 0;
+}
+```
+
+Not yet: checking, instantiation and interface bounds (ROADMAP R4c).
+
+## `unsafe` blocks
+
+An `unsafe fn` declares a contract the compiler cannot check; every call to it sits inside an
+`unsafe { }` block, where the caller takes responsibility for that contract. A call outside one is
+`E0830`. The block is an ordinary block otherwise (its own scope, no value).
+
+```crux run expect-exit=7
+module structs::unsafe_call;
+
+unsafe fn trusted(): i32 {
+    return 7;
+}
+
+fn main(): i32 {
+    var value = 0;
+    unsafe {
+        value = trusted();
+    }
+    return value;
+}
+```
+
+Not yet: `unsafe` methods, raw pointer operations and the manual's own unsafe chapter (ROADMAP H2).
