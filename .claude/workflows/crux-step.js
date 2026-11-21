@@ -71,6 +71,10 @@ const built = await agent(
   'the final rebased tip: gates.ps1 -Gates G1,G2 + targeted tests. No G8 / G7 / G3 / G4 / G10 unless the plan ' +
   'names one.'} Late fix -> rerun only what it touches. Each-commit-builds = incremental G1 per commit. Skipped ` +
   `checks / deferred edge cases -> one line each in docs/hardening-debt.md.\n` +
+  `TIME BOX (user 2026-11-20): whole step incl. review < 1 h, so builder ~40 min wall. Plan bigger than that -> ` +
+  `build the first coherent slice (builds, tested, usable), status done, list the remaining slices in gaps and ` +
+  `set STATE NEXT to "<step> slice 2: <what>, <doc section>". Perf / DX steps are features: keep their own ` +
+  `measurement (counters / A/B the plan names).\n` +
   `FINISH: exit gate as above on rebased tip; ` +
   `tick roadmap; STATE.md <= 40 lines, NEXT = ${a.next || 'next roadmap step with exact doc sections'}.`,
   { label: `build:${step}`, phase: 'Build', agentType: builderType, schema: REPORT })
@@ -87,7 +91,7 @@ while (true) {
     `\`git -C ${wt} diff main...${branch}\` + touched functions only. Builder exit gate reported: ${built.gates}. ` +
     `FAST MODE (brief.md): blocker = real user-facing bug / unsound accept / security hole / feature not per spec; ` +
     `missing tests, edge cases, style, perf = should or nit (carried to docs/hardening-debt.md, no fix round). ` +
-    `pass = no blocker. Do not rerun gates the builder ` +
+    `pass = no blocker. Time box ~10 min: diff + touched functions, no broad probing. Do not rerun gates the builder ` +
     `reported on the same tip sha; run only tests that check a specific suspicion.${prior}`,
     { label: `review:${step}:${rounds}`, phase: 'Review', agentType: 'reviewer', effort: reviewEffort, schema: REVIEW })
   if (!review) return { step, stage: 'review', built, fixes }

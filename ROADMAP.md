@@ -21,7 +21,9 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
 - Lane B (parallel, disjoint code): R3 editors (R3b -> R3c -> R3d, user 2026-11-20) -> H1 -> R1d -> R2 (M moved to lane C).
 - Lane C (user 2026-11-19, 3rd builder; tooling / docs only, never compiler core): T1 steps 2-5 -> M -> bench /
   docs nits. Lane A skips T1 (stopgap S1 -> S2 -> R4 ..). Lane C timing runs pause A / B builds.
-- GOAL (user 2026-11-20): flesh out the language first; harden when issues appear + by testing at the end.
+- GOAL (user 2026-11-20): keep the current items + order; each step < 1 h (bigger -> slices). "Hardening" = the
+  rigorous TDD layer (RED proofs, oracles, fuzz, test matrices, TSan / Linux sweeps), deferred to HX; perf + DX
+  steps are features and keep their own measurement. Harden when issues appear + by testing at the end.
   FAST MODE: steps = build + G2 + few example tests; phase ends = G1 G8 G2 G7 G3 (pushable); Linux / TSan / fuzz /
   RED matrices -> `HX`; review blockers only; debt -> `docs/hardening-debt.md`. Bug found in use -> fix + one test
   at once. `HX` hardening pass after H9 (language surface for the target done), before G0 / G1 Rhift.
