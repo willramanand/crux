@@ -126,3 +126,88 @@ the fields it binds.
 
 Not yet: methods and destructors on enums; block-bodied arms that produce a value; matching through a
 reference (`E0902`).
+
+## Matching values
+
+`match` also takes an integer or a `char`. A pattern is a literal (`3`, `-1`, `'x'`), an inclusive range
+`low..=high`, or several of those joined by `|`:
+
+```crux run expect-exit=16
+module enums::values;
+
+fn class(c: char): i32 {
+    return match c {
+        'a'..='z' | 'A'..='Z' => 1,
+        '0'..='9' | '_' => 2,
+        ' ' | '\t' | '\n' => 3,
+        _ => 0,
+    };
+}
+
+fn sign(x: i8): i32 {
+    return match x {
+        -128..=-1 => -1,
+        0 => 0,
+        1..=127 => 1,
+    };
+}
+
+fn main(): i32 {
+    return class('q') + class('7') * 2 + class(' ') * 3 + sign(-5) + sign(100) + 2;
+}
+```
+
+Ranges are inclusive only (`a..b` is a syntax error). Without `_`, the patterns must cover every value of
+the type, as `sign` does for `i8`; for `char` that is `'\u{0}'..='\u{D7FF}'` and `'\u{E000}'..='\u{10FFFF}'`.
+A gap is `E0310`, naming the first value left out:
+
+```crux expect-error=E0310
+module enums::value_gap;
+
+fn digit(d: u8): i32 {
+    return match d {
+        0..=8 => 1,
+        10..=255 => 2,
+    };
+}
+
+fn main(): i32 {
+    return digit(3);
+}
+```
+
+Arms are tested in no particular order, so two patterns that share a value (also two alternatives of one
+`|`) are `E0311`, and a range whose low end is above its high end (`5..=3`) is `E0312`:
+
+```crux expect-error=E0311
+module enums::value_overlap;
+
+fn bucket(x: i32): i32 {
+    return match x {
+        0..=10 => 1,
+        5..=20 => 2,
+        _ => 0,
+    };
+}
+
+fn main(): i32 {
+    return bucket(7);
+}
+```
+
+```crux expect-error=E0312
+module enums::value_empty;
+
+fn pick(x: i32): i32 {
+    return match x {
+        5..=3 => 1,
+        _ => 0,
+    };
+}
+
+fn main(): i32 {
+    return pick(4);
+}
+```
+
+Not yet: named constants as bounds, `|` between enum variants, guards (`if` on an arm).

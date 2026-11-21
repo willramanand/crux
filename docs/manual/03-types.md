@@ -212,6 +212,152 @@ fn main(): i32 {
 
 Write `low < value && value < high`.
 
+## `char`
+
+`char` is one Unicode scalar value: `0..=0x10FFFF` minus the surrogates `0xD800..=0xDFFF`, 4 bytes, held
+as a `u32`. Literals are `'a'`, `'\n'`, `'\''` and `'\u{1F600}'` (the text-literal escapes plus `\'`); a
+literal holds exactly one scalar. `b'a'` is a byte literal: a `u8`, ASCII only.
+
+`char` compares (`==`, `<`, ...) but has no arithmetic. `c as T` converts to any integer type through the
+scalar (checked like `u32 as T`); the only way back is `char.from_u32(x)`, which gives a `char?` that is
+`null` for a non-scalar.
+
+```crux run expect-exit=3
+module types::chars;
+
+fn main(): i32 {
+    let c = 'd';
+    let offset = c as u32 - 'a' as u32;
+    if let back = char.from_u32(0x41 + offset) {
+        if (back == 'D' && b'A' == 65) {
+            return offset as i32;
+        }
+    }
+    return 100;
+}
+```
+
+`'a' + 1` is an error (convert with `as u32`); `x as char` is too, so every `char` stays a valid scalar.
+
+```crux expect-error=E0102
+module types::char_math;
+
+fn main(): i32 {
+    let next = 'a' + 1;
+    return 0;
+}
+```
+
+A malformed literal (empty `''`, two scalars `'ab'`, a bad escape, a surrogate `'\u{D800}'`) is `E0008`;
+a byte literal outside ASCII (`b'é'`) is `E0009`.
+
+```crux expect-error=E0008
+module types::char_bad;
+
+fn main(): i32 {
+    let c = 'ab';
+    return 0;
+}
+```
+
+## Text literals and `StringView`
+
+A text literal `"..."` is a `std::string::StringView`: a read-only view of UTF-8 bytes stored in the
+binary (like `Slice<u8>`: a pointer and a length, no allocation, Copy). Name the type with
+`import std::string::StringView;` or spell it `std::string::StringView`. `.byte_len()` is the length in
+bytes (not scalars) and `.bytes()` the bytes as a `Slice<u8>`.
+
+```crux run expect-exit=5
+module types::views;
+
+import std::string::StringView;
+
+fn width(text: StringView): usize {
+    return text.byte_len();
+}
+
+fn main(): i32 {
+    let greeting: StringView = "h\u{e9}!";   // 'h', two bytes for U+00E9, '!'
+    return (width(greeting) + width("x")) as i32;
+}
+```
+
+Not yet: `let b = s.bytes();` (the view's bytes as a named local; `E0902` until views carry their
+origin). Pass `.bytes()` straight to a call, as the [UTF-8 section](#utf-8-stdstringutf8) does. Not yet: an
+owned `String` (`E0901`), text literals in `const`.
+
+## UTF-8: `std::string::utf8`
+
+`std::string::utf8` checks and walks UTF-8 bytes (RFC 3629: no overlong forms, no surrogates, nothing
+above U+10FFFF):
+
+| Function | Result |
+|---|---|
+| `validate(bytes: Slice<u8>): bool` | the bytes are well-formed UTF-8 |
+| `first_error(bytes): Utf8Error?` | `{offset, kind}` of the first bad sequence, `null` when valid |
+| `scalar_count(bytes): usize?` | number of scalars, `null` when not well-formed |
+| `decode_next(bytes, at: usize): Decoded?` | `{scalar: char, length: usize}` at `at`; `null` at the end or on a bad sequence |
+| `encoded_len(c: char): usize` | 1 to 4 |
+| `encode(c: char, out: SliceMut<u8>): usize` | writes `c` at `out[0..]`, returns its length, or 0 (nothing written) when `out` is too short |
+
+```crux run expect-exit=7
+module types::utf8_count;
+
+import std::string::utf8;
+
+fn main(): i32 {
+    if (!utf8::validate("h\u{e9}llo \u{1F600}".bytes())) {
+        return 100;
+    }
+    if let n = utf8::scalar_count("h\u{e9}llo \u{1F600}".bytes()) {
+        return n as i32;   // h é l l o space 😀
+    }
+    return 101;
+}
+```
+
+Decoding walks the bytes one scalar at a time; encoding writes into a buffer you own:
+
+```crux run expect-exit=4
+module types::utf8_walk;
+
+import std::string::utf8;
+
+fn main(): i32 {
+    var out: u8[4] = [0, 0, 0, 0];
+    let written = utf8::encode('\u{1F600}', &mut out);
+    if (written != utf8::encoded_len('\u{1F600}')) {
+        return 100;
+    }
+    if let step = utf8::decode_next(&out, 0) {
+        if (step.scalar == '\u{1F600}') {
+            return step.length as i32;
+        }
+    }
+    return 101;
+}
+```
+
+`first_error` says where and why bytes are not UTF-8 (`kind` is a `Utf8ErrorKind`: `stray_continuation`,
+`invalid_lead`, `overlong`, `surrogate`, `too_large`, `bad_continuation`, `truncated`):
+
+```crux run expect-exit=2
+module types::utf8_error;
+
+import std::string::utf8;
+
+fn main(): i32 {
+    var bytes: u8[4] = [0x61, 0x62, 0xC0, 0x80];   // "ab" then an overlong NUL
+    if let bad = utf8::first_error(&bytes) {
+        return match bad.kind {
+            .overlong => bad.offset as i32,
+            _ => 100,
+        };
+    }
+    return 101;
+}
+```
+
 ## Evaluation order
 
 Operands, function arguments and initializer fields evaluate left to right, always. Precedence follows C's
