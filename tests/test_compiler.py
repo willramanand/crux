@@ -2846,6 +2846,24 @@ class CompilerTests(unittest.TestCase):
                 self.assertIn("missing from the region holders index",
                               data["diagnostics"][0]["message"])
 
+    def test_sparse_permits_hook(self):
+        # R4a+ sp6g3b: CROSSCHECK's I7 hook checks each new reference's permits against the
+        # child-loan graph (every permit = its own loan or an ancestor). FAULT=edges records no
+        # edge, so the first reference taken through another one raises E9000; without the
+        # fault the same programs check clean (the dovetail answer == H == C at every query).
+        env={"CRUX_INTERNAL_BORROW_SPARSE":"1","CRUX_INTERNAL_SPARSE_CROSSCHECK":"1",
+             "CRUX_INTERNAL_CLOSE_CHECK":"1"}
+        cases=[
+            ("child","fn f(){var x=1;let r=&mut x;let c=&mut *r;*c=3;}"),
+            ("loop","fn f(c:bool){var x=1;var r=&mut x;while(c){let s=&mut *r;*s=2;}*r=3;}"),
+        ]
+        for name,body in cases:
+            with self.subTest(case=name):
+                text="module permits_hook; "+body+" fn main(){}"
+                self.accept(text,env)
+                data=self.reject(text,"E9000","error",env|{"CRUX_INTERNAL_BORROW_SPARSE_FAULT":"edges"})
+                self.assertIn("I7 permits",data["diagnostics"][0]["message"])
+
     def test_sparse_stale_snapshot(self):
         # R4a+ sp6e5: r's loop-head phi grows in place on the 3rd head run (r = s carries s's
         # &y one iteration late), so the head entry compares equal and the body's phase-1

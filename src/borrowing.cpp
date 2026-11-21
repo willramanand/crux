@@ -1529,7 +1529,9 @@ Engine borrow_engine() {
 // shallower scope (no E0204 at the store), so the scope close meets a live outliving loan and
 // raises E0204 itself, CROSSCHECK comparing close H == C on a non-null loan (user code reaches
 // no such close: the store check always fires first). Reject only (the store still escapes).
-enum class Fault { off, on, replay, replay_stop, addressed, close };
+// `=edges` (sp6g3b) records no child-loan edge, so CROSSCHECK's I7 permits hook (`borrow`)
+// raises E9000 at the first reference taken through another one.
+enum class Fault { off, on, replay, replay_stop, addressed, close, edges };
 Fault sparse_fault() {
     static const Fault fault = [] {
         const auto value = environment_value("CRUX_INTERNAL_BORROW_SPARSE_FAULT").value_or("");
@@ -1538,6 +1540,7 @@ Fault sparse_fault() {
                : value == "replay_stop" ? Fault::replay_stop
                : value == "addressed"   ? Fault::addressed
                : value == "close"       ? Fault::close
+               : value == "edges"       ? Fault::edges
                                         : Fault::off;
     }();
     return fault;
@@ -2772,7 +2775,7 @@ class BorrowChecker {
         // candidates, which the exact permits check filters), one unit per parent.
         for (const int parent : body_engine == Engine::sparse ? place.parents : IdSet()) {
             charge(1);
-            if (parent != id &&
+            if (parent != id && sparse_fault() != Fault::edges &&
                 child_edges
                     .insert((static_cast<uint64_t>(static_cast<uint32_t>(parent)) << 32) |
                             static_cast<uint32_t>(id))
@@ -2782,7 +2785,43 @@ class BorrowChecker {
         }
         Reference result{id, place.permits};
         result.permits.insert(id);
+        if (body_engine == Engine::sparse && sparse_crosscheck()) {
+            check_permits_closure(result);
+        }
         return result;
+    }
+    // sp6g3b CROSSCHECK hook I7 (off the meter): a new reference's permits are its own loan +
+    // its parents' permits, so each permitted loan is the reference's loan or an ancestor of it
+    // in the child-loan graph: the form C relies on (a reference permitting L holds L or a BFS
+    // descendant of L). A permit with no path down to the new loan = E9000.
+    void check_permits_closure(const Reference& reference) {
+        MeterPause pause;
+        for (const int permit : reference.permits) {
+            if (permit == reference.loan) {
+                continue;
+            }
+            std::vector<int> stack{permit};
+            std::unordered_set<int> seen{permit};
+            bool found = false;
+            while (!stack.empty() && !found) {
+                const int loan = stack.back();
+                stack.pop_back();
+                auto children = loan_children.find(loan);
+                if (children == loan_children.end()) {
+                    continue;
+                }
+                for (const int child : children->second) {
+                    found = found || child == reference.loan;
+                    if (seen.insert(child).second) {
+                        stack.push_back(child);
+                    }
+                }
+            }
+            if (!found) {
+                throw std::logic_error("internal error: a reference permits a loan that is not "
+                                       "its own or an ancestor of it (I7 permits)");
+            }
+        }
     }
     // Clears the references of every holder not live at record `point` and drops it from the
     // set (borrow-sparse.md sp3, D155). A holder dies at its last read, on a branch edge, or is
