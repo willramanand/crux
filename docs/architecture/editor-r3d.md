@@ -63,7 +63,7 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
 - Tests: `tests/test_lsp.py`, `tests/test_compiler.py`, `editors/vscode/test/`, `scripts/lsp_bench.py`.
 
 ## Steps: R3d (FAST MODE, each < 1 h; slice if over)
-1. [O] Latency (D257, D259; slice 1 done D270 / D271, slice 2 open): probe skips borrow check; edit inside one fn body -> recheck that body only (other
+1. [O] Latency (D257, D259; slice 1 done D270 / D271, slice 2 done D272 / D273): probe skips borrow check; edit inside one fn body -> recheck that body only (other
    bodies + declarations reused from `probe_base`), counter `probe_body_rechecks`. Check: `lsp_bench.py` Win
    Release 100k paired base/new, completion <= 40 / signature <= 15 ms p95 or new call with the floor measured;
    completion suite + `test_completion_probe_rechecks_match_fresh_probes` pass.
@@ -123,6 +123,16 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
      `base_blocker` (237 `inputs_log` probes incl. 23 `fs::canonical` + 22 import stamps, ~20-60 ms Win,
      host-load dependent) + copying the other units' references (~4-8 ms); checking itself ~0.06 ms. D209
      completion 40 / signature 15 still MISS -> slice 2 cuts revalidation (below).
+272. D272 (R3d.1 slice 2): a probe recheck trusts its base's disk view (skips base_blocker's
+     file-system probes + disk stamps; open documents' texts still compared) while no disk event
+     (watch / save / forget_bases) arrived after the job that last checked it and the same set
+     of documents is open. Edit analyses never trust: an external write with no watch event is
+     read by the next edit (test); probes see it at the next watch event. Probe rechecks move,
+     not copy, the other units' references (the base is the probe's alone).
+273. D273 (R3d.1 slice 2): completion p95 40 still MISS at 100k (73 ms) only from full probes:
+     the first probe after open and a `module`-line position (`module name` fallback) = 2 of
+     30 samples, ~73-84 ms; the other 28 = 3-8 ms. Default: accept for R3d (D209 kept); a
+     later slice may warm the probe base at idle after the first diagnostics.
 
 ## Notes (filled per step)
 ### R3d.1 slice 1 latency (D259, D270, D271)
@@ -138,4 +148,19 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
 - Slice 2: probe rechecks reuse the base's disk validation while no disk event arrived (`disk_event_ticket`
   epoch; overlays still compared) or cache the loader answers per epoch for edits too; references of other
   units shared, not copied. Then paired run + `--check`.
+
+### R3d.1 slice 2 probe disk trust (D272, D273)
+- `Analysis::disk_checked` (ticket of the job that loaded / revalidated the program's disk view) +
+  `overlay_keys` (open documents then), set by `Server::probe`; a trusted recheck inherits its base's ticket.
+  `job_for` sets `AnalysisJob::trust_disk` when `disk_checked > disk_event_ticket` and the keys match ->
+  `base_blocker(.., trust_disk)` skips `inputs_log` probes + stamps. crux/stats `probe_disk_trusted`.
+  References: probes move `base.index.references` (root's erased), `Hold` moves them back on cancel / rerun.
+- Review carry: `Server::probe` takes the focus from callers (inserted offset; slot probe = after the alias's
+  `= <qualifier>`), no `text.find`. Differential test `test_completion_probe_body_scope_matches_unscoped_rechecks`
+  (`CRUX_INTERNAL_PROBE_ALL_BODIES=1` turns D270 off). `test_completion_probe_trusts_disk_until_an_event`.
+- Measured (Win Release 100k, 30 samples, 10 edits, leased, paired base(main 4699a78)/new/base/new), p50 / p95 ms:
+  completion 28.2 / 169 (noisy), 4.55 / 73.2, 28.4 / 82.7, 4.55 / 73.0; signature 0.23 / 25.9, 0.18 / 3.4,
+  0.19 / 26.3, 0.20 / 2.8; edit diagnostics 33.2 / 30.3 / 30.2 / 30.6 p95 (unchanged). 34/34 rechecks trusted.
+  `--check`: signature PASS (2.8-3.4 <= 15), completion MISS 73 > 40 = the two full probes (D273).
+
 
