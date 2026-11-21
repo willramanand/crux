@@ -52,8 +52,8 @@ const char* const host = host_target().name;
 void help() {
     std::cout << "Crux " CRUX_COMPILER_VERSION " (LLVM " CRUX_LLVM_VERSION ")\n"
                  "  cruxc check FILE.cx [--format json] [--doc-check] [--std-root DIR]\n"
-                 "  cruxc doc FILE.cx [--format json] [--out PATH.json]\n"
-                 "  cruxc doc FILE.cx --format html --out DIR\n"
+                 "  cruxc doc FILE.cx [--format json] [--out PATH.json] [--std-root DIR]\n"
+                 "  cruxc doc FILE.cx --format html --out DIR [--std-root DIR]\n"
                  "  cruxc build FILE.cx [-o PATH] [--release] [--format json]\n"
                  "  cruxc run FILE.cx [--release]\n"
                  "  cruxc capabilities [--format json]\n"
