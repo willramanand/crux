@@ -3313,6 +3313,20 @@ class LspTests(unittest.TestCase):
                         [m for b,m in enumerate(legend['tokenModifiers']) if bits>>b&1]))
         return out
 
+    def test_semantic_tokens_cover_the_prefix_of_a_target_annotated_import(self):
+        # The import span starts at its `@target(...)` annotation: the prefix scan starts at
+        # the `import` keyword, not the span start.
+        self.write('shapes/geometry.cx',self.FEATURE_LIBRARY)
+        text='module main;\n@target::os("linux") import shapes::geometry;\nfn main() {}\n'
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        client.diagnostics(main)
+        full=client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(main)}})
+        got=[(line,word,kind) for line,_,word,kind,_ in self.decoded(client,text,full['data'])]
+        self.assertIn((1,'shapes','namespace'),got)
+        self.assertEqual(client.stop(),0)
+
     def test_semantic_tokens_full_golden(self):
         self.write('shapes/geometry.cx',self.FEATURE_LIBRARY)
         text=self.FEATURE_MAIN

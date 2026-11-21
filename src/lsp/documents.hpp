@@ -144,6 +144,12 @@ std::vector<WorkspacePackage> workspace_packages(const fs::path& manifest_root,
 void stall_for_tests(const fs::path& path);
 int64_t project_resolutions(); // cp::resolve calls so far (crux/stats)
 int64_t analysis_holds();      // test holds begun inside a root recheck so far (crux/stats)
+// `name` spells a builtin type (i32, bool, void, ...). Uses the checker's own builtin list:
+// TypeName interns one shared text per builtin spelling, so two TypeNames built from `name`
+// share their text exactly when it is a builtin; any other name gets its own copy each time.
+inline bool is_builtin_type_name(const std::string& name) {
+    return TypeName(name).shares(TypeName(name));
+}
 // One analysis of `text` (the document at `path`, `version`). `probing`: the text holds the
 // completion probe; checking records it (D207). Runs on the analysis worker (D212): reads only
 // its arguments, and stops with AnalysisCancelled when the thread's cancellation flag is set.

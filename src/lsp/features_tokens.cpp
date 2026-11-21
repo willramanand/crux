@@ -132,10 +132,26 @@ std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, s
     // last segment and the alias come from the references above.
     for (const auto& [module, span] : analysis->imports) {
         (void)module;
-        if (span.end > text.size() || text.compare(span.start, 6, "import") != 0) {
+        if (span.end > text.size() || span.end <= span.start) {
             continue;
         }
-        auto end = span.start + 6;
+        // The span starts at the first `@target(...)` annotation when there is one: the
+        // keyword is the last whole word `import` in it (path segments and the alias are
+        // identifiers, never the keyword).
+        auto keyword = std::string::npos;
+        for (auto at = text.find("import", span.start); at != std::string::npos && at < span.end;
+             at = text.find("import", at + 1)) {
+            const auto word = [&](size_t i) {
+                return std::isalnum(static_cast<unsigned char>(text[i])) || text[i] == '_';
+            };
+            if ((at == 0 || !word(at - 1)) && (at + 6 >= text.size() || !word(at + 6))) {
+                keyword = at;
+            }
+        }
+        if (keyword == std::string::npos) {
+            continue;
+        }
+        auto end = keyword + 6;
         while (end < span.end && std::isspace(static_cast<unsigned char>(text[end]))) {
             ++end;
         }
@@ -159,9 +175,8 @@ std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, s
                 name += (i ? "." : "") +
                         text.substr(segments[i].start, segments[i].end - segments[i].start);
                 std::optional<SymbolReference> found;
-                if (segments.size() == 1 && crux::TypeName(name).shares(crux::TypeName(name))) {
-                    // D369: a builtin type (i32, bool, ...; TypeName shares one text per
-                    // builtin spelling) is the default library's type.
+                if (segments.size() == 1 && is_builtin_type_name(name)) {
+                    // D369: a builtin type (i32, bool, ...) is the default library's type.
                     tokens.push_back(
                         {segments[i].start, segments[i].end, TypeName, DefaultLibrary});
                     continue;

@@ -108,9 +108,7 @@ Json Server::rename(Document& document, const Json& params) {
     if (!valid_identifier(name)) {
         return refuse("'" + name + "' is not an identifier");
     }
-    // The checker's own builtin type list: TypeName shares one text per builtin spelling, so two
-    // names built from `name` share theirs exactly when it is a builtin (i32, bool, void, ...).
-    if (TypeName(name).shares(TypeName(name))) {
+    if (is_builtin_type_name(name)) {
         return refuse("'" + name + "' is a builtin type name");
     }
     const auto renamed = rename_target(document, params);
