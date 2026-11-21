@@ -172,7 +172,8 @@ static size_t scan_interpolated(Source& s, size_t start, std::vector<Interpolati
         } else if (!raw && (c == '\r' || c == '\n')) {
             s.fail("E0007", "a text literal cannot contain an unescaped newline", {start, i});
         } else if (!raw && c == '\\') {
-            if (++i >= n || s.text[i] == '\r' || s.text[i] == '\n') {
+            ++i;
+            if (i >= n || s.text[i] == '\r' || s.text[i] == '\n') {
                 s.fail("E0007", "a text escape cannot continue across a newline", {start, i});
             }
             if (s.text[i] == 'u' && s.text.compare(i, 2, "u{") == 0) {
@@ -181,9 +182,7 @@ static size_t scan_interpolated(Source& s, size_t start, std::vector<Interpolati
                 }
             }
             ++i;
-        } else if (c == '{' && s.text.compare(i, 2, "{{") == 0) {
-            i += 2;
-        } else if (c == '}' && s.text.compare(i, 2, "}}") == 0) {
+        } else if ((c == '{' || c == '}') && i + 1 < n && s.text[i + 1] == c) {
             i += 2;
         } else if (c == '}') {
             s.fail("E0007", "a literal '}' in an interpolated text literal is written '}}'",
@@ -903,7 +902,7 @@ class Parser {
             if (escapes && text[i] == '\\' && i + 1 < text.size()) {
                 out += text[++i];
                 if (text[i] == 'u' && i + 1 < text.size() && text[i + 1] == '{') {
-                    while (++i < text.size() && text[i] != '}') {
+                    for (++i; i < text.size() && text[i] != '}'; ++i) {
                         out += text[i];
                     }
                     if (i < text.size()) {
