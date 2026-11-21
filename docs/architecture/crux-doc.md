@@ -210,6 +210,10 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   groups are refused. Each example carries `file` + `line`, so the runner reads nothing else.
 - D329: interface impls on type pages wait for interfaces (parser reserves `interface` / `impl`,
   E0901; ROADMAP R4d `&Interface`). The type page gains an "Implements" table then.
+- D333 (C nits 2): `W0711` = an `@example` whose text has no ```` ```crux ```` fence (it would silently run
+  nothing); next free code after the reserved `W0708` / `W0710`. Not promoted in std. No caps on examples per
+  block / bytes per block / tags per block: every pass is linear in the source text already held in memory
+  (memory `no-arbitrary-limits`).
 - D332 (M phase end, supersedes D331's "std" test): std = units whose source file lies inside the std tree
   given as `cruxc check|doc --std-root DIR`; a module merely named `std::x` elsewhere keeps warnings. No
   root = no std unit (no shipped std until R2; R2 bakes the installed `stdlib/` root in as the default).

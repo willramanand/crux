@@ -2867,6 +2867,8 @@ fn main():i32{
             (enum + "/// F.\n/// @fails a x\nfn f() fails E { return ok(); }\nfn main() {}", "W0706"),
             ("/// F.\n/// @bogus x\nfn f() {}\nfn main() {}", "W0707"),
             ("/// F.\n/// @since soon\nfn f() {}\nfn main() {}", "W0709"),
+            ("/// F.\n/// @example run\nfn f() {}\nfn main() {}", "W0711"),
+            ("/// F.\n/// @example\n/// ```text\n/// x\n/// ```\nfn f() {}\nfn main() {}", "W0711"),
             ("/// F, see {@link nope}.\nfn f() {}\nfn main() {}", "E0705"),
             ("/// F.\n/// @see f.missing\nfn f() {}\nfn main() {}", "E0705"),
         ]

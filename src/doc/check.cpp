@@ -32,6 +32,28 @@ bool is_version(const std::string& text) {
     return true;
 }
 
+// An `@example` runs only through its first ```crux fence (doc_examples): a line starting with
+// three backticks whose info string is `crux` or `crux attrs`.
+bool has_crux_fence(std::string_view text) {
+    for (size_t pos = 0; pos <= text.size();) {
+        const size_t end = std::min(text.find('\n', pos), text.size());
+        auto line = text.substr(pos, end - pos);
+        pos = end + 1;
+        const auto first = line.find_first_not_of(" \t");
+        line = first == std::string_view::npos ? std::string_view() : line.substr(first);
+        if (!line.starts_with("```")) {
+            continue;
+        }
+        const auto info_at = line.find_first_not_of('`');
+        auto info = info_at == std::string_view::npos ? std::string_view() : line.substr(info_at);
+        info = info.substr(0, info.find_last_not_of(" \t\r") + 1);
+        if (info == "crux" || info.starts_with("crux ")) {
+            return true;
+        }
+    }
+    return false;
+}
+
 struct Checker {
     Program& program;
     const Source& source;
@@ -62,6 +84,9 @@ struct Checker {
                 report("W0709", "@since takes a dotted version (like 0.4)", tag.span);
             }
             return true;
+        }
+        if (tag.name == "example" && !has_crux_fence(tag.text)) {
+            report("W0711", "@example has no ```crux fence (it is not run)", tag.span);
         }
         return tag.name != "param" && tag.name != "returns" && tag.name != "fails";
     }
