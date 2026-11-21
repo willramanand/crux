@@ -427,7 +427,24 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   symbols their inner loops define = n^2/2 phis, dead versions kept now differ per head). Checks: fast ctest with crosscheck 46/46, 0 E9000; borrow_diff
   fast vs base (candidate crosscheck): 2167 bodies, hard 0, soft 2 (budget message units); ShadowTests incl.
   `test_regions_linear` (chain / breaks <= 4.4) + `parameter` sample (initial versions keep references).
-- Slice 4 (open): nloops3 phi collapse (a head phi whose back-edge region already contains the preheader's ->
-  no new phi; or static versions D173 so heads get phis only for symbols defined in their own body); Steensgaard
-  may-defs (D174, may_defs = 0) + static versions for D173 partial / move / may-defs; def-use worklist; then
-  4n / n <= 4.4 on every shape; slow corpora + full ctest + libFuzzer stage (HX1 lines).
+- Slice 4 (branch `r4ap-5d-maydefs`): slice 3 review nits only. Dead per-block `sparse_work` copy dropped;
+  `finish` evaluates `keeps(phi)` once; non-head phi region among its own operands (flowed back round a loop)
+  now grows its subs instead of replacing them (own = own + rest; a replace drops the old operands' loans).
+  Other in-place subs rewrites safe: dense monotone -> a run's operands cover every earlier run's, regions read
+  only at the fixpoint. Dynamic phi collapse tried + dropped: at a re-run head, take an operand version whose
+  phi region already holds every other joined region as itself or a direct sub (nloops3: head j's back-edge
+  r_k = head j+1's phi, whose preheader sub is head j's version). Collapses fire, work does not fall (nloops3
+  3167 / 46412 -> 4261 / 64246, 15.08): every block re-run still sees ~n changed symbols (n = 8: 7-9 per run
+  of every body block), because each (head, symbol) version changes at least once as rounds discover the phis
+  (pre-only leaf -> phi / collapsed leaf) = n^2/2 transitions under any forward-discovered scheme. Minimal and
+  pruned SSA also hold n^2/2 phis here (r_k live + defined under every head j <= k). Linear needs versions
+  fixed before the worklist: static placement over the loop forest where a head whose preheader version flows
+  into the inner head's phi shares that phi (one region per (symbol, outermost such loop)) = slice 5.
+  sparse-work n = 15 / 60 unchanged from slice 3 (nloops3 3167 / 46412 14.65, rest <= 3.95). Checks: fast ctest
+  with crosscheck 47/47, 0 E9000; borrow_diff fast vs base (candidate crosscheck): 2167 bodies, hard 0, soft 2
+  (budget message units); ShadowTests 3/3 incl. `test_regions_linear`.
+- Slice 5 (open): static versions (D173: defs from borrow_ssa incl. partial / move / may-def, before the
+  worklist) + loop-forest phi sharing above -> nloops3 <= 4.4; then Steensgaard may-defs (D174, may_defs = 0
+  still): union-find over `&x` / reference copies per body, an indirect store `*r = v` may-defines pts(r),
+  crosscheck = every symbol dense writes in that step outside the named target is in pts(r) (else E9000);
+  def-use worklist; slow corpora + full ctest + libFuzzer stage (HX1 lines).

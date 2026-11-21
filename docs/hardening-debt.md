@@ -74,7 +74,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | qualified auto-import: alias read textually from the import span (`as NAME`); no test for multi-segment module import (`import a::b;` -> `b::x`) or a module + symbol import of the same path | src/lsp/features_completion.cpp auto_imports | R3c.7
 - [ ] lsp | lsp_bench R3c rows: no smoke assertion on values (only metric names), workspace warm one sample per run, R3c.7 slice 1 numbers unleased + Windows only | scripts/lsp_bench.py run_case | R3c.7
 - [ ] borrow | sp5 slice 2 sparse-work still quadratic on chain / nloops3 / breaks (loan-set growth; needs regions, D158) | src/borrow_sparse.hpp Shadow::enter | R4a+ sp5 slice 3
-- [ ] borrow | sp5 slice 3 sparse-work still quadratic on nloops3 (14.65: n nested heads x n - j phis; chain / breaks fixed, D159) | src/borrow_sparse.hpp Shadow::phi | R4a+ sp5 slice 4
+- [ ] borrow | sp5 slice 3 sparse-work still quadratic on nloops3 (14.65: n nested heads x n - j phis; chain / breaks fixed, D159; slice 4 dynamic collapse no gain -> static versions) | src/borrow_sparse.hpp Shadow::phi | R4a+ sp5 slice 5
+- [ ] borrow | sp5 slice 4 non-head phi own-among-operands now grows subs (defensive; no program found that reaches it, no test) | src/borrow_sparse.hpp:420 Shadow::phi | HX1
 - [ ] borrow | sp5 slice 3 copy hint only on whole-local `x = y` assign (not `var x = y`, arm binds, field copies, call returns) -> those stay base regions | src/borrowing.cpp copy_source | R4a+ sp6
 - [ ] borrow | sp5 slice 3 references crosschecked only at block entries after the fixpoint (per-step = non-reference facts); stale dead / erased versions trusted via liveness, no test of a dead-then-redef-by-field path | src/borrow_sparse.hpp verify / finish | HX1
 - [ ] borrow | sp5 slice 3 no slow corpora / full ctest / libFuzzer run with the crosscheck (fast tier only) | tests/borrow_diff.py | HX1
