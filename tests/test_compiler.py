@@ -1927,6 +1927,23 @@ class CompilerTests(unittest.TestCase):
             self.native(prefix+"fn main(){let a=Pair{first:overflow(255),second:zero(0)};}",panic="P0001",mode=mode)
             self.native("module checked_field; struct Box{n:u8;} fn main(){var p=Box{n:255};p.n+=1;}",panic="P0001",mode=mode)
 
+    def test_diagnostics_spell_item_paths_with_colons(self):
+        # D266: diagnostics name items the way source does (`data::Value`, `app::Mine`), text + JSON;
+        # field accesses (`v.secret`) and module-free dotted text keep their dots.
+        dependency="module data; pub struct Value{pub n:i32; secret:i32;} pub fn make(n:i32):Value{return {n:n,secret:20};} struct Hidden{x:i32;}"
+        source=self.module_fixture({"main.cx":"module app; fn main(){}","data.cx":dependency})
+        for body,message in [
+            ('fn main(){let v:i32=d::make(1);}',"expected i32, found data::Value"),
+            ('struct Mine{m:i32;} fn main(){let q:Mine=1;}',"expected app::Mine, found i32"),
+            ('fn main(){let v=d::Hidden{x:1};}',"type 'd::Hidden' is private to module data"),
+        ]:
+            with self.subTest(body=body):
+                source.write_text("module app; import data as d; "+body)
+                data=self.envelope(self.invoke("check",source,"--format","json"))
+                self.assertEqual(data["diagnostics"][0]["message"],message)
+                text=self.invoke("check",source)
+                self.assertIn(": "+message+"\n",text.stderr)
+
     def test_struct_modules_and_privacy(self):
         dependency="module data; pub struct Value{pub n:i32; secret:i32;} pub fn make(n:i32):Value{return {n:n,secret:20};} pub fn sum(v:Value):i32{return v.n+v.secret;} struct Hidden{x:i32;}"
         source=self.module_fixture({"main.cx":'module app; import data as d; fn main():i32{var v:d::Value=d::make(20); v.n+=2; return d::sum(v);}',"data.cx":dependency})

@@ -1061,6 +1061,12 @@ Program load_program(Source& entry, Module module, const std::filesystem::path& 
 void select_target(Source& source, Module& module, const TargetDescription& target,
                    std::vector<Span>& inactive_spans);
 void check(Program& program, bool executable);
+// D266: respells the item paths in root's diagnostics from `start` on (messages + notes) the way
+// source writes them: `lib.Point` -> `lib::Point`, `p_<id>.a.b.Item.method` ->
+// `p_<id>::a::b::Item.method` (user_text then spells the identity), an import alias `d.Value` ->
+// `d::Value`, a bare dotted module `a.b` -> `a::b`. Only dotted runs whose prefix is an item (or
+// module, or alias) of `program` change; field accesses and file names stay as written.
+void spell_item_paths(const Program& program, Source& root, size_t start);
 // Editor root recheck (editor-tooling-r3.md D241). forget_root_checking drops what checking
 // units[0] added to the program's shared state (its nominal types, the result shapes only it
 // resolved, its result budget share, the memos) and never reads units[0]->source; it can run

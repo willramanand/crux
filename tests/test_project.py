@@ -351,9 +351,9 @@ class ProjectTests(unittest.TestCase):
         library=self.new('spell-lib',True)
         self.invoke('add','dep','--path',library,'--manifest-path',app/'crux.toml','--offline')
         (library/'src/lib.cx').write_text('module lib; pub struct Point{pub x:i32;} pub fn origin():Point{return Point{x:0};} struct Hidden{h:i32;}')
-        cases=(('let p:i32=dep::origin();','expected i32, found spell-lib::lib.Point'),
-               ('let p:dep::Hidden=dep::origin();',"type 'dep.Hidden' is private to module spell-lib::lib"),
-               ('let q:Mine=1;','expected main.Mine, found i32'))
+        cases=(('let p:i32=dep::origin();','expected i32, found spell-lib::lib::Point'),
+               ('let p:dep::Hidden=dep::origin();',"type 'dep::Hidden' is private to module spell-lib::lib"),
+               ('let q:Mine=1;','expected main::Mine, found i32'))
         for body,message in cases:
             with self.subTest(body=body):
                 (app/'src/main.cx').write_text('module main; import dep; struct Mine{m:i32;} fn main():i32{'+body+' return 0;}')

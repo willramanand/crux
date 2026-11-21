@@ -1059,8 +1059,8 @@ class LspTests(unittest.TestCase):
                                                                     'position':position(edited,offset,False)}))
         self.assertEqual(signature['signatures'][0]['label'],'pub fn take(at: vortex-common::lib::Point, n: i32): i32')
         # Diagnostics naming a dependency type and a type of the document's own package.
-        for fragment,message in (('let bad: i32 = vortex_common::origin();|','expected i32, found vortex-common::lib.Point'),
-                                 ('let bad: Mine = 1;|','expected main.Mine, found i32')):
+        for fragment,message in (('let bad: i32 = vortex_common::origin();|','expected i32, found vortex-common::lib::Point'),
+                                 ('let bad: Mine = 1;|','expected main::Mine, found i32')):
             with self.subTest(diagnostic=fragment):
                 edit(fragment)
                 published=clean(client.diagnostics(main,version))
@@ -1151,7 +1151,7 @@ class LspTests(unittest.TestCase):
         client.notify('textDocument/didChange',{'textDocument':{'uri':uri(extra),'version':2},
                                                 'contentChanges':[{'text':broken}]})
         published=client.diagnostics(extra,2)
-        self.assertEqual([d['message'] for d in published['diagnostics']],['expected i32, found lib.Point'])
+        self.assertEqual([d['message'] for d in published['diagnostics']],['expected i32, found lib::Point'])
         app_keeps_dependency_prefix('after the dependency module edit')
         self.assertEqual(client.stop(),0)
 

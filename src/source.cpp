@@ -158,12 +158,13 @@ std::string user_text(std::string_view text) {
         }
         const auto& [spelling, end] = *found;
         result.append(text.substr(copied, at - copied));
-        const bool dotted = end < text.size() && text[end] == '.';
+        const bool colons = text.compare(end, 2, "::") == 0;
+        const bool dotted = colons || (end < text.size() && text[end] == '.');
         if (!(spelling.entry && dotted)) {
             result += spelling.label;
             result += dotted ? "::" : "";
         }
-        copied = dotted ? end + 1 : end;
+        copied = dotted ? end + (colons ? 2 : 1) : end;
         at = copied - 1;
     }
     if (copied == 0) {

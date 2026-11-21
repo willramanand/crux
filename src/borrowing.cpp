@@ -3757,9 +3757,11 @@ void check_borrows(Program& program, uint64_t& work, bool root_only) {
         program.borrows_checked = true;
     } catch (const Stop&) {
         merge_diagnostics(entry, entry_start, starts);
+        spell_item_paths(program, entry, entry_start);
         throw;
     }
     merge_diagnostics(entry, entry_start, starts);
+    spell_item_paths(program, entry, entry_start);
     if (entry.diagnostics.size() > entry_start) {
         throw Stop{};
     }

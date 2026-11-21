@@ -383,7 +383,13 @@ Json Server::code_actions(Document& document, const Json& params) {
                 continue;
             }
             for (const auto& unit : analysis->program->units) {
-                if (unit->module.name != module) {
+                // The message spells the module with `::` (D277): `p_<id>::a::b` for `p_<id>.a.b`.
+                auto spelled = unit->module.name;
+                for (size_t dot = spelled.find('.'); dot != std::string::npos;
+                     dot = spelled.find('.', dot + 2)) {
+                    spelled.replace(dot, 1, "::");
+                }
+                if (unit->module.name != module && spelled != module) {
                     continue;
                 }
                 std::optional<Span> declaration;

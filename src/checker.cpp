@@ -6,6 +6,7 @@
 #include <charconv>
 #include <cmath>
 #include <limits>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -3918,6 +3919,126 @@ class Phases {
 };
 } // namespace
 namespace {
+bool path_char(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+}
+struct ItemPaths {
+    std::unordered_set<std::string> items, modules, aliases;
+    explicit ItemPaths(const Program& program) {
+        if (program.structures) {
+            for (const auto& [name, _] : *program.structures) {
+                items.insert(name);
+            }
+        }
+        if (program.enumerations) {
+            for (const auto& [name, _] : *program.enumerations) {
+                items.insert(name);
+            }
+        }
+        for (const auto& unit : program.units) {
+            const auto& module = unit->module;
+            modules.insert(module.name);
+            auto add = [&](const std::string& name) { items.insert(module.name + '.' + name); };
+            for (const auto& function : module.functions) {
+                add(function.name);
+            }
+            for (const auto& constant : module.constants) {
+                add(constant.name);
+            }
+            for (const auto& alias : module.aliases) {
+                add(alias.name);
+            }
+            for (const auto& import : module.imports) {
+                if (!import.alias.empty()) {
+                    aliases.insert(import.alias);
+                }
+            }
+        }
+    }
+    // `run` = `seg(.seg)+`: how many leading dots become `::` (0 = leave it).
+    size_t qualifier_dots(std::string_view run) const {
+        std::vector<size_t> dots;
+        for (size_t i = 0; i < run.size(); ++i) {
+            if (run[i] == '.') {
+                dots.push_back(i);
+            }
+        }
+        for (size_t k = 0; k < dots.size(); ++k) { // shortest item prefix: `main.Point`.create
+            const auto prefix =
+                std::string(run.substr(0, k + 1 < dots.size() ? dots[k + 1] : run.size()));
+            if (items.contains(prefix)) {
+                return k + 1;
+            }
+        }
+        if (modules.contains(std::string(run))) {
+            return dots.size();
+        }
+        if (aliases.contains(std::string(run.substr(0, dots[0])))) {
+            return 1;
+        }
+        return 0;
+    }
+    std::string respell(const std::string& text) const {
+        std::string out;
+        size_t copied = 0;
+        for (size_t at = 0; at < text.size();) {
+            if (!path_char(text[at]) ||
+                (at > 0 && (path_char(text[at - 1]) || text[at - 1] == '.' || text[at - 1] == '/' ||
+                            text[at - 1] == '\\'))) {
+                ++at;
+                continue;
+            }
+            auto end = at;
+            bool dotted = false;
+            while (end < text.size()) {
+                while (end < text.size() && path_char(text[end])) {
+                    ++end;
+                }
+                if (end + 1 < text.size() && text[end] == '.' && path_char(text[end + 1])) {
+                    dotted = true;
+                    ++end;
+                    continue;
+                }
+                break;
+            }
+            if (dotted) {
+                if (auto dots = qualifier_dots(std::string_view(text).substr(at, end - at))) {
+                    out.append(text, copied, at - copied);
+                    for (auto i = at; i < end; ++i) {
+                        if (text[i] == '.' && dots > 0) {
+                            out += "::";
+                            --dots;
+                        } else {
+                            out += text[i];
+                        }
+                    }
+                    copied = end;
+                }
+            }
+            at = end;
+        }
+        if (copied == 0) {
+            return text;
+        }
+        out.append(text, copied);
+        return out;
+    }
+};
+} // namespace
+void spell_item_paths(const Program& program, Source& root, size_t start) {
+    if (start >= root.diagnostics.size()) {
+        return;
+    }
+    const ItemPaths paths(program);
+    for (auto i = start; i < root.diagnostics.size(); ++i) {
+        auto& diagnostic = root.diagnostics[i];
+        diagnostic.message = paths.respell(diagnostic.message);
+        for (auto& [where, note] : diagnostic.related) {
+            note = paths.respell(note);
+        }
+    }
+}
+namespace {
 void run_phases(Program& program, bool executable, bool root_only) {
     // Every unit keeps checking after an error (D201); its diagnostics reach the entry source
     // once, in report order, so the first is the one a stop-at-first checker would report (D202).
@@ -3961,9 +4082,11 @@ void run_phases(Program& program, bool executable, bool root_only) {
         program.phases_complete = true;
     } catch (const Stop&) {
         merge_diagnostics(root, root_start, starts);
+        spell_item_paths(program, root, root_start);
         throw;
     }
     merge_diagnostics(root, root_start, starts);
+    spell_item_paths(program, root, root_start);
     if (root.diagnostics.size() > root_start) {
         throw Stop{};
     }
