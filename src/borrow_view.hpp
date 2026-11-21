@@ -103,7 +103,7 @@ template <class Traits> class Dense {
         held_.push_back(std::move(held));
     }
     template <class It> void append_held(It first, It last) {
-        held_.insert(held_.end(), first, last);
+        held_.insert(held_.end(), std::move(first), std::move(last));
     }
     void truncate_held(size_t size) {
         held_.resize(size);
@@ -143,7 +143,7 @@ template <class Traits> class Dense {
         touched_.push_back(id);
     }
     template <class It> void touch_all(It first, It last) {
-        touched_.insert(touched_.end(), first, last);
+        touched_.insert(touched_.end(), std::move(first), std::move(last));
     }
     void clear_touched() {
         touched_.clear();

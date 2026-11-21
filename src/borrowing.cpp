@@ -917,7 +917,7 @@ class MayDefs {
         if (slot == slots.end() || !counted.insert(&st).second) {
             return 0;
         }
-        return symbols[find(slot->second)];
+        return symbols[find(static_cast<uint32_t>(slot->second))];
     }
     // Whether `id` lies in storage reachable through the references of the named symbols.
     bool reaches(const std::vector<int>& named, int id) {
@@ -3092,20 +3092,20 @@ class BorrowChecker {
             st.expr->symbol == st.place->symbol) {
             return std::nullopt;
         }
-        const Local* source = state.local(st.expr->symbol);
-        if (!source) {
+        const Local* from = state.local(st.expr->symbol);
+        if (!from) {
             return std::nullopt;
         }
         borrow_sparse::snapshot(st.expr->symbol);
-        return source->value.references.eager();
+        return from->value.references.eager();
     }
     void copy_hint(const State& state, int id, const Stmt& st,
-                   const std::optional<LoanSet>& source) const {
-        if (!source || !state.reachable()) {
+                   const std::optional<LoanSet>& copied) const {
+        if (!copied || !state.reachable()) {
             return;
         }
         if (const Local* target = state.local(id);
-            target && target->value.references.eager() == *source) {
+            target && target->value.references.eager() == *copied) {
             borrow_sparse::copied(id, st.expr->symbol);
         }
     }
@@ -3120,7 +3120,8 @@ class BorrowChecker {
             }
             uint32_t point = borrow_ssa::none;
             for (const auto& step : graph.blocks[at].steps) {
-                if ((point = record_point(step)) != borrow_ssa::none) {
+                point = record_point(step);
+                if (point != borrow_ssa::none) {
                     break;
                 }
             }
@@ -3141,8 +3142,8 @@ class BorrowChecker {
         }
         const auto& log = shadow->written;
         for (size_t i = mark; i < log.size(); ++i) {
-            const auto [id, source] = log[i];
-            if (source == -2 || source == -3 ||
+            const auto [id, origin] = log[i];
+            if (origin == -2 || origin == -3 ||
                 std::find(named.begin(), named.end(), id) != named.end()) {
                 continue;
             }

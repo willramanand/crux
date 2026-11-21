@@ -391,7 +391,7 @@ template <class State, class Ops> class Shadow {
             }
             add(fact->region);
         }
-        const Leaf old = previous.leaf(id);
+        Leaf old = previous.leaf(id);
         if (keep && old) {
             if (rest) {
                 Local joined = old->rest;
@@ -426,7 +426,7 @@ template <class State, class Ops> class Shadow {
                 }
                 region = own;
             } else if (regions.size() > 1) {
-                own->subs = regions;
+                own->subs = std::move(regions);
                 region = own;
             } else {
                 region = regions.empty() ? nullptr : regions[0];
