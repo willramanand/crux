@@ -165,6 +165,15 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
     such params and dereferences the copy as a pointer. Alt: pass by pointer like MSVC + deref expr.
 - D505 (4 carry): `cruxc check --debug=lines|full` is E0005 (check emits no code); crux never
     forwards a manifest debug level to check. Alt: accept and ignore it.
+- D506 (4): after the D298 flip, measuring scripts pin `--debug=none`: perf_gate.py counters,
+    incremental_fuzz.py exe digests, benchmark_builds.py rows (only for a crux whose help lists
+    `--debug[=`, so pre-H1.3a baselines run unchanged; a `--crux-arg=--debug=..` wins). Debug rows
+    = `benchmark_builds.py --debug none,full`. Alt: re-record counters + baselines at full.
+- D507 (4): Windows full rebuilds are not byte-identical (named cause, SH17 miss): lld writes the
+    link command line + PDB path into the PDB (S_ENVBLOCK), and cruxc's staged exe / PDB names are
+    unique per process (`.<stem>.crux-staged-<pid>-<n>`), so the PDB differs, and with `/Brepro`
+    the exe's PDB GUID + timestamps (20 bytes) follow it. ELF (Linux) is identical (H1.3a test).
+    Fix (debt): deterministic staged names under the output lock. Alt: post-link patch the PDB.
 
 ## File map
 - New: `src/codegen/debug_info.{hpp,cpp}` (DIBuilder wrapper, type cache per CGU), `runtime/debug/crux.natvis`,
@@ -329,7 +338,12 @@ Opus `builder`: 1, 2, 3, 5, 6, 7; Sonnet: 4. Reviewer high: 1, 2, 5, 6, 7; mediu
   covers DWARF `char` (i8 on Linux, as 7b7cef2 for lldb). crux check never forwards a manifest
   debug level (D505). Nested optional DI name recurses: `Optional<Optional<i32>>`
   (`debug-info-names`, tests/debugger/nested.cx). Budgets (A/B table) = slice 2.
-- 4: A/B table. 5: captured link lines. 6: CFI measurement (D86), audit link.
+- 4 slice 2 (`h1-4b-budgets`): `benchmark_builds.py --debug BASE,CANDIDATE`; Win 100k CPU A/B full vs none:
+  O0 one-body 1.08x, cold 1.04x, link 1.08x; O2 one-body / cold 1.24x (PERFORMANCE.md "H1"). D298 flipped
+  (dev full, release none), D506 scripts pin none, D507 Win full rebuild not byte-identical (named cause).
+  Review carries: `cruxc check --debug=lines|full` E0005 test; natvis `{err,en}` kept (cdb ignores `,en`
+  on int / struct payloads: G11 `results.cx`); D504 param display = debt (needs by-pointer ABI).
+- 5: captured link lines. 6: CFI measurement (D86), audit link.
 
 ## Feasibility audit (H1.0)
 Verified 2026-11-21 against real files, not docs: headers `C:\repos\llvm-cairn-23\llvm\include\llvm-c` (HEAD

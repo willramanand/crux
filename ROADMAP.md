@@ -217,12 +217,14 @@ Why here: every later lowering feature ships its debug info from day one (rule a
       - [x] H1.3b `crux.natvis` + LLDB / GDB formatters
         (done: natvis per link in the PDB (D500), `Optional<T>` names (D501), lldb Win + Linux; gdb / cdb
         formatter cases written, unrun until installed (G11, D290); `own T` = plain pointer (D502))
-- [ ] H1.4 [S] Budgets (SH17): `benchmark_builds.py` debug rows (cold, one-body edit, link), byte-identical
+- [x] H1.4 [S] Budgets (SH17): `benchmark_builds.py` debug rows (cold, one-body edit, link), byte-identical
       rebuild with debug, perf-gate counters. Check: A/B in `docs/PERFORMANCE.md` "H1"; met or named cause
       - [x] H1.4 slice 1 carries: G11 cdb green (D503 no CodeView columns, D504 aggregate params as
         locals, natvis `{err,en}`), gdb ByteInt `char`, check never gets a manifest debug level (D505),
         nested `Optional<Optional<T>>`; WSL gdb + lldb debugger tests green
-      - [ ] H1.4 slice 2: budgets (`benchmark_builds.py --debug none,full`, A/B, byte-identical, D298 flip)
+      - [x] H1.4 slice 2: budgets (`benchmark_builds.py --debug none,full`, A/B, byte-identical, D298 flip)
+        (done: Win O0 one-body 1.08x, cold 1.04x; D298 dev = full, D506; Win rebuild not identical D507 and
+        Linux A/B -> debt)
 - [ ] H1.5 [O] Sanitizers: `--sanitize=address|fuzzer` for Crux programs + runtime variant, `crux fuzz`.
       Check: planted overflow (C twin writing into a Crux array) reported with Crux source line; fuzzer finds a
       planted bug in a Crux function; Win + Linux

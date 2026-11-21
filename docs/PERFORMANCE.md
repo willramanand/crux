@@ -463,6 +463,26 @@ quiet and 16 ms under load. Load = 32 Python spin processes (steady). Same defau
   `--lease --wait-idle 25`; the Windows parts stay lease-free. The lease keeps other lanes off the host while the
   Linux part runs. Until a Linux method holds under load, a Linux verdict taken without the lease is not trusted.
 
+## H1: debug info budgets (H1.4, 2026-11-21)
+
+SH17 budgets for `--debug=full` against `--debug=none` of the same Release binary (0.3.19-prototype, commit
+6005ef7), Windows, 100k, paired interleaved, 5 samples, `--clock cpu` (median of per-pair CPU ratios; host
+shared with other lanes, 2 O2 link-only samples contended). Result JSON
+`benchmarks/performance/2026-11-21/windows-h1-debug.json`.
+
+| 100k | link-only | one-body | cold | wall one-body none -> full |
+| --- | --- | --- | --- | --- |
+| O0 | 1.08x | 1.08x (budget 1.3x) | 1.04x (budget 1.5x) | 819 -> 881 ms |
+| O2 | 1.04x | 1.24x | 1.24x | 17537 -> 21658 ms |
+
+- Budgets met (dev = O0); D298 flipped: dev builds default to `full`, release to `none`. Measuring scripts pin
+  `--debug=none` (D506), so earlier rows / counters stay comparable.
+- Byte-identical full rebuild: ELF yes (H1.3a test); Windows no, named cause D507 (staged pid-unique exe / PDB
+  names in the PDB env block -> PDB GUID). Linux A/B + D288 type units: not measured yet (debt).
+- Command: `python scripts/benchmark_builds.py --crux build-release/crux.exe --debug none,full --clock cpu
+  --tools crux --sizes 100k --opts O0,O2 --scenarios one-body,cold,link-only --samples 5 --wait-idle 30
+  --max-wait 120 --work C:\repos\tmp\h14b` (this run spelled `--debug` as the two `--*-crux-arg` flags).
+
 ## Reproduce
 
 After building the host compiler with `scripts/build.ps1 -Configuration Release` or `bash scripts/build-linux.sh Release`:

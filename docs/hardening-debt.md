@@ -51,6 +51,10 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] debug | D504 aggregate params show under cdb locals, not `kP` / `dv /i` args: clang-cl marks them params only because MSVC passes them by pointer (indirect S_REGREL + param flag); Crux passes by value + spills a copy, so matching = D504 Alt (by-pointer ABI), not cheap | src/codegen/llvm_sink.cpp debug_variable | H1.4b
 - [ ] debug | cdb `bp results.cx:26` (a `total += match` line) "Ambiguous symbol" (3 addresses, match arms); `bp :35` (`return total;` after the matches) unresolved -> one stmt record per line beyond D503 | src/codegen/llvm_sink.cpp location, tests/debugger/results.cx | H1.4b
 - [ ] debug | Result int / struct err payload formatter cases cdb only (lldb + gdb not added) | tests/test_debugger.py formatter_cases | H1.4b
+- [ ] debug | D507 Windows `--debug=full` rebuild not byte-identical (staged pid-unique exe / PDB names in the PDB env block -> GUID): deterministic staged names under the output lock + a repro test | src/main.cpp staged_output / staged_pdb | H1.4b
+- [ ] debug | H1.4 A/B Windows only: Linux WSL ext4 none vs full rows + D288 type-units on/off unmeasured | scripts/benchmark_builds.py --debug | H1.4b (-> H1.7 G4)
+- [ ] debug | no perf-gate counter row at debug full (counters pinned none, D506) | scripts/perf_gate.py | H1.4b
+- [ ] debug | benchmark_project.py (+ other `crux build` callers outside perf_gate / incremental_fuzz / benchmark_builds) now build dev at full (D298) | scripts/benchmark_project.py:71 | H1.4b
 - [ ] debug | no CodeView test that each line has one line record (only cdb bp proves it); DWARF keeps columns | src/codegen/llvm_sink.cpp location | H1.4
 
 ## Review carries
