@@ -3714,7 +3714,7 @@ fn main():i32{
         # `c as u32` is the scalar itself: no zext / trunc / bitcast, the argument is returned.
         for ir in self.generated_ir("module chars_ir; fn code(c: char): u32 { return c as u32; }"
                                     "fn main(): i32 { return code('*') as i32; }"):
-            body = re.search(r"define [^\n]*\$code\(i32 %arg0\) \{\n(.*?)\n\}", ir, re.S)
+            body = re.search(r"define [^\n]*\$code\(i32 %arg0\)[^\n]*\{\n(.*?)\n\}", ir, re.S)
             self.assertIsNotNone(body, ir)
             self.assertNotRegex(body.group(1), r"zext|sext|trunc|bitcast|icmp|call")
             self.assertIn("ret i32", body.group(1))
@@ -3928,7 +3928,7 @@ fn main():i32{
             abc = r'private unnamed_addr constant \[4 x i8\] c"\\61\\62\\63\\00"'
             self.assertEqual(len(re.findall(abc, ir)), 1, ir)
             self.assertRegex(ir, r'private unnamed_addr constant \[3 x i8\] c"\\64\\65\\00"')
-            body = re.search(r"define [^\n]*\$main\(\) \{\n(.*?)\n\}", ir, re.S)
+            body = re.search(r"define [^\n]*\$main\(\)[^\n]*\{\n(.*?)\n\}", ir, re.S)
             self.assertIsNotNone(body, ir)
             self.assertRegex(body.group(1), r"insertvalue \{ ptr, i64 \} [^\n]*, i64 3, 1")
             self.assertNotIn("crux_allocate", body.group(1))
@@ -3936,7 +3936,7 @@ fn main():i32{
     def test_match_value_switch_ir(self):
         # Literal arms (more than switch_chain_limit = 4) -> one `switch`; the range -> sub + ule.
         for ir in self.generated_ir(self.MATCH_VALUE_PROGRAM):
-            body = re.search(r"define [^\n]*\$digit\(i8 %arg0\) \{\n(.*?)\n\}", ir, re.S)
+            body = re.search(r"define [^\n]*\$digit\(i8 %arg0\)[^\n]*\{\n(.*?)\n\}", ir, re.S)
             self.assertIsNotNone(body, ir)
             self.assertRegex(body.group(1), r"switch i8 ")
             self.assertRegex(body.group(1), r"icmp ule i8 ")
