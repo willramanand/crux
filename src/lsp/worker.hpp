@@ -2,7 +2,7 @@
 // The analysis worker (editor-tooling-r3.md D212): one thread on the frontend stack runs every
 // analysis. The main thread owns documents and output, hands the worker an immutable job and
 // gets an immutable Analysis back; nothing else is shared between the two.
-#include "documents.hpp"
+#include "workspace.hpp"
 
 namespace crux::lsp {
 // Everything one analysis reads, copied or shared immutably at submission.
@@ -19,10 +19,14 @@ struct AnalysisJob {
     std::shared_ptr<Analysis> base;
     // Set by the main thread to stop the job at its next declaration boundary.
     std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false);
+    // Set: a workspace index build (R3c.3) instead of a document analysis; the fields above
+    // but `ticket` and `cancel` are unused then.
+    std::shared_ptr<const WorkspaceJob> workspace;
 };
 struct AnalysisDone {
     uint64_t ticket = 0;
-    std::shared_ptr<Analysis> analysis; // null when cancelled or failed
+    std::shared_ptr<Analysis> analysis;        // null when cancelled or failed
+    std::shared_ptr<WorkspaceIndex> workspace; // a finished workspace build
     bool cancelled = false;
     std::string error; // an exception escaped the analysis
 };

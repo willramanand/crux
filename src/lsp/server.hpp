@@ -41,6 +41,10 @@ class Server {
         int64_t truncated_responses = 0;
         int64_t probe_analyses = 0; // completion re-analyses with the probe identifier (D207)
         int64_t probe_hits = 0;     // completions whose probe the checker recorded
+        // Workspace index (R3c.3): finished / cancelled builds, and of the latest finished one
+        // the programs built and files indexed.
+        int64_t workspace_builds = 0, cancelled_workspace_builds = 0;
+        int64_t workspace_programs = 0, workspace_files = 0;
         std::map<std::string, int64_t> requests; // served by method (table methods only)
     } stats;
 
@@ -75,6 +79,7 @@ class Server {
         bool probing = false;    // a completion / signature probe for the request being served
         bool background = false; // a dependent restaled by another document, not an own edit
         std::shared_ptr<std::atomic<bool>> cancel;
+        bool workspace = false; // a workspace build; `generation` = workspace_generation then
     };
     std::optional<InFlight> in_flight;
     uint64_t tickets = 0, generations = 0;
@@ -95,6 +100,25 @@ class Server {
     std::shared_ptr<Analysis> probe(const Document& document, std::string text);
     Document* next_stale(std::chrono::steady_clock::time_point now,
                          std::optional<std::chrono::steady_clock::time_point>& deadline);
+    // ----- workspace index (R3c.3, D245-D249) -----
+    std::vector<fs::path> folders; // normalized workspace folders, at most max_workspace_folders
+    std::shared_ptr<const WorkspaceIndex> workspace; // latest finished build
+    // Bumped by every change a build reads (document text, disk events, target, folders); a
+    // build serves only its own generation with the open versions it read (D246).
+    uint64_t workspace_generation = 1;
+    uint64_t workspace_failed = 0; // the generation whose build failed (not retried)
+    std::chrono::steady_clock::time_point workspace_ready_at{};
+    void workspace_changed();
+    bool workspace_fresh() const;
+    void submit_workspace(bool background);
+    std::shared_ptr<const WorkspaceIndex> current_workspace();
+    bool workspace_due(std::chrono::steady_clock::time_point now,
+                       std::optional<std::chrono::steady_clock::time_point>& deadline) const;
+    void set_folders(const Json& params);
+    void did_change_workspace_folders(const Json& params);
+    Json references(Document& document, const Json& params);
+    Json document_highlight(Document& document, const Json& params);
+    Json workspace_symbols(const Json& params);
     // ----- diagnostics -----
     const std::string* unit_text(const Analysis& analysis, const std::string& file) const;
     Json location(const Analysis& analysis, const Location& where) const;

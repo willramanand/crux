@@ -111,9 +111,11 @@ class Client:
     def published(self):
         return [m for m in self.seen if m.get('method')=='textDocument/publishDiagnostics']
 
-    def initialize(self,encodings=None,options=None):
+    def initialize(self,encodings=None,options=None,folders=None):
         capabilities={'general':{'positionEncodings':encodings}} if encodings is not None else {}
         params={'processId':None,'rootUri':None,'capabilities':capabilities}
+        if folders is not None:
+            params['workspaceFolders']=[{'uri':uri(f),'name':Path(f).name} for f in folders]
         if options is not None: params['initializationOptions']=options
         result=self.result('initialize',params)
         self.notify('initialized',{})
@@ -208,12 +210,15 @@ class LspTests(unittest.TestCase):
         self.assertEqual(capabilities['textDocumentSync']['change'],2)
         for name in ('hoverProvider','definitionProvider','documentSymbolProvider','completionProvider',
                      'documentFormattingProvider','documentRangeFormattingProvider','signatureHelpProvider',
-                     'foldingRangeProvider','selectionRangeProvider'):
+                     'foldingRangeProvider','selectionRangeProvider','referencesProvider',
+                     'documentHighlightProvider','workspaceSymbolProvider'):
             self.assertTrue(capabilities[name],name)
         self.assertEqual(capabilities['signatureHelpProvider'],
                          {'triggerCharacters':['(',','],'retriggerCharacters':[',']})
+        self.assertEqual(capabilities['workspace'],
+                         {'workspaceFolders':{'supported':True,'changeNotifications':True}})
         self.assertEqual(client.request('initialize',{'capabilities':{}})['error']['code'],-32600)
-        self.assertEqual(client.request('workspace/symbol',{'query':''})['error']['code'],-32601)
+        self.assertEqual(client.request('textDocument/codeLens',{})['error']['code'],-32601)
         client.notify('crux/unknownNotification',{})
         client.notify('$/setTrace',{'value':'off'})
         self.assertIsNone(client.result('shutdown',None))
@@ -2193,6 +2198,206 @@ class LspTests(unittest.TestCase):
         plain=self.client()
         plain.alive()
         self.assertNotIn('client/registerCapability',[m.get('method') for m in plain.seen])
+        self.assertEqual(client.stop(),0)
+        self.assertEqual(plain.stop(),0)
+
+    # ----- workspace index: references, documentHighlight, workspace/symbol (R3c.3, D245-D249) -----
+    def sites(self,locations):
+        """References / highlights as a set of (file key, line, character, end character)."""
+        return {(uri_key(l['uri']) if 'uri' in l else None,l['range']['start']['line'],
+                 l['range']['start']['character'],l['range']['end']['character']) for l in locations or []}
+
+    def at(self,path,text,needle,occurrence=0,delta=0):
+        """(file key, line, character, end) of the `occurrence`th `needle` in `text`."""
+        index=-1
+        for _ in range(occurrence+1): index=text.index(needle,index+1)
+        index+=delta
+        start=position(text,index,False)
+        name=needle[delta:] if delta else needle
+        word=name.split('(')[0].split(';')[0].split(' ')[0].split(':')[0].split('.')[0]
+        return (uri_key(uri(path)),start['line'],start['character'],start['character']+len(word))
+
+    def references(self,client,path,text,needle,occurrence=0,declaration=True,delta=0):
+        index=-1
+        for _ in range(occurrence+1): index=text.index(needle,index+1)
+        return client.result('textDocument/references',{
+            'textDocument':{'uri':uri(path)},'position':position(text,index+delta,False),
+            'context':{'includeDeclaration':declaration}})
+
+    def packages(self):
+        """app (main + helper) depends on the `shared` library under one workspace folder."""
+        app=self.root/'app'; library=self.root/'shared'
+        for path,kind in ((app,[]),(library,['--lib'])):
+            subprocess.run([str(TOOL),'new',str(path),*kind],check=True,capture_output=True,timeout=60)
+        subprocess.run([str(TOOL),'add','shared','--path',str(library),'--manifest-path',
+                        str(app/'crux.toml'),'--offline'],check=True,capture_output=True,timeout=60)
+        files={
+            library/'src/lib.cx':'module lib;\n\npub fn answer(): i32 {\n    return helper();\n}\n'
+                                 'fn helper(): i32 {\n    return 42;\n}\n',
+            app/'src/helper.cx':'module helper;\nimport shared::answer as reply;\n\n'
+                                'pub fn twice(): i32 {\n    return reply() * 2;\n}\n'
+                                'fn helper(): i32 {\n    return 1;\n}\n',
+            app/'src/main.cx':'module main;\nimport shared;\nimport helper;\n\n'
+                              'fn main(): i32 {\n    return helper::twice() + shared::answer();\n}\n',
+        }
+        for path,text in files.items(): path.write_text(text)
+        return app,library,files
+
+    def test_references_cross_packages_with_alias_identities(self):
+        app,library,files=self.packages()
+        lib=library/'src/lib.cx'; helper=app/'src/helper.cx'; main=app/'src/main.cx'
+        client=self.client(folders=[self.root],options={'crux':{'testing':True}})
+        client.open(lib,files[lib])
+        self.assertEqual(client.diagnostics(lib)['diagnostics'],[])
+        # Only lib is open: its uses in app's modules come from the workspace index.
+        got=self.sites(self.references(client,lib,files[lib],'answer'))
+        expected={self.at(lib,files[lib],'answer'),
+                  self.at(helper,files[helper],'answer'),            # the import path segment
+                  self.at(helper,files[helper],'reply'),             # the alias binding
+                  self.at(helper,files[helper],'reply',1),           # a use through the alias
+                  self.at(main,files[main],'answer')}
+        self.assertEqual(got,expected)
+        without=self.sites(self.references(client,lib,files[lib],'answer',declaration=False))
+        self.assertEqual(without,expected-{self.at(lib,files[lib],'answer')})
+        # The same identity from a use site through the alias, in another package's document.
+        client.open(helper,files[helper])
+        self.assertEqual(client.diagnostics(helper)['diagnostics'],[])
+        self.assertEqual(self.sites(self.references(client,helper,files[helper],'reply',1)),expected)
+        # Privacy: the two private `helper` functions are distinct declarations.
+        self.assertEqual(self.sites(self.references(client,lib,files[lib],'helper')),
+                         {self.at(lib,files[lib],'helper'),self.at(lib,files[lib],'helper',1)})
+        self.assertEqual(self.sites(self.references(client,helper,files[helper],'fn helper',delta=3)),
+                         {self.at(helper,files[helper],'helper',1)})
+        stats=client.result('crux/stats',{})
+        self.assertGreaterEqual(stats['workspace_programs'],2,stats)
+        self.assertTrue(stats['workspace_fresh'],stats)
+        self.assertEqual(client.stop(),0)
+
+    def test_workspace_symbols_match_rank_and_bound_the_query(self):
+        app,library,files=self.packages()
+        self.write('loose/tools.cx','module tools;\npub struct Answerer { value: i32; }\n'
+                                    'pub enum Mode { Answering, Idle }\n')
+        self.write('.hidden/secret.cx','module secret;\npub fn answer_hidden(): i32 { return 0; }\n')
+        self.write('loose/broken.cx','module broken;\nfn answer_broken( {\n')
+        client=self.client(folders=[self.root],options={'crux':{'testing':True}})
+        result=client.result('workspace/symbol',{'query':'answer'})
+        names=[(s['name'],s['containerName'],s['kind']) for s in result]
+        # exact first, then prefix (by name), then substring; containers name the module.
+        self.assertEqual(names[0],('answer','lib',12),names)
+        self.assertEqual(names[1:3],[('Answerer','tools',23),('Answering','tools::Mode',22)],names)
+        self.assertNotIn('answer_hidden',[n for n,_,_ in names])   # hidden directory
+        self.assertNotIn('answer_broken',[n for n,_,_ in names])   # did not parse
+        location=result[0]['location']
+        self.assertEqual(uri_key(location['uri']),uri_key(uri(library/'src/lib.cx')))
+        self.assertEqual(location['range']['start'],{'line':2,'character':7})
+        helpers=client.result('workspace/symbol',{'query':'HELPER'})
+        self.assertEqual(sorted((s['name'],s['containerName']) for s in helpers),
+                         [('helper','helper'),('helper','lib')])
+        self.assertEqual([s['name'] for s in client.result('workspace/symbol',{'query':'twc'})],['twice'])
+        for bad in ({'query':'x'*257},{'query':3},{}):
+            response=client.request('workspace/symbol',bad)
+            self.assertEqual(response['error']['code'],-32602,response)
+        self.assertEqual(client.result('workspace/symbol',{'query':'y'*256}),[])
+        # A new file on disk joins the index after the watched-file event.
+        added=self.write('loose/extra.cx','module extra;\npub fn answer_extra(): i32 { return 0; }\n')
+        client.notify('workspace/didChangeWatchedFiles',{'changes':[{'uri':uri(added),'type':1}]})
+        self.assertIn('answer_extra',[s['name'] for s in client.result('workspace/symbol',{'query':'answer'})])
+        self.assertEqual(client.stop(),0)
+
+    def test_workspace_symbols_are_capped(self):
+        self.write('many.cx','module many;\n'+''.join(f'fn f{i}(): i32 {{ return {i}; }}\n' for i in range(1100)))
+        client=self.client(folders=[self.root],options={'crux':{'testing':True}})
+        result=client.result('workspace/symbol',{'query':'f'})
+        self.assertEqual(len(result),1000)
+        self.assertEqual(result[0]['name'],'f0')
+        note=client.wait(lambda m: m.get('method')=='window/showMessage')
+        self.assertIn('1100 results, showing the first 1000',note['params']['message'])
+        self.assertEqual(client.result('crux/stats',{})['truncated_responses'],1)
+        self.assertEqual(client.stop(),0)
+
+    def test_references_are_capped(self):
+        count=100001
+        text='module many;\nfn f(): i32 { return 0; }\nfn main(): i32 {\n'+'    f();\n'*count+'    return 0;\n}\n'
+        path=self.write('many.cx',text)
+        client=self.client(options={'crux':{'testing':True}})   # no folders: the document alone
+        client.open(path,text)
+        client.diagnostics(path)
+        result=self.references(client,path,text,'fn f',delta=3)
+        self.assertEqual(len(result),100000)
+        note=client.wait(lambda m: m.get('method')=='window/showMessage')
+        self.assertIn(f'{count+1} results, showing the first 100000',note['params']['message'])
+        self.assertEqual(client.result('crux/stats',{})['truncated_responses'],1)
+        self.assertEqual(client.stop(),0)
+
+    def test_document_highlight_is_the_documents_own_sites(self):
+        util=self.write('util.cx','module util;\npub fn value(): i32 { return 1; }\n')
+        text='module main;\nimport util::value as v;\n\nfn main(): i32 {\n    let value = v();\n'\
+             '    return value + v();\n}\n'
+        path=self.write('main.cx',text)
+        client=self.client(folders=[self.root])
+        client.open(path,text)
+        self.assertEqual(client.diagnostics(path)['diagnostics'],[])
+        def highlight(needle,occurrence=0):
+            index=-1
+            for _ in range(occurrence+1): index=text.index(needle,index+1)
+            return {(None,*k[1:]) for k in self.sites(client.result('textDocument/documentHighlight',{
+                'textDocument':{'uri':uri(path)},'position':position(text,index,False)}))}
+        strip=lambda keys: {(None,*k[1:]) for k in keys}
+        # `v` names util's `value`: its import segment, the alias and both calls; never the local.
+        self.assertEqual(highlight('v()'),strip({self.at(path,text,'value'),self.at(path,text,'v;'),
+                                                 self.at(path,text,'v()'),self.at(path,text,'v()',1)}))
+        self.assertEqual(highlight('value ='),strip({self.at(path,text,'value ='),
+                                                     self.at(path,text,'value +')}))
+        self.assertEqual(highlight('return value'),set())   # a keyword
+        self.assertNotIn(uri_key(uri(util)),{k[0] for k in self.sites(client.result('textDocument/documentHighlight',{
+            'textDocument':{'uri':uri(path)},'position':position(text,text.index('v()'),False)}))})
+        self.assertEqual(client.stop(),0)
+
+    def test_references_never_answer_from_another_version(self):
+        # D246: the index serves only the open versions it read; an edit shifting util's
+        # declaration makes the next request rebuild (a held background build is cancelled).
+        util_text='module util;\npub fn value(): i32 { return 1; }\n'
+        util=self.write('util.cx',util_text)
+        text='module main;\nimport util;\n\nfn main(): i32 {\n    return util::value() + util::value();\n}\n'
+        path=self.write('main.cx',text)
+        client=self.client(env={'CRUX_INTERNAL_ANALYSIS_STALL':'__crux_workspace__.cx:1500'},
+                           folders=[self.root],options={'crux':{'testing':True}})
+        client.open(util,util_text)
+        client.diagnostics(util)
+        first=self.sites(self.references(client,util,util_text,'value'))
+        self.assertEqual(first,{self.at(util,util_text,'value'),self.at(path,text,'value'),
+                                self.at(path,text,'value',1)})
+        shifted='module util;\n\n\n// moved\npub fn value(): i32 { return 1; }\n'
+        self.change(client,util,2,shifted)
+        client.diagnostics(util,2)
+        # The background rebuild starts after the debounce and is held; the next edit cancels it.
+        self.wait_stats(client,lambda s: s['analyzing'] and not s['workspace_fresh'])
+        shifted_again='module util;\n\n\n\n// moved\npub fn value(): i32 { return 1; }\n'
+        self.change(client,util,3,shifted_again)
+        got=self.sites(self.references(client,util,shifted_again,'value'))
+        self.assertEqual(got,{self.at(util,shifted_again,'value'),self.at(path,text,'value'),
+                              self.at(path,text,'value',1)})
+        stats=client.result('crux/stats',{})
+        self.assertGreaterEqual(stats['cancelled_workspace_builds'],1,stats)
+        self.assertTrue(stats['workspace_fresh'],stats)
+        self.assertEqual(client.stop(),0)
+
+    def test_workspace_folders_come_and_go(self):
+        self.write('a/alpha.cx','module alpha;\npub fn alpha_value(): i32 { return 1; }\n')
+        many=[self.root/f'f{i}' for i in range(70)]
+        for folder in many: folder.mkdir()
+        client=self.client(folders=many,options={'crux':{'testing':True}})
+        note=client.wait(lambda m: m.get('method')=='window/showMessage')
+        self.assertIn('first 64 workspace folders; 6 more',note['params']['message'])
+        self.assertEqual(client.result('workspace/symbol',{'query':'alpha'}),[])
+        client.notify('workspace/didChangeWorkspaceFolders',{'event':{
+            'added':[{'uri':uri(self.root/'a'),'name':'a'}],'removed':[{'uri':uri(many[0]),'name':'f0'}]}})
+        self.assertEqual([s['name'] for s in client.result('workspace/symbol',{'query':'alpha'})],['alpha_value'])
+        client.notify('workspace/didChangeWorkspaceFolders',{'event':{
+            'added':[],'removed':[{'uri':uri(self.root/'a'),'name':'a'}]}})
+        self.assertEqual(client.result('workspace/symbol',{'query':'alpha'}),[])
+        plain=self.client()
+        self.assertEqual(plain.result('workspace/symbol',{'query':'alpha'}),[])
         self.assertEqual(client.stop(),0)
         self.assertEqual(plain.stop(),0)
 

@@ -99,6 +99,18 @@ fs::path normal(const fs::path& path);
 // main thread forgets.
 ProjectContext project_context(const fs::path& file);
 void forget_project_contexts();
+// Workspace index (R3c.3, D245): every package of the graph resolved at `manifest_root`, each
+// with a plan whose entry package is that package, entered at `source_root / entry_name` (the
+// synthetic all-modules entry). Empty with `note` set when the project cannot be resolved.
+struct WorkspacePackage {
+    std::string id;
+    fs::path source_root;
+    std::unique_ptr<SourcePlan> plan;
+};
+std::vector<WorkspacePackage> workspace_packages(const fs::path& manifest_root,
+                                                 const std::string& entry_name, std::string& note);
+// The CRUX_INTERNAL_ANALYSIS_STALL test hold at the start of an analysis of `path` (LSP.md).
+void stall_for_tests(const fs::path& path);
 int64_t project_resolutions(); // cp::resolve calls so far (crux/stats)
 int64_t analysis_holds();      // test holds begun inside a root recheck so far (crux/stats)
 // One analysis of `text` (the document at `path`, `version`). `probing`: the text holds the

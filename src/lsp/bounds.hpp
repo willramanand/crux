@@ -44,6 +44,16 @@ constexpr size_t max_scan_items = size_t{2} * 1024 * 1024;
 // workspace/didChangeWatchedFiles (editor-tooling-r3.md "Security"): more changes in one
 // notification mark every document stale instead of being matched one by one.
 constexpr size_t max_watched_changes = 10000;
+// Workspace index (editor-tooling-r3.md R3c.3, "Security"): references per response and
+// workspace/symbol results per response (more -> cut + window/showMessage), the workspace/symbol
+// query (longer -> InvalidParams), and workspace folders the server indexes (more -> the first
+// ones + window/showMessage). D246: the background refresh starts this long after the last
+// change it would read.
+constexpr size_t max_references = 100000;
+constexpr size_t max_workspace_symbols = 1000;
+constexpr size_t max_workspace_query_bytes = 256;
+constexpr size_t max_workspace_folders = 64;
+constexpr auto workspace_debounce = std::chrono::milliseconds(200);
 // D212: a document made stale by another document's change waits this long after the last such
 // change before its background analysis starts; its own edits and requests never wait.
 constexpr auto dependent_debounce = std::chrono::milliseconds(200);

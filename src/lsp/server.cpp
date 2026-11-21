@@ -93,8 +93,8 @@ Json Server::initialize(const Json& params) {
         const auto* item = completion ? completion->get("completionItem") : nullptr;
         const auto* support = item ? item->get("snippetSupport") : nullptr;
         snippets = support && support->as_boolean();
-        const auto* workspace = capabilities->get("workspace");
-        const auto* watched = workspace ? workspace->get("didChangeWatchedFiles") : nullptr;
+        const auto* client = capabilities->get("workspace");
+        const auto* watched = client ? client->get("didChangeWatchedFiles") : nullptr;
         const auto* dynamic = watched ? watched->get("dynamicRegistration") : nullptr;
         watch_files = dynamic && dynamic->as_boolean();
     }
@@ -107,6 +107,7 @@ Json Server::initialize(const Json& params) {
         }
     }
     testing = testing_setting(params.get("initializationOptions"));
+    set_folders(params);
     initialized = true;
     auto sync = Json::object()
                     .set("openClose", Json::boolean(true))
@@ -132,7 +133,15 @@ Json Server::initialize(const Json& params) {
             .set("selectionRangeProvider", Json::boolean(true))
             .set("documentSymbolProvider", Json::boolean(true))
             .set("documentFormattingProvider", Json::boolean(true))
-            .set("documentRangeFormattingProvider", Json::boolean(true));
+            .set("documentRangeFormattingProvider", Json::boolean(true))
+            .set("referencesProvider", Json::boolean(true))
+            .set("documentHighlightProvider", Json::boolean(true))
+            .set("workspaceSymbolProvider", Json::boolean(true))
+            .set("workspace",
+                 Json::object().set("workspaceFolders",
+                                    Json::object()
+                                        .set("supported", Json::boolean(true))
+                                        .set("changeNotifications", Json::boolean(true))));
     return Json::object()
         .set("capabilities", std::move(capabilities))
         .set("serverInfo", Json::object()
@@ -148,6 +157,7 @@ enum class ParamShape {
     Position,  // + position: {line, character}
     Range,     // + range: {start, end} positions
     Positions, // + positions: [position], at most max_selection_positions (D236)
+    Query,     // query: string of at most max_workspace_query_bytes (no textDocument)
 };
 bool valid_position(const Json* position) {
     if (!position || !position->is_object()) {
@@ -163,6 +173,14 @@ bool valid_position(const Json* position) {
 }
 std::string params_problem(ParamShape shape, const Json& params) {
     if (shape == ParamShape::None) {
+        return {};
+    }
+    if (shape == ParamShape::Query) {
+        const auto* query = params.string_at("query");
+        if (!query || query->size() > max_workspace_query_bytes) {
+            return "params.query must be a string of at most " +
+                   std::to_string(max_workspace_query_bytes) + " bytes";
+        }
         return {};
     }
     const auto* document = params.get("textDocument");
@@ -296,6 +314,22 @@ const std::vector<Server::RequestSpec>& Server::request_table() {
              [](Server& server, Document& document, const Json& params) {
                  return server.range_formatting(document, params);
              }},
+        {.method = "textDocument/references",
+         .params = ParamShape::Position,
+         .document_handler =
+             [](Server& server, Document& document, const Json& params) {
+                 return server.references(document, params);
+             }},
+        {.method = "textDocument/documentHighlight",
+         .params = ParamShape::Position,
+         .document_handler =
+             [](Server& server, Document& document, const Json& params) {
+                 return server.document_highlight(document, params);
+             }},
+        {.method = "workspace/symbol",
+         .params = ParamShape::Query,
+         .handler = [](Server& server,
+                       const Json& params) { return server.workspace_symbols(params); }},
         {.method = "crux/stats",
          .testing_only = true,
          .handler = [](Server& server, const Json& params) { return server.stats_result(params); }},
@@ -352,6 +386,11 @@ Json Server::stats_result(const Json&) {
         .set("truncated_responses", Json::number(stats.truncated_responses))
         .set("probe_analyses", Json::number(stats.probe_analyses))
         .set("probe_hits", Json::number(stats.probe_hits))
+        .set("workspace_builds", Json::number(stats.workspace_builds))
+        .set("cancelled_workspace_builds", Json::number(stats.cancelled_workspace_builds))
+        .set("workspace_programs", Json::number(stats.workspace_programs))
+        .set("workspace_files", Json::number(stats.workspace_files))
+        .set("workspace_fresh", Json::boolean(workspace_fresh()))
         .set("requests", std::move(requests))
         .set("open_documents", Json::number(static_cast<int64_t>(documents.size())))
         .set("analyzed_documents", Json::number(static_cast<int64_t>(analyzed)))
@@ -402,7 +441,15 @@ void Server::request(const Json& id, const std::string& method, const Json& para
     Json result;
     if (spec->handler) {
         ++stats.requests[method]; // dispatched requests only
-        result = spec->handler(*this, params);
+        serving = &id;            // workspace/symbol may wait for the index
+        try {
+            result = spec->handler(*this, params);
+        } catch (const Interrupted&) { // NOLINT(bugprone-empty-catch): answered below
+        } catch (...) {
+            serving = nullptr;
+            throw;
+        }
+        serving = nullptr;
     } else {
         auto* document = find(&params);
         if (!document) {
@@ -456,6 +503,8 @@ void Server::notify(const std::string& method, const Json& params) {
         did_change_configuration(params);
     } else if (method == "workspace/didChangeWatchedFiles") {
         did_change_watched_files(params);
+    } else if (method == "workspace/didChangeWorkspaceFolders") {
+        did_change_workspace_folders(params);
     } else if (method == "initialized") {
         register_watchers();
     }
@@ -512,8 +561,14 @@ int Server::run() {
             // their debounce; the wait ends at a frame, a finished job or that debounce.
             std::optional<std::chrono::steady_clock::time_point> deadline;
             if (initialized && !shutting_down && !in_flight) {
-                if (auto* document = next_stale(std::chrono::steady_clock::now(), deadline)) {
+                const auto now = std::chrono::steady_clock::now();
+                if (auto* document = next_stale(now, deadline)) {
                     submit(*document);
+                    continue;
+                }
+                // Then the workspace index (D246), once documents are analyzed.
+                if (workspace_due(now, deadline)) {
+                    submit_workspace(true);
                     continue;
                 }
             }

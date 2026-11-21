@@ -143,11 +143,32 @@ void hold_for(long millis) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 }
+// The plan of `graph` with `owner` as the entry package whose entry is `entry`.
+std::unique_ptr<SourcePlan> plan_for(const cp::Graph& graph, const cp::Package& owner,
+                                     const fs::path& entry) {
+    auto plan = std::make_unique<SourcePlan>();
+    plan->entry_package = owner.id;
+    plan->identity = fingerprint(cp::source_plan(graph));
+    for (const auto& [id, package] : graph.packages) {
+        CompilerPackage compiler;
+        compiler.root = normal(package.root);
+        compiler.source_root = normal(package.source_root);
+        compiler.entry = &package == &owner ? entry : normal(package.entry);
+        compiler.dependencies = package.dependencies;
+        compiler.name = package.name;
+        compiler.version = package.version;
+        plan->packages.emplace(id, compiler);
+    }
+    assign_package_labels(*plan); // hover / diagnostics spell packages by name (D237)
+    return plan;
+}
+} // namespace
 void stall_for_tests(const fs::path& path) {
     if (const auto spec = stall_spec(path); spec && spec->poll == 0) {
         hold_for(spec->millis);
     }
 }
+namespace {
 // The hold inside a recheck: installs the poll observer that holds once (see above).
 std::function<void()> recheck_hold(const fs::path& path) {
     static std::atomic<bool> used{false};
@@ -215,23 +236,9 @@ ProjectContext project_context(const fs::path& file) {
                            manifest_root->string() + "; analyzing it as a standalone file";
             return context;
         }
-        auto plan = std::make_unique<SourcePlan>();
-        plan->entry_package = owner->id;
-        plan->identity = fingerprint(cp::source_plan(graph));
-        for (const auto& [id, package] : graph.packages) {
-            CompilerPackage compiler;
-            compiler.root = normal(package.root);
-            compiler.source_root = normal(package.source_root);
-            // The open document is analyzed as the root of its own package.
-            compiler.entry = &package == owner ? file : normal(package.entry);
-            compiler.dependencies = package.dependencies;
-            compiler.name = package.name;
-            compiler.version = package.version;
-            plan->packages.emplace(id, compiler);
-        }
-        assign_package_labels(*plan); // hover / diagnostics spell packages by name (D237)
+        // The open document is analyzed as the root of its own package.
+        context.plan = plan_for(graph, *owner, file);
         context.root = normal(owner->source_root);
-        context.plan = std::move(plan);
     } catch (const cp::Error& error) {
         context.note = "project context unavailable (" + error.code + ": " + error.what() +
                        "); analyzing this file as a standalone file";
@@ -240,6 +247,27 @@ ProjectContext project_context(const fs::path& file) {
                        "); analyzing this file as a standalone file";
     }
     return context;
+}
+std::vector<WorkspacePackage> workspace_packages(const fs::path& manifest_root,
+                                                 const std::string& entry_name, std::string& note) {
+    std::vector<WorkspacePackage> result;
+    try {
+        const auto cached = resolved_graph(fs::canonical(manifest_root));
+        const auto& graph = cached->graph;
+        for (const auto& [id, package] : graph.packages) {
+            WorkspacePackage found;
+            found.id = id;
+            found.source_root = normal(package.source_root);
+            found.plan = plan_for(graph, package, found.source_root / entry_name);
+            result.push_back(std::move(found));
+        }
+    } catch (const cp::Error& error) {
+        note = manifest_root.string() + ": project context unavailable (" + error.code + ": " +
+               error.what() + ")";
+    } catch (const std::exception& error) {
+        note = manifest_root.string() + ": project context unavailable (" + error.what() + ")";
+    }
+    return result;
 }
 namespace {
 std::string path_bytes(const fs::path& path) {
@@ -514,6 +542,7 @@ size_t Server::open_bytes() const {
 // its next declaration boundary (D212). An own change also preempts a background job of another
 // document, as a request does (make_room): that document stays stale and runs again after this one.
 void Server::invalidate(Document& document, bool own_change) {
+    workspace_changed();
     document.stale = true;
     document.generation = ++generations;
     const auto now = std::chrono::steady_clock::now();
@@ -538,6 +567,7 @@ void Server::invalidate(Document& document, bool own_change) {
 void Server::mark_dependents_stale(const std::string& key, bool disk) {
     if (disk) {
         disk_event_ticket = tickets;
+        workspace_changed(); // the file may be indexed without any document reading it
     }
     for (auto& [other, document] : documents) {
         if (other == key) {
@@ -556,12 +586,14 @@ void Server::mark_dependents_stale(const std::string& key, bool disk) {
 }
 void Server::forget_bases() {
     disk_event_ticket = tickets;
+    workspace_changed();
     for (auto& [key, document] : documents) {
         (void)key;
         document.base.reset();
     }
 }
 void Server::mark_all_stale() {
+    workspace_changed();
     for (auto& [key, document] : documents) {
         (void)key;
         invalidate(document, false);
@@ -662,6 +694,22 @@ std::optional<AnalysisDone> Server::collect() {
         return done;
     }
     const auto flight = std::exchange(in_flight, std::nullopt);
+    if (flight && flight->workspace) {
+        if (done->cancelled) {
+            ++stats.cancelled_workspace_builds;
+        } else if (done->workspace) {
+            ++stats.workspace_builds;
+            stats.workspace_programs = static_cast<int64_t>(done->workspace->programs);
+            stats.workspace_files = static_cast<int64_t>(done->workspace->files.size());
+            if (flight->generation == workspace_generation) {
+                workspace = done->workspace;
+            }
+        } else {
+            log("workspace index failed: " + done->error);
+            workspace_failed = flight->generation;
+        }
+        return done;
+    }
     if (done->cancelled) {
         ++stats.cancelled_analyses;
         return done;

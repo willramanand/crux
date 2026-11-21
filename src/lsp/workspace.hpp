@@ -1,0 +1,69 @@
+#pragma once
+// The workspace index (editor-tooling-r3.md R3c.3, D245-D249): one background Program per
+// package source root under the open folders (plus one per standalone module root), each entered
+// by a synthetic module that imports every `.cx` file of that root. Its references and
+// declarations serve textDocument/references and workspace/symbol. Built on the analysis worker
+// from an immutable job; the main thread only reads a finished index.
+#include "documents.hpp"
+
+#include <tuple>
+#include <unordered_map>
+
+namespace crux::lsp {
+// The synthetic entry's file name under each indexed root. It is never read from disk; a real
+// file of that name is not indexed (and CRUX_INTERNAL_ANALYSIS_STALL may name it to hold a
+// build in tests).
+inline constexpr std::string_view workspace_entry_name = "__crux_workspace__.cx";
+// Everything one build reads, copied at submission.
+struct WorkspaceJob {
+    std::vector<fs::path> folders;
+    std::shared_ptr<Overlays> overlays = std::make_shared<Overlays>();
+    const TargetDescription* target = nullptr;
+    uint64_t generation = 0;
+    // Open documents (path key -> version) whose overlay texts the build reads (D246).
+    std::map<std::string, int64_t> versions;
+};
+struct WorkspaceIndex {
+    uint64_t generation = 0;
+    std::map<std::string, int64_t> versions; // as in the job: requests check both (D246)
+    struct File {
+        std::string path, key;
+        std::shared_ptr<const std::string> text; // as the build read it
+    };
+    std::vector<File> files;
+    // A use or declaration site of one declaration identity (D247).
+    struct Site {
+        uint32_t file = 0;
+        Span span;
+        bool declaration = false; // the declaration's own name
+        bool operator<(const Site& other) const {
+            return std::tie(file, span.start, span.end) <
+                   std::tie(other.file, other.span.start, other.span.end);
+        }
+        bool operator==(const Site& other) const {
+            return file == other.file && span.start == other.span.start &&
+                   span.end == other.span.end;
+        }
+    };
+    // declaration_identity -> sites, sorted by (file, span), no duplicates.
+    std::unordered_map<std::string, std::vector<Site>> references;
+    struct Symbol {
+        std::string name, container;
+        int kind = 0; // LSP SymbolKind
+        uint32_t file = 0;
+        Span span;
+    };
+    std::vector<Symbol> symbols; // declarations in files under the folders (D248)
+    size_t programs = 0;
+    std::vector<std::string> notes; // roots or files that could not be indexed, why
+    const std::vector<Site>* sites(const std::string& identity) const {
+        auto found = references.find(identity);
+        return found == references.end() ? nullptr : &found->second;
+    }
+};
+// What every reference to one declaration shares (D247): the defining file's path key and the
+// declaration name's bytes.
+std::string declaration_identity(const std::string& target_key, Span declaration);
+// Runs on the analysis worker: stops with AnalysisCancelled when the thread's flag is set.
+std::shared_ptr<WorkspaceIndex> build_workspace(const WorkspaceJob& job);
+} // namespace crux::lsp
