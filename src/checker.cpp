@@ -1127,6 +1127,10 @@ class Checker {
         expression(e.args[0]);
         const bool borrowed = e.args[0]->type.reference();
         const auto& type = borrowed ? *e.args[0]->type.element : e.args[0]->type;
+        if (type.integer() || type.character()) {
+            check_value_match(e, type, std::move(expected), statement_context);
+            return;
+        }
         if (!type.traits || !type.traits->enumeration) {
             s.fail("E0102", "match requires a tagged enum scrutinee", e.span);
         }
@@ -1157,6 +1161,10 @@ class Checker {
                 }
                 wildcard = true;
             } else {
+                if (!arm->values.empty()) {
+                    s.fail("E0102", "literal and range patterns need an integer or char scrutinee",
+                           arm->span);
+                }
                 if ((type.form == Type::Result) != arm->positional) {
                     s.fail("E0102",
                            "result patterns use ok(...) / err(...); enum patterns use .variant",
@@ -1206,30 +1214,152 @@ class Checker {
                     }
                 }
             }
-            Type arm_type;
-            if (arm->body) {
-                if (!statement_context) {
-                    s.fail("E0901",
-                           "block arms in value-producing match expressions are not implemented",
-                           arm->span);
-                }
-                arm->terminates = statement(*arm->body, false);
-            } else {
-                expression(arm->expr, common);
-                arm_type = arm->expr->type;
-            }
-            if (!arm->terminates) {
-                if (!common) {
-                    common = arm_type;
-                } else if (*common != arm_type) {
-                    s.fail("E0102", "match arms must have a common result type", arm->span);
-                }
-            }
-            all_return = all_return && arm->terminates;
+            match_arm_body(*arm, common, statement_context, all_return);
             scopes.pop_back();
         }
         if (!wildcard && covered.size() != enumeration.variants.size()) {
             s.fail("E0310", "enum match must cover every variant or include a catch-all", e.span);
+        }
+        e.type = common.value_or(Type{"void"});
+        e.terminates = all_return;
+    }
+    void match_arm_body(MatchArm& arm, std::optional<Type>& common, bool statement_context,
+                        bool& all_return) {
+        Type arm_type;
+        if (arm.body) {
+            if (!statement_context) {
+                s.fail("E0901",
+                       "block arms in value-producing match expressions are not implemented",
+                       arm.span);
+            }
+            arm.terminates = statement(*arm.body, false);
+        } else {
+            expression(arm.expr, common);
+            arm_type = arm.expr->type;
+        }
+        if (!arm.terminates) {
+            if (!common) {
+                common = arm_type;
+            } else if (*common != arm_type) {
+                s.fail("E0102", "match arms must have a common result type", arm.span);
+            }
+        }
+        all_return = all_return && arm.terminates;
+    }
+    static std::string wide_decimal(Wide n) {
+        if (n == 0) {
+            return "0";
+        }
+        const bool negative = n < 0;
+        std::string digits;
+        for (; n != 0; n /= 10) {
+            auto digit = static_cast<int>(n % 10);
+            digits.push_back(static_cast<char>('0' + (digit < 0 ? -digit : digit)));
+        }
+        if (negative) {
+            digits.push_back('-');
+        }
+        return {digits.rbegin(), digits.rend()};
+    }
+    // Integer / char match (R2.2, D539-D543): literal, inclusive-range and or-patterns. Patterns
+    // never overlap (E0311), so lowering may test them in any order; without `_` the patterns
+    // must cover the whole domain (E0310).
+    void check_value_match(Expr& e, const Type& type, std::optional<Type> expected,
+                           bool statement_context) {
+        if (e.args[0]->type.reference()) {
+            s.fail("E0102", "integer and char matches take a value; dereference the scrutinee",
+                   e.args[0]->span);
+        }
+        struct Interval {
+            Wide low, high;
+            Span span;
+        };
+        std::vector<Interval> intervals;
+        bool wildcard = false;
+        bool all_return = true;
+        std::optional<Type> common = std::move(expected);
+        for (auto& arm : e.arms) {
+            if (wildcard) {
+                s.fail("E0311", "a match arm after the catch-all is unreachable", arm->span);
+            }
+            if (arm->wildcard) {
+                wildcard = true;
+            } else if (arm->values.empty()) {
+                s.fail("E0102",
+                       "a " + display_type(type) +
+                           " match takes literal, `a..=b` range or `_` patterns",
+                       arm->span);
+            }
+            for (auto& pattern : arm->values) {
+                auto bound = [&](E& value) {
+                    expression(value, type);
+                    if (value->type != type) {
+                        s.fail("E0102",
+                               "pattern of type '" + display_type(value->type) +
+                                   "' cannot match a '" + display_type(type) + "' value",
+                               value->span);
+                    }
+                    if (!value->constant) {
+                        s.fail("E0102", "a match pattern must be a constant literal", value->span);
+                    }
+                    return *value->constant;
+                };
+                const Wide low = bound(pattern.low);
+                const Wide high = pattern.high ? bound(pattern.high) : low;
+                if (high < low) {
+                    s.fail("E0312",
+                           "empty range pattern: " + wide_decimal(low) + " is above " +
+                               wide_decimal(high),
+                           pattern.span);
+                }
+                intervals.push_back({low, high, pattern.span});
+            }
+            scopes.emplace_back();
+            match_arm_body(*arm, common, statement_context, all_return);
+            scopes.pop_back();
+        }
+        std::sort(intervals.begin(), intervals.end(),
+                  [](const Interval& a, const Interval& b) { return a.low < b.low; });
+        for (size_t i = 1; i < intervals.size(); ++i) {
+            const auto& previous = intervals[i - 1];
+            const auto& next = intervals[i];
+            if (next.low <= previous.high) {
+                const auto& later = previous.span.start > next.span.start ? previous : next;
+                s.fail("E0311",
+                       "match pattern overlaps an earlier pattern (value " +
+                           wide_decimal(next.low) + ")",
+                       later.span);
+            }
+        }
+        if (!wildcard) {
+            // Domain gaps: char excludes the surrogates 0xD800..=0xDFFF.
+            const bool character = type.character();
+            const Wide first = character ? Wide{0} : minimum(type);
+            const Wide last = character ? Wide{0x10FFFF} : maximum(type);
+            Wide cursor = first;
+            auto skip_hole = [&] {
+                if (character && cursor >= 0xD800 && cursor <= 0xDFFF) {
+                    cursor = 0xE000;
+                }
+            };
+            skip_hole();
+            for (const auto& interval : intervals) {
+                if (cursor > last || interval.low > cursor) {
+                    break;
+                }
+                if (interval.high >= cursor) {
+                    cursor = interval.high + 1;
+                    skip_hole();
+                }
+            }
+            if (cursor <= last) {
+                s.fail("E0310",
+                       "a " + display_type(type) +
+                           " match must cover every value or include a `_` catch-all (first "
+                           "uncovered value " +
+                           wide_decimal(cursor) + ")",
+                       e.span);
+            }
         }
         e.type = common.value_or(Type{"void"});
         e.terminates = all_return;

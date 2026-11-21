@@ -127,8 +127,9 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0301` | unhandled result | [9](09-errors.md) |
 | `E0302` | `try` outside a matching fallible function | [9](09-errors.md) |
 | `E0303` | fallible deferred call | [7](07-cleanup.md) |
-| `E0310` | non-exhaustive enum `match` | [8](08-optionals-enums.md) |
-| `E0311` | duplicate or unreachable `match` arm | [8](08-optionals-enums.md) |
+| `E0310` | non-exhaustive `match` (enum variants, integer / char values) | [8](08-optionals-enums.md) |
+| `E0311` | duplicate, overlapping or unreachable `match` arm | [8](08-optionals-enums.md) |
+| `E0312` | empty range pattern (`5..=3`) | [8](08-optionals-enums.md) |
 | `E0501` | bad constant arithmetic (overflow, constant index) | [3](03-types.md), [11](11-arrays-views.md) |
 | `E0816` | sanitizer set not available for this compiler or target | [2](02-toolchain.md) |
 | `E0901` | unsupported feature or target route | [12](12-targets.md) |

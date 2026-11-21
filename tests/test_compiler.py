@@ -3721,6 +3721,56 @@ fn main():i32{
             self.assertNotRegex(body.group(1), r"zext|sext|trunc|bitcast|icmp|call")
             self.assertIn("ret i32", body.group(1))
 
+    MATCH_VALUE_PROGRAM = (
+        "module values;"
+        "fn class(c: char): i32 { return match c { 'a'..='z' => 1, 'A'..='Z' => 2,"
+        " '0'..='9' | '_' => 3, _ => 0, }; }"
+        "fn digit(n: u8): i32 { return match n { 0 => 10, 1 => 11, 2 => 12, 3 => 13, 4 => 14,"
+        " 5 => 15, 6..=9 => 16, _ => 0, }; }"
+        "fn sign(x: i8): i32 { return match x { -128..=-1 => -1, 0 => 0, 1..=127 => 1, }; }"
+        "fn plane(c: char): i32 { match c { '\\u{0}'..='\\u{D7FF}' => { return 1; }"
+        " '\\u{E000}'..='\\u{10FFFF}' => { return 2; } } }"
+        "fn wide(x: u64): i32 { return match x { 0 | 18446744073709551615 => 1,"
+        " 1..=18446744073709551614 => 2, }; }"
+        "fn main(): i32 {"
+        " let a = class('q') + class('Q') + class('7') + class('_') + class('-');"
+        " let b = digit(0) + digit(5) + digit(8) + digit(200);"
+        " let c = sign(-128) + sign(0) + sign(127) + sign(-5);"
+        " let d = plane('a') + plane('\\u{1F600}');"
+        " let e = wide(0) + wide(18446744073709551615) + wide(7);"
+        " return a + b + c + d + e; }")
+
+    def test_match_value_run(self):
+        # R2 step 2: class 1+2+3+3+0, digit 10+15+16+0, sign -1+0+1-1, plane 1+2, wide 1+1+2.
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(self.MATCH_VALUE_PROGRAM, exit_code=56, mode=mode)
+
+    def test_match_value_rejects(self):
+        cases = {"0..=254 => 1,": "E0310", "0..=5 => 1, 5 => 2, _ => 3,": "E0311",
+                 "3 | 3 => 1, _ => 2,": "E0311", "_ => 1, 4 => 2,": "E0311",
+                 "5..=3 => 1, _ => 2,": "E0312", "0..5 => 1, _ => 2,": "E0003",
+                 "'a' => 1, _ => 2,": "E0102", "256 => 1, _ => 2,": "E0501",
+                 "-1 => 1, _ => 2,": "E0501", ".red => 1, _ => 2,": "E0102"}
+        for arms, code in cases.items():
+            with self.subTest(arms=arms):
+                self.reject(f"module m; fn f(x: u8): i32 {{ return match x {{ {arms} }}; }}"
+                            " fn main() {}", code)
+        self.reject("module m; fn f(c: char): i32 { return match c { '\\u{0}'..='\\u{D7FF}' => 1,"
+                    " }; } fn main() {}", "E0310")
+        self.reject("module m; fn f(x: u8): i32 { return match &x { _ => 1, }; } fn main() {}",
+                    "E0102")
+        self.accept("module m; fn f(x: u8): i32 { return match x { 0..=127 => 1, 128..=255 => 2,"
+                    " }; } fn main() {}")
+
+    def test_match_value_switch_ir(self):
+        # Literal arms (more than switch_chain_limit = 4) -> one `switch`; the range -> sub + ule.
+        for ir in self.generated_ir(self.MATCH_VALUE_PROGRAM):
+            body = re.search(r"define [^\n]*\$digit\(i8 %arg0\) \{\n(.*?)\n\}", ir, re.S)
+            self.assertIsNotNone(body, ir)
+            self.assertRegex(body.group(1), r"switch i8 ")
+            self.assertRegex(body.group(1), r"icmp ule i8 ")
+
     def test_int128_lowering(self):
         # R1d step 3: i128 / u128 arithmetic, shifts (D48), casts (D51), aggregates and
         # Direct-word results (D47) lower, run and trap like every other width.

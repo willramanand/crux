@@ -707,6 +707,13 @@ struct MatchArm {
     size_t variant_index = 0;
     bool wildcard = false, terminates = false;
     bool positional = false;
+    // Integer / char arm (R2.2): `low` alone = literal, `low..=high` = inclusive range; several
+    // = an or-pattern. The checker folds both bounds into `constant`. No bindings.
+    struct ValuePattern {
+        E low, high;
+        Span span;
+    };
+    std::vector<ValuePattern> values;
     E expr;
     S body;
 };

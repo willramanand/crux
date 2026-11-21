@@ -114,7 +114,9 @@ std::vector<Token> lex(Source& s, std::vector<Trivia>* trivia) {
                 while (i < s.text.size() && (digit(s.text[i]) || s.text[i] == '_')) {
                     ++i;
                 }
-                if (i < s.text.size() && s.text[i] == '.') {
+                // `0..=9`: a `.` followed by `.` starts a range operator, not a fraction.
+                if (i < s.text.size() && s.text[i] == '.' &&
+                    (i + 1 >= s.text.size() || s.text[i + 1] != '.')) {
                     kind = Token::FloatNumber;
                     ++i;
                     while (i < s.text.size() && (digit(s.text[i]) || s.text[i] == '_')) {
@@ -137,9 +139,9 @@ std::vector<Token> lex(Source& s, std::vector<Trivia>* trivia) {
             }
         } else {
             static const std::vector<std::string> pairs = {
-                "<<=", ">>=", "+%=", "-%=", "*%=", "::", "==", "!=", "<=",
-                ">=",  "&&",  "||",  "<<",  ">>",  "+%", "-%", "*%", "+=",
-                "-=",  "*=",  "/=",  "%=",  "&=",  "|=", "^=", "??", "=>"};
+                "<<=", ">>=", "+%=", "-%=", "*%=", "::", "==", "!=",  "<=", ">=",
+                "&&",  "||",  "<<",  ">>",  "+%",  "-%", "*%", "+=",  "-=", "*=",
+                "/=",  "%=",  "&=",  "|=",  "^=",  "??", "=>", "..=", ".."};
             bool found = false;
             for (const auto& op : pairs) {
                 if (s.text.compare(i, op.size(), op) == 0) {
@@ -534,6 +536,34 @@ class Parser {
         e.span.end = need("}").span.end;
         tree_limit(e);
     }
+    // A match value pattern bound: an integer or char / byte literal, optionally negated.
+    E pattern_literal() {
+        auto start = peek().span.start;
+        bool negative = eat("-");
+        auto t = take();
+        if (t.kind != Token::Number && t.kind != Token::Char) {
+            s.fail("E0003", "expected a pattern: `_`, `.variant`, or an integer / char literal",
+                   t.span);
+        }
+        auto value = std::make_unique<Expr>();
+        value->kind = Expr::Integer;
+        value->text = t.text;
+        if (t.kind == Token::Char) {
+            value->literal = t.text.front() == 'b' ? Expr::Literal::Byte : Expr::Literal::Char;
+            size_t at = t.span.start;
+            value->text = std::to_string(scan_char_literal(s, at));
+        }
+        value->span = t.span;
+        if (!negative) {
+            return value;
+        }
+        auto unary = std::make_unique<Expr>();
+        unary->kind = Expr::Unary;
+        unary->text = "-";
+        unary->span = {start, t.span.end};
+        unary->args.push_back(std::move(value));
+        return unary;
+    }
     E expr(int lowest = 1, bool named_initializer = true, bool statement_match = false) {
         Guard guard(*this);
         E left;
@@ -570,6 +600,23 @@ class Parser {
                         arm->bindings.push_back(identifier().text);
                     }
                     need(")");
+                } else if (!at(".")) {
+                    // Integer / char literal and inclusive-range patterns, `|`-separated (D650).
+                    do {
+                        MatchArm::ValuePattern pattern;
+                        pattern.span.start = peek().span.start;
+                        pattern.low = pattern_literal();
+                        if (at("..")) {
+                            s.fail("E0003",
+                                   "half-open ranges are not patterns; write an inclusive `a..=b`",
+                                   peek().span);
+                        }
+                        if (eat("..=")) {
+                            pattern.high = pattern_literal();
+                        }
+                        pattern.span.end = ts[pos - 1].span.end;
+                        arm->values.push_back(std::move(pattern));
+                    } while (eat("|"));
                 } else {
                     mark(need("."), SyntaxLayout::Prefix);
                     arm->variant = '.' + identifier().text;

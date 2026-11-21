@@ -280,6 +280,7 @@ class Backend {
     // Branching values: a memory-typed result is written into `dest`; otherwise the SSA value
     // (a phi for `match` and `??`) is returned.
     Value matching(const Expr& e, const Addr& dest = {});
+    Value matching_values(const Expr& e, const Addr& dest = {});
     Value coalesce(const Expr& e, const Addr& dest = {});
     Value attempt(const Expr& e, const Addr& dest = {});
 

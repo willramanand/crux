@@ -747,7 +747,108 @@ const Backend::MatchSlot& Backend::match_slot(const Expr& e, const Enumeration& 
     }
     return matches.emplace(&e, std::move(storage)).first->second;
 }
+// Integer / char match (R2.2): literals -> one `switch`, ranges -> `v - low <=u high - low`
+// tests on the default edge. The checker rejects overlaps, so test order is free.
+Value Backend::matching_values(const Expr& e, const Addr& dest) {
+    const auto& type = e.args[0]->type;
+    auto value = expression(*e.args[0]);
+    consume(*e.args[0]);
+    const auto width = ir(type);
+    auto end = label(), invalid = label();
+    std::vector<std::string> arms;
+    auto fallback = invalid;
+    for (const auto& arm : e.arms) {
+        arms.push_back(label());
+        if (arm->wildcard) {
+            fallback = arms.back();
+        }
+    }
+    std::vector<std::pair<Value, std::string>> cases;
+    std::vector<std::pair<const MatchArm::ValuePattern*, size_t>> ranges;
+    for (size_t i = 0; i < e.arms.size(); ++i) {
+        for (const auto& pattern : e.arms[i]->values) {
+            if (pattern.high && *pattern.high->constant != *pattern.low->constant) {
+                ranges.emplace_back(&pattern, i);
+            } else {
+                cases.emplace_back(fn.integer(width, number(*pattern.low->constant)), arms[i]);
+            }
+        }
+    }
+    auto otherwise = ranges.empty() ? fallback : label();
+    fn.switch_(value, otherwise, cases);
+    for (size_t r = 0; r < ranges.size(); ++r) {
+        begin(otherwise);
+        const auto& [pattern, arm] = ranges[r];
+        const Wide low = *pattern->low->constant;
+        const Wide span = *pattern->high->constant - low;
+        auto offset = fn.binary(BinOp::Sub, value, fn.integer(width, number(low)));
+        auto inside = fn.icmp(Pred::Ule, offset, fn.integer(width, number(span)));
+        otherwise = r + 1 < ranges.size() ? label() : fallback;
+        fn.br(inside, arms[arm], otherwise);
+    }
+    begin(invalid);
+    fn.unreachable();
+    auto outer_temporaries = pending_temporaries;
+    if (e.statement_match) {
+        scopes.emplace_back();
+        for (const auto& resource : pending_temporaries) {
+            scopes.back().push_back(resource);
+        }
+        pending_temporaries.clear();
+        outer_temporaries.clear();
+    }
+    std::vector<std::pair<Value, std::string>> incoming;
+    bool normal = false;
+    for (size_t arm_index = 0; arm_index < e.arms.size(); ++arm_index) {
+        const auto& arm = *e.arms[arm_index];
+        begin(arms[arm_index]);
+        pending_temporaries = outer_temporaries;
+        scopes.emplace_back();
+        Value result;
+        if (arm.body) {
+            statement(*arm.body);
+        } else if (dest) {
+            into(*arm.expr, dest);
+            consume(*arm.expr);
+        } else {
+            result = expression(*arm.expr);
+            consume(*arm.expr);
+        }
+        if (!fn.ended()) {
+            while (pending_temporaries.size() > outer_temporaries.size()) {
+                guarded_drop(pending_temporaries.back());
+                pending_temporaries.pop_back();
+            }
+            cleanup_from(scopes.size() - 1);
+            incoming.emplace_back(result, fn.current());
+            normal = true;
+            jump(end);
+        }
+        scopes.pop_back();
+    }
+    pending_temporaries = std::move(outer_temporaries);
+    if (!normal) {
+        if (e.statement_match) {
+            scopes.pop_back();
+        }
+        fn.set_ended(true);
+        return {};
+    }
+    begin(end);
+    Value result;
+    if (!dest && e.type.name != "void") {
+        result = fn.phi(ir(e.type), incoming);
+    }
+    if (e.statement_match) {
+        cleanup_from(scopes.size() - 1);
+        scopes.pop_back();
+    }
+    return result;
+}
 Value Backend::matching(const Expr& e, const Addr& dest) {
+    if (e.args[0]->type.integer() || e.args[0]->type.character()) {
+        return matching_values(e, dest);
+    }
     const bool borrowed = e.args[0]->type.reference();
     const auto& type = borrowed ? *e.args[0]->type.element : e.args[0]->type;
     const auto& enumeration = *program.enumerations->at(type.name);
