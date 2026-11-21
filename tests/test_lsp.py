@@ -2726,6 +2726,9 @@ class LspTests(unittest.TestCase):
         start=text.index('    let r ='); end=text.index('    return *choose')
         self.assertEqual([h[0] for h in self.hints(client,main,text,start,end)],
                          [': &i32','value:','count:','left:','right:'])
+        # Bug carry R3c.5b: a range holding the arguments but not the callee name still hints.
+        start=text.index('total, 3')
+        self.assertEqual([h[0] for h in self.hints(client,main,text,start,start+8)],['left:','right:'])
         bad=client.request('textDocument/inlayHint',{'textDocument':{'uri':uri(main)},
                                                      'range':{'start':{'line':-1,'character':0}}})
         self.assertEqual(bad['error']['code'],-32602)

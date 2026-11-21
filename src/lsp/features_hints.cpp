@@ -65,15 +65,17 @@ Json Server::inlay_hints(Document& document, const Json& params) {
     std::vector<Hint> hints;
     std::optional<TextScan> scan; // built on the first call that needs its arguments
     for (const auto& reference : analysis->index.references) {
+        // A call's arguments follow its callee: a callee before the range may still have
+        // arguments inside it, so calls are range-tested per argument below.
         if (reference.file != path || reference.span.end <= reference.span.start ||
-            reference.span.end > text.size() || !inside(reference.span.end)) {
+            reference.span.end > text.size() || reference.span.end > *to) {
             continue;
         }
         const bool declaration = reference.target == path &&
                                  reference.span.start == reference.declaration.start &&
                                  reference.span.end == reference.declaration.end;
         if (reference.kind == SymbolReference::Local && declaration) {
-            if (!hint_settings.binding_types) {
+            if (!hint_settings.binding_types || !inside(reference.span.end)) {
                 continue;
             }
             // Written type (`let x: T`, parameters) -> no hint.
@@ -107,7 +109,7 @@ Json Server::inlay_hints(Document& document, const Json& params) {
             std::lower_bound(scan->frames.begin(), scan->frames.end(), open,
                              [](const ScanFrame& frame, size_t at) { return frame.start < at; });
         if (frame_at == scan->frames.end() || frame_at->start != open ||
-            frame_at->end == TextScan::unclosed) {
+            frame_at->end == TextScan::unclosed || frame_at->end < *from) {
             continue;
         }
         const auto frame = static_cast<int32_t>(frame_at - scan->frames.begin());
