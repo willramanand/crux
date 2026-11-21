@@ -128,6 +128,8 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
         [x] T1.8 fast-tier trim: G2 wall 342 s -> 72 s (ctest shards, lsp-incremental 50 fast / 300 in G3; D199)
         [x] T1.9 G2 load flake (C bench 1): hang guards x CRUX_TEST_TIMEOUT_SCALE from sampled host load, perf
         guards in server CPU time, project-tool ctest TIMEOUT 600 (gate-speed-t1.md `### G2 load flake`)
+        [x] T1.10 G2 load follow-ups (C bench 2): per-process load sample (D337), more guards scaled, ctest
+        gates-timeout-scale (fixed int-overload scale bug), doc-site runs search.js under node, T1.8 nits
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
       (frontend time reported, its target moves to P2)
 - Moved out (user 2026-11-18 reorder): old P1d borrow-checker scaling -> R4 CFG worklist; old P1d frontend
