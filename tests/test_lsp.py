@@ -3382,6 +3382,47 @@ class LspTests(unittest.TestCase):
         self.assertEqual(stale['data'],again['data'])
         self.assertEqual(client.stop(),0)
 
+    def test_semantic_tokens_delta_matches_full_over_random_edits(self):
+        # R3c.5 debt: seeded edits (insert / delete statements, comments, functions) -> the
+        # previous stream with each delta applied equals the full stream of the same version.
+        import random
+        rng=random.Random(1405)
+        head='module main;\n\nfn add(a: i32, b: i32): i32 {\n    return a + b;\n}\n\n'
+        body=['    var total = add(1, 2);\n']
+        extra=[] # extra top-level functions
+        def render():
+            return head+''.join(extra)+'fn main(): i32 {\n'+''.join(body)+'    return total;\n}\n'
+        text=render()
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        doc={'textDocument':{'uri':uri(main)}}
+        last=client.result('textDocument/semanticTokens/full',doc)
+        counter=0
+        for version in range(2,26):
+            counter+=1
+            op=rng.randrange(4)
+            if op==0 or len(body)<2:
+                body.insert(rng.randrange(1,len(body)+1),f'    let v{counter} = add({counter}, total);\n')
+            elif op==1:
+                body.pop(rng.randrange(1,len(body)))
+            elif op==2:
+                body.insert(rng.randrange(1,len(body)+1),f'    // note {counter}\n    total = total + add(total, {counter});\n')
+            else:
+                extra.insert(rng.randrange(len(extra)+1),f'fn f{counter}(x: i32): i32 {{\n    return add(x, x);\n}}\n\n')
+            text=render()
+            with self.subTest(version=version,op=op):
+                self.change(client,main,version,text)
+                self.assertEqual(errors(client.diagnostics(main,version)),[])
+                delta=client.result('textDocument/semanticTokens/full/delta',{**doc,'previousResultId':last['resultId']})
+                data=list(last['data'])
+                for edit in sorted(delta['edits'],key=lambda e:-e['start']):
+                    data[edit['start']:edit['start']+edit['deleteCount']]=edit.get('data',[])
+                last=client.result('textDocument/semanticTokens/full',doc)
+                self.assertEqual(data,last['data'])
+        self.assertEqual(client.stop(),0)
+
     def test_semantic_tokens_count_multibyte_text_before_a_token(self):
         # R3c.5 review nit: a token after a 2-byte and an astral (2 UTF-16 units, 4 bytes) char
         # on its line sits at the encoding's units, in utf-16 (default) and utf-8.
