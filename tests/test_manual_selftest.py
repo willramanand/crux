@@ -73,6 +73,21 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(report.failures, [])
         self.assertEqual((report.blocks, report.passed), (4, 4))
 
+    def test_rejected_block_ends_file_group(self):
+        """bug carry: a block rejected for an unknown attr between two file= groups keeps them apart."""
+        example = ("```crux file=lib/{n}.cx\nmodule lib::{n};\n\npub fn value(): i32 {{\n    return {v};\n}}\n```\n\n"
+                   "```crux run expect-exit={v} file=main.cx\nmodule app;\n\nimport lib::{n};\n\n"
+                   "fn main(): i32 {{\n    return {n}::value();\n}}\n```\n")
+        with tempfile.TemporaryDirectory(dir=WORK.parent) as raw:
+            docs = Path(raw)
+            (docs / "rejected.md").write_text("# t\n\n" + example.format(n="one", v=1)
+                                              + "\n```crux bogus-attr\nmodule a;\n```\n\n"
+                                              + example.format(n="two", v=2), encoding="utf-8", newline="\n")
+            report = run_real(docs, "rejected")
+        self.assertEqual(len(report.failures), 1, report.failures)
+        self.assertIn("bogus-attr", report.failures[0])
+        self.assertEqual(report.passed, 4)
+
     def test_expect_output_against_stub(self):
         WORK.mkdir(parents=True, exist_ok=True)
         stub = WORK / "stub_cruxc.py"

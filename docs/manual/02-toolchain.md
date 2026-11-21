@@ -28,8 +28,8 @@ fn main(): i32 {
 ```
 
 - `cruxc check hello.cx` prints nothing and exits 0 when the program is valid.
-- `cruxc build hello.cx` writes `.crux/build/hello.exe` under the current directory (`-o PATH` picks the
-  path). Debug builds are the default; `--release` turns on optimization. Arithmetic stays checked in both.
+- `cruxc build hello.cx` writes `.crux/build/toolchain.hello.exe` under the current directory: the binary is
+  named after the module, not the file (`-o PATH` picks the path). Debug builds are the default; `--release` turns on optimization. Arithmetic stays checked in both.
 - `cruxc run hello.cx` builds and runs it; here the exit code is 7.
 
 Useful options:
@@ -37,7 +37,7 @@ Useful options:
 - `--format json` (check / build): diagnostics as one JSON document on stdout, for tools and editors. Each
   entry has `code`, `severity`, `message` and a `primary_span` (file, line, column, byte range).
 - `--module-root DIR`: where imported modules are found (below).
-- `--cache-root DIR`: where the build cache lives (default `.crux/` under the current directory).
+- `--cache-root DIR`: where the build cache lives (default `.crux/compiler` under the current directory).
 - `--target NAME`: check for another target (chapter 12). Only the host target generates code today.
 - `-j N`: codegen threads (default one per hardware thread).
 

@@ -106,6 +106,7 @@ def parse_chapter(path: Path) -> tuple[list[Block], list[str]]:
                 attrs = parse_attrs(words[1] if len(words) > 1 else "")
             except ValueError as error:
                 errors.append(f"{name}:{start}: runner: {error}")
+                gap = True  # a rejected block still ends a file= group
                 continue
             block = Block(name, start, attrs, "\n".join(body) + "\n", prose_before=gap)
             blocks.append(block)
