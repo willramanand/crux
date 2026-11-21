@@ -35,7 +35,7 @@ Lead briefs say "rules: docs/agents/brief.md" instead of pasting these. Read onc
   "Generated with" trailers. Stage only files you touched.
 - Open calls: design-doc default; user-overridable calls -> next free D-number in the doc "Calls" section +
   STATE.md "User review" line. Technical detail -> doc implementation notes. Never wait for the user.
-- FAST MODE (user 2026-11-20: "move fast, harden later"; goal = flesh out the language; harden when issues appear + HX at the end (after H9)):
+- FAST MODE (user 2026-11-20: "move fast, harden later"; goal = flesh out the language; harden when issues appear + HX1 before S1 fmt, HX2 before G1 Rhift):
   - Tests: a few example tests per feature (happy path + the main error); targeted per edit. No RED / mutant
     proofs, no seeded oracles or fuzz harnesses, no per-commit test runs. Exception: a bug fix still gets one test
     shown failing on old code. Soundness (borrow / type checker accepts) and net / save / untrusted-input code keep

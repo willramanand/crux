@@ -13,8 +13,8 @@ Systems/hardware spec: `docs/Crux_Systems_Hardware_Amendment.md` (phases H1-H9, 
 Debug-info rule (from H1): every new lowering feature emits debug info + a scripted debugger test.
 
 **Order (user 2026-11-19, critical path to self-hosting + Rhift; supersedes older order notes):**
-- Lane A: stopgap S1 -> T1 -> stopgap S2 -> R4 (R4a -> R4a+ -> R4b ..) -> R5 -> R6a -> S1 `crux fmt` in Crux ->
-  H2 -> H3 -> H4 -> H7 -> H9 -> G0 + G1 Rhift rewrite (direct Vulkan / D3D12 triangle) -> S2.. / G2.. -> rest.
+- Lane A: stopgap S1 -> T1 -> stopgap S2 -> R4 (R4a -> R4a+ -> R4b ..) -> R5 -> R6a -> **HX1** -> S1 `crux fmt` in Crux ->
+  H2 -> H3 -> H4 -> H7 -> H9 -> **HX2** -> G0 + G1 Rhift rewrite (direct Vulkan / D3D12 triangle) -> S2.. / G2.. -> rest.
 - R4a+ sparse borrow engine (lead D142, right after R4a): sparse def-use propagation + loan interning per place +
   loop-forest liveness; goal: all D106 shapes linear (nloops2 / nloops3 / chain / depth; data `r4-foundations.md`
   Notes `### a4`). Design + steps sp1-sp8: `docs/architecture/borrow-sparse.md` (D171-D180).
@@ -26,7 +26,8 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
   steps are features and keep their own measurement. Harden when issues appear + by testing at the end.
   FAST MODE: steps = build + G2 + few example tests; phase ends = G1 G8 G2 G7 G3 (pushable); Linux / TSan / fuzz /
   RED matrices -> `HX`; review blockers only; debt -> `docs/hardening-debt.md`. Bug found in use -> fix + one test
-  at once. `HX` hardening pass after H9 (language surface for the target done), before G0 / G1 Rhift.
+  at once. Cycle (user 2026-11-20): fast features -> hardening phase (clear `docs/hardening-debt.md` + full
+  tests) -> milestone prototype -> next features. HX1 before S1 fmt (all lanes join), HX2 before G1 Rhift triangle.
 - Later: H5, H6, P2, R6b, H8, R7-R9. Lane B items that touch lowering rebase on lane A per step.
 - R6a = minimum for fmt + compiler: files, dirs, args, env, process spawn / exit codes, C interop M3a-c. R6b = rest.
 - Dogfood: from R4 generics, new std code (R5, R6a wrappers) is written in Crux, not C++; pain -> `docs/friction-log.md`.
@@ -502,8 +503,9 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       enumerate with captured state
 - [ ] H9.6 [O] Phase end: security review (dylib search, binding inputs) + reviewer high + gates
 
-## HX Hardening pass (user 2026-11-20; after H9, before G0 / G1 Rhift)
-- [ ] Work `docs/hardening-debt.md` top to bottom: skipped gates (full G3 / G4 / G10 / fuzz on tip), review
+## HX Hardening passes (user 2026-11-20: one before each milestone prototype)
+- HX1: after R6a (+ lane B / C work merged so far), before S1 `crux fmt`. HX2: after H9, before G0 / G1 Rhift.
+- [ ] HX1 / [ ] HX2: work `docs/hardening-debt.md` top to bottom: skipped gates (full G3 / G4 / G10 / fuzz on tip), review
   carries, RED proofs for soundness guards, test matrices for features built in fast mode. Planner splits into
   5-8 steps from the list. Exit: every line ticked or moved to a named later phase.
 
