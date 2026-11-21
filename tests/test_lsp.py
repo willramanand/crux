@@ -3315,26 +3315,32 @@ class LspTests(unittest.TestCase):
         full=client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(main)}})
         self.assertIn('resultId',full)
         got=[(word,kind,mods) for _,_,word,kind,mods in self.decoded(client,text,full['data'])]
+        self.maxDiff=None
         self.assertEqual(got,[
-            # Imports: the last path segment and the alias (module prefixes stay syntax colour).
+            # Imports: every module prefix, the last path segment and the alias (D369).
+            ('shapes','namespace',[]),('geometry','namespace',[]),
             ('Box','struct',['public']),('Crate','struct',['public']),
-            ('geometry','namespace',[]),('geo','namespace',[]),
-            ('local_limit','variable',['declaration','readonly']),
+            ('shapes','namespace',[]),('geometry','namespace',[]),('geo','namespace',[]),
+            ('local_limit','variable',['declaration','readonly']),('i32','type',['defaultLibrary']),
             ('Point','struct',['declaration']),('x','property',['declaration']),
-            ('sum','method',['declaration']),
-            ('self','variable',['declaration']),('Point','struct',[]),
+            ('i32','type',['defaultLibrary']),
+            # D369: the receiver type of `fn Point.sum`; builtin types are defaultLibrary.
+            ('Point','struct',[]),('sum','method',['declaration']),
+            ('self','variable',['declaration']),('Point','struct',[]),('i32','type',['defaultLibrary']),
             ('self','variable',[]),('x','property',[]),
             ('Kind','enum',['declaration']),('small','enumMember',['declaration']),
-            ('large','enumMember',['declaration']),
+            ('large','enumMember',['declaration']),('i32','type',['defaultLibrary']),
             ('measure','function',['declaration']),('item','variable',['declaration']),
             ('Crate','struct',['public']),('count','variable',['declaration']),
+            ('i32','type',['defaultLibrary']),('i32','type',['defaultLibrary']),
             ('item','variable',[]),('width','property',[]),('count','variable',[]),
             ('local_limit','variable',['readonly']),('geo','namespace',[]),
             ('limit','variable',['readonly','public']),
             ('pick','function',['declaration']),('kind','variable',['declaration']),
-            ('Kind','enum',[]),('kind','variable',[]),('small','enumMember',[]),
-            ('large','enumMember',[]),('size','variable',['declaration']),('size','variable',[]),
-            ('main','function',['declaration']),
+            ('Kind','enum',[]),('i32','type',['defaultLibrary']),('kind','variable',[]),
+            ('small','enumMember',[]),('large','enumMember',[]),
+            ('size','variable',['declaration']),('size','variable',[]),
+            ('main','function',['declaration']),('i32','type',['defaultLibrary']),
             ('pt','variable',['declaration']),('Point','struct',[]),('x','property',[]),
             ('k','variable',['declaration']),('Kind','enum',[]),('large','enumMember',[]),
             ('c','variable',['declaration']),('Crate','struct',['public']),('width','property',[]),
@@ -3347,7 +3353,7 @@ class LspTests(unittest.TestCase):
             'range':{'start':position(text,start,False),'end':position(text,end,False)}})
         self.assertNotIn('resultId',ranged)
         self.assertEqual([w for _,_,w,_,_ in self.decoded(client,text,ranged['data'])],
-                         ['measure','item','Crate','count','item','width','count','local_limit','geo','limit'])
+                         ['measure','item','Crate','count','i32','i32','item','width','count','local_limit','geo','limit'])
         bad=client.request('textDocument/semanticTokens/range',{'textDocument':{'uri':uri(main)},
                                                                 'range':{'start':{'line':-1,'character':0}}})
         self.assertEqual(bad['error']['code'],-32602)
@@ -3441,7 +3447,7 @@ class LspTests(unittest.TestCase):
                     spans.append((line,char,data[i+2]))
                 utf8=encoding=='utf-8'
                 want=[]
-                for needle,length in (('main()',4),('s = 1',1),('total =',5),('= s;',1),('total;',5)):
+                for needle,length in (('main()',4),('i32',3),('s = 1',1),('total =',5),('= s;',1),('total;',5)):
                     at=text.index(needle)+(2 if needle=='= s;' else 0)
                     p=position(text,at,utf8)
                     want.append((p['line'],p['character'],length))

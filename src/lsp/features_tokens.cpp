@@ -23,7 +23,7 @@ constexpr std::array<std::string_view, 9> token_types = {"namespace", "type",   
 enum TokenModifier : uint32_t {
     Declaration = 1u << 0,
     Readonly = 1u << 1,
-    DefaultLibrary = 1u << 2, // legend slot reserved (D220); set once std ships (hardening debt)
+    DefaultLibrary = 1u << 2, // builtin types (D369); std declarations once std ships
     Mutable = 1u << 3,
     Public = 1u << 4,
 };
@@ -110,6 +110,44 @@ std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, s
         }
         tokens.push_back({reference.span.start, reference.span.end, type_of(reference.kind),
                           modifiers_of(reference)});
+        // D369: the receiver type of a method declaration (`fn Point.sum`) before the name.
+        const bool declaration = (modifiers_of(reference) & Declaration) != 0;
+        if (reference.kind == SymbolReference::Method && declaration && analysis->program &&
+            reference.span.start > 1 && text[reference.span.start - 1] == '.') {
+            auto start = reference.span.start - 1;
+            while (start > 0 && (std::isalnum(static_cast<unsigned char>(text[start - 1])) ||
+                                 text[start - 1] == '_')) {
+                --start;
+            }
+            const auto type = text.substr(start, reference.span.start - 1 - start);
+            if (const auto found = type.empty()
+                                       ? std::nullopt
+                                       : resolve_type_reference(*analysis->program, 0, type)) {
+                tokens.push_back({start, reference.span.start - 1, type_of(found->kind),
+                                  modifiers_of(*found) & ~uint32_t{Declaration}});
+            }
+        }
+    }
+    // D369: an import's module prefixes (`shapes::` in `import shapes::geometry as geo;`); the
+    // last segment and the alias come from the references above.
+    for (const auto& [module, span] : analysis->imports) {
+        (void)module;
+        if (span.end > text.size() || text.compare(span.start, 6, "import") != 0) {
+            continue;
+        }
+        auto end = span.start + 6;
+        while (end < span.end && std::isspace(static_cast<unsigned char>(text[end]))) {
+            ++end;
+        }
+        const auto start = end;
+        while (end < span.end && (std::isalnum(static_cast<unsigned char>(text[end])) ||
+                                  text[end] == '_' || text[end] == ':')) {
+            ++end;
+        }
+        const auto segments = path_spans(text, start, end);
+        for (size_t i = 0; i + 1 < segments.size(); ++i) {
+            tokens.push_back({segments[i].start, segments[i].end, Namespace, 0});
+        }
     }
     // Type paths the checker resolved (signatures, annotations): module segments + the type.
     if (analysis->program && !analysis->program->units.empty()) {
@@ -121,6 +159,13 @@ std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, s
                 name += (i ? "." : "") +
                         text.substr(segments[i].start, segments[i].end - segments[i].start);
                 std::optional<SymbolReference> found;
+                if (segments.size() == 1 && crux::TypeName(name).shares(crux::TypeName(name))) {
+                    // D369: a builtin type (i32, bool, ...; TypeName shares one text per
+                    // builtin spelling) is the default library's type.
+                    tokens.push_back(
+                        {segments[i].start, segments[i].end, TypeName, DefaultLibrary});
+                    continue;
+                }
                 if (i + 1 == segments.size()) {
                     found = resolve_type_reference(*analysis->program, 0, name);
                 } else if (unit.imports.contains(name)) {
