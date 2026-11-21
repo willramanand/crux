@@ -19,6 +19,17 @@ const modified = "export inline fn main(): i32 { return 0; }\n";
 assert.equal(findMain(modified), modified.indexOf("fn main"));
 assert.equal(findMain("let fn main(): i32 {}\n"), -1);
 assert.equal(findMain("x".repeat(maxLensDocument + 1)), -1);
+// D358: comments and text literals as the lexer scans them, not a `/*` search.
+const lineComment = "// see /* note\nfn main(): i32 { return 0; }\n";
+assert.equal(findMain(lineComment), lineComment.indexOf("fn main"));
+const quoted = "const OPEN: str = \"/*\";\nfn main(): i32 { return 0; }\n";
+assert.equal(findMain(quoted), quoted.indexOf("fn main"));
+const escaped = "const Q: str = \"\\\" /*\";\nfn main(): i32 { return 0; }\n";
+assert.equal(findMain(escaped), escaped.indexOf("fn main"));
+const closedInText = "/* \"*/\nfn main(): i32 {}\n*/\nfn main(): i32 { return 0; }\n";
+assert.equal(findMain(closedInText), closedInText.indexOf("fn main")); // comments ignore quotes
+assert.equal(findMain("/* open\nfn main(): i32 {}\n"), -1);
+assert.equal(findMain("fn other() {}\n/* a */ /*\nfn main(): i32 {}\n*/\n"), -1);
 
 assert.deepEqual(runTarget(path.join(root, "src", "main.cx"), main, exists),
                  { offset: main.indexOf("fn main"), kind: "run", root });

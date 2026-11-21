@@ -20,8 +20,8 @@ export interface RunTarget {
 
 /**
  * Offset of the `fn` of the first free `fn main(` that starts a line (after optional same-line
- * annotations such as `@target::os("linux")` and modifiers such as `pub`), skipping `//` lines and
- * block comments. -1 when there is none.
+ * annotations such as `@target::os("linux")` and modifiers such as `pub`), skipping comments and
+ * text literals as the compiler's lexer does (D358). -1 when there is none.
  */
 export function findMain(text: string): number {
     if (text.length > maxLensDocument) {
@@ -29,22 +29,51 @@ export function findMain(text: string): number {
     }
     const pattern =
         /^([ \t]*(?:@[A-Za-z_][\w:]*(?:\([^)\n]*\))?[ \t]+)*(?:(?:pub|export|inline|noinline|unsafe|async)[ \t]+)*)fn[ \t]+main[ \t]*\(/gm;
+    const skipped = nonCode(text);
+    let next = 0;
     for (const match of text.matchAll(pattern)) {
-        const start = match.index ?? 0;
-        if (!insideBlockComment(text, start)) {
-            return start + match[1].length;
+        const fn = (match.index ?? 0) + match[1].length;
+        while (next < skipped.length && skipped[next][1] <= fn) {
+            ++next;
+        }
+        if (next === skipped.length || fn < skipped[next][0]) {
+            return fn;
         }
     }
     return -1;
 }
 
-function insideBlockComment(text: string, offset: number): boolean {
-    const open = text.lastIndexOf("/*", offset);
-    if (open < 0) {
-        return false;
+/**
+ * [start, end) ranges of comments and text literals in source order, scanned like the lexer in
+ * src/parser.cpp: `//` to the line end, `/*` to the first `*\/` (or the end), `"` to the closing
+ * quote with `\` escapes; a text literal never spans a line (E0007), so it stops at a newline.
+ */
+export function nonCode(text: string): Array<[number, number]> {
+    const ranges: Array<[number, number]> = [];
+    let i = 0;
+    while (i < text.length) {
+        const start = i;
+        if (text.startsWith("//", i)) {
+            const end = text.indexOf("\n", i);
+            i = end < 0 ? text.length : end;
+        } else if (text.startsWith("/*", i)) {
+            const end = text.indexOf("*/", i + 2);
+            i = end < 0 ? text.length : end + 2;
+        } else if (text[i] === '"') {
+            ++i;
+            while (i < text.length && text[i] !== '"' && text[i] !== "\n" && text[i] !== "\r") {
+                i += text[i] === "\\" && text[i + 1] !== "\n" && text[i + 1] !== "\r" ? 2 : 1;
+            }
+            if (text[i] === '"') {
+                ++i;
+            }
+        } else {
+            ++i;
+            continue;
+        }
+        ranges.push([start, i]);
     }
-    const close = text.lastIndexOf("*/", offset);
-    return close < open;
+    return ranges;
 }
 
 /** The nearest directory at or above `file`'s that holds crux.toml, or undefined. */
