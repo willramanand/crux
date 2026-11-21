@@ -2,7 +2,8 @@
    ctest starts (never the internet); `localhost` goes through the c-ares resolver. Also checks the
    build's wiring: TLS = AWS-LC, HTTP/2 = nghttp2, async DNS = c-ares, protocols = http + https only
    (D-C26). Built with -DCURL_STATICLIB -DCURL_DISABLE_TYPECHECK against the installed (prefixed)
-   headers. Usage: curl_smoke <url> <expected body>. */
+   headers. Usage: curl_smoke <url> <expected body> [<cainfo or -> <ok | refuse>]: the TLS form
+   (D-C31) passes CURLOPT_CAINFO unless `-` and expects success or CURLE_PEER_FAILED_VERIFICATION. */
 #include <stdio.h>
 #include <string.h>
 #include <curl/curl.h>
@@ -20,7 +21,8 @@ static size_t on_data(char* data, size_t size, size_t count, void* user) {
 }
 
 int main(int argc, char** argv) {
-    if (argc != 3) return 2;
+    if (argc != 3 && argc != 5) return 2;
+    int tls = argc == 5, refuse = tls && strcmp(argv[4], "refuse") == 0;
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return 3;
     const curl_version_info_data* info = curl_version_info(CURLVERSION_NOW);
     int protocols = 0, other = 0;
@@ -42,7 +44,18 @@ int main(int argc, char** argv) {
     curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, on_data);
     curl_easy_setopt(easy, CURLOPT_TIMEOUT, 30L);
     curl_easy_setopt(easy, CURLOPT_NOPROXY, "*");
+    if (tls && strcmp(argv[3], "-") != 0) curl_easy_setopt(easy, CURLOPT_CAINFO, argv[3]);
     CURLcode rc = curl_easy_perform(easy);
+    if (refuse) {
+        curl_easy_cleanup(easy);
+        curl_global_cleanup();
+        if (rc != CURLE_PEER_FAILED_VERIFICATION) {
+            printf("expected verify refusal, got: %s\n", curl_easy_strerror(rc));
+            return 7;
+        }
+        printf("curl tls verify refused\n");
+        return 0;
+    }
     long status = 0, version = 0;
     curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &status);
     curl_easy_getinfo(easy, CURLINFO_HTTP_VERSION, &version);

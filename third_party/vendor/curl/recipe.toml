@@ -238,3 +238,12 @@ replace = { "#undef curl_easy_setopt" = "/* crux: #undef curl_easy_setopt droppe
 input = "lib/share.c"
 output = "lib/share.c"
 replace = { "#undef curl_share_setopt" = "/* crux: #undef curl_share_setopt dropped (rename) */" }
+
+# D-C31: safe CA default on Windows = the system root store (CURLSSLOPT_NATIVE_CA through the
+# OpenSSL backend, USE_WIN32_CRYPTO); verification stays on. CURLOPT_CAINFO adds to it; a caller
+# setting CURLOPT_SSL_OPTIONS without NATIVE_CA turns it off. Other OSes: AWS-LC default paths,
+# callers pass CURLOPT_CAINFO (no build-time bundle yet).
+[[generate]]
+input = "lib/vtls/vtls.c"
+output = "lib/vtls/vtls.c"
+replace = { "  data->set.ssl.primary.cache_session = TRUE; /* caching by default */" = "  data->set.ssl.primary.cache_session = TRUE; /* caching by default */\n#ifdef USE_WIN32_CRYPTO\n  data->set.ssl.native_ca_store = TRUE; /* crux D-C31: system roots by default */\n#endif" }

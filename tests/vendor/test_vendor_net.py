@@ -12,6 +12,7 @@ links beside the prefixed archives, each caller reaching its own copy, at -O0 an
 """
 import http.server
 import shutil
+import ssl
 import subprocess
 import sys
 import threading
@@ -115,6 +116,61 @@ int main(void) {{
 """
 
 
+def find_openssl():
+    """The openssl CLI (Git for Windows ships one) only makes test certificates; never linked."""
+    found = shutil.which("openssl")
+    if found:
+        return found
+    for git in filter(None, [shutil.which("git")]):
+        root = Path(git).resolve().parent.parent
+        for rel in ("mingw64/bin/openssl.exe", "usr/bin/openssl.exe"):
+            if (root / rel).is_file():
+                return str(root / rel)
+    return None
+
+
+def tls_smoke(work, exe, handler):
+    """D-C31: HTTPS through AWS-LC against a local Python ssl server with a test-generated CA. With
+    CURLOPT_CAINFO = that CA it succeeds; without it (default trust = system roots on Windows) the
+    handshake must fail verification, which proves verification is on by default."""
+    openssl = find_openssl()
+    if not expect("openssl CLI for test certificates", openssl is not None):
+        return
+    tls = work / "tls"
+    tls.mkdir()
+    (tls / "ext.cnf").write_text("subjectAltName=DNS:localhost,IP:127.0.0.1\n", encoding="utf-8")
+    ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes"]
+    steps = [
+        ["req", "-x509", *ec, "-keyout", "ca.key", "-out", "ca.pem", "-days", "2", "-subj", "/CN=crux-vendor-test-ca",
+         "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign"],
+        ["req", *ec, "-keyout", "srv.key", "-out", "srv.csr", "-subj", "/CN=localhost"],
+        ["x509", "-req", "-in", "srv.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-out",
+         "srv.pem", "-days", "2", "-extfile", "ext.cnf"],
+    ]
+    for args in steps:
+        run = subprocess.run([openssl, *args], cwd=tls, capture_output=True, text=True)
+        if not expect(f"openssl {args[0]} {args[1]}", run.returncode == 0, run.stderr[-1500:]):
+            return
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(tls / "srv.pem", tls / "srv.key")
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"https://localhost:{server.server_address[1]}/hello"
+    try:
+        run = subprocess.run([str(exe), url, "crux-vendored-curl", str(tls / "ca.pem"), "ok"],
+                             capture_output=True, text=True, timeout=120)
+        expect("https with CAINFO succeeds", run.returncode == 0 and "curl smoke ok" in run.stdout,
+               f"rc {run.returncode}: {run.stdout}{run.stderr}")
+        run = subprocess.run([str(exe), url, "crux-vendored-curl", "-", "refuse"],
+                             capture_output=True, text=True, timeout=120)
+        expect("https without CAINFO fails verification", run.returncode == 0 and "verify refused" in run.stdout,
+               f"rc {run.returncode}: {run.stdout}{run.stderr}")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def main():
     lib, work, cache = sys.argv[1], Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve()
     spec = LIBS[lib]
@@ -188,6 +244,8 @@ def main():
     if server:
         server.shutdown()
         server.server_close()
+    if lib == "curl" and build.returncode == 0:
+        tls_smoke(work, exe, server.RequestHandlerClass)
 
     # Clash case: host-linked stub with the plain API names + prefixed archive in one program.
     (work / "host_stub.c").write_text(spec["host_stub"], encoding="utf-8")
