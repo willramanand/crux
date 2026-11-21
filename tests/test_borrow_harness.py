@@ -375,5 +375,78 @@ class SeamTests(unittest.TestCase):
             self.assertIn(member, private)
 
 
+class FactsTests(unittest.TestCase):
+    """R3d.5 (D260): the borrow export seam. Every engine fills borrow_facts.hpp at its move / loan
+    points; sp6 keeps these hooks (editor-r3d.md Notes `### R3d.5`)."""
+
+    PROGRAM = ("module facts;\nstruct Item {\n    value: i32;\n}\nfn take(item: own Item): i32 {\n"
+               "    return item.value;\n}\nfn main(): i32 {\n    var n: i32 = 1;\n    let r = &n;\n"
+               "    let a = *r;\n    let w = &mut n;\n    *w = 2;\n    let x = new Item { value: 3 };\n"
+               "    return a + take(move x);\n}\n")
+
+    def check(self, text, env_extra=None):
+        root = Path(tempfile.mkdtemp(prefix="facts-", dir=WORK))
+        source = root / "main.cx"
+        source.write_text(text, encoding="utf-8", newline="\n")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CRUX_INTERNAL_")}
+        env |= {"CRUX_INTERNAL_BORROW_FACTS": str(root / "facts.jsonl")} | (env_extra or {})
+        run = subprocess.run([str(COMPILER), "check", str(source), "--format", "json"], capture_output=True,
+                             text=True, encoding="utf-8", env=env, cwd=root, timeout=120)
+        facts = [json.loads(line) for line in (root / "facts.jsonl").read_text(encoding="utf-8").splitlines()]
+        return run, facts
+
+    @staticmethod
+    def spelled(text, facts, kind, field):
+        return [(text[f[field][0]:f[field][1]], f.get("mut")) for f in facts if f["kind"] == kind]
+
+    def test_move_and_loan_facts(self):
+        text = self.PROGRAM
+        run, facts = self.check(text)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(self.spelled(text, facts, "move", "site"), [("move x", None)])
+        self.assertEqual(self.spelled(text, facts, "move", "value"), [("x", None)])
+        loans = self.spelled(text, facts, "loan", "taken")
+        self.assertIn(("&n", False), loans)
+        self.assertIn(("&mut n", True), loans)
+
+    def test_facts_same_under_sparse_crosscheck(self):
+        # The sparse shadow engine runs beside the dense one; the facts must not change (sp6 contract).
+        strip = lambda facts: [{k: v for k, v in f.items() if k != "file"} for f in facts]  # noqa: E731
+        plain = strip(self.check(self.PROGRAM)[1])
+        shadow = strip(self.check(self.PROGRAM, {"CRUX_INTERNAL_SPARSE_CROSSCHECK": "1"})[1])
+        self.assertTrue(plain)
+        self.assertEqual(plain, shadow)
+
+    def test_moved_here_note(self):
+        cases = {
+            "E0201": "    let x = new Item { value: 3 };\n    let c = take(move x);\n    return c + take(move x);\n",
+            "E0203": ("    let x = new Item { value: 3 };\n    var c: i32 = 0;\n    if (c == 0) {\n"
+                      "        c = take(move x);\n    }\n    return c + take(move x);\n"),
+        }
+        head = "module facts;\nstruct Item {\n    value: i32;\n}\nfn take(item: own Item): i32 {\n" \
+               "    return item.value;\n}\nfn main(): i32 {\n"
+        for code, body in cases.items():
+            with self.subTest(code=code):
+                text = head + body + "}\n"
+                run, facts = self.check(text)
+                diagnostics = json.loads(run.stdout)["diagnostics"]
+                self.assertEqual([d["code"] for d in diagnostics], [code], run.stdout)
+                related = diagnostics[0]["related"]
+                self.assertEqual([r["message"] for r in related], ["moved here"])
+                first = text.index("move x")
+                self.assertEqual(related[0]["span"]["start_byte"], first, related)
+                # Facts stop at the error but keep the move that caused it.
+                self.assertIn(first, [f["site"][0] for f in facts if f["kind"] == "move"])
+
+    def test_hooks_stay_in_the_engine(self):
+        # sp6 contract: the dense engine's hook points (the sparse engine must add the same).
+        source = (ROOT / "src" / "borrowing.cpp").read_text(encoding="utf-8")
+        self.assertIn('#include "borrow_facts.hpp"', source)
+        self.assertEqual(source.count("record_move(source, e.span, e.args[0]->span);"), 2)  # whole + field
+        self.assertEqual(source.count("record_loan(source, loan.span, loan.mut);"), 1)      # add_loan
+        self.assertIn("fail_local_moved(", source)                                        # E0201 / E0203 note
+        self.assertIn("BorrowFacts* facts) {", source)                                    # check_borrows sink
+
+
 if __name__ == "__main__":
     unittest.main()

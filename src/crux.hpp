@@ -1081,7 +1081,11 @@ void recheck_root(Program& program, bool executable, bool& needs_full);
 // Adds each checked body's work units to `work` (also a body refused over its budget, D100).
 // `root_only` (editor root recheck): borrow-checks units[0] alone, the other units' results
 // staying as computed; valid only after a full pass set program.borrows_checked.
-void check_borrows(Program& program, uint64_t& work, bool root_only = false);
+// `facts` (borrow_facts.hpp, D260): when set, receives the move / loan facts of every body
+// checked; a failing body's facts stop at its error.
+struct BorrowFacts;
+void check_borrows(Program& program, uint64_t& work, bool root_only = false,
+                   BorrowFacts* facts = nullptr);
 struct LoweringOptions {
     bool trace_resources = false;
     // Fault injection: lowering emits one mistyped store, which the IR builder must reject.

@@ -1,3 +1,4 @@
+#include "borrow_facts.hpp"
 #include "build_cache.hpp"
 #include "build_id.hpp"
 #include "codegen/cgu.hpp"
@@ -277,6 +278,24 @@ void spin_for(uint64_t milliseconds) {
     while (std::chrono::steady_clock::now() < until) {
         sink = sink + 1;
     }
+}
+// Test-only (R3d.5): one JSON line per borrow fact, `{"kind":"move"|"loan", ...}`, byte spans.
+void write_borrow_facts(const std::string& path, const BorrowFacts& facts) {
+    const auto span = [](Span s) {
+        return "[" + std::to_string(s.start) + "," + std::to_string(s.end) + "]";
+    };
+    std::string text;
+    for (const auto& move : facts.moves) {
+        text += "{\"kind\":\"move\",\"file\":" + json_string(move.source->path) +
+                ",\"site\":" + span(move.site) + ",\"value\":" + span(move.value) +
+                ",\"certain\":" + (move.certain ? "true" : "false") + "}\n";
+    }
+    for (const auto& loan : facts.loans) {
+        text += "{\"kind\":\"loan\",\"file\":" + json_string(loan.source->path) +
+                ",\"taken\":" + span(loan.taken) + ",\"mut\":" + (loan.mut ? "true" : "false") +
+                ",\"live\":" + std::to_string(loan.live.size()) + "}\n";
+    }
+    write_file(path, text);
 }
 
 } // namespace
@@ -598,8 +617,24 @@ static int run_compiler(int argc, char** argv) {
         }
         checks[active] = "passed";
         active = "ownership";
-        timings.measure("reference_loans",
-                        [&] { check_borrows(program, timings.counters.borrow_work); });
+        timings.measure("reference_loans", [&] {
+            // Test-only (R3d.5 contract test): CRUX_INTERNAL_BORROW_FACTS=<file> writes the
+            // borrow facts (borrow_facts.hpp) as JSON lines, also when the check fails.
+            const auto facts_file = environment_value("CRUX_INTERNAL_BORROW_FACTS");
+            if (!facts_file) {
+                check_borrows(program, timings.counters.borrow_work);
+                return;
+            }
+            BorrowFacts facts;
+            const auto write = [&] { write_borrow_facts(*facts_file, facts); };
+            try {
+                check_borrows(program, timings.counters.borrow_work, false, &facts);
+            } catch (const Stop&) {
+                write();
+                throw;
+            }
+            write();
+        });
         checks[active] = "passed";
         active.clear();
         if (doc_check) {

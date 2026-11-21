@@ -1,4 +1,5 @@
 #include "borrow_cfg.hpp"
+#include "borrow_facts.hpp"
 #include "borrow_place.hpp"
 #include "borrow_sparse.hpp"
 #include "borrow_ssa.hpp"
@@ -544,6 +545,14 @@ bool prefix_of(const Projection& prefix, const Projection& path) {
     return prefix.size() <= path.size() && std::equal(prefix.begin(), prefix.end(), path.begin());
 }
 
+// R3d.5 (D260): a `move` of a whole local reaching here, for the E0201 / E0203 "moved here"
+// note. Display only: never part of state equality, so fixpoints compare exactly as before.
+struct MoveSite {
+    Span span;
+    bool operator==(const MoveSite&) const {
+        return true;
+    }
+};
 struct Local {
     enum Status { Ready, Moved, MaybeMoved } status = Ready;
     Type type;
@@ -553,6 +562,7 @@ struct Local {
     // Sorted by path. One path never nests another (moving x.a requires all of x.a) except
     // after a join, where x.a from one side and x.a.b from the other are both kept.
     std::vector<MovedField> moved_fields;
+    MoveSite move_site = {};
     bool operator==(const Local&) const = default;
 };
 uint64_t facts(const Local& local) {
@@ -865,6 +875,9 @@ struct StateTraits {
     static void join_local(Local& mine, const Local& theirs) {
         if (mine.status != theirs.status) {
             mine.status = Local::MaybeMoved;
+        }
+        if (mine.move_site.span.end == 0) { // R3d.5: keep a move site from either side
+            mine.move_site = theirs.move_site;
         }
         mine.value = unite(std::move(mine.value), theirs.value);
         mine.pending_results.insert(theirs.pending_results.begin(), theirs.pending_results.end());
@@ -1273,6 +1286,7 @@ class BorrowChecker {
     borrow_place::PlaceIndex place_index{charge, returned_origin};
     void add_loan(Loan loan) {
         place_index.add_loan(loan.path.root, loan.path.fields, loan.mut);
+        record_loan(source, loan.span, loan.mut); // R3d.5 facts hook (D260)
         loans.push_back(std::move(loan));
     }
     std::map<const Expr*, std::map<std::pair<Path, bool>, int>> identities;
@@ -1792,10 +1806,20 @@ class BorrowChecker {
         }
         return static_cast<int>(loans.size());
     }
+    // E0201 / E0203 on a moved whole local, with a "moved here" note at its move (R3d.5).
+    [[noreturn]] void fail_local_moved(const Local& local, const std::string& message,
+                                       Span span) const {
+        Diagnostic diagnostic{local.status == Local::Moved ? "E0201" : "E0203", message, span,
+                              source.locate(span)};
+        if (local.move_site.span.end > 0) {
+            diagnostic.related.push_back({source.locate(local.move_site.span), "moved here"});
+        }
+        source.fail(std::move(diagnostic));
+    }
     void require_ready(const Local& local, Span span) {
         if (local.status != Local::Ready) {
-            source.fail(local.status == Local::Moved ? "E0201" : "E0203",
-                        "noncopyable value was moved on an incoming control-flow path", span);
+            fail_local_moved(local, "noncopyable value was moved on an incoming control-flow path",
+                             span);
         }
         const Type* type = &local.type;
         while (type->form == Type::Optional) {
@@ -2192,8 +2216,7 @@ class BorrowChecker {
             }
             if (const auto* local = state.local(e.symbol)) {
                 if (!overwrite && local->status != Local::Ready) {
-                    source.fail(local->status == Local::Moved ? "E0201" : "E0203",
-                                "place was moved", e.span);
+                    fail_local_moved(*local, "place was moved", e.span);
                 }
             }
             state.touch(e.symbol); // a read can be the holder's last (prune)
@@ -2404,6 +2427,7 @@ class BorrowChecker {
         // place (nothing shifts): 1 unit.
         const bool replaces = slot != moved.end() && slot->path == path;
         charge(1 + (replaces ? 0 : static_cast<uint64_t>(moved.end() - slot)));
+        record_move(source, e.span, e.args[0]->span); // R3d.5 facts hook (D260)
         if (replaces) {
             *slot = {std::move(path), true, e.span};
         } else {
@@ -2582,6 +2606,8 @@ class BorrowChecker {
                     }
                 }
                 state.local_mut(id).status = Local::Moved;
+                state.local_mut(id).move_site = {e.span};
+                record_move(source, e.span, e.args[0]->span); // R3d.5 facts hook (D260)
                 state.local_mut(id).value.references.clear();
                 value.moves.insert(id);
             }
@@ -3776,7 +3802,22 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
 }
 } // namespace
 
-void check_borrows(Program& program, uint64_t& work, bool root_only) {
+void check_borrows(Program& program, uint64_t& work, bool root_only, BorrowFacts* facts) {
+    // R3d.5 (D260): the facts sink for this check; one fact per site after the fixpoints.
+    struct Sink {
+        BorrowFacts* facts;
+        explicit Sink(BorrowFacts* to) : facts(to) {
+            borrow_facts_sink() = to;
+        }
+        Sink(const Sink&) = delete;
+        Sink& operator=(const Sink&) = delete;
+        ~Sink() {
+            borrow_facts_sink() = nullptr;
+            if (facts) {
+                dedupe_borrow_facts(*facts);
+            }
+        }
+    } const sink(facts);
     // Diagnostics reach the entry source once, in report order (D202); any error stops the
     // build after every function was checked.
     auto& entry = *program.units[0]->source;
