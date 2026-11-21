@@ -360,6 +360,10 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   the checker; local views keep their own loans. Sound only while every StringView is a static
   literal (D544: the type carries no borrow facts); a non-static view (String::as_view) must give
   the type borrow facts and narrow this rule. Alt: a dedicated Root kind (more code, same effect).
+- D428 (sp6k, builder call; D178 not fully met): breaks / defers / depth join `borrow_scaling`;
+  nloops2 + chain (still superlinear) and nloops3 (7.06 u/B > k 7) keep `borrow_growth`, re-pinned
+  at 1.5 x the sparse u/B (fast 6 / 11 / 10 at 60, slow 7 / 11 / 11 at 120); fix or recalibrate
+  k at sp7. Alt: raise k (loosening, refused) or delete the pins (no guard).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -778,7 +782,7 @@ Slices (Opus, check each; "bench" = borrow_bench units under SPARSE=1, 4n/n <= 4
 - [x] sp6j [O] FLIP, sparse decides here: default sparse; delete SPARSE env, Shadow, `sparse-work`, `copy_source` /
   `copy_hint`; D169. Check: full Win ctest + CROSSCHECK 0 E9000; model fast / slow exact; vs base fast + slow hard 0
   (D169 list only); --oracle fast + slow hard 0; libFuzzer borrow differential vs oracle (a8 count) 0.
-- [ ] sp6k [O] gates: `borrow_scaling` :2344 all 14 shapes + restchain measured; `borrow_growth` :2358 + D143 pins
+- [x] sp6k [O] gates: `borrow_scaling` :2344 all 14 shapes + restchain measured; `borrow_growth` :2358 + D143 pins
   deleted (D178); RED on base nloops2 / nloops3 / chain / breaks; Linux Debug; bench table. Reviewer high + verifier.
 Part 1 = sp6a-f (engine opt-in, oracle-equal), part 2 = sp6g-k (C, share, flip, gates). e / f / g biggest: split at
 the commit boundary if over 1 h. Security: reviewer high e f g i j, `test_borrow_tables_bounded` extended to the new
@@ -1332,9 +1336,44 @@ ctest 0 E9000, DENSE=1 forward-work 0 diffs, SPARSE 8n chain / depth / nloops3 <
   (32 jobs x 3125, WSL ext4) 0 findings.
 - First full Win ctest under CROSSCHECK on the sparse default (the unrun slice 1 check): 99/103;
   one real E9000 `static defs miss symbol 0` on `let s = *q;` of a Result (reading through q
-  observes r's result obligation; both engines, slice 1 binary too) -> 052d1e1: a dereference of
+  observes r's result obligation; both engines, slice 1 binary too) -> 24e5c5e: a dereference of
   a reference reaches its operand's classes (rows widen; 42 fast-tier bodies' units move through
   the share forest, verdicts unchanged: vs slice 1 hard 0 / soft 0, --oracle fast hard 0,
   perf-gate pass). Rest = not engine: gen-project (afed3b0), borrow-scaling seqloops CPU ratio
   7.7 > 6 and test_reference_analysis_limits 34 s timeout (CROSSCHECK oracle cost), one
   emit_llvm_cache_slot flake (passes alone); debt lines.
+
+### sp6k (branch `r4ap-sp6k`; gates + D427 static text + sp6j2 carry)
+
+- Carry: forward-work prints `oracle_runs` (D410 passes); CrosscheckTests (was ShadowTests)
+  asserts each case ran the oracle; static-defs cases `q.r` / `(*q).r`; debt shas -> 24e5c5e.
+- D427 static-text root for literal `.bytes()` views (lane B D547 gap): index / len / bound
+  view / view returned beside a `&` input accept O0 + O2 run, CROSSCHECK + DENSE accept; writes
+  E0104, local array views keep E0202 / E0204 (also mixed with a literal view through an `if`).
+  --oracle fast: hard 0 / soft 0, expected 4 budget (replays 254, first error differs 25 info).
+- Units (Debug, deterministic; `borrow_bench.py` fast tier, tip vs base 2291c06), u/B at 4n and
+  4n / n:
+
+  | shape | n -> 4n | tip u/B | tip 4n/n | base u/B | base 4n/n | gate |
+  |---|---|---|---|---|---|---|
+  | whiles / seqloops / discards / widematch / borrowers / partialmoves | (sp4 sizes) | <= 3.8 | <= 3.99 | - | - | scaling (was) |
+  | depth | 15 -> 60 | 6.48 | 3.89 | 13.47 | 10.40 | scaling (fast was, slow new) |
+  | breaks | 15 -> 60 | 3.49 | 3.92 | 11.46 | 14.08 | scaling (new) |
+  | defers | 50 -> 200 | 2.78 | 3.86 | 0.25 | 3.88 | scaling (new) |
+  | indirect / reborrows | 50 -> 200 | 2.17 / 2.11 | 3.98 | - | - | scaling (was) |
+  | nloops2 | 15 -> 60 (30 -> 120) | 4.00 (4.41) | 4.31 (4.73) | 25.66 (85.1) | 29.55 (39.8) | growth pin 6 (7) |
+  | nloops3 | 15 -> 60 (30 -> 120) | 7.06 (7.08) | 3.91 (3.97) | 99.38 (243.8) | 15.49 (20.6) | growth pin 11 (11) |
+  | chain | 15 -> 60 (30 -> 120) | 6.17 (7.25) | 4.14 (4.85) | 659 (2515) | 44.6 (53.0) | growth pin 10 (11) |
+  | restchain (D170, measured) | 15 -> 60 (30 -> 120) | 1.83 (1.78) | 3.41 (3.67) | 0.46 | 3.51 | none |
+
+  restchain probe = `o_k = o_(k-1)` for optionals in a loop, reverse order (one link per round;
+  scratch script, not in borrow_shapes): linear, so D160's R4a+3 trigger (> 4.4) is not hit;
+  sparse units ~4 x dense there (constant). defers: dense 0.25 u/B vs sparse 2.78 (constant,
+  sp7 meter recalibration).
+- Not met (D428): `borrow_growth` stays for nloops2 / chain (x2 per doubling 2.03 / 2.12 / 2.23
+  and 1.97 / 2.10 / 2.31: superlinear, the "linear" prediction was wrong) and nloops3 (linear,
+  u/B 7.06 > D144 k = 7). Pins re-pinned tighter at 1.5 x sparse u/B; RED on base: all three
+  pins and breaks / depth fail on 2291c06. Cause search = sp7 (perf).
+- CROSSCHECK cost (sp6j2 debt): scale probes (`scaling_units`) and test_reference_analysis_limits
+  run with `SHIPPED_ENGINE` (oracle off: many_returns took > 60 s under the oracle), hang guards
+  x 3 (`ORACLE_FACTOR`) under CROSSCHECK; under CROSSCHECK both now pass (7.7 s / 8.4 s).
