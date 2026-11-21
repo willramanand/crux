@@ -1,6 +1,7 @@
 // textDocument/hover and textDocument/definition.
 #include "docs.hpp"
 #include "server.hpp"
+#include "systems.hpp"
 
 namespace crux::lsp {
 // Interval indexes over this document's references and type paths, built once per analysis.
@@ -70,6 +71,49 @@ std::optional<SymbolReference> Server::resolve_at(Analysis& analysis, size_t off
     }
     return {};
 }
+// D262: `new T`: the cursor on the `new` keyword answers with what the allocation owns.
+std::optional<std::pair<Span, std::string>> Server::new_site(Analysis& analysis, size_t offset) {
+    const auto& text = analysis.source->text;
+    const auto word = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+    };
+    size_t start = std::min(offset, text.size()), end = start;
+    while (start > 0 && word(text[start - 1])) {
+        --start;
+    }
+    while (end < text.size() && word(text[end])) {
+        ++end;
+    }
+    if (text.substr(start, end - start) != "new") {
+        return std::nullopt;
+    }
+    auto type = end;
+    while (type < text.size() && std::isspace(static_cast<unsigned char>(text[type]))) {
+        ++type;
+    }
+    // The checker records no link for the type of a `new`: resolve the spelled path from the root.
+    std::string name;
+    for (auto at = type; at < text.size() && (word(text[at]) || text[at] == ':'); ++at) {
+        if (text[at] == ':' && at + 1 < text.size() && text[at + 1] == ':') {
+            name += '.';
+            ++at;
+        } else if (text[at] != ':') {
+            name += text[at];
+        }
+    }
+    if (name.empty() || !analysis.program || analysis.program->units.empty()) {
+        return std::nullopt;
+    }
+    const auto found = resolve_type_reference(*analysis.program, 0, name);
+    if (!found) {
+        return std::nullopt;
+    }
+    auto note = new_allocation(analysis, *found);
+    if (note.empty()) {
+        return std::nullopt;
+    }
+    return std::make_pair(Span{start, end}, std::move(note));
+}
 Json Server::hover(Document& document, const Json& params) {
     auto* analysis = current(document);
     if (!analysis) {
@@ -83,14 +127,33 @@ Json Server::hover(Document& document, const Json& params) {
     auto found = resolve_at(*analysis, *offset);
     const auto explained = diagnostic_hover(*analysis, *offset); // D264
     if (!found) {
-        if (!explained) {
+        // No symbol here: a diagnostic's explain text (D264), else the systems notes (D262): the
+        // heap size a `new` allocates, or an item compiled out for the target.
+        Span at;
+        std::string note;
+        if (explained) {
+            at = explained->first;
+            note = explained->second;
+        } else if (const auto site = new_site(*analysis, *offset); site) {
+            at = site->first;
+            note = site->second;
+        } else {
+            for (const auto& span : analysis->inactive) {
+                if (span.start <= *offset && *offset < span.end) {
+                    at = span;
+                    note = "Inactive: compiled out for target '" + analysis->target + "'.";
+                    break;
+                }
+            }
+        }
+        if (note.empty()) {
             return {};
         }
         return Json::object()
             .set("contents", Json::object()
                                  .set("kind", Json::string("markdown"))
-                                 .set("value", Json::string(explained->second)))
-            .set("range", lines.range(explained->first, utf8));
+                                 .set("value", Json::string(note)))
+            .set("range", lines.range(at, utf8));
     }
     auto detail = std::move(found->detail);
     // `///` lines above the declaration (D234), after the code block; not for a local.
@@ -101,6 +164,10 @@ Json Server::hover(Document& document, const Json& params) {
             Docs docs;
             documentation = docs(*owner, found->declaration);
         }
+    }
+    // Systems block (D262): layout / constant value / `@target` state, between code and docs.
+    if (auto systems = systems_block(*analysis, *found); !systems.empty()) {
+        documentation = systems + (documentation.empty() ? "" : "\n\n" + documentation);
     }
     // The 64 KiB response cap covers the documentation too, so the code block gives way.
     if (explained) { // the error under the name: explain text after the symbol's own docs

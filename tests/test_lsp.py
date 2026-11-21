@@ -3173,6 +3173,61 @@ class LspTests(unittest.TestCase):
         self.assertIn('    let a: i32 = wide::WIDE as i32;',fixed)
         self.assertEqual(client.stop(),0)
 
+    # ----- systems hover (R3d.4, D262) -----
+    def hover_at(self,client,path,text,needle,occurrence=0,inside=1):
+        index=-1
+        for _ in range(occurrence+1): index=text.index(needle,index+1)
+        return client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                                                   'position':position(text,index+inside,False)})
+
+    def test_systems_hover_layout_const_new(self):
+        text=('module main;\n\nstruct Mixed {\n    flag: i8;\n    big: i64;\n    small: i16;\n}\n\n'
+              'enum Shape {\n    dot,\n    line { length: i32 },\n}\n\n'
+              'const LIMIT: i32 = 255;\nconst RATIO: f64 = 0.5;\nconst READY: bool = true;\n\n'
+              'fn main(): i32 {\n    let m = new Mixed { flag: 1, big: 2, small: 3 };\n'
+              '    let s: Shape = .dot;\n    return LIMIT;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client(options={'crux':{'target':'windows-x64'}})
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        value=lambda *args,**kw: self.hover_at(client,main,text,*args,**kw)['contents']['value']
+        # Padding between fields and at the tail, per gap (D262), for the configured target.
+        block=value('Mixed {')
+        self.assertIn('size 24, align 8 (windows-x64)',block)
+        self.assertIn('- `flag`: offset 0, size 1, align 1',block)
+        self.assertIn('- 7 bytes padding at 1',block)
+        self.assertIn('- `big`: offset 8, size 8, align 8',block)
+        self.assertIn('- `small`: offset 16, size 2, align 2',block)
+        self.assertIn('- 6 bytes padding at 18',block)
+        self.assertIn('size 8, align 4 (windows-x64)',value('Shape {'))  # tag + one i32 payload
+        self.assertIn('value 255 (0xff)',value('LIMIT:'))
+        self.assertIn('value 0.5',value('RATIO:'))
+        self.assertIn('value true',value('READY:'))
+        self.assertIn('value 255 (0xff)',value('LIMIT;',inside=1))      # a use shows the value too
+        site=self.hover_at(client,main,text,'new Mixed',inside=1)
+        self.assertEqual(site['contents']['value'],'allocates own Mixed (24 bytes)')
+        self.assertEqual(site['range']['end']['character']-site['range']['start']['character'],3)
+        self.assertEqual(client.stop(),0)
+
+    def test_systems_hover_target_branches(self):
+        text=('module main;\n@target::os("linux") fn pick(): i32 { return 1; }\n'
+              '@target::os("windows") fn pick(): i32 { return 2; }\n'
+              '@target::os("windows") const FLAG: i32 = 3;\n'
+              'fn main(): i32 { return pick() + FLAG; }\n')
+        main=self.write('main.cx',text)
+        client=self.client(options={'crux':{'target':'windows-x64'}})
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        # The active branch says so; the compiled-out one explains itself.
+        active=self.hover_at(client,main,text,'pick()',occurrence=2)['contents']['value']
+        self.assertIn('`@target::os("windows")`: active for target \'windows-x64\'',active)
+        flag=self.hover_at(client,main,text,'FLAG',occurrence=1)['contents']['value']
+        self.assertIn('value 3',flag)
+        self.assertIn('@target::os("windows")',flag)
+        off=self.hover_at(client,main,text,'return 1;')
+        self.assertIn("compiled out for target 'windows-x64'",off['contents']['value'])
+        self.assertEqual(client.stop(),0)
+
     # ----- auto-import completion (R3c.6, D254) -----
     def test_completion_auto_imports_pub_symbols(self):
         app,library,files=self.packages()
