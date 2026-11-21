@@ -56,6 +56,8 @@ void help() {
                  "  cruxc doc FILE.cx --format html --out DIR [--std-root DIR]\n"
                  "  cruxc build FILE.cx [-o PATH] [--release] [--format json]\n"
                  "  cruxc run FILE.cx [--release]\n"
+                 "  cruxc build|run FILE.cx [--debug=none|lines|full] "
+                 "[--remap-path-prefix=FROM=TO]...\n"
                  "  cruxc capabilities [--format json]\n"
                  "Options: --module-root DIRECTORY or --source-plan INPUTS.toml, --cache-root "
                  "DIRECTORY, --target "
@@ -564,17 +566,18 @@ static int run_compiler(int argc, char** argv) {
         request.target = selected;
         request.release = release;
         request.trace = trace_resources;
+        request.debug = debug_name;
+        request.remap = remap_text;
         request.jobs = jobs;
         request.borrow_work_scale = borrow_work_scale();
         const auto request_slot = slot_for(request.requested_output);
         const auto input_manifest_file = noop_manifest_file(request);
-        // D294: the input-manifest no-op does not know debug / remap yet (H1.3, D76): such
-        // builds always run the frontend (the CGU keys + link identity still reuse objects).
-        const bool debug_or_remap = debug_level != LoweringOptions::Debug::None || !remap.empty();
+        // H1.3a: debug level + remap are input-manifest context fields (crux-input-3), so debug
+        // builds take the no-op too and a level change is a miss.
         std::optional<BoundedRead> entry_read; // the fast path's read, reused by the frontend
         // --emit-llvm builds never use the store (D59), nor this; the rest is noop_allowed.
-        const bool input_fast_path = command != "check" && !emit_llvm && !debug_or_remap &&
-                                     fault == IrFault::None && noop_allowed(request);
+        const bool input_fast_path =
+            command != "check" && !emit_llvm && fault == IrFault::None && noop_allowed(request);
         const auto input_hit =
             input_fast_path ? check_noop(request, timings, secret_value, entry_read) : std::nullopt;
         if (input_hit) {
@@ -856,8 +859,10 @@ static int run_compiler(int argc, char** argv) {
             }
             // Every object reused: the executable is current only if its record (link
             // identity, these keys in link order, its bytes) is the one the manifest vouches for.
+            // A deleted PDB of a Windows debug build relinks (H1.3a).
             const auto record = executable_record(secret, link_identity, keys, output);
-            return record && digest_equal(*record, manifest->executable);
+            return record && digest_equal(*record, manifest->executable) &&
+                   !debug_pdb_missing(*selected, debug_name, output);
         });
         // The record of the executable this build linked (none on a hit).
         std::optional<Digest> linked;
@@ -1335,10 +1340,8 @@ static int run_compiler(int argc, char** argv) {
             const auto cgu_manifest =
                 read_bounded(manifest_file, manifest_size_bound(manifest_read_entries(cgu_count)));
             const auto executable = file_product_digest(secret, output, UINT64_MAX);
-            // D294: the no-op context has no debug / remap fields yet (H1.3), so such a build
-            // leaves no input manifest: a later debug-off build must not reuse its executable.
-            if (use_store && !debug_or_remap && cgu_manifest.status == BoundedRead::Ok &&
-                executable) {
+            // H1.3a: debug / remap builds record one too (their level is a context field).
+            if (use_store && cgu_manifest.status == BoundedRead::Ok && executable) {
                 InputManifest record;
                 record.context = input_context(secret, noop_context_fields(request));
                 record.output = output.string();

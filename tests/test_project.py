@@ -571,6 +571,90 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
             self.assertFalse(timings.exists())
 
+    def test_debug_levels_rebuild_and_reuse(self):
+        """H1.3a: `--debug[=level]` reaches cruxc; each level change rebuilds every CGU and
+        relinks (no stale reuse through the CGU cache or the input-manifest no-op), the same level
+        again is a no-op hit. Windows: the PDB is published beside the exe, retired at none, and a
+        deleted PDB relinks instead of hitting."""
+        app=self.new('debug-levels')
+        (app/'src/main.cx').write_text('module main; fn main():i32{let x:i32=7; return x-7;}')
+        exe=app/'.crux/build/dev'/('debug-levels'+('.exe' if os.name=='nt' else ''))
+        pdb=exe.with_suffix('.pdb')
+        timings=self.root/'debug-timings.json'
+        def build(*extra):
+            timings.unlink(missing_ok=True)
+            report=self.invoke('build','--manifest-path',app/'crux.toml','--offline','--timings',timings,*extra)
+            hit=any(p['name']=='input_manifest' and p.get('cache_hit') for p in report['phases'])
+            return hit,json.loads(timings.read_text())['counters']['cgus_built']
+        seen={}
+        for level in ('none','lines','full','none'):
+            with self.subTest(level=level):
+                hit,built=build(f'--debug={level}')
+                # A level seen before may take its objects from the CGU store (keyed by level).
+                self.assertFalse(hit,level)
+                if level not in seen:
+                    self.assertGreater(built,0,level)
+                self.assertEqual(build(f'--debug={level}'),(True,0),level)
+                if os.name=='nt':
+                    self.assertEqual(pdb.is_file(),level!='none',level)
+                data=exe.read_bytes()
+                if level in seen:
+                    self.assertEqual(data==seen['none'],level=='none')
+                seen.setdefault(level,data)
+        self.assertNotEqual(seen['none'],seen['full'])
+        self.assertNotEqual(seen['lines'],seen['full'])
+        # Bare --debug = full: the full executable's no-op record, a hit after one rebuild.
+        self.assertFalse(build('--debug')[0])
+        self.assertTrue(build('--debug')[0])
+        if os.name!='nt':
+            # Windows debug links are not byte-reproducible yet (the PDB records the staged exe
+            # name; H1.4 byte-identical rebuild): ELF only.
+            self.assertEqual(exe.read_bytes(),seen['full'])
+        if os.name=='nt':
+            pdb.unlink()
+            hit,built=build('--debug')
+            self.assertFalse(hit); self.assertEqual(built,0) # objects reused, relinked
+            self.assertTrue(pdb.is_file())
+
+    def test_debug_manifest_profile(self):
+        """H1.3a: `[profile.dev|release] debug` picks the level, the flag wins; bad profile
+        shapes and values are PKG0001 before cruxc starts (bounded enum parse, value not echoed)."""
+        app=self.new('debug-profile')
+        manifest=app/'crux.toml'
+        base=manifest.read_text()
+        exe=app/'.crux/build/dev'/('debug-profile'+('.exe' if os.name=='nt' else ''))
+        timings=self.root/'profile-timings.json'
+        def build(*extra,expected=0):
+            timings.unlink(missing_ok=True)
+            return self.invoke('build','--manifest-path',manifest,'--offline','--timings',timings,*extra,expected=expected)
+        build('--debug=none'); off=exe.read_bytes()
+        build('--debug=lines'); lines=exe.read_bytes()
+        manifest.write_text(base+'\n[profile.dev]\ndebug = "lines"\n[profile.release]\ndebug = "none"\n')
+        report=build()
+        self.assertTrue(any(p['name']=='input_manifest' and p.get('cache_hit') for p in report['phases']),report['phases'])
+        self.assertEqual(exe.read_bytes(),lines)
+        build('--debug=none'); self.assertEqual(exe.read_bytes(),off)
+        self.assertEqual(exe.with_suffix('.pdb').is_file(),False)
+        build('--release') # [profile.release] none: builds
+        bad=['[profile.dev]\ndebug = "verbose"\n','[profile.dev]\ndebug = 3\n','[profile.dev]\nopt = "x"\n',
+             '[profile.custom]\ndebug = "full"\n','[profile]\ndev = "full"\n','profile = 5\n',
+             '[profile.dev]\ndebug = "FULL"\n','[profile.dev]\ndebug = "full\\u0000"\n']
+        for text in bad:
+            with self.subTest(text=text):
+                # A top-level key after [package] would land inside it: put the probe first.
+                manifest.write_text(text+base if text.startswith('profile') else base+'\n'+text)
+                failed=build(expected=1)
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+                self.assertNotIn('verbose',failed['diagnostics'][0]['message'])
+                self.assertNotIn('compiler_report_json',failed)
+        manifest.write_text(base)
+        for flag in ('--debug=verbose','--debug=','--debug=Full'):
+            with self.subTest(flag=flag):
+                failed=build(flag,expected=1)
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+        failed=self.invoke('check','--manifest-path',manifest,'--offline','--debug',expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+
     def test_noop_build_runs_in_crux(self):
         """P1c 15 (D70): crux runs cruxc's no-op check (src/noop.hpp) in process. A hit spawns no
         compiler (phase `input_manifest`, no `compiler_build_and_link`), never maps LLVM, writes

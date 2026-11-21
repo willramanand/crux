@@ -215,6 +215,8 @@ void help() {
            "  crux check|build|run|test [--borrow-work-scale N]  (borrow-check work budget per "
            "function x N, 0 = unlimited)\n"
            "  crux test [--release]  (standalone tests/*.cx programs; zero means success)\n"
+           "  crux build|run|test [--debug[=none|lines|full]]  (debug info; bare = full; "
+           "default: [profile.dev|release] debug, else none)\n"
            "  crux doc [--out DIR] [--open]  (API doc site, default build/doc)\n"
            "  crux migrate [DIRECTORY]  (explicit legacy format migration)\n"
            "  crux fmt [FILE|DIR|@LIST]... [--check] [--config PATH]  (no operand = package)\n"
@@ -237,7 +239,7 @@ std::optional<InProcessHit> noop_in_process(const fs::path& compiler, const std:
                                             const fs::path& entry_source,
                                             const fs::path& cache_root, const fs::path& destination,
                                             const fs::path& timings_path, bool release,
-                                            const std::string& jobs,
+                                            const std::string& debug, const std::string& jobs,
                                             const std::string& borrow_scale,
                                             const crux::TargetDescription& target, bool json) {
     try {
@@ -257,6 +259,7 @@ std::optional<InProcessHit> noop_in_process(const fs::path& compiler, const std:
         request.source_plan = plan.get();
         request.target = &target;
         request.release = release;
+        request.debug = debug;
         request.jobs = jobs.empty() ? 0 : crux::parse_count(jobs).value_or(0);
         if (!borrow_scale.empty()) {
             const auto scale = crux::parse_count(borrow_scale);
@@ -319,7 +322,7 @@ int run_project(int argc, char** argv) {
         fs::path manifest = fs::current_path(), output, path, timings, doc_out;
         std::vector<std::string> positional;
         bool release = false, library = false, open_site = false;
-        std::string target = host, error_limit, jobs, borrow_scale;
+        std::string target = host, error_limit, jobs, borrow_scale, debug;
         for (int i = 2; i < argc; ++i) {
             const std::string arg = argv[i];
             auto value = [&]() -> std::string {
@@ -342,6 +345,12 @@ int run_project(int argc, char** argv) {
                 report.offline = true;
             } else if (arg == "--release") {
                 release = true;
+            } else if (arg == "--debug" || arg.starts_with("--debug=")) {
+                // H1.3a: `--debug` = full; the flag wins over the manifest profile.
+                debug = arg == "--debug" ? "full" : arg.substr(8);
+                if (debug != "none" && debug != "lines" && debug != "full") {
+                    throw cp::Error("PKG0001", "--debug takes none, lines or full");
+                }
             } else if (arg == "--lib") {
                 library = true;
             } else if (arg == "--target") {
@@ -428,7 +437,7 @@ int run_project(int argc, char** argv) {
         const bool executable_command = report.command == "build" || report.command == "run";
         if ((library && report.command != "new") || (!path.empty() && report.command != "add") ||
             ((!output.empty() || !timings.empty()) && !executable_command) ||
-            (release && !executable_command && report.command != "test") ||
+            ((release || !debug.empty()) && !executable_command && report.command != "test") ||
             ((!doc_out.empty() || open_site) && report.command != "doc")) {
             throw cp::Error("PKG0001", "option does not apply to the requested command");
         }
@@ -528,11 +537,17 @@ int run_project(int argc, char** argv) {
                 destination = fs::absolute(destination);
                 guard_metadata(destination, "output");
             }
+            // H1.3a: the flag wins, else the root package's profile, else none (D298).
+            const auto& profiles = report.graph->packages.at(report.graph->entry);
+            const auto& manifest_debug = release ? profiles.debug_release : profiles.debug_dev;
+            const std::string debug_level = !debug.empty()            ? debug
+                                            : !manifest_debug.empty() ? manifest_debug
+                                                                      : "none";
             // D70: the no-op check cruxc would run first, run here: a hit spawns no compiler.
             start = std::chrono::steady_clock::now();
             if (report.command != "check") {
                 if (auto hit = noop_in_process(compiler, plan_text, entry.entry, cache_root,
-                                               destination, report_path, release, jobs,
+                                               destination, report_path, release, debug_level, jobs,
                                                borrow_scale, *selected, report.json)) {
                     report.compiler = std::move(hit->output);
                     report.phases.push_back({"input_manifest", elapsed(start), true});
@@ -552,6 +567,10 @@ int run_project(int argc, char** argv) {
                 }
                 if (release) {
                     command.push_back("--release");
+                }
+                // Debug off forwards nothing: the cruxc command line stays as before H1.3.
+                if (debug_level != "none" && report.command != "check") {
+                    command.push_back("--debug=" + debug_level);
                 }
                 if (!report_path.empty()) {
                     command.insert(command.end(), {"--timings", report_path.string()});

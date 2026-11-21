@@ -167,7 +167,11 @@ void check_cache_links(const fs::path& cache_root, const fs::path& slot) {
 // linker), target, options, the source plan as resolved, roots.
 std::vector<std::string> noop_context_fields(const NoopRequest& request) {
     const auto& output = request.requested_output;
-    std::vector<std::string> fields{"crux-input-2",
+    // crux-input-3 (H1.3a): + debug level + remap pairs, so a build of one level never takes
+    // the executable another level recorded.
+    std::vector<std::string> fields{"crux-input-3",
+                                    "debug=" + request.debug,
+                                    request.remap,
                                     request.toolchain.identity(),
                                     request.target->llvm_triple,
                                     target_description_json(*request.target),
@@ -215,6 +219,17 @@ fs::path noop_manifest_file(const NoopRequest& request) {
         request.cache_root /
         cache_slot(request.source_path, request.requested_output, request.release, request.trace) /
         "input-manifest");
+}
+
+bool debug_pdb_missing(const TargetDescription& target, const std::string& debug,
+                       const fs::path& output) {
+    if (debug == "none" || std::string_view(target.os) != "windows") {
+        return false;
+    }
+    auto pdb = output;
+    pdb.replace_extension(".pdb");
+    std::error_code ignored;
+    return !fs::is_regular_file(pdb, ignored);
 }
 
 bool noop_allowed(const NoopRequest& request) {
@@ -322,7 +337,8 @@ std::optional<NoopHit> check(const NoopRequest& request, Timings& timings,
     FileLock output_lock(recorded_output.parent_path() /
                          ("." + recorded_output.filename().string() + ".crux-lock"));
     const auto executable = file_product_digest(secret, recorded_output, UINT64_MAX);
-    if (!executable || !digest_equal(executable->digest, recorded->executable)) {
+    if (!executable || !digest_equal(executable->digest, recorded->executable) ||
+        debug_pdb_missing(*request.target, request.debug, recorded_output)) {
         return std::nullopt;
     }
     const auto slot_now =

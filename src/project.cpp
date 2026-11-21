@@ -126,7 +126,7 @@ Package package_at(const fs::path& root, const fs::path& workspace,
     for (const auto& [key, unused] : data) {
         (void)unused;
         if (key.str() != "package" && key.str() != "dependencies" && key.str() != "tool" &&
-            key.str() != "native") {
+            key.str() != "native" && key.str() != "profile") {
             fail("PKG0901", "unsupported manifest section: " + std::string(key.str()) +
                                 "; arbitrary hooks are not executed");
         }
@@ -148,6 +148,38 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         })) {
         fail("PKG0001", "package names use ASCII letters, digits, '_' or '-'; import aliases are "
                         "explicit dependency keys");
+    }
+    // H1.3a: `[profile.dev|release] debug = "none|lines|full"`. Untrusted input: only the two
+    // profile names and the one key are accepted, the value is one of three fixed spellings (the
+    // value itself is never echoed: the diagnostic names the profile only).
+    if (data.contains("profile")) {
+        const auto* profiles = data["profile"].as_table();
+        if (!profiles) {
+            fail("PKG0001", "[profile] must be a table of [profile.dev] / [profile.release]");
+        }
+        for (const auto& [name, node] : *profiles) {
+            const bool dev = name.str() == "dev";
+            if (!dev && name.str() != "release") {
+                fail("PKG0001", "unknown profile; supported profiles are dev and release");
+            }
+            const auto* profile = node.as_table();
+            if (!profile) {
+                fail("PKG0001", "[profile." + std::string(name.str()) + "] must be a table");
+            }
+            for (const auto& [field, value] : *profile) {
+                if (field.str() != "debug") {
+                    fail("PKG0001",
+                         "[profile." + std::string(name.str()) + "] supports only the debug key");
+                }
+                const auto* level = value.as_string();
+                if (!level ||
+                    (level->get() != "none" && level->get() != "lines" && level->get() != "full")) {
+                    fail("PKG0001", "[profile." + std::string(name.str()) +
+                                        "] debug must be \"none\", \"lines\" or \"full\"");
+                }
+                (dev ? package.debug_dev : package.debug_release) = level->get();
+            }
+        }
     }
     package.source_root =
         contained(root, (*declaration)["source_root"].value_or(std::string{"src"}));

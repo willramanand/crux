@@ -97,6 +97,8 @@ struct NoopRequest {
     const TargetDescription* target = nullptr;
     NoopToolchain toolchain;
     bool release = false, trace = false;
+    // H1.3a (D76 rest): --debug level + --remap-path-prefix pairs (`from=to\n` each, in order).
+    std::string debug = "none", remap;
     size_t jobs = 0; // 0 = default_workers
     // --borrow-work-scale (D53): a cached build must not skip the refusal a smaller scale gives.
     size_t borrow_work_scale = default_borrow_work_scale;
@@ -105,6 +107,11 @@ struct NoopRequest {
 std::vector<std::string> noop_context_fields(const NoopRequest& request);
 // The request's input manifest file (D65).
 std::filesystem::path noop_manifest_file(const NoopRequest& request);
+// H1.3a: a Windows debug build's executable names `<output>.pdb` beside it; with that file gone
+// the executable is not current (relink). Existence only: the PDB digest joins the executable
+// record later (debt). Off / ELF (DWARF inside the executable): never missing.
+bool debug_pdb_missing(const TargetDescription& target, const std::string& debug,
+                       const std::filesystem::path& output);
 // Fault-injection environments and a missing LLVM / linker disable the fast path (D68).
 bool noop_allowed(const NoopRequest& request);
 

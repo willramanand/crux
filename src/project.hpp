@@ -21,6 +21,9 @@ struct Package {
     fs::path root, source_root, entry;
     std::map<std::string, Dependency> requirements;
     std::map<std::string, std::string> dependencies;
+    // H1.3a: `[profile.dev]` / `[profile.release]` `debug` (none|lines|full; empty = unset).
+    // Only the root package's profiles apply (like Cargo); not a resolution input (lock unchanged).
+    std::string debug_dev, debug_release;
     Package() = default;
     Package(const Package&) = default;
     Package& operator=(const Package&) = default;
