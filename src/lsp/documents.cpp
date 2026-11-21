@@ -259,6 +259,7 @@ std::vector<WorkspacePackage> workspace_packages(const fs::path& manifest_root,
             found.id = id;
             found.source_root = normal(package.source_root);
             found.plan = plan_for(graph, package, found.source_root / entry_name);
+            found.entry = package.entry.empty() ? fs::path{} : normal(package.entry);
             result.push_back(std::move(found));
         }
     } catch (const cp::Error& error) {

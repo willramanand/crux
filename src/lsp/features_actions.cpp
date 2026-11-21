@@ -1,0 +1,400 @@
+// textDocument/codeAction (editor-tooling-r3.md R3c.6, D215, D253): quick fixes computed in the
+// server from the document's own analysis (its diagnostics, syntax tree and resolution index)
+// plus the workspace index; the client's `context.diagnostics` are never read (Security).
+//   - E0310 fill the missing enum match arms;
+//   - E0100 import the pub symbol, one action per workspace candidate;
+//   - E0104 `let` -> `var` on the binding the immutable place names;
+//   - E0111 make the private declaration `pub` (only inside the workspace roots / open files).
+#include "server.hpp"
+#include "workspace.hpp"
+
+namespace crux::lsp {
+namespace {
+constexpr size_t max_import_candidates = 20; // actions per unknown name (D253)
+
+bool identifier_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+// The text between the first pair of quotes after `prefix` at the start of `message`.
+std::optional<std::string> quoted_after(const std::string& message, std::string_view prefix) {
+    if (!message.starts_with(prefix)) {
+        return std::nullopt;
+    }
+    const auto open = message.find('\'', prefix.size());
+    const auto close = open == std::string::npos ? open : message.find('\'', open + 1);
+    if (close == std::string::npos) {
+        return std::nullopt;
+    }
+    return message.substr(open + 1, close - open - 1);
+}
+bool plain_identifier(const std::string& name) {
+    return !name.empty() && !(name[0] >= '0' && name[0] <= '9') &&
+           std::all_of(name.begin(), name.end(), identifier_char);
+}
+const Expr* match_at(const Expr* e, Span span);
+const Expr* match_at(const Stmt* s, Span span) {
+    if (!s) {
+        return nullptr;
+    }
+    for (const auto* e : {s->expr.get(), s->condition.get(), s->place.get()}) {
+        if (const auto* found = match_at(e, span)) {
+            return found;
+        }
+    }
+    for (const auto& child : s->statements) {
+        if (const auto* found = match_at(child.get(), span)) {
+            return found;
+        }
+    }
+    for (const auto* child :
+         {s->body.get(), s->otherwise.get(), s->init.get(), s->increment.get()}) {
+        if (const auto* found = match_at(child, span)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+// The match expression the diagnostic span names, searched through the function bodies.
+const Expr* match_at(const Expr* e, Span span) {
+    if (!e) {
+        return nullptr;
+    }
+    if (e->kind == Expr::Match && e->span.start == span.start && e->span.end == span.end) {
+        return e;
+    }
+    for (const auto& arg : e->args) {
+        if (const auto* found = match_at(arg.get(), span)) {
+            return found;
+        }
+    }
+    for (const auto& arm : e->arms) {
+        if (const auto* found = match_at(arm->expr.get(), span)) {
+            return found;
+        }
+        if (const auto* found = match_at(arm->body.get(), span)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+std::string line_indent(const std::string& text, size_t at) {
+    auto start = at;
+    while (start > 0 && text[start - 1] != '\n') {
+        --start;
+    }
+    auto end = start;
+    while (end < text.size() && (text[end] == ' ' || text[end] == '\t')) {
+        ++end;
+    }
+    return text.substr(start, end - start);
+}
+std::string trimmed(std::string_view text) {
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) {
+        text.remove_prefix(1);
+    }
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) {
+        text.remove_suffix(1);
+    }
+    return std::string(text);
+}
+// The end of the line holding `at` (before its line break).
+size_t line_end(const std::string& text, size_t at) {
+    auto end = text.find('\n', at);
+    if (end == std::string::npos) {
+        return text.size();
+    }
+    return end > 0 && text[end - 1] == '\r' ? end - 1 : end;
+}
+} // namespace
+
+Json Server::code_actions(Document& document, const Json& params) {
+    auto* analysis = current(document);
+    if (!analysis || !analysis->program) {
+        return Json::array();
+    }
+    const auto& source = *analysis->source;
+    const auto& text = source.text;
+    const LineIndex lines(text);
+    const auto* range = params.get("range");
+    const auto from = lines.offset(range->get("start"), utf8);
+    const auto to = lines.offset(range->get("end"), utf8);
+    auto actions = Json::array();
+    if (!from || !to || *to < *from) {
+        return actions;
+    }
+    const Unit* root = nullptr;
+    for (const auto& unit : analysis->program->units) {
+        if (unit->source->path == source.path) {
+            root = unit.get();
+        }
+    }
+    // One single-file edit: open documents carry their version (as rename does).
+    const auto action = [&](std::string title, const std::string& path,
+                            const std::string& file_text,
+                            std::vector<std::pair<Span, std::string>> edits, bool preferred) {
+        const auto key = path_key(fs::path(path));
+        auto uri = path_uri(fs::path(path));
+        Json version;
+        if (auto open = documents.find(key); open != documents.end()) {
+            uri = open->second.uri;
+            version = Json::number(open->second.version);
+        }
+        const LineIndex file_lines(file_text);
+        auto list = Json::array();
+        for (auto& [span, replacement] : edits) {
+            list.push(Json::object()
+                          .set("range", file_lines.range(span, utf8))
+                          .set("newText", Json::string(std::move(replacement))));
+        }
+        auto change = Json::object()
+                          .set("textDocument", Json::object()
+                                                   .set("uri", Json::string(std::move(uri)))
+                                                   .set("version", std::move(version)))
+                          .set("edits", std::move(list));
+        auto item = Json::object()
+                        .set("title", Json::string(std::move(title)))
+                        .set("kind", Json::string("quickfix"))
+                        .set("edit", Json::object().set("documentChanges",
+                                                        Json::array().push(std::move(change))));
+        if (preferred) {
+            item.set("isPreferred", Json::boolean(true));
+        }
+        actions.push(std::move(item));
+    };
+    for (const auto& diagnostic : source.diagnostics) {
+        if (diagnostic.location && path_key(diagnostic.location->file) != path_key(source.path)) {
+            continue; // another module's error: its own document offers the fix
+        }
+        const auto span = diagnostic.span;
+        if (span.end < *from || span.start > *to || span.end > text.size()) {
+            continue;
+        }
+        const auto& message = diagnostic.message;
+        if (diagnostic.code == "E0310" && root) {
+            const Expr* match = nullptr;
+            for (const auto& function : root->module.functions) {
+                if ((match = match_at(function.body.get(), span))) {
+                    break;
+                }
+            }
+            if (!match || match->args.empty() || match->arms.empty()) {
+                continue;
+            }
+            const auto& scrutinee = match->args[0]->type;
+            const auto& type =
+                scrutinee.reference() && scrutinee.element ? *scrutinee.element : scrutinee;
+            const auto found = analysis->program->enumerations->find(type.name);
+            if (type.form == Type::Result || found == analysis->program->enumerations->end()) {
+                continue;
+            }
+            std::set<std::string> covered;
+            bool wildcard = false;
+            for (const auto& arm : match->arms) {
+                wildcard = wildcard || arm->wildcard;
+                covered.insert(arm->variant);
+            }
+            // A value match needs a value per arm: copy a binding-free arm's expression.
+            std::string value;
+            if (!match->statement_match) {
+                for (const auto& arm : match->arms) {
+                    if (arm->wildcard || !arm->bindings.empty() || !arm->expr ||
+                        arm->span.end > text.size()) {
+                        continue;
+                    }
+                    const auto arm_text =
+                        text.substr(arm->span.start, arm->span.end - arm->span.start);
+                    const auto arrow = arm_text.find("=>");
+                    if (arrow != std::string::npos) {
+                        auto rest = trimmed(arm_text.substr(arrow + 2));
+                        if (rest.ends_with(',')) {
+                            rest.pop_back();
+                        }
+                        value = trimmed(rest);
+                    }
+                    break;
+                }
+                if (value.empty()) {
+                    continue;
+                }
+            }
+            if (wildcard) {
+                continue;
+            }
+            const auto& last = *match->arms.back();
+            const auto indent = line_indent(text, last.span.start);
+            std::string inserted;
+            size_t missing = 0;
+            for (const auto& variant : found->second->variants) {
+                if (covered.contains('.' + variant.name)) {
+                    continue;
+                }
+                ++missing;
+                inserted += '\n' + indent + '.' + variant.name + " => ";
+                inserted += match->statement_match ? std::string("{}") : value + ',';
+            }
+            if (!missing) {
+                continue;
+            }
+            action(missing == 1 ? "Add the missing match arm" : "Add the missing match arms",
+                   source.path, text, {{Span{last.span.end, last.span.end}, std::move(inserted)}},
+                   true);
+        } else if (diagnostic.code == "E0100") {
+            std::optional<std::string> name;
+            for (const auto* prefix :
+                 {"unknown function ", "unknown type ", "unknown binding ", "unknown constant "}) {
+                if ((name = quoted_after(message, prefix))) {
+                    break;
+                }
+            }
+            if (!name || !plain_identifier(*name) || !root) {
+                continue;
+            }
+            const auto index = current_workspace();
+            if (!index) {
+                continue;
+            }
+            std::set<std::string> paths;
+            for (const auto& symbol : index->symbols) {
+                if (symbol.name != *name || !symbol.public_symbol || symbol.module.empty() ||
+                    symbol.module == root->module.name) {
+                    continue;
+                }
+                auto path = display_name(symbol.module);
+                // A package this plan can only spell by an internal label is not importable.
+                if (path.find_first_of("#@") != std::string::npos) {
+                    continue;
+                }
+                // Another package's entry module is imported by the package name alone.
+                if (const auto last = path.rfind("::");
+                    symbol.package_entry && last != std::string::npos) {
+                    path.erase(last);
+                }
+                paths.insert(path + "::" + *name);
+                if (paths.size() >= max_import_candidates) {
+                    break;
+                }
+            }
+            // After the last import line, else after the `module` line, else at the top.
+            size_t at = 0;
+            std::string prefix = "\n", suffix;
+            if (!analysis->imports.empty()) {
+                size_t last = 0;
+                for (const auto& [path, where] : analysis->imports) {
+                    (void)path;
+                    last = std::max(last, where.end);
+                }
+                at = line_end(text, std::min(last, text.size()));
+            } else if (const auto module = text.find("module "); module != std::string::npos) {
+                at = line_end(text, module);
+            } else {
+                prefix.clear();
+                suffix = "\n";
+            }
+            for (const auto& path : paths) {
+                action("Import " + path, source.path, text,
+                       {{Span{at, at}, prefix + "import " + path + ';' + suffix}},
+                       paths.size() == 1);
+            }
+        } else if (diagnostic.code == "E0104") {
+            const auto found = resolve_at(*analysis, span.start);
+            if (!found || found->kind != SymbolReference::Local ||
+                path_key(fs::path(found->target)) != path_key(source.path) ||
+                found->declaration.start > text.size()) {
+                continue;
+            }
+            auto at = found->declaration.start;
+            while (at > 0 && std::isspace(static_cast<unsigned char>(text[at - 1]))) {
+                --at;
+            }
+            if (at < 3 || text.compare(at - 3, 3, "let") != 0 ||
+                (at > 3 && identifier_char(text[at - 4]))) {
+                continue;
+            }
+            // `if let` / `while let` bind patterns, not `let` statements.
+            auto before = at - 3;
+            while (before > 0 && std::isspace(static_cast<unsigned char>(text[before - 1]))) {
+                --before;
+            }
+            if ((before >= 2 && text.compare(before - 2, 2, "if") == 0) ||
+                (before >= 5 && text.compare(before - 5, 5, "while") == 0)) {
+                continue;
+            }
+            action("Make '" +
+                       text.substr(found->declaration.start,
+                                   found->declaration.end - found->declaration.start) +
+                       "' mutable (var)",
+                   source.path, text, {{Span{at - 3, at}, "var"}}, true);
+        } else if (diagnostic.code == "E0111") {
+            const auto private_to = message.find(" is private to module ");
+            if (private_to == std::string::npos) {
+                continue;
+            }
+            const auto module = message.substr(private_to + 22);
+            std::optional<std::string> name;
+            for (const auto* prefix : {"function ", "type ", "enum ", "constant "}) {
+                if ((name = quoted_after(message, prefix))) {
+                    break;
+                }
+            }
+            if (!name) {
+                continue;
+            }
+            // The message spells the name as written (`helper.helper`): keep the member.
+            if (const auto last = name->find_last_of(".:"); last != std::string::npos) {
+                name->erase(0, last + 1);
+            }
+            if (!plain_identifier(*name)) {
+                continue;
+            }
+            for (const auto& unit : analysis->program->units) {
+                if (unit->module.name != module) {
+                    continue;
+                }
+                std::optional<Span> declaration;
+                for (const auto& function : unit->module.functions) {
+                    if (function.name == *name && !function.public_symbol) {
+                        declaration = function.span;
+                    }
+                }
+                for (const auto& structure : unit->module.structures) {
+                    if (structure.name == *name && !structure.public_symbol) {
+                        declaration = structure.span;
+                    }
+                }
+                for (const auto& enumeration : unit->module.enumerations) {
+                    if (enumeration.name == *name && !enumeration.public_symbol) {
+                        declaration = enumeration.span;
+                    }
+                }
+                for (const auto& constant : unit->module.constants) {
+                    if (constant.name == *name && !constant.public_symbol) {
+                        declaration = constant.span;
+                    }
+                }
+                for (const auto& alias : unit->module.aliases) {
+                    if (alias.name == *name && !alias.public_symbol) {
+                        declaration = alias.span;
+                    }
+                }
+                const auto& unit_text = unit->source->text;
+                const auto key = path_key(fs::path(unit->source->path));
+                if (!declaration || declaration->start >= unit_text.size() || !editable(key)) {
+                    break;
+                }
+                // The declaration keyword starts its line (after indentation).
+                auto at = declaration->start;
+                while (at > 0 && unit_text[at - 1] != '\n') {
+                    --at;
+                }
+                while (at < unit_text.size() && (unit_text[at] == ' ' || unit_text[at] == '\t')) {
+                    ++at;
+                }
+                action("Make '" + *name + "' public", unit->source->path, unit_text,
+                       {{Span{at, at}, "pub "}}, true);
+                break;
+            }
+        }
+    }
+    return actions;
+}
+} // namespace crux::lsp

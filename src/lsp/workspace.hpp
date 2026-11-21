@@ -52,6 +52,11 @@ struct WorkspaceIndex {
         int kind = 0; // LSP SymbolKind
         uint32_t file = 0;
         Span span;
+        // Top-level declarations: the declaring module's internal name and `pub` (code action
+        // imports, D215 / D253); empty / false for members.
+        std::string module;
+        bool public_symbol = false;
+        bool package_entry = false; // the module is its package's entry: imported by package name
     };
     std::vector<Symbol> symbols; // declarations in files under the folders (D248)
     size_t programs = 0;

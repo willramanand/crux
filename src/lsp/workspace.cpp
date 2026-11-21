@@ -73,6 +73,7 @@ struct Root {
     fs::path path;
     std::unique_ptr<SourcePlan> plan; // null: standalone
     std::vector<std::string> modules; // '.'-joined, as Import::path holds them
+    fs::path entry;                   // the package's own entry file (empty: standalone)
 };
 // `file`'s logical name under `root` (`a/b.cx` -> `a.b`); empty when a part is no identifier.
 std::string logical_name(const fs::path& file, const fs::path& root) {
@@ -118,7 +119,10 @@ class Builder {
                     return root.path == package.source_root;
                 });
                 if (inside && !seen) {
-                    roots.push_back(Root{package.source_root, std::move(package.plan), {}});
+                    roots.push_back(Root{package.source_root,
+                                         std::move(package.plan),
+                                         {},
+                                         std::move(package.entry)});
                 }
             }
             if (!note.empty()) {
@@ -312,12 +316,12 @@ class Builder {
                 site);
         }
         for (size_t i = 1; i < program->units.size(); ++i) {
-            declarations(*program->units[i], root.plan.get());
+            declarations(*program->units[i], root.plan.get(), root.entry);
         }
     }
     // Declarations of `unit` once, from its own package's program (spelled as that package
     // spells itself, D237); a dependency's units wait for their own root.
-    void declarations(const Unit& unit, const SourcePlan* plan) {
+    void declarations(const Unit& unit, const SourcePlan* plan, const fs::path& entry_file) {
         if (plan && unit.package_id != plan->entry_package) {
             return;
         }
@@ -331,9 +335,13 @@ class Builder {
             return;
         }
         const auto container = display_name(unit.module.name);
-        const auto add = [&](std::string name, std::string owner, int kind, Span span) {
+        const bool entry = !entry_file.empty() && path_key(entry_file) == path_key(path);
+        const auto add = [&](std::string name, std::string owner, int kind, Span span,
+                             std::optional<bool> top_level = std::nullopt) {
             if (span.end > span.start) {
-                index->symbols.push_back({std::move(name), std::move(owner), kind, file, span});
+                index->symbols.push_back({std::move(name), std::move(owner), kind, file, span,
+                                          top_level ? unit.module.name : std::string{},
+                                          top_level.value_or(false), top_level && entry});
             }
         };
         for (const auto& function : unit.module.functions) {
@@ -343,31 +351,34 @@ class Builder {
             const auto dot = function.name.find('.');
             const auto span = describe(unit, function).declaration;
             if (dot == std::string::npos) {
-                add(function.name, container, 12, span);
+                add(function.name, container, 12, span, function.public_symbol);
             } else {
                 add(function.name.substr(dot + 1), container + "::" + function.name.substr(0, dot),
                     6, span);
             }
         }
         for (const auto& structure : unit.module.structures) {
-            add(structure.name, container, 23, describe(unit, structure).declaration);
+            add(structure.name, container, 23, describe(unit, structure).declaration,
+                structure.public_symbol);
             for (const auto& field : structure.fields) {
                 add(field.name, container + "::" + structure.name, 8,
                     describe(unit, structure, field).declaration);
             }
         }
         for (const auto& enumeration : unit.module.enumerations) {
-            add(enumeration.name, container, 10, describe(unit, enumeration).declaration);
+            add(enumeration.name, container, 10, describe(unit, enumeration).declaration,
+                enumeration.public_symbol);
             for (size_t i = 0; i < enumeration.variants.size(); ++i) {
                 add(enumeration.variants[i].name, container + "::" + enumeration.name, 22,
                     describe(unit, enumeration, i).declaration);
             }
         }
         for (const auto& constant : unit.module.constants) {
-            add(constant.name, container, 14, describe(unit, constant).declaration);
+            add(constant.name, container, 14, describe(unit, constant).declaration,
+                constant.public_symbol);
         }
         for (const auto& alias : unit.module.aliases) {
-            add(alias.name, container, 26, describe(unit, alias).declaration);
+            add(alias.name, container, 26, describe(unit, alias).declaration, alias.public_symbol);
         }
     }
     void finish() {

@@ -2678,5 +2678,101 @@ class LspTests(unittest.TestCase):
         self.assertEqual(sum(h[1]==2 for h in self.hints(client,main,text)),7)
         self.assertEqual(client.stop(),0)
 
+    # ----- code actions (R3c.6, D215, D253) -----
+    def actions(self,client,path,text):
+        """Quick fixes over the whole document: {title: documentChanges}."""
+        got=client.result('textDocument/codeAction',{'textDocument':{'uri':uri(path)},
+            'range':{'start':position(text,0,False),'end':position(text,len(text),False)},
+            'context':{'diagnostics':[]}})
+        for action in got: self.assertEqual(action['kind'],'quickfix')
+        return {a['title']:a['edit']['documentChanges'] for a in got}
+
+    def applied(self,text,change):
+        """`text` with one documentChanges entry's edits applied (UTF-16 = ASCII here)."""
+        lines=text.split('\n')
+        offset=lambda p: sum(len(l)+1 for l in lines[:p['line']])+p['character']
+        for edit in sorted(change['edits'],key=lambda e:offset(e['range']['start']),reverse=True):
+            start=offset(edit['range']['start']); end=offset(edit['range']['end'])
+            text=text[:start]+edit['newText']+text[end:]
+        return text
+
+    def recheck(self,client,path,text,version):
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':version},
+                                                'contentChanges':[{'text':text}]})
+        return errors(client.diagnostics(path,version))
+
+    def test_code_action_fills_match_arms(self):
+        enum='module main;\n\nenum Shape {\n    dot,\n    line { length: i32 },\n    square { side: i32 },\n}\n\n'
+        cases=(('fn area(shape: Shape): i32 {\n    match shape {\n        .dot => { return 0; }\n    }\n'
+                '    return 1;\n}\n\nfn main(): i32 {\n    return area(.dot);\n}\n',
+                '        .line => {}\n        .square => {}'),
+               ('fn area(shape: Shape): i32 {\n    return match shape {\n        .dot => 0,\n'
+                '        .line { length } => length,\n    };\n}\n\nfn main(): i32 {\n    return area(.dot);\n}\n',
+                '        .square => 0,'))
+        for i,(body,added) in enumerate(cases):
+            with self.subTest(case=i):
+                text=enum+body
+                main=self.write(f'm{i}/main.cx',text)
+                client=self.client()
+                self.assertEqual(client.capabilities['codeActionProvider'],{'codeActionKinds':['quickfix']})
+                client.open(main,text)
+                self.assertEqual([d['code'] for d in client.diagnostics(main)['diagnostics']],['E0310'])
+                got=self.actions(client,main,text)
+                title='Add the missing match arms' if i==0 else 'Add the missing match arm'
+                self.assertEqual(list(got),[title])
+                self.assertEqual(got[title][0]['textDocument']['version'],1)
+                fixed=self.applied(text,got[title][0])
+                self.assertIn(added,fixed)
+                self.assertEqual(self.recheck(client,main,fixed,2),[])
+                self.assertEqual(self.actions(client,main,fixed),{})
+                self.assertEqual(client.stop(),0)
+
+    def test_code_action_let_to_var(self):
+        text='module main;\n\nfn main(): i32 {\n    let total = 1;\n    total = 2;\n    return total;\n}\n'
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual([d['code'] for d in client.diagnostics(main)['diagnostics']],['E0104'])
+        got=self.actions(client,main,text)
+        self.assertEqual(list(got),["Make 'total' mutable (var)"])
+        fixed=self.applied(text,got["Make 'total' mutable (var)"][0])
+        self.assertIn('    var total = 1;',fixed)
+        self.assertEqual(self.recheck(client,main,fixed,2),[])
+        self.assertEqual(client.stop(),0)
+
+    def test_code_action_imports_pub_symbol_and_makes_pub(self):
+        app,library,files=self.packages()
+        helper=app/'src/helper.cx'; main=app/'src/main.cx'
+        client=self.client(folders=[self.root])
+        # E0100: `answer` is pub in the `shared` dependency; the private `helper`s are not offered.
+        text='module main;\nimport helper;\n\nfn main(): i32 {\n    return helper::twice() + answer();\n}\n'
+        main.write_text(text)
+        client.open(main,text)
+        self.assertEqual([d['code'] for d in client.diagnostics(main)['diagnostics']],['E0100'])
+        got=self.actions(client,main,text)
+        self.assertEqual(list(got),['Import shared::answer'])
+        fixed=self.applied(text,got['Import shared::answer'][0])
+        self.assertEqual(fixed.split('\n')[:3],['module main;','import helper;','import shared::answer;'])
+        self.assertEqual(self.recheck(client,main,fixed,2),[])
+        unknown=fixed.replace('answer()','nothing_named_this()')
+        self.assertEqual([d['message'] for d in self.recheck(client,main,unknown,3)],["unknown function 'nothing_named_this'"])
+        self.assertEqual(self.actions(client,main,unknown),{})
+        # E0111: the private `helper::helper` becomes `pub` in its own (open) file.
+        private=fixed.replace('helper::twice()','helper::helper()')
+        self.assertEqual([d['code'] for d in self.recheck(client,main,private,4)],['E0111'])
+        client.open(helper,files[helper],version=5)
+        got=self.actions(client,main,private)
+        self.assertEqual(list(got),["Make 'helper' public"])
+        change=got["Make 'helper' public"][0]
+        self.assertEqual((uri_key(change['textDocument']['uri']),change['textDocument']['version']),
+                         (uri_key(uri(helper)),5))
+        made=self.applied(files[helper],change)
+        self.assertIn('\npub fn helper(): i32 {',made)
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(helper),'version':6},
+                                                'contentChanges':[{'text':made}]})
+        self.assertEqual(errors(client.diagnostics(helper,6)),[])
+        self.assertEqual(self.recheck(client,main,private,7),[])
+        self.assertEqual(client.stop(),0)
+
 if __name__=='__main__':
     unittest.main(verbosity=2)

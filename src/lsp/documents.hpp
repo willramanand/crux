@@ -110,6 +110,7 @@ struct WorkspacePackage {
     std::string id;
     fs::path source_root;
     std::unique_ptr<SourcePlan> plan;
+    fs::path entry; // the package's own entry file (the plan enters at the synthetic one)
 };
 std::vector<WorkspacePackage> workspace_packages(const fs::path& manifest_root,
                                                  const std::string& entry_name, std::string& note);

@@ -148,6 +148,9 @@ Json Server::initialize(const Json& params) {
                      .set("range", Json::boolean(true))
                      .set("full", Json::object().set("delta", Json::boolean(true))))
             .set("inlayHintProvider", Json::object().set("resolveProvider", Json::boolean(false)))
+            .set(
+                "codeActionProvider",
+                Json::object().set("codeActionKinds", Json::array().push(Json::string("quickfix"))))
             .set("workspace",
                  Json::object().set("workspaceFolders",
                                     Json::object()
@@ -378,6 +381,12 @@ const std::vector<Server::RequestSpec>& Server::request_table() {
          .document_handler =
              [](Server& server, Document& document, const Json& params) {
                  return server.inlay_hints(document, params);
+             }},
+        {.method = "textDocument/codeAction",
+         .params = ParamShape::Range,
+         .document_handler =
+             [](Server& server, Document& document, const Json& params) {
+                 return server.code_actions(document, params);
              }},
         {.method = "workspace/symbol",
          .params = ParamShape::Query,

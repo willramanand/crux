@@ -192,6 +192,8 @@ class Server {
     // Applies the hint switches the settings name; true when one changed.
     bool apply_hint_settings(const Json* settings);
     Json inlay_hints(Document& document, const Json& params);
+    // ----- code actions (R3c.6, D215, D253) -----
+    Json code_actions(Document& document, const Json& params);
     Json stats_result(const Json& params);
     // crux/dumpAnalysis (testing only, D244): the document's analysis as comparable state; with
     // `full`, a fresh full analysis of its current text that is never installed.
