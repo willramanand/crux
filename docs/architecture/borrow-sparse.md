@@ -275,6 +275,14 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   The nested-loops budget case (480 levels) now fits the sparse budget too: D409 expected class,
   test_borrow_work_budget accepts it under SPARSE. Alt: hold the handle only + a per-ref certain
   bitmap made at retain (keeps the per-ref work this removes).
+- D414 (sp6f1, builder call; §6 H side): under SPARSE phase 2 `access` / `outliving_loan` ask the H query
+  (`active_h`): per holder the permit union of its region, memoized per handle and valid while the
+  region's `generation` (bumped by every `changed` mark, D411) is unchanged; no `certain` set. An access
+  hit replays `access_explicit` (today's explicit `active` + certain) on the same step state: the step
+  state is still in hand at the check, so the replay needs no saved step-start state; it raises the exact
+  dense diagnostic or E9000. Close E0204 needs no wording -> H `all` directly, no replay. CROSSCHECK: H ==
+  explicit `all` per query. Alt: §6's saved step-start state + step re-run (needed once a query runs
+  after rule code has mutated the state, e.g. store summaries in sp6f2).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON

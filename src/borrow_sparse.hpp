@@ -174,6 +174,9 @@ template <class Refs, class Ops> class Regions {
         // D411: no memo entry above has been made through this region since its last
         // invalidation (a walk clears it), so a further change stops here.
         mutable bool unseen = true;
+        // sp6f (D414): bumped with each invalidation that marks this region, so a caller's
+        // memo keyed by handle (the H side's permit unions) is valid while it is unchanged.
+        mutable uint64_t generation = 0;
         // D411: n-ary join of a non-head phi: the block join (run) that last set its operands
         // and the operands gathered so far in that run (committed by end_join).
         uint64_t run = 0;
@@ -533,6 +536,7 @@ template <class Refs, class Ops> class Regions {
                 found->second.first = false;
             }
             at->unseen = true;
+            ++at->generation;
             ++marked;
             for (const Region* super : at->supers) {
                 stack.push_back(super);

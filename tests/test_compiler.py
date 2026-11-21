@@ -2705,6 +2705,36 @@ class CompilerTests(unittest.TestCase):
             self.reject("module ref_flow;"+body,code,"unsupported" if code=="E0902" else "error")
 
     def test_conflict_messages(self):
+        self.check_conflict_messages()
+
+    def test_sparse_h_side_replay(self):
+        # R4a+ sp6f1 (D414): under the sparse engine phase 2 asks the H query (permit unions per
+        # region, no certain / may set) and a hit replays the explicit query on the same step
+        # state, which raises the exact diagnostic. CROSSCHECK compares H with the explicit set
+        # at every query (E9000 on a difference). The borrow log's "replay" field is the sparse
+        # engine's own first error (before check_body's whole-body dense replay, D182): it must
+        # be the dense diagnostic (code + span), so the step replay, not D182, produced it.
+        log=RUN/"h_side_log"
+        log.mkdir()
+        env={"CRUX_INTERNAL_BORROW_SPARSE":"1","CRUX_INTERNAL_SPARSE_CROSSCHECK":"1",
+             "CRUX_INTERNAL_BORROW_LOG":str(log)}
+        self.check_conflict_messages(env)
+        # A certain conflict no rest fact precedes (the read of x leaves r's loan intact).
+        text="module conflicts; fn f() { var x: i32 = 1; let r: &mut i32 = &mut x; discard x; *r = 2; } fn main() {}"
+        data=self.reject(text,"E0202","error",env)
+        self.assertEqual([d["message"] for d in data["diagnostics"]],
+                         [f"access conflicts with exclusive loan at 1:{text.index('&mut x')+1}"])
+        rows=[json.loads(line) for path in log.glob("*.jsonl") for line in path.read_text().splitlines()]
+        rejects=[row for row in rows if row["verdict"]=="reject"]
+        self.assertEqual(len(rejects),4,rows)
+        same=[row for row in rejects if (row["replay"]["code"],row["replay"]["span"])==(row["code"],row["span"])]
+        # The table's certain case (x = 2 while r is live, then discard r): phase 1 runs with the
+        # access checks off and meets the rest-fact E0205 at `discard r` first (D161, monotone,
+        # real); D182's dense replay reports the conflict.
+        self.assertEqual(len(same),3,rejects)
+        self.assertEqual([row["replay"]["code"] for row in rejects if row not in same],["E0205"])
+
+    def check_conflict_messages(self, env=None):
         # D109 (r4-foundations.md a5): every may-conflict is E0202, an error, not E0902
         # "unsupported". The message says whether the loan is live on every path (certain) or
         # on some path only, names the loan's line:column and a note points at it. E0902 stays
@@ -2722,7 +2752,7 @@ class CompilerTests(unittest.TestCase):
         for name,body,code,status,loan,message,note in cases:
             with self.subTest(case=name):
                 text="module conflicts; "+body+" fn main() {}"
-                data=self.reject(text,code,status)
+                data=self.reject(text,code,status,env)
                 self.assertEqual(len(data["diagnostics"]),1,data)
                 diagnostic=data["diagnostics"][0]
                 if loan is None:

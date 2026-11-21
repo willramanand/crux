@@ -515,6 +515,10 @@ class RefSet {
     }
     // D410: the same loans as an eager set (handle materialized), valid with or without a
     // region table installed; the oracle-first crosscheck compares and seeds with these.
+    // sp6f H side (D414): the region handle (null when eager or empty), for memos keyed by it.
+    RefRegions::Handle region() const {
+        return region_;
+    }
     RefSet frozen() const {
         RefSet result;
         const RefRegions* table = ref_regions();
@@ -1517,6 +1521,14 @@ class BorrowChecker {
     // entry per charged miss, so O(source) under the budget.
     std::unordered_map<uint64_t, IdSet> exit_memo;
     uint64_t exit_memo_ids = 0; // ids held by exit_memo (an empty entry counts 1): `tables`
+    // sp6f H side (D414): a region's permit union (every reference's permits), valid while the
+    // region's generation is unchanged. 1 unit per entry made (+ the references unioned), 1
+    // per hit; one entry per region (<= regions, `tables`), freed with the checker.
+    struct PermitEntry {
+        uint64_t generation;
+        IdSet permits;
+    };
+    std::unordered_map<RefRegions::Handle, PermitEntry> permit_memo;
     // Sparse engine phases (borrow-sparse.md sp6 §4, D161 D162): phase 1 = the worklist with
     // the Check-tagged checks off (access conflicts, close / store / return / match / defer
     // E0204-E0902 per reference); phase 2 = one RPO pass over the fixpoint entries, checks on.
@@ -2145,6 +2157,90 @@ class BorrowChecker {
     // `site`: the borrow expression this access belongs to (null for a plain access). A loan
     // taken at that same site and still live is the previous loop iteration's: one id covers
     // every iteration's loan there, so a conflict with it has lost alias identity (E0902).
+    // sp6f H side (D414): the sparse engine's phase-2 query. Region handles are memoized to their
+    // permit union, so a holder costs 1 unit while its region is unchanged (not 1 per
+    // reference). No `certain` set: wording is a message, computed by the replay (D165).
+    bool h_side() const {
+        return engine == Engine::sparse && ref_regions() != nullptr;
+    }
+    IdSet permits_of(const RefSet& refs) {
+        const RefRegions::Handle region = refs.region();
+        if (!region) {
+            return {};
+        }
+        auto found = permit_memo.find(region);
+        if (found != permit_memo.end() && found->second.generation == region->generation) {
+            charge(1);
+            return found->second.permits;
+        }
+        IdSet permits;
+        charge(1);
+        for (const auto& reference : refs.check()) {
+            charge(1);
+            permits.merge(reference.permits);
+        }
+        permit_memo[region] = {region->generation, permits};
+        return permits;
+    }
+    IdSet active_h(const State& state, int ignore_local = -1,
+                   std::optional<size_t> held_limit = {}) {
+        IdSet all;
+        charge(1 + state.borrowers().size() + state.deferred().size());
+        for (const int id : state.borrowers()) {
+            const auto* local = state.local(id);
+            if (!local || id == ignore_local || local->status == Local::Moved) {
+                continue;
+            }
+            all.merge(permits_of(local->value.references));
+        }
+        if (close_check()) {
+            state.for_each_local([&](int id, const Local& local) {
+                if (!local.value.references.empty() && !state.borrowers().contains(id) &&
+                    liveness->addressed(id)) {
+                    throw std::logic_error(
+                        "internal error: a reference holder is missing from the holder index");
+                }
+            });
+        }
+        for (const auto& action : state.deferred()) {
+            for (const auto& value : action.arguments) {
+                all.merge(permits_of(value.references));
+            }
+        }
+        for (size_t i = 0;
+             i < std::min(state.held().size(), held_limit.value_or(state.held().size())); ++i) {
+            const auto& held = state.held()[i];
+            if (!held.value) {
+                charge(1);
+                all.merge(held.reference.permits);
+                continue;
+            }
+            all.merge(permits_of(held.value->references));
+        }
+        if (sparse_crosscheck() && all != active(state, ignore_local, held_limit).all) {
+            throw std::logic_error(
+                "internal error: the H query differs from the explicit live loans");
+        }
+        return all;
+    }
+    // Whether loan `id` conflicts with an access to `place` (the overlap and handle-read rules).
+    bool conflicting(const Access& place, bool write, int id) const {
+        const auto& loan = loans.at(static_cast<size_t>(id));
+        if (!overlaps(place.path, loan.path) || (!write && !loan.mut)) {
+            return false;
+        }
+        if (loan.handle_read && place.path.fields.size() > loan.path.fields.size() &&
+            place.path.fields[loan.path.fields.size()] == owner_deref) {
+            return false;
+        }
+        if (place.handle_read && loan.path.fields.size() > place.path.fields.size() &&
+            std::equal(place.path.fields.begin(), place.path.fields.end(),
+                       loan.path.fields.begin()) &&
+            loan.path.fields[place.path.fields.size()] == owner_deref) {
+            return false;
+        }
+        return true;
+    }
     void access(const Access& place, bool write, const State& state, Span span,
                 const Expr* site = nullptr) {
         if (!state.reachable() || !region_checks) {
@@ -2153,6 +2249,30 @@ class BorrowChecker {
         if (place_index.overlapping(place.path.root, place.path.fields, !write) == 0) {
             return;
         }
+        if (h_side()) {
+            // H finds whether any live loan conflicts; a hit replays the step's query with the
+            // explicit sets on the same state, which raises the exact dense diagnostic (lowest
+            // loan id, certain / may wording, E0902). A replay that raises nothing = E9000.
+            bool hit = false;
+            for (const int id :
+                 active_h(state, place.ignore_local, place.held_limit).minus(place.permits)) {
+                charge(1);
+                if (conflicting(place, write, id)) {
+                    hit = true;
+                    break;
+                }
+            }
+            if (!hit) {
+                return;
+            }
+            access_explicit(place, write, state, span, site);
+            throw std::logic_error(
+                "internal error: the replay of an access conflict raised nothing");
+        }
+        access_explicit(place, write, state, span, site);
+    }
+    void access_explicit(const Access& place, bool write, const State& state, Span span,
+                         const Expr* site) {
         // Ascending loan ids, as the ordered map this replaced: the first conflict reported is
         // the same loan.
         const auto live = active(state, place.ignore_local, place.held_limit);
@@ -2160,17 +2280,7 @@ class BorrowChecker {
             charge(1);
             const bool certain = live.certain.contains(id);
             const auto& loan = loans.at(static_cast<size_t>(id));
-            if (!overlaps(place.path, loan.path) || (!write && !loan.mut)) {
-                continue;
-            }
-            if (loan.handle_read && place.path.fields.size() > loan.path.fields.size() &&
-                place.path.fields[loan.path.fields.size()] == owner_deref) {
-                continue;
-            }
-            if (place.handle_read && loan.path.fields.size() > place.path.fields.size() &&
-                std::equal(place.path.fields.begin(), place.path.fields.end(),
-                           loan.path.fields.begin()) &&
-                loan.path.fields[place.path.fields.size()] == owner_deref) {
+            if (!conflicting(place, write, id)) {
                 continue;
             }
             const auto own = site ? identities.find(site) : identities.end();
@@ -2431,8 +2541,9 @@ class BorrowChecker {
         }
     }
     // The first active loan whose root storage is declared at `level` or deeper (closing now).
-    const Loan* outliving_loan(const State& state, int level) const {
-        for (const int id : active(state).all) {
+    // sp6f: the H query under the sparse engine (the scan needs no wording, so no replay).
+    const Loan* outliving_loan(const State& state, int level) {
+        for (const int id : h_side() ? active_h(state) : active(state).all) {
             charge(1);
             const auto& loan = loans.at(static_cast<size_t>(id));
             auto root = root_scopes.find(loan.path.root);
@@ -4275,7 +4386,7 @@ class BorrowChecker {
                       << " phase2=" << phase2_runs << " validations=" << validations
                       << " units=" << borrow_work() << " tables="
                       << id_table.footprint() + loan_table.footprint() + place_index.footprint() +
-                             exit_memo_ids + region_table.footprint()
+                             exit_memo_ids + region_table.footprint() + permit_memo.size()
                       << " regions=" << region_table.footprint() << " exit_hits=" << exit_hits
                       << " exit_misses=" << exit_misses << " revives=" << revive_count()
                       << " addressed_misses=" << addressed_misses << "\n";
