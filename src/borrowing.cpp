@@ -1380,6 +1380,7 @@ class BorrowChecker {
     // (1 unit per id), a hit costs 1 unit. Belongs to the body's checker (freed with it); one
     // entry per charged miss, so O(source) under the budget.
     std::unordered_map<uint64_t, IdSet> exit_memo;
+    uint64_t exit_memo_ids = 0; // ids held by exit_memo (an empty entry counts 1): `tables`
     // Sparse engine phases (borrow-sparse.md sp6 §4, D161 D162): phase 1 = the worklist with
     // the Check-tagged checks off (access conflicts, close / store / return / match / defer
     // E0204-E0902 per reference); phase 2 = one RPO pass over the fixpoint entries, checks on.
@@ -2079,14 +2080,17 @@ class BorrowChecker {
         if (found == exit_memo.end()) {
             IdSet dead;
             uint64_t ids = 0;
-            for (const int id : liveness->full_plain(h)) {
+            uint64_t held = 0;
+            for (const int id : plain) {
                 ++ids;
                 if (!liveness->live(id, c)) {
                     dead.insert(id);
+                    ++held;
                 }
             }
             walked += std::max<uint64_t>(ids, 1);
             ++exit_misses;
+            exit_memo_ids += std::max<uint64_t>(held, 1);
             found = exit_memo.emplace(key, dead).first;
         } else {
             ++walked;
@@ -2095,7 +2099,7 @@ class BorrowChecker {
         const IdSet& dead = found->second;
         if (close_check()) { // D == the explicit filter at the point (D187 exactness)
             IdSet explicit_dead;
-            for (const int id : liveness->full_plain(h)) {
+            for (const int id : plain) {
                 if (!liveness->live(id, point)) {
                     explicit_dead.insert(id);
                 }
@@ -3897,7 +3901,7 @@ class BorrowChecker {
                       << " phase2=" << phase2_runs << " validations=" << validations
                       << " units=" << borrow_work() << " tables="
                       << id_table.footprint() + loan_table.footprint() + place_index.footprint() +
-                             exit_memo.size()
+                             exit_memo_ids
                       << " exit_hits=" << exit_hits << " exit_misses=" << exit_misses
                       << " revives=" << revive_count() << " addressed_misses=" << addressed_misses
                       << "\n";
