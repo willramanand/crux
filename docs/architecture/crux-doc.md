@@ -138,7 +138,8 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
    Slice 1 [x] (branch `m-10-doc-wrap`): wrapper, `all.html`, search, manual ch. 02; interface impls -> R4d
    (D329). Slice 2 [x] (branch `m-10b-doc-examples`): `@example` doc-tests (`test_manual.py --doc-json`,
    JSON `examples[]`, schema 1.1).
-8. std pass: `--doc-check` as error on std, ctest `doc-examples-std`; fill missing std docs (may split by module).
+8. [x] std pass: `--doc-check` as error on std, ctest `doc-examples-std`; fill missing std docs (may split by module).
+   Branch `m-11-doc-std`: std tree today = `examples/imports` fixture (2 modules); R2 `stdlib/` retargets the ctest.
 
 ## Verify
 
@@ -204,7 +205,8 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
 - D330: an `@example` = the first ```` ```crux ```` fence after the tag (before the next tag); its attrs =
   tag argument + fence info after `crux`, joined (`@example run` + ```` ```crux expect-exit=3 ````); an
   ```` ```output ```` fence after it feeds `expect-output`; no fence = no example (silent, debt). Examples
-  are standalone programs like manual blocks (they cannot import the documented package yet); `file=`
+  are standalone programs like manual blocks (step 8: the runner's `--module-root DIR` lets them import
+  the documented tree; the JSON carries no root); `file=`
   groups are refused. Each example carries `file` + `line`, so the runner reads nothing else.
 - D329: interface impls on type pages wait for interfaces (parser reserves `interface` / `impl`,
   E0901; ROADMAP R4d `&Interface`). The type page gains an "Implements" table then.
@@ -320,7 +322,22 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
 - `doc_examples(text, span)` (`src/doc/doc_comment.cpp`) scans the block like `parse_doc_comment`
   (same fence toggle + tag rule); `json.cpp` writes `examples[]` per block, schema `1.1` (D330).
 - `tests/test_manual.py --doc-json FILE`: `run_doc_json` -> one `Block` per example (`chapter` = file,
-  `raw_attrs` parsed per block, work dir = sanitized file path / line), same `run_group` / `check_block`.
+  `raw_attrs` parsed per block, work dir = `doc-<sha1 of file, 12 hex>` / line since step 8), same
+  `run_group` / `check_block`.
 - Tests: `test_manual_selftest.py DocJsonTests` (fixture `tests/manual_fixtures/doc/examples.cx`: 4
   examples, 3 pass + 1 ignored; edited expectation fails at `edited.cx:4`; output fence + runner errors via
   the stub). Golden `tests/doc/links/expected.json` re-recorded (1.1 + empty `examples[]`).
+
+### Step 8 (branch `m-11-doc-std`)
+
+- Carry first: schema 1.1 named in manual ch. 13, this doc, `src/doc/` headers; `--doc-json` work dir =
+  12-hex hash of the source path (deep paths broke mkdir / MAX_PATH, `a/b.cx` + `a_b.cx` collided; test
+  fails on old); `open_detached` comment says a POSIX `execlp` failure is not seen.
+- `check_docs`: units whose module is `std` / `std.*` (internal `.` spelling) get W0700 / W0707 rewritten to
+  E0700 / E0707 + " (an error in std)" (D331); manual ch. 13 rows + regenerated `src/diagnostic_index.inc`.
+- No `stdlib/` exists yet (ROADMAP R2): the only std tree is the `examples/imports` fixture
+  (`std::string`, `std::collection`); every pub item documented, one `@example` each (imports std).
+- ctest `doc-examples-std` (`tests/test_doc_examples_std.py`, label fast): `cruxc doc examples/imports/main.cx`
+  (any doc error fails), keeps the `std::*` modules of the JSON, runs their examples via
+  `run_doc_json(..., module_root=examples/imports)`; 0 examples run = fail. `test_manual.py` gains
+  `--module-root DIR` (doc-json only). Shown failing on a dropped field doc (E0700) and an edited expect-exit.
