@@ -1,6 +1,7 @@
 #include "borrow_cfg.hpp"
 #include "borrow_place.hpp"
 #include "borrow_ssa.hpp"
+#include "borrow_view.hpp"
 #include "crux.hpp"
 #include "hash.hpp"
 
@@ -771,96 +772,41 @@ uint64_t facts(const Deferred& action) {
     }
     return total;
 }
-struct State {
-    Locals storage;
-    // Ids of the locals that may hold references (a superset: references only come from store,
-    // a field assignment and unite): the only locals prune() can change, so it visits these
-    // instead of every local after each expression (O(nodes x locals) otherwise). prune drops
-    // an id once it cleared the local, close drops the ids it erases, unite unions the sets.
-    // The visits that cost per-holder work are on the work meter: prune charges one unit per
-    // holder, a join the set it takes in, a close that erases a holder the set (a copy is one
-    // vector copy and stays at 1 + held + deferred; the copy of locals no longer costs, D105).
-    // Holder index (sp2): interned, so a copy is O(1) and a join a memoized union (metered).
-    IdSet borrowers;
-    // Pending index (sp2): a superset of the locals whose pending_results may be non-empty (store,
-    // reinstate, a field write and unite add; close drops), so exit checks visit these, not every
-    // local.
-    IdSet pending;
-    std::vector<Held> held;
-    std::vector<Deferred> deferred;
-    // Prune candidates besides the point's death list (borrow-sparse.md sp3, D155): the locals
-    // read (place_paths) or given references (store, field write) since the last prune, as a
-    // holder can die at its last read or hold references it is never live with. A prune checks
-    // and clears them; not part of the fixpoint (operator== ignores it).
-    std::vector<int> touched;
-    size_t held_results = 0;
-    bool reachable = true;
-    State() = default;
-    // Copy-on-write (D105): the locals are shared, so a copy costs the lists it duplicates.
-    State(const State& other)
-        : storage((charge(copy_units(other)), other.storage)), borrowers(other.borrowers),
-          pending(other.pending), held(other.held), deferred(other.deferred),
-          touched((charge(other.touched.size()), other.touched)), held_results(other.held_results),
-          reachable(other.reachable) {}
-    State(State&&) noexcept = default;
-    State& operator=(const State& other) {
-        State replacement(other);
-        *this = std::move(replacement);
-        return *this;
+// The dense flow state behind the rule code's view (borrow_view.hpp, sp4 D156).
+struct StateTraits {
+    using Locals = crux::Locals;
+    using Local = crux::Local;
+    using Ids = IdSet;
+    using Held = crux::Held;
+    using Deferred = crux::Deferred;
+    static void charge(uint64_t units) {
+        crux::charge(units);
     }
-    State& operator=(State&&) noexcept = default;
-    Locals& locals() {
-        return storage;
+    static uint64_t facts(const Deferred& action) {
+        return crux::facts(action);
     }
-    const Locals& locals() const {
-        return storage;
-    }
-    bool operator==(const State& other) const {
-        charge(1 + other.held.size() + other.deferred.size());
-        return held_results == other.held_results && reachable == other.reachable &&
-               held == other.held && deferred == other.deferred && storage == other.storage;
-    }
-    static uint64_t copy_units(const State& state) {
-        uint64_t total = 1 + state.held.size();
-        for (const auto& action : state.deferred) {
-            total += facts(action);
-        }
-        return total;
-    }
-};
-
-// Joins b into a (D105): locals both share are skipped; unite(Value) charges each pair it joins.
-State unite(State a, const State& b) {
-    if (!a.reachable) {
-        return b;
-    }
-    if (!b.reachable) {
-        return a;
-    }
-    charge(1 + b.held.size() + a.held.size() + b.deferred.size());
-    a.held_results = std::max(a.held_results, b.held_results);
-    if (!a.deferred.empty() || !b.deferred.empty()) {
+    static void join_deferred(std::vector<Deferred>& a, const std::vector<Deferred>& b) {
         // Sites are unique within one state: match them through an index, linear in the list.
         std::unordered_map<const Stmt*, size_t> in_a, in_b;
-        for (size_t i = 0; i < a.deferred.size(); ++i) {
-            in_a.emplace(a.deferred[i].site, i);
+        for (size_t i = 0; i < a.size(); ++i) {
+            in_a.emplace(a[i].site, i);
         }
-        for (size_t i = 0; i < b.deferred.size(); ++i) {
-            in_b.emplace(b.deferred[i].site, i);
+        for (size_t i = 0; i < b.size(); ++i) {
+            in_b.emplace(b[i].site, i);
         }
-        for (auto& action : a.deferred) {
+        for (auto& action : a) {
             if (!in_b.contains(action.site)) {
                 action.certain = false;
             }
         }
-        for (const auto& action : b.deferred) {
+        for (const auto& action : b) {
             auto found = in_a.find(action.site);
             if (found == in_a.end()) {
                 auto conditional = action;
                 conditional.certain = false;
-                a.deferred.push_back(std::move(conditional));
+                a.push_back(std::move(conditional));
             } else {
-                auto& target = a.deferred[found->second];
+                auto& target = a[found->second];
                 target.certain = target.certain && action.certain;
                 for (size_t i = 0; i < action.arguments.size(); ++i) {
                     target.arguments[i] =
@@ -869,7 +815,7 @@ State unite(State a, const State& b) {
             }
         }
     }
-    a.locals().merge(b.locals(), [](Local& mine, const Local& theirs) {
+    static void join_local(Local& mine, const Local& theirs) {
         if (mine.status != theirs.status) {
             mine.status = Local::MaybeMoved;
         }
@@ -879,17 +825,12 @@ State unite(State a, const State& b) {
             charge(mine.moved_fields.size() + theirs.moved_fields.size());
             unite(mine.moved_fields, theirs.moved_fields);
         }
-    });
-    a.borrowers.merge(b.borrowers);
-    a.pending.merge(b.pending);
-    charge(b.touched.size());
-    a.touched.insert(a.touched.end(), b.touched.begin(), b.touched.end());
-    for (const auto& held : b.held) {
-        if (std::find(a.held.begin(), a.held.end(), held) == a.held.end()) {
-            a.held.push_back(held);
-        }
     }
-    return a;
+};
+using State = borrow_view::Dense<StateTraits>;
+
+State unite(State a, const State& b) {
+    return State::unite(std::move(a), b);
 }
 
 struct Loan {
@@ -1283,14 +1224,14 @@ class BorrowChecker {
             return nullptr;
         }
         const int id = path.root.symbol();
-        return state.locals().contains(id) ? &state.locals().at(id) : nullptr;
+        return state.has_local(id) ? &state.local_mut(id) : nullptr;
     }
     // Read-only: a lookup, no copy of shared nodes (reads must not unshare the CoW state).
     static const Local* local_find(const State& state, const Path& path) {
         if (!path.root.is_local()) {
             return nullptr;
         }
-        return state.locals().find(path.root.symbol());
+        return state.local(path.root.symbol());
     }
     // A copy or move out of `e` takes the obligations below it along. Only locals hold
     // obligations: a referent reached through a reference parameter is the caller's (D148).
@@ -1378,7 +1319,7 @@ class BorrowChecker {
         refresh_presence(local->value, local->type);
         replace_results(local->pending_results, prefix, fresh.results);
         if (!local->pending_results.empty()) {
-            state.pending.insert(path.root.symbol());
+            state.add_pending(path.root.symbol());
         }
     }
 
@@ -1452,13 +1393,14 @@ class BorrowChecker {
     void retain(State& state, const Value& value) {
         charge(value.references.size());
         for (const auto& reference : value.references) {
-            state.held.push_back({reference, certain_reference(value, reference)});
+            state.hold({reference, certain_reference(value, reference)});
         }
     }
     // The live loans: every permit of a reference held by a local (not `ignore_local`, not
     // moved), a deferred call's argument or the first `held_limit` statement temporaries; `certain`
-    // = those held on every path. Holders come from the holder index (state.borrowers), not a walk
-    // of every local; each holder and reference visited is one unit, the unions are the pool's.
+    // = those held on every path. Holders come from the holder index (state.borrowers()), not a
+    // walk of every local; each holder and reference visited is one unit, the unions are the
+    // pool's.
     struct Live {
         IdSet all, certain;
     };
@@ -1472,9 +1414,9 @@ class BorrowChecker {
                 result.certain.merge(reference.permits);
             }
         };
-        charge(1 + state.borrowers.size() + state.deferred.size());
-        for (const int id : state.borrowers) {
-            const auto* local = state.locals().find(id);
+        charge(1 + state.borrowers().size() + state.deferred().size());
+        for (const int id : state.borrowers()) {
+            const auto* local = state.local(id);
             if (!local || id == ignore_local || local->status == Local::Moved) {
                 continue;
             }
@@ -1485,23 +1427,23 @@ class BorrowChecker {
         }
         if (close_check()) {
             // Test hook: the holder index must cover every local that holds a reference.
-            state.locals().for_each([&](int id, const Local& local) {
-                if (!local.value.references.empty() && !state.borrowers.contains(id)) {
+            state.for_each_local([&](int id, const Local& local) {
+                if (!local.value.references.empty() && !state.borrowers().contains(id)) {
                     throw std::logic_error(
                         "internal error: a reference holder is missing from the holder index");
                 }
             });
         }
-        for (const auto& action : state.deferred) {
+        for (const auto& action : state.deferred()) {
             for (const auto& value : action.arguments) {
                 for (const auto& reference : value.references) {
                     add(reference, action.certain && certain_reference(value, reference));
                 }
             }
         }
-        for (size_t i = 0; i < std::min(state.held.size(), held_limit.value_or(state.held.size()));
-             ++i) {
-            const auto& held = state.held[i];
+        for (size_t i = 0;
+             i < std::min(state.held().size(), held_limit.value_or(state.held().size())); ++i) {
+            const auto& held = state.held()[i];
             add(held.reference, held.certain);
         }
         return result;
@@ -1511,7 +1453,7 @@ class BorrowChecker {
     // every iteration's loan there, so a conflict with it has lost alias identity (E0902).
     void access(const Access& place, bool write, const State& state, Span span,
                 const Expr* site = nullptr) {
-        if (!state.reachable) {
+        if (!state.reachable()) {
             return;
         }
         if (place_index.overlapping(place.path.root, place.path.fields, !write) == 0) {
@@ -1590,12 +1532,12 @@ class BorrowChecker {
     // Clears the references of every holder not live at record `point` and drops it from the
     // set (borrow-sparse.md sp3, D155). A holder dies at its last read, on a branch edge, or is
     // never live after it got references: the candidates are the point's death list (edges)
-    // and state.touched (reads and stores since the last prune), one unit each, so the live
+    // and state.touched() (reads and stores since the last prune), one unit each, so the live
     // holders are not scanned again. A node with no record point (none) keeps the old rule:
     // every holder is dead there.
     void prune(State& state, uint32_t point) {
-        if (state.borrowers.empty()) {
-            state.touched.clear();
+        if (state.borrowers().empty()) {
+            state.clear_touched();
             return;
         }
         IdSet dropped;
@@ -1605,36 +1547,36 @@ class BorrowChecker {
             if (liveness->live(id, point)) {
                 return;
             }
-            const auto* local = state.locals().find(id);
+            const auto* local = state.local(id);
             if (local && !local->value.references.empty()) {
-                state.locals().at(id).value.references.clear();
+                state.local_mut(id).value.references.clear();
                 dropped.insert(id);
-            } else if (state.borrowers.contains(id)) {
+            } else if (state.borrowers().contains(id)) {
                 dropped.insert(id);
             }
         };
         if (point == borrow_ssa::none) {
-            for (const int id : state.borrowers) {
+            for (const int id : state.borrowers()) {
                 visit(id);
             }
         } else {
             liveness->for_each_death(point, visit);
-            for (const int id : state.touched) {
+            for (const int id : state.touched()) {
                 visit(id);
             }
         }
-        state.touched.clear();
+        state.clear_touched();
         charge(walked);
         prune_scans += walked;
         if (!dropped.empty()) {
-            state.borrowers = state.borrowers.minus(dropped);
+            state.drop_borrowers(dropped);
             if (prune_log) {
                 prune_log->insert(prune_log->end(), dropped.begin(), dropped.end());
             }
         }
         if (close_check()) {
-            for (const int id : state.borrowers) {
-                const auto* local = state.locals().find(id);
+            for (const int id : state.borrowers()) {
+                const auto* local = state.local(id);
                 if (local && !local->value.references.empty() && !liveness->live(id, point)) {
                     throw std::logic_error("internal error: prune kept a dead holder: " +
                                            root_name(local_root(id)));
@@ -1646,16 +1588,15 @@ class BorrowChecker {
     // lists the call temporaries the statements create): inner scopes closed theirs already, so
     // only these can sit at `level` (O(declared), not O(locals)).
     void close(State& state, int level, const int* symbols, size_t count) {
-        if (!state.reachable) {
+        if (!state.reachable()) {
             return;
         }
-        std::erase_if(state.deferred,
-                      [&](const Deferred& action) { return action.scope >= level; });
+        state.drop_deferred_if([&](const Deferred& action) { return action.scope >= level; });
         bool loaned = false;
         IdSet holders, results; // erased locals in the holder / pending index
         for (size_t i = 0; i < count; ++i) {
             const int id = symbols[i];
-            const auto* local = state.locals().find(id);
+            const auto* local = state.local(id);
             if (!local || local->scope < level) {
                 continue;
             }
@@ -1666,21 +1607,21 @@ class BorrowChecker {
                     function.span);
             }
             loaned = loaned || place_index.loaned(local_root(id));
-            state.locals().erase(id);
-            if (state.borrowers.contains(id)) {
+            state.erase_local(id);
+            if (state.borrowers().contains(id)) {
                 holders.insert(id);
             }
-            if (state.pending.contains(id)) {
+            if (state.pending().contains(id)) {
                 results.insert(id);
             }
         }
         if (!holders.empty()) { // one difference, not one erase per closing local
-            state.borrowers = state.borrowers.minus(holders);
+            state.drop_borrowers(holders);
         }
         if (!results.empty()) {
-            state.pending = state.pending.minus(results);
+            state.drop_pending(results);
         }
-        state.held.clear();
+        state.clear_held();
         if (!loaned) {
             // No loan into a closing local, so none can outlive it. This relies on the scope
             // lists: every root still in the state at `level` is one of `symbols` (inner scopes
@@ -1713,7 +1654,7 @@ class BorrowChecker {
         return nullptr;
     }
     void store(State& state, int id, Type type, Value value, int level, Span span) {
-        if (!state.reachable) {
+        if (!state.reachable()) {
             return;
         }
         charge(value.references.size()); // one unit per reference checked
@@ -1740,20 +1681,20 @@ class BorrowChecker {
         }
         auto pending = value.results;
         if (!value.references.empty()) {
-            state.borrowers.insert(id);
-            state.touched.push_back(id);
+            state.add_borrower(id);
+            state.touch(id);
         }
         if (!pending.empty()) {
-            state.pending.insert(id);
+            state.add_pending(id);
         }
-        state.locals().set(
+        state.set_local(
             id, {Local::Ready, std::move(type), std::move(value), level, std::move(pending), {}});
         root_scopes[local_root(id)] = level;
     }
     // A place's paths after one top-level use of it, checked against its root's moved fields.
     std::vector<Access> places(const Expr& e, State& state, bool overwrite = false) {
         auto result = place_paths(e, state, overwrite);
-        if (state.reachable) {
+        if (state.reachable()) {
             for (const auto& place : result) {
                 check_moved(place.path, state, overwrite, e.span);
             }
@@ -1832,13 +1773,13 @@ class BorrowChecker {
             if (!e.link_name.empty()) {
                 return {{{global_root(e.link_name), {}}, {}, false, true}};
             }
-            if (const auto* local = state.locals().find(e.symbol)) {
+            if (const auto* local = state.local(e.symbol)) {
                 if (!overwrite && local->status != Local::Ready) {
                     source.fail(local->status == Local::Moved ? "E0201" : "E0203",
                                 "place was moved", e.span);
                 }
             }
-            state.touched.push_back(e.symbol); // a read can be the holder's last (prune)
+            state.touch(e.symbol); // a read can be the holder's last (prune)
             return {{{local_root(e.symbol), {}}, {}, e.mutable_place, true}};
         case Expr::Member: {
             auto result = place_paths(*e.args[0], state);
@@ -1867,7 +1808,7 @@ class BorrowChecker {
                                   e.args[0]->type.form == Type::MutableReference && loan.mut,
                                   value.references.size() == 1});
             }
-            if (!state.reachable) {
+            if (!state.reachable()) {
                 return {};
             }
             if (result.empty()) {
@@ -1881,13 +1822,13 @@ class BorrowChecker {
             // while the index runs: hold a shared reservation on every base path meanwhile.
             auto result = place_paths(*e.args[0], state);
             // Pop exactly what was pushed: an outer expression may hold an equal entry.
-            const size_t before = state.held.size();
+            const size_t before = state.held().size();
             for (const auto& path : result) {
-                state.held.push_back({borrow(e, path, false, state), path.certain});
+                state.hold({borrow(e, path, false, state), path.certain});
             }
             expression(*e.args[1], state);
-            if (state.reachable) {
-                state.held.resize(before);
+            if (state.reachable()) {
+                state.truncate_held(before);
             }
             for (auto& path : result) {
                 path.mut = path.mut && e.mutable_place;
@@ -1932,20 +1873,20 @@ class BorrowChecker {
                 reservations.push_back({borrow(e, path, false, state), path.certain});
             }
         }
-        if (!state.reachable) {
+        if (!state.reachable()) {
             return unknown(e.type);
         }
         // Pop exactly what was pushed: an outer argument or index may hold an equal entry.
-        const size_t before = state.held.size();
-        state.held.insert(state.held.end(), reservations.begin(), reservations.end());
+        const size_t before = state.held().size();
+        state.append_held(reservations.begin(), reservations.end());
         expression(*e.args[1], state);
-        if (state.reachable) {
+        if (state.reachable()) {
             expression(*e.args[2], state);
         }
-        if (!state.reachable) {
+        if (!state.reachable()) {
             return unknown(e.type);
         }
-        state.held.resize(before);
+        state.truncate_held(before);
         if (inherit) {
             Value result;
             result.references = operand.references;
@@ -1966,7 +1907,7 @@ class BorrowChecker {
         if (arg.kind != Expr::Name || arg.type.form != Type::MutableReference) {
             return expression(arg, state);
         }
-        const size_t held = state.held.size();
+        const size_t held = state.held().size();
         auto parent = expression(arg, state, true);
         auto result = unknown(arg.type);
         for (const auto& reference : parent.references) {
@@ -2035,10 +1976,10 @@ class BorrowChecker {
         for (const auto& place : places(*e.args[0], state)) {
             access(place, true, state, e.span);
         }
-        if (!state.reachable || !state.locals().contains(at->symbol)) {
+        if (!state.reachable() || !state.has_local(at->symbol)) {
             return;
         }
-        auto& moved = state.locals().at(at->symbol).moved_fields;
+        auto& moved = state.local_mut(at->symbol).moved_fields;
         auto slot = moved_at(moved, path);
         // The insert shifts every later entry: charged, so moves in reverse field order stay
         // within the work budget (R4a.8 security review). A path already moved is replaced in
@@ -2052,22 +1993,22 @@ class BorrowChecker {
         }
     }
     Value expression(const Expr& e, State& state, bool inspect = false) {
-        if (!state.reachable) {
+        if (!state.reachable()) {
             return unknown(e.type);
         }
-        size_t held = state.held.size();
-        size_t held_results = state.held_results;
+        size_t held = state.held().size();
+        size_t held_results = state.held_results();
         auto value = evaluate(e, state, inspect);
-        if (!state.reachable) {
-            state.held.clear();
-            state.held_results = 0;
+        if (!state.reachable()) {
+            state.clear_held();
+            state.set_held_results(0);
             return value;
         }
-        if (state.held.size() < held) {
+        if (state.held().size() < held) {
             throw std::logic_error("internal error: borrowing temporary stack imbalance");
         }
-        state.held.resize(held);
-        state.held_results = held_results + (!value.results.empty() && !inspect ? 1 : 0);
+        state.truncate_held(held);
+        state.set_held_results(held_results + (!value.results.empty() && !inspect ? 1 : 0));
         if (e.type.contains_borrow()) {
             retain(state, value);
         }
@@ -2079,11 +2020,11 @@ class BorrowChecker {
         switch (e.kind) {
         case Expr::Try: {
             auto value = expression(*e.args[0], state);
-            if (!state.reachable) {
+            if (!state.reachable()) {
                 return unknown(e.type);
             }
             if (!value.results.empty()) {
-                --state.held_results;
+                state.release_held_result();
                 if (may_tag(value, {}, 1)) {
                     auto error = projection(value, {1, 0}, *e.args[0]->type.error);
                     verify_return(error, e.span);
@@ -2091,7 +2032,7 @@ class BorrowChecker {
                 }
             }
             if (!may_tag(value, {}, 0)) {
-                state.reachable = false;
+                state.set_reachable(false);
                 return unknown(e.type);
             }
             auto payload = projection(value, {0, 0}, e.type);
@@ -2099,22 +2040,22 @@ class BorrowChecker {
             return payload;
         }
         case Expr::Match: {
-            const size_t outer_held = state.held.size();
+            const size_t outer_held = state.held().size();
             auto scrutinee = match_scrutinee(e, state);
-            if (!state.reachable) {
+            if (!state.reachable()) {
                 return unknown(e.type);
             }
             if (!scrutinee.results.empty()) {
-                --state.held_results;
+                state.release_held_result();
             }
             if (const auto& type = e.args[0]->type;
                 type.reference() && type.element->form == Type::Result) {
                 discharge(scrutinee, state, e.args[0]->span);
             }
             const auto referent = borrowed_referent(e, scrutinee, state);
-            state.held.resize(outer_held);
-            auto held = state.held;
-            auto held_results = state.held_results;
+            state.truncate_held(outer_held);
+            auto held = state.held();
+            auto held_results = state.held_results();
             std::optional<State> joined;
             std::optional<Value> value;
             for (const auto& arm : e.arms) {
@@ -2136,7 +2077,7 @@ class BorrowChecker {
                 prune(branch, liveness->arm(arm.get()));
                 auto result = expression(*arm->expr, branch);
                 for (const auto& reference : result.references) {
-                    if (!branch.reachable) {
+                    if (!branch.reachable()) {
                         break;
                     }
                     auto origin =
@@ -2148,15 +2089,15 @@ class BorrowChecker {
                 }
                 close(branch, scope, arm->symbols.data(), arm->symbols.size());
                 --scope;
-                branch.held = held;
-                branch.held_results = held_results;
-                if (branch.reachable) {
+                branch.set_held(held);
+                branch.set_held_results(held_results);
+                if (branch.reachable()) {
                     value = value ? unite(std::move(*value), result) : std::move(result);
                 }
                 joined = joined ? unite(std::move(*joined), branch) : std::move(branch);
             }
             if (!joined) {
-                state.reachable = false;
+                state.set_reachable(false);
                 return unknown(e.type);
             }
             state = std::move(*joined);
@@ -2173,7 +2114,7 @@ class BorrowChecker {
             if (!e.link_name.empty()) {
                 return unknown(e.type);
             }
-            const auto* found = state.locals().find(e.symbol);
+            const auto* found = state.local(e.symbol);
             if (!found) {
                 throw std::logic_error("internal error: missing local in borrow checking");
             }
@@ -2183,8 +2124,8 @@ class BorrowChecker {
                             e.span);
             }
             if (!inspect && e.type.contains_result() && !found->pending_results.empty()) {
-                state.locals().at(e.symbol).pending_results.clear();
-                found = state.locals().find(e.symbol);
+                state.local_mut(e.symbol).pending_results.clear();
+                found = state.local(e.symbol);
             }
             return found->value;
         }
@@ -2222,8 +2163,8 @@ class BorrowChecker {
                         access(place, true, state, e.span);
                     }
                 }
-                state.locals().at(id).status = Local::Moved;
-                state.locals().at(id).value.references.clear();
+                state.local_mut(id).status = Local::Moved;
+                state.local_mut(id).value.references.clear();
                 value.moves.insert(id);
             }
             return value;
@@ -2300,7 +2241,7 @@ class BorrowChecker {
         case Expr::ArrayLiteral:
             for (const auto& element : e.args) {
                 expression(*element, state);
-                if (!state.reachable) {
+                if (!state.reachable()) {
                     break;
                 }
             }
@@ -2340,7 +2281,7 @@ class BorrowChecker {
             std::vector<std::pair<Path, const Type*>> replaced;
             for (size_t argument_index = 0; argument_index < e.args.size(); ++argument_index) {
                 const auto& arg = e.args[argument_index];
-                size_t argument_start = state.held.size();
+                size_t argument_start = state.held().size();
                 int source_local = -1;
                 Value argument;
                 if (arg->kind == Expr::Name && arg->type.form == Type::MutableReference) {
@@ -2360,7 +2301,7 @@ class BorrowChecker {
                 } else {
                     argument = expression(*arg, state);
                 }
-                if (!state.reachable) {
+                if (!state.reachable()) {
                     return result;
                 }
                 // Callees may exercise the entire declared capability. A moved parent
@@ -2430,7 +2371,7 @@ class BorrowChecker {
                                 "a deferred call cannot take '&mut' to result-bearing storage",
                                 e.span);
                 }
-                state.deferred.push_back({registering_defer, scope, std::move(arguments)});
+                state.defer({registering_defer, scope, std::move(arguments)});
             } else {
                 for (const auto& [path, referent] : replaced) {
                     reinstate(path, *referent, state);
@@ -2469,7 +2410,7 @@ class BorrowChecker {
                         result.references.insert(output);
                     }
                 }
-                state.reachable = available(e.type, result);
+                state.set_reachable(available(e.type, result));
                 refresh_presence(result, e.type);
                 filter_results(result);
             }
@@ -2499,10 +2440,10 @@ class BorrowChecker {
         }
         case Expr::Binary:
             if (e.text == "??" || e.text == "&&" || e.text == "||") {
-                size_t held = state.held.size();
-                size_t held_results = state.held_results;
+                size_t held = state.held().size();
+                size_t held_results = state.held_results();
                 auto left = expression(*e.args[0], state);
-                if (!state.reachable) {
+                if (!state.reachable()) {
                     return unknown(e.type);
                 }
                 if (e.text == "??" && !left.absences.contains(0)) {
@@ -2516,10 +2457,10 @@ class BorrowChecker {
                     return result;
                 }
                 State right_state = state;
-                right_state.held.resize(held);
+                right_state.truncate_held(held);
                 if (e.text == "??") {
                     // This branch proves absence, so the left operand holds no result payload.
-                    right_state.held_results = held_results;
+                    right_state.set_held_results(held_results);
                 }
                 std::vector<int> right_pruned;
                 auto outer_log = std::exchange(prune_log, &right_pruned);
@@ -2546,15 +2487,14 @@ class BorrowChecker {
                     if (!left.absences.contains(0)) {
                         return payload;
                     }
-                    if (!right_state.reachable) {
+                    if (!right_state.reachable()) {
                         return payload;
                     }
-                    right_state.touched.insert(right_state.touched.end(), right_pruned.begin(),
-                                               right_pruned.end());
+                    right_state.touch_all(right_pruned.begin(), right_pruned.end());
                     state = unite(std::move(state), right_state);
                     return unite(std::move(payload), right);
                 }
-                if (!right_state.reachable) {
+                if (!right_state.reachable()) {
                     if (e.args[0]->constant) {
                         state = std::move(right_state);
                     }
@@ -2562,8 +2502,7 @@ class BorrowChecker {
                     result.moves = std::move(left.moves);
                     return result;
                 }
-                right_state.touched.insert(right_state.touched.end(), right_pruned.begin(),
-                                           right_pruned.end());
+                right_state.touch_all(right_pruned.begin(), right_pruned.end());
                 state = unite(std::move(state), right_state);
                 auto result = unknown(e.type);
                 result.moves = std::move(right.moves);
@@ -2586,7 +2525,7 @@ class BorrowChecker {
         switch (st.kind) {
         case Stmt::Binding: {
             auto value = expression(*st.expr, state);
-            if (!state.reachable) {
+            if (!state.reachable()) {
                 return;
             }
             store(state, st.symbol, st.type, std::move(value), scope, st.span);
@@ -2607,7 +2546,7 @@ class BorrowChecker {
                     access(handle, false, state, st.span);
                     auto reservation = borrow(*st.place, handle, false, state);
                     target.permits.insert(reservation.loan);
-                    state.held.push_back({reservation, target.certain});
+                    state.hold({reservation, target.certain});
                 }
             }
             if (st.op != "=") {
@@ -2616,7 +2555,7 @@ class BorrowChecker {
                 }
             }
             auto value = expression(st.op == "=" ? *st.expr : *st.expr->args[1], state);
-            if (!state.reachable) {
+            if (!state.reachable()) {
                 return;
             }
             for (const auto& place : targets) {
@@ -2649,7 +2588,7 @@ class BorrowChecker {
             }
             if (st.place->kind == Expr::Name) {
                 int id = st.place->symbol;
-                if (!std::as_const(state).locals().at(id).pending_results.empty()) {
+                if (!state.local_at(id).pending_results.empty()) {
                     source.fail("E0301",
                                 "a result cannot be overwritten before it is handled or discarded",
                                 st.span);
@@ -2659,7 +2598,7 @@ class BorrowChecker {
                                 "self-move and overlapping move/reassignment are forbidden",
                                 st.span);
                 }
-                const int level = std::as_const(state).locals().at(id).scope;
+                const int level = state.local_at(id).scope;
                 store(state, id, st.type, std::move(value), level, st.span);
             } else if (st.place->kind != Expr::Index) {
                 // Array elements are copyable values without references or result obligations.
@@ -2700,12 +2639,12 @@ class BorrowChecker {
                         moved.erase(first, last);
                     }
                     if (!local->value.references.empty()) {
-                        state.borrowers.insert(target.path.root.symbol());
-                        state.touched.push_back(target.path.root.symbol());
+                        state.add_borrower(target.path.root.symbol());
+                        state.touch(target.path.root.symbol());
                     }
                     replace_results(local->pending_results, target.path.fields, value.results);
                     if (!local->pending_results.empty()) {
-                        state.pending.insert(target.path.root.symbol());
+                        state.add_pending(target.path.root.symbol());
                     }
                 }
             }
@@ -2723,11 +2662,11 @@ class BorrowChecker {
         default:
             throw std::logic_error("internal error: control flow reached a simple statement");
         }
-        if (!state.reachable) {
+        if (!state.reachable()) {
             return;
         }
-        state.held.clear();
-        state.held_results = 0;
+        state.clear_held();
+        state.set_held_results(0);
         prune(state, liveness->after(&st));
     }
 
@@ -2737,7 +2676,7 @@ class BorrowChecker {
         using borrow_cfg::Step;
         outs.assign(block.successors.size(), std::nullopt);
         for (const auto& step : block.steps) {
-            if (!state.reachable) {
+            if (!state.reachable()) {
                 return;
             }
             scope = step.level;
@@ -2756,7 +2695,7 @@ class BorrowChecker {
                 prune(state, liveness->after(step.stmt));
                 break;
             case Step::ClearHeld:
-                state.held.clear();
+                state.clear_held();
                 break;
             case Step::ArmExpr:
                 expression(*step.arm->expr, state);
@@ -2765,12 +2704,12 @@ class BorrowChecker {
                 const auto& st = *step.stmt;
                 if (st.expr) {
                     auto value = expression(*st.expr, state);
-                    if (!state.reachable) {
+                    if (!state.reachable()) {
                         return;
                     }
                     verify_return(value, st.span);
                 }
-                state.held_results = 0;
+                state.set_held_results(0);
                 check_results(state, st.span);
                 return;
             }
@@ -2779,7 +2718,7 @@ class BorrowChecker {
                 return;
             }
         }
-        if (!state.reachable) {
+        if (!state.reachable()) {
             return;
         }
         scope = block.level;
@@ -2797,10 +2736,10 @@ class BorrowChecker {
             if (st.condition) {
                 expression(*st.condition, state);
             }
-            if (!state.reachable) {
+            if (!state.reachable()) {
                 return;
             }
-            state.held.clear();
+            state.clear_held();
             for (auto& out : outs) {
                 out = state;
             }
@@ -2823,11 +2762,11 @@ class BorrowChecker {
         const bool borrowed = st.kind == Stmt::IfLet && st.condition->type.reference();
         auto value =
             borrowed ? scrutinee_value(*st.condition, state) : expression(*st.condition, state);
-        if (!state.reachable) {
+        if (!state.reachable()) {
             return;
         }
-        state.held.clear();
-        state.held_results = 0;
+        state.clear_held();
+        state.set_held_results(0);
         if (borrowed) {
             // The referent's presence is not tracked: both edges stay possible.
             auto branch = state;
@@ -2858,13 +2797,13 @@ class BorrowChecker {
     void branch_match(const Stmt& st, State state, std::vector<std::optional<State>>& outs) {
         const auto& e = *st.expr;
         auto scrutinee = match_scrutinee(e, state);
-        if (!state.reachable) {
+        if (!state.reachable()) {
             return;
         }
         if (!scrutinee.results.empty()) {
-            --state.held_results;
+            state.release_held_result();
         }
-        state.held.clear();
+        state.clear_held();
         for (size_t index = 0; index < e.arms.size(); ++index) {
             const auto& arm = e.arms[index];
             if (!match_arm_possible(e, *arm, scrutinee)) {
@@ -2952,16 +2891,16 @@ class BorrowChecker {
     BorrowChecker(Source& source, Function& function, Program& program)
         : source(source), function(function), program(program) {}
     void check_results(const State& state, Span span) {
-        if (state.held_results) {
+        if (state.held_results()) {
             source.fail("E0301",
                         "error propagation would discard an earlier unhandled result argument",
                         span);
         }
         // The pending index, not every local (one unit each). The diagnostic names no local, so
         // which pending one is found first does not matter.
-        charge(1 + state.pending.size());
-        for (const int id : state.pending) {
-            const auto* local = state.locals().find(id);
+        charge(1 + state.pending().size());
+        for (const int id : state.pending()) {
+            const auto* local = state.local(id);
             if (local && !local->pending_results.empty()) {
                 source.fail("E0301",
                             "a result must be handled or explicitly discarded on every exit path",
@@ -2972,9 +2911,9 @@ class BorrowChecker {
             // Test hooks: the index covers every local with obligations; the locals still in
             // the state feed `end_locals` (forward-work line).
             size_t locals = 0;
-            state.locals().for_each([&](int id, const Local& local) {
+            state.for_each_local([&](int id, const Local& local) {
                 ++locals;
-                if (!local.pending_results.empty() && !state.pending.contains(id)) {
+                if (!local.pending_results.empty() && !state.pending().contains(id)) {
                     throw std::logic_error(
                         "internal error: a local with pending results is missing from the index");
                 }

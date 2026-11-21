@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -219,6 +220,26 @@ class EndToEnd(unittest.TestCase):
             code = borrow_diff.main(["--logs", str(folder / "a"), str(folder / "b")])
         self.assertEqual(code, 1, out.getvalue())
         self.assertIn("hard 1 (verdict 1)", out.getvalue())
+
+
+class SeamTests(unittest.TestCase):
+    """sp4 (D156): rule code reaches a flow state only through borrow_view.hpp's methods."""
+
+    # State's members (pre-sp4 field names and the view's private ones); a method call `x.held()` is fine.
+    MEMBER = re.compile(r"\.(?:storage|borrowers_?|pending_?|held_?|deferred_?|touched_?|held_results_?|reachable_?)"
+                        r"\b(?!\()|\blocals\(\)")
+
+    def test_borrow_seam(self):
+        source = (ROOT / "src" / "borrowing.cpp").read_text(encoding="utf-8")
+        self.assertIn("using State = borrow_view::Dense<StateTraits>;", source)
+        self.assertNotRegex(source, r"\bstruct State\b|\bclass State\b")
+        hits = [f"borrowing.cpp:{n}: {line.strip()}" for n, line in enumerate(source.splitlines(), 1)
+                if self.MEMBER.search(line.split("//")[0])]
+        self.assertEqual(hits, [], "State member use outside borrow_view.hpp")
+        view = (ROOT / "src" / "borrow_view.hpp").read_text(encoding="utf-8")
+        private = view[view.index("  private:"):]
+        for member in ("Locals storage;", "Ids borrowers_;", "std::vector<Held> held_;", "bool reachable_"):
+            self.assertIn(member, private)
 
 
 if __name__ == "__main__":
