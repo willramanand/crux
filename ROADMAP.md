@@ -208,6 +208,8 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
         [x] T1.16m (C batch 19): last-good hints memo keeps only borrow facts (fresh param labels),
         twin keys, rehash-safe lookup; rename ignores `import` inside a comment; workspace rebuild
         per change measured (`lsp_rebuild_bench.py`, D376: 25 s at 1000 modules, reuse = design note)
+        [x] T1.16n (C batch 20): rename comment scan lexer-style (`// src/*.cx` no longer hides an
+        import); borrow flag on inlay hints; doc-warning quick fixes W0701 / W0703 / W0707 / E0702 (D377)
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
       (frontend time reported, its target moves to P2)
 - Moved out (user 2026-11-18 reorder): old P1d borrow-checker scaling -> R4 CFG worklist; old P1d frontend
