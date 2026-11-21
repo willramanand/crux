@@ -246,12 +246,18 @@ class ShadowTests(unittest.TestCase):
     def test_crosscheck_agrees(self):
         cases = {name: "module shadow; " + body + " fn main() {}" for name, body in self.SAMPLES.items()}
         cases |= {shape: "module shadow; " + body for shape, body in borrow_shapes.scaling_probes(3).items()}
+        total = 0
         for name, text in cases.items():
             with self.subTest(case=name):
                 plain, checked = self.run_check(text, False), self.run_check(text, True)
                 self.assertNotIn("E9000", checked.stdout + checked.stderr)
                 self.assertEqual(plain.returncode, checked.returncode, checked.stdout + checked.stderr)
-                self.assertIn("sparse-work ", checked.stderr)
+                checks = [int(n) for n in re.findall(r"^sparse-work .* checks=(\d+)", checked.stderr, re.M)]
+                self.assertTrue(checks, checked.stderr)
+                if name not in self.SAMPLES:  # samples may reject before the line of their body
+                    self.assertGreater(sum(checks), 0, "shadow ran no crosschecks")
+                total += sum(checks)
+        self.assertGreater(total, 0, "shadow ran no crosschecks")
         self.assertNotEqual(self.run_check(cases["rejected"], True).returncode, 0)
 
     def test_off_by_default(self):
