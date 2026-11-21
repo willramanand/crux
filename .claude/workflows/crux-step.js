@@ -66,7 +66,7 @@ const built = await agent(
   `build / ctest / check-cpp calls; open a log only for a failing gate (grep, not whole file).\n` +
   `FAST MODE (user 2026-11-20, brief.md "FAST MODE"): move fast, harden later. A few example tests per feature, ` +
   `no RED proofs / oracles / fuzz for features (bug fixes: one failing-on-old test). While developing: build + ` +
-  `targeted tests only. ${phaseEnd ? 'PHASE END: run G1 G8 G2 G7 G3 (+ G4 / G10 if the plan says) once on the ' +
+  `targeted tests only. ${phaseEnd ? 'PHASE END: run G1 G8 G2 G7 G3 (G4 / G10 only if the plan says) once on the ' +
   'final tip; also work the phase\'s lines in docs/hardening-debt.md that the plan names.' : 'Exit gate ONCE on ' +
   'the final rebased tip: gates.ps1 -Gates G1,G2 + targeted tests. No G8 / G7 / G3 / G4 / G10 unless the plan ' +
   'names one.'} Late fix -> rerun only what it touches. Each-commit-builds = incremental G1 per commit. Skipped ` +

@@ -35,7 +35,7 @@ Lead briefs say "rules: docs/agents/brief.md" instead of pasting these. Read onc
   "Generated with" trailers. Stage only files you touched.
 - Open calls: design-doc default; user-overridable calls -> next free D-number in the doc "Calls" section +
   STATE.md "User review" line. Technical detail -> doc implementation notes. Never wait for the user.
-- FAST MODE (user 2026-11-20: "move fast, harden later"; until the hardening pass after S1 fmt):
+- FAST MODE (user 2026-11-20: "move fast, harden later"; goal = flesh out the language; harden when issues appear + HX at the end (after H9)):
   - Tests: a few example tests per feature (happy path + the main error); targeted per edit. No RED / mutant
     proofs, no seeded oracles or fuzz harnesses, no per-commit test runs. Exception: a bug fix still gets one test
     shown failing on old code. Soundness (borrow / type checker accepts) and net / save / untrusted-input code keep
@@ -48,7 +48,8 @@ Lead briefs say "rules: docs/agents/brief.md" instead of pasting these. Read onc
 - Gates never weakened: no golden re-record or counter re-record without a reason in the commit, no skipped /
   loosened tests.
 - Perf A/B (Release, paired, A/A) only on steps that claim a perf change; else counters + `scripts/perf_gate.py`.
-- Phase end gate (pre-push): G1 G8 G2 G7 G3 (+ G4 / G10 per phase). Main must be pushable at each phase end.
+- Phase end gate (pre-push): G1 G8 G2 G7 G3. G4 Linux / G10 TSan / fuzz -> HX (unless the phase is about
+  Linux codegen or threading). Main must be pushable at each phase end.
   Never edit `src/config.hpp.in` @...@ lines by formatter.
 - Size: step > 2 commits -> lead splits into one builder per commit. Budget: aim <= 40 turns; hard stop ~120 turns / ~200k context -> commit what builds, IN FLIGHT line in STATE.md
   (done, next sub-task, files, gotchas), report PARTIAL.

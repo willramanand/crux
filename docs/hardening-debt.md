@@ -1,7 +1,7 @@
 # Hardening debt (fast mode, user 2026-11-20)
 
 "Move fast, harden later": steps skip heavy checks and carry non-blocking review findings here. The hardening
-pass (ROADMAP `HX`, after S1 `crux fmt`) works this list top to bottom. One line per item:
+pass (ROADMAP `HX`, after H9, before G1 Rhift) works this list top to bottom. One line per item:
 `- [ ] <area> | <what> | <file:line or doc section> | <step that deferred it>`.
 
 ## Skipped per-step checks (fast mode default, run at phase ends / HX)
