@@ -383,6 +383,8 @@ Design doc: `docs/architecture/r2-text.md` (steps 1-7, lane split, D534-D543).
 - [x] `StringView`/`String` names need explicit import; literals typed without import (StringView:
       step 3 D546; `String` is R5)
 - [ ] Owned `String` + lossy replacement NOT in R2 (allocator, R5)
+- [x] Lane C follow-ups: grammars (char / StringView / value patterns), formatter fixture + range spacing,
+      literal hover, manual ch 3 char / StringView / utf8 + ch 8 value patterns, conformance (done `c-r2-follow`)
 - [ ] F0 text syntax (`docs/architecture/string-format.md` F0): `$"..."` / raw `"""` / `$"""` lexing (`$$` deferred, D626) +
       AST, const `+` + const interpolation folding (D601, D607), runtime holes = error until R5 (D600),
       formatter + grammars + LSP inside holes. Check: string-format.md verification (lexer tables, fold IR)

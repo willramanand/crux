@@ -172,3 +172,14 @@ fuzz seeds, security audit.
   Perf note (one run each, Release, CPU time, 64 KiB x 64000 passes = 4.2 GB, host lease): ASCII Crux
   5592 MB/s vs C twin (clang -O2, same algorithm) 4709 MB/s; mixed 1-4 byte Crux 1087 vs C 1284 MB/s
   (0.85x). No gate. Debt: `utf8 |` lines.
+- C (lane C follow-ups, `c-r2-follow`): Tree-sitter `char_literal` token (expressions, scrutinees,
+  patterns) + `range_pattern` / `or_pattern` / `negative_literal` (half-open `..` and `-'a'` stay
+  rejected as in the parser), wrapping ops `+% -% *%` (tests/formatter/wrapping fixtures failed
+  editor-grammars on main); highlights @character, StringView builtin, `..=`. TextMate
+  `constant.character` + escape captures, StringView `storage.type.view`, `..=` range operator.
+  Formatter: `..` / `..=` tight, a `-` before a number after `{ , | ..=` = prefix sign (parser
+  pattern_literal gives it no Prefix role); fixture `tests/formatter/text.*.cx`. LSP `literal_site`
+  hover: char = `U+XXXX (n)`, byte = value + hex, text = StringView + decoded byte_len (lexer helpers on a
+  scratch Source). Manual ch 3 `char` / StringView / utf8 sections, ch 8 `Matching values`; conformance
+  `test_char_lexing_and_value_match_conformance`. `unsafe` already in both grammars (no change).
+  Debt: `char |` / `match |` / `strview |` / `utf8 |` lane C lines closed or narrowed.
