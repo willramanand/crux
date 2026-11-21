@@ -246,6 +246,21 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   E0002 only under CROSSCHECK). An A miss in the oracle pass is rethrown after the restore, its units kept as
   the D403 partial (check_body reruns dense; a sparse pass over the oracle's partial state broke a vector
   index). Alt: separate checker (loan ids differ: canonical loan compare) or P2-only shadow compare.
+- D411 (sp6e3 slice 3, builder call; replaces D408's global version): (a) n-ary non-head joins: `forward`
+  brackets a block's entry join with `Regions::begin_join` / `end_join`; a non-head phi gathers every
+  predecessor pair's operands (`pending`) and takes them once at end_join (no replace + regrow per pair).
+  (b) SCC memo: materialize of an unmemoized region runs Tarjan over the unmemoized regions under it (fixed /
+  valid-memo regions are leaves) and memoizes every member of each finished SCC with the SCC's loans
+  (members of a loop's phi cycle hold each other's loans); a walk memoized only its root before (depth(8n)
+  hits 14880 + walks 14640 = n^2). (c) A phi change walks super edges (`supers`, kept on mutable regions;
+  stale after a replace = over-invalidation only) up, dropping the entries above and charging 1 per region
+  marked; it stops at a region `unseen` since its last mark (every memo entry above it was made by a walk
+  through it, which clears the flag). (d) A valid memo hit is uncharged, like a fixed set (D407: O(1)
+  lookup + set copy). Measured per step (8n): (a) alone 0 change on the probes (no >= 3-pred non-head
+  block in them); + (b)(c) depth 72099 -> 57722, nloops3 922921 -> 318423, chain 56876 -> 42314; + (d)
+  depth 42963, nloops3 325318, chain 34689 (4n/n 4.57: the rest is per-reference store / retain units,
+  sp6e4, regions are linear there: 965 of 34185 units at 120). Alt: keep hits charged (depth 57722 =
+  +34% vs sp6e2) or SCC condensation kept incrementally (merge on back edges).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -977,9 +992,17 @@ fast ctest 0 E9000; bench chain / depth / breaks / nloops2 / nloops3 units <= sp
   3509 / 7717 / 18204 / 47369, nloops3 11514 / 39097 / 169895 / 922921. Checks: see the slice 2 commit report.
   GAP3 (n-ary joins at >= 3-pred non-head blocks + per-region / SCC memo invalidation; chain 4n/n <= 4.4, depth
   / nloops3 <= sp6e2 +1% at 8n) did not fit the slice -> slice 3.
-- [ ] sp6e3 slice 3 perf: n-ary joins (one phi per block per key at non-head blocks with >= 3 preds, not
+- [x] sp6e3 slice 3 perf: n-ary joins (one phi per block per key at non-head blocks with >= 3 preds, not
   pairwise unite churn) + per-region / SCC invalidation replacing D408's global-version memo. Check: chain 4n/n
   <= 4.4; depth + nloops3 units <= sp6e2 +1% at 8n (43159 / 428918); always-list.
+  Done (`r4ap-sp6e3c`, D411): review carry (loan chain accepted under SPARSE in test_borrow_work_budget;
+  oracle_pass restores returned_origins + checks the exit memo untouched; borrow_diff D409 only for bodies
+  after the refusal). Units SPARSE (n, 2n, 4n, 8n): depth 3919 / 8136 / 17935 / 42963 (<= 43159 met),
+  nloops3 10066 / 28759 / 92502 / 325318 (<= 428918 met), chain 3011 / 6159 / 13766 / 34689 (4n/n 4.57,
+  miss 4.4: per-reference store / retain units -> sp6e4), breaks / nloops2 equal. nloops3(120) SPARSE +
+  CROSSCHECK 19.6 -> 1.1 s (oracle_verify materialize memoized). --oracle (CLOSE_CHECK) hard 0 soft 0
+  expected 2; vs sp6base hard 0 soft 105 expected 4; DENSE=1 forward-work 0 diffs (28 probe programs) vs
+  slice 2; SPARSE + CROSSCHECK + CLOSE_CHECK fast ctest 74/74, 0 E9000.
 - [ ] sp6e4 Held/value (D165): `retain` :1739 keeps one Held per value carrying the RefSet handle (not per ref);
   `certain` only at message time. Check: chain retains linear (units logged); always-list.
 - [ ] sp6e5 (renumbered: the oracle-first crosscheck itself landed in sp6e3 slice 2, D410) stale-snapshot
