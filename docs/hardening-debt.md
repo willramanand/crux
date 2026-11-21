@@ -73,6 +73,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | rename: edit cap (100001 sites) + outside-folder edit site untested; G10 not run on features_rename.cpp (G8 tidy clean C bench 8) | src/lsp/features_rename.cpp | R3c.4
 - [x] lsp | review should: local-scope collision assumes units[0] = document module; only fn/struct/enum starts, impl blocks missed (no `impl` in the language: consts / aliases / globals added) | src/lsp/features_rename.cpp:218-244 | R3c.4
 - [x] lsp | review should: alias detection needs every SymbolReference.declaration span = exact name bytes (fields, variants, methods, consts?) -> possible wrong edit (spans verified per kind by test; resolver fallback to a whole-item span now refused) | src/lsp/features_rename.cpp:146 | R3c.4
+- [ ] H1 (lane B, first commit of H1.4): G11 `debug-info-cdb` red on main 79e8d1f: `bp lines.cx:4` -> cdb "Ambiguous symbol" (line 4 = lines_cdb!twice+0x8 and +0x3c; likely epilogue tagged line 4). Fix line table (one stmt address per line, or epilogue on the closing line). gdb case passes (Linux).
 
 ## Borrow engine (lane A)
 - [ ] perf | Linux perf-gate borrow_work pin stale since sp2 (+ sp3 per-reference charges 2.67x on Win) -> re-record at next G4 | tests perf-gate | R4a+ sp2/sp3
