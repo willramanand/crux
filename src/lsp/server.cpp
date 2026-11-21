@@ -100,6 +100,9 @@ Json Server::initialize(const Json& params) {
         const auto* hints = client ? client->get("inlayHint") : nullptr;
         const auto* refresh = hints ? hints->get("refreshSupport") : nullptr;
         hint_refresh = refresh && refresh->as_boolean();
+        const auto* workspace_edit = client ? client->get("workspaceEdit") : nullptr;
+        const auto* versioned = workspace_edit ? workspace_edit->get("documentChanges") : nullptr;
+        document_changes = versioned && versioned->as_boolean();
         const auto* published = document ? document->get("publishDiagnostics") : nullptr;
         const auto* described = published ? published->get("codeDescriptionSupport") : nullptr;
         code_descriptions = described && described->as_boolean();

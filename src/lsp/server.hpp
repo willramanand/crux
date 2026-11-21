@@ -238,6 +238,7 @@ class Server {
     } hint_settings;
     bool hint_refresh = false;      // client workspace.inlayHint.refreshSupport
     bool code_descriptions = false; // client publishDiagnostics.codeDescriptionSupport (D344)
+    bool document_changes = false;  // client workspaceEdit.documentChanges, else rename `changes`
     uint64_t hint_refreshes = 0;    // workspace/inlayHint/refresh requests sent (their ids)
     // Applies the hint switches the settings name; true when one changed.
     bool apply_hint_settings(const Json* settings);

@@ -122,8 +122,10 @@ class Client:
     def published(self):
         return [m for m in self.seen if m.get('method')=='textDocument/publishDiagnostics']
 
-    def initialize(self,encodings=None,options=None,folders=None,extra=None):
+    def initialize(self,encodings=None,options=None,folders=None,extra=None,document_changes=True):
         capabilities={'general':{'positionEncodings':encodings}} if encodings is not None else {}
+        # VS Code and Zed both announce versioned edits; False = the rename `changes` fallback.
+        if document_changes: capabilities['workspace']={'workspaceEdit':{'documentChanges':True}}
         params={'processId':None,'rootUri':None,'capabilities':capabilities,**(extra or {})}
         if folders is not None:
             params['workspaceFolders']=[{'uri':uri(f),'name':Path(f).name} for f in folders]
@@ -3043,6 +3045,78 @@ class LspTests(unittest.TestCase):
         self.assertEqual(got,{uri_key(uri(main)):(2,{self.at(main,edited,'twice')[1:],
                                                      self.at(main,edited,'twice',1)[1:]},{'double'}),
                               uri_key(uri(helper)):(None,{self.at(helper,files[helper],'twice')[1:]},{'double'})})
+        self.assertEqual(client.stop(),0)
+
+    def test_rename_refuses_an_edit_site_outside_the_folders(self):
+        # The declaration (shared/src/extra.cx) is open, so editable, but the library entry
+        # lib.cx (unopened, outside the only folder `app`) holds a use: refused whole.
+        app,library,files=self.packages()
+        extra=library/'src/extra.cx'
+        extra_text='module extra;\n\npub fn more(): i32 {\n    return 1;\n}\n'
+        extra.write_text(extra_text)
+        lib=library/'src/lib.cx'
+        lib.write_text('module lib;\nimport extra;\n\npub fn answer(): i32 {\n    return extra::more();\n}\n')
+        client=self.client(folders=[app])
+        client.open(extra,extra_text)
+        self.assertEqual(client.diagnostics(extra)['diagnostics'],[])
+        response=self.rename(client,extra,extra_text,'more','plenty')
+        self.refused(response,'outside the workspace folders')
+        self.assertIn('lib.cx',response['error']['message'])
+        self.assertNotIn('declared outside',response['error']['message'])
+        self.assertEqual(client.stop(),0)
+
+    def test_rename_refuses_builtin_type_names(self):
+        app,library,files=self.packages()
+        lib=library/'src/lib.cx'
+        client=self.client(folders=[self.root])
+        client.open(lib,files[lib])
+        self.assertEqual(client.diagnostics(lib)['diagnostics'],[])
+        for name in ('i32','u8','bool','void','char','usize','f64'):
+            with self.subTest(name=name):
+                self.refused(self.rename(client,lib,files[lib],'answer',name),'builtin type name')
+        # Not builtins: a near spelling and a prefix still rename.
+        for name in ('i128x','u8s','boolean'):
+            with self.subTest(name=name):
+                self.assertIn('documentChanges',self.rename(client,lib,files[lib],'answer',name)['result'])
+        self.assertEqual(client.stop(),0)
+
+    def test_rename_answers_changes_without_document_changes_support(self):
+        app,library,files=self.packages()
+        lib=library/'src/lib.cx'; helper=app/'src/helper.cx'; main=app/'src/main.cx'
+        client=self.client(folders=[self.root],document_changes=False)
+        client.open(lib,files[lib],version=7)
+        self.assertEqual(client.diagnostics(lib)['diagnostics'],[])
+        response=self.rename(client,lib,files[lib],'answer','reckon')
+        self.assertNotIn('documentChanges',response['result'])
+        site=lambda path,needle: self.at(path,files[path],needle)[1:]
+        got={uri_key(u):({(e['range']['start']['line'],e['range']['start']['character'],
+                            e['range']['end']['character']) for e in edits},{e['newText'] for e in edits})
+             for u,edits in response['result']['changes'].items()}
+        self.assertEqual(got,{uri_key(uri(lib)):({site(lib,'answer')},{'reckon'}),
+                              uri_key(uri(helper)):({site(helper,'answer')},{'reckon'}),
+                              uri_key(uri(main)):({site(main,'answer')},{'reckon'})})
+        # Same name: an empty edit in the same shape.
+        self.assertEqual(self.rename(client,lib,files[lib],'answer','answer')['result'],{'changes':{}})
+        self.assertEqual(client.stop(),0)
+
+    @unittest.skipUnless(os.environ.get("CRUX_SLOW_TESTS"),"slow: its own ctest (lsp-rename-cap)")
+    def test_rename_over_the_edit_cap_is_refused_whole(self):
+        # bounds.hpp max_rename_edits (100000): the declaration + cap uses = cap + 1 sites
+        # (~8 s Debug, ~1.1 MiB doc -> full tier).
+        cap=bound('max_rename_edits')
+        per_line=10; lines_per_fn=100
+        fns=-(-cap//(per_line*lines_per_fn))
+        line='    x = '+' + '.join(['f()']*per_line)+';\n'
+        uses=fns*lines_per_fn*per_line
+        self.assertGreaterEqual(uses,cap)
+        body=''.join(f'fn g{i}(): i32 {{\n    var x = 0;\n{line*lines_per_fn}    return x;\n}}\n' for i in range(fns))
+        text='module main;\n\nfn f(): i32 {\n    return 1;\n}\n'+body
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        response=self.rename(client,main,text,'f(',name='h')
+        self.refused(response,f'{uses+1} edits exceed the limit of {cap}')
         self.assertEqual(client.stop(),0)
 
     # ----- semantic tokens (R3c.5, D220, D251) -----

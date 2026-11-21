@@ -1,7 +1,8 @@
 // textDocument/prepareRename and textDocument/rename (editor-tooling-r3.md R3c.4, D214, D250):
 // the site set is the one textDocument/references answers (D247); a rename refuses keywords,
 // non-identifiers, names already spelled in an affected scope and declarations outside the
-// workspace folders, and answers versioned documentChanges.
+// workspace folders, and answers versioned documentChanges (`changes` for a client without
+// workspaceEdit.documentChanges). Builtin type names are refused as new names.
 #include "server.hpp"
 
 #include <unordered_map>
@@ -107,6 +108,11 @@ Json Server::rename(Document& document, const Json& params) {
     if (!valid_identifier(name)) {
         return refuse("'" + name + "' is not an identifier");
     }
+    // The checker's own builtin type list: TypeName shares one text per builtin spelling, so two
+    // names built from `name` share theirs exactly when it is a builtin (i32, bool, void, ...).
+    if (TypeName(name).shares(TypeName(name))) {
+        return refuse("'" + name + "' is a builtin type name");
+    }
     const auto renamed = rename_target(document, params);
     if (!renamed) {
         return {};
@@ -135,7 +141,8 @@ Json Server::rename(Document& document, const Json& params) {
         }
     }
     if (name == renamed->name) {
-        return Json::object().set("documentChanges", Json::array());
+        return document_changes ? Json::object().set("documentChanges", Json::array())
+                                : Json::object().set("changes", Json::object());
     }
     // Collision (D250): another declaration's site spelled `name` in an affected file. A local
     // only looks inside its own item (from the item's start to the next item's start).
@@ -235,8 +242,10 @@ Json Server::rename(Document& document, const Json& params) {
             }
         }
     }
-    // Versioned documentChanges: open documents carry their version, other files null.
+    // Versioned documentChanges: open documents carry their version, other files null. A client
+    // without workspaceEdit.documentChanges gets the unversioned `changes` map (uri -> edits).
     auto changes = Json::array();
+    auto by_uri = Json::object();
     LineIndex* lines = nullptr;
     std::unique_ptr<LineIndex> owned;
     Json edits;
@@ -247,6 +256,10 @@ Json Server::rename(Document& document, const Json& params) {
         if (auto open = documents.find(last.key); open != documents.end()) {
             uri = open->second.uri;
             version = Json::number(open->second.version);
+        }
+        if (!document_changes) {
+            by_uri.set(std::move(uri), std::move(edits));
+            return;
         }
         changes.push(Json::object()
                          .set("textDocument", Json::object()
@@ -270,6 +283,7 @@ Json Server::rename(Document& document, const Json& params) {
                        .set("newText", Json::string(name)));
     }
     flush(sites.back());
-    return Json::object().set("documentChanges", std::move(changes));
+    return document_changes ? Json::object().set("documentChanges", std::move(changes))
+                            : Json::object().set("changes", std::move(by_uri));
 }
 } // namespace crux::lsp

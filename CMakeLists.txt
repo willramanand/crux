@@ -522,6 +522,11 @@ if(BUILD_TESTING)
     LspTests.test_semantic_tokens_cut_at_the_real_cap)
   set_tests_properties(lsp-semantic-cap PROPERTIES LABELS slow TIMEOUT 300 ENVIRONMENT CRUX_SLOW_TESTS=1
                        FAIL_REGULAR_EXPRESSION "skipped")
+  # C bench 8b: rename over the real max_rename_edits cap (100001 sites), ~8 s Debug -> full tier.
+  add_test(NAME lsp-rename-cap COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lsp.py" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-lsp-rename-cap-work"
+    LspTests.test_rename_over_the_edit_cap_is_refused_whole)
+  set_tests_properties(lsp-rename-cap PROPERTIES LABELS slow TIMEOUT 300 ENVIRONMENT CRUX_SLOW_TESTS=1
+                       FAIL_REGULAR_EXPRESSION "skipped")
   add_test(NAME lsp-bench COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lsp_bench.py" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-lsp-bench-work")
   set_tests_properties(lsp-bench PROPERTIES TIMEOUT 300)
   # Root recheck equivalence (R3c.2, D241-D244): seeded edit sequences, each edit's analysis
