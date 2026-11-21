@@ -2895,17 +2895,37 @@ class BorrowChecker {
             // closed theirs; temporaries and arm payloads are listed too, Notes a4). The test
             // hook re-runs the full scan and turns a skipped E0204 into an internal error.
             if (close_check()) {
-                if (const auto* missed = outliving_loan(state, level, closing)) {
-                    throw std::logic_error(
-                        "internal error: scope close skipped a loan that outlives its storage "
-                        "(root '" +
-                        root_name(missed->path.root) + "')");
-                }
+                close_check_scan(state, level, symbols, count);
             }
             return;
         }
         if (const auto* outliving = outliving_loan(state, level, closing)) {
             source.fail("E0204", "a reference would outlive its source storage", outliving->span);
+        }
+    }
+    // CLOSE_CHECK hook for close()'s no-loan shortcut: the full scan by depth. sp6g3: a loan
+    // whose root local closed earlier (a sibling scope at the same depth, so not in `symbols`
+    // and gone from the state) is an escape already in the state: its store raises E0204 in
+    // the same pass (sparse phase 2 visits the then-branch with the fixpoint's back-edge state
+    // before the else-branch store that made it), so it is no skipped close (model_s1463 /
+    // model_s10685 false alarms).
+    void close_check_scan(const State& state, int level, const int* symbols, size_t count) {
+        for (const int id : h_side() ? active_h(state) : active(state).all) {
+            const auto& loan = loans.at(static_cast<size_t>(id));
+            auto root = root_scopes.find(loan.path.root);
+            if (root == root_scopes.end() || root->second < level) {
+                continue;
+            }
+            if (loan.path.root.is_local()) {
+                const int symbol = loan.path.root.symbol();
+                if (!state.local(symbol) &&
+                    std::find(symbols, symbols + count, symbol) == symbols + count) {
+                    continue; // closed earlier: dead storage, its escape store raises E0204
+                }
+            }
+            throw std::logic_error(
+                "internal error: scope close skipped a loan that outlives its storage (root '" +
+                root_name(loan.path.root) + "')");
         }
     }
     // The first active loan whose root storage is declared at `level` or deeper (closing now).

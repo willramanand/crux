@@ -2799,6 +2799,13 @@ class CompilerTests(unittest.TestCase):
             ("close","fn f(){let y=1;var r=&y;{let x=2;r=&x;}let z=*r;}fn main(){}","E0204"),
             ("close_child","fn f(){let y=1;var r=&y;{let x=2;let a=&x;r=&*a;}let z=*r;}fn main(){}",
              "E0204"),
+            # sp6g3 (model_s1463 / model_s10685 reduced): sparse phase 2 closes a sibling scope at
+            # the escaped local's depth with the back-edge loan already live, before the store
+            # that raises E0204; CLOSE_CHECK's scan took it for a skipped close (E9000).
+            ("close_sibling_branch","fn f(c:bool){let y=1;var r=&y;while(c){if(c){let z=*r;}"
+             "else{let w=1;r=&w;}}}fn main(){}","E0204"),
+            ("close_sibling_loop","fn f(c:bool){var n=1;var r=&n;while(c){if(c){}while(c){let v=1;"
+             "let z=*r;r=&v;}}}fn main(){}","E0204"),
         ]
         for name,body,code in rejects:
             with self.subTest(case=name):
@@ -2807,7 +2814,7 @@ class CompilerTests(unittest.TestCase):
         # the live outliving loan: close H == C compared on a non-null loan (a stubbed close C
         # returning null -> E9000 here). The close E0204 is the sparse engine's own; the dense
         # replay reports the store's, so the verdict code is E0204 either way.
-        for name,body,code in rejects[5:]:
+        for name,body,code in rejects[5:7]:
             with self.subTest(case=name+"_fault"):
                 self.reject("module c_side; "+body,code,"error",
                             env|{"CRUX_INTERNAL_BORROW_SPARSE_FAULT":"close"})
