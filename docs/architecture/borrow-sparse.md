@@ -389,6 +389,17 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   while borrow_scaling gates u/B <= 7 (D144) and nloops3 sits at 7.07. Default when 3b starts: keep
   the scaling ceiling a linearity check, re-derive k by D52 on the full legit corpus (mix 100 KB /
   1 MB too), move nloops3 into borrow_scaling at the new ceiling. Alt: cut legit units first.
+- D431 (sp7 slice 4, planner default; meter): cut-attempt clamp. `charge` past an attempt's
+  `dovetail_limit` (<= budget) books exactly the limit and throws DovetailCap, so a cut attempt
+  pays its cap, not its whole lump; `dovetail` computes `own = start + cap < outer limit` before
+  each attempt and rethrows a cap it does not own. Alt: split every lump into per-step charges
+  (6 sites).
+- D432 (sp7 slice 4, planner default; perf): region fold. `closure` -> one generic Tarjan
+  `fold<V>` shared by `materialize`, `escape_of` and `permits_of` misses (memo per visited region,
+  `unseen` cleared so generations keep bumping). Alt: one walker per summary.
+- D433 (sp7 slice 4, planner default; perf): loan-liveness seam (HeldPool + held_ / dirty_ +
+  aggregate query) = follow-up sp7e, only if the `repoint` probe is still superlinear after D432.
+  Alt: build it now.
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -1449,3 +1460,91 @@ ctest 0 E9000, DENSE=1 forward-work 0 diffs, SPARSE 8n chain / depth / nloops3 <
     version / edge / other linear, interval 0 -> pool bound (slice 4) = region materialize.
   - nloops3: all sites linear; u/B 6.53 / 6.86 / 7.05 / 7.07 -> constant only (D441).
 - Legit corpus: gen 100k (Debug crux build) 5347703 units / 3628455 B = 1.47 u/B (D441).
+
+### sp7 slice 4 design (planner 2026-11-21; D431-D433; line numbers predate sp7c)
+
+
+#### Problem
+nloops2 / chain miss D106 linear gate: 4n/n units 4.74 / 4.87 (30->120, Notes sp7 slice 1 table).
+Slice-2 premise wrong: C not O(live) — `c_holders` (borrowing.cpp:2820) only scans under CROSSCHECK; C decides
+nloops2 within first cap.
+- nloops2: `active_h` charges `1 + borrowers + deferred` in one lump (:2764) before any work. Lump crosses cap (16)
+  -> `charge` (:160) throws with whole lump on meter -> `dovetail` (:205) books it as cut. Each level books ~k units
+  for work never done. Fit: sum k=16..119 (k+1) + 8 shallow levels x 16 = ~7.3k vs 7.8k measured at 120.
+  Real work linear; only units quadratic.
+- chain: units ~ 161 n + 0.50 n^2 (exact fit at 60/120; 30 within 3%). 0.5 n^2 = sum |loans(r_i)|. Each phase-2
+  store `r_i = r_{i-1}` (:3498) misses `escape_of` (:2741) -> `escape_explicit` scans materialized head phi (:2748)
+  1 unit per ref. Pool growth (~n log n) = `closure` (borrow_sparse.hpp:346) building nested prefix LoanSets.
+
+#### Approach
+1. D431 cut-attempt clamp. In `charge`: if total > dovetail_limit <= budget -> total = limit, throw DovetailCap;
+   else budget test as today. Cut attempt pays exactly its cap -> restores dovetail "<= ~4x cheaper side + first cap".
+   `dovetail` (:191) computes `own = start + cap < restore.limit` before each attempt; catch with `!own` rethrows
+   (outer cap binds). Old `borrow_work() > restore.limit` test loops forever after clamp (work == limit).
+   Answers unchanged -> dense-exact by construction.
+2. D432 region fold. `closure` -> generic Tarjan `fold<V>(Handle, Memo&, leaf(base refs), join)`;
+   `materialize` = `fold<Refs>` on `memo_`.
+   - Every non-fixed region visited sets `unseen = false` (`note_value`) so `changed` (:475) keeps bumping generations.
+   - Fixed unions recurse into `subs`, never their `fixed` set.
+   - `escape_of` miss = fold over EscapeSummary (OR / OR / OR / max). `permits_of` miss (:2703) = fold over IdSet union.
+   - Memo entries per visited region: (generation [, scope_version]).
+   Exact: summaries = semilattice joins of per-ref leaf; loans(R) = union of base sets via subs. CROSSCHECK
+   compares stay: :2752 (escape), :2796 (H vs dense `active`).
+3. D433 loan-liveness seam (follow-up sp7e, only if new `repoint` probe RED after step 2). `repoint` today O(n)
+   per access both sides.
+   - Data: per-body `HeldPool` (borrow_place::SetPool, key holder symbol, item region ordinal) + `held_` id in
+     `Dense` (borrow_view.hpp:244). I1: `held_` = {(h, ord(region(h)))} for h in borrowers, not Moved, non-null.
+   - Upkeep: refresh in `prune` from per-state `dirty_` fed by `Traits::wrote` (local_mut :65 / set_local :78 /
+     erase :82, + `drop_borrowers`). `unite` = memoized pool union, differing locals marked dirty.
+   - Query: aggregate memo node -> (epoch, IdSet); leaf = `permits_of` fold; branch = `unite`; epoch bumped in
+     `changed`. live(S) = agg(held_ minus dirty) U permits(dirty holders now).
+     H(access) = rootset(root).minus(rootset.minus(live)).minus(permits), then `conflicting` on hits. Pool `minus`
+     memoized -> repeated state O(1). `ignore_local` = agg(held_ minus {h}).
+   - Unchanged: deferred / held scans, C, dovetail. CROSSCHECK: I1 rebuild per query + agg == `active`.
+   - Undo: aggregate + pool memos write through `note_fill`. Memory: counted in `tables`.
+
+#### File map
+- src/borrowing.cpp: `charge` :160, `dovetail` :184 (S1); `permits_of` :2693, `escape_of` :2735 (S2); forward-work
+  line :5425 (S1 per-site counters `h_units c_units escape_units permit_units`); `active_h` :2761, `access` :3052,
+  `outliving_loan` :3463 (S4).
+- src/borrow_sparse.hpp: `closure` :346 -> `fold`; `materialize` :276; `changed` :475 epoch (S4).
+- src/borrow_view.hpp: `held_`, `dirty_`, `unite` :184 (S3). borrow_undo.hpp unchanged.
+- tests/borrow_shapes.py: `repoint(n)` in `scaling_probes` :113 (S1, measured only).
+- tests/test_compiler.py: `test_borrow_scaling` :2537/:2554, slow :2710, `test_borrow_tables_bounded` :2625,
+  `test_sparse_dovetail` :3009. tests/borrow_regions.cpp (S2).
+(Line numbers as of main before sp7c; re-grep.)
+
+#### Steps (each < 1 h; slice 4 = S1-S2, sp7e = S3-S4)
+- S1 D431 clamp + `own` guard + per-site counters + `repoint` probe. Check: `test_sparse_dovetail` pinned `== 2*16`
+  (RED on main ~122); nloops2 from `borrow_growth` (:2554, :2710) into `borrow_scaling`; RED on pre-slice main +
+  C:\repos\tmp\r4ap\base\cruxc.exe; per-site split nloops2 / chain / repoint in Notes; `borrow_work` perf gate
+  re-recorded Win + Linux.
+- S2 D432 fold. Check: chain into `borrow_scaling` (RED main + base); `tables_bounded` gains chain(30) + pools 4n/n
+  <= 4.4 via `sparse_pools`; borrow-regions: fold == `walk` on cyclic phi DAG, stale memo misses after `changed`.
+- S3 D433 data: `HeldPool` + `held_` / `dirty_` + I1 CROSSCHECK; H not switched. Check: full ctest CROSSCHECK 0 E9000;
+  `test_sparse_crosscheck_meter` :3063 green.
+- S4 D433 query: H via aggregate + rootset intersection. Check: `repoint` in `borrow_scaling` (RED on S2 tip);
+  `tables_bounded` sparse <= 4x dense incl. repoint(30).
+
+#### Verification (every step)
+Build, fast ctest, full Win Debug on tip. borrow-diff `--oracle` fast + slow (CMakeLists:802/:805) 0 hard. Model fast
+110/187/3/0/0, slow 7931/11970/51/48/0 exact. `test_sparse_crosscheck_meter` green. libFuzzer `crux-fuzz-borrowdiff`
+0 mismatches. `borrow_bench.py` table in Notes. Linux Debug at S2 + S4 tips.
+
+#### Bump + security
+- D180 unchanged; no format / cache key / schema change. `borrow_work` re-recorded (sp7 allowed).
+- Meter = DoS bound, reviewer high. Clamp needs every charge in dovetailed code BEFORE its work: audit :2764, :2849,
+  :2859, :2920-2935, :2989, :3016. Re-run slow borrow-scaling CPU ratio <= 6. Fold / aggregate / HeldPool tables:
+  one entry per charged miss, counted in `tables` (:5430), gated by `tables_bounded`.
+
+#### Risks
+- Clamp vs nested dovetail -> hang: `own` guard; if no nesting reachable (grep), assert instead.
+- Units fall -> E0002 points move: `budget_cases` "nested loops" 480 may fit -> resize (`test_borrow_work_budget`), never loosen.
+- Fold skips `unseen` / generation -> stale memo -> unsound: CROSSCHECK :2752 / :2796 + regions unit test.
+- nloops2 cause misread -> S1 per-site split shows C > 16 -> S3/S4 ahead of S2. Report; never loosen gate.
+- Patricia n log n residue may push 4n/n > 4.4 at small n -> data in Notes, gate moves to next step.
+
+#### Calls (defaults; user may overrule)
+- D431 clamp in `charge` / `dovetail` (alt: split every lump into per-step charges, 6 sites).
+- D432 one `fold` shared with `materialize` (alt: one walker per summary).
+- D433 seam = follow-up sp7e, only if `repoint` RED after S2 (alt: build now).
