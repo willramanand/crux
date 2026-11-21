@@ -55,7 +55,8 @@ bool parse_frame(std::string_view line, TraceFrame& frame) {
         return false;
     }
     unsigned index = 0;
-    std::from_chars(line.data(), line.data() + space, index);
+    const auto digits = line.substr(0, space);
+    std::from_chars(digits.data(), digits.data() + digits.size(), index);
     auto hex = line.substr(space + 1);
     if (!hex.starts_with("0x") || hex.size() < 3 || hex.size() > 18) {
         return false;
@@ -133,12 +134,14 @@ std::string pe_build_id(const Reader& r) {
     }
     const auto magic = r.number(optional, 2);
     const uint64_t directories = magic == 0x20b ? 112 : magic == 0x10b ? 96 : 0;
-    if (directories == 0 || optional_size < directories + 7 * 8 || optional_size < 60) {
+    // Data directories are 8 bytes each: debug = entry 6 (offset 48), 7 entries needed (56).
+    constexpr uint64_t debug_entry = 48, through_debug = 56;
+    if (directories == 0 || optional_size < directories + through_debug || optional_size < 60) {
         return {};
     }
     const auto image_size = r.bytes.substr(optional + 56, 4);
-    const auto debug_rva = r.number(optional + directories + 6 * 8, 4),
-               debug_size = r.number(optional + directories + 6 * 8 + 4, 4);
+    const auto debug_rva = r.number(optional + directories + debug_entry, 4),
+               debug_size = r.number(optional + directories + debug_entry + 4, 4);
     // Debug directory RVA -> file offset through the section table.
     uint64_t debug_offset = 0;
     bool mapped = false;

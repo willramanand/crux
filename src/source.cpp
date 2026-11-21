@@ -603,7 +603,8 @@ int process(const std::vector<std::string>& arguments, unsigned timeout_ms) {
     if (handle == -1) {
         throw std::runtime_error("cannot launch " + arguments[0]);
     }
-    auto* const child = reinterpret_cast<void*>(handle);
+    // _spawnv(_P_NOWAIT) returns the process HANDLE as an intptr_t: the cast is the documented API.
+    auto* const child = reinterpret_cast<void*>(handle); // NOLINT(performance-no-int-to-ptr)
     const bool late = WaitForSingleObject(child, timeout_ms) != 0; // WAIT_OBJECT_0
     unsigned long code = 0;
     if (late) {
