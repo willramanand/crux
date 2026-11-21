@@ -458,8 +458,9 @@ struct JoinKey {
     bool head = false;
     std::optional<int> slot; // set only inside one local / argument join
     // sp6i (D422): at a loop head, the head whose phi a local slot joins into (shared phis);
-    // unset = the block itself. A plain function + context (no std::function per slot join).
-    uint32_t (*owner)(const void*, int) = nullptr;
+    // unset = the block itself. A plain function + context (no std::function per slot join);
+    // it gets this key, so the context never points back at it.
+    uint32_t (*owner)(const void*, const JoinKey&, int) = nullptr;
     const void* owner_context = nullptr;
     std::map<std::pair<const Stmt*, size_t>, int> arguments;
     int argument_slot(const Stmt* site, size_t index) {
@@ -544,7 +545,7 @@ class RefSet {
                     }
                 }
                 const uint32_t block = key->head && *key->slot >= 0 && key->owner
-                                           ? key->owner(key->owner_context, *key->slot)
+                                           ? key->owner(key->owner_context, *key, *key->slot)
                                            : key->block;
                 region_ = table->phi({block, *key->slot}, std::move(operands), key->head);
                 return;
@@ -1988,7 +1989,7 @@ class BorrowChecker {
             throw AddressedMiss{};
         }
         place_index.add_loan(loan.path.root, loan.path.fields, loan.mut);
-        if (body_engine == Engine::sparse) { // the C side's index: the default dense pays nothing
+        if (body_engine == Engine::sparse) { // the C side's index: the dense oracle pays nothing
             loans_by_root[loan.path.root].push_back(static_cast<int>(loans.size()));
         }
         record_loan(source, loan.span, loan.mut); // R3d.5 facts hook (D260)
@@ -3049,7 +3050,7 @@ class BorrowChecker {
         return live.empty() ? nullptr : &loans.at(static_cast<size_t>(*live.begin()));
     }
     // sp6g2: a direct parent of the loans taken through `place`; sparse bodies only (the set is
-    // interned and charged, so the default dense pays nothing).
+    // interned and charged, so the dense oracle pays nothing).
     void add_parent(Access& place, int loan) {
         if (body_engine == Engine::sparse) {
             place.parents.insert(loan);
@@ -4942,16 +4943,16 @@ class BorrowChecker {
             }
         };
         std::optional<SparseShadow> sparse;
-        JoinKey join_keys; // sp6e3: keyed join context (defer-argument slots numbered per body)
         // sp6i slice 2 (D422): shared loop-head phis under the sparse engine. Guard: the head's
         // entry edge brings the owner's phi (or the owner's entry handle, before its phi is
         // made), else the head keeps its own phi (exact either way; sharing saves the
-        // per-(head, symbol) versions that made nloops3 quadratic).
+        // per-(head, symbol) versions that made nloops3 quadratic). Declared before join_keys,
+        // which points at it, so it outlives the key.
         std::optional<ShareForest> share;
         const auto heads = std::count_if(graph.blocks.begin(), graph.blocks.end(),
                                          [](const auto& block) { return block.loop_head; });
-        auto shared_owner = [&](int slot) -> uint32_t {
-            const uint32_t h = join_keys.block;
+        auto shared_owner = [&](const JoinKey& key, int slot) -> uint32_t {
+            const uint32_t h = key.block;
             const uint32_t o = share->owner(h, slot);
             if (o == h) {
                 return h;
@@ -4976,6 +4977,7 @@ class BorrowChecker {
             }
             return h;
         };
+        JoinKey join_keys; // sp6e3: keyed join context (defer-argument slots numbered per body)
         if (ref_regions() && !share_disabled() && heads >= 2) { // sharing needs a nest
             {
                 MeterPause pause;
@@ -4985,8 +4987,8 @@ class BorrowChecker {
             }
             charge(share->units);
             join_keys.owner_context = &shared_owner;
-            join_keys.owner = [](const void* context, int slot) {
-                return (*static_cast<const decltype(shared_owner)*>(context))(slot);
+            join_keys.owner = [](const void* context, const JoinKey& key, int slot) {
+                return (*static_cast<const decltype(shared_owner)*>(context))(key, slot);
             };
         }
         struct WritesReset {
