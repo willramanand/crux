@@ -3331,6 +3331,32 @@ fn main():i32{
             with self.subTest(body=body):
                 self.reject('module tests::bad;\n'+body, code)
 
+    def test_int128_helpers_link_and_run(self):
+        # R1d step 2 (D45, D531): i128 / u128 div, rem and int <-> float casts lower to libcalls
+        # (__divti3, __umodti3, __floattidf, __fixunssfti, ...) resolved by the embedded
+        # compiler-rt archive on every target; guards trap before the helper call.
+        umax, imin, e = 2**128-1, 2**127, 2**64+1
+        fns = ("fn sd(a:i128,b:i128):i128{return a/b;} fn sm(a:i128,b:i128):i128{return a%b;}"
+               "fn ud(a:u128,b:u128):u128{return a/b;} fn um(a:u128,b:u128):u128{return a%b;}"
+               "fn itod(a:i128):f64{return a as f64;} fn utod(a:u128):f64{return a as f64;}"
+               "fn itof(a:i128):f32{return a as f32;} fn utof(a:u128):f32{return a as f32;}"
+               "fn dtoi(a:f64):i128{return a as i128;} fn dtou(a:f64):u128{return a as u128;}"
+               "fn ftoi(a:f32):i128{return a as i128;} fn ftou(a:f32):u128{return a as u128;}")
+        checks = [f"ud({umax},3)=={umax//3}", f"um({umax},10)==5", f"sd(-{imin},3)==-{imin//3}",
+                  f"sm(-{imin},3)==-2", f"ud({e}*3,{e})==3", f"um({e}*3+2,{e})==2", "sd(-7,2)==-3",
+                  "sm(-7,2)==-1", "dtoi(itod(-1))==-1", f"dtou(utod({e}))=={2**64}",
+                  f"ftoi(itof(-{imin}))==-{imin}", f"ftou(utof({e}))=={2**64}"]
+        body = "".join(f"if(!({c})){{return {i+1};}}" for i, c in enumerate(checks))
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(f"module wide_run; {fns} fn main():i32{{{body}return 42;}}", 42, mode=mode)
+                self.native(f"module wide_zero; {fns} fn main():i32{{let z:i128=0;let r=sd(-{imin},z);return 0;}}",
+                            panic="P0002", mode=mode)
+                self.native(f"module wide_min; {fns} fn main():i32{{let z:i128=0;let r=sd(-{imin},z-1);return 0;}}",
+                            panic="P0001", mode=mode)
+                self.native(f"module wide_urem; {fns} fn main():i32{{let z:u128=0;let r=um(1,z);return 0;}}",
+                            panic="P0002", mode=mode)
+
     def test_int128_names_and_constants(self):
         # R1d step 1 (check only): i128 / u128 names, full-range constants (D44), D51 f32 bound.
         umax = str(2**128-1)

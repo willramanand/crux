@@ -24,6 +24,18 @@ std::string_view embedded_runtime_triple() {
 #endif
 }
 
+std::string_view embedded_int128(std::string_view llvm_triple) {
+#ifdef CRUX_RUNTIME_TRIPLE
+    if (llvm_triple != CRUX_RUNTIME_TRIPLE) {
+        return {};
+    }
+    return bytes(runtime_int128);
+#else
+    (void)llvm_triple;
+    return {};
+#endif
+}
+
 std::string_view embedded_runtime(std::string_view llvm_triple, bool optimized,
                                   bool trace_resources, bool address_sanitizer) {
 #ifdef CRUX_RUNTIME_TRIPLE

@@ -1,7 +1,12 @@
 """Vendor the LLVM C API headers Crux loads at run time (docs/archive/fast-builds-p1b-plan.md, D20).
 
   vendor_llvm_headers.py copy SRC DEST
+  vendor_llvm_headers.py copy-builtins SRC DEST
   vendor_llvm_headers.py --check DIR
+
+copy-builtins: copies BUILTIN_ROOTS from SRC/compiler-rt/lib/builtins plus their `#include "..."`
+  closure into DEST/builtins, SRC/compiler-rt/LICENSE.TXT to DEST, and the same MANIFEST
+  (R1d step 2, int128.md D45 / D531).
 
 copy: SRC is the pinned LLVM checkout (SOURCE_COMMIT) with a configured build tree at SRC/build.
   Starting from ROOTS (plus EXTRA_ROOTS), follows every `#include "llvm..."` / `<llvm...>` through
@@ -86,6 +91,53 @@ def copy(src: Path, dest: Path) -> int:
     return 0
 
 
+# R1d step 2 (int128.md D45, D531): the compiler-rt builtins every program's 128-bit libcalls
+# need (measured set, int128.md Notes `- 2`) plus what they call: __udivmodti4 (div / mod) and
+# __clzti2 (int -> float).
+BUILTIN_ROOTS = [
+    "udivmodti4.c", "clzti2.c", "divti3.c", "modti3.c", "udivti3.c", "umodti3.c",
+    "fixdfti.c", "fixsfti.c", "fixunsdfti.c", "fixunssfti.c",
+    "floattidf.c", "floattisf.c", "floatuntidf.c", "floatuntisf.c",
+]
+QUOTED = re.compile(rb'^[ \t]*#[ \t]*include[ \t]*"([^"]+)"', re.MULTILINE)
+
+
+def copy_builtins(src: Path, dest: Path) -> int:
+    head = subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True)
+    if head.returncode != 0 or not head.stdout.strip().startswith(SOURCE_COMMIT):
+        return fail(f"{src} HEAD is {head.stdout.strip() or 'unreadable'}, expected {SOURCE_COMMIT}")
+    base = src / "compiler-rt" / "lib" / "builtins"
+    found: dict[str, Path] = {}
+    pending = list(BUILTIN_ROOTS)
+    while pending:
+        name = pending.pop()
+        if name in found:
+            continue
+        path = base / name
+        if not path.is_file() or "/" in name or "\\" in name:
+            return fail(f"builtin source {name} not found in {base}")
+        found[name] = path
+        for match in QUOTED.finditer(path.read_bytes()):
+            pending.append(match.group(1).decode("ascii"))
+    builtins_dir = dest / "builtins"
+    if builtins_dir.exists():
+        shutil.rmtree(builtins_dir)
+    builtins_dir.mkdir(parents=True)
+    lines = []
+    for name in sorted(found):
+        target = builtins_dir / name
+        shutil.copyfile(found[name], target)
+        lines.append(f"{sha256(target)}  builtins/{name}")
+    license_target = dest / LICENSE
+    shutil.copyfile(src / "compiler-rt" / LICENSE, license_target)
+    lines.append(f"{sha256(license_target)}  {LICENSE}")
+    lines.sort(key=lambda line: line.split("  ", 1)[1])
+    lines.append(f"source {SOURCE_COMMIT}")
+    (dest / MANIFEST).write_bytes(("\n".join(lines) + "\n").encode("ascii"))
+    print(f"vendored {len(found)} compiler-rt builtin files + {LICENSE} into {dest}")
+    return 0
+
+
 def check(root: Path) -> int:
     manifest = root / MANIFEST
     if not manifest.is_file():
@@ -125,6 +177,8 @@ def check(root: Path) -> int:
 def main(argv: list[str]) -> int:
     if len(argv) == 4 and argv[1] == "copy":
         return copy(Path(argv[2]), Path(argv[3]))
+    if len(argv) == 4 and argv[1] == "copy-builtins":
+        return copy_builtins(Path(argv[2]), Path(argv[3]))
     if len(argv) == 3 and argv[1] == "--check":
         return check(Path(argv[2]))
     print(__doc__, file=sys.stderr)

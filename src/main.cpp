@@ -581,11 +581,12 @@ static int run_compiler(int argc, char** argv) {
         // build's shim calls its target, so the target is part of it (D516).
         const std::string sanitize_key =
             fuzz_target.empty() ? sanitize : sanitize + " target=" + fuzz_target;
-        std::string_view runtime_bytes;
+        std::string_view runtime_bytes, int128_bytes;
         if (command != "check") {
             runtime_bytes = embedded_runtime(selected->llvm_triple, release, trace_resources,
                                              address_sanitizer);
-            if (runtime_bytes.empty()) {
+            int128_bytes = embedded_int128(selected->llvm_triple);
+            if (runtime_bytes.empty() || int128_bytes.empty()) {
                 source.fail("E9000",
                             "this compiler embeds no panic runtime for target '" + target +
                                 "'; rebuild the compiler on that host",
@@ -637,8 +638,9 @@ static int run_compiler(int argc, char** argv) {
             // The panic runtime is precompiled into this compiler (runtime_embed.hpp); its bytes
             // are keyed by content, so no runtime cache slot exists (crux-runtime-3 slots are
             // ignored). crux-runtime-5 (H1.7): the H1.5 variant set (ASan runtimes) + the H1.6
-            // trace printer.
-            runtime_context = "crux-runtime-5\n" + fingerprint(runtime_bytes);
+            // trace printer. crux-runtime-6 (R1d step 2, D531): + the int128 helper archive.
+            runtime_context =
+                "crux-runtime-6\n" + fingerprint(runtime_bytes) + "\n" + fingerprint(int128_bytes);
             // What the executable is linked with besides the CGU objects (D40 executable record).
             // H1.1 (D76): the debug level shapes the link (Windows /DEBUG + PDB).
             // crux-link-3: H1.6b /PDBSOURCEPATH (D523) changes the PDB.
@@ -982,7 +984,8 @@ static int run_compiler(int argc, char** argv) {
             // staged_ir: scratch for a rejected CGU's text (reject); the --emit-llvm texts go
             // to staging/ir/<i>.ll, the objects to staging/cgu-<i>.o.
             const auto staged_ir = staging.path / "module.ll", staged_irs = staging.path / "ir",
-                       staged_runtime = staging.path / "panic.o";
+                       staged_runtime = staging.path / "panic.o",
+                       staged_int128 = staging.path / "int128.a";
             if (emit_llvm) {
                 fs::create_directories(staged_irs);
             }
@@ -1277,7 +1280,7 @@ static int run_compiler(int argc, char** argv) {
             checks[active] = "passed";
             active = "link";
             std::vector<std::string> link_inputs;
-            link_inputs.reserve(cgu_count + 1);
+            link_inputs.reserve(cgu_count + 2);
             for (const auto& object : objects) {
                 link_inputs.push_back(object.string());
             }
@@ -1285,6 +1288,11 @@ static int run_compiler(int argc, char** argv) {
             // lock, and nothing another process can swap or damage between write and link.
             write_file(staged_runtime, runtime_bytes);
             link_inputs.push_back(staged_runtime.string());
+            // R1d step 2 (D531): the 128-bit helpers, after every object that may call them
+            // (an archive resolves only earlier references) and before the toolchain's own
+            // libraries, so ours win over libgcc / clang_rt.
+            write_file(staged_int128, int128_bytes);
+            link_inputs.push_back(staged_int128.string());
             // Over ~300 objects the line can pass Windows' 32767-character limit: link_command
             // then moves it to a response file in staging (link-checked, under the output lock).
             // H1.1: a debug build on Windows links its CodeView into `<output>.pdb` (ELF keeps

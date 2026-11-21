@@ -62,6 +62,16 @@ void run() {
         ++native;
         require(embedded_runtime_triple() == target.llvm_triple,
                 name + ": embedded runtime built for another triple");
+        // R1d step 2 (D531): the int128 helper archive, with every measured helper symbol.
+        const auto int128 = embedded_int128(target.llvm_triple);
+        require(int128.substr(0, 8) == "!<arch>\n", name + ": int128 helpers are no archive");
+        for (const char* symbol :
+             {"__divti3", "__modti3", "__udivti3", "__umodti3", "__udivmodti4", "__clzti2",
+              "__fixdfti", "__fixsfti", "__fixunsdfti", "__fixunssfti", "__floattidf",
+              "__floattisf", "__floatuntidf", "__floatuntisf"}) {
+            require(int128.find(symbol) != std::string_view::npos,
+                    name + ": int128 archive lacks " + symbol);
+        }
         const char* labels[] = {"O0", "O0 trace", "O2", "O2 trace"};
         for (size_t i = 0; i < variants.size(); ++i) {
             const auto label = name + " " + labels[i];
@@ -90,6 +100,7 @@ void run() {
     require(native == (embedded_runtime_triple().empty() ? 0u : 1u),
             "one native profile per embedded runtime");
     require(embedded_runtime("", false, false).empty(), "empty triple has no runtime");
+    require(embedded_int128("x86_64-unknown-freebsd").empty(), "unknown triple has no helpers");
     require(embedded_runtime("x86_64-unknown-freebsd", true, false).empty(),
             "unknown triple has no runtime");
 }

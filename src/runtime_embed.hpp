@@ -8,6 +8,10 @@ namespace crux {
 // `llvm_triple` (cross targets, or a host without a native backend).
 std::string_view embedded_runtime(std::string_view llvm_triple, bool optimized,
                                   bool trace_resources, bool address_sanitizer = false);
+// R1d step 2 (int128.md D45, D531): the 128-bit libcall helpers (vendored compiler-rt builtins,
+// third_party/compiler-rt) as one archive for `llvm_triple`, linked into every program; members
+// load only when referenced. Empty view when nothing is embedded for that triple.
+std::string_view embedded_int128(std::string_view llvm_triple);
 // The triple the embedded objects were built for; empty when there are none.
 std::string_view embedded_runtime_triple();
 // H1.3b: runtime/debug/crux.natvis as shipped (the fixed views; D500).

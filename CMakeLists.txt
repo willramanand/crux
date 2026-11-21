@@ -187,6 +187,42 @@ if(CRUX_RUNTIME_TRIPLE)
     list(APPEND CRUX_RUNTIME_OBJECTS "-D${variant}=${object}")
     list(APPEND CRUX_RUNTIME_OBJECT_FILES "${object}")
   endforeach()
+  # R1d step 2 (int128.md D45, D50, D531): the 128-bit libcall helpers (__divti3, __udivti3,
+  # __modti3, __umodti3, __fix*ti, __float*ti*) from the vendored compiler-rt builtins
+  # (third_party/compiler-rt, Apache-2.0 WITH LLVM-exception, MANIFEST pins source 6dfe1677).
+  # One -O2 object per source (their static impl names collide, so no unity build), archived:
+  # the linker pulls only the members a program references, so programs without 128-bit
+  # division or float conversion link nothing extra. Built from the in-tree copy only; nothing
+  # is fetched at build time.
+  find_program(CRUX_LLVM_AR NAMES llvm-ar-23 llvm-ar HINTS "${CRUX_LLVM_CLANG_DIR}" REQUIRED)
+  set(CRUX_BUILTINS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/compiler-rt/builtins")
+  set(CRUX_INT128_SOURCES udivmodti4 clzti2 divti3 modti3 udivti3 umodti3 fixdfti fixsfti fixunsdfti
+                          fixunssfti floattidf floattisf floatuntidf floatuntisf)
+  set(CRUX_INT128_MEMBERS "")
+  foreach(helper IN LISTS CRUX_INT128_SOURCES)
+    set(member "${CRUX_RUNTIME_DIR}/int128/${helper}.o")
+    add_custom_command(
+      OUTPUT "${member}"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${CRUX_RUNTIME_DIR}/int128"
+      COMMAND "${CRUX_CLANG}" -target "${CRUX_RUNTIME_TRIPLE}" -O2 -ffreestanding -fno-builtin
+              -ffunction-sections -fdata-sections -c "${CRUX_BUILTINS_DIR}/${helper}.c"
+              ${CRUX_RUNTIME_INCLUDES} -MD -MF "${member}.d" -o "${member}"
+      DEPENDS "${CRUX_BUILTINS_DIR}/${helper}.c"
+      DEPFILE "${member}.d"
+      COMMENT "Precompiling the int128 helper ${helper}"
+      VERBATIM)
+    list(APPEND CRUX_INT128_MEMBERS "${member}")
+  endforeach()
+  set(CRUX_INT128_ARCHIVE "${CRUX_RUNTIME_DIR}/int128.a")
+  add_custom_command(
+    OUTPUT "${CRUX_INT128_ARCHIVE}"
+    COMMAND "${CMAKE_COMMAND}" -E rm -f "${CRUX_INT128_ARCHIVE}"
+    COMMAND "${CRUX_LLVM_AR}" rcsD "${CRUX_INT128_ARCHIVE}" ${CRUX_INT128_MEMBERS}
+    DEPENDS ${CRUX_INT128_MEMBERS}
+    COMMENT "Archiving the int128 helpers"
+    VERBATIM)
+  list(APPEND CRUX_RUNTIME_OBJECTS "-DINT128=${CRUX_INT128_ARCHIVE}")
+  list(APPEND CRUX_RUNTIME_OBJECT_FILES "${CRUX_INT128_ARCHIVE}")
   add_custom_command(
     OUTPUT "${CRUX_RUNTIME_INC}"
     COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${CRUX_RUNTIME_INC}" "-DTRIPLE=${CRUX_RUNTIME_TRIPLE}"
@@ -496,6 +532,9 @@ if(BUILD_TESTING)
   # Vendored LLVM C API headers match third_party/llvm/MANIFEST (fast-builds P1b 8a, D20).
   add_test(NAME llvm-vendor COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/vendor_llvm_headers.py"
     --check "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llvm")
+  # R1d step 2: the vendored compiler-rt builtins match their MANIFEST (sha256 + source pin).
+  add_test(NAME compiler-rt-vendor COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/vendor_llvm_headers.py"
+    --check "${CMAKE_CURRENT_SOURCE_DIR}/third_party/compiler-rt")
   add_executable(crux-runtime-embed-tests tests/runtime_embed.cpp)
   target_link_libraries(crux-runtime-embed-tests PRIVATE crux_runtime crux_frontend)
   target_compile_options(crux-runtime-embed-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
@@ -732,7 +771,7 @@ if(BUILD_TESTING)
     CompilerTests.test_aggregate_ir_gate CompilerTests.test_aggregate_scratch_reuse
     CompilerTests.test_borrow_work_counter)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
-  set_tests_properties(type-parser doc-comment resolution-spans doc-markdown utf8-core utf8-oracle target-model analysis-cancel hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor runtime-embed build-id ${CRUX_FAST_SHARDS}
+  set_tests_properties(type-parser doc-comment resolution-spans doc-markdown utf8-core utf8-oracle target-model analysis-cancel hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor compiler-rt-vendor runtime-embed build-id ${CRUX_FAST_SHARDS}
     formatter borrow-regions lsp-interval-index lsp-bench lsp-incremental editor-grammars conformance-smoke host-lease bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
   # D152: TSan runs every compile ~3-10x slower and unevenly by phase, so tests scale their absolute CPU-time
   # bounds by this factor and gate scaling by work units instead of CPU ratios. Unset (= 1) in every other
