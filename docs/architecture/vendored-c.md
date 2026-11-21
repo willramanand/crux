@@ -83,9 +83,10 @@ Choice per library still confirmed in its std module design doc (std-standards: 
    notices beside output. Needs `src/codegen/link.*` owner.
    Slice 1 done (`c-vendor-6`, D-C32): layout + `stage` + install rule, link.cpp
    `vendor_link_inputs` / `write_third_party_notices` (fake-root ctest `vendor-link`, `vendor-install`).
-   Slice 2: cruxc wiring in `src/main.cpp` link site (~1290) + module metadata (`src/modules.cpp`
-   std resolution): `links` per std module, notices beside the output, non-vendored link line
-   byte-identical (golden / counter). Needs those files' owner + a std module that calls vendored C.
+   Slice 2 done (`c-vendor-6b`, D-C33-D-C35): cruxc wiring at the `src/main.cpp` link site +
+   `module_vendor_links` (`src/modules.cpp`), `<out>.THIRD_PARTY_NOTICES.txt`, non-vendored line
+   unchanged (ctest `vendor-cruxc-link`, fixture module). Open: first std module binding vendored C
+   (needs extern C, M3) -> table entry + a run check on a vendored result (crc32).
 7. **Targets + reproducibility.** x86_64 windows-msvc + linux-gnu (aarch64 when the target lands); every
    archive built twice -> byte-identical. Check: hash compare ctest, G4 leg.
 8. **Supply chain.** `vendor_c.py update <lib> <tag>` (rewrites MANIFEST, regenerates prefix list),
@@ -247,6 +248,20 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   `link.cpp` `vendor_link_inputs` = DFS closure, every lib before its deps, each archive once;
   `write_third_party_notices` writes `THIRD_PARTY_NOTICES.txt` beside the output only when a
   vendored lib links. Alt: one flat dir + a single JSON index. User review.
+- D-C33: curl is built with `CURL_DISABLE_PROXY`: D-C31's default store covered `set.ssl` only, so
+  an HTTPS proxy would have had no default trust; no stated need for proxies -> smaller surface.
+  Alt: patch `set.proxy_ssl.native_ca_store` too and keep proxies. User review.
+- D-C34: notices file = `<output file name>.THIRD_PARTY_NOTICES.txt` beside the output (two
+  programs in one dir keep their own); a build that links no vendored lib removes it only when
+  its first line is cruxc's marker (`Third-party software linked into `). Alt: one merged
+  `THIRD_PARTY_NOTICES.txt` per dir. User review.
+- D-C35: `links` metadata = compiled-in table in `src/modules.cpp` (`module_vendor_links`, std
+  module name -> vendored lib, applied to shipped std units only; empty until a std module binds
+  vendored C via extern C, M3), not a source-level `links = [...]` declaration (parser change,
+  lane B; revisit with M3). Test-only env: `CRUX_INTERNAL_VENDOR_LINKS` (fixture modules),
+  `CRUX_INTERNAL_VENDOR_ROOT` (fake root), `CRUX_INTERNAL_LINK_LINE` (records the link args).
+  Archives go after the objects + runtime object, before the int128 archive. Missing / bad lib
+  = E9002. User review.
 
 ## Notes
 
@@ -378,3 +393,11 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   ships one) + Python `ssl` server. `.gitattributes`: recipe.toml text eol=lf (aws-lc + curl
   renormalized, EOL only). Step 6 slice 1 per D-C32; ordering among independent libs = reversed DFS
   post-order (deterministic, any valid topo order).
+- Step 6 slice 1 carry + slice 2 (`c-vendor-6b`): D-C31 now load-proved: the `refuse` leg runs
+  with CURLOPT_VERBOSE and requires curl's `Windows ROOT store` import line (absent without the
+  patch); proxy off (D-C33); link.cpp depth bound has its own message; notices per output (D-C34).
+  Slice 2 per D-C35: `vendor-cruxc-link` builds real one-function archives (clang + llvm-ar) in a
+  fake root, a local `probe` module tagged by env: used -> `fix-top` then `fix-dep` once, unused
+  module's lib absent, notices beside the output, plain program's line equal (cache slot /
+  staging paths normalized) to a build with no metadata, rebuild without vendored code retires
+  the notices, missing lib -> E9002.

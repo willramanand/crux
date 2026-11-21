@@ -755,7 +755,7 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
   - [x] Step 5: curl + nghttp2 + c-ares, own rename, curl on prefixed AWS-LC (Windows; ctests `vendor-{nghttp2,c-ares,curl}`, D-C26-D-C30; Linux configs + upstream suites = debt)
   - [x] Step 5 review carry: per-library `allowed_undefined`, curl CA default = Windows roots + offline TLS smoke (D-C31), recipe LF
   - [x] Step 6 slice 1: install layout `lib/crux/vendor/<lib>/`, `vendor_c.py stage`, link.cpp link inputs + notices (ctests `vendor-link`, `vendor-install`, D-C32)
-  - [ ] Step 6 slice 2: cruxc wiring (std module `links` metadata -> link line + notices; non-vendored line byte-identical) - needs main.cpp / modules.cpp owner + a std module calling vendored C
+  - [x] Step 6 slice 2: cruxc wiring (module `links` metadata -> link line + `<out>.THIRD_PARTY_NOTICES.txt`; non-vendored line unchanged; ctest `vendor-cruxc-link`, fixture module until extern C, D-C33-D-C35)
   - [ ] Steps 6-8 (`vendored-c.md` Steps):
         toolchain shipping + link, targets + reproducibility, supply chain
 - [ ] `P0007 stack overflow` runtime handler (Windows vectored handler, Linux sigaltstack), best-effort location;
