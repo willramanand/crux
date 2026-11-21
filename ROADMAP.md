@@ -254,6 +254,7 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
     - [x] step 2 slice 2: diagnostics `pkg::mod::Name` spelling (D266, D276, D277) + slice 1 review carry (href anchor, cached manual dir)
     - [x] step 3 quick fixes (E0108 stub, E0101 rename, E0110 import, E0102 `as`) + `textDocument/typeDefinition` (D278); E0201 / E0203 `&` action has no mechanical case (D279)
     - [x] step 4 systems hover: struct layout / padding, const values, `@target` state, `new` allocation size (D262, D280)
+    - [x] step 5 borrow seam: `src/borrow_facts.hpp` move / loan facts + sink, E0201 / E0203 "moved here" note, contract test `FactsTests` (D260, D281)
     - Ownership visible: move-site inlay markers, loan-region highlight for the reference under the cursor, borrow
       errors with the conflicting loan as related info + "why" notes
     - Error codes: `Exxxx` hover links to an explanation (`crux explain`), quick fix for every common error
