@@ -412,9 +412,12 @@ def cxx_namespace_matcher(namespace, prefix):
     inner = prefix.rstrip("_")
     # The encoding must *start* with the nested name: `_ZN..`, special names `_ZTV` / `_ZTI` / `_ZTS` /
     # `_ZTT` / `_ZTW` / `_ZTH` + N, thunks `_ZThn8_N..` / `_ZTv0_n24_N..`, guard / reference temporaries
-    # `_ZGV` / `_ZGR`, local entities `_ZZN..` (also `_ZGVZN..`). A free function whose *parameter* is a
-    # bssl type (`_Z3fooN4bssl..E`) has its own name first and is not the library's.
-    itanium = re.compile(r"^_Z(?:T[VTISWH]|Thn?\d+_|Tvn?\d+_n?\d+_|GV|GR)?Z?N[rVKRO]*"
+    # `_ZGV` / `_ZGR`, construction vtables `_ZTCN..`, covariant thunks `_ZTc<off><off>N..`, local
+    # entities `_ZZN..`, nested ones (lambda in a function: `_ZZZN..`, guard `_ZGVZZN..`). A free
+    # function whose *parameter* is a bssl type (`_Z3fooN4bssl..E`) has its own name first and is not
+    # the library's.
+    offset = r"(?:hn?\d+_|vn?\d+_n?\d+_)"
+    itanium = re.compile(rf"^_Z(?:T[VTISWHC]|T{offset}|Tc{offset}{offset}|GV|GR)?Z*N[rVKRO]*"
                          + re.escape(f"{len(namespace)}{namespace}{len(inner)}{inner}"))
     # MSVC: `@<prefix>@<namespace>@@` somewhere in the name, but not a global-scope name
     # (`?free_function@@..PEAUBar@crux_aws_lc_5_12@bssl@@@Z` = parameter type only). Template arguments

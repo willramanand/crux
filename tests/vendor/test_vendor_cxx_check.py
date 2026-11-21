@@ -125,7 +125,10 @@ def main():
     inner = "4bssl16crux_aws_lc_5_12"
     for name in (f"_ZN{inner}7tls_newEPNS0_3BarE", f"_ZTVN{inner}3BarE", f"_ZNK{inner}3Bar1vEv",
                  f"_ZZN{inner}7tls_newEPNS0_3BarEE5calls", f"_ZGVZN{inner}7tls_newEPNS0_3BarEE5calls",
-                 f"_ZThn8_N{inner}3BarD1Ev", "?tls_new@crux_aws_lc_5_12@bssl@@YAHPEAUBar@12@@Z",
+                 f"_ZThn8_N{inner}3BarD1Ev", f"_ZZZN{inner}3fooEvENKUlvE_clEvE1x",
+                 f"_ZGVZZN{inner}3fooEvENKUlvE_clEvE1x", f"_ZTCN{inner}3BarE0_N{inner}4BaseE",
+                 f"_ZTch0_h8_N{inner}3Bar5cloneEv", f"_ZTcv0_n24_h0_N{inner}3Bar5cloneEv",
+                 f"_ZTv0_n24_N{inner}3BarD0Ev", "?tls_new@crux_aws_lc_5_12@bssl@@YAHPEAUBar@12@@Z",
                  "??1Bar@crux_aws_lc_5_12@bssl@@QEAA@XZ",
                  "?calls@?1??tls_new@crux_aws_lc_5_12@bssl@@YAHPEAUBar@23@@Z@4HA"):
         expect(f"matcher own {name}", own(name))
