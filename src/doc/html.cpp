@@ -234,24 +234,41 @@ class Renderer {
         for (const auto& [file, text] : sources_) {
             source_pages_[file] = claim("src/", source_stem(file));
         }
+        // Anchors: free items claim `#name` first; a member takes `#member` unless that is taken
+        // on its page (a field and a method of one type, an alias method against a free item),
+        // then `#Owner.member`: no identifier-only free anchor and no Markdown heading id holds
+        // a `.`, so the second form cannot clash either.
         for (const auto& module : modules_) {
+            const std::string module_url = urls_[module.path];
             for (const auto& item : module.items) {
-                auto dot = item.name.find('.');
-                std::string owner = item.name.substr(0, dot);
-                const Item* type = find(module, owner);
-                if (dot != std::string::npos) {
-                    urls_[item.id] = (type && is_type(type->kind) ? type_page(module, owner)
-                                                                  : urls_[module.path]) +
-                                     "#" + item.name.substr(dot + 1);
-                } else if (is_type(item.kind)) {
-                    // claimed above
-                } else {
-                    urls_[item.id] = urls_[module.path] + "#" + item.name;
+                if (item.name.find('.') != std::string::npos) {
+                    continue;
+                }
+                if (!is_type(item.kind)) { // types have their own page, claimed above
+                    anchors_[module_url].insert(item.name);
+                    urls_[item.id] = module_url + "#" + item.name;
                 }
                 if (is_type(item.kind) || item.kind == "type") {
                     types_by_name_[item.name].push_back(item.id);
                     type_ids_.insert(item.id);
                 }
+            }
+            for (const auto& item : module.items) {
+                auto dot = item.name.find('.');
+                if (dot == std::string::npos) {
+                    continue;
+                }
+                const std::string owner = item.name.substr(0, dot);
+                const Item* type = find(module, owner);
+                const std::string page_url =
+                    type && is_type(type->kind) ? type_page(module, owner) : module_url;
+                auto& taken = anchors_[page_url];
+                std::string anchor = item.name.substr(dot + 1);
+                if (!taken.insert(anchor).second) {
+                    anchor = item.name;
+                    taken.insert(anchor);
+                }
+                urls_[item.id] = page_url + "#" + anchor;
             }
         }
     }
@@ -290,6 +307,7 @@ class Renderer {
     std::map<std::string, bool, std::less<>> used_files_;
     std::map<std::string, std::string, std::less<>> source_pages_; // file -> page path
     std::set<std::string, std::less<>> taken_;                     // case-folded page paths
+    std::map<std::string, std::set<std::string, std::less<>>, std::less<>> anchors_; // page -> ids
 
     // `dir + stem + ".html"`, with `-2`, `-3`, ... when the case-folded path is taken.
     std::string claim(std::string_view dir, const std::string& stem) {
@@ -343,6 +361,47 @@ class Renderer {
     }
     std::string type_page(const ModuleDoc& module, std::string_view name) const {
         return urls_.at(module.path + "::" + std::string(name));
+    }
+
+    std::string anchor_of(std::string_view id) const {
+        const auto& url = urls_.find(id)->second;
+        return url.substr(url.find('#') + 1);
+    }
+
+    // Heading ids of a doc body that equal an item anchor on the same page become `doc-<id>`
+    // (and `](#id)` links to them follow), so a `## get` never shadows the item `get`.
+    std::string rename_headings(std::string html, std::string_view page_path) const {
+        auto taken = anchors_.find(page_path);
+        if (taken == anchors_.end()) {
+            return html;
+        }
+        std::set<std::string, std::less<>> ids;
+        for (size_t at = 0; (at = html.find("<h", at)) != std::string::npos; ++at) {
+            if (at + 8 < html.size() && html.compare(at + 3, 5, " id=\"") == 0) {
+                ids.insert(html.substr(at + 8, html.find('"', at + 8) - at - 8));
+            }
+        }
+        for (const auto& id : std::set<std::string, std::less<>>(ids)) {
+            if (!taken->second.contains(id)) {
+                continue;
+            }
+            std::string fresh = "doc-" + id;
+            while (ids.contains(fresh) || taken->second.contains(fresh)) {
+                fresh += '-';
+            }
+            ids.insert(fresh);
+            for (const char* use : {"id", "href"}) {
+                const std::string from =
+                    std::string(use) + "=\"" + (use[0] == 'h' ? "#" : "") + id + "\"";
+                const std::string to =
+                    std::string(use) + "=\"" + (use[0] == 'h' ? "#" : "") + fresh + "\"";
+                for (size_t at = 0; (at = html.find(from, at)) != std::string::npos;
+                     at += to.size()) {
+                    html.replace(at, from.size(), to);
+                }
+            }
+        }
+        return html;
     }
 
     std::string href(std::string_view id, std::string_view page) const {
@@ -480,7 +539,7 @@ class Renderer {
             in_tag = html[at] == '<' ? true : html[at] == '>' ? false : in_tag;
             out += html[at++];
         }
-        return out;
+        return rename_headings(std::move(out), page_path);
     }
 
     // One-paragraph text (tag text, summaries) without the `<p>` wrapper.
@@ -719,7 +778,7 @@ class Renderer {
             auto dot = item.name.find('.');
             if (dot == std::string::npos ? !is_type(item.kind)
                                          : !owned_by_type(module, item)) { // e.g. alias methods
-                out += detail(item, item.name.substr(dot + 1), module.path, path);
+                out += detail(item, anchor_of(item.id), module.path, path);
             }
         }
         return page("module " + module.path, path, "", out);
@@ -745,7 +804,7 @@ class Renderer {
                table(methods, "Methods", path);
         for (const auto* list : {&fields, &variants, &methods}) {
             for (const auto* item : *list) {
-                out += detail(*item, item->name.substr(prefix.size()), module.path, path);
+                out += detail(*item, anchor_of(item->id), module.path, path);
             }
         }
         return page(type.kind + " " + type.id, path, module.path, out);

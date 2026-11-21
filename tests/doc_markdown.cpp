@@ -161,6 +161,35 @@ int run(int argc, char** argv) {
         ++failures;
         std::fprintf(stderr, "render_site ids: duplicate / foreign member id not refused\n");
     }
+    // C nits 2: anchors are unique per page. An alias method `A.get` beside a free `get` takes
+    // `#A.get`; a doc heading `## get` that equals an item anchor becomes `doc-get` (and its
+    // `](#get)` link follows).
+    const std::string anchors =
+        R"({"modules":[{"path":"m","items":[{"id":"m::A","kind":"type","name":"A"},)"
+        R"({"id":"m::A.get","kind":"fn","name":"A.get"},{"id":"m::get","kind":"fn","name":"get"},)"
+        R"({"id":"m::f","kind":"fn","name":"f","doc":"## get\n\nSee [it](#get).","summary":"f"}]}]})";
+    auto anchored = crux::doc::render_site(anchors, {});
+    std::string module_html;
+    for (const auto& page : anchored.pages) {
+        if (page.path == "m/m.html") {
+            module_html = page.html;
+        }
+    }
+    auto count = [](const std::string& html, const std::string& needle) {
+        size_t n = 0;
+        for (size_t at = html.find(needle); at != std::string::npos;
+             at = html.find(needle, at + 1)) {
+            ++n;
+        }
+        return n;
+    };
+    if (anchored.error || count(module_html, "id=\"get\"") != 1 ||
+        count(module_html, "id=\"A.get\"") != 1 || count(module_html, "<h2 id=\"doc-get\">") != 1 ||
+        count(module_html, "href=\"#doc-get\"") != 1 ||
+        count(module_html, "<h2 id=\"get\">") != 0) {
+        ++failures;
+        std::fprintf(stderr, "anchors: clash not disambiguated\n%s\n", module_html.c_str());
+    }
     std::printf("%d failures, %d markdown cases\n", failures, cases);
     return failures ? 1 : 0;
 }
