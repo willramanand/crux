@@ -909,12 +909,18 @@ Wide maximum(const Type& t) {
     }
     return (Wide{1} << (bits - (t.signed_int() ? 1 : 0))) - 1;
 }
+// |v| >= 2^128 - 2^103 rounds to +-inf as f32 (halfway past FLT_MAX). One threshold for the
+// double path (round_floating) and the constant integer path (checker, D51).
+const Wide& f32_overflow_integer() {
+    static const Wide threshold = (Wide{1} << 128) - (Wide{1} << 103);
+    return threshold;
+}
 double round_floating(double value, const Type& type) {
     if (type.name != "f32") {
         return value;
     }
     if (std::isfinite(value) && std::abs(value) > std::numeric_limits<float>::max()) {
-        double threshold = std::ldexp(1.0, 128) - std::ldexp(1.0, 103);
+        const double threshold = std::ldexp(1.0, 128) - std::ldexp(1.0, 103);
         double rounded = std::abs(value) >= threshold ? std::numeric_limits<double>::infinity()
                                                       : std::numeric_limits<float>::max();
         return std::copysign(rounded, value);

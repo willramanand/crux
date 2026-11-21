@@ -2481,9 +2481,8 @@ class Checker {
                 if (e->type.floating()) {
                     // D51: an integer that rounds to +-inf as f32 (|v| >= 2^128 - 2^103, only
                     // u128 reaches it) is out of range, as f64 -> f32 overflow is.
-                    const Wide f32_overflow = (Wide{1} << 128) - (Wide{1} << 103);
                     if (e->type.name == "f32" &&
-                        (value >= f32_overflow || value <= -f32_overflow)) {
+                        (value >= f32_overflow_integer() || value <= -f32_overflow_integer())) {
                         s.fail("E0501", "constant integer-to-float cast is out of range", e->span);
                     }
                     e->floating_constant = integer_to_floating(value, e->type);

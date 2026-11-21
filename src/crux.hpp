@@ -597,6 +597,7 @@ class alignas(16) WideConstant {
 };
 Wide minimum(const Type& type);
 Wide maximum(const Type& type);
+const Wide& f32_overflow_integer();
 double round_floating(double value, const Type& type);
 double integer_to_floating(Wide value, const Type& type);
 bool floating_in_integer_range(double value, const Type& integer_type);
