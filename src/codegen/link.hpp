@@ -52,6 +52,14 @@ VendorLink vendor_link_inputs(const std::vector<std::string>& needed,
                               const std::filesystem::path& vendor_root);
 // `bin/../lib/crux/vendor` for a compiler at `compiler`.
 std::filesystem::path vendor_root_for(const std::filesystem::path& compiler);
+// Step 6 slice 2 (D-C35): the vendored libraries module `module` links (its `links` metadata;
+// defined in modules.cpp). Shipped std modules (`shipped_std`): the compiled-in table there,
+// filled as std modules gain extern C bindings (M3). Any module, test-only:
+// CRUX_INTERNAL_VENDOR_LINKS="<module>=<lib>[,<lib>...][;...]" (fixture modules until then).
+std::vector<std::string> module_vendor_links(std::string_view module, bool shipped_std);
+// The toolchain's vendor root (vendor_root_for the running compiler); test-only
+// CRUX_INTERNAL_VENDOR_ROOT=<dir> replaces it (fake installed trees).
+std::filesystem::path vendor_root();
 // D-C34: `<output file name>.THIRD_PARTY_NOTICES.txt` beside `output` (one per output, so two
 // programs in one directory never overwrite each other's notices).
 std::filesystem::path third_party_notices_path(const std::filesystem::path& output);

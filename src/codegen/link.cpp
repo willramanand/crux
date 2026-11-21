@@ -283,6 +283,13 @@ fs::path vendor_root_for(const fs::path& compiler) {
     return compiler.parent_path().parent_path() / "lib" / "crux" / "vendor";
 }
 
+fs::path vendor_root() {
+    if (const auto root = environment_value("CRUX_INTERNAL_VENDOR_ROOT"); root && !root->empty()) {
+        return fs::path(*root);
+    }
+    return vendor_root_for(executable_path());
+}
+
 fs::path third_party_notices_path(const fs::path& output) {
     return output.parent_path() / (output.filename().string() + ".THIRD_PARTY_NOTICES.txt");
 }

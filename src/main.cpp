@@ -1293,6 +1293,23 @@ static int run_compiler(int argc, char** argv) {
             // lock, and nothing another process can swap or damage between write and link.
             write_file(staged_runtime, runtime_bytes);
             link_inputs.push_back(staged_runtime.string());
+            // Vendored C (vendored-c.md step 6 slice 2, D-C35): the used modules' `links`
+            // closure, every library before its deps, each archive once, after the objects that
+            // call them and before the 128-bit helpers. No vendored module -> nothing added and
+            // no file access, so the line is byte-identical to a build without vendored C.
+            std::vector<std::string> vendor_needed;
+            for (const auto& unit : program.units) {
+                const auto links = module_vendor_links(unit->module.name, unit->shipped_std);
+                vendor_needed.insert(vendor_needed.end(), links.begin(), links.end());
+            }
+            const fs::path vendor_dir = vendor_needed.empty() ? fs::path{} : vendor_root();
+            const auto vendored = vendor_link_inputs(vendor_needed, vendor_dir);
+            if (!vendored.error.empty()) {
+                source.fail("E9002", "cannot link vendored C: " + vendored.error, {0, 0});
+            }
+            for (const auto& archive : vendored.archives) {
+                link_inputs.push_back(archive.string());
+            }
             // R1d step 2 (D531): the 128-bit helpers, after every object that may call them
             // (an archive resolves only earlier references) and before the toolchain's own
             // libraries, so ours win over libgcc / clang_rt.
@@ -1326,6 +1343,15 @@ static int run_compiler(int argc, char** argv) {
             }
             const auto link_args = link_command(link_inputs, staged_output.path,
                                                 staging.path / "link.rsp", link_extra);
+            // Test-only (vendor-cruxc-link ctest): CRUX_INTERNAL_LINK_LINE=<file> records the
+            // link arguments, one per line.
+            if (const auto line_file = environment_value("CRUX_INTERNAL_LINK_LINE")) {
+                std::string line;
+                for (const auto& argument : link_args) {
+                    line += argument + "\n";
+                }
+                write_file(*line_file, line);
+            }
             ++timings.counters.processes_spawned;
             status = timings.measure("link", [&] { return process(link_args); });
             if (status) {
@@ -1402,6 +1428,12 @@ static int run_compiler(int argc, char** argv) {
                 publish_file(staged_dll.path, output.parent_path() / dll.filename());
             }
             publish_file(staged_output.path, output);
+            // D-C8 / D-C34: `<output>.THIRD_PARTY_NOTICES.txt` when vendored C linked; a build
+            // without it retires the one an earlier build wrote.
+            if (std::string notices_error;
+                !write_third_party_notices(output, vendored.libs, vendor_dir, notices_error)) {
+                source.fail("E9000", notices_error, {0, 0});
+            }
             // A good build retires the slot's earlier failed module.
             fs::remove(failed_ir_path(cache), ignored);
         } else {

@@ -1,5 +1,9 @@
+#include "codegen/link.hpp"
 #include "config.hpp"
 #include "crux.hpp"
+
+#include <array>
+#include <utility>
 
 namespace crux {
 namespace fs = std::filesystem;
@@ -598,5 +602,41 @@ Program load_program_partial(Source& entry, Module module, const fs::path& root,
                              const SourcePlan* source_plan, const TargetDescription& target,
                              const SourceProvider& sources) {
     return Loader(entry, std::move(module), root, source_plan, target, &sources).run(true);
+}
+
+std::vector<std::string> module_vendor_links(std::string_view module, bool shipped_std) {
+    // `links = [...]` of shipped std modules (vendored-c.md step 6, D-C35): module -> vendored
+    // libraries (names under lib/crux/vendor). Empty until a std module binds vendored C (M3).
+    // Entries look like {"std.compress.zlib", "zlib-ng"}, one per library.
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 0> std_links{};
+    std::vector<std::string> libs;
+    if (shipped_std) {
+        for (const auto& [name, lib] : std_links) {
+            if (name == module) {
+                libs.emplace_back(lib);
+            }
+        }
+    }
+    // Test-only fixture metadata: "<module>=<lib>[,<lib>...][;...]".
+    const auto fixture = environment_value("CRUX_INTERNAL_VENDOR_LINKS");
+    std::string_view rest = fixture ? std::string_view(*fixture) : std::string_view{};
+    while (!rest.empty()) {
+        const auto end = rest.find(';');
+        const auto entry = rest.substr(0, end);
+        rest = end == std::string_view::npos ? std::string_view{} : rest.substr(end + 1);
+        const auto equals = entry.find('=');
+        if (equals == std::string_view::npos || entry.substr(0, equals) != module) {
+            continue;
+        }
+        auto names = entry.substr(equals + 1);
+        while (!names.empty()) {
+            const auto comma = names.find(',');
+            if (const auto name = names.substr(0, comma); !name.empty()) {
+                libs.emplace_back(name);
+            }
+            names = comma == std::string_view::npos ? std::string_view{} : names.substr(comma + 1);
+        }
+    }
+    return libs;
 }
 } // namespace crux
