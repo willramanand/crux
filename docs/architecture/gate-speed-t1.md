@@ -432,8 +432,8 @@ Reviewers at medium effort; step 5 at high (phase-end-class verdict claim).
 - Fix round 2 (review): Linux T1 / T2 leased and T3 widened to all budget scenarios (D198); `test_phase_end` asserts both
   (Windows parts lease-free, Linux parts leased, the T3 list = the scenarios of `budgets.json`).
 - Runner: B2 libFuzzer (D196), T2 CPU / T3 wall split (D195, D198), `-Only` without B0 -> rc 2 "stage X needs B0
-  (mirror)", TERM -> KILL now polls the group for up to 3 s (gates.ps1 + phase_end.ps1). Tests: `test_phase_end` 71
-  checks (the actual count of this run), `test_gates` 48, `bench-units` 91. The run-libfuzzer multi-worker path
+  (mirror)", TERM -> KILL now polls the group for up to 3 s (gates.ps1 + phase_end.ps1). Tests: `test_phase_end`
+  (plan shape, lease args, T3 list), `test_gates` 48, `bench-units` 91. The run-libfuzzer multi-worker path
   ran live in WSL (32 of 32 jobs reached their count).
 - Not bumped: `MEASURE_VERSION`. Wall rows are unchanged, and a `--clock cpu` run never reads the cache. Caveat: a
   Windows `cached_ab` `cpu_ratio_median` mixes the old tick-based cached rows with the new exact live rows. No gate

@@ -168,9 +168,9 @@ def remove(path):
 
 
 class Completed:
-    def __init__(self, returncode, stdout, stderr, wall_ms, cpu_ms, tick_cpu_ms=None):
+    def __init__(self, returncode, stdout, stderr, wall_ms, cpu_ms):
         self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
-        self.wall_ms, self.cpu_ms, self.tick_cpu_ms = wall_ms, cpu_ms, tick_cpu_ms
+        self.wall_ms, self.cpu_ms = wall_ms, cpu_ms
 
 
 if os.name == "nt":
@@ -292,7 +292,7 @@ if os.name == "nt":
     def execute(command, cwd, env, timeout):
         """Runs `command` in a job object: wall ms + user+kernel CPU ms of the whole process tree
         (started suspended, so no child escapes the job); a timeout kills the tree. cpu_ms = exact
-        cycle time (_CycleWatch); tick_cpu_ms = the job's tick-charged accounting (coarse)."""
+        cycle time (_CycleWatch), not the job's tick-charged accounting (15.625 ms steps, D194)."""
         job = _kernel32.CreateJobObjectW(None, None)
         if not job:
             raise OSError(ctypes.get_last_error(), "CreateJobObjectW")
@@ -319,11 +319,10 @@ if os.name == "nt":
                 raise
             wall = (time.perf_counter() - start) * 1000.0
             info = _JobAccounting()
-            cpu = tick = None
+            cpu = None
             if _kernel32.QueryInformationJobObject(job, 1, ctypes.byref(info), ctypes.sizeof(info), None):
-                tick = (info.TotalUserTime + info.TotalKernelTime) / 10_000.0  # 100 ns units
                 cpu = watch.cpu_ms(info.TotalProcesses)
-            return Completed(process.returncode, stdout, stderr, wall, cpu, tick)
+            return Completed(process.returncode, stdout, stderr, wall, cpu)
         finally:
             if watch is not None:
                 watch.close()
@@ -1645,6 +1644,7 @@ def main(argv=None):
         args.jobs = process_cpus()
     elif args.jobs < 1:
         parser.error("--jobs must be >= 1")
+    explicit_cache = args.baseline_cache is not None
     if args.baseline_version and args.baseline_cache is None:
         args.baseline_cache = bench_baselines.DEFAULT_INDEX
     if not 0 <= args.near_budget < 1:
@@ -1654,9 +1654,11 @@ def main(argv=None):
     if args.clock == "cpu":
         if args.budgets is not None:
             parser.error("--budgets is a wall claim: run it with --clock wall")
+        if explicit_cache:
+            parser.error("--baseline-cache is a wall claim (rows from another window): --clock cpu pairs live")
         if not (args.baseline_version or args.baseline_crux):
             parser.error("--clock cpu needs --baseline-crux or --baseline-version (a live paired baseline)")
-        args.baseline_cache = None  # cached rows were measured in another window: never paired
+        args.baseline_cache = None  # implied by --baseline-version; cached rows are never paired
     elif args.max_cpu_ratio is not None:
         parser.error("--max-cpu-ratio needs --clock cpu")
     if args.max_cpu_ratio is not None and args.max_cpu_ratio < 1:

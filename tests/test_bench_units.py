@@ -198,6 +198,8 @@ class CpuClockTests(unittest.TestCase):
         base = ["--crux", "x", "--work", tempfile.gettempdir()]
         for extra, message in ((["--clock", "cpu"], "--clock cpu needs --baseline-crux or --baseline-version"),
                                (["--clock", "cpu", "--baseline-crux", "y", "--budgets"], "--budgets is a wall claim"),
+                               (["--clock", "cpu", "--baseline-version", "0.3.13", "--baseline-cache"],
+                                "--baseline-cache is a wall claim"),
                                (["--max-cpu-ratio", "1.1"], "--max-cpu-ratio needs --clock cpu"),
                                (["--clock", "cpu", "--baseline-crux", "y", "--max-cpu-ratio", "0.9"],
                                 "--max-cpu-ratio must be >= 1")):
