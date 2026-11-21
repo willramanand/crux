@@ -1967,7 +1967,12 @@ class Checker {
     // Built-in array/view methods: `len()` gives usize; `slice(start, end)` gives a view that is
     // mutable when the receiver is a mutable reference (the checker refines this by expectation).
     static std::optional<Type> array_method(const Type& receiver, const std::string& name) {
-        if (receiver.string_view()) {
+        auto viewed = receiver;
+        while (viewed.reference() || viewed.form == Type::Owner) {
+            viewed = *viewed.element;
+        }
+        if (viewed.string_view()) {
+            // Auto-deref like the array path: `&StringView` answers the same accessors.
             // R2 step 3: `view.bytes(): Slice<u8>` (same {ptr, len}), `view.byte_len(): usize`.
             if (name == "bytes") {
                 return Type::compose(Type::SharedReference, Type::array(Type{"u8"}, Type::unsized));
@@ -2647,6 +2652,7 @@ class Checker {
                     s.fail("E0102", e->text + "() takes no arguments", e->span);
                 }
                 expression(e->args[0]);
+                dereference(e->args[0]);
                 e->kind = Expr::Cast;
                 e->type = *builtin;
                 break;

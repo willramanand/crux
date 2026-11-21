@@ -3796,6 +3796,15 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(self.STRING_VIEW_PROGRAM, exit_code=21, mode=mode)
 
+    def test_string_view_reference_receiver(self):
+        # `&StringView` answers .byte_len() / .bytes() like `&T[N]` answers .len() (auto-deref).
+        program = ("module views_ref; import std::string::StringView;"
+                   "fn f(s: &std::string::StringView): usize { return s.byte_len(); }"
+                   "fn count(b: Slice<u8>): usize { return b.len(); }"
+                   "fn g(s: &StringView): usize { return count(s.bytes()); }"
+                   "fn main(): i32 { let v = \"abcd\"; return (f(&v) + g(&v)) as i32; }")
+        self.native(program, exit_code=8)
+
     def test_string_view_rejects(self):
         cases = {
             # Naming the type needs the import; literals do not.
