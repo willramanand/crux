@@ -1,0 +1,14 @@
+/// The demo app. Built on {@link geo}.
+module app;
+
+import geo;
+import geo::Point;
+
+/// Starts the app with a {@link Point} from {@link geo::shift}.
+///
+/// @see geo::Side.right
+/// @see https://example.com/docs
+fn main() {}
+
+/// Where to start.
+const origin: i32 = 0;

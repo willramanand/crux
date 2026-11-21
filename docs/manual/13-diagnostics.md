@@ -49,7 +49,8 @@ line saying so.
 `@returns`, `@fails`), unknown tags, `{@link path}` / `@see path` targets, and missing docs on `pub`
 items. Names that point at nothing are errors (`E0702`, `E0704`, `E0705`); the rest are warnings
 (`W07xx`), printed as `file:line:col: warning W0700: ...` after the errors. Warnings never change the
-exit code. Without the flag no doc comment is read.
+exit code. Without the flag no doc comment is read. `cruxc doc FILE [--out PATH.json]` runs the same
+checks and writes the API docs as JSON (`schema_version` `"1.0"`).
 
 ## JSON
 

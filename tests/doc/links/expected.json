@@ -1,0 +1,305 @@
+{
+  "schema_version": "1.0",
+  "package": {
+    "name": "app",
+    "version": null
+  },
+  "modules": [
+    {
+      "path": "app",
+      "summary": "The demo app.",
+      "doc": "The demo app. Built on {@link geo}.",
+      "tags": [],
+      "links": [
+        {
+          "path": "geo",
+          "label": "",
+          "target": "geo"
+        }
+      ],
+      "items": [
+        {
+          "id": "app::main",
+          "kind": "fn",
+          "name": "main",
+          "visibility": "private",
+          "signature": "fn main()",
+          "targets": [],
+          "file": "app.cx",
+          "line": 11,
+          "summary": "Starts the app with a {@link Point} from {@link geo::shift}.",
+          "doc": "Starts the app with a {@link Point} from {@link geo::shift}.",
+          "tags": [
+            {
+              "name": "see",
+              "argument": "geo::Side.right",
+              "text": ""
+            },
+            {
+              "name": "see",
+              "argument": "https://example.com/docs",
+              "text": ""
+            }
+          ],
+          "links": [
+            {
+              "path": "Point",
+              "label": "",
+              "target": "geo::Point"
+            },
+            {
+              "path": "geo::shift",
+              "label": "",
+              "target": "geo::shift"
+            },
+            {
+              "path": "geo::Side.right",
+              "label": "",
+              "target": "geo::Side.right"
+            }
+          ]
+        },
+        {
+          "id": "app::origin",
+          "kind": "const",
+          "name": "origin",
+          "visibility": "private",
+          "signature": "const origin: i32",
+          "targets": [],
+          "file": "app.cx",
+          "line": 14,
+          "summary": "Where to start.",
+          "doc": "Where to start.",
+          "tags": [],
+          "links": []
+        }
+      ]
+    },
+    {
+      "path": "geo",
+      "summary": "Grid geometry.",
+      "doc": "Grid geometry. Points and moves.",
+      "tags": [],
+      "links": [],
+      "items": [
+        {
+          "id": "geo::Point",
+          "kind": "struct",
+          "name": "Point",
+          "visibility": "pub",
+          "signature": "pub struct Point",
+          "targets": [],
+          "file": "geo.cx",
+          "line": 5,
+          "summary": "A point on the grid.",
+          "doc": "A point on the grid.",
+          "tags": [],
+          "links": []
+        },
+        {
+          "id": "geo::Point.x",
+          "kind": "field",
+          "name": "Point.x",
+          "visibility": "pub",
+          "signature": "x: i32",
+          "targets": [],
+          "file": "geo.cx",
+          "line": 7,
+          "summary": "Horizontal position.",
+          "doc": "Horizontal position.",
+          "tags": [],
+          "links": []
+        },
+        {
+          "id": "geo::Point.y",
+          "kind": "field",
+          "name": "Point.y",
+          "visibility": "pub",
+          "signature": "y: i32",
+          "targets": [],
+          "file": "geo.cx",
+          "line": 9,
+          "summary": "Vertical position.",
+          "doc": "Vertical position.",
+          "tags": [],
+          "links": []
+        },
+        {
+          "id": "geo::shift",
+          "kind": "fn",
+          "name": "shift",
+          "visibility": "pub",
+          "signature": "pub fn shift(p: Point, by: i32): Point",
+          "targets": [],
+          "file": "geo.cx",
+          "line": 22,
+          "summary": "Moves a point; see {@link Point.x} and {@link Side.left the left side}.",
+          "doc": "Moves a point; see {@link Point.x} and {@link Side.left the left side}.\n\n```crux\n{@link not_a_link_in_a_fence}\n```",
+          "tags": [
+            {
+              "name": "param",
+              "argument": "p",
+              "text": "the point"
+            },
+            {
+              "name": "param",
+              "argument": "by",
+              "text": "how far"
+            },
+            {
+              "name": "returns",
+              "argument": "",
+              "text": "the moved point"
+            },
+            {
+              "name": "see",
+              "argument": "width",
+              "text": ""
+            }
+          ],
+          "links": [
+            {
+              "path": "Point.x",
+              "label": "",
+              "target": "geo::Point.x"
+            },
+            {
+              "path": "Side.left",
+              "label": "the left side",
+              "target": "geo::Side.left"
+            },
+            {
+              "path": "width",
+              "label": "",
+              "target": "geo::width"
+            }
+          ]
+        },
+        {
+          "id": "geo::Side",
+          "kind": "enum",
+          "name": "Side",
+          "visibility": "pub",
+          "signature": "pub enum Side",
+          "targets": [],
+          "file": "geo.cx",
+          "line": 27,
+          "summary": "Which way to go.",
+          "doc": "Which way to go.",
+          "tags": [],
+          "links": []
+        },
+        {
+          "id": "geo::Side.left",
+          "kind": "variant",
+          "name": "Side.left",
+          "visibility": "pub",
+          "signature": "left",
+          "targets": [],
+          "file": "geo.cx",
+          "line": 29,
+          "summary": "To the left.",
+          "doc": "To the left.",
+          "tags": [],
+          "links": []
+        },
+        {
+          "id": "geo::Side.right",
+          "kind": "variant",
+          "name": "Side.right",
+          "visibility": "pub",
+          "signature": "right",
+          "targets": [],
+          "file": "geo.cx",
+          "line": 31,
+          "summary": "To the right.",
+          "doc": "To the right.",
+          "tags": [],
+          "links": []
+        },
+        {
+          "id": "geo::width",
+          "kind": "const",
+          "name": "width",
+          "visibility": "pub",
+          "signature": "pub const width: i32",
+          "targets": [],
+          "file": "geo.cx",
+          "line": 36,
+          "summary": "Grid width.",
+          "doc": "Grid width.",
+          "tags": [
+            {
+              "name": "since",
+              "argument": "",
+              "text": "0.4"
+            }
+          ],
+          "links": []
+        }
+      ]
+    }
+  ],
+  "index": [
+    {
+      "path": "app",
+      "kind": "module",
+      "summary": "The demo app."
+    },
+    {
+      "path": "app::main",
+      "kind": "fn",
+      "summary": "Starts the app with a {@link Point} from {@link geo::shift}."
+    },
+    {
+      "path": "app::origin",
+      "kind": "const",
+      "summary": "Where to start."
+    },
+    {
+      "path": "geo",
+      "kind": "module",
+      "summary": "Grid geometry."
+    },
+    {
+      "path": "geo::Point",
+      "kind": "struct",
+      "summary": "A point on the grid."
+    },
+    {
+      "path": "geo::Point.x",
+      "kind": "field",
+      "summary": "Horizontal position."
+    },
+    {
+      "path": "geo::Point.y",
+      "kind": "field",
+      "summary": "Vertical position."
+    },
+    {
+      "path": "geo::Side",
+      "kind": "enum",
+      "summary": "Which way to go."
+    },
+    {
+      "path": "geo::Side.left",
+      "kind": "variant",
+      "summary": "To the left."
+    },
+    {
+      "path": "geo::Side.right",
+      "kind": "variant",
+      "summary": "To the right."
+    },
+    {
+      "path": "geo::shift",
+      "kind": "fn",
+      "summary": "Moves a point; see {@link Point.x} and {@link Side.left the left side}."
+    },
+    {
+      "path": "geo::width",
+      "kind": "const",
+      "summary": "Grid width."
+    }
+  ]
+}

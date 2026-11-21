@@ -1,0 +1,36 @@
+/// Grid geometry. Points and moves.
+module geo;
+
+/// A point on the grid.
+pub struct Point {
+    /// Horizontal position.
+    pub x: i32;
+    /// Vertical position.
+    pub y: i32;
+}
+
+/// Moves a point; see {@link Point.x} and {@link Side.left the left side}.
+///
+/// ```crux
+/// {@link not_a_link_in_a_fence}
+/// ```
+///
+/// @param p the point
+/// @param by how far
+/// @returns the moved point
+/// @see width
+pub fn shift(p: Point, by: i32): Point {
+    return p;
+}
+
+/// Which way to go.
+pub enum Side {
+    /// To the left.
+    left,
+    /// To the right.
+    right,
+}
+
+/// Grid width.
+/// @since 0.4
+pub const width: i32 = 8;

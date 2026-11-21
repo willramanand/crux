@@ -2882,6 +2882,27 @@ fn main():i32{
         span = data["diagnostics"][0]["primary_span"]
         self.assertEqual(broken.read_bytes()[span["start_byte"]:span["end_byte"]], b"nope")
 
+    def test_doc_json(self):
+        # crux-doc.md step 3: `cruxc doc --format json` schema 1.0 on the two-module fixture.
+        # Golden = tests/doc/links/expected.json (compared as parsed JSON).
+        fixture = ROOT / "tests/doc/links"
+        expected = json.loads((fixture / "expected.json").read_text())
+        result = self.invoke("doc", fixture / "app.cx", "--format", "json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), expected)
+        out = RUN / "doc_json" / "api.json"
+        out.parent.mkdir(exist_ok=True)
+        result = self.invoke("doc", fixture / "app.cx", "--out", out)
+        self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
+        self.assertEqual(json.loads(out.read_text()), expected)
+        # Doc errors: human diagnostics on stderr, nothing on stdout, exit 1.
+        broken = self.fixture("module m;\n/// F, see {@link nope}.\nfn main() {}")
+        result = self.invoke("doc", broken, "--format", "json")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn(": error E0705: doc link 'nope'", result.stderr)
+        self.assertEqual(self.invoke("doc", broken, "--format", "human").returncode, 1)
+        self.assertEqual(self.invoke("check", broken, "--out", out).returncode, 1)
+
     def test_negative_cases(self):
         cases = [
             ("fn main(){let x:u8=256;}", "E0501"),

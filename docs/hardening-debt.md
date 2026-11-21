@@ -57,6 +57,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] doc | W0701 only returned by attach_doc_comments, not reported by cruxc yet (step 2 `--doc-check`) | src/doc/doc_comment.cpp attach_doc_comments | M step 5 (done M step 6)
 - [ ] doc | doc checks: dependency / std units not checked; no std / `--deny-missing-docs` error promotion (W0700 / W0707) | src/doc/check.cpp check_docs | M step 6 -> step 8
 - [ ] doc | doc checks: no tests for methods (`self` param), `@target`-inactive orphan filter, multi-module projects, `@fails` on alias of an enum; diagnostics not sorted by position (orphans first) | src/doc/check.cpp, tests/test_compiler.py test_doc_checks | M step 6
+- [ ] doc | links: no tests for method targets (`Type.method`), module-alias `alias::Item`, `@target`-dropped targets (dropped items do not resolve: link to a windows-only item fails on linux); links not visibility-checked; `{@link` split over two `///` lines not joined | src/doc/model.cpp resolve_link / doc_links | M step 7
+- [ ] doc | JSON: signature = declaration source text (whitespace folded), not a type model with resolved type ids; field signature lacks `pub`; package version null (D319); no schema file / validator; no size cap on output | src/doc/json.cpp | M step 7
 - [ ] doc | `Source::warnings` reported only by cruxc check; LSP does not surface doc warnings | src/crux.hpp Source, src/lsp/diagnostics.cpp | M step 6
 - [ ] manual | `--target` / packages (`crux` + crux.toml) shown only as `text` / `ignore` blocks: runner has no flags or multi-package mode | docs/manual/10-modules.md, 12-targets.md | M step 2 slice 3
 

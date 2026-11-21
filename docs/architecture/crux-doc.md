@@ -65,6 +65,16 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   JSON, `src/source.cpp`): `{schema_version, package:{name, version}, modules:[{path, doc, items:[...]}],
   index:[{path, kind, summary}]}`. Item ids = canonical path (`std::io::print`, `Vec.push`). Additive changes
   bump minor; removals bump major.
+- Schema 1.0 (as built, step 3; golden `tests/doc/links/expected.json`):
+  - top: `schema_version` `"1.0"`, `package` `{name, version}` (D319), `modules[]`, `index[]`.
+  - module: `path` (`a::b`), block fields (below), `items[]` in source order.
+  - item: `id` (D314: `geo::Point`, members `geo::Point.x`), `kind` (`fn` `method` `struct` `field`
+    `enum` `variant` `const` `type` `global`), `name` (members `Type.member`), `visibility` (`pub` /
+    `private`), `signature` (declaration text, `@target` prefix dropped, whitespace folded), `targets`
+    (`["os(\"windows\")"]`), `file` (relative to the module root), `line` (1-based), block fields.
+  - block fields: `summary`, `doc` (body Markdown), `tags[]` `{name, argument, text}`, `links[]`
+    `{path, label, target}` (`target` = resolved id; `@see` URLs are tags, not links).
+  - `index[]`: `{path, kind, summary}` for every module + item, sorted by `path`.
 - LSP: `Docs` keeps working on raw text (open buffers, unsaved edits) but formats through the same
   `src/doc/` parser (tags -> Markdown sections "Parameters / Returns / Fails / Panics / Example"), so hover,
   completion and signatureHelp (`activeParameter` -> that param's `@param` text) match the site. Dependency
@@ -112,7 +122,7 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
    tags; unit test on a fixture (fn with params/returns/fails, struct + field, module doc, orphan W0701).
 2. [x] Checks: param / returns / fails names vs signature, unknown tag, missing docs on `pub` (W0700) behind
    `cruxc check --doc-check`; conformance cases for each code + manual ch. 13 index rows.
-3. `{@link}` / `@see` resolution in module scope (E0705) + `cruxc doc --format json` schema 1.0; golden JSON for
+3. [x] `{@link}` / `@see` resolution in module scope (E0705) + `cruxc doc --format json` schema 1.0; golden JSON for
    a two-module fixture.
 4. LSP: `Docs` formats via `src/doc/` (sections), signatureHelp shows the active `@param`; LSP tests updated;
    hover text == JSON body for the fixture.
@@ -155,6 +165,14 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
 - D317: `W0700` covers `pub` fn / struct / enum / const / type / global and `pub` fields of `pub` structs;
   not enum variants, variant fields, destructors or the module itself (Rust `missing_docs` also flags
   variants: revisit at the std pass, step 8).
+- D318: `cruxc doc` = `check` + doc checks, then JSON. `--format` names the doc output (only `json`;
+  `human` = `E0005`); diagnostics always go to stderr as human text so stdout carries only the doc JSON
+  (no envelope mixed in); warnings never block the JSON, errors (any `E`) exit 1 with no JSON.
+- D319: `package.name` = the source-plan package id, else the entry module path; `package.version` =
+  `null` from `cruxc` (no manifest); `crux doc` (step 6) fills it from `crux.toml`.
+- D320: link resolution order for one segment: local item -> imported symbol -> import alias (module)
+  -> module path; several segments: first one may be an import alias, then module path + item. A
+  member `.m` = field, variant or method of that type. Links name private items too (no visibility rule).
 
 ## Implementation notes
 
@@ -192,3 +210,16 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
 - Not yet: E0705 (step 3), W0708 (Markdown, step 5), W0710 use sites, std / `--deny-missing-docs` promotion
   (step 8). Tests: `CompilerTests.test_doc_checks` (one case per code, in `conformance-smoke`), drift test
   now also covers `W` codes.
+
+### Step 3 (branch `m-7-doc-json`)
+
+- Review carries first: `inactive()` skips blanks (indented `@target` items), `error_enum` tries
+  `module.Name` first.
+- `src/doc/model.{hpp,cpp}`: `doc_links` scans the raw block (fences skipped; `{@link path label}`,
+  `@see path`, URLs skipped), `resolve_link` (D320) -> canonical id. No `DocModel` struct: `json.cpp`
+  walks the AST (doc spans attached by `check_docs`) and writes JSON directly; step 4 (LSP) can add one
+  if hover needs it.
+- E0705 in `check_docs` (entry package, all code, D308), span = the link path.
+- `cruxc doc FILE [--format json] [--out PATH]` in `src/main.cpp`: runs as `check` + `--doc-check`
+  (D318); `--out` refuses input sources. Test `CompilerTests.test_doc_json` (golden, `--out`, error path;
+  in `conformance-smoke`).

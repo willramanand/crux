@@ -11,6 +11,7 @@
 #include "crash.hpp"
 #include "crux.hpp"
 #include "doc/check.hpp"
+#include "doc/model.hpp"
 #include "noop.hpp"
 #include "runtime_embed.hpp"
 #include "stack.hpp"
@@ -49,6 +50,7 @@ const char* const host = host_target().name;
 void help() {
     std::cout << "Crux " CRUX_COMPILER_VERSION " (LLVM " CRUX_LLVM_VERSION ")\n"
                  "  cruxc check FILE.cx [--format json] [--doc-check]\n"
+                 "  cruxc doc FILE.cx [--format json] [--out PATH.json]\n"
                  "  cruxc build FILE.cx [-o PATH] [--release] [--format json]\n"
                  "  cruxc run FILE.cx [--release]\n"
                  "  cruxc capabilities [--format json]\n"
@@ -280,7 +282,8 @@ static int run_compiler(int argc, char** argv) {
     bool json = false, release = false, trace_resources = false, emit_llvm = false,
          doc_check = false;
     std::string command = argc > 1 ? argv[1] : "help", target = host;
-    fs::path input, output, timings_path, module_root, source_plan_path;
+    fs::path input, output, timings_path, module_root, source_plan_path, doc_out;
+    bool human_format = false, doc_command = false;
     fs::path cache_root = fs::path(".crux") / "compiler";
     Source source{"<command>", "", {}};
     std::map<std::string, std::string> checks = {
@@ -297,7 +300,7 @@ static int run_compiler(int argc, char** argv) {
     }
     try {
         static const std::set<std::string> known_commands = {
-            "help", "--help", "-h", "--version", "capabilities", "check", "build", "run"};
+            "help", "--help", "-h", "--version", "capabilities", "check", "build", "run", "doc"};
         if (!known_commands.contains(command)) {
             source.fail("E0901", "command '" + command + "' is not implemented; use capabilities",
                         {0, 0});
@@ -316,6 +319,9 @@ static int run_compiler(int argc, char** argv) {
                     source.fail("E0005", "format must be json or human", {0, 0});
                 }
                 json = f == "json";
+                human_format = !json;
+            } else if (arg == "--out") {
+                doc_out = value();
             } else if (arg == "--release") {
                 release = true;
             } else if (arg == "--doc-check") {
@@ -383,6 +389,19 @@ static int run_compiler(int argc, char** argv) {
             }
             capabilities(*selected);
             return 0;
+        }
+        if (command == "doc") {
+            // `doc` = check + doc checks (always on, D309), then the doc JSON (crux-doc.md
+            // "Model + JSON"). `--format` names the doc output; diagnostics go to stderr as
+            // human text so stdout carries only the JSON (D318).
+            if (human_format || !output.empty()) {
+                source.fail("E0005", "doc writes JSON (--format json, --out PATH)", {0, 0});
+            }
+            doc_command = doc_check = true;
+            json = false;
+            command = "check";
+        } else if (!doc_out.empty()) {
+            source.fail("E0005", "--out is a doc option (cruxc doc FILE --out PATH.json)", {0, 0});
         }
         if (command != "check" && command != "build" && command != "run") {
             source.fail("E0901", "command '" + command + "' is not implemented; use capabilities",
@@ -582,6 +601,20 @@ static int run_compiler(int argc, char** argv) {
             }
             checks[active] = "passed";
             active.clear();
+        }
+        if (doc_command) {
+            const auto text = doc::doc_json(program);
+            source.report(false, checks, "check", target); // warnings, stderr
+            if (doc_out.empty()) {
+                std::cout << text;
+            } else {
+                doc_out = fs::absolute(doc_out).lexically_normal();
+                if (protects_input(doc_out)) {
+                    source.fail("E0005", "doc output must not overwrite an input source", {0, 0});
+                }
+                write_file(doc_out, text);
+            }
+            return 0;
         }
         if (command == "check") {
             source.report(json, checks, "check", target);
