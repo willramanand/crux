@@ -207,6 +207,11 @@ void plain_text() {
             "plain text: " + plain);
     plain = crux::doc::plain_text("No marks [here] (x) at\nall.");
     require(plain == "No marks [here] (x) at all.", "plain text verbatim: " + plain);
+    // C bench 5: only paired emphasis delimiters go; literal `*` / `_` (math, snake_case) stay.
+    plain =
+        crux::doc::plain_text("Returns a * b or 2*n for snake_case __bold__ _it_ ***both*** *x.");
+    require(plain == "Returns a * b or 2*n for snake_case bold it both *x.",
+            "plain text literal marks: " + plain);
 }
 
 } // namespace

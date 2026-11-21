@@ -1,6 +1,8 @@
 #include "doc/editor.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <cstddef>
 #include <optional>
 #include <vector>
 
@@ -95,8 +97,69 @@ std::string link_text(std::string_view body) {
     return out;
 }
 
+namespace {
+bool blank(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+bool punct(char c) {
+    return std::ispunct(static_cast<unsigned char>(c)) != 0;
+}
+
+// Emphasis delimiter runs (`*` / `_`) outside code spans that pair with an equal run,
+// CommonMark-ish: a run opens when left-flanking and closes when right-flanking; `_` inside a word
+// (snake_case) neither opens nor closes. Unpaired runs (`a * b`, `2*n`) stay literal.
+std::vector<bool> emphasis_marks(const std::string& text) {
+    struct Run {
+        size_t at, size;
+        char mark;
+    };
+    std::vector<bool> drop(text.size(), false);
+    std::vector<Run> openers;
+    bool code = false;
+    for (size_t at = 0; at < text.size();) {
+        const char c = text[at];
+        if (c == '`') {
+            code = !code;
+        }
+        if (code || (c != '*' && c != '_')) {
+            ++at;
+            continue;
+        }
+        size_t end = at;
+        while (end < text.size() && text[end] == c) {
+            ++end;
+        }
+        const char before = at > 0 ? text[at - 1] : ' ',
+                   after = end < text.size() ? text[end] : ' ';
+        const bool left = !blank(after) && (!punct(after) || blank(before) || punct(before));
+        const bool right = !blank(before) && (!punct(before) || blank(after) || punct(after));
+        const bool opens = c == '*' ? left : left && (!right || punct(before));
+        const bool closes = c == '*' ? right : right && (!left || punct(after));
+        bool matched = false;
+        if (closes) {
+            for (size_t k = openers.size(); k-- > 0;) {
+                if (openers[k].mark == c && openers[k].size == end - at) {
+                    std::fill_n(drop.begin() + static_cast<std::ptrdiff_t>(openers[k].at),
+                                openers[k].size, true);
+                    std::fill_n(drop.begin() + static_cast<std::ptrdiff_t>(at), end - at, true);
+                    openers.resize(k);
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if (!matched && opens) {
+            openers.push_back({at, end - at, c});
+        }
+        at = end;
+    }
+    return drop;
+}
+} // namespace
+
 std::string plain_text(std::string_view text) {
     const std::string linked = link_text(text);
+    const std::vector<bool> drop = emphasis_marks(linked);
     std::string out;
     bool code = false;
     size_t label_end = std::string::npos, target_end = std::string::npos;
@@ -111,7 +174,7 @@ std::string plain_text(std::string_view text) {
             code = !code;
             continue;
         }
-        if (!code && c == '*') {
+        if (!code && drop[at]) {
             continue;
         }
         if (!code && c == '[' && label_end == std::string::npos) {
