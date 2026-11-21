@@ -214,6 +214,11 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   nothing); next free code after the reserved `W0708` / `W0710`. Not promoted in std. No caps on examples per
   block / bytes per block / tags per block: every pass is linear in the source text already held in memory
   (memory `no-arbitrary-limits`).
+- D334 (C nits 3): markdown differential fuzz (`tests/doc_markdown_diff.py`) = seeded generator, Python
+  Converter = oracle, C++ run through the vectors driver in batches. Fast tier: 500 fixed cases (seed 1);
+  slow tier: 20 s (seed 7). The alphabet leaves out the D322 differences (Unicode spaces / punctuation /
+  symbols / control bytes) instead of whitelisting them. A doc heading renamed `doc-<id>` keeps `(#id)`
+  links on the item (item anchors win; `#doc-<id>` names the heading).
 - D332 (M phase end, supersedes D331's "std" test): std = units whose source file lies inside the std tree
   given as `cruxc check|doc --std-root DIR`; a module merely named `std::x` elsewhere keeps warnings. No
   root = no std unit (no shipped std until R2; R2 bakes the installed `stdlib/` root in as the default).
