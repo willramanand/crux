@@ -46,9 +46,10 @@ line saying so.
 ## Doc checks
 
 `cruxc check FILE --doc-check` also checks `///` doc comments: tags against the signature (`@param`,
-`@returns`, `@fails`), unknown tags, and missing docs on `pub` items. Names that point at nothing are
-errors (`E0702`, `E0704`); the rest are warnings (`W07xx`), printed as `file:line:col: warning W0700: ...`
-after the errors. Warnings never change the exit code. Without the flag no doc comment is read.
+`@returns`, `@fails`), unknown tags, `{@link path}` / `@see path` targets, and missing docs on `pub`
+items. Names that point at nothing are errors (`E0702`, `E0704`, `E0705`); the rest are warnings
+(`W07xx`), printed as `file:line:col: warning W0700: ...` after the errors. Warnings never change the
+exit code. Without the flag no doc comment is read.
 
 ## JSON
 
@@ -130,6 +131,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0702` | doc check: `@param` names no parameter, or repeats one | 13 |
 | `W0703` | doc check: `@returns` on a function that returns nothing | 13 |
 | `E0704` | doc check: `@fails` names no `fails` case, repeats one, or the function has no `fails` | 13 |
+| `E0705` | doc check: a `{@link}` / `@see` target names nothing in the module's scope | 13 |
 | `W0706` | doc check: a `fails` case without `@fails` | 13 |
 | `W0707` | doc check: unknown doc tag | 13 |
 | `W0709` | doc check: `@since` is not a dotted version | 13 |

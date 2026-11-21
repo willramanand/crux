@@ -2846,6 +2846,8 @@ fn main():i32{
             (enum + "/// F.\n/// @fails a x\nfn f() fails E { return ok(); }\nfn main() {}", "W0706"),
             ("/// F.\n/// @bogus x\nfn f() {}\nfn main() {}", "W0707"),
             ("/// F.\n/// @since soon\nfn f() {}\nfn main() {}", "W0709"),
+            ("/// F, see {@link nope}.\nfn f() {}\nfn main() {}", "E0705"),
+            ("/// F.\n/// @see f.missing\nfn f() {}\nfn main() {}", "E0705"),
         ]
         for text, code in cases:
             with self.subTest(code=code, text=text):
@@ -2874,6 +2876,11 @@ fn main():i32{
         self.assertEqual(human.returncode, 0)
         self.assertIn(": warning W0700: missing docs on pub fn 'f'", human.stderr)
         self.assertEqual(self.invoke("build", clean, "--doc-check").returncode, 1)
+        # E0705 span = the link path (crux-doc.md Verify, step 3).
+        broken = self.fixture("module m;\n/// F {@link nope label}.\nfn f() {}\nfn main() {}")
+        data = self.envelope(self.invoke("check", broken, "--format", "json", "--doc-check"))
+        span = data["diagnostics"][0]["primary_span"]
+        self.assertEqual(broken.read_bytes()[span["start_byte"]:span["end_byte"]], b"nope")
 
     def test_negative_cases(self):
         cases = [

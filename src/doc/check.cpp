@@ -1,6 +1,7 @@
 #include "doc/check.hpp"
 
 #include "doc/doc_comment.hpp"
+#include "doc/model.hpp"
 
 #include <algorithm>
 #include <set>
@@ -215,6 +216,45 @@ bool inactive(const Unit& unit, Span block) {
     });
 }
 
+// E0705 (D308: all code): every `{@link}` / `@see` of the unit's blocks resolves in its module.
+void links(const Program& program, size_t index, std::vector<Diagnostic>& out) {
+    const Unit& unit = *program.units[index];
+    const Module& module = unit.module;
+    std::vector<Span> docs{module.doc};
+    auto add = [&](const auto& items) {
+        for (const auto& item : items) {
+            docs.push_back(item.doc);
+        }
+    };
+    add(module.functions);
+    add(module.constants);
+    add(module.aliases);
+    add(module.globals);
+    add(module.structures);
+    add(module.enumerations);
+    for (const auto& structure : module.structures) {
+        add(structure.fields);
+    }
+    for (const auto& enumeration : module.enumerations) {
+        add(enumeration.variants);
+        for (const auto& variant : enumeration.variants) {
+            add(variant.fields);
+        }
+    }
+    for (Span doc : docs) {
+        if (doc.end == 0) {
+            continue;
+        }
+        for (const auto& link : doc_links(unit.source->text, doc)) {
+            if (!resolve_link(program, index, link.path)) {
+                out.push_back({"E0705",
+                               "doc link '" + link.path + "' names nothing in module scope",
+                               link.span, unit.source->locate(link.span)});
+            }
+        }
+    }
+}
+
 } // namespace
 
 std::vector<Diagnostic> check_docs(Program& program) {
@@ -236,6 +276,7 @@ std::vector<Diagnostic> check_docs(Program& program) {
             }
         }
         Checker{program, *unit->source, out}.unit(*unit);
+        links(program, static_cast<size_t>(&unit - program.units.data()), out);
     }
     return out;
 }
