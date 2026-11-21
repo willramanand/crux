@@ -113,6 +113,10 @@ def read_recipe(directory):
         if not re.fullmatch(r"[a-z][a-z0-9]*", str(entry.get("name", ""))) or not entry.get("sources") \
                 or not all(isinstance(s, str) for s in entry["sources"]):
             raise Refused(f"{path}: [[archive]] needs a lowercase name and a non-empty sources list")
+    names = recipe.get("allowed_undefined", [])
+    if not isinstance(names, list) or not all(isinstance(n, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", n)
+                                              for n in names):
+        raise Refused(f"{path}: allowed_undefined must be a list of C identifiers")
     for rel in sources + [s for entry in extra for s in entry["sources"]] \
             + [g.get("output", "") for g in recipe.get("generate", [])]:
         if not safe_relative(rel):
@@ -349,8 +353,10 @@ COMDAT_CONSTANT = re.compile(r"^(\?\?_C@_|__real@|__xmm@|__ymm@|__zmm@|"
 # C++ runtime / ABI markers: Itanium mangling, MSVC mangling (other than ??_C@ literals), EH runtime.
 CXX_SYMBOL = re.compile(r"^(_Z|\?|__cxa_|__gxx_personality|_Unwind_Resume$|_CxxThrowException$|"
                         r"__CxxFrameHandler|__std_terminate$|__C_specific_handler$)")
-# Undefined references a vendored archive may make: C runtime + OS libraries the final link already
-# provides (libc / msvcrt-ucrt / kernel32 / ws2_32 / bcrypt / crypt32 names; grows per library).
+# Undefined references every vendored archive may make: C runtime + OS libraries the final link
+# already provides (libc / msvcrt-ucrt / kernel32 / ws2_32 names; zlib-ng + AWS-LC need no more).
+# A library needing more names lists them in its recipe `allowed_undefined` (D-C31 review carry):
+# each library may only import what it needs, so a curl-only name still fails for zlib-ng.
 ALLOWED_UNDEFINED = frozenset("""
 abort calloc free malloc realloc memchr memcmp memcpy memmove memset strchr strcmp strlen strncmp
 strncpy strrchr strstr strtol strtoul snprintf vsnprintf fprintf printf fputs fwrite fflush stderr
@@ -372,24 +378,6 @@ pthread_getspecific pthread_key_create pthread_key_delete pthread_mutex_lock pth
 pthread_once pthread_rwlock_destroy pthread_rwlock_init pthread_rwlock_rdlock pthread_rwlock_tryrdlock
 pthread_rwlock_unlock pthread_rwlock_wrlock pthread_setspecific
 opendir readdir closedir stdout
-CancelMibChangeNotify2 CloseHandle ConvertInterfaceIndexToLuid ConvertInterfaceLuidToNameA CreateEventA
-CreateIoCompletionPort CreateThread DeleteCriticalSection EnterCriticalSection ExpandEnvironmentStringsA
-FreeMibTable GetAdaptersAddresses GetBestRoute2 GetModuleHandleA GetQueuedCompletionStatusEx
-GetUnicastIpAddressTable InitializeConditionVariable InitializeCriticalSection LeaveCriticalSection
-NotifyIpInterfaceChange PostQueuedCompletionStatus QueryPerformanceCounter QueryPerformanceFrequency
-RegCloseKey RegEnumKeyExA RegNotifyChangeKeyValue RegOpenKeyExA RegOpenKeyExW RegQueryValueExA
-RegisterWaitForSingleObject SetFileCompletionNotificationModes SleepConditionVariableCS SystemFunction036
-UnregisterWait WSAIoctl WSASetLastError WaitForSingleObject WakeAllConditionVariable WakeConditionVariable
-__WSAFDIsSet _stat64i32 atoi bind gethostname getservbyname getservbyport getsockname htonl htons
-if_indextoname if_nametoindex ntohl ntohs rand srand stricmp strncat strnicmp
-BCryptGenRandom CertCloseStore CertEnumCertificatesInStore CertFreeCertificateContext CertGetEnhancedKeyUsage
-CertGetIntendedKeyUsage CertOpenSystemStoreA CompareFileTime FormatMessageW FreeLibrary GetEnvironmentVariableA
-GetFullPathNameW GetSystemDirectoryA GetSystemTimeAsFileTime GetTickCount LoadLibraryA MoveFileExA
-MultiByteToWideChar Sleep SleepEx VerSetConditionMask VerifyVersionInfoW WSACleanup WSACloseEvent WSACreateEvent
-WSAEnumNetworkEvents WSAEventSelect WSAResetEvent WSASetEvent WSAStartup WSAWaitForMultipleEvents accept
-getpeername listen select
-__sys_errlist __sys_nerr _fseeki64 _fstat64 _fullpath _gmtime64 _open _stat64 fdopen mbstowcs setvbuf strcpy
-strcspn strdup strftime strspn unlink wcscpy wcslen wcsncmp wcsncpy wcstombs
 """.split())
 # DLL imports (`__imp_<name>`, COFF) are allowed when <name> is.
 IMPORT_PREFIX = "__imp_"
@@ -575,9 +563,15 @@ def dep_prefixes(recipe):
     return tuple(symbol_prefix(read_manifest(lib_dir(dep))) for dep in recipe.get("deps", []))
 
 
-def check_symbols(archive, prefix, nm=None, cxx_namespace=None, allowed_prefixes=()):
+def recipe_allowed_undefined(recipe):
+    """The recipe's own extra undefined names (on top of ALLOWED_UNDEFINED)."""
+    return frozenset(recipe.get("allowed_undefined", []))
+
+
+def check_symbols(archive, prefix, nm=None, cxx_namespace=None, allowed_prefixes=(), allowed_undefined=()):
     """Hard gate: every defined global carries `prefix` (COMDAT constants exempt), no C++ symbol
-    defined or referenced, every other undefined reference in ALLOWED_UNDEFINED, no COFF linker
+    defined or referenced, every other undefined reference in ALLOWED_UNDEFINED or this library's
+    `allowed_undefined` (recipe field), no COFF linker
     directive except CRT_NEUTRAL_DIRECTIVE (a /DEFAULTLIB or RuntimeLibrary pin would bind the host's
     CRT). Returns problems.
     With `cxx_namespace` (libssl, D-C24) C++ names inside `<cxx_namespace>::<prefix>` pass; every other
@@ -607,8 +601,9 @@ def check_symbols(archive, prefix, nm=None, cxx_namespace=None, allowed_prefixes
     for name in sorted(defined):
         if not name.startswith(prefix) and not COMDAT_CONSTANT.match(name) and not CXX_SYMBOL.match(name):
             problems.append(f"unprefixed defined global {name}")
+    allowed = ALLOWED_UNDEFINED | frozenset(allowed_undefined)
     for name in sorted(undefined):
-        if name not in ALLOWED_UNDEFINED and name.removeprefix(IMPORT_PREFIX) not in ALLOWED_UNDEFINED \
+        if name not in allowed and name.removeprefix(IMPORT_PREFIX) not in allowed \
                 and not name.startswith(prefix) and not CXX_SYMBOL.match(name) \
                 and not COMDAT_CONSTANT.match(name) \
                 and not (allowed_prefixes and name.removeprefix(IMPORT_PREFIX).startswith(allowed_prefixes)):
@@ -893,7 +888,7 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None, asm=None)
         shutil.rmtree(out / "obj-pass1")
         for (path, _, entry), staged in zip(groups, stagings):
             problems = check_symbols(staged, prefix, nm, entry.get("cxx_namespace") if entry else None,
-                                     dep_prefixes(recipe))
+                                     dep_prefixes(recipe), recipe_allowed_undefined(recipe))
             if problems:
                 raise Refused(f"symbol check failed for {path}:\n  " + "\n  ".join(problems[:40]))
         for (path, _, _), staged in zip(groups, stagings):
@@ -961,6 +956,7 @@ def main(argv):
                 raise Refused("usage: --check-symbols <archive> [--prefix P] [--cxx-namespace NS]")
             archive = Path(args[1])
             allowed = ()
+            own_allowed = frozenset()
             if not prefix:
                 # <lib>-<version>.a (or <lib>-<extra>-<version>.a, D-C24) names its library: the
                 # prefix comes from that MANIFEST, the C++ namespace from the recipe's [[archive]].
@@ -973,12 +969,13 @@ def main(argv):
                 directory = lib_dir(name)
                 prefix = symbol_prefix(read_manifest(directory))
                 allowed = dep_prefixes(read_recipe(directory))
+                own_allowed = recipe_allowed_undefined(read_recipe(directory))
                 if extra:
                     entries = [e for e in read_recipe(directory).get("archive", []) if e["name"] == extra]
                     if not entries:
                         raise Refused(f"{name} recipe has no [[archive]] {extra!r}")
                     namespace = namespace or entries[0].get("cxx_namespace")
-            problems = check_symbols(archive, prefix, None, namespace, allowed)
+            problems = check_symbols(archive, prefix, None, namespace, allowed, own_allowed)
             if problems:
                 raise Refused(f"symbol check failed for {archive}:\n  " + "\n  ".join(problems[:40]))
             print(f"vendor_c: {archive.name} symbols ok ({prefix}*)")

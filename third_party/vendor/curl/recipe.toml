@@ -7,6 +7,22 @@
 # Upstream CMake / configure never run.
 std = "c11"
 deps = ["aws-lc", "nghttp2", "c-ares"]
+# Undefined names beyond vendor_c.py ALLOWED_UNDEFINED this library imports (Windows
+# OS / CRT; measured with llvm-nm, D-C31 review carry): only this library may use them.
+allowed_undefined = [
+  "BCryptGenRandom", "CertCloseStore", "CertEnumCertificatesInStore", "CertFreeCertificateContext",
+  "CertGetEnhancedKeyUsage", "CertGetIntendedKeyUsage", "CertOpenSystemStoreA", "CompareFileTime",
+  "FormatMessageW", "FreeLibrary", "GetEnvironmentVariableA", "GetFullPathNameW", "GetModuleHandleA",
+  "GetSystemDirectoryA", "GetSystemTimeAsFileTime", "GetTickCount", "LoadLibraryA", "MoveFileExA",
+  "MultiByteToWideChar", "QueryPerformanceCounter", "QueryPerformanceFrequency", "Sleep", "SleepEx",
+  "VerSetConditionMask", "VerifyVersionInfoW", "WSACleanup", "WSACloseEvent", "WSACreateEvent",
+  "WSAEnumNetworkEvents", "WSAEventSelect", "WSAIoctl", "WSAResetEvent", "WSASetEvent", "WSASetLastError",
+  "WSAStartup", "WSAWaitForMultipleEvents", "__WSAFDIsSet", "__sys_errlist", "__sys_nerr", "_fseeki64",
+  "_fstat64", "_fullpath", "_gmtime64", "_open", "_stat64", "accept", "atoi", "bind", "fdopen",
+  "gethostname", "getpeername", "getsockname", "htonl", "htons", "listen", "mbstowcs", "ntohl", "ntohs",
+  "select", "setvbuf", "strcpy", "strcspn", "strdup", "strftime", "strspn", "unlink", "wcscpy", "wcslen",
+  "wcsncmp", "wcsncpy", "wcstombs",
+]
 sources = [
   "lib/altsvc.c",
   "lib/amigaos.c",

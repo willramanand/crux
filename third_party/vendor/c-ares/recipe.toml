@@ -4,6 +4,22 @@
 # socklen type per compiler. Linux needs an ares_config.h (upstream generates it from host checks):
 # not done yet (step 5 slice 2). Upstream CMake / configure never run.
 std = "c11"
+# Undefined names beyond vendor_c.py ALLOWED_UNDEFINED this library imports (Windows
+# OS / CRT; measured with llvm-nm, D-C31 review carry): only this library may use them.
+allowed_undefined = [
+  "CancelMibChangeNotify2", "CloseHandle", "ConvertInterfaceIndexToLuid", "ConvertInterfaceLuidToNameA",
+  "CreateEventA", "CreateIoCompletionPort", "CreateThread", "DeleteCriticalSection", "EnterCriticalSection",
+  "ExpandEnvironmentStringsA", "FreeMibTable", "GetAdaptersAddresses", "GetBestRoute2", "GetModuleHandleA",
+  "GetQueuedCompletionStatusEx", "GetUnicastIpAddressTable", "InitializeConditionVariable",
+  "InitializeCriticalSection", "LeaveCriticalSection", "NotifyIpInterfaceChange",
+  "PostQueuedCompletionStatus", "QueryPerformanceCounter", "QueryPerformanceFrequency", "RegCloseKey",
+  "RegEnumKeyExA", "RegNotifyChangeKeyValue", "RegOpenKeyExA", "RegOpenKeyExW", "RegQueryValueExA",
+  "RegisterWaitForSingleObject", "SetFileCompletionNotificationModes", "SleepConditionVariableCS",
+  "SystemFunction036", "UnregisterWait", "WSAIoctl", "WSASetLastError", "WaitForSingleObject",
+  "WakeAllConditionVariable", "WakeConditionVariable", "__WSAFDIsSet", "_stat64i32", "atoi", "bind",
+  "gethostname", "getservbyname", "getservbyport", "getsockname", "htonl", "htons", "if_indextoname",
+  "if_nametoindex", "ntohl", "ntohs", "rand", "srand", "stricmp", "strncat", "strnicmp",
+]
 sources = [
   "src/lib/ares_addrinfo2hostent.c",
   "src/lib/ares_addrinfo_localhost.c",

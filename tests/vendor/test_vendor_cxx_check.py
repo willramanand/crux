@@ -58,6 +58,9 @@ extern "C" int crux_aws_lc_5_12_pinned(void) { return 1; }
 INCLUDE_FOREIGN = r"""#pragma comment(linker, "/INCLUDE:host_symbol")
 extern "C" int crux_aws_lc_5_12_includer(void) { return 3; }
 """
+CERTS = r"""extern "C" void* CertOpenSystemStoreA(void*, const char*);
+extern "C" void* crux_aws_lc_5_12_store(void) { return CertOpenSystemStoreA(0, "ROOT"); }
+"""
 OTHER_DIRECTIVE = r"""#pragma comment(lib, "libcpmt")
 #pragma comment(linker, "/EXPORT:crux_aws_lc_5_12_exported")
 extern "C" int crux_aws_lc_5_12_exported(void) { return 2; }
@@ -165,6 +168,21 @@ def main():
                any("free_function" in p and "C++ symbol" in p for p in problems), text)
         expect(f"unlisted std:: definition refused {target}", any("not_header_only" in p for p in problems), text)
         expect(f"undefined operator new refused {target}", f"C++ symbol {new}" in problems, text)
+
+    # Per-library undefined allow-list (recipe `allowed_undefined`, D-C31 review carry): a name curl
+    # may import (crypt32 CertOpenSystemStoreA) is refused for zlib-ng, which never lists it.
+    zlib_allowed = vendor_c.recipe_allowed_undefined(vendor_c.read_recipe(vendor_c.lib_dir("zlib-ng")))
+    curl_allowed = vendor_c.recipe_allowed_undefined(vendor_c.read_recipe(vendor_c.lib_dir("curl")))
+    expect("curl lists CertOpenSystemStoreA", "CertOpenSystemStoreA" in curl_allowed)
+    expect("zlib-ng does not", "CertOpenSystemStoreA" not in zlib_allowed)
+    expect("global list does not", "CertOpenSystemStoreA" not in vendor_c.ALLOWED_UNDEFINED)
+    for target in (coff, elf):
+        _, path = archive(work, clang, ar, "certs", CERTS, target)
+        problems = vendor_c.check_symbols(path, PREFIX, None, None, (), zlib_allowed)
+        expect(f"curl-only import refused for zlib-ng {target}",
+               "undefined reference outside the allow-list CertOpenSystemStoreA" in problems, "\n".join(problems))
+        problems = vendor_c.check_symbols(path, PREFIX, None, None, (), curl_allowed)
+        expect(f"curl-only import passes for curl {target}", not problems, "\n".join(problems))
 
     if failures:
         print(f"test_vendor_cxx_check: {len(failures)} failed")
