@@ -333,7 +333,7 @@ Why here: every later lowering feature ships its debug info from day one (rule a
 
 ## R1d 128-bit integers (user 2026-11-18, after P1 + H1, before R2) — spec §5
 
-- [ ] `i128` / `u128` end to end: lexer/literals (full u128 range), checker, constant folding (today
+- [x] `i128` / `u128` end to end (0.3.21; editor grammars lack `+%` forms -> hardening-debt R1d.4): lexer/literals (full u128 range), checker, constant folding (today
       `Wide = __int128` in `src/crux.hpp:463` cannot hold u128 max or detect i128 overflow -> overflow builtins
       or wider type), lowering incl. checked ops (`llvm.*.with.overflow.i128`), wrapping ops, shifts, `as` casts
       both ways incl. floats, optionals / results / arrays / struct fields, formatter + grammars
@@ -346,13 +346,19 @@ Why here: every later lowering feature ships its debug info from day one (rule a
         D532 (no surface until R6 / M3)
   - [x] Step 5 boundary matrix (`test_int128_matrix`: 6.5k checks, folded <-> param-fed <-> E0501 / trap) + docs,
         capabilities `int128` / `wrapping_operators` (D533)
-  - [ ] Step 6 phase end + security review (`int128.md` Steps)
-- [ ] Layout + ABI: 16-byte alignment (x86-64 + AArch64 datalayout), `extern C` params / returns match clang
-      `__int128` (C twin call test both ways), Direct-passing leaf rules (`direct_result_leaves`)
-- [ ] Runtime helpers: 128-bit div / rem / mul-overflow / float conversion (`__divti3`, `__udivti3`, `__muloti4`,
+  - [x] Step 6 phase end + security review: `docs/audits/2026-11-21-r1d-security.md` (rows a1-d1,
+        `test_int128_security`), compiler-rt license installed, 0.3.21; G9 A/B deferred to HX (host busy)
+- [x] Layout + ABI: 16-byte alignment (x86-64 + AArch64 datalayout), Direct-passing leaf rules
+      (`direct_result_leaves`, D47); `extern C` twin call test vs clang `__int128` moved to R6 M3 (D46, D532)
+- [x] Runtime helpers: 128-bit div / rem / mul-overflow / float conversion (`__divti3`, `__udivti3`, `__muloti4`,
       `__floattidf`, ...) link on Windows (no libgcc: ship or embed compiler-rt builtins) + Linux; test each
-- [ ] Tests: boundary values (min / max / -1 / 2^64 edges) O0 + O2, Win + Linux; traps P0001-class per op;
-      constant-fold errors; perf gate untouched for programs without 128-bit types; DI type + debugger print (H1)
+- [x] Tests: boundary values (min / max / -1 / 2^64 edges) O0 + O2, Win + Linux; traps P0001-class per op;
+      constant-fold errors; perf gate untouched for programs without 128-bit types (G7); DI type width-generic,
+      debugger print of a 128-bit local untested -> hardening-debt R1d.6
+- [ ] Sign-off (R1d): automated (Windows) `pwsh -NoProfile -File scripts/gates.ps1 -Gates G1,G8,G2,G7,G3` and
+      `python tests/test_compiler.py build/cruxc.exe build/test-work -k test_int128` green; Linux (WSL)
+      `scripts/build-linux.sh` + `build-linux.sh --sanitize` green. Manual: write a small program with `u128`
+      arithmetic, `/`, `%`, `as f64` and `+%`, `crux run` it O0 + `--release`; `u128 / 0` at run time -> P0002
 
 ## R2 Bounded text slice (allocation-free)
 

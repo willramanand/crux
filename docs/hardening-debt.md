@@ -64,7 +64,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] sanitize | `--sanitize=address --emit-llvm` IR printed from a names-discarded context (numbered values) and the ir-text fault path parses TextSink text without `sanitize_address` (test-only) | src/main.cpp emit_llvm write | H1.5b
 - [ ] symbolize | 1500 ms timeout text case added to the Linux-only fake-symbolizer test, not run (Windows host, no G4) | tests/test_project.py test_symbolize_bounds_with_fake_symbolizer | R1d.1
 - [x] int128 | `cruxc build` of an i128 program before steps 2-3: `/` -> E9002 link fail (`__divti3`), other ops unverified (lowering = step 3) | src/lowering/expressions.cpp | R1d.1 (div / rem / float casts link + run since R1d.2)
-- [ ] int128 | helper supply Linux leg not run (G4 / WSL mirror skipped, FAST MODE): Linux link order vs libgcc `__divti3`, exe defines each helper once unverified | src/main.cpp link_inputs, CMakeLists.txt CRUX_INT128_SOURCES | R1d.2 (R1d.3: WSL mirror Linux build + fast ctest 77/77 + test_int128_* 3/3 + runtime-embed pass; "defines each helper once" still unchecked)
+- [x] int128 | helper supply Linux leg not run (G4 / WSL mirror skipped, FAST MODE): Linux link order vs libgcc `__divti3`, exe defines each helper once unverified | src/main.cpp link_inputs, CMakeLists.txt CRUX_INT128_SOURCES | R1d.2 (R1d.3: WSL mirror Linux build + fast ctest 77/77 + test_int128_* 3/3 + runtime-embed pass; R1d.6: test_int128_security (c) `nm -S` once + size == int128.a member, audit row c1)
 - [ ] int128 | llvm-smoke part 3 (`int128-builtins`, API-built module per op) not written; coverage = test_compiler test_int128_helpers_link_and_run (Crux programs) | tests/llvm_smoke.cpp | R1d.2
 - [ ] int128 | no test that every undefined symbol of int128.a is defined in it (only `_fltused` allowed on Windows) | tests/runtime_embed.cpp | R1d.2
 - [ ] int128 | link A/B (10k project, paired, host lease) skipped: archive = lazy members, expected no cost (D531) | scripts/ | R1d.2
@@ -74,7 +74,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] int128 | D47 word count uses alloc_size per leaf (x86-64 integer regs); AArch64 / float leaves still share the x86-64 limit of 3 | src/lowering/abi.cpp returning | R1d.3
 - [ ] int128 | LSP completion keyword list lacks `i128` / `u128` (lane B excludes src/lsp) | src/lsp/features_completion.cpp:51 | R1d.1
 - [x] int128 | live-spec hash pin stale after the D51 spec line (191000 -> 191226 bytes) | docs/design_extensions_manifest.json:103 | R1d.1 (resolved: D399 unpinned the live spec on main; test_package_integrity passes, R1d.2)
-- [ ] int128 | host `_BitInt(256)` fold not run under UBSan / fuzz replay (step 6 audit (a)) | src/checker.cpp fold | R1d.1
+- [x] int128 | host `_BitInt(256)` fold not run under UBSan / fuzz replay (step 6 audit (a)) | src/checker.cpp fold | R1d.1 (R1d.6: ASan + UBSan WSL: 9 literal / fold / matrix tests + fuzz-replay 10/10, 0 runtime errors, audit rows a2 a3)
 - [ ] wrapping | fuzz seeds for `+% -% *%` / `-%` / compound forms not added (lexer / parser / formatter regressions, FAST MODE) | tests/fuzz/regressions | R1d.4
 - [ ] wrapping | tree-sitter grammar + Zed / VS Code highlights lack `+% -% *% +%= -%= *%=` (lane B excludes editors/) | editors/tree-sitter-crux/grammar.js, editors/*/highlights.scm | R1d.4
 - [ ] wrapping | array-length folding (`fold_length_value`) still allows only `+ - * /`; `+%` in an array length -> E0102 | src/checker.cpp fold_length_value | R1d.4
@@ -390,3 +390,9 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] int128 | matrix: float-literal -> 128-bit casts and f32 / f64 folded casts not E0501-checked (no constant float cast fold asserted); NaN / inf sources absent; narrow -> f32 / f64 casts not in the matrix | tests/test_compiler.py wide_matrix_program | R1d.5
 - [ ] int128 | matrix only in the full conformance ctest (G3), not conformance-smoke / fast tier (+6.5 s) | CMakeLists.txt:767 | R1d.5
 - [ ] int128 | no byte-exact check of the new capabilities schema text beyond `assertIn` | tests/test_compiler.py test_int128_matrix | R1d.5
+- [ ] int128 | G9 paired A/B vs 0.3.20 (`benchmark_builds.py` 10k + lowering_mix, host lease) deferred to HX: Windows CPU 13-41 % busy from other lanes; expected within noise (shift sites D48 + lazy archive D531) | scripts/benchmark_builds.py | R1d.6
+- [ ] int128 | phase end ran Linux G1 + fast ctest (G2) + targeted ASan/UBSan only; G4 full Linux ctest, G10 TSan, long libFuzzer run on literal / fold inputs -> HX | scripts/build-linux.sh | R1d.6
+- [ ] int128 | traced runtime header (`CruxHeader`, long double = 8 bytes on Windows) leaves a traced 128-bit heap payload 8-aligned; untraced = malloc 16 | runtime/panic.c:154 | R1d.6
+- [ ] int128 | no automated install-tree test that share/licenses/crux holds LICENSE-compiler-rt.txt (checked by hand, audit b3) | CMakeLists.txt:322 | R1d.6
+- [ ] int128 | DI type for i128 / u128 is width-generic (debug_types.cpp:168) but no debugger print test (gdb / lldb / cdb) of a 128-bit local | tests (G11 debugger-ext) | R1d.6
+- [ ] int128 | audit rows tested without RED runs (FAST MODE): guard-order IR regex and nm size check not shown failing on a broken build | tests/test_compiler.py test_int128_security | R1d.6
