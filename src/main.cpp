@@ -587,8 +587,12 @@ static int run_compiler(int argc, char** argv) {
                                              address_sanitizer);
             int128_bytes = embedded_int128(selected->llvm_triple);
             if (runtime_bytes.empty() || int128_bytes.empty()) {
+                const std::string missing = runtime_bytes.empty() && int128_bytes.empty()
+                                                ? "panic runtime or int128 helpers"
+                                            : runtime_bytes.empty() ? "panic runtime"
+                                                                    : "int128 helpers";
                 source.fail("E9000",
-                            "this compiler embeds no panic runtime for target '" + target +
+                            "this compiler embeds no " + missing + " for target '" + target +
                                 "'; rebuild the compiler on that host",
                             {0, 0});
             }
