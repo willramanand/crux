@@ -132,11 +132,21 @@ Json Server::rename(Document& document, const Json& params) {
         affected.insert(site.key);
     }
     std::optional<Span> scope;
-    if (found.kind == SymbolReference::Local && analysis.program &&
-        !analysis.program->units.empty()) {
-        const auto& module = analysis.program->units[0]->module;
+    const Unit* own_unit = nullptr;
+    if (found.kind == SymbolReference::Local && analysis.program) {
+        // The document's own unit (not necessarily units[0], e.g. under a package entry).
+        for (const auto& unit : analysis.program->units) {
+            if (unit->source->path == analysis.source->path) {
+                own_unit = unit.get();
+                break;
+            }
+        }
+    }
+    if (found.kind == SymbolReference::Local) {
+        static const Module none; // unit not found: the whole document is the item
+        const auto& module = own_unit ? own_unit->module : none;
         std::vector<size_t> starts;
-        for (const auto& function : module.functions) {
+        for (const auto& function : module.functions) { // methods `fn T.m` included
             starts.push_back(function.span.start);
         }
         for (const auto& structure : module.structures) {
@@ -144,6 +154,15 @@ Json Server::rename(Document& document, const Json& params) {
         }
         for (const auto& enumeration : module.enumerations) {
             starts.push_back(enumeration.span.start);
+        }
+        for (const auto& constant : module.constants) {
+            starts.push_back(constant.span.start);
+        }
+        for (const auto& alias : module.aliases) {
+            starts.push_back(alias.span.start);
+        }
+        for (const auto& global : module.globals) {
+            starts.push_back(global.span.start);
         }
         std::sort(starts.begin(), starts.end());
         Span item{0, analysis.source->text.size()};

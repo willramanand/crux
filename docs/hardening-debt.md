@@ -22,7 +22,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | rename collision check file-granular (qualified `m::newName` in an affected file refuses); no real scope index | D250, src/lsp/features_rename.cpp | R3c.4
 - [ ] lsp | rename: builtin type names (`i32` ...) not refused; no `changes` fallback when client lacks documentChanges | D250, src/lsp/features_rename.cpp | R3c.4
 - [ ] lsp | rename: edit cap (100001 sites) + outside-folder edit site untested; G8 tidy / G10 not run on features_rename.cpp | src/lsp/features_rename.cpp | R3c.4
-- [ ] lsp | review should: local-scope collision assumes units[0] = document module; only fn/struct/enum starts, impl blocks missed | src/lsp/features_rename.cpp:218-244 | R3c.4
+- [x] lsp | review should: local-scope collision assumes units[0] = document module; only fn/struct/enum starts, impl blocks missed (no `impl` in the language: consts / aliases / globals added) | src/lsp/features_rename.cpp:218-244 | R3c.4
 - [ ] lsp | review should: alias detection needs every SymbolReference.declaration span = exact name bytes (fields, variants, methods, consts?) -> possible wrong edit | src/lsp/features_rename.cpp:146 | R3c.4
 
 ## Borrow engine (lane A)

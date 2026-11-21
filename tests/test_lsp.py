@@ -2492,6 +2492,27 @@ class LspTests(unittest.TestCase):
         self.assertIn('error',self.rename(client,lib,files[lib],'answer',None))   # newName missing
         self.assertEqual(client.stop(),0)
 
+    def test_rename_local_scope_uses_the_documents_own_module(self):
+        # Bug carry R3c.4: the local's item bounds came from units[0] and only fn / struct / enum
+        # starts, so `const LIMIT` after twice() was inside twice's item and its `BASE` use read
+        # as a collision for renaming twice's local `a` to `BASE`.
+        app,library,files=self.packages()
+        helper=app/'src/helper.cx'
+        text=('module helper;\nimport shared::answer as reply;\n\nconst BASE: i32 = 2;\n'
+              'pub fn twice(): i32 {\n    let a = 1;\n    return reply() * 2 + a;\n}\n'
+              'const LIMIT: i32 = BASE;\n'
+              'fn helper(): i32 {\n    let b = 1;\n    return 1 + b + LIMIT;\n}\n')
+        helper.write_text(text)
+        client=self.client(folders=[self.root])
+        client.open(helper,text)
+        self.assertEqual(client.diagnostics(helper)['diagnostics'],[])
+        for name in ('b','BASE'):
+            got=self.edits(self.rename(client,helper,text,'let a',name,delta=4))
+            self.assertEqual(got,{uri_key(uri(helper)):(1,{self.at(helper,text,'let a',delta=4)[1:],
+                                                          self.at(helper,text,'+ a',delta=2)[1:]},{name})})
+        self.refused(self.rename(client,helper,text,'let a','reply',delta=4),"'reply' already names")
+        self.assertEqual(client.stop(),0)
+
     def test_rename_locals_respect_shadowing(self):
         text=('module main;\n\nfn other(): i32 {\n    let y = 2;\n    return y;\n}\n\n'
               'fn main(): i32 {\n    let x = 1;\n    let z = 3;\n    return x + z + other();\n}\n')
