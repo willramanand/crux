@@ -263,27 +263,43 @@ struct LinkMatch {
     size_t end;
 };
 
-// LINK_RE `\[((?:[^\]`]|`[^`]*`)+)\]\(([^)\s]+)\)` anchored at `pos`.
-std::optional<LinkMatch> match_link(std::string_view text, size_t pos) {
-    size_t at = pos + 1;
-    while (at < text.size() && text[at] != ']') {
-        if (text[at] == '`') {
-            size_t close = text.find('`', at + 1);
-            if (close == std::string_view::npos) {
-                return std::nullopt;
+// The two forward scans of LINK_RE, answered for every start in O(1) after one right-to-left pass
+// (a `[` run with no closing `]`, or `[a](bbbb[a](bbbb...` without a `)`, rescanned to the end of
+// the text per `[`: quadratic). `close[i]` = where a label scan starting at `i` ends (first `]`
+// outside a backtick pair; `npos` = none or an unpaired backtick), `stop[i]` = first `)` or
+// space at or after `i`.
+struct LinkScan {
+    std::vector<size_t> close, stop;
+
+    explicit LinkScan(std::string_view text)
+        : close(text.size() + 1, std::string_view::npos),
+          stop(text.size() + 1, std::string_view::npos) {
+        size_t next_tick = std::string_view::npos; // nearest backtick after i
+        for (size_t i = text.size(); i-- > 0;) {
+            const char c = text[i];
+            if (c == ']') {
+                close[i] = i;
+            } else if (c == '`') {
+                close[i] = next_tick == std::string_view::npos ? next_tick : close[next_tick + 1];
+            } else {
+                close[i] = close[i + 1];
             }
-            at = close + 1;
-        } else {
-            ++at;
+            stop[i] = c == ')' || space(c) ? i : stop[i + 1];
+            if (c == '`') {
+                next_tick = i;
+            }
         }
     }
-    if (at == pos + 1 || at + 1 >= text.size() || text[at + 1] != '(') {
+};
+
+// LINK_RE `\[((?:[^\]`]|`[^`]*`)+)\]\(([^)\s]+)\)` anchored at `pos`.
+std::optional<LinkMatch> match_link(std::string_view text, size_t pos, const LinkScan& scan) {
+    const size_t at = scan.close[pos + 1];
+    if (at == std::string_view::npos || at == pos + 1 || at + 1 >= text.size() ||
+        text[at + 1] != '(') {
         return std::nullopt;
     }
-    size_t target = at + 2, stop = target;
-    while (stop < text.size() && text[stop] != ')' && !space(text[stop])) {
-        ++stop;
-    }
+    const size_t target = at + 2, stop = scan.stop[target];
     if (stop == target || stop >= text.size() || text[stop] != ')') {
         return std::nullopt;
     }
@@ -409,6 +425,7 @@ class Converter {
         std::string out;
         std::vector<std::string> held;
         std::string buf;
+        std::optional<LinkScan> scan; // built at the first `[`
         for (size_t pos = 0; pos < text.size();) {
             char c = text[pos];
             if (c == '`') {
@@ -423,7 +440,10 @@ class Converter {
                 pos = end + 1;
                 continue;
             }
-            auto match = c == '[' ? match_link(text, pos) : std::nullopt;
+            if (c == '[' && !scan) {
+                scan.emplace(text);
+            }
+            auto match = c == '[' ? match_link(text, pos, *scan) : std::nullopt;
             if (match) {
                 if (buf.ends_with('!')) {
                     fail(line, "images are not supported");

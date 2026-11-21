@@ -5,6 +5,7 @@
 #include "doc/markdown.hpp"
 #include "lsp_json.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -83,6 +84,22 @@ int main(int argc, char** argv) {
         flat.html.find("<strong>") != std::string::npos) {
         ++failures;
         std::fprintf(stderr, "unclosed emphasis: wrong result\n");
+    }
+    // C nits 1: `[` runs with no `]`, and `[a](bb[a](bb...` with no `)`, rescanned to the end of
+    // the text per `[` (quadratic; ~10 s per 100k on old code, here linear and ms).
+    for (const char* unit : {"[", "[a](bb", "[a]"}) {
+        std::string brackets;
+        for (int i = 0; i < 300000; ++i) {
+            brackets += unit;
+        }
+        const auto start = std::chrono::steady_clock::now();
+        auto result = crux::doc::render_markdown(brackets + "\n");
+        const auto seconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        if (result.error || result.html.find("<a ") != std::string::npos || seconds > 5.0) {
+            ++failures;
+            std::fprintf(stderr, "unclosed link '%s': wrong result or %.1f s\n", unit, seconds);
+        }
     }
     // Crafted names in doc JSON never make a page path that leaves the site directory.
     const std::string crafted =
