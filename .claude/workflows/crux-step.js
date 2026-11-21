@@ -69,7 +69,7 @@ const built = await agent(
   `targeted tests only. ${phaseEnd ? 'PHASE END: run G1 G8 G2 G7 G3 (G4 / G10 only if the plan says) once on the ' +
   'final tip; also work the phase\'s lines in docs/hardening-debt.md that the plan names.' : 'Exit gate ONCE on ' +
   'the final rebased tip: gates.ps1 -Gates G1,G2 + targeted tests. No G8 / G7 / G3 / G4 / G10 unless the plan ' +
-  'names one.'} Late fix -> rerun only what it touches. Each-commit-builds = incremental G1 per commit. Skipped ` +
+  'names one. Before each commit run clang-format -i --style=file on touched C++ files (cheap; tidy stays phase end).'} Late fix -> rerun only what it touches. Each-commit-builds = incremental G1 per commit. Skipped ` +
   `checks / deferred edge cases -> one line each in docs/hardening-debt.md.\n` +
   `TIME BOX (user 2026-11-20): whole step incl. review < 1 h, so builder ~40 min wall. Plan bigger than that -> ` +
   `build the first coherent slice (builds, tested, usable), status done, list the remaining slices in gaps and ` +
