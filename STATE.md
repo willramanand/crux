@@ -16,9 +16,9 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
-**NEXT A:** R4a+ sp6a RefSet wrapper (borrow-sparse.md Notes `### sp6 engine design` slices sp6a-k, D160-D170; baseline build 735f079 in C:\repos\tmp\r4ap\sp6base). User review: D159-D170
-  `### sp5` "Slice 6"; sp6 places may-defs from the slot class). nloops3 sparse-work 14.65 > 4.4 kept (cause + sharing condition in
-  Notes "Slice 5"; debt line; sp6 decides if it blocks the switch). `src/borrow_sparse.hpp`. Base `C:\repos\tmp\r4ap\base\` kept to sp8. Review: D151-D159.
+**NEXT A:** R4a+ sp6b oracle env + borrow_diff --oracle (borrow-sparse.md Notes `### sp6 engine design` slice sp6b).
+  sp6a done (`r4ap-6a-refset`, Notes `### sp6a`: RefSet eager, 53 sites tagged). Baseline 735f079 `C:\repos\tmp\r4ap\sp6base\`
+  (vs it hard 0 per slice); base `C:\repos\tmp\r4ap\base\` kept to sp8. nloops3 14.65 debt to sp6i. User review: D151-D170.
 **NEXT B:** R3d (no section in editor-tooling-r3.md yet -> planner writes `## Steps: R3d` from ROADMAP R3d list + D257
   latency step first). R3c done (branch `r3c-8-phase-end`, 0.3.18, notes `### R3c.8 phase end`, fuzz_lsp + D258); R3b + R3c
   sign-offs pending (ROADMAP). R3c leftovers in hardening-debt.md (fuzz 1 h/host, Win libFuzzer). User review: D227-D258.

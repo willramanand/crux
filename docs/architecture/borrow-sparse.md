@@ -556,7 +556,7 @@ Alternatives (honest call):
 -> region-dense now. Full sparse reuses all of it (regions, queries, share, static defs) -> prefix, not throwaway.
 
 Slices (Opus, check each; "bench" = borrow_bench units under SPARSE=1, 4n/n <= 4.4; diff vs base = fast, hard 0):
-- [ ] sp6a [O] RefSet wrapper, eager only; script tags 53 sites (table in Notes). Check: unit diffs 0 vs 735f079 build
+- [x] sp6a [O] RefSet wrapper, eager only; script tags 53 sites (table in Notes). Check: unit diffs 0 vs 735f079 build
   (`C:\repos\tmp\r4ap\sp6base`), perf gate exact, fast ctest + CROSSCHECK 0 E9000.
 - [ ] sp6b [S] env `CRUX_INTERNAL_BORROW_SPARSE=1` (opt-in, dies sp6j) + DENSE=1; `borrow_diff --oracle`; ctest
   `borrow-diff` (fast; slow label = model slow). Check: harness test oracle 0 diffs + forced-diff env > 0.
@@ -597,3 +597,19 @@ Calls (planner defaults, lead-accepted 2026-11-21; user may overrule):
 - D169 flip: only allowed hard diffs = `budget/*` verdicts by name; `test_borrow_work_budget` :2510 under DENSE=1
   until sp7. Alt: `CRUX_INTERNAL_BORROW_BUDGET` now.
 - D170 restchain measured, not gated, in sp6. Alt: gate it (needs full sparse).
+
+### sp6a (branch `r4ap-6a-refset`)
+- `RefSet` (borrowing.cpp, after `LoanSet`): eager wrapper, holds the LoanSet; no region handle field yet (Regions
+  move out of Shadow at sp6e, the handle comes with them). Accessors = tags: Copy/Join `= == empty clear join`;
+  Def `add def()`; Check `check()`; Message `message()`; shadow bridge `eager()` (dies sp6j). `SparseOps::Refs`
+  stays LoanSet (via `eager()`).
+- Tags by script (`.references` uses, lines of main 26fb563 before the RefSet insert; 53 = 12 + 31 + 9 + 1):
+| tag | sites (line: what) |
+| --- | --- |
+| Copy/Join (12) | 473 unite merge; 839 842 SparseOps::refs (shadow); 1734 require_ready empty; 1897 1898 prune empty / clear; 2030 store empty -> add_borrower; 2239 subslice inherit copy; 2514 move clear; 2991 field write empty -> add_borrower; 3054 copy_source, 3061 copy_hint == (shadow) |
+| Def (31) | 1401 1406 projection `at` strip + add; 1462 1464 embed (field write); 1478 available; 1601 1606 discharge; 1617 1620 borrowed_referent; 1740 1741 retain (1 Held/value sp6e); 2152 2156 place_paths; 2214 2215 2244 subslice; 2260 2262 2265 scrutinee_value reborrow; 2285 2287 2289 borrowed_payload; 2482 Expr::Borrow; 2637 2640 2643 call reborrow permits; 2656 call arg places -> access; 2737 2741 2757 returned_input; 3505 analyse parameter |
+| Check (9) | 1541 verify_return E0204; 1769 active holders; 1777 CLOSE_CHECK holder index; 1785 active deferred args; 1927 CLOSE_CHECK kept dead holder; 2007 2008 store; 2426 match result E0204 arm-local; 2696 defer capture E0902 |
+| Message (1) | 420 certain_reference |
+- Check vs 735f079 Debug build (`C:\repos\tmp\r4ap\sp6base\`, `cruxc.exe` + `crux.exe`): borrow_diff fast 411 programs /
+  2170 bodies, hard 0 soft 0, units differ 0; forward-work counters (LIVENESS_WORK, 32 shape programs n = 15 / 60,
+  68 lines) 0 diffs; perf gate (G7) exact; fast ctest + CROSSCHECK=1 0 E9000.
