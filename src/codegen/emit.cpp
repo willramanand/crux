@@ -3,6 +3,9 @@
 #include "codegen/llvm_api.hpp"
 #include "crash.hpp"
 
+#include <iterator>
+#include <mutex>
+#include <string>
 #include <string_view>
 
 namespace crux {
@@ -46,6 +49,18 @@ bool initialize_target(const LlvmApi& api, std::string_view triple) {
 
 bool initialize_llvm_target(std::string_view triple) {
     return initialize_target(llvm_api(), triple);
+}
+void initialize_fuzzer_coverage() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        // clang -fsanitize=fuzzer: edge coverage, inline 8-bit counters, PC table, trace-cmp
+        // (SanitizerCoverage.cpp cl::opts; debug-sanitizers.md audit "Sanitizer runtimes").
+        static const char* const arguments[] = {
+            "cruxc", "-sanitizer-coverage-level=3", "-sanitizer-coverage-inline-8bit-counters",
+            "-sanitizer-coverage-pc-table", "-sanitizer-coverage-trace-compares"};
+        llvm_api().LLVMParseCommandLineOptions(static_cast<int>(std::size(arguments)), arguments,
+                                               nullptr);
+    });
 }
 EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
     const LlvmApi& api = llvm_api();
@@ -92,11 +107,16 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
         api.LLVMPassBuilderOptionsSetLoopInterleaving(pass_options.handle, 1);
         api.LLVMPassBuilderOptionsSetLoopUnrolling(pass_options.handle, 1);
     }
-    const char* const pipeline = options.address_sanitizer
-                                     ? (options.optimize ? "default<O2>,asan" : "default<O0>,asan")
-                                     : (options.optimize ? "default<O2>" : "default<O0>");
+    // H1.5 (D81): sanitizer passes after default<Ox> (clang's OptimizerLast slot), sancov first.
+    std::string pipeline = options.optimize ? "default<O2>" : "default<O0>";
+    if (options.fuzzer_coverage) {
+        pipeline += ",sancov-module";
+    }
+    if (options.address_sanitizer) {
+        pipeline += ",asan";
+    }
     if (LLVMErrorRef error =
-            api.LLVMRunPasses(module, pipeline, machine.handle, pass_options.handle)) {
+            api.LLVMRunPasses(module, pipeline.c_str(), machine.handle, pass_options.handle)) {
         char* text = api.LLVMGetErrorMessage(error);
         result.error = text ? text : "LLVM pass pipeline failed";
         if (text) {

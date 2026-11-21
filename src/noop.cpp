@@ -287,13 +287,27 @@ std::optional<std::string> sanitizer_set(std::string_view spelling) {
 }
 
 std::vector<std::string> buildable_sanitizers(const TargetDescription& target) {
-    static const char* const asan_link[] = {CRUX_LINK_ASAN_ARGUMENTS nullptr};
+    static const char* const address[] = {CRUX_LINK_ASAN_ARGUMENTS nullptr};
+    static const char* const fuzzer[] = {CRUX_LINK_FUZZER_ARGUMENTS nullptr};
+    static const char* const both[] = {CRUX_LINK_ASAN_FUZZER_ARGUMENTS nullptr};
     const std::string_view os = target.os;
-    // The ASan link line is the host's: a target this host cannot build natively has none.
-    const bool address =
-        asan_link[0] != nullptr && native_target_available(target) &&
-        ((os == "windows" && !std::string_view(CRUX_ASAN_DLL).empty()) || os == "linux");
-    return address ? std::vector<std::string>{"address"} : std::vector<std::string>{};
+    // The link lines are the host's: a target this host cannot build natively has none.
+    // Windows ASan sets also need the runtime DLL (D510); Linux links static runtimes (D512).
+    std::vector<std::string> sets;
+    if (!native_target_available(target) || (os != "windows" && os != "linux")) {
+        return sets;
+    }
+    const bool dll = os != "windows" || !std::string_view(CRUX_ASAN_DLL).empty();
+    if (address[0] != nullptr && dll) {
+        sets.emplace_back("address");
+    }
+    if (fuzzer[0] != nullptr) {
+        sets.emplace_back("fuzzer");
+    }
+    if (both[0] != nullptr && dll) {
+        sets.emplace_back("address,fuzzer");
+    }
+    return sets;
 }
 
 std::string sanitizers_json(const TargetDescription& target) {

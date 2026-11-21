@@ -132,6 +132,13 @@ void TextSink::entry_point(const Callee& main) {
     }
     code << "}\n";
 }
+void TextSink::fuzz_entry_point(const Callee& target) {
+    const auto view = target.params[0].text();
+    code << "define i32 @LLVMFuzzerTestOneInput(ptr %data, i64 %size) {\nentry:\n  %view.0 = "
+         << "insertvalue " << view << " poison, ptr %data, 0\n  %view = insertvalue " << view
+         << " %view.0, i64 %size, 1\n  call void " << function_name(target.name) << "(" << view
+         << " %view)\n  ret i32 0\n}\n";
+}
 
 void TextSink::define(const std::string& linkage, const Callee& callee,
                       const std::vector<Parameter>& parameters, const Attributes& attributes) {

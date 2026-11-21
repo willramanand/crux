@@ -187,6 +187,16 @@ endfunction()
 set(CRUX_ASAN_DLL "")
 set(CRUX_HOST_SANITIZERS "")
 crux_capture_sanitizer(address CRUX_LINK_ASAN_ARGUMENTS_CXX)
+if(WIN32)
+  # D516: on COFF the SanitizerCoverage section bounds (`__start___sancov_cntrs`, ...) come from
+  # the ASan / UBSan runtime thunks, not libFuzzer: plain `-fsanitize=fuzzer` does not link
+  # (clang's driver line fails the same way). Windows fuzzes with address,fuzzer only.
+  set(CRUX_LINK_FUZZER_ARGUMENTS_CXX "")
+  message(STATUS "Link capture: --sanitize=fuzzer off on Windows (use address,fuzzer)")
+else()
+  crux_capture_sanitizer(fuzzer CRUX_LINK_FUZZER_ARGUMENTS_CXX)
+endif()
+crux_capture_sanitizer("address,fuzzer" CRUX_LINK_ASAN_FUZZER_ARGUMENTS_CXX)
 if(NOT EXISTS "${CRUX_LINKER}")
   message(FATAL_ERROR "link capture: linker ${CRUX_LINKER} does not exist")
 endif()

@@ -703,6 +703,30 @@ void LlvmSink::entry_point(const lowering::Callee& main) {
                                       returns_status ? local_name("%status") : "");
     api.LLVMBuildRet(builder, returns_status ? status : api.LLVMConstInt(i32, 0, 0));
 }
+void LlvmSink::fuzz_entry_point(const lowering::Callee& target) {
+    if (di) {
+        di_scopes.clear();
+        api.LLVMSetCurrentDebugLocation2(builder, nullptr);
+    }
+    auto* i32 = api.LLVMIntTypeInContext(context, 32);
+    LLVMTypeRef params[] = {api.LLVMPointerTypeInContext(context, 0),
+                            api.LLVMIntTypeInContext(context, 64)};
+    auto* shim = api.LLVMAddFunction(module, "LLVMFuzzerTestOneInput",
+                                     api.LLVMFunctionType(i32, params, 2, 0));
+    api.LLVMPositionBuilderAtEnd(builder,
+                                 api.LLVMAppendBasicBlockInContext(context, shim, "entry"));
+    // As for `main`: an artificial subprogram keeps the call located when the target inlines.
+    artificial_subprogram(shim, "LLVMFuzzerTestOneInput");
+    auto* callee = function(target);
+    // The Slice<u8> view `{ ptr, i64 }` from libFuzzer's (data, size).
+    auto* view = api.LLVMBuildInsertValue(builder, api.LLVMGetPoison(type(target.params[0])),
+                                          api.LLVMGetParam(shim, 0), 0, local_name("%view.0"));
+    view =
+        api.LLVMBuildInsertValue(builder, view, api.LLVMGetParam(shim, 1), 1, local_name("%view"));
+    LLVMValueRef args[] = {view};
+    api.LLVMBuildCall2(builder, api.LLVMGlobalGetValueType(callee), callee, args, 1, "");
+    api.LLVMBuildRet(builder, api.LLVMConstInt(i32, 0, 0));
+}
 
 void LlvmSink::define(const std::string& linkage, const lowering::Callee& callee,
                       const std::vector<lowering::Parameter>& parameter_list,

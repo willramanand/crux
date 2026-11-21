@@ -283,6 +283,9 @@ class ModuleBuilder {
     // `define i32 @main()` calling `main`, which takes nothing and returns void or i32 (a void
     // main exits with status 0).
     void entry_point(const Callee& main);
+    // H1.5 slice 5d (D83): `LLVMFuzzerTestOneInput` calling `target`, which takes one Slice<u8>
+    // view (ptr, i64) and returns void.
+    void fuzz_entry_point(const Callee& target);
     // Appends `name = <linkage> T init` to the globals; the address of the new global.
     Addr global(const std::string& name, const std::string& linkage, IrType type, const Init& init);
     // Registers `body` (a literal struct) as the body of `named` and declares

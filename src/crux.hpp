@@ -1110,6 +1110,9 @@ struct LoweringOptions {
     // H1.5 (D81): `--sanitize=address`: `sanitize_address` on every defined Crux function (the
     // emit pipeline adds the `asan` pass). Off = no call at all, IR byte-identical.
     bool address_sanitizer = false;
+    // H1.5 slice 5d (D83): link name of the `fn(data: Slice<u8>)` fuzz target; set, the entry CGU
+    // defines `LLVMFuzzerTestOneInput` calling it instead of `main` (libFuzzer brings its own).
+    std::string fuzz_target = {};
 };
 // `path` with the last `remap` prefix that matches on a component boundary replaced (or
 // unchanged). Windows: `/` and `\` equal, ASCII case-insensitive.

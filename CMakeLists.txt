@@ -434,6 +434,10 @@ if(BUILD_TESTING)
   add_test(NAME sanitize-address COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sanitizers.py"
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-sanitize-address" "${CRUX_BAKED_SYMBOLIZER}")
   set_tests_properties(sanitize-address PROPERTIES LABELS fast TIMEOUT 300)
+  # H1.5 slice 5d: fuzzer sets (D81 sancov, D83 shim, D516 target key; libFuzzer runs N).
+  add_test(NAME sanitize-fuzzer COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fuzzer.py"
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-sanitize-fuzzer")
+  set_tests_properties(sanitize-fuzzer PROPERTIES LABELS fast TIMEOUT 300)
   add_test(NAME debug-info-${CRUX_EXT_DEBUGGER} COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_debugger.py"
     "$<TARGET_FILE:cruxc>" "${CRUX_DEBUG_LLVM_BIN}" "${CMAKE_CURRENT_BINARY_DIR}/test-debug-ext" ${CRUX_EXT_DEBUGGER} "${CRUX_EXT_DEBUGGER_PATH}")
   set_tests_properties(debug-info-${CRUX_EXT_DEBUGGER} PROPERTIES LABELS debugger-ext TIMEOUT 300)

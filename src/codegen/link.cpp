@@ -109,10 +109,16 @@ std::string response_file_argument(std::string_view argument) {
     return quoted;
 }
 
-std::vector<std::string> asan_link_arguments() {
-    static const char* const captured[] = {CRUX_LINK_ASAN_ARGUMENTS nullptr};
+std::vector<std::string> sanitizer_link_arguments(std::string_view set) {
+    static const char* const address[] = {CRUX_LINK_ASAN_ARGUMENTS nullptr};
+    static const char* const fuzzer[] = {CRUX_LINK_FUZZER_ARGUMENTS nullptr};
+    static const char* const both[] = {CRUX_LINK_ASAN_FUZZER_ARGUMENTS nullptr};
+    const char* const* captured = set == "address"          ? address
+                                  : set == "fuzzer"         ? fuzzer
+                                  : set == "address,fuzzer" ? both
+                                                            : nullptr;
     std::vector<std::string> arguments;
-    for (const auto* const* at = captured; *at; ++at) {
+    for (const auto* const* at = captured; at && *at; ++at) {
         arguments.emplace_back(*at);
     }
     return arguments;

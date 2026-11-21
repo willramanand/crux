@@ -22,8 +22,9 @@ std::vector<std::string> link_command(const std::vector<std::string>& objects,
                                       const std::filesystem::path& output,
                                       const std::filesystem::path& response_file,
                                       const std::vector<std::string>& extra = {});
-// H1.5 (D82): the link arguments `--sanitize=address` appends (empty: no ASan on this host).
-std::vector<std::string> asan_link_arguments();
+// H1.5 (D82): the link arguments `--sanitize=<set>` appends (`address`, `fuzzer`,
+// `address,fuzzer`; empty: that set's runtime was not captured on this host).
+std::vector<std::string> sanitizer_link_arguments(std::string_view set);
 // H1.5 (D510): the configured ASan runtime DLL (absolute; empty off Windows / without ASan).
 std::filesystem::path asan_runtime_dll();
 // 30000 (headroom under Windows' 32767); test-only CRUX_INTERNAL_LINK_RSP_THRESHOLD=N

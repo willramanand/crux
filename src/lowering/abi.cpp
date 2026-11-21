@@ -250,6 +250,11 @@ void Backend::finish_return() {
     }
 }
 void Backend::emit_entry_point() {
+    if (!options.fuzz_target.empty()) {
+        // H1.5 slice 5d (D83): libFuzzer brings `main`; the entry CGU defines its callback.
+        module.fuzz_entry_point(module.callee(options.fuzz_target));
+        return;
+    }
     for (const auto& f : program.units[0]->module.functions) {
         if (f.name == "main") {
             module.entry_point(module.callee(f.link_name));

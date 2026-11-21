@@ -18,6 +18,9 @@ struct EmitOptions {
     bool verify_after_passes = false;
     // H1.5 (D81): append the `asan` module pass after default<Ox> (clang's OptimizerLast slot).
     bool address_sanitizer = false;
+    // H1.5 slice 5d (D81): append `sancov-module` (before `asan`, clang's order); its options
+    // come from initialize_fuzzer_coverage().
+    bool fuzzer_coverage = false;
 };
 struct EmitResult {
     std::string object, error; // error non-empty -> object empty
@@ -32,6 +35,9 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options);
 // CGU pool starts (P1c 13), so workers only read LLVM's target registry.
 // Throws std::runtime_error only when the LLVM library cannot be loaded (llvm_api()).
 bool initialize_llvm_target(std::string_view triple);
+// H1.5 slice 5d (D81): sets clang's `-fsanitize=fuzzer` SanitizerCoverage cl::opts (edge level,
+// inline 8-bit counters, PC table, trace-cmp) once per process; main thread, before the pool.
+void initialize_fuzzer_coverage();
 struct LlvmApi;
 // RAII (D24): routes LLVM fatal errors (report_fatal_error) to crash_fatal_error (crash.hpp) for
 // its lifetime, then restores LLVM's default handler.

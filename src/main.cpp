@@ -59,7 +59,8 @@ void help() {
                  "  cruxc run FILE.cx [--release]\n"
                  "  cruxc build|run FILE.cx [--debug=none|lines|full] "
                  "[--remap-path-prefix=FROM=TO]...\n"
-                 "  cruxc build|run FILE.cx [--sanitize=address]\n"
+                 "  cruxc build|run FILE.cx [--sanitize=address|fuzzer|address,fuzzer] "
+                 "[--fuzz-target=FN]\n"
                  "  cruxc capabilities [--format json]\n"
                  "Options: --module-root DIRECTORY or --source-plan INPUTS.toml, --cache-root "
                  "DIRECTORY, --target "
@@ -252,6 +253,23 @@ struct LlvmBuffer {
     const LlvmApi& api;
     LLVMMemoryBufferRef buffer;
 };
+// H1.5 slice 5d (D83, D516): the `--fuzz-target=<fn>` function: `fn <fn>(data: Slice<u8>)` in the
+// root module, returning nothing; nullptr when there is none.
+const Function* fuzz_target_function(const Program& program, std::string_view name) {
+    for (const auto& f : program.units[0]->module.functions) {
+        if (f.name != name) {
+            continue;
+        }
+        const bool takes_bytes = f.parameters.size() == 1 && f.parameters[0].type.slice() &&
+                                 f.parameters[0].type.form == Type::SharedReference &&
+                                 f.parameters[0].type.element->element &&
+                                 f.parameters[0].type.element->element->form == Type::Named &&
+                                 f.parameters[0].type.element->element->name == "u8";
+        return takes_bytes && f.result.form == Type::Named && f.result.name == "void" ? &f
+                                                                                      : nullptr;
+    }
+    return nullptr;
+}
 // Takes an LLVM-allocated message (LLVMDisposeMessage).
 std::string take_llvm_message(const LlvmApi& api, char* message) {
     std::string text = message ? message : "no diagnostic";
@@ -320,8 +338,8 @@ static int run_compiler(int argc, char** argv) {
     // -j: codegen worker threads (D37); 0 = default_workers (one per hardware thread).
     size_t jobs = 0;
     auto debug_level = LoweringOptions::Debug::None;
-    // H1.5: `--sanitize=` set (empty = off).
-    std::string sanitize;
+    // H1.5: `--sanitize=` set (empty = off); slice 5d: `--fuzz-target=` (fuzzer sets only).
+    std::string sanitize, fuzz_target;
     std::vector<std::pair<std::string, std::string>> remap;
     // Detect JSON preference even if an earlier argument is invalid.
     for (int i = 2; i + 1 < argc; ++i) {
@@ -382,6 +400,11 @@ static int run_compiler(int argc, char** argv) {
                                 {0, 0});
                 }
                 sanitize = *set;
+            } else if (arg.starts_with("--fuzz-target=")) {
+                fuzz_target = arg.substr(14);
+                if (fuzz_target.empty()) {
+                    source.fail("E0005", "--fuzz-target takes a function name", {0, 0});
+                }
             } else if (arg.starts_with("--remap-path-prefix=")) {
                 const auto pair = arg.substr(20);
                 const auto split = pair.find('=');
@@ -511,18 +534,30 @@ static int run_compiler(int argc, char** argv) {
         if (sanitize == "thread") {
             source.fail("E0816", "--sanitize=thread is not supported for Crux programs", {0, 0});
         }
-        if (sanitize.find("fuzzer") != std::string::npos) {
-            source.fail("E0816", "--sanitize=" + sanitize + " is not built yet (H1.5 slice 5d)",
+        // H1.5 slice 5d (D516): a fuzzer build needs its target; only a fuzzer build takes one.
+        const bool fuzzer = sanitize.find("fuzzer") != std::string::npos;
+        if (fuzzer != !fuzz_target.empty()) {
+            source.fail("E0005",
+                        fuzzer ? "--sanitize=" + sanitize + " needs --fuzz-target=FN"
+                               : std::string("--fuzz-target needs --sanitize=fuzzer or "
+                                             "--sanitize=address,fuzzer"),
                         {0, 0});
         }
-        const bool address_sanitizer = sanitize == "address";
+        const bool address_sanitizer = sanitize.find("address") != std::string::npos;
         // Windows links the ASan DLL (D510); Linux links the static runtime (slice 5b, D512).
-        if (address_sanitizer && buildable_sanitizers(*selected).empty()) {
-            source.fail("E0816",
-                        "--sanitize=address is not available for target '" + target +
-                            "' on this compiler",
-                        {0, 0});
+        if (!sanitize.empty()) {
+            const auto buildable = buildable_sanitizers(*selected);
+            if (std::find(buildable.begin(), buildable.end(), sanitize) == buildable.end()) {
+                source.fail("E0816",
+                            "--sanitize=" + sanitize + " is not available for target '" + target +
+                                "' on this compiler",
+                            {0, 0});
+            }
         }
+        // The set as it enters keys, slot, link identity and the no-op context (D509): a fuzzer
+        // build's shim calls its target, so the target is part of it (D516).
+        const std::string sanitize_key =
+            fuzz_target.empty() ? sanitize : sanitize + " target=" + fuzz_target;
         std::string_view runtime_bytes;
         if (command != "check") {
             runtime_bytes = embedded_runtime(selected->llvm_triple, release, trace_resources,
@@ -586,11 +621,11 @@ static int run_compiler(int argc, char** argv) {
                             runtime_context + "\ndebug=" + debug_name;
             if (!sanitize.empty()) {
                 // H1.5 (D509): the ASan link arguments + runtime DLL shape the executable.
-                link_identity += "\nsanitize=" + sanitize + "\n" + asan_runtime_dll().string();
+                link_identity += "\nsanitize=" + sanitize_key + "\n" + asan_runtime_dll().string();
             }
         }
         const auto slot_for = [&](const fs::path& destination) {
-            return cache_slot(source.path, destination, release, trace_resources, sanitize);
+            return cache_slot(source.path, destination, release, trace_resources, sanitize_key);
         };
         std::optional<FileLock> output_lock;
         std::optional<Digest> secret_value;
@@ -609,7 +644,7 @@ static int run_compiler(int argc, char** argv) {
         request.trace = trace_resources;
         request.debug = debug_name;
         request.remap = remap_text;
-        request.sanitize = sanitize;
+        request.sanitize = sanitize_key;
         request.jobs = jobs;
         request.borrow_work_scale = borrow_work_scale();
         const auto request_slot = slot_for(request.requested_output);
@@ -825,6 +860,13 @@ static int run_compiler(int argc, char** argv) {
         if (linker_missing) {
             source.fail("E9000", "configured linker is missing; reconfigure the compiler", {0, 0});
         }
+        if (fuzzer && !fuzz_target_function(program, fuzz_target)) {
+            // D83: the shim passes libFuzzer's bytes as one shared view and ignores no result.
+            source.fail("E0005",
+                        "--fuzz-target names no `fn " + fuzz_target +
+                            "(data: Slice<u8>)` in the root module",
+                        {0, 0});
+        }
         // Concurrency protocol: every build writing `output` holds that output's lock while it
         // validates, builds and publishes, so its per-output cache directories are never shared
         // with a concurrent writer. The output lock lives beside the output, not under the cache
@@ -873,7 +915,7 @@ static int run_compiler(int argc, char** argv) {
             keys = cgu_keys(secret,
                             {compiler_identity, llvm_identity, target_description_json(*selected),
                              triple, release, trace_resources, emit_llvm, debug_name, remap_text,
-                             sanitize},
+                             sanitize_key},
                             program, cgus, &timings.counters.bytes_hashed);
             if (use_store) {
                 manifest = read_manifest(secret, manifest_file, manifest_read_entries(cgu_count));
@@ -928,14 +970,16 @@ static int run_compiler(int argc, char** argv) {
             // are published together, so a failed link leaves no partial PDB and the published
             // executable never names a stale one.
             const RemoveOnExit staged_pdb(fs::path(staged_output.path).replace_extension(".pdb"));
-            const LoweringOptions lowering_options{trace_resources,
-                                                   fault == IrFault::Type,
-                                                   fault == IrFault::Width,
-                                                   fault == IrFault::Verify,
-                                                   llvm_fatal_fault(fault),
-                                                   debug_level,
-                                                   remap,
-                                                   address_sanitizer};
+            const LoweringOptions lowering_options{
+                trace_resources,
+                fault == IrFault::Type,
+                fault == IrFault::Width,
+                fault == IrFault::Verify,
+                llvm_fatal_fault(fault),
+                debug_level,
+                remap,
+                address_sanitizer,
+                fuzzer ? fuzz_target_function(program, fuzz_target)->link_name : std::string()};
             const bool check_sinks_enabled =
                 environment_value("CRUX_INTERNAL_SINK_CHECK") == std::optional<std::string>("1");
             // A module LLVM rejects is a compiler bug (E9000): reported with a bounded excerpt,
@@ -999,6 +1043,10 @@ static int run_compiler(int argc, char** argv) {
                 // on the thread count.
                 settle_lowering_memos(program);
                 initialize_llvm_target(triple);
+                if (fuzzer) {
+                    // D81: the `sancov-module` options are process-global cl::opts.
+                    initialize_fuzzer_coverage();
+                }
             }
             // Test-only: CRUX_INTERNAL_IR_FAULT_CGU=k moves the llvm-fatal / llvm-crash /
             // llvm-abort fault into CGU k (an index past the last injects nothing). Default:
@@ -1119,8 +1167,9 @@ static int run_compiler(int argc, char** argv) {
                 if (fault == IrFault::LlvmAbort && cgu == crash_cgu) {
                     abort_for_test();
                 }
-                const auto emitted = emit_object(
-                    built->module, {triple, release, true, check_sinks_enabled, address_sanitizer});
+                const auto emitted =
+                    emit_object(built->module, {triple, release, true, check_sinks_enabled,
+                                                address_sanitizer, fuzzer});
                 if (emitted.error.empty()) {
                     write_file(staging.path / object_name(cgu), emitted.object);
                     outcome.digest = product_digest(secret, emitted.object);
@@ -1228,10 +1277,10 @@ static int run_compiler(int argc, char** argv) {
                 link_extra = {"/DEBUG:GHASH", "/PDB:" + staged_pdb.path.string(),
                               "/PDBALTPATH:" + pdb_name.string(), "/NATVIS:" + natvis.string()};
             }
-            if (address_sanitizer) {
-                // H1.5 (D82): the ASan runtime import lib + thunk the driver would add.
-                const auto asan = asan_link_arguments();
-                link_extra.insert(link_extra.end(), asan.begin(), asan.end());
+            if (!sanitize.empty()) {
+                // H1.5 (D82): the runtime libs the driver's -fsanitize=<set> line would add.
+                const auto extra = sanitizer_link_arguments(sanitize);
+                link_extra.insert(link_extra.end(), extra.begin(), extra.end());
             }
             const auto link_args = link_command(link_inputs, staged_output.path,
                                                 staging.path / "link.rsp", link_extra);

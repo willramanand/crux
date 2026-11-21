@@ -13,6 +13,9 @@
 #define CRUX_LINK_ARGUMENTS @CRUX_LINK_ARGUMENTS_CXX@
 // H1.5 (D82): what the driver's -fsanitize=address line adds (empty: no ASan on this host).
 #define CRUX_LINK_ASAN_ARGUMENTS @CRUX_LINK_ASAN_ARGUMENTS_CXX@
+// H1.5 slice 5d (D82, D516): the -fsanitize=fuzzer / -fsanitize=address,fuzzer lines' additions.
+#define CRUX_LINK_FUZZER_ARGUMENTS @CRUX_LINK_FUZZER_ARGUMENTS_CXX@
+#define CRUX_LINK_ASAN_FUZZER_ARGUMENTS @CRUX_LINK_ASAN_FUZZER_ARGUMENTS_CXX@
 // clang-format on
 // H1.5 (D510): absolute path of the ASan runtime DLL copied beside a sanitized exe; "" if none.
 #define CRUX_ASAN_DLL R"(@CRUX_ASAN_DLL@)"

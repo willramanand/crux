@@ -178,5 +178,7 @@ CRUX_LLVM_FN(LLVMDIBuilderGetOrCreateSubrange)
 // H1.5 ASan (D81): `sanitize_address` on every defined function.
 CRUX_LLVM_FN(LLVMGetFirstFunction)
 CRUX_LLVM_FN(LLVMGetNextFunction)
+// H1.5 slice 5d (D81): sancov-module reads only cl::opts (set once per process).
+CRUX_LLVM_FN(LLVMParseCommandLineOptions)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT
