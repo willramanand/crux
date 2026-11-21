@@ -531,6 +531,8 @@ if(BUILD_TESTING)
       Crux_Editor_Tooling_Requirements.md Crux_Std_Imports_Amendment.md Crux_Target_Platform_Requirements.md
       Crux_Arrays_Text_Amendment.md)
   set_tests_properties(doc-spec-rules PROPERTIES LABELS fast)
+  add_test(NAME doc-spec-rules-selftest COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/spec_rules.py" --selftest)
+  set_tests_properties(doc-spec-rules-selftest PROPERTIES LABELS fast)
   # `crux explain` + the generated diagnostic index (src/diagnostic_index.inc) in sync with manual chapter 13 (D263).
   add_test(NAME diagnostic-index COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_explain.py" "$<TARGET_FILE:crux>")
   set_tests_properties(diagnostic-index PROPERTIES LABELS fast)

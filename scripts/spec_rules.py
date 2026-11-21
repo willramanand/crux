@@ -10,8 +10,12 @@ Modes (python -I scripts/spec_rules.py ...):
   --diff MAP [--spec SPEC] [--sources NAME...] [--links LINKS]
                                  every rule of the named sources in MAP (default: all but the spec itself)
                                  must hit SPEC: by text (most of its words + code spans inside one spec rule
-                                 or one spec subsection) or by an entry in LINKS ({"<source id>": "§n.k" or
-                                 "superseded by §n.k: why"}). Prints unmapped ids; exit 1 if any.
+                                 or one spec subsection) or by an entry in LINKS ({"<source id>":
+                                 "§n.k PREFIX: why"} or "superseded by §n.k PREFIX: why"; PREFIX = start of
+                                 a heading / rule in spec section n, k informational). A rule with no
+                                 content words and no code spans is never text-matched (needs a link).
+                                 Prints unmapped ids; exit 1 if any.
+  --selftest                     matcher guard checks (vacuous rule, code word boundary, link forms)
 Defaults: SPEC = docs/Crux_Language_Spec.md, LINKS = docs/archive/spec/rule-links.json.
 """
 import json
@@ -121,12 +125,21 @@ def spec_units(spec_path):
     return [(uid, tokens(body), body) for uid, body in units], text
 
 
+def vacuous(rule):
+    """No content words and no code spans: a text match would be meaningless -> needs a link."""
+    if rule["kind"] == "code":
+        return False
+    words, spans = tokens(rule["text"])
+    return not words and not spans
+
+
 def hit(rule, units, spec_text):
     if rule["kind"] == "code":
-        return next((uid for uid, _, body in units if rule["text"] in body), None)
+        code = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(rule["text"]) + r"(?![A-Za-z0-9_])")
+        return next((uid for uid, _, body in units if code.search(body)), None)
+    if vacuous(rule):
+        return None
     words, spans = tokens(rule["text"])
-    if not words and not spans:
-        return next((uid for uid, _, _ in units), None)
     best, best_score = None, 0.0
     for uid, (unit_words, _), body in units:
         word_score = len(words & unit_words) / len(words) if words else 1.0
@@ -137,7 +150,7 @@ def hit(rule, units, spec_text):
     return best if best_score >= THRESHOLD else None
 
 
-LINK = re.compile(r"^§(\d+)\.\d+\s+(.+?)(?::\s|$)")
+LINK = re.compile(r"^(?:superseded by )?§(\d+)\.\d+\s+(.+?)(?::\s|$)")
 
 
 def link_resolves(target, spec_rules):
@@ -174,7 +187,9 @@ def diff(map_path, spec_path, sources, links_path):
             if source_id in links:
                 linked += 1
                 continue
-            if hit(rule, units, spec_text) is None:
+            if vacuous(rule):
+                unmapped.append(f"{source_id} [{rule['kind']}, needs-link] {rule['text'][:110]}")
+            elif hit(rule, units, spec_text) is None:
                 unmapped.append(f"{source_id} [{rule['kind']}] {rule['text'][:110]}")
     for line in unmapped:
         print("unmapped:", line)
@@ -182,9 +197,32 @@ def diff(map_path, spec_path, sources, links_path):
     return 1 if unmapped else 0
 
 
+def selftest():
+    """Matcher guards: vacuous rules never auto-map, codes match on word boundaries, both link forms parse."""
+    units = [("§1.1", tokens("Diagnostic E00012 and other text"), "Diagnostic E00012 and other text"),
+             ("§1.2", tokens("E0002 is here"), "E0002 is here")]
+    spec_rules = [{"id": "§3.4", "kind": "heading", "text": "Interfaces and impl blocks"}]
+    checks = [
+        ("vacuous heading needs a link", vacuous({"kind": "heading", "text": "1. A"})),
+        ("vacuous heading not text-matched", hit({"kind": "heading", "text": "1. A"}, units, "") is None),
+        ("E0001 does not match inside E00012", hit({"kind": "code", "text": "E0001"}, units, "") is None),
+        ("E0002 matches whole code", hit({"kind": "code", "text": "E0002"}, units, "") == "§1.2"),
+        ("plain link resolves", link_resolves("§3.9 Interfaces: why", spec_rules)),
+        ("superseded link resolves", link_resolves("superseded by §3.1 Interfaces and: why", spec_rules)),
+        ("wrong section link fails", not link_resolves("§4.1 Interfaces: why", spec_rules)),
+    ]
+    failed = [name for name, ok in checks if not ok]
+    for name in failed:
+        print("selftest FAIL:", name)
+    print(f"spec_rules selftest: {len(checks) - len(failed)}/{len(checks)} pass")
+    return 1 if failed else 0
+
+
 def main(argv):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    if argv and argv[0] == "--selftest":
+        return selftest()
     if argv and argv[0] == "map":
         files, out = [], None
         rest = iter(argv[1:])
