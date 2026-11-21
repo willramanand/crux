@@ -171,6 +171,10 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
         ctest, G2 untracked-file check); E0311 walk-up indent rule; manual event path rule; index-skip
         warning; Type.method receiver hint + refresh test; no manual cache without watchers. Hints
         range walk via index dropped (time box, debt line open)
+        [x] T1.16h (C batch 14, D364-D370): batch 13 review nits (manual path case, outside-roots
+        index warning, manual lookup TTL); hints range index + work bound; token cut notice once
+        per version; multibyte token test; seeded delta == full oracle; import prefixes, receiver
+        type, builtin defaultLibrary tokens; benchmark_project --debug=none
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
       (frontend time reported, its target moves to P2)
 - Moved out (user 2026-11-18 reorder): old P1d borrow-checker scaling -> R4 CFG worklist; old P1d frontend

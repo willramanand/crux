@@ -425,7 +425,24 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
 362. D362 (C batch 13): parameter hints skip the receiver only for `value.method(...)`;
      `Type.method(value, ...)` (identifier before the dot = the method's type) labels `self` too.
 363. D363 (C batch 13): a client without watched files gets no manual link cache: the lookup runs
-     per use (a few stats per publish) instead of an mtime check.
+     per use (a few stats per publish) instead of an mtime check. Superseded by D366.
+364. D364 (C batch 14): the manual chapter event rule compares `docs` / `manual` /
+     `13-diagnostics.md` ignoring ASCII case on every host (a Windows client may send `Docs\Manual`).
+365. D365 (C batch 14): a file under a manifest directory but outside its packages' source roots (or
+     under a manifest whose graph fails) also gets the `workspace-index` warning (own message,
+     range 0:0) beside its `project-context` note; ProjectContext / Analysis `outside_roots`.
+366. D366 (C batch 14): without watchers a manual lookup entry lives 2 s (hover moves reuse it; a
+     manual created later links on a publish after that); `crux/stats` `manual_lookups`.
+367. D367 (C batch 14): inlay hints use a per-analysis HintIndex (text scan, own-file references
+     by end, call spans [callee end, arguments end]); a range visits references ending inside it +
+     calls whose arguments reach into it; `crux/stats` `hint_references`.
+368. D368 (C batch 14): a semantic token cut counts per request but announces once per document
+     version (`Document::tokens_cut_noted`).
+369. D369 (C batch 14): semantic tokens add import module prefixes (namespace), the receiver type
+     of `fn T.m` (resolved like a type path) and builtin type names in type paths (`type` +
+     `defaultLibrary`). Field-use `public` still open. Alt: builtins left to the grammar.
+370. D370 (C batch 14): benchmark_project.py pins `--debug=none` for a crux whose help lists
+     `--debug[=` (as D506); other scripts' `build` callers are cruxc (default none) or pinned.
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,

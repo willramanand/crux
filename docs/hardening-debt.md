@@ -54,7 +54,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] debug | D507 Windows `--debug=full` rebuild not byte-identical (staged pid-unique exe / PDB names in the PDB env block -> GUID): deterministic staged names under the output lock + a repro test | src/main.cpp staged_output / staged_pdb | H1.4b
 - [ ] debug | H1.4 A/B Windows only: Linux WSL ext4 none vs full rows + D288 type-units on/off unmeasured | scripts/benchmark_builds.py --debug | H1.4b (-> H1.7 G4)
 - [ ] debug | no perf-gate counter row at debug full (counters pinned none, D506) | scripts/perf_gate.py | H1.4b
-- [ ] debug | benchmark_project.py (+ other `crux build` callers outside perf_gate / incremental_fuzz / benchmark_builds) now build dev at full (D298) | scripts/benchmark_project.py:71 | H1.4b
+- [x] debug | benchmark_project.py (+ other `crux build` callers outside perf_gate / incremental_fuzz / benchmark_builds) now build dev at full (D298) (done C batch 14, D370: pinned --debug=none; others are cruxc) | scripts/benchmark_project.py:71 | H1.4b
 - [ ] debug | no CodeView test that each line has one line record (only cdb bp proves it); DWARF keeps columns | src/codegen/llvm_sink.cpp location | H1.4
 - [ ] sanitize | ASan DLL beside exe checked by size only (same-size swapped copy not caught; same-dir trust) | src/noop.cpp sanitizer_runtime_missing | H1.5a
 - [ ] sanitize | ASan DLL publish over a copy a running exe holds fails on Windows (rename over loaded DLL) -> E9xxx message / retry | src/main.cpp staged_dll | H1.5a
@@ -127,7 +127,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] lsp | review should: inlay call skipped when callee name end outside range though args inside | src/lsp/features_hints.cpp:309 | R3c.5b
 - [x] lsp | review nits: receiver skip assumes value.method(); refreshSupport path untested (done C batch 13, D362: Type.method(value) labels self; refresh test) | src/lsp/features_hints.cpp:355, tests/test_lsp.py:688 | R3c.5b
 
-- [ ] lsp | bug-carry review nits: hints walk every call before range end (perf on big files); no-imports placement matches identifier `module` w/o module decl; modules.cpp:63 dep path probed twice | src/lsp/features_hints.cpp:71, features_actions.cpp:287, src/modules.cpp:63 | r3c-bugs-1
+- [ ] lsp | bug-carry review nits: ~~hints walk every call before range end~~ (done C batch 14, D367); no-imports placement matches identifier `module` w/o module decl; modules.cpp:63 dep path probed twice | src/lsp/features_hints.cpp:71, features_actions.cpp:287, src/modules.cpp:63 | r3c-bugs-1
 
 ## Tooling (lane C)
 - [ ] bench | T1.5 part 2 publish: Linux T1/T2 CPU + T3 wall rows not finished (stopped fast mode; Windows CPU json kept C:\repos\tmp\t1-timed-keep); T1 phase end gate + push -> HX1 | phase_end.ps1 -Only B0,T1,T2,T3, gate-speed-t1.md ### 5 | T1.7
@@ -185,11 +185,11 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 
 ## Parked
 - (none yet)
-- [ ] lsp | semantic tokens: no random-edit delta == full oracle (one example edit only) | tests/test_lsp.py test_semantic_tokens_delta_matches_full_after_an_edit | R3c.5
-- [ ] lsp | semantic tokens: import module prefixes + receiver type of `fn T.m` untokenized; field uses lack `public`; `defaultLibrary` unset | src/lsp/features_tokens.cpp semantic_data | R3c.5
+- [x] lsp | semantic tokens: no random-edit delta == full oracle (one example edit only) (done C batch 14: seeded 24-edit test) | tests/test_lsp.py test_semantic_tokens_delta_matches_full_after_an_edit | R3c.5
+- [ ] lsp | semantic tokens: ~~import module prefixes + receiver type of `fn T.m` untokenized~~; field uses lack `public`; ~~`defaultLibrary` unset~~ (C batch 14 D369: only field `public` open; std decls get defaultLibrary once std ships) | src/lsp/features_tokens.cpp semantic_data | R3c.5
 - [x] lsp | semantic tokens: 200000-token cap untested; (closed C bench 3: test_semantic_tokens_cut_at_the_cap + 2k row 5.6 / 0.98 ms) D209 20 / 5 ms measured on a ~500-line doc only (1.5 / 0.4 ms), no 2k-line case | src/lsp/bounds.hpp max_semantic_tokens, scripts/lsp_bench.py | R3c.5, R3c.7
-- [ ] lsp | review nit: token tests ASCII-only, utf-16 default; no multibyte / text-before-token case | tests/test_lsp.py test_semantic_tokens_full_golden | R3c.5
-- [ ] lsp | review nit: cap hit -> showMessage on every full/delta/range request (spams per keystroke) | src/lsp/features_tokens.cpp:313 | R3c.5
+- [x] lsp | review nit: token tests ASCII-only, utf-16 default; no multibyte / text-before-token case (done C batch 14: comment-borne 2-byte + astral, utf-16 + utf-8) | tests/test_lsp.py test_semantic_tokens_full_golden | R3c.5
+- [x] lsp | review nit: cap hit -> showMessage on every full/delta/range request (spams per keystroke) (done C batch 14, D368: once per version) | src/lsp/features_tokens.cpp:313 | R3c.5
 - [ ] lsp | inlay hints: 5000 cap + `workspace/inlayHint/refresh` on settings change untested; no multibyte case | src/lsp/features_hints.cpp inlay_hints | R3c.5b
 - [ ] lsp | inlay hints: type hint uses hover display (`main::Inventory`, module-qualified); no short form / hint tooltips / clickable label parts | src/lsp/features_hints.cpp binding_type | R3c.5b
 - [ ] lsp | inlay hints: call args scanned lexically per call (`scan_text` once per request, whole doc even for a small range); no hints on unclosed calls / stale analysis | src/lsp/features_hints.cpp inlay_hints | R3c.5b
@@ -251,7 +251,11 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] lsp | manual link cache stays for the session on a client without watched-file support (no stat / mtime check) (done C batch 13, D363: no cache without watchers) | src/lsp/diagnostics.cpp Server::manual_uri | C batch 12
 - [ ] lsp | E0311 remove-arm: `/* */` comment lines above the arm stay (only `//` lines go; C batch 13 D359: only at the arm's indent, no `=>`) | src/lsp/features_actions.cpp E0311 | C batch 12
 - [x] lsp | dropped C batch 12 (time box): module-name / path mismatch warning (line 72) + review nits receiver skip / refreshSupport (line 122) (done C batch 13, D361 + D362) | src/lsp/workspace.cpp, src/lsp/features_hints.cpp | C batch 12
-- [ ] lsp | C batch 13 (time box): hints still walk every reference before the range end (no call-span index; bound test not written) | src/lsp/features_hints.cpp inlay_hints | C batch 13
+- [x] lsp | C batch 13 (time box): hints still walk every reference before the range end (no call-span index; bound test not written) (done C batch 14, D367) | src/lsp/features_hints.cpp inlay_hints | C batch 13
 - [ ] test | work_dir.py not used by -I / positional harnesses (doc_site, lsp_bench, gen_project, hash, host_lease, runtime_struct_step, utf8, debugger, layout, manual_selftest, sanitizers): a relative WORK there still lands in the CWD | tests/*.py | C batch 13
 - [ ] lsp | D362 type-qualified receiver check is textual: a type alias (`Spot.pick(v)`) still skips the receiver | src/lsp/features_hints.cpp type_qualified | C batch 13
 - [ ] lsp | D361 index-skip warning: no test for a degraded project (context note) or a multi-part name mismatch in a parent directory | src/lsp/diagnostics.cpp | C batch 13
+- [ ] lsp | C batch 14 nits: D364/D365/D366 tests not shown failing on the old binary (old code lacks the stat / warning; reasoned only) | tests/test_lsp.py | C batch 14
+- [ ] lsp | D366: without watchers a manual created / removed links up to 2 s late (TTL, no mtime check); hover after a manual move may show the old link for 2 s | src/lsp/diagnostics.cpp Server::manual_uri | C batch 14
+- [ ] lsp | D367 HintIndex: built per analysis on first hint request (scan + sort, memory ~ references); no test of a range starting inside a nested call's arguments over two levels | src/lsp/features_hints.cpp build_hint_index | C batch 14
+- [ ] lsp | D369 receiver token: textual scan before `.name`; generic / qualified receivers (`fn geo::Box.m`) untokenized; builtin tokens only for one-segment type paths | src/lsp/features_tokens.cpp semantic_data | C batch 14
