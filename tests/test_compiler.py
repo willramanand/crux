@@ -4475,6 +4475,18 @@ fn main():i32{
             "struct Pair { a: u8; } fn main() { let p = new Pair<u8> { a: 1 }; }",
             "struct Pair { a: u8; } fn main() { let p: Pair<u8> = { a: 1 }; }",
             "struct Pair { a: u8; } fn main() { let p = Pair<u8>.make(); }",
+            # Every other checker site that resolves a written type (c1 review nit).
+            "fn main() { let x = 1 as i32<u8>; }",
+            "fn f(): void<u8> {} fn main() {}",
+            "fn f(): (i32<u8>)? { return null; } fn main() {}",
+            "fn f(): i32<u8>[2] { return [1, 2]; } fn main() {}",
+            "fn f(x: &mut Vec<u8>) {} fn main() {}",
+            "struct S { a: Vec<u8>; } fn main() {}",
+            "const C: i32<u8> = 1; fn main() {}",
+            "type A = Vec<u8>; fn main() {}",
+            "enum E { A { v: Vec<u8> } } fn main() {}",
+            "enum Err { Bad } fn f(): i32 fails Err<u8> { return 1; } fn main() {}",
+            "fn main() { var x: i32<u8> = 1; }",
         ]
         for body in refused:
             with self.subTest(body=body):
