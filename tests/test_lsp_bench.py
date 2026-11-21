@@ -147,7 +147,9 @@ class Smoke(unittest.TestCase):
         for method in ("hover", "definition", "completion", "documentSymbol", "formatting"):
             self.assertEqual(stats["requests"][f"textDocument/{method}"],
                              positions if method in ("hover", "definition", "completion") else samples)
-        self.assertGreaterEqual(stats["probe_analyses"], positions, "every completion runs a probe analysis")
+        # D339: the first position is the module declaration's name, answered without a probe.
+        self.assertGreaterEqual(stats["probe_analyses"], positions - 1,
+                                "every completion past the module name runs a probe analysis")
         self.assertEqual(result["metrics"]["edit_diagnostics"]["n"], edits)
         return result
 
