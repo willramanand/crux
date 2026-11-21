@@ -30,6 +30,9 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] borrow | CLOSE_CHECK hook-only depth scaling fails (no gate runs it) | borrow-sparse.md Notes ### sp3 | R4a+ sp3
 - [ ] borrow | sp3 fix verified by builder evidence (borrow_diff hard 0 on 127k bodies, CLOSE_CHECK sweep), no re-review | src/borrowing.cpp branch_if / Binary | R4a+ sp3
 
+- [ ] lsp | review should: inlay call skipped when callee name end outside range though args inside | src/lsp/features_hints.cpp:309 | R3c.5b
+- [ ] lsp | review nits: receiver skip assumes value.method(); refreshSupport path untested | src/lsp/features_hints.cpp:355, tests/test_lsp.py:688 | R3c.5b
+
 ## Tooling (lane C)
 - [ ] docs | T1.8 nits: borrow_diff.py:19 docstring ctest filter; editor-tooling-r3.md:624 lsp-incremental now 50 fast / 300 full; native-utf8-core.json:221 substring regex also hits shards | tests/borrow_diff.py, docs | T1.8
 
