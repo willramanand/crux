@@ -20,7 +20,7 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
   loop-forest liveness; goal: all D106 shapes linear (nloops2 / nloops3 / chain / depth; data `r4-foundations.md`
   Notes `### a4`). Design + steps sp1-sp8: `docs/architecture/borrow-sparse.md` (D171-D180).
 - Lane B (parallel, disjoint code): R3 editors (R3b -> R3c -> R3d, user 2026-11-20) -> H1 -> R1d -> R2 (M moved to lane C).
-- Lane C (user 2026-11-19, 3rd builder; tooling / docs only, never compiler core): T1 steps 2-5 -> M -> bench /
+- Lane C (user 2026-11-19, 3rd builder; tooling / docs only, never compiler core): T1 steps 2-5 -> M -> **D** docs consolidation (after C batch 20) -> bench /
   docs nits. Lane A skips T1 (stopgap S1 -> S2 -> R4 ..). Lane C timing runs pause A / B builds.
 - GOAL (user 2026-11-20): keep the current items + order; each step < 1 h (bigger -> slices). "Hardening" = the
   rigorous TDD layer (RED proofs, oracles, fuzz, test matrices, TSan / Linux sweeps), deferred to HX; perf + DX
@@ -408,6 +408,19 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
       examples/imports/main.cx --format html --out C:\repos\tmp\docsite --std-root examples/imports/std`, open
       `index.html` in a browser offline -> module / type / source links work, search box finds `String`
       (JS on), page readable with JS off (search box hidden)
+
+## D Docs consolidation (user 2026-11-21; lane C after C batch 20)
+Goal: lean, current docs. Move superseded files to `docs/archive/`; never delete them. One authority spec.
+- [ ] D1 Inventory + `docs/README.md` index: each .md classified as live / done-phase / superseded / spec layer;
+      plan saved in `docs/architecture/docs-consolidation.md`
+- [ ] D2 Archive: `docs/original/`, `*_Agent_Update.md`, `Cairn_Code_Agent_Prompt.md`, done-phase plans
+      (`fast-builds-p1b-plan.md`, `-p1c-plan.md`, ..), `HANDOFF.md` -> `docs/archive/`; fix every link to them
+- [ ] D3 Fold spec: `Crux_Language_Spec_v0.md` + all addenda / amendments -> one current spec; later text wins;
+      conflicts -> D-calls (User review); originals -> `docs/archive/spec/`; ROADMAP / CLAUDE / manifests repointed
+      (slice per spec part, < 1 h each)
+- [ ] D4 Condense done-phase design docs to decisions + short notes; detail stays in git history / archive
+- [ ] D5 Active-phase docs (borrow-sparse, debug-sanitizers, editor docs) condensed at their phase ends
+- [ ] Check: link checker 0 dead links, `manual-doctest` green, no spec rule lost (diff of rule ids / section map)
 
 ## R4 Compiler foundations for library growth
 
