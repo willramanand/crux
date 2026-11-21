@@ -117,7 +117,9 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
     D76 in part: CGU key (`crux-cgu-2`, debug + remap fields) + link identity (`crux-link-2`, debug) done;
     the input-manifest no-op is bypassed for debug / remap builds (frontend always runs) until H1.3 adds the
     fields to the no-op context; `crux-cache-5` slot bump not needed (keys separate levels). Remap applies to
-    debug info and to the `@.source` panic path (like rustc).
+    debug info and to the `@.source` panic path (like rustc). Matching (H1.2a): GCC / Clang semantics, the
+    last matching flag wins; a prefix matches on a path-component boundary only; Windows host: `/` == `\`
+    and ASCII case-insensitive compare (tests/debug_unit.cpp).
 
 ## File map
 - New: `src/codegen/debug_info.{hpp,cpp}` (DIBuilder wrapper, type cache per CGU), `runtime/debug/crux.natvis`,

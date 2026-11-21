@@ -1,5 +1,7 @@
 #include "lowering/backend.hpp"
 
+#include <cctype>
+
 namespace crux::lowering {
 void Backend::emit_drop(const Type& type) {
     const auto& name = drop_names.at(type.name);
@@ -218,8 +220,35 @@ IrCounts lower(const Program& program, const Partition& partition, size_t cgu,
 namespace crux {
 std::string remap_path(const std::string& path,
                        const std::vector<std::pair<std::string, std::string>>& remap) {
-    for (const auto& [from, to] : remap) {
-        if (!from.empty() && path.starts_with(from)) {
+    // GCC / Clang semantics (D294): the last matching flag wins; a prefix matches on a path
+    // component boundary only. Windows paths: `/` == `\`, ASCII case-insensitive.
+#ifdef _WIN32
+    constexpr bool windows = true;
+#else
+    constexpr bool windows = false;
+#endif
+    const auto separator = [](char c) { return c == '/' || (windows && c == '\\'); };
+    const auto same = [&](char a, char b) {
+        if (separator(a) && separator(b)) {
+            return true;
+        }
+        if (windows && a < 0x80 && b < 0x80) {
+            return std::tolower(static_cast<unsigned char>(a)) ==
+                   std::tolower(static_cast<unsigned char>(b));
+        }
+        return a == b;
+    };
+    for (auto entry = remap.rbegin(); entry != remap.rend(); ++entry) {
+        const auto& [from, to] = *entry;
+        if (from.empty() || from.size() > path.size()) {
+            continue;
+        }
+        bool match = true;
+        for (size_t i = 0; i < from.size() && match; ++i) {
+            match = same(path[i], from[i]);
+        }
+        if (match && (path.size() == from.size() || separator(from.back()) ||
+                      separator(path[from.size()]))) {
             return to + path.substr(from.size());
         }
     }

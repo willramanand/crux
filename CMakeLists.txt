@@ -452,6 +452,12 @@ if(BUILD_TESTING)
   # `crux explain` + the generated diagnostic index (src/diagnostic_index.inc) in sync with manual chapter 13 (D263).
   add_test(NAME diagnostic-index COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_explain.py" "$<TARGET_FILE:crux>")
   set_tests_properties(diagnostic-index PROPERTIES LABELS fast)
+  # H1 debug-info unit checks: remap_path (D294).
+  add_executable(crux-debug-unit-tests tests/debug_unit.cpp)
+  target_link_libraries(crux-debug-unit-tests PRIVATE crux_frontend)
+  target_compile_options(crux-debug-unit-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+  add_test(NAME debug-unit COMMAND crux-debug-unit-tests)
+  set_tests_properties(debug-unit PROPERTIES LABELS fast)
   add_executable(crux-diagnostic-index-tests tests/diagnostic_index.cpp)
   target_link_libraries(crux-diagnostic-index-tests PRIVATE crux_frontend)
   target_compile_options(crux-diagnostic-index-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)

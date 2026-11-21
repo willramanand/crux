@@ -1104,11 +1104,12 @@ struct LoweringOptions {
     // H1.1 (debug-sanitizers.md step 1): `--debug=lines|full` builds line tables + scopes (full
     // adds types + variables at H1.2); none = no debug call at all, IR byte-identical.
     enum class Debug { None, Lines, Full } debug = Debug::None;
-    // `--remap-path-prefix=<from>=<to>`, in command order: the first matching prefix of a source
-    // path is replaced in debug info and in panic source paths.
+    // `--remap-path-prefix=<from>=<to>`, in command order: the last matching prefix of a source
+    // path is replaced in debug info and in panic source paths (GCC / Clang, D294).
     std::vector<std::pair<std::string, std::string>> remap = {};
 };
-// `path` with the first `remap` prefix that matches replaced (or unchanged).
+// `path` with the last `remap` prefix that matches on a component boundary replaced (or
+// unchanged). Windows: `/` and `\` equal, ASCII case-insensitive.
 std::string remap_path(const std::string& path,
                        const std::vector<std::pair<std::string, std::string>>& remap);
 struct Partition;
