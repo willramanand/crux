@@ -62,5 +62,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | code actions: no tests for refusal outside roots, multibyte positions, range filtering, 20-candidate cap | tests/test_lsp.py code_action | R3c.6
 - [ ] lsp | auto-import completion: no tests for 50-item cap, type-slot path, probe-imports fallback, `#`/`@` labels | src/lsp/features_completion.cpp auto_imports | R3c.6 slice 2
 - [ ] lsp | call hierarchy: outgoing scans all index references + `enclosing` linear per site (perf at 100k); no cap / multibyte / method tests; no open-doc overlay newer than index | src/lsp/features_hierarchy.cpp | R3c.6 slice 2
+- [ ] lsp | review nit: E0204 ` from NAME` placed by whitespace walk back from `{`; comment before `{` -> wrong spot | src/lsp/features_actions.cpp:316 | R3c.6 slice 2
+- [x] lsp | review nit (carried to R3c.7 first commit): auto-import offers `import m::x;` when `import m;` already present (should offer `m::x`) | src/lsp/features_completion.cpp auto_imports | R3c.6 slice 2
 - [ ] borrow | sp5 slice 2 sparse-work still quadratic on chain / nloops3 / breaks (loan-set growth; needs regions, D158) | src/borrow_sparse.hpp Shadow::enter | R4a+ sp5 slice 3
 - [ ] borrow | sp5 Facts trie fixed depth 8 x 16-way (8 node copies per def, no empty-node pruning) | src/borrow_sparse.hpp Facts::set | R4a+ sp7
