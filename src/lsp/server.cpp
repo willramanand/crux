@@ -342,6 +342,7 @@ Json Server::stats_result(const Json&) {
         .set("incremental_analyses", Json::number(stats.incremental_analyses))
         .set("units_rechecked", Json::number(stats.units_rechecked))
         .set("fallbacks", std::move(fallbacks))
+        .set("interned_type_name_bytes", Json::number(stats.interned_type_name_bytes))
         .set("analyses_started", Json::number(stats.analyses_started))
         .set("cancelled_analyses", Json::number(stats.cancelled_analyses))
         .set("project_resolutions", Json::number(project_resolutions()))

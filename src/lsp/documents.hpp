@@ -44,6 +44,9 @@ struct Analysis {
     bool reusable = false;
     std::vector<UnitOrigin> origins;
     std::string project; // the project context the program was loaded under (root + plan)
+    // Bytes of composite type names the worker thread's interning table held when this analysis
+    // finished (crux/stats, testing): a recheck must not let it grow edit after edit.
+    size_t interned_type_name_bytes = 0;
 };
 struct Document {
     std::string uri, key;

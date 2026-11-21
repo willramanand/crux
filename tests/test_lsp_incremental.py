@@ -384,6 +384,62 @@ def run_shapes(crux, work, sequences, rng, checker):
         session.stop()
 
 
+BOUNDED_STRUCTS = 60
+BOUNDED_EDITS = 300
+
+
+def bounded_text(literal):
+    """Many nominal types, each spelled inside Result / array / reference signatures: every root
+    recheck builds a fresh composite for each of them (the nominal types get new names)."""
+    lines = ["module main;", "", "import lib;", ""]
+    for n in range(BOUNDED_STRUCTS):
+        lines.append(f"struct S{n} {{ a: u64; }}")
+        lines.append(f"fn f{n}(r: Result<S{n}, lib::E>, a: S{n}[4], p: &S{n}, "
+                     f"q: Result<S{n}[4], lib::E>): u64 {{ return 0; }}")
+    lines.append(f"fn tick(): u64 {{ return {literal}; }}")
+    return "\n".join(lines) + "\n"
+
+
+def run_bounded(crux, work):
+    """Rechecks one after another, with no full analysis between (the live table, spend carried over):
+    the interning table must not grow with the edit count. A server that kept every recheck's
+    composites grew ~600 KB per edit on this fixture (a full check is what used to free them)."""
+    root = work / "bounded"
+    if root.exists():
+        shutil.rmtree(root)
+    root.mkdir(parents=True)
+    (root / "lib.cx").write_text(LIB, encoding="utf-8")
+    main = root / "main.cx"
+    session = Session(crux, root, oracle=False)
+    failures = []
+    try:
+        session.open(main, bounded_text(0))
+        session.dump(main)
+        first = None
+        started = session.stats()
+        for edit in range(1, BOUNDED_EDITS + 1):
+            session.change(main, bounded_text(edit))
+            current = session.dump(main)  # waits for this edit's analysis
+            if current is None or not current["incremental"]:
+                failures.append(f"edit {edit} was not a root recheck: {current and current['fallback']!r}")
+                break
+            if first is None:
+                first = session.stats()["interned_type_name_bytes"]
+        stats = session.stats()
+        last = stats["interned_type_name_bytes"]
+        rechecks = stats["incremental_analyses"] - started["incremental_analyses"]
+        print(f"bounded: {rechecks} back-to-back rechecks, interned type name bytes {first} -> {last}")
+        if rechecks != BOUNDED_EDITS:
+            failures.append(f"only {rechecks} of {BOUNDED_EDITS} edits were root rechecks")
+        if not first or last > 2 * first:
+            failures.append(f"interning table grew across rechecks: {first} -> {last} bytes")
+    finally:
+        session.stop()
+    for line in failures:
+        print("FAIL " + line)
+    return not failures
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("crux")
@@ -403,9 +459,10 @@ def main(argv=None):
         count = per_project + (1 if index < (args.sequences - shapes) % len(projects) else 0)
         run_generated(crux, work, seed, count, rng, checker)
     run_shapes(crux, work, shapes, rng, checker)
+    bounded = run_bounded(crux, work)
     print(f"{checker.edits} edits, {checker.rechecks} root rechecks, fallbacks {checker.fallbacks}, "
           f"{checker.failures} failures")
-    if checker.failures:
+    if checker.failures or not bounded:
         return 1
     if not checker.rechecks or "shape" not in checker.fallbacks:
         print("FAIL the run never took both a root recheck and a shape fallback (D242)")

@@ -32,9 +32,12 @@ class Server {
         // the root of an earlier one (D241), and the units the rechecks checked.
         int64_t full_analyses = 0, incremental_analyses = 0, units_rechecked = 0;
         std::map<std::string, int64_t> fallbacks; // why an offered base was not reused
-        int64_t analyses_started = 0;             // document analyses handed to the worker
-        int64_t cancelled_analyses = 0;           // superseded or preempted jobs that stopped early
-        int64_t position_indexes = 0;             // interval indexes built for resolve_at
+        // Composite type name bytes the worker's interning table held after the latest finished
+        // document analysis (testing: bounded across rechecks, no full check between).
+        int64_t interned_type_name_bytes = 0;
+        int64_t analyses_started = 0;   // document analyses handed to the worker
+        int64_t cancelled_analyses = 0; // superseded or preempted jobs that stopped early
+        int64_t position_indexes = 0;   // interval indexes built for resolve_at
         int64_t truncated_responses = 0;
         int64_t probe_analyses = 0; // completion re-analyses with the probe identifier (D207)
         int64_t probe_hits = 0;     // completions whose probe the checker recorded

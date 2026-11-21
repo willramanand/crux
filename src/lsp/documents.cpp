@@ -442,6 +442,7 @@ std::shared_ptr<Analysis> analyze(const fs::path& path, const std::string& text,
         result = analyze_once(path, text, version, overlays, target, probing, nullptr, rerun);
         result->fallback = rerun;
     }
+    result->interned_type_name_bytes = interned_type_name_bytes();
     return result;
 }
 Document* Server::find(const Json* params) {
@@ -614,6 +615,7 @@ std::optional<AnalysisDone> Server::collect() {
     }
     ++stats.finished_analyses;
     if (const auto& analysis = done->analysis) {
+        stats.interned_type_name_bytes = static_cast<int64_t>(analysis->interned_type_name_bytes);
         if (analysis->incremental) {
             ++stats.incremental_analyses;
             stats.units_rechecked += static_cast<int64_t>(analysis->units_checked);
