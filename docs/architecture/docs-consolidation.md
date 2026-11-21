@@ -81,7 +81,7 @@ Std Imports, Target Platform, Arrays Text (records only) -> D3 verifies each rul
 | `Crux_Std_Imports_Amendment.md` | §4 imports, §10, §16 std root, §19 | done D3.1, archived |
 | `Crux_Target_Platform_Requirements.md` | §13 target annotations, §16 platform API, §19, §20 | done D3.1, archived |
 | `Crux_Arrays_Text_Amendment.md` | §5 aliases, §10 arrays / views / text, stack exhaustion | done D3.1 (folded), archived |
-| `Crux_Systems_Hardware_Amendment.md` | §1-2, 4, 5, 6, 8, 11, 12, 13, 14, 15, 16 + CI §1-3, 6, 10 + TARGETS | §0-4 done D3.4 (D393); §5-8 done D3.5 (D394); §9-10 + Calls slice 6 |
+| `Crux_Systems_Hardware_Amendment.md` | §1-2, 4, 5, 6, 8, 11, 12, 13, 14, 15, 16 + CI §1-3, 6, 10 + TARGETS | §0-4 done D3.4 (D393); §5-8 done D3.5 (D394); §9-10 + Calls done D3.6 (D395), archive at slice 7 |
 | `Crux_Rename_Update.md`, `..._and_Toolchain_Update.md` | names only (already applied) | archive |
 
 Slices (< 1 h each, each = one commit, spec builds as one file from slice 1):
@@ -187,6 +187,17 @@ comments keep resolving). `IMPLEMENTATION.md` / `PERFORMANCE.md`: drop per-step 
   `not` + new predicates. Pure later-wins, no conflict (base "lock-freedom queried, not promised" narrowed to
   lock-free only; base "packed access deferred" -> safe by-value packed field access). Fixture
   `c_interop_cases.json` bitfield / varargs / atomics cases now contradict the spec -> hardening-debt, not edited.
+  User review.
+- D395: Systems Hardware §9-10 + Calls placement (D3.6): §9 table verbatim -> §19 `### Systems and hardware
+  diagnostics (E08xx)` after the area-code line (codes already cited at their rules); §10 bumps, security
+  review points and H1-H9 mapping -> §18 `### Format bumps, security review points, roadmap mapping` before
+  Migration (mapping rewritten from amendment § numbers to spec sections); SH1-SH36 -> `## Appendix A. Systems
+  Hardware calls (approved)` after §22 (unnumbered, so §1-22 stay stable; table = id, call, rule location),
+  line refs in SH6 / SH8 / SH12 reworded to section refs. §14 intro "sections 9-10 not yet" dropped. D3.5
+  review carry in §20: `variant` gains `wraps type`, `static` gains `thread_local` (prose: deferred R8), plus
+  `modifiers`, `generic_params` / bounds / defaults / const params, `fn(...)` and `Fn*` types, const generic
+  args, and summary rules for `if let`, `match`, `discard`, `unsafe` blocks, `&raw`, `as`, closures (every
+  form the spec names now has a production; `pattern` stays summarized). Pure later-wins, no conflict.
   User review.
 
 ## Implementation notes

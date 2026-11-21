@@ -876,7 +876,7 @@ No exception unwinding crosses the C boundary. A `fails` API needs an explicit w
 
 **LLVM is not a complete C ABI frontend.** The compiler must implement/validate aggregate argument and result lowering against platform conventions. Verify calls in both directions against Clang, and on Windows against MSVC-compatible consumers where available. Native Crux ABI is unstable during v0; only an explicitly versioned C API is a compatibility promise.
 
-The subsections below fold the C interoperability addendum (design draft 0.2, 16 November 2026; D3 slice 3). The goal is bidirectional C interoperability for functions, storage, constants, types, aggregates, callbacks, and target-specific ABIs. Crux does not inherit C's preprocessor or weaken safe ownership rules. Unsupported C features must be identified or bridged explicitly. The later Systems Hardware amendment amends some of these rules; its sections 0-8 are folded (into sections 1, 4, 5, 7, 12, 13, 14, 15, 16 and 17, the amended rules here edited in place), sections 9-10 not yet, and until then that amendment's text wins where they differ.
+The subsections below fold the C interoperability addendum (design draft 0.2, 16 November 2026; D3 slice 3). The goal is bidirectional C interoperability for functions, storage, constants, types, aggregates, callbacks, and target-specific ABIs. Crux does not inherit C's preprocessor or weaken safe ownership rules. Unsupported C features must be identified or bridged explicitly. The later Systems Hardware amendment amends some of these rules; its sections 0-8 are folded (into sections 1, 4, 5, 7, 12, 13, 14, 15, 16 and 17, the amended rules here edited in place), sections 9-10 into sections 18 and 19, and its calls SH1-SH36 into Appendix A.
 
 ### Supported C surface and implementation order
 
@@ -1689,6 +1689,37 @@ Separate verified acquisition/metadata caches, generated C bindings, native obje
 
 C bindings follow the explicit cached Clang-based model in the C addendum. Packages may provide reviewed generated bindings or a declared generation step with target/toolchain provenance. Header/configuration changes invalidate bindings; unrelated Crux edits do not reparse an unchanged foreign SDK. A binary-cache entry is usable only when identity/configuration/provenance match; otherwise build declared sources when supported. Do not silently fall back to an arbitrary global library. Offline misses remain precise. A no-op build should avoid re-resolution, acquisition, native reconfiguration and binding regeneration; demonstrate this with timings rather than a cache-directory claim.
 
+### Format bumps, security review points, roadmap mapping
+
+Systems hardware features bump stored formats once each, in the roadmap phase that introduces them:
+- Compiler cache key `crux-cache-N` -> N+1 in H1 (debug level, sanitizer), H5 (cpu, features, package features)
+  and H8 (target knobs).
+- Module interface hash gains layout directives, ABI names, `Plain`/`Share`/`Transfer`, feature sets and hooks.
+- `capabilities` JSON: built-in annotation list, profiles, sanitizers.
+- `crux.lock` schema: enabled features (H5).
+- C ABI manifest schema (section 14, Generated public headers and ABI manifests): conventions, sections,
+  visibility, weak symbols, alignment, packing, bit offsets.
+- `TARGETS.md`: profiles and predicates (section 16, Freestanding targets and runtime hooks; Build conditions).
+
+Security review points (the phase that lands each one runs a security review of it):
+- H1: symbolizer input, sanitizer runtime DLL search.
+- H2: the unsafe boundary.
+- H5: manifest `[features]` bounds.
+- H6: root-only linker inputs.
+- H8: runtime hooks and C-host symbols.
+- H9: dylib search, binding-tool inputs (SDK headers).
+
+Mapping (roadmap phase -> spec rules):
+- H1 = section 17 Debug info and sanitizers
+- H2 = section 7 `never` result + section 13 Static assertions and layout queries + section 15 Raw memory
+- H3 = section 13 Built-in annotations + section 15 Layout control
+- H4 = section 12 Atomics, memory model and statics
+- H5 = section 16 Build conditions + Freestanding targets and runtime hooks rule 2 (`cpu`/`features`)
+- H6 = section 15 Codegen control
+- H7 = section 5 SIMD and numeric hardware
+- H8 = section 16 Freestanding targets and runtime hooks
+- H9 = section 14 C variadic imports, Dynamic libraries (`std::dylib`), COM (Windows), Objective-C (macOS)
+
 ### Migration and staged acceptance
 
 Keep checkout paths and working remotes intact unless separately changed. Update owned current targets/docs/scripts/templates/examples/namespaces without rewriting third-party sources, external identities, supplied original design artifacts or historical measurements. Original language/syntax/ownership/C/performance requirements remain in force.
@@ -1709,7 +1740,54 @@ Ownership diagnostics should identify the move/loan origin, conflicting use, and
 
 Edits include applicability (`machine_applicable` or `requires_review`) and the hash of the exact original file bytes. Multi-file fixes are atomic proposals; stale inputs are rejected rather than patched approximately. A compile error may have no safe automatic fix.
 
-Area code blocks are listed with their rules: E06xx C interop (section 14, C interop diagnostics), E07xx interfaces (section 11), E08xx systems and hardware (sections 7, 13, 15, 16, 17).
+Area code blocks are listed with their rules: E06xx C interop (section 14, C interop diagnostics), E07xx interfaces (section 11), E08xx systems and hardware (rules in sections 5, 6, 7, 12, 13, 14, 15, 16, 17; full table below).
+
+### Systems and hardware diagnostics (E08xx)
+
+New stable codes (range E08xx was unused; envelope schema 1.0 unchanged):
+
+| Code | Meaning |
+| --- | --- |
+| E0801 | Unknown built-in annotation in a reserved namespace, or invalid attachment |
+| E0802 | Invalid built-in annotation argument (type, value, power of two, feature name) |
+| E0803 | Repeated or conflicting directive (including source vs binding configuration) |
+| E0804 | Undeclared package feature, or non-additive feature gating of a `pub` item |
+| E0810 | Runtime hook outside an executable's root package, or defined twice |
+| E0811 | Runtime hook signature wrong, allocator pair incomplete, or freestanding program has no panic hook |
+| E0812 | Entry error: freestanding without `@runtime::entry`, `fn main` on freestanding, entry hook on hosted |
+| E0813 | Facility requires a hosted target or a privilege level the target lacks |
+| E0814 | `new` on a freestanding target without allocator hooks |
+| E0815 | `never` function can return |
+| E0816 | Invalid target configuration (knob combination, mixed float ABI, sanitizer, linker script format) |
+| E0821 | Inline asm outside `unsafe` |
+| E0822 | Inline asm template, operand, option or assembler error |
+| E0823 | Invalid naked function |
+| E0824 | Invalid interrupt function signature or use |
+| E0825 | Link directive invalid for the item kind or object format |
+| E0830 | Raw-memory operation requires `unsafe`, or pointer operator used |
+| E0831 | `bitcast` / `transmute` size mismatch |
+| E0832 | Safe byte-level operation on a non-`Plain` type |
+| E0833 | Reference to an under-aligned packed field or a bitfield; packed field with cleanup |
+| E0834 | Invalid `offset_of` path |
+| E0835 | `static_assert` failed or condition not constant |
+| E0836 | `&raw` operand is not a place |
+| E0841 | GPU buffer layout rule violated |
+| E0842 | Invalid bitfield width, type or constant value |
+| E0850 | Invalid SIMD element type or lane count |
+| E0851 | Target-feature function used outside a context that enables its features |
+| E0852 | Shuffle index not constant or out of range |
+| E0860 | Atomic type not lock-free on the target |
+| E0861 | Invalid or non-constant memory order |
+| E0862 | `static` type not `Share` or initializer not constant |
+| E0863 | `Share` / `Transfer` violation, or `unsafe impl` without an invariant comment |
+| E0870 | Variadic argument without its C-promoted type |
+| E0871 | Variadic function definition |
+| E0872 | Dynamic symbol type is not a foreign function or raw pointer type |
+| P0008 | Unsafe precondition violated (unsafe checks) |
+| PKG0011 | Linker script or link arguments declared outside the root package |
+
+Reused: E0608 (calling conventions), E0607, E0609, E0611, E0120-E0123, E0005, E0901 (user annotations),
+P0001-P0006.
 
 ### Discovery and context
 
@@ -1849,3 +1927,48 @@ These are engineering references, not imported Crux semantics:
 - Structured concurrency context: https://docs.swift.org/latest/documentation/the-swift-programming-language/concurrency/
 
 Pin and verify the actual LLVM/toolchain versions used by the implementation. Compiler tests and documented contracts, not resemblance to another language, determine Crux behavior.
+
+## Appendix A. Systems Hardware calls (approved)
+
+The Systems Hardware amendment (19 November 2026) was approved gap by gap with calls SH1-SH36 unchanged, in a
+per-gap walkthrough. Its rules are folded into the sections named below (D3 slices 4-6); the call ids stay
+stable for design docs and the roadmap. Where a later rule in this spec refines a call, the spec text wins.
+
+| Call | Approved call | Rule now lives in section |
+| --- | --- | --- |
+| SH1 | Built-in annotations in six fixed namespaces carry all directives; no new modifier keywords. | 13 Built-in annotations |
+| SH2 | `never` is a result-type-only marker, not a first-class bottom type. | 7 `never` result |
+| SH3 | `static_assert` + `std::memory` layout queries; no per-field offset attribute. | 13 Static assertions and layout queries |
+| SH4 | Freestanding profiles: `none-x64`, `none-arm64`, `uefi-x64`, then `none-riscv64`; hosted riscv64 deferred. | 16 Freestanding targets and runtime hooks, rule 1 |
+| SH5 | `none-*` defaults are kernel-safe: soft float, no red zone, static relocation, small code model. | 16 Freestanding targets and runtime hooks, rule 2 |
+| SH6 | Hooks are annotated functions in the root package; the base spec's "or manifest" allocator route is dropped. | 16 Freestanding targets and runtime hooks; 6 global allocator |
+| SH7 | Hosted custom entry (no CRT) deferred. | 16 Freestanding targets and runtime hooks |
+| SH8 | ABI name in the `extern <abi>` slot; body form = local foreign-ABI function; C interop function rule amended. | 15 Codegen control; 14 C function declarations, symbols, and linking |
+| SH9 | `stdcall`/`fastcall`/`thiscall` rejected on x86-64 (E0608 note); importer maps them to C. | 15 Codegen control |
+| SH10 | Weak import = optional function pointer; weak data imports deferred. | 15 Codegen control |
+| SH11 | Linker script and `link_args` are root-package only, linker scripts ELF only. | 15 Codegen control, rule 8; 16 Freestanding targets and runtime hooks, rule 2 |
+| SH12 | Strict provenance with explicit expose; integer-to-pointer stays unsafe (base rule kept literally). | 15 Raw memory |
+| SH13 | Pointer arithmetic via methods only; `add` unsafe + `inbounds`, `wrapping_add` safe; no auto-deref. | 15 Raw memory |
+| SH14 | `&raw` / `&raw mut` place-to-pointer syntax. | 15 Raw memory; 20 `raw_ref` |
+| SH15 | Inferred `Plain` property gates safe bitcast, bytes views and `zeroed`. | 15 Raw memory |
+| SH16 | Unsafe checks (P0008) on in dev, opt-in in release. | 15 Raw memory |
+| SH17 | Debug defaults dev `full` / release `none`; budgets 1.3x edit rebuild, 1.5x cold build. | 17 Debug info and sanitizers |
+| SH18 | Symbolization only out of process (`crux`); programs print raw frames + build id. | 17 Debug info and sanitizers |
+| SH19 | ASan + fuzzer now, TSan with R8; no UBSan/MSan modes (unsafe checks cover Crux UB). | 17 Debug info and sanitizers |
+| SH20 | Vector integer ops checked like scalars, `+%` wraps; no `==`/`<` on vectors; masks = integer lanes. | 5 SIMD and numeric hardware |
+| SH21 | `arch::has_feature` guard makes feature calls safe in the then-block; elsewhere `unsafe`. | 5 SIMD and numeric hardware |
+| SH22 | Vendor intrinsics: exact vendor names, generated from vendor data, `distinct` vendor vector types. | 5 SIMD and numeric hardware |
+| SH23 | Packed fields must be cleanup-free; no references to under-aligned fields. | 15 Layout control |
+| SH24 | Bitfields via `@layout::bits(W)`; exact bits only in `c struct`; out-of-range writes trap (P0004). | 15 Layout control |
+| SH25 | GPU layout is check-only, including `hlsl_cbuffer` for D3D12. | 15 Layout control |
+| SH26 | C11/C++20 memory model, no `consume`; lock-free atomics only. | 12 Atomics, memory model and statics |
+| SH27 | C11 naming: `load()` = `seq_cst`, `load_explicit(order)`; orderings constant. | 12 Atomics, memory model and statics |
+| SH28 | Atomic RMW arithmetic named `fetch_add_wrapping`; no silent-wrap plain name. | 12 Atomics, memory model and statics |
+| SH29 | `static`, `Share`/`Transfer` and `InteriorMut` move from R8 to H4. | 12 Atomics, memory model and statics; 12 Staging; 4 `static` |
+| SH30 | Conditions: nested `any`/`all`/`not`, block-statement attachment; fields and variants deferred. | 16 Build conditions; 20 `target_pred` |
+| SH31 | `@build::profile` allowed; package features enforced additive. | 16 Build conditions |
+| SH32 | `Library.open` and `symbol` are unsafe; `Symbol` borrows `Library`; no current-directory search. | 14 Dynamic libraries (`std::dylib`) |
+| SH33 | COM and Objective-C as libraries + binding generators with explicit refcounts; no new syntax. | 14 COM (Windows); 14 Objective-C (macOS) |
+| SH34 | Varargs are import-only, and arguments must be explicitly promoted. | 14 C variadic imports |
+| SH35 | Placement: H1 before R1d; H2-H7 between R4 and P2; H8-H9 between R6 and G. | 18 Format bumps, security review points, roadmap mapping; `ROADMAP.md` |
+| SH36 | Codes E0801-E0872, P0008, PKG0011. | 19 Systems and hardware diagnostics (E08xx) |

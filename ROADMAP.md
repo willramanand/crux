@@ -453,7 +453,9 @@ Goal: lean, current docs. Move superseded files to `docs/archive/`; never delete
       - [x] D3.5 Systems Hardware §5-8 -> §5 SIMD + numeric, §12 atomics + statics, §14 C variadic imports /
             dylib / COM / Objective-C, §15 layout control, §16 build conditions; §14 Pending markers resolved
             (D394); §20 every top-level item listed
-      - [ ] D3.6 Systems Hardware §9-10 + Calls; D3.7 repoint + line refs -> `§n.k`
+      - [x] D3.6 Systems Hardware §9-10 -> §19 E08xx table, §18 format bumps + security points + mapping;
+            SH1-SH36 -> Appendix A (D395); §20 grammar gaps closed (`wraps`, `thread_local`, generics, closures)
+      - [ ] D3.7 repoint + archive sources + line refs -> `§n.k`
 - [ ] D4 Condense done-phase design docs to decisions + short notes; detail stays in git history / archive
 - [ ] D5 Active-phase docs (borrow-sparse, debug-sanitizers, editor docs) condensed at their phase ends
 - [ ] Check: link checker 0 dead links, `manual-doctest` green, no spec rule lost (diff of rule ids / section map)
