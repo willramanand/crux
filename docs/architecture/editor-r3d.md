@@ -75,7 +75,7 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
    `&mut T` of the moved value's type `T`; any other move site -> no action, decide-later note), E0101 (rename
    duplicate, triggers rename), E0110 (add import), E0102 literal width mismatch (cast suffix) - only where the
    edit is mechanical; `typeDefinition`. One test each.
-4. [S] Systems hover (D262): layout block (size / align / field offsets / padding), const value, active
+4. [x] (done D280) Systems hover (D262): layout block (size / align / field offsets / padding), const value, active
    `@target` branch, `new` site. Tests: struct with padding on x64, const, `@target` item, `new`.
 5. [O] Borrow seam (D260): `borrow_facts.hpp`, hooks in borrowing.cpp, E0201 / E0203 `moved here` note.
    Coordinate with lane A (sp6 branch must add the same hooks; contract test `test_borrow_facts` in
@@ -167,6 +167,16 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
      step-5 `moved here` note to find the move site; then "replace `move x` by `&x`" where the callee takes
      `&T` is never reached either. Decide later: offer `&x` at a later use (read-only use of a moved value)
      is not equivalent. User review.
+280. D280 (R3d.4): systems hover details. Layout block = size / align + one line per field (offset, size,
+     align) + a padding line per gap and for the tail, from the checker's `nominal_layouts` (same offsets as
+     lowering: declared order, natural alignment, no reorder); enums show size / align only; structs over the
+     storage limit, poisoned, or with a field lacking a layout get none. Constant value only when the checker
+     folded it (`Expr::constant` / `floating_constant`): integers decimal + hex from 10 up, bool, f64 shortest
+     round trip. `@target` state: an active item lists its `@target::pred("value")` conditions + the target;
+     a compiled-out item (`inactive` span, no symbol) hovers "Inactive: compiled out for target ...". `new T`:
+     the checker records no link for the type of a `new`, so hover on the `new` keyword resolves the spelled
+     path with `resolve_type_reference` from the root unit and answers `allocates own T (N bytes)`. The block
+     appears at every use of the name, not only the declaration (same hover). User review.
 
 ## Notes (filled per step)
 ### R3d.1 slice 1 latency (D259, D270, D271)
@@ -208,3 +218,6 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
 ### R3d.3 quick fixes + typeDefinition (D278, D279)
 - Review carry first: `spell_item_paths` (checker.cpp) builds `ItemPaths` lazily, on the first diagnostic text with a dotted run (it copied every item name per merge run); new `test_code_action_makes_pub_in_a_nested_module` (E0111 on `a::b`).
 - `features_actions.cpp`: E0108 / E0101 / E0110 / E0102 branches + `action_command` (a command-only quick fix). `features_navigation.cpp` `Server::type_definition` (capability `typeDefinitionProvider`, request in `server.cpp`): reads the type out of the hover `detail`, looks the struct / enum up by `display_name(key)`, resolves with `resolve_type_reference`. Tests: `test_code_action_return_stub` / `_duplicate_name_starts_rename` / `_imports_module_for_unknown_alias` / `_numeric_conversion` / `_makes_pub_in_a_nested_module`, `test_type_definition`.
+### R3d.4 systems hover (D262, D280)
+- Review carry first: `documents.cpp` Hold dtor catches (marks the base unreusable), `root_references{}`; E0102 `as` scan allows `::` (test `test_code_action_numeric_conversion_qualified_name`); features_actions.cpp tidy errors fixed. E0108 methods: no impl blocks exist, methods are module functions, already covered; typeDefinition generics: none in the language yet (debt line).
+- `src/lsp/features_systems.cpp` + `systems.hpp`: `systems_block(analysis, found)` (layout / const value / `@target` conditions, found by declaration containment in the target unit), `new_allocation`. `features_navigation.cpp`: hover inserts the block between the code block and the `///` docs; `Server::new_site` (the `new` keyword) and the inactive-span note run only when no symbol / explain text is under the cursor. Tests: `test_systems_hover_layout_const_new`, `test_systems_hover_target_branches`.
