@@ -204,6 +204,9 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   prune's `dropped` set (one index minus, as before; a separate minus per exit cost nloops2 +0.2% units), and an
   empty full_plain(h) makes no entry (miss = max(ids, 1) units otherwise). Alt: memo in dense too (DENSE units
   != sp6base) or a minus per exit.
+- D406 (sp6e slices, builder call): slice e2 makes RefSet a region handle before keyed joins (e3), so its `==` =
+  same handle or equal materialized sets (charged); unnormalized pair unions would churn loop-head handles and the
+  fixpoint would not converge. e3 drops it (handle `==` only, I1). Alt: land e2 + e3 as one slice (> 1 h).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -879,3 +882,26 @@ Calls (planner defaults, lead-accepted 2026-11-21; user may overrule):
   SPARSE + CROSSCHECK + CLOSE_CHECK fast ctest 0 E9000 (the exact partial check now pins both hooks off on both
   sides: CLOSE_CHECK charges units). D181 nested loops (Debug CPU, SPARSE, paired, host quiet): new 7.20 = main
   tip 7.20 (min of 5, memo neutral), sp6c 6.97 (min of 3) -> MISS +3%, inherited from sp6d2-sp6d4 (debt line).
+
+### sp6e slices (builder 2026-11-21; from sp6 Â§1-Â§3 + Steps sp6e; each < 1 h)
+Always: --oracle fast hard 0 soft 0; vs sp6base hard 0 (soft 105 `moved here`); SPARSE + CROSSCHECK + CLOSE_CHECK
+fast ctest 0 E9000; bench chain / depth / breaks / nloops2 / nloops3 units <= sp6d5 +1% unless the slice line says.
+- [ ] sp6e1 `Regions` (borrow_sparse.hpp) out of Shadow: base hash-consed by `Ops::key` (LoanSet id), pair union
+  memo (null / equal identity), keyed phi `(block, slot)` with Shadow's keep / replace / self-grow rule, materialize;
+  Shadow runs on it (behaviour equal, equal bases now one region). Check: `crux-borrow-regions-tests` (base dedupe,
+  union memo, phi keep / replace / self, materialize); engine unchanged -> bench units == sp6d5.
+- [ ] sp6e2 RefSet handle (SPARSE=1 only; DENSE / default stay eager): per-body `Regions` owned by the checker
+  (thread-local pointer like `writes()`), RefSet = handle; Copy/Join symbolic (`= empty clear`, `join` = union memo,
+  `add` = base(materialize + ref)); Def / Check / Message sites materialize (P1 snapshot, uncached). D406: until
+  keyed joins land, RefSet `==` = same handle or equal materialized sets (charged), so the dense fixpoint converges
+  as today (unnormalized unions would make loop-head handles churn). `tables` += regions. Check: always-list;
+  bench units logged (materialize cost, chain unchanged until e3).
+- [ ] sp6e3 keyed joins (Â§2): `Locals::merge` passes id; `join_local` / `join_deferred` -> `Regions::phi`, ctx
+  (block, loop_head) thread-local set by `forward` before `unite`; head keeps all operands, non-head = this run's,
+  self-sub grows, operand == phi or a sub -> no-op; drop D406's materialize `==` (handle only, I1). Check: bench
+  chain + depth 4n/n <= 4.4 (expected drop, logged); always-list.
+- [ ] sp6e4 Held/value (D165): `retain` :1739 keeps one Held per value carrying the RefSet handle (not per ref);
+  `certain` only at message time. Check: chain retains linear (units logged); always-list.
+- [ ] sp6e5 oracle-first crosscheck (D168): CROSSCHECK=1 runs eager forward first in-process, then sparse; per
+  block entry live locals rest + materialized refs equal (port `shadow_verify`); stale-snapshot sample (P2 finds a
+  changed out) -> `validations > 0` test. Check: CROSSCHECK fast ctest 0 E9000; sample test; always-list.
