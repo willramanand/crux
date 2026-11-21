@@ -291,6 +291,10 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   still in hand -> replay = the per-reference scan on it (no saved step-start state, D414 Alt not needed);
   raising nothing = E9000. CROSSCHECK: summary == per-reference scan per query. Alt: a frozen summary pass
   over the region graph at P2 start (needs root scopes frozen too; summaries recomputed per stale P2).
+- D416 (sp6g2b, builder call; C holders): the region -> holders index is filled off the meter (as the
+  `add_borrower` / `touch` holder index the same writes feed: O(1) per already-charged write), pairs in
+  `footprint` (tables bound sees them). Charging 1 unit per new pair cost chain / depth / nloops3 8n
+  +1.7-2.7% (over the +1% slice bound) for no query change. Alt: charge it (honest O(writes) term).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -1106,9 +1110,30 @@ ctest 0 E9000, DENSE=1 forward-work 0 diffs, SPARSE 8n chain / depth / nloops3 <
   (was 24958; 4n/n 11.5, C alone is O(n) per access there, sp6 §6 "reborrows access: H O(1)") ->
   sp6g bench target (4n/n <= 4.4) met on indirect / defers, missed on reborrows + nloops2 until the
   sp6g3 dovetail (first done decides: reborrows -> H). DENSE forward-work 28 shape programs 0 diffs.
-- [ ] sp6g2b maintained region -> holders index (no per-query holder scan): every write that gives a
+- [x] sp6g2b maintained region -> holders index (no per-query holder scan): every write that gives a
   local a region (store_value, keyed phi slot, local_mut sites that edit references) audited; CROSSCHECK
   index ⊇ live holders.
+  Done (`r4ap-sp6g2b`, D416): `Region::holders` + `Regions::note_holder` (pair set, sparse table only:
+  dense / default pay nothing, forward-work 0 diffs default + DENSE on 28 probe programs vs sp6g2).
+  Writes audited: store_value, field write (`local_at` + embed), reinstate (embed of unknown: narrower
+  region), `join_local(id)` (keyed phi / union), `join_deferred` + defer site (key kDeferred), sparse
+  `retain` (kHeld); `local_mut` sites that only clear references / move need none (null region; stale
+  entries are filtered). Query `held_now(at)`: listed locals first (still in borrowers, not ignored /
+  moved, handle == at), then the deferred / held list only for a region listed under that key.
+  CROSSCHECK `check_holder_index`: every live holder listed under its current region (E9000 else).
+  Close C: no user shape reaches a close with a live outliving loan (any escape to a shallower scope
+  is a store first, E0204 there); `CRUX_INTERNAL_BORROW_SPARSE_FAULT=close` skips the sparse store's
+  escape-only E0204 so the close raises it, and test_sparse_c_side reruns the close cases under it:
+  close H == C on a non-null loan (stubbed close C -> E9000 on `close_fault`, shown in scratch).
+  SPARSE units 8n vs sp6g2: chain 26820 / depth 27768 / nloops3 324352 / breaks 21914 unchanged,
+  nloops2 48585 (-12.6%, 4n/n 6.05), indirect 50448 (+0.8%, 3.99), defers 18110 (0, 3.93), reborrows
+  669356 (+56%, 14.15: its holders die early, so the old scan saw few live borrowers while the walk's
+  O(n) regions now each check 1-2 dead listed keys + the held list; the walk itself is the O(n) per
+  access -> sp6g3 dovetail, H decides reborrows). Bench target (4n/n <= 4.4): indirect / defers met,
+  nloops2 / reborrows missed -> sp6g3. Checks: SPARSE + CROSSCHECK + CLOSE_CHECK fast ctest 80/80, 0
+  E9000; --oracle fast hard 0 soft 0 expected 4, slow hard 0 soft 0 expected 4 (slow with candidate
+  CLOSE_CHECK: hard 4 = 2 bodies' E9000 close hook, pre-existing at sp6g2, debt); vs sp6base hard 0 soft
+  105 expected 4; G8 borrow files clean (lane B project_symbolize.cpp errors pre-existing).
 - [ ] sp6g3 dovetail: H / C interleaved step for step on one meter, first done decides (access +
   close); permits hook (CROSSCHECK: I7 permits == own + parents' permits per new reference); bench
   nloops2 / reborrows / defers / indirect under SPARSE (4n/n <= 4.4 where §6 predicts linear); --oracle
