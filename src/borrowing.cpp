@@ -2050,6 +2050,7 @@ class BorrowChecker {
     borrow_sparse::WriteLog static_log;
     uint64_t static_def_count = 0;
     uint64_t shared_joins = 0; // sp6i (D422): head joins keyed by an owner head
+    uint64_t oracle_runs = 0;  // D410 oracle passes run (forward-work line: tests see it ran)
     size_t end_locals = 0;     // most locals still in a state when the body ends or returns
     int scope = 0;
     // Set by `move` for its projected operand: that place evaluation consumes its obligations.
@@ -4885,6 +4886,7 @@ class BorrowChecker {
         std::vector<std::optional<State>> oracle;
         const bool oracle_first = engine == Engine::sparse && sparse_crosscheck();
         if (oracle_first) {
+            ++oracle_runs;
             oracle = oracle_pass(start);
         }
         std::optional<State> initial = std::move(start);
@@ -5382,7 +5384,7 @@ class BorrowChecker {
                       << " dovetail_h=" << dovetail_counts().h
                       << " dovetail_c=" << dovetail_counts().c
                       << " dovetail_cut_units=" << dovetail_counts().cut_units
-                      << " shared_joins=" << shared_joins << "\n";
+                      << " shared_joins=" << shared_joins << " oracle_runs=" << oracle_runs << "\n";
             dovetail_counts() = {};
         }
     }

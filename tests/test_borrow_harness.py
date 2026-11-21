@@ -547,7 +547,7 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("hard 1 (verdict 1)", out.getvalue())
 
 
-class ShadowTests(unittest.TestCase):
+class CrosscheckTests(unittest.TestCase):
     """CRUX_INTERNAL_SPARSE_CROSSCHECK=1 on the sparse default: the D410 oracle pass + consistency hooks, no
     verdict change (the sp5 shadow itself died at sp6j)."""
 
@@ -577,14 +577,14 @@ class ShadowTests(unittest.TestCase):
     def test_crosscheck_agrees(self):
         cases = {name: "module shadow; " + body + " fn main() {}" for name, body in self.SAMPLES.items()}
         cases |= {shape: "module shadow; " + body for shape, body in borrow_shapes.scaling_probes(3).items()}
-        total = 0
         for name, text in cases.items():
             with self.subTest(case=name):
                 plain, checked = self.run_check(text, False), self.run_check(text, True)
                 self.assertNotIn("E9000", checked.stdout + checked.stderr)
                 self.assertEqual(plain.returncode, checked.returncode, checked.stdout + checked.stderr)
-                total += len(re.findall(r"^forward-work ", checked.stderr, re.M))
-        self.assertGreater(total, 0, "crosscheck runs printed no forward-work line")
+                # every case's sparse body ran the D410 dense oracle pass (not just printed a line)
+                oracle = [int(n) for n in re.findall(r"^forward-work .* oracle_runs=(\d+)", checked.stderr, re.M)]
+                self.assertTrue(oracle and sum(oracle) > 0, checked.stderr)
         self.assertNotEqual(self.run_check(cases["rejected"], True).returncode, 0)
 
     def test_static_defs(self):
@@ -606,6 +606,13 @@ class ShadowTests(unittest.TestCase):
             # sp6j slice 2: `*q` of a Result observes r's result obligation (a write through q).
             "deref_result": "enum E { bad, } fn g(): i32 { let r: Result<i32, E> = ok(42); let q = &r; "
                             "let s = *q; return match s { ok(n) => n, err(_) => 0, }; }",
+            # sp6k: the same read through a field of a referenced struct, auto-deref and explicit.
+            "field_result": "enum E { bad, } struct H { r: Result<i32, E>; } fn g(): i32 { "
+                            "let h = H { r: ok(42) }; let q = &h; let s = q.r; "
+                            "return match s { ok(n) => n, err(_) => 0, }; }",
+            "deref_field_result": "enum E { bad, } struct H { r: Result<i32, E>; } fn g(): i32 { "
+                                  "let h = H { r: ok(42) }; let q = &h; let s = (*q).r; "
+                                  "return match s { ok(n) => n, err(_) => 0, }; }",
             "branches": "fn g(c: bool): i32 { var o: i32? = 3; var t: i32 = 0; if let v = o { t = v; } "
                         "while (c) { t = t + 1; if (t > 3) { break; } } return t; }",
         }
