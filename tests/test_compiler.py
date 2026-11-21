@@ -4146,14 +4146,14 @@ fn main():i32{
                     lines.append(line)
                     if "waiting for lock" in line: noticed.set()
             reader=threading.Thread(target=drain,daemon=True);reader.start()
-            noticed.wait(60)
+            noticed.wait(60 * SCALE)
             self.assertIsNone(build.poll(),"the build must wait for the held lock")
         finally:
             if os.name=="nt":
                 holder.seek(0)
                 msvcrt.locking(holder.fileno(),msvcrt.LK_UNLCK,1)
             holder.close()
-        stdout=build.stdout.read();build.wait(timeout=120);reader.join(timeout=10 * SCALE)
+        stdout=build.stdout.read();build.wait(timeout=120 * SCALE);reader.join(timeout=10 * SCALE)
         stderr="".join(lines)
         self.assertEqual(json.loads(stdout)["status"],"success",stdout)
         self.assertIn("waiting for lock",stderr)
@@ -4528,7 +4528,7 @@ fn main():i32{
         self.assertGreater(302*len(str(cache/"cache"/("0"*64)/"staging"/"cgu-300.o")),32767)
         env={k:v for k,v in os.environ.items() if k!="CRUX_INTERNAL_LINK_RSP_THRESHOLD"}
         result=subprocess.run([str(COMPILER),"build",str(source),"-o",str(executable),"--cache-root",str(cache),
-                               "--format","json"],cwd=WORK,env=env,capture_output=True,text=True,timeout=120)
+                               "--format","json"],cwd=WORK,env=env,capture_output=True,text=True,timeout=120 * SCALE)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertEqual(subprocess.run([str(executable)],timeout=10 * SCALE).returncode,150)
         if os.name=="nt":
@@ -4539,7 +4539,7 @@ fn main():i32{
             plain=subprocess.run([str(COMPILER),"build",str(source),"-o",str(executable),"--cache-root",
                                   # Same path length as `cache`, a different directory (no cache hit).
                                   str(source.parent/"cache-root-deep-enough-for-a-long-link-lin2"/"another-level-of-depth"),
-                                  "--format","json"],cwd=WORK,env=env,capture_output=True,text=True,timeout=120)
+                                  "--format","json"],cwd=WORK,env=env,capture_output=True,text=True,timeout=120 * SCALE)
             self.assertNotEqual(plain.returncode,0,plain.stdout)
             self.assertIn("E9000",plain.stdout+plain.stderr)
         # Forced (threshold 0) through paths the response-file tokenizer must read back intact:

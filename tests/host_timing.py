@@ -2,8 +2,8 @@
 
 - `SCALE` (CRUX_TEST_TIMEOUT_SCALE, >= 1, default 1) multiplies hang guards: waits for a message or a
   child process that normally take well under a second. scripts/gates.ps1 sets it from the Windows CPU
-  load it samples before G2 / G3; each harness process also samples at import and takes the max (D337).
-  ctest TIMEOUT stays the fixed outer bound and SCALE <= MAX_SCALE when sampled, so a true hang still fails.
+  load it samples before G2 / G3; each harness process also samples on its first SCALE read (lazy, so
+  importers that never read it pay no 0.25 s sleep) and takes the max (D337). ctest TIMEOUT stays the fixed outer bound and SCALE <= MAX_SCALE when sampled, so a true hang still fails.
 - `cpu_seconds(pid)` = user + kernel CPU time of a live process, for perf guards ("this request does
   bounded work"): CPU time barely moves when other processes take the cores, wall time does.
 """
@@ -54,7 +54,13 @@ def _scale():
     return max(scale, scale_for_busy(busy)) if busy is not None else scale
 
 
-SCALE = _scale()
+def __getattr__(name):
+    """`SCALE` is sampled on first read (PEP 562), not at import: the sample sleeps 0.25 s, so tools
+    that import only cpu_seconds / Stopwatch pay nothing. Cached in the module dict after."""
+    if name == 'SCALE':
+        globals()['SCALE'] = value = _scale()
+        return value
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 
 
 def cpu_seconds(pid):
@@ -80,6 +86,9 @@ def cpu_seconds(pid):
         return None
 
 
+_wall_fallback_logged = False
+
+
 class Stopwatch:
     """Measures one block's cost in the process's CPU time, wall time where that is unavailable."""
 
@@ -98,6 +107,10 @@ class Stopwatch:
             self.seconds = cpu - self._cpu
         else:
             self.seconds = time.monotonic() - self._wall
+            global _wall_fallback_logged
+            if _wall_fallback_logged:
+                return False
+            _wall_fallback_logged = True  # once per process: a CPU-less host would log every block
             print(f'host_timing: no CPU reading for pid {self.pid}; Stopwatch fell back to wall time '
-                  f'({self.seconds:.3f} s, load-sensitive)', file=sys.stderr)
+                  f"({self.seconds:.3f} s, load-sensitive; logged once per process)", file=sys.stderr)
         return False
