@@ -124,6 +124,12 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
     ints to char kinds) and shows a scalar alias local as its target (`(int) length`, no `Meters` UDT
     emitted): the test reads those with `--format d|u` / expects the target type on Windows; DWARF keeps
     the typedef name. H1.3 natvis / formatters own number display. Alt: a CodeView-only `int8_t`-style name.
+- D296 (2b): Crux enum storage is `{i32 tag, variant0 payload, variant1 payload, ...}` with no overlap
+    (checker layout appends each variant), so D74's "union of variant structs" would misplace payloads:
+    enums are a struct `{tag, <Variant>: {fields}}` at real offsets (fieldless variants: no member; all
+    fieldless = plain enumeration); optionals / results the same shape with shared `OptionalTag` /
+    `ResultTag` enumerations. Debuggers print every payload (inactive = stale bytes) + the tag names the
+    active one; formatters (H1.3) hide inactive ones. Alt: union form once storage overlaps payloads.
 
 ## File map
 - New: `src/codegen/debug_info.{hpp,cpp}` (DIBuilder wrapper, type cache per CGU), `runtime/debug/crux.natvis`,
@@ -231,6 +237,22 @@ Opus `builder`: 1, 2, 3, 5, 6, 7; Sonnet: 4. Reviewer high: 1, 2, 5, 6, 7; mediu
   `T *` there). A reference back into a struct still being described = opaque named struct (2b). Not described yet
   = opaque named struct of the right size. Tests: `debug-info-lldb-vars` (fast), `code` now none / lines /
   full over lines.cx + vars.cx O0 + O2 (objects equal), `corpus` at full.
+- 2b (`h1-2b-enums`): carry first: clang-tidy over the H1.2a C++ (run with `CRUX_HOST_INCLUDE` as
+  check_cpp.py does): remap compare tested signed `char < 0x80` (fixed: unsigned bytes), concat temp.
+  Types (D296): C-like enum = enumeration (`u32` underlying); payload enum = struct `{tag: <E>::tag,
+  <Variant>: {fields}}` with each payload at its real offset (storage appends variants, no overlap);
+  `T?` = `{tag: OptionalTag none|some (u8), value}`; `Result<T, E>` = `{tag: ResultTag ok|err (u32), ok,
+  err}` (`ok` dropped for void); `own T` = sized pointer. Recursion: lowering tracks open structs / enums
+  (`debug_types_open` -> entry), a `&T` / `own T` into one is a `Forward` (key + definition); LlvmSink
+  forward-declares it with `CreateReplaceableCompositeType` while that composite builds and RAUWs it after;
+  a Forward met outside its definition describes the definition. Enumeration underlying = DW_ATE_unsigned
+  (`unsigned_char` 32-bit broke CodeView: lldb dropped every enum-typed member). `if let` + arm bindings
+  get declare records (enclosing scope). Windows lldb (CodeView) shows: `color = green`; `shape = {tag =
+  rect, circle = (radius = 0), rect = (width = 3, height = 9000000000)}` (inactive payloads print stale
+  bytes); `some = (tag = some, value = 11)`; `good = (tag = ok, ok = 7, err = invalid)`;
+  `list->next.value->value = 2`. D289 text-IR variant parts not tried (time box) -> DWARF uses D296 too
+  (debt). Tests: `debug-info-lldb-enums` (fast), `code` adds enums.cx, `corpus` at full O0 + O2. G5
+  38/38 identical (frozen examples + debugger fixtures, base = main).
 - 4: A/B table. 5: captured link lines. 6: CFI measurement (D86), audit link.
 
 ## Feasibility audit (H1.0)

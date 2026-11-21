@@ -183,7 +183,9 @@ Why here: every later lowering feature ships its debug info from day one (rule a
       aliases), params + locals. Check: scripted debugger prints each kind = expected text, Win + Linux
       - [x] H1.2a scalars, structs, aliases, refs, params + locals (+ H1.1 review carry: remap, PDB staging,
         artificial subprograms); lldb Win, code equal none/lines/full O0 + O2; Linux lldb -> debt (D295)
-      - [ ] H1.2b enums / optionals / results (variant parts, D289), recursive types, `if let` / arm bindings
+      - [x] H1.2b enums / optionals / results (variant parts, D289), recursive types, `if let` / arm bindings
+        (done: D296 tag + per-variant struct form both formats, `own T` pointer, lldb Win; D289 DWARF
+        variant parts + Linux lldb -> debt)
       - [ ] H1.2c arrays, views, `own T`, real subroutine types (D293)
 - [ ] H1.3 [O] Output + config: PDB / DWARF 5, `debug = none|lines|full` (manifest + `--debug`), cache key bump,
       `crux.natvis` + LLDB / GDB formatters. Check: cache invalidation tests; formatter output tests

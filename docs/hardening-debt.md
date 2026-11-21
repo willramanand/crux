@@ -20,7 +20,12 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] debug | no test that drop helper / shim subprograms are artificial (only post-pass verifier over corpus) | src/codegen/llvm_sink.cpp artificial_subprogram | H1.2a
 - [ ] debug | O2 locals printing not checked ("optimized out" ok, never wrong) | tests/test_debugger.py check_vars | H1.2a
 - [ ] debug | struct / alias DI nodes have line 0 + file scope (no decl line, no module namespace) | src/codegen/llvm_sink.cpp debug_type | H1.2a
-- [ ] debug | `if let` / arm bindings + statement locals get no variable record (2b) | src/lowering/statements.cpp statement_local | H1.2a
+- [x] debug | `if let` / arm bindings + statement locals get no variable record (2b) | src/lowering/statements.cpp statement_local | H1.2a (done H1.2b: if-let + arm bindings; checker temporaries stay unnamed)
+- [ ] debug | D289 DWARF variant parts (text-IR parse + named metadata) not tried (time box): DWARF uses D296 struct form, gdb / lldb show all payloads | src/codegen/llvm_sink.cpp debug_type | H1.2b
+- [ ] debug | H1.2b lldb-enums not run on WSL Linux (DWARF enum / forward-decl path untested) | tests/test_debugger.py check_enums | H1.2b
+- [ ] debug | gdb / cdb variants of lldb-enums not written (debugger-ext, G11; cdb absent) | tests/test_debugger.py | H1.2b
+- [ ] debug | arm bindings declared in the match's enclosing scope: same-name bindings of different arms collide in one scope; pooled statement slots may alias two bindings | src/lowering/expressions.cpp matching | H1.2b
+- [ ] debug | enum / tag / variant DI nodes: line 0, file scope; tag of 128-bit-sized enums untested; recursion through `&T` field (structs cannot hold refs yet) untested | src/lowering/debug_types.cpp | H1.2b
 - [ ] debug | same-scope shadowing (`let x` twice in one block) gives two same-name vars in one scope | src/lowering/debug_types.cpp | H1.2a
 - [x] debug | clang-tidy not run on H1.2a touched C++ (bash env lacks MSVC includes; G8 at phase end) | src/lowering/debug_types.cpp, src/codegen/llvm_sink.cpp, src/codegen/emit.cpp, src/main.cpp | H1.2a (done H1.2b: tidy with CRUX_HOST_INCLUDE; fixed module.cpp remap compare char sign, main.cpp concat)
 - [ ] debug | `char` DI type (DW_ATE_UTF) untested: no char literal syntax yet | src/codegen/llvm_sink.cpp debug_type | H1.2a
