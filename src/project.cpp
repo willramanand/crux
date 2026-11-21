@@ -704,23 +704,29 @@ bool lock_digest(std::string_view value) {
            std::all_of(value.begin(), value.end(),
                        [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
 }
-// Audit #13 (D-C1): a recorded path is relative to the project (`..` allowed: sibling path
-// dependencies are legal), or absolute only on another root name (lexically_relative has no
-// spelling for it, so `portable` writes it absolute). No NUL bytes, never empty. Returns the
-// selected directory; a path the OS cannot represent or resolve is PKG0007, never a throw.
 bool same_root_name(const fs::path& left, const fs::path& right) {
 #ifdef _WIN32
-    // Drive letters and UNC server names are case-insensitive: `c:` is the project's `C:`.
+    // Drive letters and UNC server names are case-insensitive (`c:` is the project's `C:`), and
+    // `//server` is the same root as `\\server`: fold case and separators before comparing.
     const auto& a = left.native();
     const auto& b = right.native();
     return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](auto x, auto y) {
-               const auto fold = [](auto c) { return c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c; };
+               const auto fold = [](auto c) {
+                   if (c == '/') {
+                       return static_cast<decltype(c)>('\\');
+                   }
+                   return c >= 'A' && c <= 'Z' ? static_cast<decltype(c)>(c - 'A' + 'a') : c;
+               };
                return fold(x) == fold(y);
            });
 #else
     return left == right;
 #endif
 }
+// Audit #13 (D-C1): a recorded path is relative to the project (`..` allowed: sibling path
+// dependencies are legal), or absolute only on another root name (lexically_relative has no
+// spelling for it, so `portable` writes it absolute). No NUL bytes, never empty. Returns the
+// selected directory; a path the OS cannot represent or resolve is PKG0007, never a throw.
 fs::path locked_path(const fs::path& root, const std::string& path) {
     if (path.empty() || path.find('\0') != std::string::npos) {
         fail("PKG0007", "invalid locked package path");

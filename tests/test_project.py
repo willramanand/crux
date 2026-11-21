@@ -685,6 +685,18 @@ class ProjectTests(unittest.TestCase):
                 self.assertEqual(failed['diagnostics'][0]['code'],'PKG0007',failed)
                 self.assertIn(message,failed['diagnostics'][0]['message'],failed)
                 self.assertEqual(self.snapshot(app),before)
+        unc=None
+        if os.name=='nt':
+            spelled=str(app.resolve())
+            unc=Path('\\\\localhost\\'+spelled[0]+'$'+spelled[2:])
+        if unc is not None and (unc/'crux.toml').exists():
+            # UNC root names compare with separators folded: `//LOCALHOST/C$` is the project's own
+            # `\\localhost` root (opened through the admin share), so it must be written relative.
+            other='//LOCALHOST/'+spelled[0]+'$'+decoy.resolve().as_posix()[2:]
+            (app/'crux.lock').write_text(path_line(original,"'"+other+"'"))
+            failed=self.invoke('build','--manifest-path',unc/'crux.toml','--locked','--offline',expected=1)
+            self.assertEqual(failed['diagnostics'][0]['code'],'PKG0007',failed)
+            self.assertIn('locked package paths must be relative',failed['diagnostics'][0]['message'],failed)
         (app/'crux.lock').write_text(original)
         self.invoke('build','--manifest-path',app/'crux.toml','--locked','--offline')
 
