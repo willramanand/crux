@@ -407,6 +407,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] int128 | audit rows tested without RED runs (FAST MODE): guard-order IR regex and nm size check not shown failing on a broken build | tests/test_compiler.py test_int128_security | R1d.6
 - [ ] char | array length `[v; 'a']` folds a char literal as its scalar (fold_length_value reads `text`); should be E0102 | src/checker.cpp:97 | R2.1
 - [ ] char | char literal lexing not fuzzed (crux-fuzz-lexer has no `'` seeds); no Linux run of test_char_* yet (G4) | src/source.cpp:442 | R2.1
+- [ ] flake | G2 conformance-smoke `test_aggregate_scratch_reuse` (debug) once crashed the compiler host 0xC0000005 under `ctest -j 4` on r2-2-match tip, passed alone + on rerun; 600 KB aggregates -> suspect host stack / memory pressure, not match code | tests/test_compiler.py:7058 | R2.2
 - [ ] match | value patterns: no named-constant bounds, no enum or-patterns (D542), no guards (D649); LSP / resolution index never walks `MatchArm::values` | src/checker.cpp check_value_match | R2.2
 - [ ] match | formatter not checked on `..=` / `..` / pattern `|` spacing (lane C); no fuzz seeds for `..` lexing | src/parser.cpp lex | R2.2
 - [ ] match | overlap reports only the first clash; no i128 / u128 full-domain coverage run test | src/checker.cpp check_value_match | R2.2
