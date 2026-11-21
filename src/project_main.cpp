@@ -361,6 +361,31 @@ int run_project(int argc, char** argv) {
     if (argc > 1 && std::string_view(argv[1]) == "lsp") {
         return crux::lsp::run_language_server(argc - 1, argv + 1);
     }
+    if (argc > 1 && std::string_view(argv[1]) == "symbolize") {
+        // H1.6 (D85): `crux symbolize <exe> [<log>]` (log default stdin) -> symbolized log.
+        if (argc < 3 || argc > 4) {
+            std::cerr << "usage: crux symbolize <exe> [<log>]\n";
+            return 2;
+        }
+        try {
+            std::string log;
+            if (argc == 4) {
+                log = crux::read_file(argv[3]);
+            } else {
+                log.assign(std::istreambuf_iterator<char>(std::cin), {});
+            }
+            std::string warning;
+            std::cout << cp::symbolize_log(fs::path(argv[2]), log, warning);
+            std::cout.flush();
+            if (!warning.empty()) {
+                std::cerr << "crux: warning: " << warning << '\n';
+            }
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << "crux: error: " << error.what() << '\n';
+            return 1;
+        }
+    }
     Report report;
     report.command = argc > 1 ? argv[1] : "help";
     for (int i = 2; i + 1 < argc; ++i) {
@@ -744,6 +769,19 @@ int run_project(int argc, char** argv) {
                 report.program =
                     crux::capture_process({destination.string()}, program_output_limit);
                 report.phases.push_back({"execution", elapsed(start), std::nullopt});
+                // H1.6 (D85): a panic trace in stderr is symbolized against the exe just run.
+                if (report.program->err.find("crux-frame ") != std::string::npos) {
+                    std::string warning;
+                    try {
+                        report.program->err =
+                            cp::symbolize_log(destination, report.program->err, warning);
+                    } catch (const std::exception& error) {
+                        warning = error.what();
+                    }
+                    if (!warning.empty()) {
+                        report.program->err += "crux: warning: " + warning + "\n";
+                    }
+                }
                 return report.program->exit_code;
             }
             if (fuzz) {

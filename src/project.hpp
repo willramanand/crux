@@ -73,4 +73,7 @@ void create(const fs::path& destination, bool library);
 // projects. Any other value injects nothing.
 enum class MigrateFault { None, Restore };
 size_t migrate(const fs::path& root, MigrateFault fault = MigrateFault::None);
+// H1.6 (D85): `log` with each `crux-frame` line of a panic trace rewritten through
+// llvm-symbolizer against `executable`; unchanged (and `warning` set) when it cannot.
+std::string symbolize_log(const fs::path& executable, const std::string& log, std::string& warning);
 } // namespace crux::project

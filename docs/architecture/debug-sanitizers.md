@@ -242,6 +242,20 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
     `target/fuzz/<target>`, crash files beside it. Alt (directory name): `::` -> `.` is
     ambiguous once module names can contain `.` (`a.b::c` vs `a::b.c`); revisit with
     non-root targets (escape `.`, or nest one directory per path segment).
+- D519 (6a): trace format after the panic line: `crux-trace build-id=<hex>` then
+    `crux-frame <n> 0x<hex>` = image-relative return address (PE RVA via `__ImageBase`; ELF
+    pc - `dlpi_addr`), frames outside the exe image dropped, <= 64 frames, skip crux_trace +
+    crux_panic. `crux symbolize` looks up address - 1 (`--relative-address` on PE). Alt: absolute
+    pcs + load base line.
+- D520 (6a): `crux run|test` symbolize program stderr only when it holds a `crux-frame` line;
+    failure (no symbolizer, symbolizer error) keeps raw frames + appends `crux: warning: ...`.
+    Output line `  #<n> <function> at <file:line:col>`, one per inlined frame. `crux symbolize
+    <exe> [<log>]` (stdin default) prints the rewritten log, exit 0 / 1 error / 2 usage.
+- D521 (6a): ELF link appends `--build-id=sha1` unless the captured driver line has
+    `--build-id`; PE build id = RSDS GUID + age as stored (PDB) else TimeDateStamp + SizeOfImage.
+- D522 (6a): text `crux fuzz` installs a no-op Ctrl-C / SIGINT handler while the fuzzer runs
+    (handler, not ignore: an ignored SIGINT / NULL console handler is inherited by the child),
+    waits, returns the child's code.
 
 ## File map
 - New: `src/codegen/debug_info.{hpp,cpp}` (DIBuilder wrapper, type cache per CGU), `runtime/debug/crux.natvis`,
@@ -457,6 +471,17 @@ Each < 1 h, own check; D508 E0816 for sets whose slice has not landed.
   scope line. Checks: G5 vs the 5e compiler identical; Linux fresh WSL ext4 build: sanitize /
   debug ctest 14/14, `test_fuzz_project` + `test_sanitize_project`. G4 full Linux suite stays
   H1.7 phase end (fast mode). Debt: symbolizer row ticked (D514), 3 rows added.
+
+### H1.6 slices
+Each < 1 h.
+- 6a: 5f nits (capture tail starts at line / UTF-8 boundary; `crux fuzz` waits for the fuzzer on
+  Ctrl-C, D522); panic.c `crux-trace build-id=<hex>` + raw frames (D86, D519); `crux symbolize
+  <exe> [<log>]` (D85); `crux run|test` symbolize captured stderr (D520); ELF `--build-id`
+  (D521); check: nested panic symbolized Win + Linux (`test_panic_trace_symbolized`).
+- 6b: audit `docs/audits/<date>-h1-security.md` + bounds (frames, line length, output, symbolizer
+  timeout, stdin / log size, build-id mismatch -> raw + warning), each shown failing with the
+  check disabled; `tests/fuzz/h1/` replay; 10 min Linux libFuzzer on the log parser.
+- 6c only if needed.
 
 ## Feasibility audit (H1.0)
 Verified 2026-11-21 against real files, not docs: headers `C:\repos\llvm-cairn-23\llvm\include\llvm-c` (HEAD

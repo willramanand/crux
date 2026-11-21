@@ -271,6 +271,9 @@ Why here: every later lowering feature ships its debug info from day one (rule a
 - [ ] H1.6 [O] Traces: programs emit raw frames + build id; out-of-process symbolization (`crux run|test|symbolize`);
       security review `docs/audits/<date>-h1-security.md` (debug-format parsing = untrusted input). Check: nested
       panic prints symbolized frames; symbolizer fuzz run or delegation test
+  - [x] 6a raw frames + build id + `crux symbolize` + `crux run|test` symbolize (D519-D522: nested panic
+        symbolized Win + Linux; 5f nits: capture tail boundary, `crux fuzz` waits on Ctrl-C)
+  - [ ] 6b security audit + bounds + log-parser fuzz (debug-sanitizers.md Notes `### H1.6 slices`)
 - [ ] H1.7 [O] Phase end: gates Win + Linux, reviewer high. Sign-off: user steps through an `examples/` program in
       VS / VS Code (Win) and lldb (Linux), locals + slices shown
 

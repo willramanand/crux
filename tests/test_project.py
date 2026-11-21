@@ -332,6 +332,35 @@ class ProjectTests(unittest.TestCase):
         self.invoke('fetch','--manifest-path',manifest,'--offline')
         self.assertNotIn('publish-lib',(app/'crux.lock').read_text())
 
+    def test_panic_trace_symbolized(self):
+        # H1.6 slice 6a (D85, D86): a nested panic prints a build id + raw frames; `crux run`
+        # symbolizes them, and `crux symbolize <exe> <log>` does the same for a saved log.
+        app=self.new('trace-app')
+        (app/'src/main.cx').write_text('module main;\nfn inner(i:usize):i32{\nlet a:u8[2]=[1,2];\nreturn a[i] as i32;}\n'
+                                       'fn outer(i:usize):i32{\nreturn inner(i)+1;}\nfn main():i32{\nreturn outer(2);}\n')
+        panic_code=3 if os.name=='nt' else 134
+        report=self.invoke('run','--manifest-path',app/'crux.toml','--offline',expected=panic_code)
+        stderr=report['program_stderr']
+        self.assertTrue(stderr.startswith('main.cx:4:8: P0006'),stderr)
+        self.assertRegex(stderr,r'crux-trace build-id=[0-9a-f]{16,}\n')
+        self.assertRegex(stderr,r'  #0 (main::)?inner at .*main\.cx:4',stderr)
+        self.assertRegex(stderr,r'  #1 (main::)?outer at .*main\.cx:6',stderr)
+        self.assertRegex(stderr,r'  #2 (main::)?main at .*main\.cx:8',stderr)
+        self.assertNotIn('crux-frame 0 ',stderr)
+        executable=self.root/('trace.exe' if os.name=='nt' else 'trace')
+        self.invoke('build','--manifest-path',app/'crux.toml','--offline','-o',executable)
+        raw=subprocess.run([str(executable)],capture_output=True,text=True,timeout=10*SLOW)
+        self.assertRegex(raw.stderr,r'crux-frame 0 0x[0-9a-f]+')
+        log=self.root/'trace.log'
+        log.write_text(raw.stderr)
+        symbolized=subprocess.run([str(TOOL),'symbolize',str(executable),str(log)],capture_output=True,text=True,timeout=30*SLOW)
+        self.assertEqual(symbolized.returncode,0,symbolized.stderr)
+        self.assertRegex(symbolized.stdout,r'  #1 (main::)?outer at .*main\.cx:6')
+        # Without a trace the log passes through unchanged; a bad command line is a usage error.
+        plain=subprocess.run([str(TOOL),'symbolize',str(executable)],input='hello\n',capture_output=True,text=True,timeout=30*SLOW)
+        self.assertEqual((plain.returncode,plain.stdout),(0,'hello\n'))
+        self.assertEqual(subprocess.run([str(TOOL),'symbolize'],capture_output=True).returncode,2)
+
     def test_dependency_panic_paths_name_the_package(self):
         # A panic inside a dependency prints `<package>/<path>`: the name, `name@version` when two
         # packages share a name, and never the absolute directory the build ran in.

@@ -19,5 +19,7 @@
 // clang-format on
 // H1.5 (D510): absolute path of the ASan runtime DLL copied beside a sanitized exe; "" if none.
 #define CRUX_ASAN_DLL R"(@CRUX_ASAN_DLL@)"
+// H1.6 (D85): absolute llvm-symbolizer for `crux symbolize`; "" or *-NOTFOUND if none.
+#define CRUX_LLVM_SYMBOLIZER_PATH R"(@CRUX_LLVM_SYMBOLIZER@)"
 #define CRUX_LINK_INPUT_PLACEHOLDER "crux-link-input.o"
 #define CRUX_LINK_OUTPUT_PLACEHOLDER "@crux_link_output@"
