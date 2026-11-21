@@ -120,6 +120,10 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
     debug info and to the `@.source` panic path (like rustc). Matching (H1.2a): GCC / Clang semantics, the
     last matching flag wins; a prefix matches on a path-component boundary only; Windows host: `/` == `\`
     and ASCII case-insensitive compare (tests/debug_unit.cpp).
+- D295 (2a): Windows lldb over CodeView prints `i8` / `u8` as characters (`'\xfb'`; CodeView lowers 1-byte
+    ints to char kinds) and shows a scalar alias local as its target (`(int) length`, no `Meters` UDT
+    emitted): the test reads those with `--format d|u` / expects the target type on Windows; DWARF keeps
+    the typedef name. H1.3 natvis / formatters own number display. Alt: a CodeView-only `int8_t`-style name.
 
 ## File map
 - New: `src/codegen/debug_info.{hpp,cpp}` (DIBuilder wrapper, type cache per CGU), `runtime/debug/crux.natvis`,
@@ -155,6 +159,11 @@ Win + Linux. RED = new guard shown failing on old code (touch + rebuild). Plan g
   recursive via replaceable composite. Params + locals: declare record on frame allocas, value record otherwise.
 - Check: per kind, scripted print = expected text, Win + Linux, O0; O2 locals "optimized out" allowed, never wrong;
   `compare_code.py` still equal; LLVM verifier clean under `CRUX_INTERNAL_SINK_CHECK=1`.
+- Slices (lead): **2a** scalars, structs, aliases, refs (`&` / `&mut`), params + locals (declare records at the
+  frame slot / indirect param pointer, scopes from H1.1) — done. **2b** enums / optionals / results (variant
+  parts, D289 route first, else D74 struct+union), recursive types via replaceable composites, `if let` / arm
+  bindings + statement locals. **2c** arrays, views (`Slice<T>` / `SliceMut<T>` = ptr + len struct), `own T`
+  (pointer), real subroutine types (D293).
 ### 3 [O] Output + config + formatters (H1.3)
 - Win: `/DEBUG:GHASH /PDB:<exe>.pdb /PDBALTPATH:%_PDB% /NATVIS:<crux.natvis>`; PDB staged + renamed with exe; PDB
   digest in exe record + no-op products. Manifest `[profile.dev]` / `[profile.release]` `debug` (PKG0001 bad value);
@@ -208,6 +217,18 @@ Opus `builder`: 1, 2, 3, 5, 6, 7; Sonnet: 4. Reviewer high: 1, 2, 5, 6, 7; mediu
   directory) -> object-level only on Windows: CGU objects' `llvm-objdump -d` equal O0 + O2
   (`tests/test_debugger.py code`). Tests: `debug-info-{code,remap,corpus,lldb}` (fast), `debug-info-cdb|gdb`
   (debugger-ext, G11). Windows lldb needs a `python3.dll` (test puts an installed Python on PATH).
+- 2a (`h1-2a-vars`): review carry first: `remap_path` last match wins + component boundary + Windows
+  separators / case (D294 text, tests/debug_unit.cpp); Windows PDB linked beside the staged exe, named
+  `<out>.pdb` in the exe (`/PDBALTPATH:<name>`), published just before it, retired by a debug-off build
+  (`debug-info-pdb`); debug / remap builds write no input manifest (a debug-off build reused the debug exe
+  through the no-op); drop helpers + `main` shim get artificial line-0 subprograms; the sink check also
+  verifies after the pass pipeline. Types: lowering builds sink-neutral `DebugType` (sink.hpp; cached per CGU
+  by `display_type` identity, alias = `alias <spelling> = <target>`), `debug_types.cpp`; struct member offsets
+  = natural layout from `storage_layout`; LlvmSink caches DI nodes by key (structs carry it as unique id).
+  Variables at `full` only: params (arg no) + `let` / `var` bindings, declare record at the end of the current
+  block. A reference back into a struct still being described = opaque named struct (2b). Not described yet
+  = opaque named struct of the right size. Tests: `debug-info-lldb-vars` (fast), `code` now none / lines /
+  full over lines.cx + vars.cx O0 + O2 (objects equal), `corpus` at full.
 - 4: A/B table. 5: captured link lines. 6: CFI measurement (D86), audit link.
 
 ## Feasibility audit (H1.0)

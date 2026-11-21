@@ -178,6 +178,10 @@ Why here: every later lowering feature ships its debug info from day one (rule a
       (done: G5 32/32, object code equal, lldb Win; gdb / cdb wait for install = G11, Linux lldb -> debt)
 - [ ] H1.2 [O] Types + variables (scalars, structs, enums, optionals, results, arrays, views, `own T`, refs,
       aliases), params + locals. Check: scripted debugger prints each kind = expected text, Win + Linux
+      - [x] H1.2a scalars, structs, aliases, refs, params + locals (+ H1.1 review carry: remap, PDB staging,
+        artificial subprograms); lldb Win, code equal none/lines/full O0 + O2; Linux lldb -> debt (D295)
+      - [ ] H1.2b enums / optionals / results (variant parts, D289), recursive types, `if let` / arm bindings
+      - [ ] H1.2c arrays, views, `own T`, real subroutine types (D293)
 - [ ] H1.3 [O] Output + config: PDB / DWARF 5, `debug = none|lines|full` (manifest + `--debug`), cache key bump,
       `crux.natvis` + LLDB / GDB formatters. Check: cache invalidation tests; formatter output tests
 - [ ] H1.4 [S] Budgets (SH17): `benchmark_builds.py` debug rows (cold, one-body edit, link), byte-identical

@@ -13,7 +13,16 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] debug | CU `isOptimized` always 0 (LoweringOptions has no O-level); set from --release | src/codegen/llvm_sink.cpp debug_file | H1.1
 - [ ] debug | `--emit-llvm` with debug != none writes TextSink text (no metadata), D75 wants the LLVM-printed module | src/main.cpp emit_llvm write | H1.1
 - [ ] debug | no-op context + `crux` forward of --debug / remap (D76 rest, D294) | src/noop.cpp, src/project_main.cpp | H1.1 -> H1.3
-- [ ] debug | drop helpers + `main` shim carry no subprogram / `!dbg` (plan: every instruction) | src/lowering/module.cpp emit_drop | H1.1
+- [x] debug | drop helpers + `main` shim carry no subprogram / `!dbg` (plan: every instruction) | src/lowering/module.cpp emit_drop | H1.1 (done H1.2a: artificial subprograms)
+- [ ] debug | H1.2a lldb-vars not run on WSL Linux (DWARF path: typedef name, i8 as number untested) | tests/test_debugger.py check_vars | H1.2a
+- [ ] debug | gdb / cdb variants of lldb-vars not written (debugger-ext, G11; cdb absent) | tests/test_debugger.py | H1.2a
+- [ ] debug | failed-link case of PDB staging untested (no partial PDB after a link error) | src/main.cpp staged_pdb | H1.2a
+- [ ] debug | no test that drop helper / shim subprograms are artificial (only post-pass verifier over corpus) | src/codegen/llvm_sink.cpp artificial_subprogram | H1.2a
+- [ ] debug | O2 locals printing not checked ("optimized out" ok, never wrong) | tests/test_debugger.py check_vars | H1.2a
+- [ ] debug | struct / alias DI nodes have line 0 + file scope (no decl line, no module namespace) | src/codegen/llvm_sink.cpp debug_type | H1.2a
+- [ ] debug | `if let` / arm bindings + statement locals get no variable record (2b) | src/lowering/statements.cpp statement_local | H1.2a
+- [ ] debug | same-scope shadowing (`let x` twice in one block) gives two same-name vars in one scope | src/lowering/debug_types.cpp | H1.2a
+- [ ] debug | `char` DI type (DW_ATE_UTF) untested: no char literal syntax yet | src/codegen/llvm_sink.cpp debug_type | H1.2a
 - [ ] debug | RED for key field (lines build must not reuse none objects) not shown failing on old code (fast mode) | src/build_cache.cpp cgu_keys | H1.1
 
 ## Review carries
