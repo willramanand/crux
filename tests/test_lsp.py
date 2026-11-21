@@ -3732,6 +3732,25 @@ class LspTests(unittest.TestCase):
         self.assertEqual(list(self.actions(client,main,text)),["Make 'total' mutable (var)"])
         self.assertEqual(client.stop(),0)
 
+    def test_code_action_answers_changes_without_document_changes_support(self):
+        # D355: as rename (D346), a client without workspaceEdit.documentChanges gets `changes`.
+        text='module main;\n\nfn main(): i32 {\n    let total = 1;\n    total = 2;\n    return total;\n}\n'
+        main=self.write('nodc/main.cx',text)
+        client=self.client(document_changes=False)
+        client.open(main,text)
+        self.assertEqual([d['code'] for d in client.diagnostics(main)['diagnostics']],['E0104'])
+        got=client.result('textDocument/codeAction',{'textDocument':{'uri':uri(main)},
+            'range':{'start':position(text,0,False),'end':position(text,len(text),False)},
+            'context':{'diagnostics':[]}})
+        self.assertEqual([a['title'] for a in got],["Make 'total' mutable (var)"])
+        edit=got[0]['edit']
+        self.assertNotIn('documentChanges',edit)
+        self.assertEqual([uri_key(u) for u in edit['changes']],[uri_key(uri(main))])
+        fixed=self.applied(text,{'edits':next(iter(edit['changes'].values()))})
+        self.assertIn('    var total = 1;',fixed)
+        self.assertEqual(self.recheck(client,main,fixed,2),[])
+        self.assertEqual(client.stop(),0)
+
     def test_code_action_import_goes_after_the_module_declaration(self):
         # Bug carry R3c.6: with no imports, the line was found by text.find("module "), which hit
         # a header comment and put the import above the declaration.

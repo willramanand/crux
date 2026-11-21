@@ -184,16 +184,24 @@ Json Server::code_actions(Document& document, const Json& params) {
                           .set("range", file_lines.range(span, utf8))
                           .set("newText", Json::string(std::move(replacement))));
         }
-        auto change = Json::object()
-                          .set("textDocument", Json::object()
-                                                   .set("uri", Json::string(std::move(uri)))
-                                                   .set("version", std::move(version)))
-                          .set("edits", std::move(list));
+        // A client without workspaceEdit.documentChanges gets the unversioned `changes` map
+        // (uri -> edits), as rename answers (D346, D355).
+        Json edit;
+        if (document_changes) {
+            auto change = Json::object()
+                              .set("textDocument", Json::object()
+                                                       .set("uri", Json::string(std::move(uri)))
+                                                       .set("version", std::move(version)))
+                              .set("edits", std::move(list));
+            edit = Json::object().set("documentChanges", Json::array().push(std::move(change)));
+        } else {
+            edit =
+                Json::object().set("changes", Json::object().set(std::move(uri), std::move(list)));
+        }
         auto item = Json::object()
                         .set("title", Json::string(std::move(title)))
                         .set("kind", Json::string("quickfix"))
-                        .set("edit", Json::object().set("documentChanges",
-                                                        Json::array().push(std::move(change))));
+                        .set("edit", std::move(edit));
         if (preferred) {
             item.set("isPreferred", Json::boolean(true));
         }
