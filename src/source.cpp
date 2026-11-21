@@ -460,6 +460,15 @@ std::string decode_text(Source& source, const Token& token) {
         token.text.back() != '"') {
         source.fail("E0007", "expected a complete text literal", token.span);
     }
+    // A token whose span covers exactly its text (a source literal, an interpolation segment
+    // without `{{` / `}}`) reports an escape error at the escape; else at the whole token.
+    const bool exact = token.span.end - token.span.start == token.text.size();
+    size_t escape = 0;
+    const auto where = [&](size_t end) {
+        return exact ? Span{token.span.start + escape,
+                            token.span.start + std::min(end + 1, token.text.size() - 1)}
+                     : token.span;
+    };
     std::string result;
     for (size_t i = 1; i + 1 < token.text.size(); ++i) {
         char c = token.text[i];
@@ -467,8 +476,9 @@ std::string decode_text(Source& source, const Token& token) {
             result += c;
             continue;
         }
+        escape = i;
         if (++i + 1 >= token.text.size()) {
-            source.fail("E0007", "incomplete text escape", token.span);
+            source.fail("E0007", "incomplete text escape", where(i));
         }
         c = token.text[i];
         if (c == 'n') {
@@ -484,7 +494,7 @@ std::string decode_text(Source& source, const Token& token) {
         } else if (c == 'u') {
             ++i;
             if (i + 1 >= token.text.size() || token.text[i] != '{') {
-                source.fail("E0007", "Unicode escapes require \\u{HEX}", token.span);
+                source.fail("E0007", "Unicode escapes require \\u{HEX}", where(i));
             }
             uint32_t point = 0;
             size_t digits = 0;
@@ -496,7 +506,7 @@ std::string decode_text(Source& source, const Token& token) {
                                  : c >= 'A' && c <= 'F' ? static_cast<uint32_t>(c - 'A' + 10)
                                                         : 16;
                 if (digit == 16 || ++digits > 6) {
-                    source.fail("E0007", "invalid Unicode escape", token.span);
+                    source.fail("E0007", "invalid Unicode escape", where(i));
                 }
                 point = point * 16 + digit;
                 ++i;
@@ -504,11 +514,11 @@ std::string decode_text(Source& source, const Token& token) {
             std::array<unsigned char, 4> encoded{};
             const auto width = crux_utf8_encode(point, encoded.data());
             if (!digits || i + 1 >= token.text.size() || width == 0) {
-                source.fail("E0007", "Unicode escape must contain a valid scalar", token.span);
+                source.fail("E0007", "Unicode escape must contain a valid scalar", where(i));
             }
             result.append(reinterpret_cast<const char*>(encoded.data()), width);
         } else {
-            source.fail("E0007", "unknown text escape", token.span);
+            source.fail("E0007", "unknown text escape", where(i));
         }
     }
     return result;

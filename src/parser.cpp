@@ -935,27 +935,30 @@ class Parser {
         scan_interpolated(s, t.span.start, &holes);
         std::vector<std::string> segments;
         if (t.text.starts_with("$\"\"\"")) {
-            // Each hole reads as one U+0001, so decode_raw sees the line structure (newlines
-            // inside a hole are not content lines) and the value splits at the holes.
-            std::string masked;
-            size_t at = t.span.start + 1;
+            // Each hole byte reads as U+0001, so decode_raw sees the line structure (newlines
+            // inside a hole are not content lines), its error offsets stay the source's, and
+            // the value splits at the holes (hole i = a run of its own length).
+            std::string masked(s.text, t.span.start + 1, t.span.end - t.span.start - 1);
+            size_t hole_bytes = 0;
             for (const auto& hole : holes) {
-                masked.append(s.text, at, hole.open - at);
-                masked += '\x01';
-                at = hole.close + 1;
+                const size_t length = hole.close + 1 - hole.open;
+                masked.replace(hole.open - t.span.start - 1, length, length, '\x01');
+                hole_bytes += length;
             }
-            masked.append(s.text, at, t.span.end - at);
             if (static_cast<size_t>(std::count(masked.begin(), masked.end(), '\x01')) !=
-                holes.size()) {
+                hole_bytes) {
                 s.fail("E0007", "an interpolated raw text literal cannot hold U+0001", t.span);
             }
-            const auto value = decode_text(s, Token{masked, t.span, Token::Text});
+            const auto value =
+                decode_text(s, Token{masked, {t.span.start + 1, t.span.end}, Token::Text});
             size_t from = 0;
             for (size_t i = 0; i <= holes.size(); ++i) {
                 const size_t to = i < holes.size() ? value.find('\x01', from) : value.size();
                 segments.push_back(
                     collapse_braces(std::string_view(value).substr(from, to - from), false));
-                from = to + 1;
+                if (i < holes.size()) {
+                    from = to + holes[i].close + 1 - holes[i].open;
+                }
             }
         } else {
             size_t at = t.span.start + 2;
@@ -963,7 +966,10 @@ class Parser {
                 const size_t to = i < holes.size() ? holes[i].open : t.span.end - 1;
                 const auto text =
                     collapse_braces(std::string_view(s.text).substr(at, to - at), true);
-                segments.push_back(decode_text(s, Token{'"' + text + '"', t.span, Token::Text}));
+                // The segment's own span (quotes stand on `$"` / the braces): escape errors
+                // point inside it, at the escape when no `{{` / `}}` collapsed.
+                segments.push_back(
+                    decode_text(s, Token{'"' + text + '"', {at - 1, to + 1}, Token::Text}));
                 at = i < holes.size() ? holes[i].close + 1 : at;
             }
         }

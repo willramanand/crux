@@ -4018,6 +4018,21 @@ fn main():i32{
                            "E0006")
         self.assertIn("unterminated block comment", data["diagnostics"][0]["message"], data)
 
+    def test_text_diagnostic_spans(self):
+        # Step 6 slice 2 review nit: escape / segment errors point at the real offset inside
+        # the literal (were the literal's start; raw `$"""` drifted after the first hole).
+        cases = {
+            "plain escape": ('    let s = "ab\\q";\n', 3, 16),
+            "segment escape": ('    let s = $"ab{"x"}c\\q";\n', 3, 23),
+            "raw after hole": ('    let s = $"""\n        {"x" +\n  "y"}z\n      b\n        """;\n',
+                               6, 1),
+        }
+        for name, (body, line, column) in cases.items():
+            with self.subTest(case=name):
+                data = self.reject("module spans;\nfn main() {\n" + body + "}\n", "E0007")
+                span = data["diagnostics"][0]["primary_span"]
+                self.assertEqual((span["start_line"], span["start_column"]), (line, column), data)
+
     def test_interpolated_text_rejects(self):
         cases = {
             "runtime hole": ('let n = 3; let s = $"{n}"; }', "E0901", "runtime interpolation"),
