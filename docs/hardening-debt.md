@@ -427,6 +427,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] strview | checker diagnostics show the internal `std.string.StringView` spelling (display() not display_type; lane B core); hover / grammar / formatter / manual done c-r2-follow | src/checker.cpp | R2.3
 - [ ] strview | Linux targeted run only (R2.4), no G4; no debugger test of the StringView debug type; text literal bytes not fuzzed beyond lexer escapes | tests/test_compiler.py | R2.3
 - [ ] utf8 | std root (D554): a dependency aliased `std` in a source plan and a local entry file declaring `module std::x` are not rejected yet; E0116 only fires when the local file exists; an installed compiler has no stdlib path (CRUX_STDLIB_DIR = source tree); crux.exe cache / input manifest not checked with std imports | src/modules.cpp request | R2.4
+- [ ] utf8 | HX perf parity (std quality bar): `validate` mixed 1-4 byte input 1087 vs C twin 1284 MB/s (0.85x) -> profile the `step` decoder (bounds checks, table form) until >= 1.0x | stdlib/std/string/utf8.cx step | R2.5
 - [ ] utf8 | no fuzz / differential vs a reference decoder (step 7); byte-at-a-time, mixed 0.85x C twin, no word / SIMD ASCII path | stdlib/std/string/utf8.cx | R2.4
 - [ ] utf8 | `let b = s.bytes();` E0902 (lane A) -> literal bytes only as call args in tests | tests/test_compiler.py test_utf8_literal_bytes | R2.4
 - [ ] utf8 | no `@example` doc blocks / crux-doc check over stdlib/, no manual section; G4 full suite not run (targeted Linux only) | stdlib/std/string/utf8.cx | R2.4
