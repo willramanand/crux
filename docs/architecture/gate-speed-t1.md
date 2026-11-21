@@ -204,6 +204,12 @@ The P1c phase end took 5.5 h. Measured parts:
     near-budget rerun. T2 stays the CPU ratio verdict. `test_phase_end` derives the T3 scenario list from
     `benchmarks/budgets.json`. Alt: publish budget rows from a quiet-window run only (rejected: the runner would then
     differ from what the docs claim); idle-wait without lease on Linux (rejected: no exclusion from other lanes).
+199. D199 (8, lead-overrulable): fast-tier trim shape. Sharding = `tests/ctest_shard.py` (`CRUX_TEST_SHARD=i/n`,
+    round-robin over id-sorted tests: every case in exactly one shard, new cases land without CMake edits);
+    project-tool 3 shards, lsp 4 (measured solo per-case durations, max shard ~19 s). lsp-incremental fast = 50
+    sequences, full 300 = `lsp-incremental-full` (no `fast` label -> G3 / phase end). incremental-fuzz-smoke keeps
+    10 sequences (already the smoke of the 500-sequence phase-end run). Alt: balanced lists of names in CMake
+    (rejected: a new case could miss every shard); raise G2 `-j 4` (not needed: 72 s at -j 4).
 
 ## Steps
 ### 1 [S] Bench flags + Windows load from WSL
@@ -435,3 +441,14 @@ Reviewers at medium effort; step 5 at high (phase-end-class verdict claim).
   a factor of 3, and elsewhere 1. run-libfuzzer.sh keeps main's `RUNS [HARNESS [SEED_DIR...]]` (R4a.8). The worker
   count is `CRUX_FUZZ_WORKERS` (default `nproc`), which applies to the borrow / frontend harnesses too (same total
   count, D151).
+### 8 fast-tier trim (branch t1-8-g2-trim, user 2026-11-20 speed c) - done (D199)
+- Before (G2 log `gates-r3c-2-incremental`, ctest -j 4): wall 342 s; lsp-incremental 342 s (300 seq), project-tool
+  142 s, lsp 113 s, conformance-smoke 84 s, incremental-fuzz-smoke 39 s; sum 782 s*proc.
+- Solo per-case (unittest `--durations`): project-tool 48 s (top 12 s file-count, 11 s error-limit), lsp 65 s (top
+  16 s backpressure flood); no fixed sleeps worth dropping (two 5-100 ms waits). Under -j 4 contention they were 2-3x.
+- After (G2 on tip, ctest -j 4): wall 72 s (46 tests); lsp-incremental 43 s (50 seq: 251 edits, 190 rechecks, 15
+  shape fallbacks), project-tool-0/1/2 18/21/20 s, lsp-0..3 19/16/21/14 s, conformance-smoke 30 s,
+  incremental-fuzz-smoke 26 s.
+- Coverage: shards partition the cases (63 = 21+21+21, 69 = 18+17+17+17, union = unsharded list); full 300 runs in
+  G3 as `lsp-incremental-full` (passed, 243 s serial). G3 54/56: conformance + ir-sink-equivalence fail
+  `test_package_integrity` (spec 94972 B vs manifest 94940: `0f70862` spec edit without manifest refresh, on main). No case, assertion or expectation changed.

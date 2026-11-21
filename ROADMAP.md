@@ -124,6 +124,7 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
       - [x] T1.1 bench flags + Windows load from WSL; [x] T1.2 ext4 mirror + concurrent gates (D132, D133); [x] T1.3 reference
         cache + near-budget re-measure (D134-D136); [x] T1.4 phase-end runner (D137-D139); [ ] T1.5 validation + publish (part 1 verdicts done, D190-D193; part 2 timed + PERFORMANCE.md tables after T1.6); [x] T1.6 CPU-time
         timed gates, paired; Windows needs no quiet host, the Linux T1 / T2 parts keep the lease (user 2026-11-20; D194-D198)
+        [x] T1.8 fast-tier trim: G2 wall 342 s -> 72 s (ctest shards, lsp-incremental 50 fast / 300 in G3; D199)
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
       (frontend time reported, its target moves to P2)
 - Moved out (user 2026-11-18 reorder): old P1d borrow-checker scaling -> R4 CFG worklist; old P1d frontend

@@ -22,7 +22,7 @@ Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = RO
 **NEXT B:** R3c.5 slice 2: inlay hints (D221 + settings round-trip; editor-tooling-r3.md `## Steps: R3c` step 5, Notes `### R3c.5`),
   then R3c step 6 (code actions D215 + auto-import + callHierarchy). Done: R3c.1-4, R3c.5 slice 1 tokens (D251). R3b sign-off pending (ROADMAP R3b checklist, Zed + VS Code). User review:
   D227-D236, D237 (hover `::` vs diag `lib.Point`), D238, D239-D244 (worker, root recheck), D245-D249 (workspace refs), D250 (rename), D251 (tokens).
-**NEXT C:** T1.5 part 2 publish (`phase_end.ps1 -Baseline 0.3.13 -Only B0,T1,T2,T3`, Notes `### 5`; Windows T1/T2 CPU need no lease; Linux T1/T2 + all T3 wall rows lease + wait-idle, D198) -> T1 phase end -> M manual (ROADMAP M). T1.6 done (gate-speed-t1.md `### 6`). User review: D190-D198
+**NEXT C:** T1.5 part 2 publish (`phase_end.ps1 -Baseline 0.3.13 -Only B0,T1,T2,T3`, Notes `### 5`; Windows T1/T2 CPU need no lease; Linux T1/T2 + all T3 wall rows lease + wait-idle, D198) -> T1 phase end -> M manual (ROADMAP M). T1.6 done (gate-speed-t1.md `### 6`), T1.8 G2 trim done (`### 8`). User review: D190-D199
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =
 closures + `&Interface` added, D103). Range-`for` syntax unspecified (spec l.252) -> std uses `while` + `next()`
