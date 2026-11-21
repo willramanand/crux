@@ -142,6 +142,10 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
         [x] T1.14 completion prewarm (C bench 6, D340-D341): idle prewarm of the active doc's probe base ->
         100k completion max Win 77 -> 9, Linux 67 -> 11 ms (editor-tooling-r3.md `### C bench 6`); module
         slot = first token; mixed emphasis runs; cap test shown failing; same_spellings leaf fast path
+        [x] T1.15 prewarm carry + explain hover (C bench 7, D342-D344): prewarm moves on close, backs off
+        under other-doc requests (12 -> <= 4 prewarms); cap test < 0.3 s (test-only cap); hover by span
+        index (900 diagnostics Debug 1.77 -> 0.50 ms), codeDescription gated (editor-tooling-r3.md
+        `### C bench 7`)
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
       (frontend time reported, its target moves to P2)
 - Moved out (user 2026-11-18 reorder): old P1d borrow-checker scaling -> R4 CFG worklist; old P1d frontend

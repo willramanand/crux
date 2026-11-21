@@ -385,6 +385,17 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      wait. One prewarmed base at a time. Default on; `crux.testing` -> off unless `crux.prewarm: true`
      (probe counters in tests stay deterministic). Cost: RSS +1 program (~+45 MiB at 100k). Notes
      `### C bench 6`.
+342. D342 (C bench 7 carry, amends D341): closing the active document hands the prewarm to the open
+     document active most recently (`Document::active_tick`), none open -> none. A request for the
+     prewarming document awaits the prewarm (it becomes the request's probe base: remaining prewarm +
+     recheck <= a full probe); a request for another document cancels it and backs the next prewarm
+     off 250 ms, doubling per request cancel to 8 s, reset when a prewarm is kept.
+343. D343 (C bench 7): `crux.semanticTokenCap` (initializationOptions, read only with `crux.testing`,
+     clamped to [1, max_semantic_tokens]) lowers the semantic token cap for the cap test.
+344. D344 (C bench 7): `codeDescription` only for a client declaring
+     `textDocument.publishDiagnostics.codeDescriptionSupport` (else omitted; the hover explain stays).
+     Diagnostic hover looks spans up in a per-analysis index of own-file explained diagnostics; first in
+     diagnostic order wins, as before.
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
@@ -892,6 +903,18 @@ re-pinned after any grammar commit is rewritten.
   features_tokens.cpp cap check: 1067500 != 1000000), not committed. Test time not cut (left in debt).
 - `same_spellings` leaf fast path (checker.cpp): leaf pair (no element / error) compares fields, no set;
   micro-measure (clang -O2 Win, 5M calls x 3) 47.5 -> 6.3 ns / leaf call.
+### C bench 7 prewarm carry + cap test + explain hover (D342-D344)
+- Close (D342): `did_close` picks the max `active_tick` open doc. Test
+  `test_completion_prewarm_moves_to_the_last_active_document_on_close` (old: never prewarmed after close).
+- Backoff (D342): `make_room` own-doc prewarm -> await; other doc -> cancel + `prewarm_after`;
+  `submit_prewarm(now, deadline)` waits it out via the run-loop deadline. Test
+  `test_completion_prewarm_backs_off_under_requests_for_another_document`: 12 back-to-back library
+  completions while main.cx prewarms -> old 15 prewarms (12 cancelled), new <= 4, main.cx kept after.
+- Cap test: `crux.semanticTokenCap: 2000` (D343) + 14-fn doc -> < 0.3 s Debug (was ~10 s, 1 MiB doc).
+- Hover (D344): `Analysis::explained_spans` (IntervalIndex), built on first hover. Measure
+  (`hover_bench`: 900 one-error fns, 300 hovers, Debug Win, round trip median / p95 us): last
+  diagnostic 1767 / 1865 -> 501 / 675; no diagnostic 1685 / 1805 -> 384 / 454. Manual dir lookup was
+  already cached per directory (never invalidated -> debt).
 ### R3c.8 phase end (D258)
 - `tests/fuzz/fuzz_lsp.cpp`: one input = one `Server` session over a scratch package (`<temp>/crux-fuzz-lsp`,
   `crux.toml` + `src/main.cx` + `src/util.cx`, `src/extra.cx` overlay-only). The harness frames `initialize`
