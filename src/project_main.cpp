@@ -526,7 +526,7 @@ int run_project(int argc, char** argv) {
                    "\"" CRUX_COMPILER_VERSION
                    "\",\"compiler\":\"cruxc\",\"commands\":[\"new\",\"add\",\"fetch\",\"check\","
                    "\"build\",\"run\",\"test\",\"fuzz\",\"plan\",\"doc\",\"migrate\",\"fmt\","
-                   "\"lsp\","
+                   "\"lsp\",\"symbolize\","
                    "\"capabilities\"],"
                    "\"sources\":{\"path\":\"supported\",\"git\":\"unsupported\",\"registry\":"
                    "\"unsupported\"},"
@@ -545,6 +545,8 @@ int run_project(int argc, char** argv) {
                 << crux::target_description_json(*selected)
                 // H1.5 slice 5c: `--sanitize=` sets the paired cruxc builds for this target.
                 << ",\"sanitizers\":" << crux::sanitizers_json(*selected)
+                // H1.7: the --debug= levels crux forwards (dev default full, D298).
+                << ",\"debug_info\":[\"none\",\"lines\",\"full\"]"
                 << ",\"cross_target_checking\":true,\"cross_compilation\":\"native_builds_"
                    "unsupported\"}\n";
             return 0;

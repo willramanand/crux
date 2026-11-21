@@ -177,7 +177,8 @@ void capabilities(const TargetDescription& selected) {
         << target_capabilities()
         // H1.5 slice 5c: the --sanitize= sets this compiler builds for the selected target.
         << ",\"sanitizers\":" << sanitizers_json(selected)
-        << ","
+        // H1.7: the --debug= levels (H1.1-H1.3; DWARF on ELF, CodeView + PDB on Windows).
+        << ",\"debug_info\":[\"none\",\"lines\",\"full\"],"
            "\"ownership_analysis\":\"intraprocedural_loans_resource_moves_and_cleanup\","
            "\"conservative_analysis_diagnostic\":\"E0902\",\"parser_recovery\":\"statements_and_"
            "declarations\",\"semantic_recovery\":\"declarations\",\"cache_scope\":\"whole_local_"
@@ -634,8 +635,9 @@ static int run_compiler(int argc, char** argv) {
             }
             // The panic runtime is precompiled into this compiler (runtime_embed.hpp); its bytes
             // are keyed by content, so no runtime cache slot exists (crux-runtime-3 slots are
-            // ignored).
-            runtime_context = "crux-runtime-4\n" + fingerprint(runtime_bytes);
+            // ignored). crux-runtime-5 (H1.7): the H1.5 variant set (ASan runtimes) + the H1.6
+            // trace printer.
+            runtime_context = "crux-runtime-5\n" + fingerprint(runtime_bytes);
             // What the executable is linked with besides the CGU objects (D40 executable record).
             // H1.1 (D76): the debug level shapes the link (Windows /DEBUG + PDB).
             // crux-link-3: H1.6b /PDBSOURCEPATH (D523) changes the PDB.

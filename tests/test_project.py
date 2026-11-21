@@ -838,6 +838,8 @@ class ProjectTests(unittest.TestCase):
         configured=os.environ.get('CRUX_TEST_SANITIZERS','').split()
         caps=self.invoke('capabilities')
         self.assertEqual(caps['sanitizers'],configured,caps.get('sanitizers'))
+        self.assertEqual(caps['debug_info'],['none','lines','full']) # H1.7
+        self.assertIn('symbolize',caps['commands'])
         self.assertEqual(self.invoke('capabilities','--target','linux-arm64')['sanitizers'],[]) # not native here
         if 'address' not in configured:
             failed=self.invoke('build','--manifest-path',self.new('sanitize-none')/'crux.toml','--offline',
