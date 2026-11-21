@@ -740,6 +740,13 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       static/dynamic lib for C hosts with hidden std symbols (`@link::visibility`, H6) (no
       clashes between two Crux libs + Crux host); Crux-to-Crux = one std copy at final link; gate links 2 libs +
       host into C and Crux programs, checks imports, symbols, handlers untouched
+- [ ] No-libc runtime option (lead 2026-11-21, after vendored C step 6c + extern C; design doc first): programs
+      with no C dependency link no C runtime: Linux = raw syscalls + own `_start`, static, no libc; Windows =
+      kernel32 / ntdll only, no ucrt / vcruntime. Own minimal startup (args, env, TLS init, stack probes
+      `__chkstk`, mem* intrinsics via vendored compiler-rt builtins), panic / debug traces unchanged. libc linked
+      only when a vendored lib or user `extern C` needs it (from `links` closure). Check: hello world imports =
+      kernel32 only (Win) / no DT_NEEDED (Linux), size gate beats C twin, H1 traces + sanitizer builds still work
+      (sanitizers may force CRT -> documented), full ctest both modes.
 - [ ] Vendored C library pipeline (for wrapped std engines, `docs/architecture/std-standards.md`): pinned
       sources, prebuilt static libs per target shipped in toolchain (users never compile C); symbol prefix/rename
       for ELF + COFF (AWS-LC native prefix; own rename step for curl/nghttp2/...); gate links 2 Crux libs + host
