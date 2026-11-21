@@ -570,6 +570,15 @@ if(BUILD_TESTING)
   add_test(NAME borrow-harness COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_borrow_harness.py"
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-borrow-harness-work")
   set_tests_properties(borrow-harness PROPERTIES LABELS fast)
+  # R4a+ sp6b (borrow-sparse.md): same binary, dense engine (CRUX_INTERNAL_BORROW_DENSE=1) vs the opt-in
+  # sp6 engine (CRUX_INTERNAL_BORROW_SPARSE=1) over the borrow_diff corpora; any hard difference fails.
+  # Fast = the fast model tier; slow = the model's slow tier (like borrow-model-slow).
+  add_test(NAME borrow-diff COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/borrow_diff.py"
+    --oracle "$<TARGET_FILE:cruxc>" --work "${CMAKE_CURRENT_BINARY_DIR}/test-borrow-diff-work" --tier fast --jobs 4)
+  set_tests_properties(borrow-diff PROPERTIES LABELS fast TIMEOUT 1200)
+  add_test(NAME borrow-diff-slow COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/borrow_diff.py"
+    --oracle "$<TARGET_FILE:cruxc>" --work "${CMAKE_CURRENT_BINARY_DIR}/test-borrow-diff-slow-work" --tier slow --jobs 4)
+  set_tests_properties(borrow-diff-slow PROPERTIES LABELS slow TIMEOUT 3600)
   add_test(NAME borrow-model-slow COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_borrow_model.py"
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-borrow-model-slow-work" --tier slow)
   set_tests_properties(borrow-model-slow PROPERTIES LABELS slow TIMEOUT 1800)

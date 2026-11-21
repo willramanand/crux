@@ -1233,6 +1233,30 @@ struct Access {
     bool handle_read = false;
 };
 
+// Engine switch (borrow-sparse.md sp6b, D160). CRUX_INTERNAL_BORROW_SPARSE=1 opts into the sp6
+// region-dense engine (filled in by slices sp6c-sp6i; until then it runs the same eager path);
+// CRUX_INTERNAL_BORROW_DENSE=1 forces today's dense path, the oracle `tests/borrow_diff.py
+// --oracle` compares against, and wins over SPARSE. Default dense until the flip (sp6j).
+enum class Engine : uint8_t { dense, sparse };
+Engine borrow_engine() {
+    static const Engine engine = [] {
+        if (environment_value("CRUX_INTERNAL_BORROW_DENSE").value_or("") == "1") {
+            return Engine::dense;
+        }
+        return environment_value("CRUX_INTERNAL_BORROW_SPARSE").value_or("") == "1" ? Engine::sparse
+                                                                                    : Engine::dense;
+    }();
+    return engine;
+}
+// Test hook (sp6b): CRUX_INTERNAL_BORROW_SPARSE_FAULT=1 makes the sparse engine reject every body
+// with E9000, so a harness test can show `borrow_diff --oracle` sees a difference. Reject only:
+// it can never turn a rejected program into an accepted one. Ignored by the dense engine.
+bool sparse_fault() {
+    static const bool on =
+        environment_value("CRUX_INTERNAL_BORROW_SPARSE_FAULT").value_or("") == "1";
+    return on;
+}
+
 class BorrowChecker {
     Source& source;
     Function& function;
@@ -3483,6 +3507,12 @@ class BorrowChecker {
                 loan_pool() = loans;
             }
         } scope_pools(id_table, loan_table);
+        if (borrow_engine() == Engine::sparse && sparse_fault()) {
+            source.fail("E9000",
+                        "internal error: forced sparse borrow-engine fault in '" + function.name +
+                            "' (CRUX_INTERNAL_BORROW_SPARSE_FAULT=1)",
+                        function.span);
+        }
         try {
             analyse();
         } catch (const WorkBudgetExceeded&) {
@@ -3578,7 +3608,8 @@ namespace {
 // Test hook (borrow-sparse.md sp1): CRUX_INTERNAL_BORROW_LOG=<dir> appends one JSON line per
 // checked body to <dir>/<pid>.jsonl, so tests/borrow_diff.py can compare two compilers body by
 // body: BLAKE3 of the source text, function name + start byte, verdict, number of errors, the
-// first error (code, primary span, message, related notes) and the body's work units. Output
+// first error (code, primary span, message, related notes), the body's work units and the engine
+// (sp6b: "dense" | "sparse", never compared). Output
 // only: the pass reads nothing back, so no verdict can change.
 class BorrowLog {
   public:
@@ -3626,7 +3657,9 @@ class BorrowLog {
             }
             line += ']';
         }
-        line += ",\"units\":" + std::to_string(units) + "}\n";
+        line += ",\"units\":" + std::to_string(units) +
+                ",\"engine\":" + (borrow_engine() == Engine::sparse ? "\"sparse\"" : "\"dense\"") +
+                "}\n";
         out << line;
         out.flush();
     }

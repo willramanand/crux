@@ -43,11 +43,15 @@ class HookTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="hook-", dir=WORK))
 
-    def check(self, text, log="log", *extra):
+    def check(self, text, log="log", *extra, engine_env=None):
         source = self.root / "main.cx"
         source.write_text(text, encoding="utf-8")
         env = dict(os.environ)
         env.pop("CRUX_INTERNAL_BORROW_LOG", None)
+        if engine_env is not None:
+            for name in ("CRUX_INTERNAL_BORROW_DENSE", "CRUX_INTERNAL_BORROW_SPARSE", "CRUX_INTERNAL_BORROW_SPARSE_FAULT"):
+                env.pop(name, None)
+            env |= engine_env
         if log:
             env["CRUX_INTERNAL_BORROW_LOG"] = str(self.root / log)
         run = subprocess.run([str(COMPILER), "check", str(source), "--timings", str(self.root / "timings.json"),
@@ -95,6 +99,21 @@ class HookTests(unittest.TestCase):
         self.assertEqual([d["code"] for d in json.loads(run.stdout)["diagnostics"]], ["E0002"])
         g = next(l for l in self.lines() if l["function"] == "g")
         self.assertEqual((g["verdict"], g["code"]), ("reject", "E0002"))
+
+    def test_engine_switch(self):
+        # sp6b: default dense, SPARSE=1 opts in, DENSE=1 wins; the fault hook only touches the sparse engine.
+        cases = (({}, "dense"), ({"CRUX_INTERNAL_BORROW_SPARSE": "1"}, "sparse"),
+                 ({"CRUX_INTERNAL_BORROW_SPARSE": "1", "CRUX_INTERNAL_BORROW_DENSE": "1"}, "dense"),
+                 ({"CRUX_INTERNAL_BORROW_SPARSE_FAULT": "1"}, "dense"))
+        for i, (env, want) in enumerate(cases):
+            _, run = self.check(REJECTED, f"log{i}", engine_env=env)
+            self.assertEqual(run.returncode, 1, run.stdout[:1500])
+            lines = self.lines(f"log{i}")
+            self.assertEqual({l["engine"] for l in lines}, {want}, env)
+            self.assertEqual([l["verdict"] for l in lines], ["reject", "accept", "accept"], env)
+        _, run = self.check(REJECTED, "fault", engine_env={"CRUX_INTERNAL_BORROW_SPARSE": "1",
+                                                           "CRUX_INTERNAL_BORROW_SPARSE_FAULT": "1"})
+        self.assertEqual([l["code"] for l in self.lines("fault")], ["E9000"] * 3)
 
     def test_off_by_default(self):
         _, run = self.check(REJECTED, log=None)
@@ -205,6 +224,34 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(code, 0, out.getvalue())
         self.assertIn("diffs: hard 0 (-); soft 0 (-)", out.getvalue())
         self.assertRegex(out.getvalue(), r"compared \d{3,}")
+
+    def oracle(self, *extra):
+        work = Path(tempfile.mkdtemp(prefix="oracle-", dir=WORK))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = borrow_diff.main(["--oracle", str(COMPILER), "--work", str(work), "--only", "seeds,budget",
+                                     "--jobs", "4", *extra])
+        return code, out.getvalue()
+
+    def test_oracle_zero_diffs(self):
+        # sp6b: dense engine vs the opt-in sparse engine, same binary; every record names its engine.
+        code, text = self.oracle()
+        self.assertEqual(code, 0, text)
+        self.assertIn("diffs: hard 0 (-); soft 0 (-)", text)
+        self.assertRegex(text, r"compared \d{3,}")
+
+    def test_oracle_sees_a_forced_difference(self):
+        code, text = self.oracle("--candidate-env", "CRUX_INTERNAL_BORROW_SPARSE_FAULT=1")
+        self.assertEqual(code, 1, text)
+        hard = int(re.search(r"diffs: hard (\d+)", text).group(1))
+        self.assertGreater(hard, 0, text)
+        self.assertIn("verdict", text)
+
+    def test_oracle_sees_a_wrong_engine(self):
+        # The candidate forced back to dense: verdicts agree, but the records prove the switch never took.
+        code, text = self.oracle("--candidate-env", "CRUX_INTERNAL_BORROW_DENSE=1")
+        self.assertEqual(code, 1, text)
+        self.assertRegex(text, r"diffs: hard \d+ \(engine \d+\)")
 
     def test_logs_mode_sees_a_difference(self):
         # The same program with a different body: two log directories that disagree on a verdict.

@@ -3,6 +3,7 @@
     python -I tests/borrow_diff.py --reference <cruxc> --candidate <cruxc> --work <dir>
                                    [--tier fast|slow] [--seeds N] [--jobs J] [--only a,b]
                                    [--reference-env K=V ...] [--candidate-env K=V ...]
+    python -I tests/borrow_diff.py --oracle <cruxc> --work <dir> [same options]
     python -I tests/borrow_diff.py --logs <dir A> <dir B>
 
 Both compilers check the same programs with CRUX_INTERNAL_BORROW_LOG=<dir> set (one JSON line per borrow-checked
@@ -14,6 +15,9 @@ function start). Corpora (--only picks by name, default all):
   shapes     borrow_shapes.scaling_probes at n = 15 and 60 (budget lifted), the loan chain with a rejecting tail,
              the nested-loop depth cases
   budget     borrow_shapes.budget_cases at the default budget (the E0002 refusals)
+`--oracle <cruxc>` (sp6b) runs one compiler on both sides: reference CRUX_INTERNAL_BORROW_DENSE=1 (today's dense
+engine), candidate CRUX_INTERNAL_BORROW_SPARSE=1 (the sp6 engine); --*-env adds to either side. Every log record
+must name the engine its side asked for (`engine`), else a hard `engine` difference: the switch never reached it.
 `--logs` compares two existing log directories instead (e.g. the CRUX_INTERNAL_BORROW_LOG directories of two full
 ctest runs: the variable passes through ctest to every compiler invocation). Run those with
 `ctest -L fast -E "^(lsp|lsp-bench)$"`: the language-server tests are timing driven (which intermediate document
@@ -53,6 +57,9 @@ TIMEOUT_S = 600
 SHAPE_SIZES = (15, 60)
 SHOWN = 20
 CORPORA = ("model", "seeds", "examples", "shapes", "budget")
+# --oracle: both engine switches set on both sides, so an inherited variable cannot pick the engine.
+ORACLE_ENV = {"reference": {"CRUX_INTERNAL_BORROW_DENSE": "1", "CRUX_INTERNAL_BORROW_SPARSE": ""},
+              "candidate": {"CRUX_INTERNAL_BORROW_DENSE": "", "CRUX_INTERNAL_BORROW_SPARSE": "1"}}
 
 
 def baseline_tier(tier):
@@ -231,6 +238,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--reference")
     ap.add_argument("--candidate")
+    ap.add_argument("--oracle", metavar="CRUXC", help="one compiler: dense engine (reference) vs sparse (candidate)")
     ap.add_argument("--logs", nargs=2, metavar=("A", "B"), help="compare two existing log directories")
     ap.add_argument("--work", help="scratch directory (C:\\repos\\tmp\\<short>): corpus + logs, recreated")
     ap.add_argument("--tier", choices=["fast", "slow"], default="fast")
@@ -245,8 +253,12 @@ def main(argv=None):
         a, b = (read_logs(Path(p)) for p in args.logs)
         stats, counts, diffs = compare(a[0], b[0])
         return 1 if report(stats, counts, diffs, (len(a[0]), len(b[0])), {**a[1], **b[1]}) or a[2] or b[2] else 0
+    if args.oracle:
+        if args.reference or args.candidate:
+            ap.error("--oracle replaces --reference / --candidate")
+        args.reference = args.candidate = args.oracle
     if not (args.reference and args.candidate and args.work):
-        ap.error("--reference, --candidate and --work are required (or --logs A B)")
+        ap.error("--reference, --candidate and --work are required (or --oracle CRUXC, or --logs A B)")
     names = args.only.split(",") if args.only else list(CORPORA)
     unknown = [n for n in names if n not in CORPORA]
     if unknown:
@@ -259,8 +271,9 @@ def main(argv=None):
         folder.mkdir(parents=True, exist_ok=True)
     corpus = build_corpus(names, work, args.tier, args.seeds)
     print(f"corpus: {len(corpus)} programs ({', '.join(names)}; tier {args.tier})", flush=True)
-    sides = [("reference", args.reference, parse_env(args.reference_env)),
-             ("candidate", args.candidate, parse_env(args.candidate_env))]
+    oracle = ORACLE_ENV if args.oracle else {"reference": {}, "candidate": {}}
+    sides = [("reference", args.reference, oracle["reference"] | parse_env(args.reference_env)),
+             ("candidate", args.candidate, oracle["candidate"] | parse_env(args.candidate_env))]
     failed = Counter()
     pid_labels = {}
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
@@ -280,6 +293,13 @@ def main(argv=None):
     (ref, ref_files, ref_bad), (cand, cand_files, cand_bad) = read_logs(logs["reference"]), read_logs(logs["candidate"])
     labels = {key: pid_labels.get(stem, stem) for key, stem in {**ref_files, **cand_files}.items()}
     stats, counts, diffs = compare(ref, cand)
+    if args.oracle:
+        for side, records, want in (("reference", ref, "dense"), ("candidate", cand, "sparse")):
+            for key, rows in records.items():
+                wrong = sum(1 for r in rows if r.get("engine") != want)
+                if wrong:
+                    counts[("hard", "engine")] += 1
+                    diffs.append((True, "engine", key, f"{side}: {wrong} record(s) not from the {want} engine"))
     hard = report(stats, counts, diffs, (len(ref), len(cand)), labels) + failed["exit"]
     if failed or ref_bad or cand_bad:
         print(f"unreadable log lines: reference {ref_bad}, candidate {cand_bad}; timeouts {failed['timeout']}; "
