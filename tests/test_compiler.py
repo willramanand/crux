@@ -2601,9 +2601,15 @@ class CompilerTests(unittest.TestCase):
         # 11.9-12.8 s inside G3 (conformance + ir-sink-equivalence beside it); its forward units
         # cost ~1.1 us each until sp7 recalibrates them, so its cap is 15 s until then.
         caps={"nested loops":15}
+        # D409: the sparse engine fits the 240-link loan chain (~186K units), so under
+        # CRUX_INTERNAL_BORROW_SPARSE=1 (DENSE unset) it is accepted, not refused.
+        sparse=bool(os.environ.get("CRUX_INTERNAL_BORROW_SPARSE")) and not os.environ.get("CRUX_INTERNAL_BORROW_DENSE")
         for name,(function,text) in shapes.budget_cases().items():
             with self.subTest(case=name):
                 text="module budget; "+text+" fn main() {}"
+                if sparse and name=="loan chain":
+                    self.accept(text)
+                    continue
                 data=self.reject(text,"E0002")
                 self.assertLess(self.last_cpu,caps.get(name,10)*CPU_FACTOR,name)
                 messages=[d["message"] for d in data["diagnostics"] if d["code"]=="E0002"]
