@@ -199,6 +199,19 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
 - D513 (5b): `--sanitize=address --emit-llvm` keeps the LLVM-API module's printed IR (it holds
     the `sanitize_address` attrs the asan pass reads; names discarded), not the TextSink text;
     sanitize off keeps TextSink output byte-identical (G5). Alt: TextSink prints the attr too.
+- D514 (5c, security): off Windows the ASan runtime variants define `__asan_default_options` =
+    `external_symbolizer_path="<abs>"`, the llvm-symbolizer CMake found at configure time
+    (`generated/runtime/crux_asan_options.h`, force-included); a user's `ASAN_SYMBOLIZER_PATH`
+    still wins, `ASAN_OPTIONS` parses last. The ASan runtime executes this path, so only an
+    absolute configured path is baked (never a PATH name); `*-NOTFOUND`, relative or quote /
+    backslash paths bake nothing (runtime default search). Windows: dbghelp, nothing baked.
+    Alt: `crux run` sets `ASAN_SYMBOLIZER_PATH` (misses direct runs).
+- D515 (5c): crux `--sanitize=<set>` (build / run / test) and `[profile.dev|release] sanitize`
+    take cruxc's set names plus `none` (off); flag wins, else profile, else off. Bad spellings
+    are PKG0001 in crux (fixed message, value never echoed); unbuilt sets reach cruxc (E0816).
+    Off forwards nothing; `crux check` never forwards a profile set. Capabilities (crux +
+    cruxc) `sanitizers` = sets buildable for the target (`["address"]` on Win / Linux hosts).
+    Alt: a profile table per set.
 
 ## File map
 - New: `src/codegen/debug_info.{hpp,cpp}` (DIBuilder wrapper, type cache per CGU), `runtime/debug/crux.natvis`,
@@ -385,6 +398,14 @@ Each < 1 h, own check; D508 E0816 for sets whose slice has not landed.
   (`--trace-resources` test), `--emit-llvm` IR keeps `sanitize_address`.
 - 5c (crux): `crux build|run|test --sanitize=`, manifest `[profile.*] sanitize`, forwarding,
   capabilities `sanitizers`; check: project build reports heap-overflow, no-op per set.
+  Done (`h1-5c-sanitize`, D514-D515): `test_project.py` `test_sanitize_project` (Win + Linux:
+  plain / address / none hit + miss per set, profile + flag wins, `crux run` + `crux test` D84
+  report names `main.cx:8` / `alloc.cx:8`, PKG0001 values, check never forwards). 5b carry:
+  symbolizer baked (D514); `test_sanitizers.py` runs programs without `ASAN_SYMBOLIZER_PATH`,
+  `ASAN_OPTIONS` or PATH, asserts the baked path (fails on 5b runtime), `*-NOTFOUND` = none.
+  Finding: on WSL Ubuntu the LLVM 23 runtime already finds `/usr/bin/llvm-symbolizer-23` with
+  no PATH ("found at"), so the 5b report named file:line for a stock user too; the bake covers
+  toolchains outside the runtime's default search (e.g. `/opt/llvm`).
 - 5d (fuzzer passes): `sancov-module` cl::opts once per process (D81), fuzzer + address,fuzzer
   capture lines (D82), D83 `LLVMFuzzerTestOneInput` shim; check: shim linked, libFuzzer runs N.
 - 5e (`crux fuzz`): `crux fuzz <module>::<fn> [-- args]`, corpus `target/fuzz/<target>`; check:
