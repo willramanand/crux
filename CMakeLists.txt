@@ -427,10 +427,14 @@ if(BUILD_TESTING)
   endforeach()
   add_test(NAME lsp-bench COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lsp_bench.py" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-lsp-bench-work")
   set_tests_properties(lsp-bench PROPERTIES TIMEOUT 300)
-  # Root recheck equivalence (R3c.2, D241-D244): 300 seeded edit sequences, each edit's analysis
-  # equal to a fresh full one; non-import edits recheck one unit.
-  add_test(NAME lsp-incremental COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lsp_incremental.py" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-lsp-incremental-work")
-  set_tests_properties(lsp-incremental PROPERTIES TIMEOUT 600)
+  # Root recheck equivalence (R3c.2, D241-D244): seeded edit sequences, each edit's analysis
+  # equal to a fresh full one; non-import edits recheck one unit. Fast tier: 50 sequences (plus the
+  # fixed bounded / cancelled cases); lsp-incremental-full (not "fast": G3 full ctest, phase ends)
+  # runs the full 300 (gate-speed-t1.md ### 8).
+  add_test(NAME lsp-incremental COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lsp_incremental.py" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-lsp-incremental-work" --sequences 50)
+  set_tests_properties(lsp-incremental PROPERTIES TIMEOUT 300)
+  add_test(NAME lsp-incremental-full COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lsp_incremental.py" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-lsp-incremental-full-work" --sequences 300)
+  set_tests_properties(lsp-incremental-full PROPERTIES TIMEOUT 600)
   # Editor grammars (Tree-sitter + TextMate) parse the syntax corpus without ERROR nodes (R3 D219).
   # Missing npm dependencies (`npm ci` in editors/tree-sitter-crux and editors/vscode) make the
   # script exit 77: CTest reports a skip (unvalidated), never a pass.
