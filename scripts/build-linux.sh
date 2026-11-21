@@ -45,7 +45,8 @@ cmake -S "$repo_dir" -B "$build_dir" -G Ninja \
   "${options[@]}"
 cmake --build "$build_dir" --parallel "$jobs"
 if [[ "$variant" != "fuzz" && "$run_tests" == 1 ]]; then
-  ctest --test-dir "$build_dir" --output-on-failure
+  # D292: gdb / cdb cases (label debugger-ext) run in their own gate (gates.ps1 G11), not here.
+  ctest --test-dir "$build_dir" -LE debugger-ext --output-on-failure
 fi
 # Second TSan check: a report printed by a test that tolerates stderr noise (exit 0) must still fail G10.
 if [[ "$variant" == "tsan" && "$run_tests" == 1 ]]; then

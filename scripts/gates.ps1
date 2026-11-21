@@ -21,7 +21,8 @@ Gates (commands as in docs/architecture/fast-builds-p1b-plan.md "Gates" and .git
   G7 perf-gate         ctest -C Fast -L ^perf-gate$ --no-tests=error
   G8 check-cpp         scripts/check-cpp.ps1 -RequireCommitted (format + tidy)
   G10 tsan             wsl bash <mirror>/scripts/build-linux.sh --tsan (Linux TSan build + whole ctest suite)
-Default = exit gate: G1 G8 G2 G7. G3 G4 G5 G6 G10 only when asked. Gates run in the fixed order G1 G8 G2 G7 G3 G6 G4 G10 G5;
+  G11 debugger         ctest -L debugger-ext (gdb / cdb cases, D292; G3 + G4 exclude the label; a missing debugger FAILS)
+Default = exit gate: G1 G8 G2 G7. G3 G4 G5 G6 G10 G11 only when asked. Gates run in the fixed order G1 G8 G2 G7 G3 G6 G4 G10 G5 G11;
 a failed G1 skips the rest. Each command runs in its own process (killed on -TimeoutMin, only the process started
 here); no prompts. Exit code 0 only if every requested gate passed.
 G3 and G4 (heavy suites) start together once the gates before them are done, each with its own timeout and kill;
@@ -56,10 +57,10 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
 
 # `-File gates.ps1 -Gates G1,G2` passes one string "G1,G2"; split every element.
 $requested = @($Gates | ForEach-Object { $_ -split '[,\s]+' } | Where-Object { $_ } | ForEach-Object { $_.ToUpperInvariant() })
-$order = @('G1', 'G8', 'G2', 'G7', 'G3', 'G6', 'G4', 'G10', 'G5')
-$names = @{ G1 = 'build'; G2 = 'fast-ctest'; G3 = 'full-ctest'; G4 = 'linux'; G5 = 'ir-snapshot'; G6 = 'lowering-escapes'; G7 = 'perf-gate'; G8 = 'check-cpp'; G10 = 'tsan' }
+$order = @('G1', 'G8', 'G2', 'G7', 'G3', 'G6', 'G4', 'G10', 'G5', 'G11')
+$names = @{ G1 = 'build'; G2 = 'fast-ctest'; G3 = 'full-ctest'; G4 = 'linux'; G5 = 'ir-snapshot'; G6 = 'lowering-escapes'; G7 = 'perf-gate'; G8 = 'check-cpp'; G10 = 'tsan'; G11 = 'debugger' }
 foreach ($gate in $requested) {
-    if ($order -notcontains $gate) { [Console]::Error.WriteLine("gates: unknown gate '$gate' (known: G1..G8, G10)"); exit 2 }
+    if ($order -notcontains $gate) { [Console]::Error.WriteLine("gates: unknown gate '$gate' (known: G1..G8, G10, G11)"); exit 2 }
 }
 if (!$requested) { [Console]::Error.WriteLine('gates: no gates requested'); exit 2 }
 $selected = @($order | Where-Object { $requested -contains $_ })
@@ -282,7 +283,7 @@ function Invoke-Mirror {
 $heavyGates = @('G3', 'G4', 'G10')
 $concurrentGates = @('G3', 'G4')
 function Start-HeavyGate([string]$Gate, [string]$log) {
-    if ($Gate -eq 'G3') { return @{ Handle = (Start-Step (Get-ToolPath 'ctest') @('--test-dir', $BuildDir, '--output-on-failure') $log $Worktree) } }
+    if ($Gate -eq 'G3') { return @{ Handle = (Start-Step (Get-ToolPath 'ctest') @('--test-dir', $BuildDir, '-LE', 'debugger-ext', '--output-on-failure') $log $Worktree) } }
     if (!$script:mirror) { $script:mirror = Invoke-Mirror }
     $mirror = $script:mirror
     if (!$mirror.Ok) {
@@ -332,6 +333,11 @@ function Invoke-Gate([string]$Gate, [string]$log) {
         }
         'G7' {
             $step = Invoke-Step (& $ctest) @('--test-dir', $BuildDir, '-C', 'Fast', '-L', '^perf-gate$', '--no-tests=error', '--output-on-failure') $log $Worktree
+            return @{ Ok = ($step.Rc -eq 0); Counts = (Get-CtestCounts $step) }
+        }
+        'G11' {
+            # D292: the external-debugger cases (gdb / cdb, label debugger-ext); a missing debugger fails, never skips.
+            $step = Invoke-Step (& $ctest) @('--test-dir', $BuildDir, '-L', 'debugger-ext', '--no-tests=error', '--output-on-failure') $log $Worktree
             return @{ Ok = ($step.Rc -eq 0); Counts = (Get-CtestCounts $step) }
         }
         'G6' {
