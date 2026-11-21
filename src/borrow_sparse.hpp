@@ -155,8 +155,12 @@ template <class Local> class Facts {
 // `Ops::key`, so equal sets are one region), a pair union (memo per unordered pair) or a keyed
 // phi (one mutable region per key: (join block | share owner, slot)). null = no loans. Regions
 // only grow and live until the body's checker drops the table (deque: stable addresses).
+// sp6e2: every node and sub edge is charged to the body's meter when made (`footprint` = their
+// count <= units charged, the forward-work `tables` term), materialize 1 unit per region visited.
 template <class Refs, class Ops> class Regions {
   public:
+    using Charge = void (*)(uint64_t);
+    explicit Regions(Charge charge = nullptr) : charge_(charge) {}
     struct Region {
         std::optional<Refs> base;
         std::vector<const Region*> subs;
@@ -171,6 +175,7 @@ template <class Refs, class Ops> class Regions {
         }
         auto [found, fresh] = bases_.try_emplace(Ops::key(refs), nullptr);
         if (fresh) {
+            spend(1, 0);
             regions_.push_back({refs, {}});
             found->second = &regions_.back();
         }
@@ -189,6 +194,7 @@ template <class Refs, class Ops> class Regions {
         }
         auto [found, fresh] = unions_.try_emplace(std::make_pair(a, b), nullptr);
         if (fresh) {
+            spend(1, 2);
             regions_.push_back({std::nullopt, {a, b}});
             found->second = &regions_.back();
         }
@@ -207,18 +213,22 @@ template <class Refs, class Ops> class Regions {
             if (keep || self) {
                 for (Handle sub : operands) {
                     if (std::find(own->subs.begin(), own->subs.end(), sub) == own->subs.end()) {
+                        spend(0, 1);
                         own->subs.push_back(sub);
                     }
                 }
                 return own;
             }
             if (operands.size() > 1) {
+                spend(0, operands.size());
+                edges_ -= own->subs.size();
                 own->subs = std::move(operands);
                 return own;
             }
             return operands.empty() ? nullptr : operands[0];
         }
         if (operands.size() > 1) {
+            spend(1, operands.size());
             regions_.push_back({std::nullopt, std::move(operands)});
             phis_.emplace(key, &regions_.back());
             return &regions_.back();
@@ -240,6 +250,9 @@ template <class Refs, class Ops> class Regions {
             if (!seen.insert(at).second) {
                 continue;
             }
+            if (charge_) {
+                charge_(1);
+            }
             if (at->base) {
                 Ops::unite(result, *at->base);
             }
@@ -252,16 +265,33 @@ template <class Refs, class Ops> class Regions {
     size_t size() const {
         return regions_.size();
     }
+    // Regions + sub edges held (each charged once when made): the forward-work `tables` term.
+    uint64_t footprint() const {
+        return regions_.size() + edges_;
+    }
 
   private:
+    // Charged growth: `nodes` new regions + `edges` new sub edges, 1 unit each.
+    void spend(uint64_t nodes, uint64_t edges) {
+        if (charge_) {
+            charge_(nodes + edges);
+        }
+        edges_ += edges;
+    }
+    // boost::hash_combine mix (the 64-bit golden-ratio constant), so pointer pairs spread.
+    static size_t combine(size_t seed, size_t value) {
+        return seed ^ (value + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2));
+    }
     struct PairHash {
         size_t operator()(const std::pair<Handle, Handle>& key) const {
-            return std::hash<Handle>{}(key.first) * 31 + std::hash<Handle>{}(key.second);
+            return combine(std::hash<Handle>{}(key.first), std::hash<Handle>{}(key.second));
         }
         size_t operator()(const Key& key) const {
-            return std::hash<uint64_t>{}((uint64_t(key.first) << 32) ^ uint32_t(key.second));
+            return combine(std::hash<uint32_t>{}(key.first), std::hash<int>{}(key.second));
         }
     };
+    Charge charge_;
+    uint64_t edges_ = 0;
     std::deque<Region> regions_;
     std::unordered_map<uint64_t, Handle> bases_;
     std::unordered_map<std::pair<Handle, Handle>, Handle, PairHash> unions_;

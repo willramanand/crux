@@ -40,6 +40,8 @@ void check(bool ok, const char* what) {
 }
 } // namespace
 
+static void charged_check();
+
 static void run() {
     Table table;
     // Bases: empty -> null; equal sets -> one region.
@@ -78,6 +80,37 @@ static void run() {
     const auto loop = table.phi({4, 1}, {h, c}, false);
     table.phi({2, 7}, {loop}, true);
     check(table.materialize(loop) == Refs({1, 2, 3, 4}), "cycle materializes once");
+    charged_check();
+}
+
+// sp6e2: growth is charged (a region 1, a sub edge 1) and footprint == units charged for it;
+// a repeat base / union / identity charges nothing; materialize 1 per region visited.
+uint64_t spent = 0;
+void meter(uint64_t units) {
+    spent += units;
+}
+static void charged_check() {
+    Table table(meter);
+    const auto a = table.base({1});
+    const auto b = table.base({2});
+    check(spent == 2 && table.footprint() == 2, "two bases, two units");
+    const auto ab = table.unite(a, b);
+    check(spent == 5 && table.footprint() == 5, "union: region + 2 edges");
+    table.base({1});
+    table.unite(b, a);
+    table.unite(a, nullptr);
+    check(spent == 5, "repeats and identities charge nothing");
+    const auto c = table.base({3});
+    const auto p = table.phi({1, 1}, {a, b, c}, true);
+    check(spent == 10 && table.footprint() == 10, "phi: region + 3 edges");
+    check(table.phi({1, 1}, {ab}, true) == p, "head phi keeps its region");
+    check(spent == 11 && table.footprint() == 11, "head grows one edge");
+    const auto q = table.phi({2, 1}, {a, b}, false);
+    table.phi({2, 1}, {a, c}, false);
+    check(table.footprint() == 14 && spent == 16, "non-head replace keeps footprint = edges held");
+    const uint64_t before = spent;
+    table.materialize(q);
+    check(spent == before + 3, "materialize charges per region visited");
 }
 
 int main() {
