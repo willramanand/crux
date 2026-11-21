@@ -1,6 +1,6 @@
 # Crux editor support
 
-Editor stages E1a / E1b (docs/Crux_Editor_Tooling_Requirements.md): the editors highlight,
+Editor stages E1a / E1b (docs/archive/spec/Crux_Editor_Tooling_Requirements.md): the editors highlight,
 bracket-match and indent Crux code from their own grammars; they never decide whether code is
 valid and contain no formatting or analysis logic. Language intelligence comes from the language
 server `crux lsp` (docs/LSP.md), which both extensions start from the installed `crux`.

@@ -19,11 +19,11 @@ docs/Crux_Language_Spec_v0.md -text
 docs/Crux_Rename_and_Toolchain_Update.md -text
 docs/Crux_Rename_Update.md -text
 docs/Crux_Package_Management_Agent_Update.md -text
-docs/Crux_Module_Syntax_Agent_Update.md -text
-docs/Crux_Ownership_Refinements.md -text
-docs/Crux_Editor_Tooling_Requirements.md -text
-docs/Crux_Std_Imports_Amendment.md -text
-docs/Crux_Target_Platform_Requirements.md -text
+docs/archive/spec/Crux_Module_Syntax_Agent_Update.md -text
+docs/archive/spec/Crux_Ownership_Refinements.md -text
+docs/archive/spec/Crux_Editor_Tooling_Requirements.md -text
+docs/archive/spec/Crux_Std_Imports_Amendment.md -text
+docs/archive/spec/Crux_Target_Platform_Requirements.md -text
 # Vendored LLVM C API headers: bytes must match MANIFEST (git must not rewrite line endings).
 third_party/llvm/** -text
 # Vendored BLAKE3 C sources: bytes must match MANIFEST (fast-builds P1c 14a, D39).

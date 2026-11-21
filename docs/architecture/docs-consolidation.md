@@ -27,12 +27,13 @@ Class: **live** = current reference / process; **active** = design doc of a runn
 | `docs/Crux_Language_Spec_v0.md` | 840 | spec (base) | manifests (pinned), ROADMAP, many docs |
 | `docs/Cairn_C_Interop_Addendum.md` | 277 | spec | ext manifest (pinned), grammar.js comment |
 | `docs/Cairn_Syntax_Addendum.md` | 197 | spec | ext manifest (pinned) |
-| `docs/Crux_Module_Syntax_Agent_Update.md` | 109 | spec | ext manifest `normative_order` (pinned) |
-| `docs/Crux_Ownership_Refinements.md` | 39 | spec record | ext manifest `user_amendments.record` |
-| `docs/Crux_Editor_Tooling_Requirements.md` | 51 | spec record | same |
-| `docs/Crux_Std_Imports_Amendment.md` | 54 | spec record | same |
-| `docs/Crux_Target_Platform_Requirements.md` | 75 | spec record | same |
-| `docs/Crux_Arrays_Text_Amendment.md` | 70 | spec record | same, STATE header, R1c / R4 docs |
+| `docs/Crux_Language_Spec.md` (D3 slice 1) | ~880 | spec (authority) | docs index; fold target |
+| `docs/archive/spec/Crux_Module_Syntax_Agent_Update.md` | 109 | arch (D3.1) | ext manifest `normative_order` (pinned) |
+| `docs/archive/spec/Crux_Ownership_Refinements.md` | 39 | arch (D3.1) | ext manifest `user_amendments.record` |
+| `docs/archive/spec/Crux_Editor_Tooling_Requirements.md` | 51 | arch (D3.1) | same |
+| `docs/archive/spec/Crux_Std_Imports_Amendment.md` | 54 | arch (D3.1) | same |
+| `docs/archive/spec/Crux_Target_Platform_Requirements.md` | 75 | arch (D3.1) | same |
+| `docs/archive/spec/Crux_Arrays_Text_Amendment.md` | 70 | arch (D3.1) | same, R1c / R4 docs |
 | `docs/Crux_Systems_Hardware_Amendment.md` | 730 | spec | ROADMAP H phases, r4-foundations, variadics |
 | `docs/Crux_Rename_Update.md` | 66 | spec (history) | ext manifest (pinned), `rename_to_crux.py`, test_project |
 | `docs/Crux_Rename_and_Toolchain_Update.md` | 98 | spec (history) | ext manifest (pinned) |
@@ -74,12 +75,12 @@ Std Imports, Target Platform, Arrays Text (records only) -> D3 verifies each rul
 | --- | --- | --- |
 | `Cairn_C_Interop_Addendum.md` | §14 (+ §19 diag, §20 extern grammar) | separate, fold |
 | `Cairn_Syntax_Addendum.md` | §11 interfaces (replaces impl syntax), §5-6 transfers, §13 inline | separate, fold |
-| `Crux_Module_Syntax_Agent_Update.md` | §4 qualification, §6 visibility, §20 `pub` grammar | folded, verify |
-| `Crux_Ownership_Refinements.md` | §6 returned borrows, last use, §7 borrowed patterns | folded, verify |
-| `Crux_Editor_Tooling_Requirements.md` | §2 editor milestone, §18 formatter, §19 editor services | folded, verify |
-| `Crux_Std_Imports_Amendment.md` | §4 imports, §10, §16 std root, §19 | folded, verify |
-| `Crux_Target_Platform_Requirements.md` | §13 target annotations, §16 platform API, §19, §20 | folded, verify |
-| `Crux_Arrays_Text_Amendment.md` | §5 aliases, §10 arrays / views / text, stack exhaustion | record, verify |
+| `Crux_Module_Syntax_Agent_Update.md` | §4 qualification, §6 visibility, §20 `pub` grammar | done D3.1, archived |
+| `Crux_Ownership_Refinements.md` | §6 returned borrows, last use, §7 borrowed patterns | done D3.1, archived |
+| `Crux_Editor_Tooling_Requirements.md` | §2 editor milestone, §18 formatter, §19 editor services | done D3.1, archived |
+| `Crux_Std_Imports_Amendment.md` | §4 imports, §10, §16 std root, §19 | done D3.1, archived |
+| `Crux_Target_Platform_Requirements.md` | §13 target annotations, §16 platform API, §19, §20 | done D3.1, archived |
+| `Crux_Arrays_Text_Amendment.md` | §5 aliases, §10 arrays / views / text, stack exhaustion | done D3.1 (folded), archived |
 | `Crux_Systems_Hardware_Amendment.md` | §1-2, 4, 5, 6, 8, 11, 12, 13, 14, 15, 16 + CI §1-3, 6, 10 + TARGETS | separate, fold |
 | `Crux_Rename_Update.md`, `..._and_Toolchain_Update.md` | names only (already applied) | archive |
 
@@ -91,6 +92,12 @@ Slices (< 1 h each, each = one commit, spec builds as one file from slice 1):
 4-6. Fold Systems Hardware §0-4, §5-8, §9-10 + Calls (SH1-SH36 stay as an appendix table).
 7. Repoint: manifests (new pin, originals list -> `archive/spec/`), ROADMAP, STATE header, IMPLEMENTATION,
    docs links; `git mv` all sources -> `archive/spec/`; old `Crux_Language_Spec_v0.md` -> archive.
+   Line refs: many docs cite the spec by line (`spec l.423`, `Crux_Language_Spec_v0.md:390`,
+   `Crux_Systems_Hardware_Amendment.md:390`) -> slice 7 converts every line ref to a `§n.k` ref (or `§n`
+   + heading) before archiving the sources. Count at D3.1 (2026-11-21, grep `spec l.N` + `<spec source>.md:N`
+   outside archive/build): 55 refs in 11 files (r4-foundations 22, Systems Hardware 21, generics-borrowing 4,
+   1 each: tests/test_compiler.py, src/borrowing.cpp, variadics, manual, debug-sanitizers, crux-doc,
+   IMPLEMENTATION, STATE). src/ + tests/ refs need the owning lane (lane C = docs + scripts only).
 Check per slice: `spec_rules.py --diff rule-map-before.json` -> every source rule id mapped to a spec location
 or listed as superseded (with the winning rule); 0 unmapped. Plus `doc-links`, `manual-doctest`, conformance
 `test_package_integrity` (pins re-recorded with reason in commit).
@@ -120,6 +127,23 @@ comments keep resolving). `IMPLEMENTATION.md` / `PERFORMANCE.md`: drop per-step 
   once implemented (spec states shipped language), pointer line until then.
 - D384: STATE.md "Current" lines name `fast-builds-p1b/p1c-plan.md` by bare name (now `docs/archive/`); left
   (brief: edit NEXT C only), next STATE rewrite drops them.
+- D385: rule hit = text match (>= 75 % of a source rule's content words + all its code spans inside one spec
+  rule or subsection; E/P codes verbatim) or an entry in `docs/archive/spec/rule-links.json` (`§n.k <spec text
+  prefix>: why`, prefix validated, k informational because ids shift as slices fold). Titles, paraphrased rules
+  and the records' validation / work checklists (-> §21) are linked, not re-folded.
+- D386: rule kinds = headings, numbered list items, E/P/W codes, `must` / `never` sentences (plan list); plain
+  bullets without `must` / `never` are not rules, so slice 1 folded the Arrays Text record whole (its views /
+  bytes bullets had no other way to be checked).
+- D387: Arrays Text placement: §5 float-to-int `as` bullet + `### Transparent type aliases`; §4 `pub` interface
+  bullet (visibility lives in §4, not §6); §7 divergent loops; §8 stack exhaustion `P0007`; §10 new
+  `### Array repeat literal and lengths`, `### Views`, `### Bytes to text and text-type imports`. No conflict
+  with base text (base §10 "or explicitly requests lossy replacement" = later staged by the record, kept both).
+- D388: five records' gaps folded verbatim (later wins, no conflict): §4 temporary compatibility, §14 module
+  punctuation vs C names, §16 global/native storage not weakened, §19 LSP positions (non-ASCII / non-BMP /
+  CRLF, extensions never guess offsets). `docs/validation/*.json` `source_provenance` keys left as bare names
+  (historical evidence hashes, not paths).
+- D389: STATE.md header line repointed (spec gaps -> `Crux_Language_Spec.md`) besides NEXT C: the old path
+  would fail `doc-links`.
 
 ## Implementation notes
 - D1/D2 branch `d-1-docs`. `test_package_integrity`: all 23 pinned paths resolve; the one mismatch

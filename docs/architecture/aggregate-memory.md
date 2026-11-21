@@ -232,7 +232,7 @@ and at step 8.
 
 - Stack exhaustion: resolved -> `P0007` panic later (R6 handler); limits = impl limits. Original note: OS fault
   (Windows 0xC00000FD, Linux SIGSEGV) without location. Already true for recursion. -> asked user 2026-11-16.
-- Repeat initializer: resolved (`[value; N]`, `docs/Crux_Arrays_Text_Amendment.md`, R1c).
+- Repeat initializer: resolved (`[value; N]`, `docs/archive/spec/Crux_Arrays_Text_Amendment.md`, R1c).
 
 ## Existing findings (latent)
 

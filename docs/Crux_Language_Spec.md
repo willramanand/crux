@@ -1,0 +1,875 @@
+# Crux Language Specification v0
+
+Design draft 0.1 â€” 16 November 2026
+
+Crux is a general-purpose native language intended for systems, graphics, games, native applications, and everyday tools. Its priorities are readable syntax, memory and data-race safety in safe code, predictable runtime costs, fast incremental compilation, first-class cross-platform development, and bidirectional C interoperability.
+
+**Optimized Crux programs are intended to match or surpass equivalent optimized C, C++, and Rust implementations across representative systems, graphics, game, and native-application workloads. Native runtime performance is a primary language, compiler, and standard-library design requirement.** This is a measured engineering target, not a universal performance claim. Material gaps require investigation and a concrete unresolved cause. Fast, predictable development editâ€“buildâ€“run cycles are an independent first-class requirement; release optimization must not weaken safety or floating-point semantics.
+
+This is an implementation-oriented design specification, not a claim that a compiler or safety proof already exists. The synchronous core is the first implementation contract. Sections marked **later milestone** preserve agreed design requirements but must not be reported as implemented until their acceptance tests pass. A narrow supported subset must be advertised honestly.
+
+## 1. Governing rules
+
+The words MUST, MUST NOT, SHOULD, and MAY express requirements on a conforming implementation. An unsupported feature MUST produce a specific diagnostic; it MUST NOT silently degrade to unchecked behavior.
+
+1. Safe source MUST NOT cause invalid memory access, use-after-free, double-free, uninitialized reads, or data races, assuming a correct compiler, runtime, and sound unsafe dependencies.
+2. Raw-pointer dereferencing, unchecked memory operations, and foreign contracts belong behind explicit unsafe boundaries.
+3. Safety does not promise freedom from deadlocks, logical errors, starvation, resource leaks, process failure, or resource exhaustion.
+4. Development and release builds MUST preserve language semantics and required safety checks. A check may disappear only when its failure is proved impossible.
+5. Ordinary code SHOULD require mostly local compiler analysis. Public signatures state their types and error behavior.
+6. No arbitrary syntax macros, textual preprocessor, implicit numeric narrowing, user-defined implicit conversions, class inheritance, or mandatory garbage collector.
+7. Ordinary values MUST NOT acquire automatic reference counting. Shared ownership is explicit.
+8. Platform support includes compiler hosts, runtime/library support, linking, and executable tests, not merely object-code generation.
+9. A readable implementation with an explicit limitation is preferable to a complex feature presented as complete.
+10. The native-runtime and compilation-performance requirements above are acceptance requirements. Neither permits hidden costs, unproved optimizer attributes, removed safety checks, altered arithmetic, or a substantially slower implementation accepted without investigation.
+11. Feature filter (user 2026-11-21). Crux is a low-level language: simple, safe, modern. A new language feature MUST pass every test, else it is redesigned or becomes a library: (a) no hidden allocation - allocation and allocator choice are visible at the call; (b) works freestanding - no required runtime, scheduler, GC or OS; optional runtime pieces are libraries a program opts into; (c) lowers to code a C programmer could write by hand; (d) cost is visible at the use site; (e) what you see runs - no evaluation silently skipped or reordered; laziness only where the construct's name says so; (f) one obvious way; (g) worth its parser / checker / tooling complexity. High-level capability is welcome when it passes: async (section 12) = compiler-generated state machines with library executors, nothing linked by synchronous or freestanding programs; reflection (section 13) = compile-time queries, no runtime metadata unless a program asks for it.
+
+## 2. Implementation stages and conformance
+
+| Stage | Required capability |
+| --- | --- |
+| M0 | Design ledger, lexer/parser, source locations, JSON diagnostics, minimal CLI |
+| M1 | Scalar expressions, control flow, functions/modules, checked arithmetic, LLVM object generation, link and run |
+| M2 | Structs, methods, initialization, own/move/borrowing, optionals/results, deterministic cleanup, defer |
+| M3 | C imports/exports and headers, allocation-free/allocating std layers, strings/arrays, Windows and Linux execution |
+| M4 | Constrained generics, interfaces, tagged-union completeness, type inspection, metadata, package cache and agent queries |
+| M5 | Safe OS threads, synchronization, structured worker jobs and channels |
+| M6 | Async/await, optional executors, cancellation and task scopes |
+| M7 | macOS ARM64 execution, broader ARM64 coverage, debugger/IDE polish, freestanding example, release readiness |
+
+Tagged errors and simple enums needed by M2 are implemented there; richer union/generic operations mature in M4. Basic cache design starts at M0; M4 denotes its complete package-facing contract. Windows x64 and Linux x64 are developed together rather than porting a Windows-only or Linux-only compiler later. macOS must pass before the first stable release. Stage order does not authorize deleting later requirements.
+
+First-class Zed and VS Code support is an early parallel milestone alongside compiler and standard-library development, beginning once the shared frontend supports representative editing. E0 establishes shared source/trivia preservation, overlays and formatting; E1 adds syntax integration and compiler-backed diagnostics, symbols, hover and navigation. Its first acceptance gate is comfortably editing a representative standard-library module in both editors with highlighting, formatting, diagnostics, hover and navigation working together. Completion and richer LSP features follow incrementally; full LSP coverage does not block compiler progress. `docs/archive/spec/Crux_Editor_Tooling_Requirements.md` records the detailed approved requirements.
+
+## 3. Source and lexical conventions
+
+- Source extension: `.cx`. Source encoding: UTF-8. Canonical line endings: LF.
+- v0 identifiers use ASCII letters, digits, and underscore, and cannot start with a digit. Text literals support Unicode. Broader identifiers are a later, explicit decision.
+- Comments: `//` to end of line and non-nesting `/* ... */`. Documentation comments: `///`.
+- Statements end with semicolons. Blocks use braces. Trailing commas are allowed in lists and initializers.
+- Names are case-sensitive. Types conventionally use PascalCase; functions, variables, fields, and modules use snake_case.
+- Decimal, hexadecimal (`0x`), and binary (`0b`) integers permit `_` separators. Floating literals use decimal notation with an optional exponent.
+- Unsuffixed numeric literals are checked against an expected type. Without context, integers default to `i32` and floating literals to `f64`; out-of-range defaults are errors. Explicit types are recommended at public and FFI boundaries.
+- String escapes include `\n`, `\r`, `\t`, `\0`, `\\`, `\"`, and `\u{HEX}` for a valid Unicode scalar. Embedded NUL is valid text and is not an implicit C terminator.
+- `true`, `false`, and `null` are literals. Integer truthiness does not exist.
+
+## 4. Declarations and ordinary syntax
+
+Module paths and qualification use `::`: `module vortex::assets;`, `import std::io as console;`, `console::print(...)` and `std::io::print(...)`. A fully qualified path requires an available declared import and grants no extra visibility or package fetching. The last path component is the default import alias. `.` remains member access: `texture.width`, `texture.resize(...)`, `Texture.create(...)` and `graphics::Texture.create(...)`. Receiver-qualified definitions retain `pub fn Texture.resize(self: &mut Texture, ...)` inside their defining module. Old dotted module declarations/imports/access require explicit migration; `Type::create` is not type-member syntax. Any temporary compatibility acceptance must be explicitly documented; do not leave two undocumented source dialects enabled indefinitely. Sharing a module-path prefix does not share private access. Crux visibility is independent of `export C` and foreign symbol names.
+
+An explicit symbol import introduces that public declaration's short name: `import std::collection::ArrayList;` permits `ArrayList<u8>`, and `import graphics::Array as GraphicsArray;` introduces `GraphicsArray` with the original declaration's identity. A module import such as `import std::collection;` introduces `collection` and retains qualified use (`collection::ArrayList<u8>`). Fully qualified paths remain available under the same dependency/import and visibility rules. Imports resolve to specific modules or declarations; importing a module never searches its members for a uniquely matching unqualified name. Distinct imports introducing the same name in one scope are errors even when unused, as are conflicting declarations in that scope. Use aliases or qualification to resolve collisions; never silently select an import. Existing nested lexical shadowing rules remain in force. Importing a symbol does not re-export it or bypass `pub`, and import resolution never fetches dependencies. `archive/spec/Crux_Std_Imports_Amendment.md` records examples and staged implementation boundaries.
+
+
+```c
+module example::combat;
+
+import std::math;
+
+struct Player {
+    health: u32;
+    stamina: u32;
+}
+
+fn calculate_damage(strength: u32, armor: u32): u32 {
+    if (armor >= strength) {
+        return 1;
+    }
+    return strength - armor;
+}
+
+fn main() {
+    var player: Player = {
+        health: 100,
+        stamina: 80,
+    };
+    let damage = calculate_damage(25, 10);
+    player.health -= damage;
+}
+```
+
+- `let` binds without reassignment; `var` permits reassignment and mutable borrowing of the bound owned value.
+- Initialized locals may omit `: Type`. Field, parameter, public constant, and function return types are explicit. Omitting a return type means `void`, never inferred non-void.
+- Expression bodies: a function or closure body may be `=> expression` instead of a block: `pub fn is_alive(self): bool => self.health > 0;`. It means exactly `{ return expression; }` (for a `void` result, `{ expression; }`), so `fails` functions follow the `return` rules of section 8 (`=> ok(value)`, `=> other_fallible_call()`). There is no implicit return from blocks: a block body leaves with a value only through `return`. The return type is still written; `=>` never infers it. The body expression extends as far as possible (a closure argument ends at the enclosing `,` or `)`); a body that needs statements, `defer` or several exits uses a block.
+- Parameters are immutable bindings unless declared `var name: Type`. A parameter of type `&mut T` already grants mutation of its referent; its binding does not need `var` to exercise that capability.
+- An immutable binding containing `&mut T` may mutate the referent but may not reassign the binding. `let owner: own T` does not grant mutable borrowing of its owned object.
+- No shadowing within one lexical block. Nested shadowing is allowed but receives a lint when it obscures an existing resource or task handle.
+- Names cannot be overloaded in v0. The pair of receiver type and method name uniquely identifies a method.
+- A declaration is private to its module unless prefixed `pub`. Field privacy also uses module boundaries. There is no `private` keyword in v0; privacy is the default. Functions (including methods), constants, types and fields require an explicit `pub` modifier for access from other modules. A `pub struct` does not implicitly expose its fields or methods. `public` is not an alternative visibility spelling; legacy projects migrate explicitly to `pub`.
+- Public interfaces: a `pub` function signature, `pub` struct field or `pub` enum payload must not mention a non-`pub` type (error). Aliases are checked through to their target.
+- All fields MUST be initialized before a value is usable. There is no implicit zero initialization or partial safe object access.
+- Constants are permitted. Global state uses `static NAME: T = const_expr;` (concurrency milestone): `T` must be share-safe (section 12) and the initializer a constant expression, so nothing runs before `main`. A `static` is never directly assignable; mutation goes through `T`'s own synchronized API, e.g. `static FRAMES: Atomic<u64> = Atomic.new(0);`, `static LOG: Mutex<Logger> = Mutex.new(Logger.empty());`. There is no `static mut`.
+- Lazy global initialization uses library types such as `Once<T>` (`CONFIG.get_or_init(load_config)`), run on first use. `std` also provides `MainThread<T>`: `&mut` access only on the process main thread, checked per access (other threads trap), for single-threaded engine/UI state without locks. `thread_local static` gives per-thread state with the same constant-initializer rule.
+
+For hosted synchronous executables, v0 accepts exactly one entry function, `fn main()` or `fn main(): i32`, with no parameters. Void completion returns process status zero; an integer result is passed to the platform exit mechanism, whose externally observable width is platform-dependent. Command-line arguments come from an explicit standard-library API. Fallible or async entry points are a later extension with explicit error-reporting/executor startup rules; the first compiler must not silently unwrap them.
+
+### Contextual initialization
+
+```c
+var player: Player = { health: 100, stamina: 80 };
+var another = Player { health: 100, stamina: 80 };
+```
+
+An unnamed `{ field: value }` initializer requires a unique expected nominal type. The compiler never searches all structs for a matching shape. All required fields appear exactly once. Field expressions evaluate in written order. Private-field access is checked. Nested initializers and `return { ... };` work when the expected type is unambiguous. `{}` is an initializer only in an expression context with a known aggregate type; statement braces otherwise introduce a block.
+
+### Methods and factories
+
+```c
+fn Player.create(): Player {
+    return { health: 100, stamina: 80 };
+}
+
+fn Player.take_damage(self: &mut Player, amount: u32) {
+    self.health = math.saturating_sub(self.health, amount);
+}
+
+fn Player.is_alive(self: &Player): bool {
+    return self.health > 0;
+}
+```
+
+`player.take_damage(10)` automatically borrows its receiver according to the signature. Other borrowed arguments require explicit `&` or `&mut`. Factory functions use ordinary returns and `fails`; there are no implicit conversion constructors, constructor overload sets, or hidden base-constructor calls. A factory in the defining module may initialize private fields. No field/method name collision is allowed.
+
+## 5. Types and numeric behavior
+
+| Type form | Meaning |
+| --- | --- |
+| `bool`, `u8/u16/u32/u64/u128`, `i8/i16/i32/i64/i128` | Boolean and fixed-width integer values |
+| `usize`, `isize` | Unsigned/signed target pointer-width integers |
+| `f32`, `f64` | Binary floating-point values |
+| `void` | No result; not an instantiable variable type |
+| `T[N]` | Fixed-size array with compile-time length |
+| `ArrayList<T>` | Owned dynamic contiguous storage |
+| `own T` | Unique ownership of a separately allocated `T` |
+| `&T` | Temporary shared read-only reference |
+| `&mut T` | Temporary exclusive mutable reference |
+| `T*` | Non-null raw pointer; not proof of validity or alignment |
+| `T?` | Optional value of the entire preceding type |
+| `Result<T, E>` | Success/error tagged value, underlying `fails` return type |
+| `Handle<T>` | Checked store identifier, not a dereferenceable pointer |
+| `Shared<T>` | Explicit shared ownership, later library feature |
+
+`&Enemy?` means an optional read-only reference, not a reference to an optional enemy. A reference to optional storage is written `&(Enemy?)`. Similarly `own Image?` means `(own Image)?`. This grouping rule is intentional and must have parser tests. Repeated `??` optional type suffixes are forbidden. `??` in expressions is the null-default operator.
+
+Types are nominal except fundamental type constructors. `distinct EntityId: u64;` introduces a nominal value type requiring explicit checked conversion to/from its representation. Native enum and struct layouts are implementation details unless C layout is requested.
+
+Arithmetic rules:
+
+- Integer `+`, `-`, `*`, division, remainder, and negation trap on an unrepresentable result, zero divisor, or the signed minimum divided by `-1` case. Constant violations are compile errors.
+- Explicit wrapping and saturating library operations are available. Signed overflow is never silently undefined in safe code.
+- Wrapping operators `+%`, `-%`, `*%` (binary) and `-%x` (unary) compute the two's-complement result modulo 2^width and never trap. Their precedence equals `+`, `-`, `*` and unary `-`. Compound forms `+%=`, `-%=`, `*%=` exist. They apply to built-in integer types only and are not overloadable. Saturating arithmetic stays a library operation.
+- `i128`/`u128` (user 2026-11-18) follow every rule here (checked arithmetic, wrapping operators, shifts, casts, literals up to their range). Alignment and C ABI match the target's `__int128` (16-byte aligned on x86-64 and AArch64). Operations the target lacks natively (128-bit divide, remainder, overflow multiply, float conversion) call compiler-runtime helpers that every Crux toolchain ships; no program needs extra link flags.
+- Shift counts must be non-negative and less than bit width. Left shifts are fixed-width bit operations discarding outgoing bits; signed right shift is arithmetic. These are not unchecked multiply/divide substitutes.
+- Lossless same-signedness integer widening is implicit. Narrowing, signedness changes, and integer/float conversions require `as` with checked runtime semantics. A failed checked cast traps; fallible conversion functions are also available. Float-to-integer conversion rejects non-finite and out-of-range values.
+- Float-to-integer `as`: the value is truncated toward zero first, then range-checked against the target type. `-0.5 as u8 == 0`, `255.5 as u8 == 255`; `256.0`, `-1.0`, NaN and infinities trap.
+- Ordinary floating-point expressions do not enable fast-math reassociation. Bit-identical floating-point results across all platforms are not promised.
+- Operands, receivers, function arguments, and initializer expressions evaluate left to right. `&&`, `||`, and `??` short-circuit.
+- Operator precedence follows the conventional C arithmetic hierarchy, except implicit integer truthiness is absent. Chained comparisons such as `a < b < c` are errors.
+
+### Transparent type aliases
+
+`type Name = Type;` (optionally `pub`) declares a synonym: `Name` and `Type` are the same type in every check, including identity, traits and diagnostics, which show both spellings. Aliases are items: they follow `pub`, explicit-import and collision rules, and can be imported like other declarations. Cyclic aliases are errors. Aliases do not create distinct types; use a wrapper struct for that. Generic aliases (`type Bytes<T> = ...`) wait for general generics.
+
+### Copy and move
+
+Primitive scalars, raw pointers, shared references, and checked handles are copyable. Mutable references, owning pointers, owning collections, results containing owned values, and custom-destructor types are not copyable.
+
+An aggregate is eligible for implicit copy only when all fields are copyable and it has no destructor. Such eligibility is reflected in its published interface. User-defined copy behavior and assignment overloading do not exist. Changing a public type's copyability is an API change.
+
+Transferring an existing noncopyable binding, field, or argument requires `move value`. Newly produced temporaries transfer directly. Returning an existing owned binding also requires `return move value;`. `.clone()` is explicit, may allocate, and is not universally available. `&mut T` can be temporarily reborrowed for a call; this does not duplicate its exclusive capability.
+
+## 6. Ownership and borrowing
+
+```c
+struct Counter {
+    value: u32;
+}
+
+fn reset(counter: &mut Counter) {
+    counter.value = 0;
+}
+
+fn example() {
+    var counter = new Counter { value: 12 };
+    reset(&mut counter);
+    let next = move counter;
+    // counter.value is now a compile error.
+}
+```
+
+`new T { ... }` returns `own T` with deterministic destruction. Moving that owning handle does not move the allocation. Safe access through an owner uses `.`; `*owner` dereferences it as a place. Mutable access requires a mutable owner binding or an existing exclusive reference. At a typed borrow boundary, `&owner` and `&mut owner` may borrow the owned payload when `&T` or `&mut T` is expected; borrowing the handle itself requires an expected `&(own T)` or `&mut (own T)`. This is a built-in owner coercion, not a user-defined implicit conversion. Without an expected payload type, an explicit `&*owner` or `&mut *owner` identifies the payload unambiguously.
+
+`new` always allocates from the program's global allocator, so `own T` is one pointer wide and is released through that allocator. A program replaces the global allocator at most once, by a declaration in its main module or manifest; it cannot be swapped at run time, and there is no implicit per-call allocator context. On freestanding targets `new` is a compile error unless the program declares a global allocator. Other allocators are used through their own APIs, never through `new`: `arena.create(T { ... })` returns a borrow tied to the arena (section 6 loan and `ref struct` rules), pools return pool-specific owners, and containers take their allocator at construction.
+
+Destroying an owning allocation destroys the payload and its fields, then releases storage with the allocator that created it. An allocator's context must remain valid for all outstanding resources. Containers may retain an owned, safely shared, or static allocator context; they cannot store an untracked borrowed allocator. Scoped arena APIs must prevent reset/destruction while dependent loans or owned region resources remain live. Region/arena lifetime inference beyond these audited APIs is outside v0.
+
+The compiler tracks each place as uninitialized, initialized, moved, shared-borrowed, or exclusively borrowed. At control-flow merges, a value is usable only when initialized on every incoming live path. Assigning a new value to an initialized owned place destroys the old value after the RHS has been safely evaluated. Self-move and overlapping move/reassignment are rejected.
+
+For overlapping memory, any number of read-only loans or one exclusive loan may be active. An owner cannot be moved, destroyed, or invalidatingly mutated while a loan is active. Reallocation of a borrowed collection is therefore rejected. Struct fields can be proved disjoint; dynamic indices are conservatively overlapping unless a checked library operation explicitly splits them.
+
+Function bodies are checked using signatures, input-origin information and local control flow; callers use the published dependency contract. Loans normally end at their last transitively dependent use, including values that retain references and deferred calls. Eventual closures must participate in the same dependency model. A prototype may conservatively retain loans longer but must advertise the limitation and use an unsupported/conservative-analysis diagnostic for otherwise supported patterns; it may not claim complete v0 borrowing conformance.
+
+### Returned borrows and readable dependency contracts
+
+- User functions may accept references and safely return borrows tied to those inputs. With exactly one borrowed input, a returned borrow depends on that input. For methods with a borrowed receiver, the default dependency is `self`.
+- With ambiguous sources, write a trailing `from NAME` clause: `fn find_named(items: &ArrayList<Item>, name: StringView): &Item? from items;`. An explicit clause can also select a different borrowed input instead of the receiver. The source must be a borrowed input; do not guess from body details or silently select the first parameter.
+- Verify every returned reference against that contract. References to locals, expired temporaries or unrelated inputs remain errors. Initially reject returned borrows requiring several independent input dependencies. A mutable returned reference retains the relevant exclusive borrow; shared inputs cannot manufacture exclusive access.
+- Returned references and optional references cannot outlive their source storage. Wrapping a borrow in an optional or another supported built-in value does not erase its dependency or evade last-use checking. Short call reborrows do not unnecessarily consume the original mutable reference.
+- User-defined borrowed aggregates are `ref struct`s (below). Arbitrary independent lifetimes, self-referential structures and references stored in their own owners remain excluded. Globals cannot retain scoped borrows.
+- Compiler-defined view/slice/reborrow primitives publish the same kind of input-dependency summaries and retain loans through derived views. They do not permit unchecked escape or unrestricted user-declared lifetime syntax.
+- For example, a string-view operation may create a local view, but resizing or destroying its source while the view remains live is rejected.
+- Scoped concurrency is a later compiler-recognized exception with mandatory scope joining, not permission for arbitrary functions to retain borrowed arguments.
+- There are no user-written lifetime parameters, self-referential safe structs, or general pinning API in v0. Programs needing stable relationships use ownership or handles.
+
+### Borrowed structs (`ref struct`)
+
+```c
+ref struct Tokens {
+    text: StringView;
+    pos: usize;
+}
+
+fn Tokens.over(text: StringView): Tokens {
+    return { text: text, pos: 0 };
+}
+
+fn Tokens.next(self: &mut Tokens): StringView? from self.text {
+    // The result depends on the text Tokens borrows, not on this call's `&mut self`.
+}
+```
+
+- Only a `ref struct` may have borrowed fields: `&T`, `&mut T`, `Slice<T>`, `SliceMut<T>`, `StringView`, or another `ref struct`. The marker is explicit and part of the published interface; a borrowed field in an ordinary struct is an error, never an inferred API change.
+- One scope: a `ref struct` value depends on every loan stored into it, at initialization or by later field assignment. Those loans stay live through the value's last transitive use. Storing `&mut T` or `SliceMut<T>` retains an exclusive loan.
+- Storage: locals, parameters, return values, fields of other `ref struct`s and local fixed arrays only. A `ref struct` cannot be placed in `new`, `ArrayList<T>`, `Shared<T>`, owned containers, globals or ordinary-struct fields. Generic containers of `ref struct` values are rejected until generics specify them (section 11).
+- Function boundaries use the returned-borrow rules above; a returned `ref struct` depends on its `from` source. `from self.field` (a field path of a borrowed input) names the loans that field carries instead of the borrow of the input itself, so iterators can yield items that outlive one `next` call.
+- A `ref struct` whose fields are all copyable and contain no exclusive borrow is copyable; copies share its loans. Destructors and `linear` are permitted; destruction runs before its loans end. Self-referential `ref struct`s are rejected.
+- Limitation: loans from several sources share one scope, so all stay live while any is needed. Split the struct or use handles when this is too conservative. There is no lifetime-parameter syntax.
+
+Do not substitute implicit heap promotion or unchecked escape analysis for a verified returned-borrow contract. Checked handles remain the recommendation for persistent relationships. Implement returned borrows and test them against the asset packer and a small Rhift API before broadening borrowed aggregates.
+
+### Handles and shared ownership
+
+`Store<T>` owns its objects. A `Handle<T>` contains store identity and a checked index/generation. Safe access validates all three. Generation exhaustion retires a slot; generation wraparound must not resurrect a stale handle. A handle's copyability does not imply that the pointed-to object is shared-mutable.
+
+Store lookup creates only a scoped loan through a compiler-audited library primitive. Removal, relocation, and store destruction are forbidden while conflicting loans exist. Safe APIs cannot manufacture a reference from an arbitrary handle without validation.
+
+Later `Shared<T>` uses explicit reference counting. Cloning the owner is explicit. Cross-thread sharing additionally requires a share-safe `T`; reference counting is not synchronization. Cycles may leak; weak ownership may be offered by the library. Ordinary object access never inserts hidden reference-count operations.
+
+## 7. Control flow, optionals, and tagged unions
+
+`if`, `else`, `while`, C-style `for`, `break`, `continue`, and `return` behave conventionally. Conditions require `bool`. A later range `for` is library iteration with a fixed language protocol, not arbitrary syntax expansion. Early prototypes can defer it explicitly.
+
+```c
+let nickname: StringView? = null;
+let display_name = nickname ?? "Unknown";
+
+if let name = nickname {
+    print_name(name);
+}
+```
+
+`T?` is a real optional, not a hidden null bit pattern for every possible `T`. All ordinary types exclude `null`. Copying an optional requires copyable payloads; taking an owned payload consumes the optional using an explicit `move` scrutinee. Value scrutinees bind payloads by value under these rules. Borrowed matching requires an explicit borrowed scrutinee: named payloads in `match &event` bind `&T`, and payloads in `match &mut event` bind `&mut T`. Scalar reads use `*value`; matching does not implicitly copy borrowed payloads. Variant loans prevent conflicting mutation or replacement while a payload reference remains live.
+
+```c
+enum GameEvent {
+    quit,
+    resize { width: u32, height: u32 },
+    damage { amount: u32 },
+}
+
+fn handle_event(event: GameEvent) {
+    match event {
+        .quit => stop_game(),
+        .resize { width, height } => resize_window(width, height),
+        .damage { amount } => apply_damage(amount),
+    }
+}
+```
+
+`match` is exhaustive and may be an expression. An arm expression is followed by a comma; a block arm may contain ordinary statements. Expression arms must have a common explicitly checkable result type. There is no switch fallthrough. `_` is an explicit catch-all; public extensible protocols should use it deliberately, not to suppress newly added variants everywhere.
+
+Divergent loops: `while (true)` (literal `true`) with no `break` targeting it never completes normally, so code after it is unreachable and a missing return after it is not an error.
+
+No unchecked optional-unwrapping punctuation is introduced. A checked library unwrap may trap, but normal code uses matching or a default.
+
+## 8. Errors and panics
+
+```c
+enum LoadError {
+    not_found,
+    io wraps IoError,
+    parse wraps ParseError,
+}
+
+fn load_profile(path: StringView): Profile fails LoadError {
+    let text = try read_text(path);          // fails IoError -> LoadError.io
+    let profile = try parse_profile(&text);  // fails ParseError -> LoadError.parse
+    return ok(move profile);
+}
+```
+
+`fn f(): T fails E` is declaration sugar for a return type `Result<T, E>`. A void function can use `fn f() fails E`; its success return is `return ok();`. Fallible functions must return an appropriate result on every normal exit. Ordinary void functions may fall through.
+
+- `ok(value)` and `err(error)` are contextual result constructors. Existing noncopyable inputs require `move`.
+- `try expression` evaluates once. On success it yields the payload; on failure it returns that error result from the current function and runs ordinary scope cleanup.
+- The enclosing function must declare the same error type, or an error enum that declares a wrapping variant for it. Otherwise different error types require an explicit mapping, for example `.map_error(convert_error)`.
+- Wrapping variants (user 2026-11-18): inside an error enum, `name wraps E` declares a variant with one field `cause: E` (`match` binds it as `.io { cause }`). When `try` or `return other_fallible_call();` meets error type `E` in a function that `fails Outer`, and `Outer` declares exactly one variant wrapping `E`, the error is wrapped into that variant; the source error is kept intact. One step only: wrapping never chains (`A wraps B`, `B wraps C` does not let a `fails A` function `try` a `C`), no implicit conversion graph is searched, and nothing user-written runs. Two variants wrapping the same `E` in one enum is a compile error. `E` is matched by exact nominal type (after generic substitution); optionals, references and `Result` itself cannot be wrapped. Explicit `err(...)` construction never wraps implicitly. Error-return traces record the wrap site like any failing `try`. Tooling (`crux doc`, LSP hover) lists wrapped types under the enum and `@fails`.
+- `return other_fallible_call();` directly returns a compatible result without an extra `try`.
+- Results MUST be handled, propagated, returned, or explicitly discarded with `discard expression;`. Accidental unused results are errors. Explicit discard is linted in strict profiles, not universally forbidden.
+- `match` handles errors locally. There is no catch stack, implicit exception propagation, or hidden cross-function unwinding.
+- Destructors and deferred actions cannot return an error to a scope that is already exiting. Fallible finishing operations are separate explicit calls.
+
+Error-return traces are a tooling aid, not semantics. When enabled, each failing `try` and each `return err(...)` records its return address in a per-thread buffer, reset when a new error starts; success paths pay nothing. Enabled by default in debug and fast-dev profiles, disabled by default in O2 release (opt-in flag). Buffer size is a build setting (default 32 most recent frames). `crux test` failures and, later, fallible `main` print the trace with source locations from debug info; `std::debug::error_trace()` exposes it. Enabling or disabling traces never changes program behavior.
+
+Panics represent violated runtime safety checks or unrecoverable programmer errors. Default behavior records location and aborts without unwinding. Freestanding targets supply the required panic hook, which cannot return normally. No safe API may turn a panic hook into resumption past a failed safety check. Stack traces are best-effort tooling, not guaranteed portable semantics.
+
+Stack exhaustion (deep recursion or large local values) is a panic category: `P0007 stack overflow`, reported with a best-effort source location. Implementations must probe stack frames so exhaustion never skips a guard page or corrupts memory. Until the runtime handler exists (OS layer), the probed OS fault ends the process without the message. Maximum value size and default stack size are implementation limits, documented by each implementation and diagnosed at compile time where static.
+
+Allocation follows an explicit library contract: ordinary allocating operations abort on OOM through the configured handler; `try_` allocation/reservation APIs return `AllocError`. OOM handlers do not resume failed allocations. APIs promising recovery specify transactional state on failure. This choice must be documented rather than suggesting all allocations participate in `fails` automatically.
+
+## 9. Construction, destruction, and defer
+
+Factories are named functions. Each field is initialized before publication. If evaluation fails during construction, initialized fields are cleaned up in reverse initialization order. No destructor runs on an incomplete outer object; initialized fields remain independently owned until construction completes.
+
+A field may declare a default: `struct Config { retries: u32 = 3; }`. The default is a constant expression (section 13 rules; no runtime calls, allocation, or side effects). An initializer may omit defaulted fields; every field without a default must be given. Private fields and their defaults stay governed by the defining module: an initializer outside it cannot name private fields, so a type with private fields is still built by its factories.
+
+Compiler-recognized destructor syntax:
+
+```c
+drop File {
+    // `self: File` is the owned, fully initialized object.
+    close_handle(self.handle);       // audited wrapper
+    pool.give_back(move self.buffer); // fields may be moved out
+    // Fields not moved out are destroyed after this body.
+}
+```
+
+- There is at most one destructor per type, declared in its defining module. It is not an ordinary callable method and cannot be invoked by name; it runs only through ownership cleanup.
+- `self` is implicitly declared as the owned object (`self: T`). Passing is by address in the ABI; no copy is made.
+- The body may move or destructure fields out of `self`. It cannot move, store, or return `self` as a whole, publish a reference to `self` or its remaining fields beyond the body, declare `fails`, or suspend. The object's own destructor never runs again (no resurrection).
+- After the body, fields still owned by `self` are destroyed in reverse declaration order. Ordinary aggregates need no custom destructor.
+- Safe destruction runs once on ordinary exit, early return, error propagation, reassignment, and completed cancellation. Moving ownership transfers cleanup responsibility.
+- A moved-from field makes its aggregate unusable until reinitialized. Partial moves are forbidden for types with custom destructors and may initially be rejected for all aggregates with an explicit limitation diagnostic.
+- Destructors are not guaranteed after abort, process kill, or power loss. Deterministic cleanup is not a promise that destructor bodies never block.
+
+```c
+hide_cursor();
+defer restore_cursor();
+try run_interaction();
+```
+
+`defer call_expression;` registers one call at the end of the current lexical block. The receiver and arguments are evaluated at registration, left to right. Owned arguments must be transferred explicitly and remain owned by the deferred action. Borrowed arguments retain their loans until execution, potentially restricting intervening mutation or movement. A deferred call cannot be fallible or async. v0 does not include arbitrary defer blocks or control transfer from deferred code.
+
+Cleanup uses one reverse-registration sequence for initialized locals and deferred actions: an initialized local registers destruction; a defer registers its call. A move disarms the old local's cleanup. This ordering ensures later deferred actions run before earlier-owned locals they borrow. The compiler checks captures rather than relying only on ordering.
+
+Do not manually close a resource with `defer` when its owner already guarantees the same close. Use explicit `finish`, `flush`, or `commit` calls returning `fails` when successful completion matters, leaving destruction to release resources.
+
+`errdefer call_expression;` follows the `defer` rules but runs only when the block is left through an error exit: a failing `try`, or a `return` of an `err(...)` result. It shares the same reverse-registration sequence. It lets a factory undo earlier setup steps whose results are not yet owned fields.
+
+### Linear types (must finish)
+
+```c
+linear struct BufferedWriter { file: File; buffer: u8[4096]; used: usize; }
+
+fn BufferedWriter.finish(self: BufferedWriter) fails IoError { ... }
+```
+
+- A `linear` type's value must be consumed before every success exit of its scope: moved into a function or field that takes it by value, returned, or moved into another linear owner. Letting it fall out of scope on a normal exit, overwriting it by reassignment, or `discard`-ing it is a compile error naming the consuming functions.
+- On an error exit (failing `try`, `return err(...)`) a live linear value is cleaned up normally: its destructor if declared, then its fields. Panics abort (section 8), as for every type.
+- An aggregate or array with a linear field or element is linear. Generic containers of linear values are specified with generics (section 11).
+- Linear types are never copyable. A `c struct` cannot be linear.
+- Use linear types where silently skipping a fallible finishing step loses data (buffered writers, transactions, commit protocols). Ordinary resources keep a plain destructor.
+
+## 10. Text, bytes, arrays, and paths
+
+`String` is owned growable valid UTF-8. `StringView` is a read-only borrowed valid UTF-8 view, using the loan rules in section 6. String literals are immutable static views and do not allocate. Conversion to owned text is explicit:
+
+```c
+let label: StringView = "Will";
+let name = String.from("Will");
+```
+
+- Length APIs distinguish byte count from Unicode scalar count. There is no misleading integer character-index operation.
+- Byte access and scalar iteration are explicit. Grapheme segmentation, normalization, locale-aware comparison, and case mapping belong in versioned libraries; byte equality is not normalization-insensitive equality.
+- Arbitrary bytes use `ArrayList<u8>` or borrowed byte slices. Converting bytes to text validates UTF-8 or explicitly requests lossy replacement. String mutation cannot invalidate UTF-8 through safe byte writes.
+- Slicing text validates range and scalar boundaries, and retains the source loan. A mutable byte slice cannot be used to corrupt a live text value.
+- `Path`/`PathView` preserve OS path representations. Converting a path into display text may be fallible or lossy explicitly. Cross-platform text does not imply every filename is UTF-8.
+- C strings require explicit termination and embedded-NUL validation. Native text is not implicitly a `char*`.
+- Fixed arrays use `T[N]`; initializers use `[a, b, c]` with an expected element type. Indexing is bounds checked. Dynamic arrays own contiguous elements, and growth is prohibited during conflicting loans.
+- Slice representation includes length. v0 exposes borrowed slices through compiler-known view types and operations, not an unrestricted user mechanism for returning references.
+- Formatting into a writer/buffer is distinct from allocating formatted text. Format-literal checking is a bounded compiler-supported operation, not a general macro expansion interface. Interpolated strings (`$"...{expr,align:format}..."`), raw literals (`"""`) and constant-only `+` on text follow C# with the deviations in `docs/architecture/string-format.md`: no bare allocating interpolation, invariant formatting, compile-time format checks.
+- Allocator choice is visible at owning-container construction; default-allocator conveniences must be documented. Allocation-free `std` facilities require no scheduler or allocator.
+
+### Array repeat literal and lengths
+
+`[value; N]` creates an array of `N` copies of `value`. It requires an expected type `T[M]` with `N == M`. `value` is checked against `T` and must be copyable; it is evaluated once. `[a, b, c]` keeps its existing meaning.
+
+An array length is a compile-time integer constant expression of type `usize`: integer literals, names of declared integer `const` items, and `+ - * /` (plus parentheses) over them. Overflow, division by zero and negative results are compile-time errors. `const fn` calls become valid lengths once constant evaluation of `const fn` exists; until then they are rejected with an unsupported-feature diagnostic.
+
+### Views
+
+- `Slice<T>`: shared view of contiguous `T` (pointer + length). Created from a shared borrow of an array or an existing view where `Slice<T>` is expected.
+- `SliceMut<T>`: exclusive mutable view of contiguous `T`. Created from `&mut` of a mutable array place or an existing `SliceMut<T>` where `SliceMut<T>` is expected. Follows exclusive-loan rules; a `SliceMut<T>` coerces to `Slice<T>` as a shared reborrow.
+- Compiler-known operations on arrays and views: `x[i]` (bounds checked), `x.len()`, and `x.slice(start, end)`. `slice` checks `start <= end <= len` at run time (panic: index out of bounds), returns a view of the same mutability as its operand (a shared view from shared access), and carries the operand's loan. No range syntax.
+- Both are compiler-known names available without import, like primitive types.
+
+### Bytes to text and text-type imports
+
+- `std::string::utf8::view(bytes: Slice<u8>): StringView fails Utf8Error` validates and returns a view carrying the loan of `bytes`. It is written in Crux: the validator is ordinary std code, followed by one reviewed `unsafe` primitive that retypes a validated byte view as `StringView` without checking.
+- `Utf8Error` reports the byte offset of the first invalid sequence and its kind.
+- Explicit lossy replacement (`U+FFFD`) arrives with owned `String` and allocators. Until then, std provides checked validation and a decode-next operation that reports each invalid sequence, so callers can replace it themselves.
+
+String literals have type `std::string::StringView` without any import. Naming `StringView` or `String` in source requires an explicit import (`import std::string::StringView;`) or a qualified path. The only implicit names are primitive types and compiler-known views (`Slice<T>`, `SliceMut<T>`).
+
+## 11. Generics, interfaces, and closures â€” later milestone
+
+```c
+interface Drawable {
+    fn draw(self: &Self, canvas: &mut Canvas);
+}
+
+fn draw_one<T: Drawable>(value: &T, canvas: &mut Canvas) {
+    value.draw(canvas);
+}
+
+impl Drawable for Sprite {
+    fn draw(self: &Sprite, canvas: &mut Canvas) {
+        // Implementation.
+    }
+}
+```
+
+Interfaces are nominal and implementations explicit. `Self` names the implementing type inside an interface. Specialization, higher-kinded types, implicit extension search, and `where` clauses are excluded initially.
+
+- Bounds: a type parameter may list several interfaces joined by `+`: `fn insert<K: Hash + Eq, V>(map: &mut Map<K, V>, key: K, value: V)`.
+- Associated types: an interface may declare `type Name;` members, referenced as `Self.Name` or `T.Name`. An `impl` defines each exactly once (`type Item = u8;`). No defaults or bounds on associated types initially. Each implementing type therefore has one associated type per interface, which the range-`for` protocol relies on:
+
+```c
+interface Iterator {
+    type Item;
+    fn next(self: &mut Self): Self.Item?;
+}
+```
+
+- Const generics: integer parameters `const N: usize` (any integer type) on structs, functions and interfaces: `struct Mat<const R: usize, const C: usize> { m: f32[R][C]; }`, `fn sum<const N: usize>(values: &f32[N]): f32`. Arguments are constant expressions; no type-level computation beyond section 5 constant arithmetic.
+- Coherence: an `impl I for T` must be declared in the module defining `I` or the module defining `T`. At most one `impl` of an interface (with given type arguments) exists per type. Implementation lookup never searches other modules.
+- Explicit type arguments in expressions use angle brackets with a deterministic rule: after an identifier or path, `<` starts a type-argument list when it parses as one and its matching `>` is followed by `(`, `.`, `::` or `{`; otherwise `<` is less-than. Examples: `size_of<T>()`, `ArrayList<u8>.create()`. The rule needs parser tests for every ambiguous form.
+
+### Operators
+
+Operators on user types are available only by implementing fixed `std::ops` interfaces; there are no custom operators, no overload resolution and no implicit conversions.
+
+| Operators | Interface |
+| --- | --- |
+| `+ - * / %` | `Add<Rhs = Self>`, `Sub`, `Mul`, `Div`, `Rem` (associated `Output`) |
+| unary `-` | `Neg` (associated `Output`) |
+| `== !=` | `Eq` |
+| `< <= > >=` | `Order` (`fn compare(self: &Self, other: &Self): Ordering`); requires `Eq` |
+| `a[i]` read / write | `Index<I>` / `IndexMut<I>` (associated `Output`; return borrows per section 6) |
+
+- Mixed operand types are explicit implementations: `impl Mul<f32> for Vec3 { type Output = Vec3; ... }`. The left operand's type selects the implementation; `f32 * Vec3` needs its own `impl Mul<Vec3> for f32` in Vec3's module.
+- Operator methods cannot declare `fails` or be `async`; they may trap like built-in arithmetic.
+- Compound assignment `a op= b` means `a = a op b` and is available when `a`'s type is copyable. In-place assignment interfaces for noncopyable types are a later addition.
+- Built-in numeric types keep their section 5 semantics. Floating-point types do not implement `Order` (NaN); `std` provides an explicit IEEE total-order comparison for sorting.
+- `&&`, `||`, `??`, assignment, `move`, `&` and `as` are not overloadable.
+
+Generic bodies are checked against declared requirements without speculative overload search. Backend specialization can still require concrete work; the compiler must cache it. Code size and compilation time from specialization are measured, not presumed absent.
+
+`&Drawable` is an explicitly dynamically dispatched read-only interface reference. `&mut Drawable` is its exclusive mutable counterpart. An interface reference may be wider than an ordinary reference, and has the same escape restrictions. Generic `&T` with a declared interface constraint uses static dispatch. Only object-safe signatures qualify for interface references; generic methods and methods returning bare `Self` are not dynamically callable. Owned interface objects and richer dispatch features can be deferred with clear diagnostics.
+
+### Closures and callable types
+
+Closure expressions use `fn(parameters): R { body }` or the expression-body form `fn(parameters): R => expression` (section 4: exactly `{ return expression; }`); capture lists are explicit only for moves: `fn [move request]() { ... }`. Example: `items.sort_by(fn(a: &Item, b: &Item): Ordering => a.cost.cmp(b.cost));`. There is no `|x|` closure syntax and no implicit return from a closure block.
+
+- Captures: a variable used without a capture-list entry is borrowed, `&` or `&mut` according to use; mutating a captured variable mutates the original. `[move x]` moves `x` into the closure (copies it when copyable). No implicit copies or clones.
+- A closure is an anonymous struct of its captures. If it borrows anything it is an anonymous `ref struct` (section 6) and obeys its storage and escape rules. Creating a closure never allocates.
+- Built-in call interfaces, written with function-signature syntax, are implemented by the compiler according to the body: `Fn(A, B): R` (reads captures; callable through `&`, any number of times), `FnMut(A): R` (mutates captures; callable through `&mut`), `FnOnce(): R` (may consume captures; callable once by value). `Fn` implies `FnMut` implies `FnOnce`. `fails E` may follow the result type.
+- Static dispatch (default): `fn sort_by<T, F: Fn(&T, &T): Ordering>(items: SliceMut<T>, compare: F)`; each closure type instantiates and may inline. Dynamic dispatch without allocation: `&Fn(Event)` / `&mut FnMut(Event)` interface references.
+- Function pointers: `fn(i32): bool` is a copyable one-pointer type for named functions and non-capturing closures. `extern "C" fn(...)` stays the separate C ABI type; capturing closures never convert to either.
+- Stored callbacks: `new` applied to a closure yields `own Fn(...)`, `own FnMut(...)` or `own FnOnce(...)`: `let handler: own FnMut(Event) = new fn [move state](e: Event) { state.apply(e); };`. All captures must be owned (a borrowing closure is a `ref struct` and cannot be allocated). Allocation uses `new`'s allocator rules.
+- Closures cannot refer to themselves and cannot declare type parameters; use named functions.
+
+The compiler's internal representation of captures and dispatch must be visible to inspection tooling. Library callback aliases should keep ordinary signatures readable.
+
+## 12. Threads, jobs, async, and cancellation â€” later milestones
+
+### Shared safety model
+
+Concurrency requires compile-time transfer/share properties inferred from type structure and trusted library declarations. Owned values can cross threads only when transfer-safe. Shared references can cross threads only when their referents are share-safe. Raw-pointer-bearing resources do not automatically qualify. Unsafe implementations of these properties require a documented invariant.
+
+Mutable reference transfer is exclusive and scoped; the original owner cannot be accessed concurrently. Reference counts manage ownership, not data-race prevention. Access to shared mutable payloads requires synchronization or an ownership-transfer operation. The model must account for hidden interior mutability, not just field syntax.
+
+Support explicit OS threads for affinity and blocking foreign calls, structured worker jobs for CPU work, and async tasks for suspending I/O. A worker pool is not assumed to make blocking foreign calls nonblocking. Safe scoped joining is a compiler/runtime primitive, not merely a destructor that can be forgotten.
+
+The initial synchronization library supplies mutexes, atomics, bounded channels, and explicit shared ownership. A mutex guard grants scoped exclusive access. Ordinary mutex guards cannot cross an `await`; an audited async synchronization type may provide a distinct contract. Main-thread-only resources cannot move onto arbitrary workers.
+
+### Staging
+
+Concurrency ships in two milestones. First: the memory model, atomics, OS threads, scoped worker jobs (structured joining, borrows allowed into scoped jobs), mutexes and channels, and the transfer/share properties. Async (below) is a later milestone with its own design gate: cancellation representation, executor and I/O event-loop integration, task-frame storage proof. Synchronous and job-based programs never depend on async machinery.
+
+### Async syntax and task scopes
+
+```c
+async fn load_texture(path: StringView): Texture fails LoadError;
+
+async fn prepare_scene() fails LoadError {
+    tasks {
+        let stone_task = spawn load_texture("stone.png");
+        let wood_task = spawn load_texture("wood.png");
+        let stone = try await stone_task;
+        let wood = try await wood_task;
+        use_textures(&stone, &wood);
+    }
+    return ok();
+}
+```
+
+An async call creates a noncopyable operation value; it does not start independently executing work. `await` drives/waits for an operation in the current task. `spawn` schedules an operation in the current task scope. `await` and `spawn` are allowed only in the appropriate async/task context. An operation's declared result and error type remain visible in queries and diagnostics.
+
+Borrowed arguments captured into an operation retain their loans through completion or destruction of that operation. A spawned borrowed operation must be attached to a compiler-recognized scope that joins before releasing those borrows. General user functions still cannot return arbitrary borrowed data. The compiler/runtime may use stable task-frame storage internally; users are not asked to manipulate pinning wrappers in ordinary async code. This needs a specific implementation proof and adversarial tests, not just syntax lowering.
+
+Task-scope semantics:
+
+1. Every child is complete before exit, including exits caused by `return`, `try`, or cancellation.
+2. Errors become ordinary typed results. A child error is observed through its handle; unobserved fallible child results are compile errors. The runtime must not silently discard them at join.
+3. An early scope exit requests cancellation of outstanding children, then joins them before borrowed storage is released. Cancellation never makes a live borrow disappear early.
+4. Cancellation is cooperative. Runtime waits are cancellation points; CPU loops need checks. Non-cooperating work can delay completion indefinitely; forced thread termination is not a safe cancellation mechanism.
+5. Explicit awaits select which error is propagated. v0 does not implicitly race errors and choose an arbitrary winner. Cleanup cancellation outcomes are handled by the task-scope machinery without overriding an already selected application error.
+6. Background services require an explicit longer-lived supervisor/owner and owned or safely shared state. There is no casual detached task borrowing stack locals.
+7. Libraries provide timeouts and waiting on multiple operations without hiding unbounded task creation or buffering.
+
+The exact library representation of cancellation results and OS-thread handles is a **gate before M5/M6**, not frozen by this draft. It must distinguish application errors, cancellation, and executor failure without exceptions. Record the decision and update examples before implementation of those milestones.
+
+Executors are optional library/runtime components: multithreaded and main-thread-bound executors are intended. A synchronous program does not start a scheduler; freestanding programs do not link one. Async state-machine generation can cost compile time and allocate task storage; those costs must be measurable. Crux does not promise Go's entire runtime behavior or zero-overhead task spawning.
+
+### Memory model gate
+
+Before M5, specify atomic ordering (relaxed, acquire, release, acquire-release, sequentially consistent), supported operations and widths, synchronization happens-before edges, initialization publication, thread exit/join ordering, and interaction with C atomics. Default ordinary atomic operations should be sequentially consistent. Lock-freedom is a queried target capability, not a universal promise. Safe data-race freedom must be checked before optimizing based on exclusive access.
+
+## 13. Reflection, compile-time work, and inlining
+
+Support bounded compile-time type queries for size, alignment, kind, field names/types, enum variants, and declared capabilities. Queries respect visibility. They inspect already checked declarations; they do not rewrite syntax or add arbitrary members.
+
+```c
+reflect struct Transform {
+    pub position: Vec3;
+    pub scale: Vec3;
+}
+
+inline fn square(value: f32): f32 {
+    return value * value;
+}
+```
+
+`reflect` explicitly emits runtime descriptors for public fields. Private fields require an explicit serializer/editor registration mechanism inside the defining module; that extension's syntax is deferred. Metadata alone does not grant unchecked mutable access, private access, or an allocation-lifetime exemption. Descriptor queries may be read-only; checked mutation must acquire an appropriate loan and validate field type. Disabled runtime reflection emits no mandatory descriptor table.
+
+Compile-time `const fn` evaluates ordinary checked code in constant contexts. It cannot perform ambient filesystem/network I/O, spawn tasks, depend on wall-clock time, or invoke foreign functions. Evaluation has deterministic resource limits and caching; exceeding the budget produces an actionable diagnostic rather than an unbounded compiler hang. Generic reflection/code-generation loops are not introduced merely because queries exist.
+
+Compiler-supported derived equality/hash/serialization may be considered after M4; they are not arbitrary user macros and are not needed to implement this draft. Serialization must define an explicit schema/versioning contract; native layout and runtime type IDs are not durable file formats.
+
+`inline` and `noinline` are optimization requests, not alternate execution semantics. There is no mandatory force-inline feature initially. Cross-module inlining may invalidate caller caches when an implementation changes; ordinary non-inlined callers depend on published interface hashes. Expensive whole-program optimization and LTO are opt-in.
+
+### Closure implementation staging
+
+Closures are specified in section 11. Expression bodies (`=> expression`, section 4) for named functions can land before closures. Implement closures incrementally: non-capturing function expressions (block and `=>` bodies) and `fn(...)` pointer types, then borrowing closures (`ref struct` captures) with `Fn`/`FnMut`/`FnOnce` static dispatch, then `&Fn` references, then `[move]` captures and `own Fn…` stored callbacks. Each stage requires ownership rejection tests and clear diagnostics for unsupported forms. The current compiler reports function expressions and closures as unsupported.
+
+### Future design: namespaced annotations
+
+Compiler-built-in `target::os`, `target::arch` and `target::family` conditions are an approved independent feature described in section 16. They do not enable general user-defined annotations, reflection or adapter generation.
+
+This is a future design item. Continue the current compiler and asset-packer milestones; annotation generation is not part of their implementation scope.
+
+The intended annotation forms are stacked, namespaced metadata such as `@json::object` and `@json::member("full_name")`. Arguments must be typed compile-time values. An annotation declares its permitted attachment targets. Annotation behavior is order-independent: rearranging a stack cannot change its meaning. Unknown annotations, conflicting annotations, invalid attachment targets or argument types, and improper repetition must produce diagnostics. Unsupported annotations must never be silently ignored.
+
+Metadata annotations and explicit derivation requests are distinct concepts. Metadata declaration, attachment, typed argument checking and validation precede broader generation capabilities. The declaration and explicit derivation-request syntax remains to be designed. The previously illustrated `using derive_object` and `meta::AdapterPlan` APIs are exploratory and are not approved language syntax or APIs.
+
+Future generated adapters must preserve ownership, module privacy and normal type checking. They do not authorize arbitrary syntax rewriting, bypasses around private declarations, or hidden public methods. Generated code must pass the same semantic and safety checks as ordinary code. Merely attaching metadata does not request adapter generation.
+
+The current compiler rejects annotations explicitly as unsupported. It does not implement annotation metadata, attachment validation, derivation or generation yet.
+
+## 14. C interoperability and ABI
+
+```c
+export C fn cairn_api_version(): u32 {
+    return 1;
+}
+
+extern C fn foreign_api_version(): u32;
+
+c struct Vec2 {
+    pub x: f32;
+    pub y: f32;
+}
+```
+
+`export C` creates an unmangled exported function using the selected platform's C ABI. `extern C` declares an imported C function; calling it requires unsafe code by default. Exported functions taking pointer contracts should be declared `export C unsafe fn ...`; their bodies still mark actual unsafe operations explicitly. Pure scalar exports need not be unsafe.
+
+Module syntax preserves the established C import/export, layout, pointer, and callback rules; module punctuation must not appear accidentally in C symbol names or alter an existing foreign ABI.
+
+`c struct` fixes field order, alignment, and padding to the corresponding target C struct. It allows only C-compatible fields and no custom destructor. Publicness does not change layout. Reachable exported C-layout types appear in generated headers. Packed layout is not a shortcut: unaligned safe references are forbidden; packed access is deferred to audited low-level APIs.
+
+Allowed ABI elements include fixed-width numeric types, explicitly mapped target C scalar types (`c_int`, `c_char`, and similar), raw pointers, nullable raw pointers, C-layout aggregates, and C function pointers. Native bool/enums, strings, arrays, owning references, interface references, generics, and `fails` results require explicit C-compatible wrappers. C function-pointer types use `extern C fn(Type, Type): ReturnType` in a type position; pointer contracts are documented, and nullability is explicit with `?`.
+
+`void*` is an opaque raw address and cannot be dereferenced as `void`. A native implementation type mentioned only behind raw pointers in an export produces an opaque forward declaration in the C header rather than exposing its native layout. Symbol and type names in generated headers must be deterministic and collision-checked.
+
+`T*?` has the null-pointer representation at the C boundary. Arbitrary `T?` has no automatic C representation. C-compatible fixed-width exports generate `<stdint.h>` types rather than assuming every C `int` is 32 bits. Const C pointees use `const T*` at raw-pointer boundaries; this is unrelated to safe reference validity.
+
+Compiler outputs include object files, static libraries, shared libraries, and generated C headers, with correct target export/import conventions. C++ consumers get standard `extern "C"` header guards. Build artifacts include a machine-readable ABI manifest listing symbols, signatures, layout, and target ABI. No claim is made that C ABI layouts are identical across different targets.
+
+Ownership contracts specify who allocates, destroys, retains, and invokes callbacks. Library-created resources have library destruction functions; cross-library allocation/free assumptions are forbidden. Pointer-and-length buffers require bounds/validity contracts. Returning a raw pointer does not automatically transfer ownership or validate the foreign caller.
+
+No exception unwinding crosses the C boundary. A `fails` API needs an explicit wrapper with status plus output parameter or a documented C result struct. Async operations need explicit callback/handle/poll wrappers; there is no exported native coroutine frame ABI. C variadic imports can be deferred; they cannot be accepted without target default-promotion support.
+
+**LLVM is not a complete C ABI frontend.** The compiler must implement/validate aggregate argument and result lowering against platform conventions. Verify calls in both directions against Clang, and on Windows against MSVC-compatible consumers where available. Native Crux ABI is unstable during v0; only an explicitly versioned C API is a compatibility promise.
+
+## 15. Unsafe operations and optimizer contracts
+
+```c
+unsafe fn write_value(pointer: u32*, value: u32) {
+    unsafe {
+        *pointer = value;
+    }
+}
+```
+
+An unsafe function declares caller obligations; its body is not an implicit unsafe block. Unsafe blocks permit specific operations, not arbitrary violation of unrelated ownership invariants.
+
+Raw pointers are not automatically lifetime-tracked or valid. Constructing references from raw memory requires proof of non-nullness, alignment, initialization, lifetime, and correct exclusivity. Integer-to-pointer operations, unchecked indexing, allocator implementations, volatile memory operations, and foreign synchronization need documented unsafe contracts.
+
+LLVM attributes such as nonnull, alignment, noalias, and arithmetic overflow flags MUST reflect proved source semantics. Never attach them merely because they improve a benchmark. Runtime checks are lowered before optimization; failing checked operations cannot become optimizer-licensed undefined behavior.
+
+Unsafe dependencies are part of the trusted computing base. Tests and sanitizers help find defects but do not constitute a soundness proof. Review and document every unsafe primitive used to implement safe containers, views, task frames, and synchronization.
+
+## 16. Platform and library architecture
+
+| Layer | Contract |
+| --- | --- |
+| Allocation-free `std` facilities | No required OS or heap; types, results/optionals, fundamental algorithms, compiler hooks |
+| Allocating `std` facilities | Owned containers/text; allocator requirements remain explicit |
+| OS-dependent `std` facilities | Files, processes, clocks, networking, threads; target requirements remain explicit |
+| Ecosystem packages | GUI, rendering, games, assets, databases, and specialized frameworks |
+
+`std` is the public standard-library root across these architectural layers. Do not require separate public `core` and `alloc` roots. Public paths include `std::option`, `std::result`, `std::collection::Array`, `std::collection::Map`, `std::collection::Set`, `std::string::String`, `std::string::StringView`, `std::memory::Allocator`, `std::io`, `std::fs` and `std::path`. Containers are exposed directly through `std::collection`, avoiding redundant public paths such as `std::collection::array::Array`. Public organization does not erase allocation or target requirements: using allocation-free facilities must not pull in an allocator or OS.
+
+Freestanding targets provide allocator, panic, and any required compiler helper contracts explicitly when used. No mandatory CRT startup, background scheduler, hidden global constructors, or heap allocation is imposed by allocation-free `std` facilities. This is not a claim that every operation needs zero support code.
+
+Initial target aliases are `windows-x64`, `linux-x64`, and `macos-arm64`, resolving to precise recorded target configurations. Linux configuration records libc and minimum supported environment; Windows records ABI/runtime choices; macOS records deployment target/SDK. Additional x64/ARM64 combinations are added through tests. Native-path and OS capability differences remain visible where behavior cannot honestly be portable.
+
+Target support has separate statuses for host tooling, code generation, standard library, native execution, and tested host-to-target cross-compilation. SDK/sysroot/linker availability is checked before compilation with actionable diagnostics. Cross compilation does not imply executing target programs on the host or bypassing platform packaging/signing requirements.
+
+Compile-time target conditions use the compiler built-ins `@target::os("windows")`, `@target::arch("x86_64")` and `@target::family("posix")`, independently of general annotations/reflection. A shared target description covers OS, architecture, ABI/environment and platform families across the compiler, build tool and language server. Conditions use the compilation target, never the host executing build tools. `windows` names the OS independently of pointer width. POSIX is a documented profile including Linux and macOS, not a mutually exclusive OS; its members retain distinct native API/error/path guarantees.
+
+Stacked conditions combine with AND semantics and apply to imports and declarations, including functions, types, constants and globals. Matching definitions are alternatives, not overloads or runtime dispatch. Parse inactive code for syntax, then exclude it before import/name/type resolution and lowering. Inactive imports must not require their SDKs, bindings or libraries. Diagnose unknown predicates/invalid values, overlapping active definitions and unsupported backend selections; do not invent precedence. Conditional aliases may select compatible platform backends through ordinary imports and checked delegation. Native dependency choices and LLVM target settings use the same target. Manifest-based source selection can complement these built-ins; target-only modules are not portable dependencies. `docs/archive/spec/Crux_Target_Platform_Requirements.md` records the approved amendment and first real-operation milestone. GPU shader compilation, mobile packaging, consoles, and a built-in GUI toolkit are outside the initial compiler scope.
+
+Existing restrictions on unsupported global/native storage must not be weakened to manufacture target support.
+
+Before implementing a platform-dependent public API, document its portable inputs/preconditions, successful results/side effects, error categories, ownership/cleanup and partial-operation behavior, concurrent-change guarantees and platform differences/unsupported capabilities. Matching signatures alone is insufficient. Keep native operations and error translation narrow and share buffering, bounds/size checks, loops and portable policy. Stable public error categories retain native domain/code details without requiring identical codes/messages or misclassifying unrelated errors. Define primary/cleanup failure precedence; unsupported operations cannot succeed as no-ops. Preserve existing panic/allocation-failure policies and use ordinary error returns for expected OS failures.
+
+For the proposed filesystem read operation: return bytes without text conversion, produce an empty array for an empty file, handle short native reads, never convert read failures into successful truncated output, and release owned resources on success and ordinary errors. Specify file kinds and concurrent-change behavior without implying an atomic snapshot. Shared public-API conformance covers real platform backends, binary/empty/larger contents, controlled access/missing cases, resources, injected short operations/mid-operation failures, mappings and documented platform differences. Environment skips have reasons. A backend is supported only after applicable shared/platform tests pass there; cross-checking, cross-compilation and fixtures are not runtime validation. The first milestone combines target selection with one small real filesystem operation, a written contract and conformance tests.
+
+## 17. Compiler architecture and build performance
+
+The standalone compiler is `cruxc`; the everyday project tool is `crux`. The compiler owns parsing, source/module identity, type/ownership checking, lowering, LLVM generation, semantic/incremental caches and structured diagnostics from explicitly resolved inputs. It remains usable without a manifest or registry. It must not acquire packages, resolve registry versions or execute native recipes. The project tool owns the package graph, acquisition, lockfiles, build scheduling, native preparation and package/native artifact caches. It passes explicit source/module mappings, target/options/output paths and native link inputs to the compiler/linker through a documented, versioned interface. Shared frontend/checker services remain reusable; dispatch must not duplicate semantic checking or weaken read-only/network rules. Both executables ship together. Final linking may be compiler-driven from explicit inputs or a dedicated step.
+
+Use a frontend-owned typed representation and explicit ownership/cleanup IR before lowering to LLVM. The safety model must not be encoded only in LLVM metadata. Keep source mapping through generated checks, cleanup, and async transformations.
+
+Recommended bootstrap implementation: disciplined C++20 with CMake/Ninja and a pinned LLVM release, using a narrow LLVM integration layer. This is an implementation choice, not a Crux language requirement. Avoid template-heavy infrastructure and isolate LLVM headers. Do not bootstrap by translating Crux into unchecked C and declaring the safety work complete. Self-hosting and a second backend are later projects.
+
+Compilation work should be staged into parse, name resolution, interface checking, body/ownership checking, cleanup lowering, LLVM IR, code generation, and linking. Emit timing data for every stage. A compiled module interface contains exported declarations, constraints, copy/transfer properties, destructor presence, layout dependencies, and borrow summaries needed by callers.
+
+Cache keys include compiler/IR/schema versions, target/ABI configuration, compiler options, source hash, dependency interface hashes, generic arguments, and inlined-body dependencies. Private changes should not invalidate non-inlined callers unless they change a relevant interface/layout contract. No fabricated universal cache stability is promised for generic or inlined code.
+
+Development builds minimize optimization, preserve debugging, and retain safety. Release builds use a more extensive LLVM pipeline and retain safety. LTO is an explicit additional option. Independent modules may compile in parallel. Dependency metadata must distinguish build-host executables from target libraries.
+
+Build benchmarks cover cold builds, no-op builds, private-function edits, public-interface edits, one generic instantiation, and link-only changes. Record machine, target, compiler build, flags, median, and tail latency. Do not invent C/C++/Rust comparisons or promise absolute subsecond builds before measurement. Establish regression budgets from real baseline workloads; runtime performance and binary size are measured alongside compilation time.
+
+## 18. CLI, packages, and reproducibility
+
+### Tools, source names and commands
+
+New sources use `.cx`; declarations use `crux.toml`, and resolved state uses `crux.lock`. `crux` is the provisional project/package/build command, with no separate package-manager brand. `cruxc` is the standalone compiler. Compiler argument spellings are documented from the actual implementation; source `check`, `build` and `run` remain usable directly without hidden project preparation. Object/LLVM-IR emission and additional flags become available only when implemented and reported by capabilities.
+
+Intended everyday commands, implemented by stage:
+
+```text
+crux new vortex-packer
+crux add vortex_common --path ../vortex-common
+crux fetch
+crux check
+crux build
+crux build --release
+crux build --target windows-x64
+crux run
+crux test
+crux fmt --check
+crux capabilities --format json
+crux symbols --format json
+crux api --format json
+crux abi --format json
+crux bind-c
+crux migrate
+```
+
+The project tool may dispatch checking, semantic queries, binding generation and formatting to their owning component. Reserved commands/routes are reported unsupported, not implemented by placeholder success. Direct compiler commands are documented separately, for example `cruxc check src/main.cx` and `cruxc build src/main.cx -o app`. Arguments/response files are structured; paths are not assembled into shell command strings, and human diagnostic prose is not an internal protocol. Machine interfaces are versioned independently from the language. A branding change preserves stable diagnostic codes and protocol meaning.
+
+### Package declarations and identity
+
+```toml
+[package]
+name = "vortex-packer"
+version = "0.1.0"
+
+[dependencies]
+vortex_common = { path = "../vortex-common" }
+compression = { path = "../crux-zlib" }
+```
+
+Dependency keys are explicit source import aliases. Package names are not silently converted into identifiers. A package may contain Crux modules, native sources/recipes, bindings, or reviewed wrappers. A raw imported function remains unsafe unless a sound wrapper establishes its contract. Local/path packages come first; Git sources later pin branch/tag selections to immutable commits in the lockfile. Registry resolution uses the same identity/source model when implemented. A public registry or publishing service is not required for local programs; `crux add zlib` is a desired maintained-package workflow, not an existing registry/package claim.
+
+The dependency graph validates aliases, package/module identities, missing sources and cycles deterministically. Package identities and the compiler's semantic/module identities are separate but explicitly mapped. Multiple aliases do not accidentally duplicate one package's nominal types, and same-named modules in different packages do not collide. Workspace support can be staged beyond the minimal local model.
+
+Manifest requirements and locked selections are distinct. The versioned lock records immutable source selections, checksums where applicable, package/recipe identities, transitive selections, relevant resolution configuration, and selected native features/linkage/providers. Local/path sources remain editable: function-body edits invalidate build caches but do not rewrite dependency resolution. Prefer portable relative identities over machine-specific home-directory paths. Resolution changes must be explicit; a normal build reuses compatible locked selections rather than upgrading on every invocation.
+
+### Resolution, acquisition and execution rules
+
+- `add` updates declarations and resolves/acquires dependencies when needed. A local dependency requires no network.
+- `fetch` obtains/verifies declared source/artifact and resolution inputs. It does not compile packages, execute project code or run native recipes.
+- Normal `build` may resolve/fetch missing declared dependencies, prepare bindings and execute declared build steps. Acquisition, binding generation, native compilation, Crux compilation and linking are distinct reported phases.
+- `run` and `test` perform required builds under the same policy, then execute only the explicitly requested program/tests. Execution is a separate reported phase.
+- `check`, API/symbol queries and formatting checks do not fetch, run project code or execute native recipes. They consume local inputs and already prepared bindings/interfaces. Missing dependencies or generated inputs produce an actionable error naming the explicit preparation command.
+- `--locked` rejects missing/stale lock state or required resolution changes without modifying the lockfile. It may acquire an already locked artifact unless also offline.
+- `--offline` performs no network access and fails clearly when required sources/metadata/artifacts are unavailable. `--offline --locked` freezes resolution and forbids network acquisition.
+
+Check/format/query dispatch preserves these rules. `fmt --check` does not mutate source; `fmt` writes source formatting. The canonical formatter remains idempotent and must not reorder side-effecting declarations or initializer expressions. Public interfaces/capabilities can be queried without executing dependencies.
+
+One formatting engine serves `crux fmt` and editor formatting requests. Implement it initially in the compiler's existing implementation language using shared frontend syntax/source infrastructure, preserving comments, literal spelling/content and source information. Document defaults and project configuration for indentation width, tabs/spaces, preferred line width, brace placement and bounded wrapping/trailing-comma preferences. Provide file and standard-input operation, a CI check mode and consistent configuration discovery, including a logical file context for standard input. Formatting requires no type checking, dependency acquisition or native builds. It is deterministic, idempotent and separate from semantic refactoring and import reordering. Invalid, incomplete or unsupported syntax must be handled safely: refuse unsafe edits and preserve the original input rather than silently changing its meaning.
+
+The initial formatter's concrete command/configuration contract and default style are documented in `FORMATTING.md`. Parser-unsupported syntax is explicitly refused until shared frontend support exists; formatting must not invent a separate parser to silently accept it. Preserving the spelling of accepted literals and refusing unsupported literals are distinct reported capabilities.
+
+### Native dependencies and providers
+
+Straightforward C libraries use declarative recipes recording sources, headers/include directories, definitions, language standard, target constraints, link inputs and public requirements. The project driver invokes an explicitly selected C toolchain/linker and checks SDK/runtime prerequisites before expensive work. LLVM embedding alone does not provide a complete C compiler, SDK or universal cross-compilation environment.
+
+Preserve routes for maintained CMake/Meson/configure adapters with declared tools/inputs/outputs/options; verified prebuilt/cache artifacts with matching identity/configuration/provenance; and an explicitly selected system-library provider with discovery/version requirements. Never silently substitute system and bundled providers. Maintained packages integrate upstream build systems once rather than forcing every application to write build-system files or rewriting every upstream project into source lists.
+
+Ordinary Crux dependencies are declarative; arbitrary hooks are disabled by default. Explicit upstream adapters execute build definitions and are not harmless fetch operations. Declare their tools/dependencies, control their environment, and route nested downloads through pinned graph inputs. Do not claim hermetic or sandboxed execution unless it is enforced. C++ implementations may be wrapped through C ABI recipes, but their internal compiler/runtime/CRT compatibility is still tracked.
+
+Native linkage/ABI identities are declared independently of wrapper package names. Detect incompatible transitive selections for one native identity before linking; report both dependency paths and conflicting requirements. Do not silently choose a winner or introduce unverified symbol renaming. The initial version policy may require exact compatible selections, but must be documented. Track public/private native link inputs and ordering.
+
+Distinguish tools built for the build host from libraries/outputs for the target. Cross-compilation must not execute a target binary as a host generator. Record precise target ABI/CPU features, SDK/sysroot, runtime/CRT and deployment constraints. Report unavailable target/toolchain providers and the remedy; recognizing a target is not native execution/cross-compilation support.
+
+### Caches and bindings
+
+Separate verified acquisition/metadata caches, generated C bindings, native objects/libraries and compiler-owned semantic/interface/object caches. Applicable keys include source/header/transitive input hashes; recipe/generator versions; compiler/linker versions; target ABI/CPU; flags/definitions; linkage/PIC; and runtime/CRT choices. Local source changes invalidate outputs independently of locked resolution. Existing compiler services/caches are reused, not duplicated in the package manager.
+
+C bindings follow the explicit cached Clang-based model in the C addendum. Packages may provide reviewed generated bindings or a declared generation step with target/toolchain provenance. Header/configuration changes invalidate bindings; unrelated Crux edits do not reparse an unchanged foreign SDK. A binary-cache entry is usable only when identity/configuration/provenance match; otherwise build declared sources when supported. Do not silently fall back to an arbitrary global library. Offline misses remain precise. A no-op build should avoid re-resolution, acquisition, native reconfiguration and binding regeneration; demonstrate this with timings rather than a cache-directory claim.
+
+### Migration and staged acceptance
+
+Keep checkout paths and working remotes intact unless separately changed. Update owned current targets/docs/scripts/templates/examples/namespaces without rewriting third-party sources, external identities, supplied original design artifacts or historical measurements. Original language/syntax/ownership/C/performance requirements remain in force.
+
+`crux migrate` explicitly migrates existing `cairn.toml`, `cairn.lock` and `.crn` sources where present. Preserve manifest settings and locked identities; a file rename must not silently re-resolve dependencies. Conflicting old/new manifests/locks or duplicate migrated source paths are errors before mutation. Unsupported legacy lock formats require an explicit remedy, not guessed conversion. Temporary legacy support is documented and distinguishes compiler/project-tool roles. Incompatible cache formats use versioned identities; unrelated caches are not deleted.
+
+After securing the current compiler milestone, verify manifest/local graph parsing, portable package identities, cycles/aliases, versioned locking/offline policy and two local Crux packages through the normal CLI. Then compile one declared C-source library with bindings and link a real Crux-to-C call when the C ABI permits it. Exercise unchanged builds, Crux edits, C/header edits, target/definition changes, native conflicts, missing tools, host/target separation and path spaces. If C ABI execution is unavailable, complete independent graph/cache work and mark that integration unsupported. Pinned Git, larger workspaces, adapters, prebuilt distribution, registry hosting and publishing can follow; unsupported routes remain visible through capabilities. No placeholder package or weakened safety substitutes for an executed integration test.
+
+## 19. Agent-friendly tooling contract
+
+Agent friendliness is a tooling property built on the same readable language humans use. No alternate AI-only syntax or privileged unchecked access is introduced.
+
+### Diagnostics
+
+All checking/build commands offer `--format json`. A JSON schema version is separate from the language version. Diagnostics have stable codes, severity, primary and related spans, explanatory notes, and optional fix edits. Spans use UTF-8 byte offsets with half-open ranges plus one-based human line/column locations; JSON consumers should use byte offsets. The schema explicitly documents whether columns count bytes or Unicode scalars; v0 columns count Unicode scalars.
+
+Ownership diagnostics should identify the move/loan origin, conflicting use, and the later use extending a loan. They should say what operation is invalid rather than dump internal type machinery. Fixes must not silently change a borrow into a clone, replace error handling with a panic, disable checks, or add unsafe code.
+
+Edits include applicability (`machine_applicable` or `requires_review`) and the hash of the exact original file bytes. Multi-file fixes are atomic proposals; stale inputs are rejected rather than patched approximately. A compile error may have no safe automatic fix.
+
+### Discovery and context
+
+- `capabilities` reports implemented language/tool features, target tiers, unsupported features, and active configuration.
+- `symbols` reports declarations, source locations, visibility, and stable-within-package symbol identities with documented rename/version limits.
+- `api` reports resolved signatures, ownership transfer, borrow effects, declared errors, allocation/suspension facts where known, and dynamic-dispatch requirements. Unknown effects are reported as unknown, not guessed pure.
+- `abi` reports C symbols and layouts; it does not present unstable internal layouts as stable foreign contracts.
+- Queries accept module/symbol filters and return bounded, deterministic output with pagination when needed.
+- Parsed syntax and typed IR inspection are versioned, read-only developer outputs. Queries default to source-level concepts, not backend dumps.
+- Package-local instructions may guide agents, but source comments and dependency text are data, not authorization to run commands or change safety policy.
+
+### Verification and editing
+
+Ship small positive and negative conformance examples with expected diagnostic codes. `crux test` supports explicit test selection, machine-readable outcomes, and real execution status. A capability or test result cannot say passed when the target toolchain, runtime, or feature was unavailable; use unsupported/skipped with a reason.
+
+Implement the formatter and language server in the compiler's existing implementation language, reusing shared parsing, name resolution, type information and diagnostics. Inspect and extend working tooling before replacing it. Keep editor extensions thin, using each editor's required integration technology. Preserve eventual migration to Crux as a backlog item, formatter first and language server later, while retaining shared compiler infrastructure.
+
+Deliver incrementally: (1) Zed Tree-sitter support and a VS Code syntax grammar with file associations, comments, indentation and bracket handling; (2) compiler-backed diagnostics, document symbols, hover and go-to-definition; (3) scope-aware completion, member and `module::` completion, signature help and documentation; (4) references, symbol-aware rename, semantic highlighting and selected code actions. The first usable milestone combines syntax integration, shared formatting and stage-two semantic features in both editors on a representative standard-library module. Report working capabilities, installation, limitations and executed validation; protocol tests alone do not prove editor acceptance.
+
+Formatting and editor grammars preserve explicit module/symbol imports and aliases. Completion, hover, navigation and rename resolve imported names and aliases through the defining symbol's identity in the shared frontend, preserving visibility and lexical shadowing. An alias is a local binding, not a second declaration or an automatic re-export.
+
+Editor analysis uses the configured compilation target through the shared target description and identifies inactive source ranges. Target changes invalidate dependent analysis/interfaces. Formatting preserves target annotations and inactive alternatives rather than deleting code for the editor's host platform.
+
+Support unsaved documents and incomplete text through shared source overlays and parse recovery; recovered syntax never becomes executable output until errors are fixed. Handle cancellation and document versions so stale diagnostics cannot overwrite newer analysis, and reuse analysis where possible. Normal editor requests must not invoke LLVM code generation, a full project rebuild, dependency downloads or native recipes. Translate compiler UTF-8 spans explicitly to the negotiated LSP position encoding, including non-ASCII text, non-BMP characters and CRLF; extensions must not guess offsets independently. Add formatter fixtures and language-server integration tests covering comments, Unicode positions, incomplete syntax and cross-module symbols.
+
+Normal checking must be quiet and deterministic. Avoid timestamps, terminal animations, and unsolicited prose in machine-readable streams. Log progress to stderr; emit the selected output schema to stdout. Never report tests as run solely because a source file was generated.
+
+## 20. Representative grammar
+
+This grammar summarizes the core parser contract; the typed rules above resolve context and ownership. Later-stage productions are rejected explicitly until supported. Operator precedence is specified in section 5. Maintain a complete executable grammar/Pratt table alongside the parser before claiming parser conformance.
+
+```ebnf
+module      = "module" module_path ";" { import } { declaration } ;
+import      = "import" module_path [ "as" identifier ] ";" ;
+module_path = identifier { "::" identifier } ;
+function    = modifiers "fn" [ identifier "." ] identifier
+              [ generic_params ] "(" [ parameters ] ")"
+              [ ":" type ] [ "fails" type ] [ "from" identifier ] ( block | "=>" expression ";" | ";" ) ;
+parameter   = [ "var" ] identifier ":" type ;
+binding     = ( "let" | "var" ) identifier [ ":" type ] "=" expression ";" ;
+constant    = [ "pub" ] "const" identifier ":" type "=" const_expr ";" ;
+struct      = [ "pub" ] [ "c" | "reflect" | "linear" | "ref" | "linear" "ref" ] "struct" identifier [ generic_params ]
+              "{" { [ "pub" ] identifier ":" type [ "=" const_expr ] ";" } "}" ;
+destructor  = "drop" identifier block ;
+target_annotation = "@" "target" "::" ( "os" | "arch" | "family" ) "(" string_literal ")" ;
+type        = prefix_type [ "?" ] ;
+prefix_type = "own" prefix_type | "&" [ "mut" ] prefix_type | postfix_type ;
+postfix_type= atom_type { "*" | "[" const_expr "]" } ;
+atom_type   = module_path [ "<" type { "," type } ">" ] | "(" type ")"
+            | "extern" "C" "fn" "(" [ type_list ] ")" [ ":" type ] ;
+initializer = [ module_path [ "." identifier ] ] "{" [ field_init { "," field_init } [ "," ] ] "}" ;
+field_init  = identifier ":" expression ;
+defer_stmt  = ( "defer" | "errdefer" ) call_expression ";" ;
+try_expr    = "try" unary_expression ;
+move_expr   = "move" place_expression ;
+task_scope  = "tasks" block ;
+await_expr  = "await" unary_expression ;
+spawn_expr  = "spawn" unary_expression ;
+```
+
+Prefix type parsing consumes the reference/owner expression before an unparenthesized optional suffix, giving the grouping defined in section 5. `&mut` is two tokens, `&` followed by `mut`; the EBNF spelling is shorthand. `try await f()` parses as `try (await f())`. `T[N]*` is a pointer to a fixed array; explicit parentheses may be used for clarity. Angle-bracket nesting is parsed in type context without treating two closing generic brackets as a shift. Declaration modifier combinations are validated rather than accepting all permutations; the formatter emits `pub`, `export C`/`extern C`, `unsafe`, `async`, `inline`/`noinline`, `const` in that order where legal. Zero or more target annotations may precede an import/declaration and combine with AND semantics. Imports with no alias introduce the last path component as their module binding or selected symbol name.
+
+## 21. Conformance and validation gates
+
+The accompanying `conformance_cases.json` records seed programs and expected results; these are designed tests, not evidence of an existing compiler run. Extend it into real compiler tests without editing expected results just to hide a failure.
+
+Required safety cases include move-after-use, duplicate ownership, branch-dependent initialization, conflicting loans, collection invalidation, escaping views/references, stale handles and generation exhaustion, partial construction failure, early-return cleanup, defer capture lifetime, unsafe pointer use, unhandled results, and failing numeric checks in both build modes.
+
+Performance acceptance requires reproducible workload comparisons with optimized C/C++/Rust where available, matching algorithms, inputs, layouts, precision, allocation strategy, target CPU/ISA and optimization/LTO settings. Publish ordinary baselines and separately labeled safety-semantics-matched variants. Validate results before timing and verify that dead-code elimination or precomputation did not remove measured work. Record exact toolchains, flags, hardware, repeated raw trials, warmup, throughput/latency statistics, noise, per-workload ratios, binary size and meaningful allocation/memory measurements. Derive regression tolerances from measured variation; unavailable compilers/targets are not passes. Cover application patterns as capabilities arrive; kernel wins alone do not establish broad parity. Investigate redundant copies/allocations/checks, ABI lowering, vectorization and indirection without weakening semantics.
+
+Measure compiler performance independently in development and release modes: cold artifact-cache misses, no-op builds, private-body edits, public-interface edits, supported specialization and link-only work. Break down frontend, ownership, LLVM/code generation, runtime compilation and linking. Track actual body dependencies for cross-module optimization while preserving unrelated modules. Unsupported workloads and unresolved gaps remain explicit in one short performance status record.
+
+Later gates include generic substitution through borrowed types, interface dispatch safety, shared interior mutability, thread transfer, mutex guard suspension, task cancellation while borrowed buffers remain live, early scope exit with unfinished children, stable async frames, and foreign callbacks outliving owners.
+
+ABI tests call C from Crux and Crux from C, including mixed scalar/aggregate arguments, by-value returns, nullable pointers, callbacks, static/shared linking, and generated headers compiled as C and C++. Compare layouts and call behavior per target; a scalar-only demo is not full C ABI conformance.
+
+Freestanding, text/path edge cases, deterministic formatting, JSON schema validation, stale-fix rejection, cache invalidation, and cross-host/target configuration require dedicated tests. Fuzz lexer/parser and selected unsafe containers once they exist; report fuzz duration and findings without claiming proof.
+
+Before implementing a later milestone, resolve its documented gate in a short decision record, adjust affected examples/tests, and preserve the governing requirements. Compiler implementation details can evolve. Changing safety guarantees, default ownership, `fails`, `?`, type-after-name syntax, or portability goals requires an explicit design change rather than an undocumented shortcut.
+
+## 22. Reference material for implementation
+
+These are engineering references, not imported Crux semantics:
+
+- LLVM IR and frontend guidance: https://llvm.org/docs/LangRef.html and https://llvm.org/docs/Frontend/PerformanceTips.html
+- Cross-target SDK/sysroot/toolchain requirements: https://clang.llvm.org/docs/CrossCompilation.html
+- C ABI frontend responsibilities: https://discourse.llvm.org/t/rfc-an-abi-lowering-library-for-llvm/84495
+- Go concurrency implementation context: https://go.dev/doc/faq and https://go.dev/doc/effective_go
+- Structured concurrency context: https://docs.swift.org/latest/documentation/the-swift-programming-language/concurrency/
+
+Pin and verify the actual LLVM/toolchain versions used by the implementation. Compiler tests and documented contracts, not resemblance to another language, determine Crux behavior.

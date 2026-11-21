@@ -120,7 +120,7 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      roots; the scan can be cancelled.
 214. D214: rename refuses keywords, non-identifiers, names that collide in any affected scope (scope index), and
      declarations outside workspace roots (dependencies, toolchain std). Edits = versioned `documentChanges`. Through
-     an `as` alias it renames only the alias binding (Crux_Std_Imports_Amendment.md).
+     an `as` alias it renames only the alias binding (docs/archive/spec/Crux_Std_Imports_Amendment.md).
 215. D215: code actions: E0310 fill match arms, E0100 import the pub symbol (one action per candidate), E0104
      `let` -> `var`, E0204 `from NAME` per candidate param, E0111 make `pub`. All are computed in the server from
      its own diagnostics + index; the checker gets no fix-it API.

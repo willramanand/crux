@@ -13,7 +13,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   (step-0 guarantee) -> the engine comes first.
 - E0202 / E0902 mixed: a may-conflict gives E0902 (:962, audit #7). M2 holes give E0902: partial moves :1381,
   results through owners / refs at checker.cpp:391-406 and :2019-2047.
-- Frontend: `pub fn leak(): Private` is accepted (audit #10, Crux_Arrays_Text_Amendment.md:59). A 257-term flat
+- Frontend: `pub fn leak(): Private` is accepted (audit #10, docs/archive/spec/Crux_Arrays_Text_Amendment.md:59). A 257-term flat
   sum hits the depth bound (parser.cpp:473, #12). A 400k-segment `::` path takes 15-28 s.
 - No generics: E0901 at parser.cpp:433 / :1030 / :1102. `Type` has no args (crux.hpp:349-462). `interface_text`
   (checker.cpp:3369) carries no bodies. The CGU key (build_cache.cpp:148) assumes a CGU's code comes from its unit.

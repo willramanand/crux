@@ -11,15 +11,14 @@ One line per live doc. Superseded text lives in [archive/](archive/) (history ke
 - [agents/brief.md](agents/brief.md): rules for builder / reviewer / verifier agents.
 
 ## Language spec (folded into one file in ROADMAP D3)
-- [Crux_Language_Spec_v0.md](Crux_Language_Spec_v0.md): base spec, §1-22.
-- [Cairn_C_Interop_Addendum.md](Cairn_C_Interop_Addendum.md): C interop + ABI (spec §14).
-- [Cairn_Syntax_Addendum.md](Cairn_Syntax_Addendum.md): interfaces, ownership transfers, inline.
-- [Crux_Module_Syntax_Agent_Update.md](Crux_Module_Syntax_Agent_Update.md): module qualification, `pub`.
-- [Crux_Ownership_Refinements.md](Crux_Ownership_Refinements.md): returned borrows, last use.
-- [Crux_Editor_Tooling_Requirements.md](Crux_Editor_Tooling_Requirements.md): editor milestone requirements.
-- [Crux_Std_Imports_Amendment.md](Crux_Std_Imports_Amendment.md): `std` root, explicit imports.
-- [Crux_Target_Platform_Requirements.md](Crux_Target_Platform_Requirements.md): targets, platform API contracts.
-- [Crux_Arrays_Text_Amendment.md](Crux_Arrays_Text_Amendment.md): arrays, views, text conversion, aliases.
+- [Crux_Language_Spec.md](Crux_Language_Spec.md): the authority spec, §1-22 (D3 fold in progress: base + module
+  syntax, ownership, editor tooling, std imports, target platform, arrays / text records folded; rule map
+  `scripts/spec_rules.py`).
+- [Crux_Language_Spec_v0.md](Crux_Language_Spec_v0.md): pinned base spec, kept until D3 slice 7.
+- [Cairn_C_Interop_Addendum.md](Cairn_C_Interop_Addendum.md): C interop + ABI (spec §14), not yet folded.
+- [Cairn_Syntax_Addendum.md](Cairn_Syntax_Addendum.md): interfaces, ownership transfers, inline, not yet folded.
+- Folded records: [archive/spec/](archive/spec/) (module syntax, ownership, editor tooling, std imports, target
+  platform, arrays / text; `rule-map-before.json`, `rule-links.json`).
 - [Crux_Systems_Hardware_Amendment.md](Crux_Systems_Hardware_Amendment.md): freestanding, raw memory, SIMD, atomics.
 - [Crux_Rename_Update.md](Crux_Rename_Update.md), [Crux_Rename_and_Toolchain_Update.md](Crux_Rename_and_Toolchain_Update.md): rename history.
 - Data: `conformance_cases.json`, `c_interop_cases.json`, `syntax_adjustment_cases.json`, `diagnostics.schema.json`,

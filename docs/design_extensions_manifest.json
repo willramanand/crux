@@ -6,12 +6,12 @@
     "Crux_Language_Spec_v0.md",
     "Cairn_C_Interop_Addendum.md",
     "Cairn_Syntax_Addendum.md",
-    "Crux_Module_Syntax_Agent_Update.md",
-    "Crux_Ownership_Refinements.md",
-    "Crux_Editor_Tooling_Requirements.md",
-    "Crux_Std_Imports_Amendment.md",
-    "Crux_Target_Platform_Requirements.md",
-    "Crux_Arrays_Text_Amendment.md"
+    "archive/spec/Crux_Module_Syntax_Agent_Update.md",
+    "archive/spec/Crux_Ownership_Refinements.md",
+    "archive/spec/Crux_Editor_Tooling_Requirements.md",
+    "archive/spec/Crux_Std_Imports_Amendment.md",
+    "archive/spec/Crux_Target_Platform_Requirements.md",
+    "archive/spec/Crux_Arrays_Text_Amendment.md"
   ],
   "agent_instructions": [
     "archive/original/Cairn_Code_Agent_Prompt.md",
@@ -21,7 +21,7 @@
     "Crux_Rename_and_Toolchain_Update.md",
     "Crux_Rename_Update.md",
     "archive/Crux_Package_Management_Agent_Update.md",
-    "Crux_Module_Syntax_Agent_Update.md"
+    "archive/spec/Crux_Module_Syntax_Agent_Update.md"
   ],
   "case_counts": {
     "core": 26,
@@ -75,7 +75,7 @@
       "sha256": "b4655d8d153055fde2347f1bc1a6fa73e3849a5bb21e8e23e89671058035751f"
     },
     {
-      "name": "Crux_Module_Syntax_Agent_Update.md",
+      "name": "archive/spec/Crux_Module_Syntax_Agent_Update.md",
       "bytes": 7443,
       "sha256": "4a6b78c9ec01f0d37031a24e7b9319a77f69a90df8bc5fafb07327588dbfde27"
     }
@@ -139,35 +139,35 @@
         {
           "date": "2026-11-16",
           "scope": "returned-borrow defaults, from contracts, last dependent use, borrowed payload references; borrowed aggregates deferred",
-          "record": "Crux_Ownership_Refinements.md",
+          "record": "archive/spec/Crux_Ownership_Refinements.md",
           "bytes": 3839,
           "sha256": "a551ea30381c2a63620b3f401fe80c45e89f9832ee528c7dfeb37207077f44a7"
         },
         {
           "date": "2026-11-16",
           "scope": "Early Zed/VS Code support, shared C++ formatter/frontend-backed LSP, staged editor acceptance and eventual Crux migration backlog",
-          "record": "Crux_Editor_Tooling_Requirements.md",
+          "record": "archive/spec/Crux_Editor_Tooling_Requirements.md",
           "bytes": 7414,
           "sha256": "ddfa61acbe94b912b6b2131f088973ada7523bb5d9769de493f56d2f3941faf0"
         },
         {
           "date": "2026-11-16",
           "scope": "Unified public std root, preserved allocation/target layers, explicit symbol/module imports and aliases, collisions/privacy/identity and corresponding editor requirements",
-          "record": "Crux_Std_Imports_Amendment.md",
+          "record": "archive/spec/Crux_Std_Imports_Amendment.md",
           "bytes": 4207,
           "sha256": "8b0e6226df67114d64caa77d3605e3ebc7867f562b7c8cd93e542da8dcb37f56"
         },
         {
           "date": "2026-11-16",
           "scope": "Compile-time target selection, conditional imports/declarations, shared profiles, portable API/error contracts and real-backend conformance; first milestone includes one real filesystem operation",
-          "record": "Crux_Target_Platform_Requirements.md",
+          "record": "archive/spec/Crux_Target_Platform_Requirements.md",
           "bytes": 7385,
           "sha256": "8779bb2d24a03e20a45a1b543796962c6e6d6eedb924f8b867a3a40fad8652b6"
         },
         {
           "date": "2026-11-16",
           "scope": "Array repeat literal, constant lengths, SliceMut and slice(), checked bytes-to-StringView via std + unsafe retype, explicit text-type imports, transparent type aliases",
-          "record": "Crux_Arrays_Text_Amendment.md",
+          "record": "archive/spec/Crux_Arrays_Text_Amendment.md",
           "bytes": 4395,
           "sha256": "981a952967fc37d13aad4b8a905bff3d7ab787defb97939f6db2e05fb9b5d598"
         }

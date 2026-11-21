@@ -15,7 +15,7 @@ Types:
   (constant folding; N <= 2^31 prototype bound). Suffix binds tighter than `?`: `u8[4]?` = optional array. Repeated
   suffix `T[2][3]` = array of 3 `T[2]` (postfix applied left to right).
 - Unsized `T[]` exists only internally as referent of a reference. Surface spelling `Slice<T>` (only spelling seen in
-  addenda, `Crux_Ownership_Refinements.md` view example) resolves to `&T[]` (SharedReference to unsized Array).
+  addenda, `docs/archive/spec/Crux_Ownership_Refinements.md` view example) resolves to `&T[]` (SharedReference to unsized Array).
   Reusing the reference form means existing loan analysis (paths, last use, returned-borrow contracts, `from`,
   optionals/results carrying references) covers slices with no second mechanism.
 - Copy/cleanup: array copyable iff element copyable. Prototype restriction: elements must be copyable and must not

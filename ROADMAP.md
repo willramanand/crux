@@ -88,7 +88,7 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
 - [x] Atomic + locked compiler cache (per-run temp dir, rename, key last, stream checks) (#2)
 - [x] Bounded file reads (stat, read <= limit + 1, regular files only) (#8); fixed-width fingerprint (#15)
 
-## R1c Array/view completion — spec: `docs/Crux_Arrays_Text_Amendment.md`
+## R1c Array/view completion — spec: `docs/archive/spec/Crux_Arrays_Text_Amendment.md`
 
 - [x] `[value; N]` repeat literal (copyable value, evaluated once)
 - [x] Constant lengths: `const` names + `+ - * /` (compile-time overflow/div0 errors); `const fn` later
@@ -440,6 +440,9 @@ Goal: lean, current docs. Move superseded files to `docs/archive/`; never delete
 - [ ] D3 Fold spec: `Crux_Language_Spec_v0.md` + all addenda / amendments -> one current spec; later text wins;
       conflicts -> D-calls (User review); originals -> `docs/archive/spec/`; ROADMAP / CLAUDE / manifests repointed
       (slice per spec part, < 1 h each)
+      - [x] D3.1 base copy `docs/Crux_Language_Spec.md` + `scripts/spec_rules.py` rule map (ctest `doc-spec-rules`)
+            + `archive/spec/rule-map-before.json`; folded six verified (0 unmapped), records -> `archive/spec/`
+      - [ ] D3.2 Syntax Addendum; D3.3 C Interop; D3.4-6 Systems Hardware; D3.7 repoint + line refs -> `§n.k`
 - [ ] D4 Condense done-phase design docs to decisions + short notes; detail stays in git history / archive
 - [ ] D5 Active-phase docs (borrow-sparse, debug-sanitizers, editor docs) condensed at their phase ends
 - [ ] Check: link checker 0 dead links, `manual-doctest` green, no spec rule lost (diff of rule ids / section map)
@@ -796,4 +799,4 @@ build flag; perf vs C++ on Vortex's own scenarios.
 
 ## Open design questions (do not invent; ask user / amend spec)
 
-- None open. Resolved 2026-11-16 -> `docs/Crux_Arrays_Text_Amendment.md`.
+- None open. Resolved 2026-11-16 -> `docs/archive/spec/Crux_Arrays_Text_Amendment.md`.

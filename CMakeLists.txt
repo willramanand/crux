@@ -522,6 +522,15 @@ if(BUILD_TESTING)
   # Relative Markdown links + backticked docs/ paths resolve; docs/archive/ exempt (docs-consolidation.md).
   add_test(NAME doc-links COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_doc_links.py" "${CMAKE_CURRENT_SOURCE_DIR}")
   set_tests_properties(doc-links PROPERTIES LABELS fast)
+  # D3 spec fold: every rule of the already-folded spec records hits docs/Crux_Language_Spec.md (docs-consolidation.md).
+  add_test(NAME doc-spec-rules COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/spec_rules.py"
+    --diff "${CMAKE_CURRENT_SOURCE_DIR}/docs/archive/spec/rule-map-before.json"
+    --spec "${CMAKE_CURRENT_SOURCE_DIR}/docs/Crux_Language_Spec.md"
+    --links "${CMAKE_CURRENT_SOURCE_DIR}/docs/archive/spec/rule-links.json"
+    --sources Crux_Language_Spec_v0.md Crux_Module_Syntax_Agent_Update.md Crux_Ownership_Refinements.md
+      Crux_Editor_Tooling_Requirements.md Crux_Std_Imports_Amendment.md Crux_Target_Platform_Requirements.md
+      Crux_Arrays_Text_Amendment.md)
+  set_tests_properties(doc-spec-rules PROPERTIES LABELS fast)
   # `crux explain` + the generated diagnostic index (src/diagnostic_index.inc) in sync with manual chapter 13 (D263).
   add_test(NAME diagnostic-index COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_explain.py" "$<TARGET_FILE:crux>")
   set_tests_properties(diagnostic-index PROPERTIES LABELS fast)

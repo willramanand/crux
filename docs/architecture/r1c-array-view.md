@@ -1,6 +1,6 @@
 # Array/view completion (R1c)
 
-Spec: `docs/Crux_Arrays_Text_Amendment.md` (hash-pinned, never edit; ambiguities resolved here). R1 design:
+Spec: `docs/archive/spec/Crux_Arrays_Text_Amendment.md` (hash-pinned, never edit; ambiguities resolved here). R1 design:
 `arrays-slices.md`. Backend base: `aggregate-memory.md` (R1b, branch `r1b-harness-frame`, unmerged).
 Seams cite main @026eb30 unless prefixed `r1b:` (= `r1b-harness-frame`; lines shift after R1b steps 7-8).
 
