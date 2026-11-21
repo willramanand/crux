@@ -127,9 +127,9 @@ class Builder {
             emit({Instruction::Kill, st.symbol});
             break;
         case Stmt::Assign:
+            // D401: a projected target is reserved (a loan on its root).
             if (st.place && st.place->kind != Expr::Name) {
-                address_root(
-                    *st.place); // D401: a projected target is reserved (a loan on its root)
+                address_root(*st.place);
             }
             value(st.place, st.op == "=");
             value(st.expr);

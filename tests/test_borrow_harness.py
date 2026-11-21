@@ -173,6 +173,26 @@ class HookTests(unittest.TestCase):
         info = borrow_diff.replay_info({key(l): [l] for l in self.lines("fault")})
         self.assertTrue(info.endswith("addressed misses 3"), info)
 
+    def test_addressed_miss_full_budget(self):
+        # sp6d4 review carry (D403): the D188 dense rerun gets the full per-body budget once. `g` = 580 loan-free
+        # `defer`s across 580 joins (~3.4M dense units, budget 5.2M at scale 1), then its first loan: under
+        # FAULT=addressed the sparse run spends ~3.4M before the miss. On the shared meter the rerun ran out
+        # (spurious E0002); now verdict == DENSE and the logged units (both runs) stay <= 2 budgets.
+        text = ("module hook; fn noop() {} fn g(c: bool) { " + "defer noop(); " * 580 + "if (c) { } " * 580
+                + "var a: i32 = 0; let r: &i32 = &a; discard r; } fn main() {}")
+        pick = lambda lines: [(l["function"], l["verdict"], l.get("code")) for l in lines]
+        _, dense = self.check(text, "dense", "--borrow-work-scale", "1", engine_env={})
+        _, fault = self.check(text, "fault", "--borrow-work-scale", "1",
+                              engine_env={"CRUX_INTERNAL_BORROW_SPARSE": "1",
+                                          "CRUX_INTERNAL_BORROW_SPARSE_FAULT": "addressed"})
+        self.assertEqual(dense.returncode, 0, dense.stdout[:1500])
+        self.assertEqual(fault.returncode, 0, fault.stdout[:1500])
+        self.assertEqual(pick(self.lines("fault")), pick(self.lines("dense")))
+        g = next(l for l in self.lines("fault") if l["function"] == "g")
+        self.assertIs(g.get("miss"), True)
+        self.assertGreater(g["units"], 5_200_000)
+        self.assertLessEqual(g["units"], 2 * 5_200_000)
+
     def test_two_phases(self):
         # sp6c (D161 D162): the sparse engine runs phase 1 with the region checks off, then one RPO
         # phase-2 pass over the fixpoint entries; eager sets never go stale (validations 0). The

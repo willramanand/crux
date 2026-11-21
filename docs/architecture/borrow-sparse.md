@@ -191,6 +191,10 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
 - D402 (sp6d3, builder call): the D186 mask is a thread-local flag set for the sparse run (RAII in `run()`), read
   by StateTraits::masked(); the mask's index lookups are uncharged (only on locals with references; units ==
   the sp6d2 tip). Alt: an engine bit per state (bigger copy / ==) or charge 1 per lookup (units shift).
+- D403 (sp6d4 review carry, builder call): the D188 dense rerun after an A miss gets the full per-body budget
+  once (fresh meter); D184's shared meter stays for the D182 replay. A miss is the engine's fault, not the body's:
+  a body dense alone accepts is never refused (old: spurious E0002 near budget). Total <= 2 budgets; the log
+  sums both runs. Alt: shared meter (D184; total <= 1 budget, spurious E0002).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON

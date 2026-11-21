@@ -3856,12 +3856,16 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
         return;
     } catch (const AddressedMiss&) {
         // D188: the dense rerun's result is the body's whole result (verdict, diagnostics,
-        // facts); it continues the sparse run's meter (one budget per body, D184).
+        // facts). D403: it gets the full per-body budget once (a fresh meter, not D184's shared
+        // one), so a body the dense engine alone accepts is never refused for the sparse run's
+        // partial work; total <= 2 budgets, still bounded. The log keeps both runs' units.
         source.diagnostics.erase(source.diagnostics.begin() + static_cast<std::ptrdiff_t>(first),
                                  source.diagnostics.end());
         mark.cut();
         replay.addressed_miss = true;
-        BorrowChecker(source, function, program, Engine::dense, borrow_work()).run();
+        const uint64_t partial = borrow_work();
+        BorrowChecker(source, function, program, Engine::dense).run();
+        borrow_work() = std::min(borrow_work(), UINT64_MAX - partial) + partial;
         return;
     } catch (const Stop&) {
         if (engine != Engine::sparse || source.diagnostics.size() <= first ||
