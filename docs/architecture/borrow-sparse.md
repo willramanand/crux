@@ -400,6 +400,10 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
 - D433 (sp7 slice 4, planner default; perf): loan-liveness seam (HeldPool + held_ / dirty_ +
   aggregate query) = follow-up sp7e, only if the `repoint` probe is still superlinear after D432.
   Alt: build it now.
+- D442 (sp7 slice 4, builder call; harness): `repoint(n)` lives in borrow_shapes as its own
+  function, not in `scaling_probes` (adding it there changes borrow-diff shapes / model counts and
+  the bench SIZES tables); measured only, D433 trigger. test_sparse_dovetail pins cut units = 176
+  (sum of caps), not the design's 2*16. Alt: probe in scaling_probes + re-pin model counts.
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -1548,3 +1552,30 @@ Build, fast ctest, full Win Debug on tip. borrow-diff `--oracle` fast + slow (CM
 - D431 clamp in `charge` / `dovetail` (alt: split every lump into per-step charges, 6 sites).
 - D432 one `fold` shared with `materialize` (alt: one walker per summary).
 - D433 seam = follow-up sp7e, only if `repoint` RED after S2 (alt: build now).
+
+### sp7 slice 4 (branch `r4ap-sp7d`; sp7c nits + S1 D431 clamp; S2 D432 fold = slice 4b)
+
+- Carry (sp7c review): site split test asserts all five nloops2 sites > 0 (region 424..3145, the old
+  comment said none); forward join `==` SiteScope hoisted to a named guard; per-site counter saturates
+  like the total.
+- S1 D431: `charge` books up to a running attempt's limit (<= budget) and throws DovetailCap;
+  `dovetail` decides `own = start + cap < outer limit` before each attempt (rethrows a cap it does
+  not own). Answers unchanged. The `own` guard keeps a nested dovetail (if any path reaches one)
+  from looping on the outer cap.
+- Split (Debug, scale 0; units other version edge interval region cut), main -> S1:
+  - nloops2 30: 7674 -> 7557, 60: 16295 -> 15264, 120: 36355 -> 30737 (4n/n 4.74 -> 4.07);
+    version 1568 / 4125 / 12059 -> 1459 / 3104 / 6452 (x2.13 / 2.08: linear, the cut lumps
+    were booked under version); cut 7778 -> 2160 at 120. 15 -> 60 on main 4.33 (passes), so
+    borrow_scaling uses n = 30 (fast, RED on main 4.73; base fails earlier on depth) and 60 slow.
+  - repoint (new probe, D442) 30 / 60 / 120: main 6135 / 13133 / 29886 (4.87) -> 5999 / 12079 /
+    24294 (4.05): linear after the clamp -> D433 seam (sp7e) not needed by its own trigger.
+  - chain unchanged 5451 / 11482 / 26554 (4.87; region 834 / 2599 / 8860) -> slice 4b (D432).
+  - nloops3 9888 / 19676 / 39282 (3.97, unchanged).
+- test_sparse_dovetail cut pin = sum of caps 176 (x = 1: H 16; x = 2: H 16 C 16 H 32 C 32 H 64,
+  C decides); the design's `2*16` guess and "main ~122" were off (main 298).
+- Meter audit (DoS): every charge in `active_h`, `held_now`, `live_c`, `index_bases`,
+  `outliving_c` precedes its work, so a clamped throw skips the work it did not pay. Uncharged:
+  `live_c`'s held loop skips valued entries off the meter (O(held) per query, pre-existing) ->
+  hardening-debt.
+- Perf gate (Win) counters unchanged (the gate project cuts no attempt): no re-record; Linux not
+  re-run (same counters expected, phase end G4).

@@ -451,3 +451,5 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] char | `char.from_u32` recognised by spelling only (`char` local shadows it; no `char` type-member namespace, no other char methods) | src/checker.cpp:2420 | R2.1
 - [ ] char | `char?` from_u32 constant folds only to E0501 (no constant optional): valid constant still checks at run time (LLVM folds) | src/lowering/expressions.cpp:404 | R2.1
 - [ ] char | match on char (literal arms + ranges, D650) not in step 1 -> R2 step 2 (D538) | docs/architecture/r2-text.md | R2.1
+- [ ] borrow | `live_c` held loop walks valued held entries off the meter (O(held) per C query); charge 1 per entry | src/borrowing.cpp live_c | R4a+ sp7
+- [ ] borrow | D431 clamp not re-run under libFuzzer borrowdiff / Linux perf gate (fast mode; answers unchanged by construction) | src/borrowing.cpp charge | R4a+ sp7
