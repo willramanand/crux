@@ -4,7 +4,11 @@
 // The first input byte picks the mode:
 //   even: the rest is a raw framed byte stream (headers, bodies, JSON), cut by take_frames.
 //   odd:  the rest decodes to an edit / request sequence over every request type (opcodes below),
-//         so mutations reach the handlers instead of dying in the JSON parser.
+//         so mutations reach the handlers instead of dying in the JSON parser. Opcode 31 also
+//         mutates the package on disk (sources, manifest variants, a second package `lib`)
+//         before the session starts; the next input resets the package (C batch 16).
+// Raw-mode inputs whose messages name a file URI or absolute path outside the scratch package
+// are skipped before the session runs, so raw mode only ever reads inside its temp root.
 // A crash, an abort or an exception the dispatch loop / worker turns into an internal error fails
 // the input. With CRUX_LIBFUZZER the libFuzzer runtime supplies main(); otherwise a replay main
 // runs the harness over corpus files (ctest fuzz-replay-lsp).
@@ -17,6 +21,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace {
 using crux::lsp::Json;
@@ -37,22 +46,89 @@ const char* const main_text = "module main;\n"
                               "    return v + util::twice(p.y);\n"
                               "}\n";
 const char* const extra_text = "module extra;\nfn lonely(): i32 { return twice(2); }\n";
+const char* const lib_text = "module lib;\npub fn three(): i32 { return 3; }\n";
+const char* const manifest_text = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n";
+const char* const lib_manifest_text = "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n";
+const char* const manifest_variants[] = {
+    manifest_text,
+    "[package\nname = \"demo\"\n", // half-typed: resolution fails
+    "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[dependencies]\n"
+    "lib = { path = \"lib\", version = \"0.1.0\" }\n",
+    "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nentry = \"src/none.cx\"\n",
+};
 
-// The scratch package every session indexes. Inputs never name other roots except through
-// raw-mode messages, which only read what they name (as an editor would).
+void put(const fs::path& file, const std::string& text) {
+    std::error_code error;
+    fs::create_directories(file.parent_path(), error);
+    std::ofstream(file, std::ios::binary) << text;
+}
+// The scratch package every session indexes, one per process (libFuzzer -jobs share the temp
+// dir and opcode 31 writes to it). Raw-mode inputs naming other roots are skipped (outside()).
 const fs::path& workspace_root() {
     static const fs::path root = [] {
-        auto path = fs::temp_directory_path() / "crux-fuzz-lsp";
+#ifdef _WIN32
+        const auto pid = _getpid();
+#else
+        const auto pid = getpid();
+#endif
+        auto path = fs::temp_directory_path() / ("crux-fuzz-lsp-" + std::to_string(pid));
         fs::create_directories(path / "src");
-        const auto put = [&](const fs::path& file, const char* text) {
-            std::ofstream(file, std::ios::binary) << text;
-        };
-        put(path / "crux.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n");
-        put(path / "src" / "util.cx", util_text);
-        put(path / "src" / "main.cx", main_text);
-        return path;
+        return path.lexically_normal();
     }();
     return root;
+}
+// Opcode 31 dirtied the package: the next input starts from the baseline again.
+bool dirty = true;
+void reset_workspace() {
+    if (!dirty) {
+        return;
+    }
+    const auto& root = workspace_root();
+    std::error_code error;
+    fs::remove_all(root / "lib", error);
+    fs::remove(root / "src" / "extra.cx", error);
+    put(root / "crux.toml", manifest_text);
+    put(root / "src" / "util.cx", util_text);
+    put(root / "src" / "main.cx", main_text);
+    dirty = false;
+}
+void put_lib() {
+    put(workspace_root() / "lib" / "crux.toml", lib_manifest_text);
+    put(workspace_root() / "lib" / "src" / "lib.cx", lib_text);
+}
+// A path the server may read: inside the scratch package, or under a top-level directory that
+// does not exist (`file:///nowhere/...` seeds), so nothing on the host can be reached.
+bool readable(const fs::path& path) {
+    const auto normal = path.lexically_normal();
+    const auto relative = normal.lexically_relative(workspace_root());
+    if (!relative.empty() && *relative.begin() != "..") {
+        return true;
+    }
+    const auto rest = normal.relative_path();
+    std::error_code error;
+    return !rest.empty() && !fs::exists(normal.root_path() / *rest.begin(), error) && !error;
+}
+// True when a message names a file URI or an absolute path the server must not read.
+bool outside(const Json& value) {
+    if (value.is_string()) {
+        const auto& text = value.text();
+        if (const auto path = crux::lsp::uri_path(text)) {
+            return !readable(*path);
+        }
+        const fs::path path(text);
+        return path.is_absolute() && !readable(path);
+    }
+    for (const auto& item : value.items()) {
+        if (outside(item)) {
+            return true;
+        }
+    }
+    for (const auto& [key, member] : value.members()) {
+        if (outside(member)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 [[noreturn]] void crash(const char* what, const std::string& detail) {
@@ -150,6 +226,69 @@ class Session {
         return item;
     }
 
+    void watched(const fs::path& path, int64_t type) {
+        notify("workspace/didChangeWatchedFiles",
+               Json::object().set(
+                   "changes",
+                   Json::array().push(Json::object()
+                                          .set("uri", Json::string(crux::lsp::path_uri(path)))
+                                          .set("type", Json::number(type)))));
+    }
+    // Opcode 31: package changes on disk, applied before the session runs (decode only builds
+    // the stream), then announced as watched-file events.
+    void disk(Cursor& in) {
+        const auto& root = workspace_root();
+        switch (in.small(8)) {
+        case 1: {
+            const auto which = in.small(3);
+            const char* const bases[] = {util_text, extra_text, lib_text};
+            const fs::path files[] = {root / "src" / "util.cx", root / "src" / "extra.cx",
+                                      root / "lib" / "src" / "lib.cx"};
+            if (which == 2) {
+                put_lib();
+            }
+            dirty = true;
+            put(files[which], bases[which] + in.text());
+            watched(files[which], 2);
+            break;
+        }
+        case 2: {
+            const auto file = root / "src" / (in.small(2) ? "util.cx" : "main.cx");
+            std::error_code error;
+            dirty = true;
+            fs::remove(file, error);
+            watched(file, 3);
+            break;
+        }
+        case 3: {
+            const auto variant = static_cast<size_t>(in.small(4));
+            dirty = true;
+            if (variant == 2) {
+                put_lib();
+            }
+            put(root / "crux.toml", manifest_variants[variant]);
+            watched(root / "crux.toml", 2);
+            break;
+        }
+        case 4: {
+            // A second package opened as its own workspace folder.
+            dirty = true;
+            put_lib();
+            const auto folder = Json::object()
+                                    .set("uri", Json::string(crux::lsp::path_uri(root / "lib")))
+                                    .set("name", Json::string("lib"));
+            notify("workspace/didChangeWorkspaceFolders",
+                   Json::object().set("event", Json::object()
+                                                   .set("added", Json::array().push(folder))
+                                                   .set("removed", Json::array())));
+            break;
+        }
+        default:
+            request("crux/stats", Json::object());
+            break;
+        }
+    }
+
   public:
     Session() {
         const auto& root = workspace_root();
@@ -179,8 +318,22 @@ class Session {
                                             Json::object().set("testing", Json::boolean(true)))));
         notify("initialized", Json::object());
     }
-    void raw(const uint8_t* data, size_t size) {
+    // False (input skipped) when a raw message names a path outside the scratch package.
+    bool raw(const uint8_t* data, size_t size) {
+        std::string rest(reinterpret_cast<const char*>(data), size);
+        std::vector<crux::lsp::Frame> frames;
+        (void)crux::lsp::take_frames(rest, frames);
+        for (const auto& frame : frames) {
+            try {
+                if (outside(crux::lsp::parse_json(frame.body))) {
+                    return false;
+                }
+            } catch (const crux::lsp::JsonError&) {
+                // The server rejects it unread.
+            }
+        }
         stream.append(reinterpret_cast<const char*>(data), size);
+        return true;
     }
     void decode(Cursor& in) {
         const char* const bases[] = {main_text, util_text, extra_text};
@@ -380,7 +533,7 @@ class Session {
                 break;
             }
             default:
-                request("crux/stats", Json::object());
+                disk(in);
                 break;
             }
         }
@@ -400,6 +553,7 @@ class Session {
 
 // Replay `--echo`: print every server message, to check what a seed reaches.
 bool echo = false;
+size_t skipped_raw = 0; // raw inputs naming paths outside the scratch package
 void ignore(const std::string& text) {
     if (echo) {
         std::printf("%s\n", text.c_str());
@@ -419,9 +573,13 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         return true;
     }();
     (void)ready;
+    reset_workspace();
     Session session;
     if (size > 0 && data[0] % 2 == 0) {
-        session.raw(data + 1, size - 1);
+        if (!session.raw(data + 1, size - 1)) {
+            ++skipped_raw;
+            return 0;
+        }
     } else if (size > 0) {
         Cursor in(data + 1, size - 1);
         session.decode(in);
@@ -459,7 +617,10 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "input %zu escaped with an exception: %s\n", inputs + 1, error.what());
         return 1;
     }
-    std::printf("replayed %zu lsp sessions\n", inputs);
+    std::printf("replayed %zu lsp sessions (%zu raw skipped: outside paths)\n", inputs,
+                skipped_raw);
+    std::error_code error;
+    fs::remove_all(workspace_root(), error);
     return inputs ? 0 : 1;
 }
 #endif
