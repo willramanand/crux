@@ -273,18 +273,22 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
 Problem: one syntax error anywhere -> no borrow check for the file (D227) -> `moved` / `from p` hints of
 every function drop, not only the broken one's; hints inside the broken function drop too.
 Approach (features_hints.cpp `inlay_hints`, Document::hint_memo):
-- Good analysis (`Analysis::syntax_failed` false): the requested range widens to whole root-unit functions
-  it touches; their hints are stored per function, keyed by name + kind (`fn` / method), with the
-  function's text and offsets relative to its start. Answer = the widened set filtered to the range.
+- Good analysis (`Analysis::syntax_failed` false): per root-unit function the requested range touches,
+  the memo stores its borrow-derived hints (`moved`, inferred `from p`) inside the requested range, the
+  function's text and offsets relative to its start. Key = kind (`fn` / method) + name (a method's name
+  already carries its owner, `Point.sum`); a second function of one key (target_conditions twins) gets
+  `#2`, `#3`. The range is never widened: the memo keeps the covered sub-range and merges a new request
+  adjacent to / overlapping it while the text stays identical (else it restarts at the new range).
   Functions gone from the unit drop from the memo.
 - Syntax-failed analysis: per function touching the range, a memo entry with the same key and byte-identical
-  text replaces that function's current hints, shifted to its new start. Text changed (the broken function,
-  or any edit inside it) -> no reuse: its current hints (the binding / parameter ones that still resolve).
+  text supplies that function's borrow-derived hints inside its covered range, shifted to its new start.
+  Binding / parameter hints always stay current (C batch 19: a callee parameter rename while another fn is
+  broken relabels the caller). Text changed (the broken function, or any edit inside it) -> no reuse.
 - Remap = text identity + start shift, not an edit-delta log: an edit outside the function only moves its
   start; an edit inside it changes the text and drops the entry. Same outcome as "apply deltas since that
   version, drop on overlap", without tracking incremental didChange ranges.
-- Stale-label risk: a kept function's labels come from the last good check; a signature edit elsewhere
-  (another callee's parameter names) is not reflected until the file parses. Bounded: one memo per open
-  document, one string per function (<= document size).
+- Stale risk: only borrow facts lag (a kept `from p` reflects the last good check). Bounded: one memo per
+  open document, one string per function (<= document size).
 Verification: test_lsp `test_hints_last_good_per_declaration` (break fn A's body -> fn B's `moved` and
-`from` hints kept at shifted positions; A's own moved hint dropped; fix -> fresh hints).
+`from` hints kept at shifted positions; A's own moved hint dropped; fix -> fresh hints),
+`test_hints_last_good_keeps_fresh_parameter_labels`, `test_hints_last_good_same_name_methods`.

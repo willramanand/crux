@@ -278,12 +278,23 @@ Json Server::inlay_hints(Document& document, const Json& params) {
         analysis->program->units[0]->source->path == analysis->source->path) {
         const auto& functions = analysis->program->units[0]->module.functions;
         std::unordered_set<std::string> present;
+        std::unordered_map<std::string, size_t> seen;
+        // Hints only the borrow check produces (`moved`, inferred `from p`): the ones a syntax
+        // error drops and the memo keeps.
+        const auto borrow_derived = [](const Hint& hint) {
+            return (hint.kind == 0 && hint.label == "moved") || hint.label.starts_with("from ");
+        };
         for (const auto& function : functions) {
             const auto lo = std::min(function.span.start, text.size());
             const auto hi =
                 std::min(std::max(function.span.end, function.body ? function.body->span.end : 0),
                          text.size());
-            const auto key = (function.receiver ? "method " : "fn ") + function.name;
+            // A method's name already carries its owner (`Point.sum`), so same-name methods on
+            // two types differ; twins of one name (target_conditions variants) get an ordinal.
+            auto key = (function.receiver ? "method " : "fn ") + function.name;
+            if (const auto twin = ++seen[key]; twin > 1) {
+                key += "#" + std::to_string(twin);
+            }
             present.insert(key);
             const auto cover_from = std::max(lo, from), cover_to = std::min(hi, to);
             if (lo >= hi || cover_from > cover_to) {
@@ -293,13 +304,14 @@ Json Server::inlay_hints(Document& document, const Json& params) {
                 return cover_from <= hint.offset && hint.offset <= cover_to;
             };
             const std::string_view spelled(text.data() + lo, hi - lo);
-            auto found = document.hint_memo.find(key);
             if (!analysis->syntax_failed) {
                 if (function.placeholder || function.partial_body) {
                     continue;
                 }
+                // `had` before operator[]: an insert may rehash and invalidate a found iterator.
+                const bool had = document.hint_memo.contains(key);
                 auto& memo = document.hint_memo[key];
-                const bool extend = found != document.hint_memo.end() && memo.text == spelled &&
+                const bool extend = had && memo.text == spelled &&
                                     memo.covered_from <= cover_to - lo + 1 &&
                                     cover_from - lo <= memo.covered_to + 1;
                 if (!extend) {
@@ -309,7 +321,7 @@ Json Server::inlay_hints(Document& document, const Json& params) {
                     return cover_from - lo <= hint.offset && hint.offset <= cover_to - lo;
                 });
                 for (const auto& hint : hints) {
-                    if (own(hint)) {
+                    if (own(hint) && borrow_derived(hint)) {
                         memo.hints.push_back(hint);
                         memo.hints.back().offset -= lo;
                     }
@@ -318,6 +330,7 @@ Json Server::inlay_hints(Document& document, const Json& params) {
                 memo.covered_to = std::max(memo.covered_to, cover_to - lo);
                 continue;
             }
+            const auto found = document.hint_memo.find(key);
             if (found == document.hint_memo.end() || found->second.text != spelled) {
                 continue; // changed (the broken function itself): its current hints only
             }
@@ -327,8 +340,10 @@ Json Server::inlay_hints(Document& document, const Json& params) {
             if (kept_from > kept_to) {
                 continue;
             }
+            // Only the borrow facts come from the memo; binding / parameter hints stay fresh, so
+            // a callee's renamed parameter relabels its callers even while another fn is broken.
             std::erase_if(hints, [&](const Hint& hint) {
-                return kept_from <= hint.offset && hint.offset <= kept_to;
+                return kept_from <= hint.offset && hint.offset <= kept_to && borrow_derived(hint);
             });
             for (const auto& hint : memo.hints) {
                 if (kept_from <= hint.offset + lo && hint.offset + lo <= kept_to) {

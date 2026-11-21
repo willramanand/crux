@@ -3783,6 +3783,57 @@ class LspTests(unittest.TestCase):
         self.assertEqual(hints(text),good)
         self.assertEqual(client.stop(),0)
 
+    def last_good_client(self,text):
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        def hints(current):  # (offset, label) of every hint
+            lines=current.split('\n')
+            return [(sum(len(l)+1 for l in lines[:h['position']['line']])+h['position']['character'],h['label'])
+                    for h in self.raw_hints(client,main,current)]
+        def change(current,version):
+            client.notify('textDocument/didChange',{'textDocument':{'uri':uri(main),'version':version},
+                                                    'contentChanges':[{'text':current}]})
+            return client.diagnostics(main,version=version)
+        return client,hints,change
+
+    def test_hints_last_good_keeps_fresh_parameter_labels(self):
+        # C batch 19 (D375 carry): only borrow facts come from the memo. Renaming the callee's
+        # parameter while `a` is broken relabels the unchanged caller `b` (`thing:`, not `item:`).
+        text=self.OWNER_HEAD+('fn a(): i32 {\n    let x = new Item { value: 1 };\n    return take(move x);\n}\n\n'
+                              'fn b(): i32 {\n    let y = new Item { value: 2 };\n    return take(move y);\n}\n\n'
+                              'fn main(): i32 {\n    return a() + b();\n}\n')
+        client,hints,change=self.last_good_client(text)
+        after=lambda current,needle: current.index(needle)+len(needle)
+        good=hints(text)
+        self.assertIn((text.index('move y'),'item:'),good)
+        broken=(text.replace('    let x = new','    let half = Item.\n    let x = new')
+                .replace('fn take(item: own Item): i32 {\n    return item.value;',
+                         'fn take(thing: own Item): i32 {\n    return thing.value;'))
+        self.assertTrue(errors(change(broken,2)))
+        got=hints(broken)
+        self.assertIn((broken.index('move y'),'thing:'),got)
+        self.assertNotIn((broken.index('move y'),'item:'),got)
+        self.assertIn((after(broken,'move y'),'moved'),got)
+        self.assertEqual(client.stop(),0)
+
+    def test_hints_last_good_same_name_methods(self):
+        # Memo keys carry the owner type: `A.use` and `B.use` keep their own `moved` hints.
+        text=self.OWNER_HEAD+('struct A {\n    n: i32;\n}\n\nstruct B {\n    n: i32;\n}\n\n'
+                              'fn A.use(self: &A): i32 {\n    let x = new Item { value: 1 };\n    return take(move x);\n}\n\n'
+                              'fn B.use(self: &B): i32 {\n    let y = new Item { value: 2 };\n    return take(move y);\n}\n\n'
+                              'fn broken(): i32 {\n    return 1;\n}\n\n'
+                              'fn main(): i32 {\n    return broken();\n}\n')
+        client,hints,change=self.last_good_client(text)
+        after=lambda current,needle: current.index(needle)+len(needle)
+        self.assertEqual([o for o,l in hints(text) if l=='moved'],[after(text,'move x'),after(text,'move y')])
+        broken=text.replace('    return 1;','    let half = Item.\n    return 1;')
+        self.assertTrue(errors(change(broken,2)))
+        self.assertEqual([o for o,l in hints(broken) if l=='moved'],
+                         [after(broken,'move x'),after(broken,'move y')])
+        self.assertEqual(client.stop(),0)
+
     def test_loan_region_highlight(self):
         text=self.OWNER_HEAD+('fn main(): i32 {\n    var n: i32 = 1;\n    let r = &n;\n    let a = *r;\n    let b = *r;\n'
                               '    let w = &mut n;\n    *w = a + b;\n    return n;\n}\n')
