@@ -569,7 +569,8 @@ int run_project(int argc, char** argv) {
                     command.push_back("--release");
                 }
                 // Debug off forwards nothing: the cruxc command line stays as before H1.3.
-                if (debug_level != "none" && report.command != "check") {
+                // `check --debug` never gets here: the option gate above rejects it.
+                if (debug_level != "none") {
                     command.push_back("--debug=" + debug_level);
                 }
                 if (!report_path.empty()) {

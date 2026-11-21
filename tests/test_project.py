@@ -647,6 +647,18 @@ class ProjectTests(unittest.TestCase):
                 self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
                 self.assertNotIn('verbose',failed['diagnostics'][0]['message'])
                 self.assertNotIn('compiler_report_json',failed)
+        # Every bad debug value: PKG0001 with the fixed message, the value itself never echoed.
+        fixed='debug must be "none", "lines" or "full"'
+        for value,raw in (('"verbose"','verbose'),('3','3'),('"FULL"','FULL'),('"full\\u0000"','\0'),
+                          ('"opt"','opt'),('"Lines "','Lines'),('true','true'),('"nonexxx"','nonexxx')):
+            with self.subTest(value=value):
+                manifest.write_text(base+'\n[profile.dev]\ndebug = '+value+'\n')
+                failed=build(expected=1)
+                message=failed['diagnostics'][0]['message']
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+                self.assertIn(fixed,message)
+                self.assertNotIn(raw,message.replace(fixed,'').replace('[profile.dev]',''))
+                self.assertNotIn('compiler_report_json',failed)
         manifest.write_text(base)
         for flag in ('--debug=verbose','--debug=','--debug=Full'):
             with self.subTest(flag=flag):
