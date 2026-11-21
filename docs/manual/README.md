@@ -1,7 +1,7 @@
 # The Crux Programmer's Manual
 
 A guide to Crux for C, C++ and Rust programmers. It covers what the prototype compiler (`cruxc`) accepts today;
-the language spec (`docs/Crux_Language_Spec_v0.md` + amendments) stays the authority on edge rules.
+the language spec (`docs/Crux_Language_Spec.md`) stays the authority on edge rules.
 
 Design + authoring rules: `docs/architecture/manual.md`. Chapters land in ROADMAP `## M` step "M1 chapters".
 Static site: `python scripts/build_manual.py` (output `build/manual-site/`, offline, no JS).

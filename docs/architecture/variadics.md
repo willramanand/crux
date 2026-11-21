@@ -43,7 +43,7 @@ Design for functions taking a variable number of arguments. Models: C# 13 `param
 8. **Heterogeneous (D621):** no `params object[]` / `any`. Formatting = interpolation handlers (string-format.md).
    Typed packs (`fn log<..Ts: Format>(params args: Ts)`-style) deferred to generics (spec §11) and only if a real
    use beyond formatting appears; design then, not now.
-9. **Calling C variadics (D622 = Crux_Systems_Hardware_Amendment.md §8.2, approved; this doc defers to it):**
+9. **Calling C variadics (D622 = spec §14 C variadic imports, approved; this doc defers to it):**
    `extern C fn printf(format: const c_char*, ...): c_int;` imports only. Each variadic argument must already
    have its C default-promoted type (`c_int`+ integers, `f64`, raw pointers); `f32`, `bool`, 8/16-bit ints,
    aggregates -> E0870 with the explicit `as` fix (no implicit promotion, [T5]). Per-target variadic ABI [T6].

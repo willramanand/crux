@@ -106,7 +106,7 @@ Simplified from C# (spec §1 rule 11: what you see runs):
 ## File map (F0)
 src/parser.cpp lexer (:75-98 text literal) + expression parser; src/checker.cpp constant folding + types;
 src/formatter.cpp; editors/zed/languages/crux/*.scm + tree-sitter grammar, editors/vscode grammar; src/lsp
-semantic tokens / hover; docs/Crux_Language_Spec_v0.md §3 + §10 (amendment lines); docs/manual chapter on text.
+semantic tokens / hover; docs/Crux_Language_Spec.md §3 + §10; docs/manual chapter on text.
 
 ## Verification plan
 - Lexer / parser tables: every C# raw-literal rule (quote runs, indentation errors, newline holes; `$$` brace runs with D626)

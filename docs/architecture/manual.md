@@ -4,7 +4,7 @@ Living manual for Crux, grown beside the compiler. ROADMAP `## M`. Calls D300+ (
 
 ## Problem
 
-Crux has a spec (`docs/Crux_Language_Spec_v0.md` + amendments), tool docs (`docs/TOOLCHAIN.md`, `docs/LSP.md`,
+Crux has a spec (`docs/Crux_Language_Spec.md`), tool docs (`docs/TOOLCHAIN.md`, `docs/LSP.md`,
 `docs/FORMATTING.md`) and test suites, but no text that teaches the language. Spec = rules for implementers, not
 a path for a programmer. Examples in prose rot unless something runs them.
 
@@ -107,7 +107,7 @@ Runner (`tests/test_manual.py`, stdlib Python 3.11, run with `-I`):
 - Manual describes language version `CRUX_LANGUAGE_VERSION` (`src/config.hpp.in`, now `0.2-draft`) as
   implemented by compiler `PROJECT_VERSION` (`CMakeLists.txt`, now 0.3.17). Site header: "Crux 0.2-draft,
   cruxc 0.3.17". Builder reads both from those files, no hand-typed numbers.
-- Spec = `docs/Crux_Language_Spec_v0.md` + amendment files `docs/Crux_*_Amendment.md` / `*_Update.md` (the
+- Spec = `docs/Crux_Language_Spec.md` (amendments folded in D3; the
   `docs/design*.md` of the plan = these + `docs/design_manifest.json`). On conflict, spec wins; manual gets fixed.
 - Manual lives in-tree, versioned by git with the compiler: a chapter changes in the same commit as the feature
   (doc-test enforces). Tagged releases snapshot the site; no separate manual version number (D303).

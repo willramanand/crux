@@ -3,23 +3,29 @@
   "base_language_version": "0.2-draft",
   "syntax_addendum_version": "0.3-draft",
   "normative_order": [
-    "Crux_Language_Spec_v0.md",
-    "Cairn_C_Interop_Addendum.md",
-    "Cairn_Syntax_Addendum.md",
+    "Crux_Language_Spec.md"
+  ],
+  "folded_sources": [
+    "archive/spec/Crux_Language_Spec_v0.md",
+    "archive/spec/Cairn_C_Interop_Addendum.md",
+    "archive/spec/Cairn_Syntax_Addendum.md",
     "archive/spec/Crux_Module_Syntax_Agent_Update.md",
     "archive/spec/Crux_Ownership_Refinements.md",
     "archive/spec/Crux_Editor_Tooling_Requirements.md",
     "archive/spec/Crux_Std_Imports_Amendment.md",
     "archive/spec/Crux_Target_Platform_Requirements.md",
-    "archive/spec/Crux_Arrays_Text_Amendment.md"
+    "archive/spec/Crux_Arrays_Text_Amendment.md",
+    "archive/spec/Crux_Systems_Hardware_Amendment.md",
+    "archive/spec/Crux_Rename_and_Toolchain_Update.md",
+    "archive/spec/Crux_Rename_Update.md"
   ],
   "agent_instructions": [
     "archive/original/Cairn_Code_Agent_Prompt.md",
     "archive/Cairn_C_Interop_Agent_Update.md",
-    "Cairn_Syntax_Addendum.md section 6",
+    "archive/spec/Cairn_Syntax_Addendum.md section 6",
     "archive/Cairn_Performance_Agent_Update.md",
-    "Crux_Rename_and_Toolchain_Update.md",
-    "Crux_Rename_Update.md",
+    "archive/spec/Crux_Rename_and_Toolchain_Update.md",
+    "archive/spec/Crux_Rename_Update.md",
     "archive/Crux_Package_Management_Agent_Update.md",
     "archive/spec/Crux_Module_Syntax_Agent_Update.md"
   ],
@@ -30,7 +36,7 @@
   },
   "files": [
     {
-      "name": "Cairn_C_Interop_Addendum.md",
+      "name": "archive/spec/Cairn_C_Interop_Addendum.md",
       "bytes": 25261,
       "sha256": "2d21ef437fb42875ba0f87124c7b1ae27a52d7bae8b34a833148879d78a323f7"
     },
@@ -45,7 +51,7 @@
       "sha256": "b9ae776e5ed3bc6d4ff6f748978f92b43ff0433d1c3adfa1979eb2ad48402908"
     },
     {
-      "name": "Cairn_Syntax_Addendum.md",
+      "name": "archive/spec/Cairn_Syntax_Addendum.md",
       "bytes": 14639,
       "sha256": "bd418111ade147d3b804c85130f65704e67f27e2704c9e3e657b7e3917cd8086"
     },
@@ -60,12 +66,12 @@
       "sha256": "e6d3d0e002b5e0e440ac5829095a2cc6d4b6b6cd6a0b8c75847af2a0f2a848d5"
     },
     {
-      "name": "Crux_Rename_and_Toolchain_Update.md",
+      "name": "archive/spec/Crux_Rename_and_Toolchain_Update.md",
       "bytes": 8781,
       "sha256": "3c5190e842744b92c4405a5cf17cc971b98f8e5fcf497d37fa43f5b267ce42ae"
     },
     {
-      "name": "Crux_Rename_Update.md",
+      "name": "archive/spec/Crux_Rename_Update.md",
       "bytes": 8265,
       "sha256": "ec932d29511319da05d5e8d1a2d0b2b47d609bb5a2b239b071873a0440201829"
     },
@@ -78,14 +84,24 @@
       "name": "archive/spec/Crux_Module_Syntax_Agent_Update.md",
       "bytes": 7443,
       "sha256": "4a6b78c9ec01f0d37031a24e7b9319a77f69a90df8bc5fafb07327588dbfde27"
+    },
+    {
+      "name": "archive/spec/Crux_Language_Spec_v0.md",
+      "bytes": 96189,
+      "sha256": "99b6254d8ed035c63682ec38ecdbfb7ac0a272479a4dc78a453a6ff8ba4d19d2"
+    },
+    {
+      "name": "archive/spec/Crux_Systems_Hardware_Amendment.md",
+      "bytes": 46233,
+      "sha256": "fa17317e28dd56fca858137bac89d486108cddbbe8c5dcdcc90aa06d3ffcae0f"
     }
   ],
   "approved_amendments": [
     {
-      "name": "Crux_Language_Spec_v0.md",
+      "name": "Crux_Language_Spec.md",
       "original_path": "archive/original/Cairn_Language_Spec_v0.md",
-      "bytes": 94972,
-      "sha256": "6dbf68968da02a7bcccd0c3d0f122de137ed626e0cd730f20c230efd511438a5",
+      "bytes": 191000,
+      "sha256": "7e25e2f4158cd37668c0cd5c8f54de495bcd71c4a4f9063db49fa2d75545571a",
       "authority": "User compile-time target selection and platform API contracts, 2026-11-16",
       "sections": [
         "design goals",

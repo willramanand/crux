@@ -7,7 +7,7 @@ Crux is a C++20 language compiler prototype using LLVM/Clang 23 for native code 
 
 Both reuse the existing frontend. The private repository is [willramanand/crux](https://github.com/willramanand/crux); existing checkouts may retain their local `cairn` folder names.
 
-The active [Crux specification](docs/Crux_Language_Spec_v0.md) incorporates the naming, toolchain, package and performance amendments. Original [C interoperability](docs/Cairn_C_Interop_Addendum.md) and [syntax](docs/Cairn_Syntax_Addendum.md) addenda remain normative. Supplied artifacts and historical measurements retain their original identities and bytes; [the extension manifest](docs/design_extensions_manifest.json) records precedence and hashes.
+The [Crux specification](docs/Crux_Language_Spec.md) is one file: the base spec with every addendum and amendment folded in (C interop, syntax, systems hardware, naming, toolchain, package and performance); the folded sources live in [docs/archive/spec/](docs/archive/spec/). Supplied artifacts and historical measurements retain their original identities and bytes; [the extension manifest](docs/design_extensions_manifest.json) records precedence and hashes.
 
 This is partial M0/M1/M2 implementation: checked scalars, modules/privacy, structs, references/loans, input-dependent returned references, unique ownership, cleanup, methods, destructors/defer, optionals, enums, and results including fields in by-value aggregates. Full ownership conformance, collections/text, interfaces, C interoperability, concurrency and the standard library remain unfinished. See [implementation status](docs/IMPLEMENTATION.md) and [toolchain contracts](docs/TOOLCHAIN.md).
 

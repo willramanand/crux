@@ -10,17 +10,12 @@ One line per live doc. Superseded text lives in [archive/](archive/) (history ke
 - [../ROADMAP.md](../ROADMAP.md): milestones, phases, sign-offs.
 - [agents/brief.md](agents/brief.md): rules for builder / reviewer / verifier agents.
 
-## Language spec (folded into one file in ROADMAP D3)
-- [Crux_Language_Spec.md](Crux_Language_Spec.md): the authority spec, §1-22 (D3 fold in progress: base + module
-  syntax, ownership, editor tooling, std imports, target platform, arrays / text records folded; rule map
-  `scripts/spec_rules.py`).
-- [Crux_Language_Spec_v0.md](Crux_Language_Spec_v0.md): pinned base spec, kept until D3 slice 7.
-- [Cairn_C_Interop_Addendum.md](Cairn_C_Interop_Addendum.md): C interop + ABI (spec §14), not yet folded.
-- [Cairn_Syntax_Addendum.md](Cairn_Syntax_Addendum.md): interfaces, ownership transfers, inline; folded into `Crux_Language_Spec.md` (D3.2), archived at D3.7.
-- Folded records: [archive/spec/](archive/spec/) (module syntax, ownership, editor tooling, std imports, target
-  platform, arrays / text; `rule-map-before.json`, `rule-links.json`).
-- [Crux_Systems_Hardware_Amendment.md](Crux_Systems_Hardware_Amendment.md): freestanding, raw memory, SIMD, atomics.
-- [Crux_Rename_Update.md](Crux_Rename_Update.md), [Crux_Rename_and_Toolchain_Update.md](Crux_Rename_and_Toolchain_Update.md): rename history.
+## Language spec (one file since ROADMAP D3)
+- [Crux_Language_Spec.md](Crux_Language_Spec.md): the authority spec, §1-22 + Appendix A (Systems Hardware calls
+  SH1-SH36); rule map `scripts/spec_rules.py`.
+- Folded sources: [archive/spec/](archive/spec/) (base spec v0, C interop + syntax addenda, Systems Hardware,
+  module syntax, ownership, editor tooling, std imports, target platform, arrays / text, rename docs;
+  `rule-map-before.json`, `rule-links.json`). History only, pinned in `design_extensions_manifest.json`.
 - Data: `conformance_cases.json`, `c_interop_cases.json`, `syntax_adjustment_cases.json`, `diagnostics.schema.json`,
   `diagnostic_example.json`, `design_manifest.json` + `design_extensions_manifest.json` (pins, read by tests).
 

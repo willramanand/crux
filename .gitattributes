@@ -1,29 +1,21 @@
 * text=auto eol=lf
 # Preserve the supplied package exactly; tests verify its original SHA-256 hashes.
-docs/Cairn_Language_Spec_v0.md -text
-docs/Cairn_Code_Agent_Prompt.md -text
+docs/archive/original/Cairn_Language_Spec_v0.md -text
+docs/archive/original/Cairn_Code_Agent_Prompt.md -text
+docs/archive/original/README.md -text
+docs/archive/original/diagnostics.schema.json -text
 docs/conformance_cases.json -text
 docs/design_manifest.json -text
 docs/diagnostic_example.json -text
 docs/diagnostics.schema.json -text
-docs/README.md -text
-docs/Cairn_C_Interop_Addendum.md -text
-docs/Cairn_C_Interop_Agent_Update.md -text
 docs/c_interop_cases.json -text
-docs/Cairn_Syntax_Addendum.md -text
-docs/original/Cairn_Language_Spec_v0.md -text
-docs/original/diagnostics.schema.json -text
-docs/Cairn_Performance_Agent_Update.md -text
 docs/syntax_adjustment_cases.json -text
-docs/Crux_Language_Spec_v0.md -text
-docs/Crux_Rename_and_Toolchain_Update.md -text
-docs/Crux_Rename_Update.md -text
-docs/Crux_Package_Management_Agent_Update.md -text
-docs/archive/spec/Crux_Module_Syntax_Agent_Update.md -text
-docs/archive/spec/Crux_Ownership_Refinements.md -text
-docs/archive/spec/Crux_Editor_Tooling_Requirements.md -text
-docs/archive/spec/Crux_Std_Imports_Amendment.md -text
-docs/archive/spec/Crux_Target_Platform_Requirements.md -text
+docs/Crux_Language_Spec.md -text
+docs/archive/Cairn_Language_Spec_v0.md -text
+docs/archive/Cairn_C_Interop_Agent_Update.md -text
+docs/archive/Cairn_Performance_Agent_Update.md -text
+docs/archive/Crux_Package_Management_Agent_Update.md -text
+docs/archive/spec/*.md -text
 # Vendored LLVM C API headers: bytes must match MANIFEST (git must not rewrite line endings).
 third_party/llvm/** -text
 # Vendored BLAKE3 C sources: bytes must match MANIFEST (fast-builds P1c 14a, D39).

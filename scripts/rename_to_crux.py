@@ -1,4 +1,4 @@
-"""Rename the language from its previous name to Crux (see docs/Crux_Rename_Update.md).
+"""Rename the language from its previous name to Crux (see docs/archive/spec/Crux_Rename_Update.md).
 
 Run from anywhere inside a checkout, with an isolated interpreter:
 
@@ -42,7 +42,7 @@ OLD_TITLE, OLD_UPPER = OLD.title(), OLD.upper()
 KEEP = b"rename-crux:keep"
 
 EXCLUDED_PREFIXES = ("third_party/", "docs/original/", "docs/archive/")
-EXCLUDED_FILES = {"scripts/rename_to_crux.py", "docs/Crux_Rename_Update.md"}
+EXCLUDED_FILES = {"scripts/rename_to_crux.py", "docs/archive/spec/Crux_Rename_Update.md"}
 # Dated benchmark measurements are historical records: names and contents stay as measured.
 EXCLUDED_PATTERNS = (re.compile(r"^benchmarks/.*\d{4}-\d{2}-\d{2}/.*\.json$"),)
 

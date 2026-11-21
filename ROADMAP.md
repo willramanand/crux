@@ -1,6 +1,6 @@
 # Crux roadmap
 
-Dependency order, not a promise of simultaneous work. Authority: `docs/Crux_Language_Spec_v0.md` + addenda +
+Dependency order, not a promise of simultaneous work. Authority: `docs/Crux_Language_Spec.md` (one folded spec) +
 `docs/design_extensions_manifest.json`. Status detail: `docs/IMPLEMENTATION.md`. Current step: `STATE.md`.
 Checkbox = verified (build + tests + rejection tests; user-visible = live run). Sign-off lists name manual parts.
 North star: simplicity of C + features/safety of Rust, balanced. Targets: libraries, games, graphics, native apps.
@@ -10,7 +10,7 @@ same commit; examples are doc-tested (`manual-doctest`: compile + run + expected
 cannot rot. Each phase ships its chapter (R2 text, R4 generics / closures / `=>`, R5+). Site: `scripts/build_manual.py`.
 Std quality bar (every std module): `docs/architecture/std-standards.md` - RFC/standard compliance with
 conformance vectors, safe API (untrusted input -> errors, bounded), fuzzing, perf parity vs best C/Rust, gated.
-Systems/hardware spec: `docs/Crux_Systems_Hardware_Amendment.md` (phases H1-H9, calls SH1-SH36).
+Systems/hardware rules: folded into `docs/Crux_Language_Spec.md` (phases H1-H9; calls SH1-SH36 = spec Appendix A).
 Debug-info rule (from H1): every new lowering feature emits debug info + a scripted debugger test.
 
 **Order (user 2026-11-19, critical path to self-hosting + Rhift; supersedes older order notes):**
@@ -438,7 +438,7 @@ Goal: lean, current docs. Move superseded files to `docs/archive/`; never delete
 - [x] D2 Archive: `docs/original/`, `*_Agent_Update.md`, `Cairn_Code_Agent_Prompt.md`, done-phase plans
       (`fast-builds-p1b-plan.md`, `-p1c-plan.md`, ..), `HANDOFF.md` -> `docs/archive/`; fix every link to them
       (Module Syntax update stays to D3: spec layer, D379)
-- [ ] D3 Fold spec: `Crux_Language_Spec_v0.md` + all addenda / amendments -> one current spec; later text wins;
+- [x] D3 Fold spec: `Crux_Language_Spec_v0.md` + all addenda / amendments -> one current spec; later text wins;
       conflicts -> D-calls (User review); originals -> `docs/archive/spec/`; ROADMAP / CLAUDE / manifests repointed
       (slice per spec part, < 1 h each)
       - [x] D3.1 base copy `docs/Crux_Language_Spec.md` + `scripts/spec_rules.py` rule map (ctest `doc-spec-rules`)
@@ -661,7 +661,7 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 
 ## R6 OS layer (C interop M3a-c first) — split R6a (minimum for fmt + compiler) / R6b (rest), see Order
 
-- [ ] V1 calls to C variadics = Crux_Systems_Hardware_Amendment.md §8.2 (no implicit promotion, E0870 / E0871;
+- [ ] V1 calls to C variadics = spec §14 C variadic imports (no implicit promotion, E0870 / E0871;
       `variadics.md` defers to it). Check: printf c_int / f64 / pointer Win + Linux, f32 / bool / slice -> E0870
 - [ ] Embeddable libraries (design `docs/architecture/embeddable-libraries.md` + spec amendment first; lesson from
       Rhift + C3 stdlib: load-time dbghelp, process-wide crash hooks, two stdlib copies in one host):

@@ -24,19 +24,19 @@ Class: **live** = current reference / process; **active** = design doc of a runn
 | `ROADMAP.md`, `STATE.md` | -, 40 | live | workflows (`crux-step.js` STATE), all agents |
 | `docs/archive/HANDOFF.md` (was root) | 123 | arch | STATE supersedes it |
 | `docs/README.md` | ~45 | live | index (new in D1) |
-| `docs/Crux_Language_Spec_v0.md` | 840 | spec (base) | manifests (pinned), ROADMAP, many docs |
-| `docs/Cairn_C_Interop_Addendum.md` | 277 | spec | ext manifest (pinned), grammar.js comment |
-| `docs/Cairn_Syntax_Addendum.md` | 197 | spec | ext manifest (pinned) |
-| `docs/Crux_Language_Spec.md` (D3 slice 1) | ~880 | spec (authority) | docs index; fold target |
+| `docs/archive/spec/Crux_Language_Spec_v0.md` | 840 | arch (D3.7) | manifests (pinned), ROADMAP, many docs |
+| `docs/archive/spec/Cairn_C_Interop_Addendum.md` | 277 | arch (D3.7) | ext manifest (pinned), grammar.js comment |
+| `docs/archive/spec/Cairn_Syntax_Addendum.md` | 197 | arch (D3.7) | ext manifest (pinned) |
+| `docs/Crux_Language_Spec.md` (D3) | ~1950 | spec (authority) | docs index, manifests (pinned), ROADMAP |
 | `docs/archive/spec/Crux_Module_Syntax_Agent_Update.md` | 109 | arch (D3.1) | ext manifest `normative_order` (pinned) |
 | `docs/archive/spec/Crux_Ownership_Refinements.md` | 39 | arch (D3.1) | ext manifest `user_amendments.record` |
 | `docs/archive/spec/Crux_Editor_Tooling_Requirements.md` | 51 | arch (D3.1) | same |
 | `docs/archive/spec/Crux_Std_Imports_Amendment.md` | 54 | arch (D3.1) | same |
 | `docs/archive/spec/Crux_Target_Platform_Requirements.md` | 75 | arch (D3.1) | same |
 | `docs/archive/spec/Crux_Arrays_Text_Amendment.md` | 70 | arch (D3.1) | same, R1c / R4 docs |
-| `docs/Crux_Systems_Hardware_Amendment.md` | 730 | spec | ROADMAP H phases, r4-foundations, variadics |
-| `docs/Crux_Rename_Update.md` | 66 | spec (history) | ext manifest (pinned), `rename_to_crux.py`, test_project |
-| `docs/Crux_Rename_and_Toolchain_Update.md` | 98 | spec (history) | ext manifest (pinned) |
+| `docs/archive/spec/Crux_Systems_Hardware_Amendment.md` | 730 | arch (D3.7) | ROADMAP H phases, r4-foundations, variadics |
+| `docs/archive/spec/Crux_Rename_Update.md` | 66 | arch (D3.7) | ext manifest (pinned), `rename_to_crux.py`, test_project |
+| `docs/archive/spec/Crux_Rename_and_Toolchain_Update.md` | 98 | arch (D3.7) | ext manifest (pinned) |
 | `docs/IMPLEMENTATION.md`, `PERFORMANCE.md` | 218, 402 | live | perf_gate.py, benchmark_builds.py, many docs |
 | `docs/LSP.md`, `TOOLCHAIN.md`, `TARGETS.md` | 147, 78, 44 | live | src/lsp, src/project.hpp, CMake comments |
 | `docs/FORMATTING.md`, `STANDARD_LIBRARY.md` | 46, 47 | live | README |
@@ -73,16 +73,16 @@ Std Imports, Target Platform, Arrays Text (records only) -> D3 verifies each rul
 
 | Source | Changes spec sections | Status |
 | --- | --- | --- |
-| `Cairn_C_Interop_Addendum.md` | §14 (+ §19 diag, §20 extern grammar) | done D3.3 (D392), archive at slice 7 |
-| `Cairn_Syntax_Addendum.md` | §11 interfaces (replaces impl syntax), §5-6 transfers, §13 inline | done D3.2 (D390-D391), archive at slice 7 |
+| `Cairn_C_Interop_Addendum.md` | §14 (+ §19 diag, §20 extern grammar) | done D3.3 (D392), archived D3.7 |
+| `Cairn_Syntax_Addendum.md` | §11 interfaces (replaces impl syntax), §5-6 transfers, §13 inline | done D3.2 (D390-D391), archived D3.7 |
 | `Crux_Module_Syntax_Agent_Update.md` | §4 qualification, §6 visibility, §20 `pub` grammar | done D3.1, archived |
 | `Crux_Ownership_Refinements.md` | §6 returned borrows, last use, §7 borrowed patterns | done D3.1, archived |
 | `Crux_Editor_Tooling_Requirements.md` | §2 editor milestone, §18 formatter, §19 editor services | done D3.1, archived |
 | `Crux_Std_Imports_Amendment.md` | §4 imports, §10, §16 std root, §19 | done D3.1, archived |
 | `Crux_Target_Platform_Requirements.md` | §13 target annotations, §16 platform API, §19, §20 | done D3.1, archived |
 | `Crux_Arrays_Text_Amendment.md` | §5 aliases, §10 arrays / views / text, stack exhaustion | done D3.1 (folded), archived |
-| `Crux_Systems_Hardware_Amendment.md` | §1-2, 4, 5, 6, 8, 11, 12, 13, 14, 15, 16 + CI §1-3, 6, 10 + TARGETS | §0-4 done D3.4 (D393); §5-8 done D3.5 (D394); §9-10 + Calls done D3.6 (D395), archive at slice 7 |
-| `Crux_Rename_Update.md`, `..._and_Toolchain_Update.md` | names only (already applied) | archive |
+| `Crux_Systems_Hardware_Amendment.md` | §1-2, 4, 5, 6, 8, 11, 12, 13, 14, 15, 16 + CI §1-3, 6, 10 + TARGETS | §0-4 done D3.4 (D393); §5-8 done D3.5 (D394); §9-10 + Calls done D3.6 (D395), archived D3.7 |
+| `Crux_Rename_Update.md`, `..._and_Toolchain_Update.md` | names only (already applied) | linked D3.7 (§17 / §18), archived |
 
 Slices (< 1 h each, each = one commit, spec builds as one file from slice 1):
 1. Copy base spec -> `Crux_Language_Spec.md`; write `scripts/spec_rules.py` (rule map: every heading, numbered
@@ -199,6 +199,16 @@ comments keep resolving). `IMPLEMENTATION.md` / `PERFORMANCE.md`: drop per-step 
   args, and summary rules for `if let`, `match`, `discard`, `unsafe` blocks, `&raw`, `as`, closures (every
   form the spec names now has a production; `pattern` stays summarized). Pure later-wins, no conflict.
   User review.
+- D396: the live spec is pinned (ext manifest `approved_amendments[0]` = `Crux_Language_Spec.md`, bytes +
+  sha256), so every spec edit re-pins in the same commit (`python -I scripts/rename_to_crux.py
+  --refresh-manifest`), else `test_package_integrity` fails. Alt: pin only the archived sources, leave the live spec
+  unpinned.
+- D397: manifest shape after the fold: `normative_order` = [`Crux_Language_Spec.md`]; new `folded_sources` lists
+  the 12 archived sources in their old precedence order; archived v0 + Systems Hardware pinned as is in `files`;
+  `docs/validation/*.json` keep their recorded v0 pin names (measurements). `design_manifest.json` unchanged (names
+  the original package under `archive/original/`).
+- D398: the 22 Rename-doc rules are linked (not superseded) to §17 tool split / §18 Tools, source names and
+  commands / §18 Migration and staged acceptance: names already applied, process rules stated there.
 
 ## Implementation notes
 - D3.2 (`d-3b-spec`): pure later-wins inside the fold (no D-call): addendum "one named interface per generic
@@ -211,3 +221,8 @@ comments keep resolving). `IMPLEMENTATION.md` / `PERFORMANCE.md`: drop per-step 
 - D1/D2 branch `d-1-docs`. `test_package_integrity`: all 23 pinned paths resolve; the one mismatch
   (`Crux_Language_Spec_v0.md` edited after its pin, 9377456 and earlier) is pre-existing on main -> D3 slice 7
   re-pins (hardening-debt).
+- D3.7 (`d-3g-spec`): fold sources `git mv` -> `archive/spec/` (v0, C interop, syntax, Systems Hardware, both
+  rename docs); line refs converted by a scratch script (git blame the ref line -> cited source line at that
+  commit -> best word-overlap line in the new spec -> `§n` + subsection); 33 refs in 8 live docs, SH's own refs kept
+  (archived). ctest `doc-spec-rules` checks all sources (609 rules, 67 linked, 0 unmapped). `.gitattributes`
+  `-text` list repointed to the real pinned paths (stale since D2). src/tests comment refs -> hardening-debt D3.7.
