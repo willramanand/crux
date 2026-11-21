@@ -251,7 +251,7 @@ class FormatterTests(unittest.TestCase):
         cases=[b'',b'// comment only',b'module test;fn f(',b'module test;fn f(){let x=;}',
                b'module test;/* unterminated',b'module test;fn f(){let x=await g();}',
                b'module test;@json::object struct A{}',b'module test;fn f(){let x=fn(){};}',
-               b'module test;fn f(x:Array<u8>){}',b'module test;\xff',b'module test;\x00']
+               b'module test;fn f(x:u8*){}',b'module test;\xff',b'module test;\x00']
         for source in cases:
             with self.subTest(source=source):
                 path=self.root/'bad.cx'; path.write_bytes(source)
