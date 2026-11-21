@@ -282,9 +282,21 @@ class Renderer {
             }
             return text;
         };
-        std::string path = std::string(dir) + stem + ".html";
+        // Stems come from JSON names: plain bytes only, `/` only in source stems (already safe),
+        // so a crafted module / type name can never leave DIR (`..`, `\`, `:`, drive letters).
+        std::string safe;
+        for (char c : stem) {
+            auto byte = static_cast<unsigned char>(c);
+            bool keep = std::isalnum(byte) || c == '.' || c == '-' || c == '_' ||
+                        (c == '/' && dir == "src/");
+            safe += keep ? c : '_';
+        }
+        if (safe.empty() || safe.front() == '.') {
+            safe.insert(safe.begin(), '_');
+        }
+        std::string path = std::string(dir) + safe + ".html";
         for (int n = 2; taken_.contains(fold(path)); ++n) {
-            path = std::string(dir) + stem + "-" + std::to_string(n) + ".html";
+            path = std::string(dir) + safe + "-" + std::to_string(n) + ".html";
         }
         taken_.insert(fold(path));
         return path;

@@ -72,6 +72,35 @@ int main(int argc, char** argv) {
         ++failures;
         std::fprintf(stderr, "render_site malformed JSON: wrong result\n");
     }
+    // Phase end security review: unclosed `*` / `**` openers rescanned to the end of the
+    // paragraph (quadratic; 300k openers ran for minutes on old code, here linear).
+    std::string stars;
+    for (int i = 0; i < 300000; ++i) {
+        stars += "*a **b ";
+    }
+    auto flat = crux::doc::render_markdown(stars + "\n");
+    if (flat.error || flat.html.find("<em>") != std::string::npos ||
+        flat.html.find("<strong>") != std::string::npos) {
+        ++failures;
+        std::fprintf(stderr, "unclosed emphasis: wrong result\n");
+    }
+    // Crafted names in doc JSON never make a page path that leaves the site directory.
+    const std::string crafted =
+        R"({"modules":[{"path":"..\\..\\x","items":[{"id":"..\\..\\x::P/Q:R","kind":"struct",)"
+        R"("name":"P/Q:R"}]},{"path":"C:/evil","items":[]},{"path":"..","items":[]}]})";
+    auto hostile = crux::doc::render_site(crafted, {});
+    bool escaped = static_cast<bool>(hostile.error);
+    for (const auto& page : hostile.pages) {
+        // At most `dir/file`, the file not a dot name, no separator or drive bytes in it.
+        auto slash = page.path.find('/');
+        auto file = slash == std::string::npos ? page.path : page.path.substr(slash + 1);
+        escaped = escaped || file.empty() || file.front() == '.' ||
+                  file.find_first_of("/\\:") != std::string::npos;
+    }
+    if (escaped || hostile.pages.empty()) {
+        ++failures;
+        std::fprintf(stderr, "crafted page stems: a page path leaves the site\n");
+    }
     std::printf("%d failures, %d markdown cases\n", failures, cases);
     return failures ? 1 : 0;
 }

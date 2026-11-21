@@ -192,10 +192,14 @@ bool raw_html(std::string_view text) {
 
 // Converter.emphasis: `\*\*(?!\s)(.+?)(?<!\s)\*\*` -> strong, then
 // `(?<![\w*])\*(?![\s*])(.+?)(?<![\s*])\*(?![\w*])` -> em.
+// A closer test never looks at the opener, so once a scan from `i` finds none, no later opener
+// can close either: `no_strong` / `no_em` stop the rescans that made `*a *a *a ...` quadratic.
 std::string emphasis(std::string_view text) {
     std::string strong;
+    bool no_strong = false, no_em = false;
     for (size_t i = 0; i < text.size();) {
-        if (text.substr(i, 2) == "**" && i + 2 < text.size() && !space(text[i + 2])) {
+        if (!no_strong && text.substr(i, 2) == "**" && i + 2 < text.size() &&
+            !space(text[i + 2])) {
             size_t j = i + 3;
             while (j + 1 < text.size() &&
                    !(text[j] == '*' && text[j + 1] == '*' && !space(text[j - 1]))) {
@@ -206,6 +210,7 @@ std::string emphasis(std::string_view text) {
                 i = j + 2;
                 continue;
             }
+            no_strong = true;
         }
         strong += text[i++];
     }
@@ -216,8 +221,8 @@ std::string emphasis(std::string_view text) {
     };
     std::string out;
     for (size_t i = 0; i < s.size();) {
-        if (s[i] == '*' && (i == 0 || (!word(s[i - 1]) && s[i - 1] != '*')) && i + 1 < s.size() &&
-            !space(s[i + 1]) && s[i + 1] != '*') {
+        if (!no_em && s[i] == '*' && (i == 0 || (!word(s[i - 1]) && s[i - 1] != '*')) &&
+            i + 1 < s.size() && !space(s[i + 1]) && s[i + 1] != '*') {
             size_t j = i + 2;
             while (j < s.size() && !closes(j)) {
                 ++j;
@@ -227,6 +232,7 @@ std::string emphasis(std::string_view text) {
                 i = j + 1;
                 continue;
             }
+            no_em = true;
         }
         out += s[i++];
     }
