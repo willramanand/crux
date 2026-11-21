@@ -105,7 +105,11 @@ void run_stage(crux::Source& source) {
                 }
                 std::fprintf(stderr, "\n");
             };
-            std::fprintf(stderr, "borrow differential: sparse != dense oracle\n");
+            // Equal outcomes get here only with E9000 on both sides; named apart so the fault
+            // test (a sparse-only E9000) proves the dense side really ran.
+            std::fprintf(stderr, sparse != dense
+                                     ? "borrow differential: sparse != dense oracle\n"
+                                     : "borrow differential: both engines raise E9000\n");
             show("sparse", sparse);
             show("dense", dense);
             crash();
