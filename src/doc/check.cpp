@@ -1,0 +1,234 @@
+#include "doc/check.hpp"
+
+#include "doc/doc_comment.hpp"
+
+#include <algorithm>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace crux::doc {
+namespace {
+
+const std::set<std::string, std::less<>> known_tags{"param",   "returns", "fails", "panics",
+                                                    "example", "see",     "since", "deprecated"};
+
+bool is_version(const std::string& text) {
+    // Dotted decimal: `0.4`, `1.2.3`.
+    if (text.empty() || text.front() == '.' || text.back() == '.') {
+        return false;
+    }
+    for (size_t i = 0; i < text.size(); ++i) {
+        char c = text[i];
+        if (c == '.' ? text[i + 1] == '.' : (c < '0' || c > '9')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+struct Checker {
+    Program& program;
+    const Source& source;
+    std::vector<Diagnostic>& out;
+
+    void report(std::string code, std::string message, Span span) {
+        Diagnostic diagnostic{std::move(code), std::move(message), span, source.locate(span)};
+        out.push_back(std::move(diagnostic));
+    }
+
+    void missing(bool is_public, Span doc, Span at, const std::string& kind,
+                 const std::string& name) {
+        if (is_public && doc.end == 0) {
+            report("W0700", "missing docs on pub " + kind + " '" + name + "'", at);
+        }
+    }
+
+    // Tags every item may carry; returns false for a tag only functions take (handled by the
+    // caller), true when handled here.
+    bool common_tag(const DocTag& tag) {
+        if (!known_tags.contains(tag.name)) {
+            report("W0707", "unknown doc tag '@" + tag.name + "'", tag.span);
+            return true;
+        }
+        if (tag.name == "since") {
+            auto version = tag.text.substr(0, tag.text.find_first_of(" \t\n"));
+            if (!is_version(version)) {
+                report("W0709", "@since takes a dotted version (like 0.4)", tag.span);
+            }
+            return true;
+        }
+        return tag.name != "param" && tag.name != "returns" && tag.name != "fails";
+    }
+
+    // Non-function items: `@param` / `@returns` / `@fails` name nothing there.
+    void item(Span doc) {
+        if (doc.end == 0) {
+            return;
+        }
+        for (const auto& tag : parse_doc_comment(source.text, doc).tags) {
+            if (common_tag(tag)) {
+                continue;
+            }
+            if (tag.name == "param") {
+                report("E0702", "@param '" + tag.argument + "' on an item without parameters",
+                       tag.span);
+            } else if (tag.name == "returns") {
+                report("W0703", "@returns on an item that returns nothing", tag.span);
+            } else {
+                report("E0704", "@fails on an item without 'fails'", tag.span);
+            }
+        }
+    }
+
+    const Enumeration* error_enum(const Type& error, const std::string& module_name) const {
+        for (const auto& name : {error.name.str(), module_name + "." + error.name.str()}) {
+            if (auto found = program.enumerations->find(name);
+                found != program.enumerations->end()) {
+                return found->second;
+            }
+        }
+        return nullptr;
+    }
+
+    void function(const Function& function, const std::string& module_name) {
+        if (function.doc.end == 0) {
+            return;
+        }
+        auto comment = parse_doc_comment(source.text, function.doc);
+        const bool fallible = function.result.form == Type::Result;
+        const Type& value =
+            fallible && function.result.element ? *function.result.element : function.result;
+        const bool unit = value.form == Type::Named && value.name == "void";
+        const Enumeration* errors = fallible && function.result.error
+                                        ? error_enum(*function.result.error, module_name)
+                                        : nullptr;
+        std::set<std::string, std::less<>> params, variants;
+        size_t unnamed_fails = 0;
+        for (const auto& tag : comment.tags) {
+            if (common_tag(tag)) {
+                continue;
+            }
+            if (tag.name == "param") {
+                bool known =
+                    tag.argument != "self" &&
+                    std::any_of(function.parameters.begin(), function.parameters.end(),
+                                [&](const Parameter& p) { return p.name == tag.argument; });
+                if (!known) {
+                    report("E0702", "@param '" + tag.argument + "' names no parameter", tag.span);
+                } else if (!params.insert(tag.argument).second) {
+                    report("E0702", "@param '" + tag.argument + "' repeated", tag.span);
+                }
+            } else if (tag.name == "returns") {
+                if (unit) {
+                    report("W0703", "@returns on a function that returns nothing", tag.span);
+                }
+            } else if (!fallible) {
+                report("E0704", "@fails on a function without 'fails'", tag.span);
+            } else if (errors) {
+                bool known = std::any_of(errors->variants.begin(), errors->variants.end(),
+                                         [&](const Variant& v) { return v.name == tag.argument; });
+                if (!known) {
+                    report("E0704",
+                           "@fails '" + tag.argument + "' is not a case of '" + errors->name + "'",
+                           tag.span);
+                } else if (!variants.insert(tag.argument).second) {
+                    report("E0704", "@fails '" + tag.argument + "' repeated", tag.span);
+                }
+            } else if (++unnamed_fails > 1) {
+                // Non-enum error type: one unnamed `@fails text` (D313, D316).
+                report("E0704", "@fails repeated (the error type is not an enum: one @fails)",
+                       tag.span);
+            }
+        }
+        Span at{function.doc.start, function.doc.start + 3};
+        if (errors) {
+            for (const auto& variant : errors->variants) {
+                if (!variants.contains(variant.name)) {
+                    report("W0706", "'fails' case '" + variant.name + "' has no @fails", at);
+                }
+            }
+        } else if (fallible && unnamed_fails == 0) {
+            report("W0706", "'fails' has no @fails", at);
+        }
+    }
+
+    void unit(Unit& unit) {
+        const auto& module = unit.module;
+        for (const auto& function : module.functions) {
+            if (function.destructor_target.empty()) {
+                missing(function.public_symbol, function.doc, function.span, "fn", function.name);
+            }
+            this->function(function, module.name);
+        }
+        for (const auto& constant : module.constants) {
+            missing(constant.public_symbol, constant.doc, constant.span, "const", constant.name);
+            item(constant.doc);
+        }
+        for (const auto& alias : module.aliases) {
+            missing(alias.public_symbol, alias.doc, alias.span, "type", alias.name);
+            item(alias.doc);
+        }
+        for (const auto& global : module.globals) {
+            missing(global.public_symbol, global.doc, global.span, "global", global.name);
+            item(global.doc);
+        }
+        for (const auto& structure : module.structures) {
+            missing(structure.public_symbol, structure.doc, structure.span, "struct",
+                    structure.name);
+            item(structure.doc);
+            for (const auto& field : structure.fields) {
+                missing(structure.public_symbol && field.public_symbol, field.doc, field.span,
+                        "field", structure.name + "." + field.name);
+                item(field.doc);
+            }
+        }
+        for (const auto& enumeration : module.enumerations) {
+            missing(enumeration.public_symbol, enumeration.doc, enumeration.span, "enum",
+                    enumeration.name);
+            item(enumeration.doc);
+            for (const auto& variant : enumeration.variants) {
+                item(variant.doc); // variants: no W0700 (D317)
+                for (const auto& field : variant.fields) {
+                    item(field.doc);
+                }
+            }
+        }
+    }
+};
+
+bool inactive(const Unit& unit, Span block) {
+    return std::any_of(unit.inactive_spans.begin(), unit.inactive_spans.end(), [&](Span span) {
+        bool inside = block.start >= span.start && block.end <= span.end;
+        bool above = block.end <= span.start && span.start - block.end <= 2; // `\n` or `\r\n`
+        return inside || above;
+    });
+}
+
+} // namespace
+
+std::vector<Diagnostic> check_docs(Program& program) {
+    std::vector<Diagnostic> out;
+    if (program.units.empty()) {
+        return out;
+    }
+    const auto& package = program.units[0]->package_id;
+    for (auto& unit : program.units) {
+        if (unit->package_id != package) {
+            continue;
+        }
+        std::vector<Trivia> trivia;
+        auto tokens = lex(*unit->source, &trivia);
+        for (auto& orphan : attach_doc_comments(*unit->source, tokens, trivia, unit->module)) {
+            // A block above an item `@target` dropped is not an orphan.
+            if (!inactive(*unit, orphan.span)) {
+                out.push_back(std::move(orphan));
+            }
+        }
+        Checker{program, *unit->source, out}.unit(*unit);
+    }
+    return out;
+}
+
+} // namespace crux::doc

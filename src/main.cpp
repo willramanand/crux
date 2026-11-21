@@ -10,6 +10,7 @@
 #include "config.hpp"
 #include "crash.hpp"
 #include "crux.hpp"
+#include "doc/check.hpp"
 #include "noop.hpp"
 #include "runtime_embed.hpp"
 #include "stack.hpp"
@@ -47,7 +48,7 @@ namespace {
 const char* const host = host_target().name;
 void help() {
     std::cout << "Crux " CRUX_COMPILER_VERSION " (LLVM " CRUX_LLVM_VERSION ")\n"
-                 "  cruxc check FILE.cx [--format json]\n"
+                 "  cruxc check FILE.cx [--format json] [--doc-check]\n"
                  "  cruxc build FILE.cx [-o PATH] [--release] [--format json]\n"
                  "  cruxc run FILE.cx [--release]\n"
                  "  cruxc capabilities [--format json]\n"
@@ -276,7 +277,8 @@ void spin_for(uint64_t milliseconds) {
 
 } // namespace
 static int run_compiler(int argc, char** argv) {
-    bool json = false, release = false, trace_resources = false, emit_llvm = false;
+    bool json = false, release = false, trace_resources = false, emit_llvm = false,
+         doc_check = false;
     std::string command = argc > 1 ? argv[1] : "help", target = host;
     fs::path input, output, timings_path, module_root, source_plan_path;
     fs::path cache_root = fs::path(".crux") / "compiler";
@@ -316,6 +318,8 @@ static int run_compiler(int argc, char** argv) {
                 json = f == "json";
             } else if (arg == "--release") {
                 release = true;
+            } else if (arg == "--doc-check") {
+                doc_check = true;
             } else if (arg == "--trace-resources") {
                 trace_resources = true;
             } else if (arg == "--emit-llvm") {
@@ -382,6 +386,10 @@ static int run_compiler(int argc, char** argv) {
         }
         if (command != "check" && command != "build" && command != "run") {
             source.fail("E0901", "command '" + command + "' is not implemented; use capabilities",
+                        {0, 0});
+        }
+        if (doc_check && command != "check") {
+            source.fail("E0005", "--doc-check is a check option (cruxc check FILE --doc-check)",
                         {0, 0});
         }
         if (command == "run" && json) {
@@ -562,6 +570,19 @@ static int run_compiler(int argc, char** argv) {
                         [&] { check_borrows(program, timings.counters.borrow_work); });
         checks[active] = "passed";
         active.clear();
+        if (doc_check) {
+            // Opt-in (D309): plain checks and builds never build doc data.
+            active = "docs";
+            for (auto& d : doc::check_docs(program)) {
+                (d.code.starts_with('W') ? source.warnings : source.diagnostics)
+                    .push_back(std::move(d));
+            }
+            if (!source.diagnostics.empty()) {
+                throw Stop{};
+            }
+            checks[active] = "passed";
+            active.clear();
+        }
         if (command == "check") {
             source.report(json, checks, "check", target);
             if (!timings_path.empty()) {

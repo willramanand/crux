@@ -110,7 +110,7 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
 
 1. [x] Doc comments in the AST: parser attaches `///` block span to items (trivia pass), `doc_comment` splits body +
    tags; unit test on a fixture (fn with params/returns/fails, struct + field, module doc, orphan W0701).
-2. Checks: param / returns / fails names vs signature, unknown tag, missing docs on `pub` (W0700) behind
+2. [x] Checks: param / returns / fails names vs signature, unknown tag, missing docs on `pub` (W0700) behind
    `cruxc check --doc-check`; conformance cases for each code + manual ch. 13 index rows.
 3. `{@link}` / `@see` resolution in module scope (E0705) + `cruxc doc --format json` schema 1.0; golden JSON for
    a two-module fixture.
@@ -150,6 +150,11 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   `::` path with `.member` (stable anchors for links from other packages later).
 - D315: Tag-vs-signature mismatches that cannot mislead a reader (`@returns` on unit, missing `@fails` case)
   = warnings; ones that name something that does not exist (`@param` / `@fails` name) = errors, like E0705.
+- D316: `fails E` with a non-enum `E`: every `@fails` is unnamed text (no reliable way to tell `@fails Name
+  text` from prose); a second `@fails` = `E0704`. The "named one = E0704" rule above is not checked.
+- D317: `W0700` covers `pub` fn / struct / enum / const / type / global and `pub` fields of `pub` structs;
+  not enum variants, variant fields, destructors or the module itself (Rust `missing_docs` also flags
+  variants: revisit at the std pass, step 8).
 
 ## Implementation notes
 
@@ -172,3 +177,18 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   comment: its own block, attached to nothing -> `W0701` (it once documented the next item). Warn, not
   ignore: the writer meant it as a doc, so say it documents nothing. `///` above `import` -> `W0701`
   (imports are not documented items; module docs go above `module x;`, D307).
+
+### Step 2 (branch `m-6-doc-checks`)
+
+- `src/doc/check.{hpp,cpp}` `doc::check_docs(program)`: entry-package units only (dependencies / std not
+  checked yet), re-lexes each with trivia, `attach_doc_comments`, then tags vs signature. Runs after ownership
+  passes, only on `cruxc check --doc-check` (`--doc-check` on build / run = `E0005`); JSON `checks.docs`
+  (schema: optional key). Codes now reported: W0700 W0701 E0702 W0703 E0704 W0706 W0707 W0709 (D316, D317).
+- Warning channel: `Source::warnings` (W codes), printed after errors as `warning W07xx`, JSON severity
+  `"warning"`; status / exit code from errors only. Code letter picks the channel.
+- `@fails` enum lookup: `program.enumerations` by the error type name, then `module.Name`. `W0706` only on
+  documented functions (undocumented ones get W0700 when `pub`); span = first `///` of the block.
+- Orphan blocks above / inside items `@target` dropped (`unit.inactive_spans`) are not W0701.
+- Not yet: E0705 (step 3), W0708 (Markdown, step 5), W0710 use sites, std / `--deny-missing-docs` promotion
+  (step 8). Tests: `CompilerTests.test_doc_checks` (one case per code, in `conformance-smoke`), drift test
+  now also covers `W` codes.

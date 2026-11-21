@@ -210,7 +210,7 @@ endif()
 if(WIN32)
   target_link_libraries(crux_blake3 PUBLIC bcrypt advapi32)
 endif()
-add_library(crux_frontend STATIC src/source.cpp src/hash.cpp src/build_cache.cpp src/file_system.cpp src/process_capture.cpp src/source_plan.cpp src/ir_failure.cpp src/parser.cpp src/modules.cpp src/checker.cpp src/borrowing.cpp src/lowering/builder.cpp src/lowering/text_sink.cpp src/lowering/ir.cpp src/lowering/types.cpp src/lowering/abi.cpp src/lowering/expressions.cpp src/lowering/statements.cpp src/lowering/module.cpp src/formatter.cpp src/formatter_config.cpp src/target.cpp src/stack.cpp src/crash.cpp src/resolution.cpp src/borrow_cfg.cpp src/borrow_place.cpp src/borrow_ssa.cpp src/analysis_session.cpp src/doc/doc_comment.cpp)
+add_library(crux_frontend STATIC src/source.cpp src/hash.cpp src/build_cache.cpp src/file_system.cpp src/process_capture.cpp src/source_plan.cpp src/ir_failure.cpp src/parser.cpp src/modules.cpp src/checker.cpp src/borrowing.cpp src/lowering/builder.cpp src/lowering/text_sink.cpp src/lowering/ir.cpp src/lowering/types.cpp src/lowering/abi.cpp src/lowering/expressions.cpp src/lowering/statements.cpp src/lowering/module.cpp src/formatter.cpp src/formatter_config.cpp src/target.cpp src/stack.cpp src/crash.cpp src/resolution.cpp src/borrow_cfg.cpp src/borrow_place.cpp src/borrow_ssa.cpp src/analysis_session.cpp src/doc/doc_comment.cpp src/doc/check.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(crux_frontend PUBLIC Threads::Threads crux_blake3)
 target_include_directories(crux_frontend PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -541,7 +541,7 @@ if(BUILD_TESTING)
   # CONFIGURATIONS Fast keeps it out of a plain ctest run (conformance already covers these);
   # only `ctest -C Fast -L fast` (.githooks/pre-push) runs it.
   add_test(NAME conformance-smoke CONFIGURATIONS Fast COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-smoke-work"
-    CompilerTests.test_scalar_programs CompilerTests.test_negative_cases CompilerTests.test_runtime_checks
+    CompilerTests.test_scalar_programs CompilerTests.test_negative_cases CompilerTests.test_doc_checks CompilerTests.test_runtime_checks
     CompilerTests.test_local_module_execution CompilerTests.test_cache_invalidation
     CompilerTests.test_aggregate_copy_semantics CompilerTests.test_aggregate_branch_values
     CompilerTests.test_aggregate_ir_gate CompilerTests.test_aggregate_scratch_reuse

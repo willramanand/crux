@@ -433,13 +433,21 @@ std::string decode_text(Source& source, const Token& token) {
 void Source::report(bool json, const std::map<std::string, std::string>& checks,
                     const std::string& command, const std::string& target, std::ostream& out,
                     std::ostream& err) const {
+    // Errors first, then warnings (same shape, severity from the list).
+    std::vector<std::pair<const Diagnostic*, const char*>> all;
+    for (const auto& d : diagnostics) {
+        all.emplace_back(&d, "error");
+    }
+    for (const auto& d : warnings) {
+        all.emplace_back(&d, "warning");
+    }
     if (!json) {
-        for (const auto& d : diagnostics) {
-            auto location = d.location.value_or(locate(d.span));
+        for (const auto& [d, severity] : all) {
+            auto location = d->location.value_or(locate(d->span));
             auto [line, col] = location.start;
-            err << location.file << ':' << line << ':' << col << ": error " << d.code << ": "
-                << user_text(d.message) << '\n';
-            for (const auto& [related, message] : d.related) {
+            err << location.file << ':' << line << ':' << col << ": " << severity << ' ' << d->code
+                << ": " << user_text(d->message) << '\n';
+            for (const auto& [related, message] : d->related) {
                 err << related.file << ':' << related.start.first << ':' << related.start.second
                     << ": note: " << user_text(message) << '\n';
             }
@@ -461,13 +469,13 @@ void Source::report(bool json, const std::map<std::string, std::string>& checks,
         out << (count++ ? "," : "") << json_string(name) << ':' << json_string(status);
     }
     out << "},\"diagnostics\":[";
-    for (size_t i = 0; i < diagnostics.size(); ++i) {
-        const auto& d = diagnostics[i];
+    for (size_t i = 0; i < all.size(); ++i) {
+        const auto& d = *all[i].first;
         auto location = d.location.value_or(locate(d.span));
         auto [line, col] = location.start;
         auto [endline, endcol] = location.end;
-        out << (i ? "," : "") << "{\"code\":" << json_string(d.code)
-            << ",\"severity\":\"error\",\"message\":" << json_string(user_text(d.message))
+        out << (i ? "," : "") << "{\"code\":" << json_string(d.code) << ",\"severity\":\""
+            << all[i].second << "\",\"message\":" << json_string(user_text(d.message))
             << ",\"primary_span\":{\"file\":" << json_string(location.file)
             << ",\"start_byte\":" << d.span.start << ",\"end_byte\":" << d.span.end
             << ",\"start_line\":" << line << ",\"start_column\":" << col

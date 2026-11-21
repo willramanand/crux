@@ -43,6 +43,13 @@ declaration. Ownership checking (moves, loans) runs only when types check, so fi
 `--error-limit N` caps parser errors per file (default 32, `0` = unlimited); hitting the cap adds an `E0002`
 line saying so.
 
+## Doc checks
+
+`cruxc check FILE --doc-check` also checks `///` doc comments: tags against the signature (`@param`,
+`@returns`, `@fails`), unknown tags, and missing docs on `pub` items. Names that point at nothing are
+errors (`E0702`, `E0704`); the rest are warnings (`W07xx`), printed as `file:line:col: warning W0700: ...`
+after the errors. Warnings never change the exit code. Without the flag no doc comment is read.
+
 ## JSON
 
 `cruxc check FILE --format json` (also `build`) prints one JSON object instead (`schema_version` `"1.0"`,
@@ -118,6 +125,14 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0501` | bad constant arithmetic (overflow, constant index) | [3](03-types.md), [11](11-arrays-views.md) |
 | `E0901` | unsupported feature or target route | [12](12-targets.md) |
 | `E0902` | analysis cannot prove a pattern safe (conservative ownership limit) | [6](06-borrowing.md) |
+| `W0700` | doc check: `pub` item without a `///` doc comment | 13 |
+| `W0701` | doc check: `///` block not directly above an item (blank line, `import`, after code) | 13 |
+| `E0702` | doc check: `@param` names no parameter, or repeats one | 13 |
+| `W0703` | doc check: `@returns` on a function that returns nothing | 13 |
+| `E0704` | doc check: `@fails` names no `fails` case, repeats one, or the function has no `fails` | 13 |
+| `W0706` | doc check: a `fails` case without `@fails` | 13 |
+| `W0707` | doc check: unknown doc tag | 13 |
+| `W0709` | doc check: `@since` is not a dotted version | 13 |
 | `E9000` | file / tool error, or internal compiler error | 13 |
 | `E9001` | object generation failed | |
 | `E9002` | linking failed | |

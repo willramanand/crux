@@ -113,7 +113,7 @@ class RunnerTests(unittest.TestCase):
 
 
 class CodeIndexTests(unittest.TestCase):
-    """Drift check: every E/P diagnostic code in src/ + runtime/ is listed in the ch. 13 code index."""
+    """Drift check: every E/P/W diagnostic code in src/ + runtime/ is listed in the ch. 13 code index."""
 
     SUFFIXES = {".cpp", ".hpp", ".h", ".c", ".def", ".in"}
 
@@ -122,9 +122,9 @@ class CodeIndexTests(unittest.TestCase):
         for root in (ROOT / "src", ROOT / "runtime"):
             for path in root.rglob("*"):
                 if path.is_file() and path.suffix in self.SUFFIXES:
-                    found.update(re.findall(r"\b[EP][0-9]{4}\b", path.read_text(encoding="utf-8", errors="replace")))
+                    found.update(re.findall(r"\b[EPW][0-9]{4}\b", path.read_text(encoding="utf-8", errors="replace")))
         text = (ROOT / "docs" / "manual" / "13-diagnostics.md").read_text(encoding="utf-8")
-        indexed = set(re.findall(r"^\| `([EP][0-9]{4})`", text, re.M))
+        indexed = set(re.findall(r"^\| `([EPW][0-9]{4})`", text, re.M))
         self.assertGreater(len(found), 30)
         self.assertEqual(sorted(found - indexed), [], "code in src/ or runtime/ missing from the ch. 13 index")
 

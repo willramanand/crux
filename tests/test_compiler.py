@@ -2831,6 +2831,45 @@ fn main():i32{
         self.assertEqual(ir.count("@.panic.P0001 = "), 1)
         self.assertGreaterEqual(ir.count("ptr @.panic.P0001"), 3)
 
+    def test_doc_checks(self):
+        # crux-doc.md step 2: one case per doc code under `check --doc-check`; W = warning (exit 0),
+        # E = error (exit 1). Without the flag, doc comments cost and report nothing (D309).
+        enum = "module m;\n/// E.\npub enum E {\n/// A.\na,\n/// B.\nb,\n}\n"
+        cases = [
+            ("pub fn f() {}\nfn main() {}", "W0700"),
+            ("fn main() {}\nconst A: i32 = 1; /// trailing\n", "W0701"),
+            ("/// F.\n/// @param y none\nfn f(x: i32) {}\nfn main() {}", "E0702"),
+            ("/// F.\n/// @param x a\n/// @param x b\nfn f(x: i32) {}\nfn main() {}", "E0702"),
+            ("/// F.\n/// @returns nothing\nfn f() {}\nfn main() {}", "W0703"),
+            (enum + "/// F.\n/// @fails c none\n/// @fails a x\n/// @fails b y\nfn f() fails E { return ok(); }\nfn main() {}", "E0704"),
+            ("/// F.\n/// @fails a x\nfn f() {}\nfn main() {}", "E0704"),
+            (enum + "/// F.\n/// @fails a x\nfn f() fails E { return ok(); }\nfn main() {}", "W0706"),
+            ("/// F.\n/// @bogus x\nfn f() {}\nfn main() {}", "W0707"),
+            ("/// F.\n/// @since soon\nfn f() {}\nfn main() {}", "W0709"),
+        ]
+        for text, code in cases:
+            with self.subTest(code=code, text=text):
+                source = self.fixture(text if text.startswith("module") else "module m;\n" + text)
+                result = self.invoke("check", source, "--format", "json", "--doc-check")
+                data = self.envelope(result)
+                found = {d["code"]: d["severity"] for d in data["diagnostics"]}
+                self.assertEqual(sorted(found), [code], data)
+                self.assertEqual(found[code], "warning" if code[0] == "W" else "error")
+                self.assertEqual(result.returncode, 0 if code[0] == "W" else 1)
+                self.assertEqual(data["checks"]["docs"], "passed" if code[0] == "W" else "failed")
+                plain = self.envelope(self.invoke("check", source, "--format", "json"))
+                self.assertEqual(plain["diagnostics"], [])
+                self.assertNotIn("docs", plain["checks"])
+        clean = self.fixture(enum + "/// F.\n/// @param x in\n/// @returns out\n/// @fails a x\n"
+                             "/// @fails b y\n/// @since 0.4\npub fn f(x: i32): i32 fails E { return ok(x); }\n"
+                             "fn main() {}")
+        data = self.envelope(self.invoke("check", clean, "--format", "json", "--doc-check"))
+        self.assertEqual(data["diagnostics"], [])
+        human = self.invoke("check", self.fixture("module m;\npub fn f() {}\nfn main() {}"), "--doc-check")
+        self.assertEqual(human.returncode, 0)
+        self.assertIn(": warning W0700: missing docs on pub fn 'f'", human.stderr)
+        self.assertEqual(self.invoke("build", clean, "--doc-check").returncode, 1)
+
     def test_negative_cases(self):
         cases = [
             ("fn main(){let x:u8=256;}", "E0501"),

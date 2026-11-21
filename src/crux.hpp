@@ -70,6 +70,9 @@ struct Source {
     std::vector<uint32_t> line_starts = {};
     size_t indexed_size = 0;
     void index_lines();
+    // Warnings (`W` codes, e.g. `cruxc check --doc-check`): reported after the errors with
+    // severity "warning"; they never change the status or exit code.
+    std::vector<Diagnostic> warnings = {};
 };
 // Value of an environment variable, or nullopt when unset; throws if it cannot be inspected.
 std::optional<std::string> environment_value(const char* name);
