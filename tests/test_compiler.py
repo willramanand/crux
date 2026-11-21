@@ -4092,7 +4092,14 @@ fn main():i32{
             " { return s.bytes(); } fn main() {}": "E0204",
             # D430: only an immutable `let` keeps the literal origin; a `var` view borrows itself
             "fn f(p: &i32): Slice<u8> { var v = \"abc\"; return v.bytes(); } fn main() {}": "E0204",
+            # a shadowing `let` gets a fresh symbol: the param-bound view loses the static origin
+            "import std::string::StringView; fn f(s: StringView, p: &i32): Slice<u8>"
+            " { let v = \"abc\"; if (true) { let v = s; return v.bytes(); } return v.bytes(); }"
+            " fn main() {}": "E0204",
         }
+        # reassigning the literal-bound `let` is refused before the borrow checker sees it
+        self.reject("module s; fn f(p: &i32): Slice<u8> { let v = \"abc\"; v = \"de\";"
+                    " return v.bytes(); } fn main() {}", "E0104")
         # a non-place view (call result) is refused: bind the view first
         computed = ("module s; import std::string::StringView; fn g(): StringView"
                     " { return \"a\"; } fn main() { let b = g().bytes(); }")

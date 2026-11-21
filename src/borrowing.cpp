@@ -4473,6 +4473,12 @@ class BorrowChecker {
             if (!state.reachable()) {
                 return;
             }
+            // D430, filled lazily as bindings are stepped: sound because (1) the set only grows,
+            // so a later step never loses an origin an earlier step relied on; (2) symbol ids are
+            // fresh per body, so a shadowing `let v` gets a new id and never inherits the entry;
+            // (3) an immutable binding is never reassigned (the checker rejects `v = ...` and
+            // `&mut v`), so the literal stays its only value. A use is only stepped after its
+            // binding, so no use sees a missing entry it needed.
             if (!st.mutable_binding && st.expr->kind == Expr::Integer &&
                 st.expr->literal == Expr::Literal::Text && st.symbol >= 0) {
                 literal_views.insert(st.symbol);
