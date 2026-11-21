@@ -1386,3 +1386,21 @@ ctest 0 E9000, DENSE=1 forward-work 0 diffs, SPARSE 8n chain / depth / nloops3 <
 - CROSSCHECK cost (sp6j2 debt): scale probes (`scaling_units`) and test_reference_analysis_limits
   run with `SHIPPED_ENGINE` (oracle off: many_returns took > 60 s under the oracle), hang guards
   x 3 (`ORACLE_FACTOR`) under CROSSCHECK; under CROSSCHECK both now pass (7.7 s / 8.4 s).
+
+### sp7 slice 1 (branch `r4ap-sp7`; debt nit + D427 audit + D428 cause; meter / budget = slice 2)
+
+- D429 (D427 audit): the static root was keyed on the StringView TYPE -> now on literal origin
+  (Calls D429); test_string_view_static_provenance adds a parameter view and a returned bound view
+  (both E0204; both accepted on the slice-0 binary).
+- D428 cause (`CRUX_INTERNAL_LIVENESS_WORK=1`, fast probes, units at 15 / 30 / 60 / 120):
+  - nloops2: total 3763 / 7674 / 16295 / 36355; `dovetail_cut_units` 204 / 549 / 2039 / 7778
+    (x4 per doubling = quadratic); total minus cut = 3559 / 7125 / 14256 / 28577 (x2.00 exact).
+    Cause = the access query (`access` -> dovetail of `active_h` loop vs `active_c`): each
+    conflict-candidate access at loop depth k pays O(k) on both sides (H walks every live loan
+    minus permits, C walks holders) while only one loan overlaps the place (`place_index` counts,
+    holds no ids). Fix (slice 2): per-node loan ids in `PlaceIndex` so H iterates only loans
+    overlapping the place (O(overlap), not O(live)); re-record perf-gate borrow_work Win + Linux.
+  - chain: runs 6 / steps linear, dovetail 0; `pools` (hash-cons nodes) 462 / 1147 / 2435 / 5640
+    tracks units (2754 / 5451 / 11482 / 26554) -> superlinear part = hash-cons growth of the
+    reverse-chain ref sets; per-site meter (slice 2) splits it before a fix.
+  - nloops3: linear (x2 1.97 / 1.99 / 2.00), u/B 7.06 > k 7 = constant -> F / k recalibration.
