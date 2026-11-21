@@ -3806,13 +3806,14 @@ void check_borrows(Program& program, uint64_t& work, bool root_only, BorrowFacts
     // R3d.5 (D260): the facts sink for this check; one fact per site after the fixpoints.
     struct Sink {
         BorrowFacts* facts;
-        explicit Sink(BorrowFacts* to) : facts(to) {
+        BorrowFacts* outer; // a check nested in another one (or a test) gets its sink back
+        explicit Sink(BorrowFacts* to) : facts(to), outer(borrow_facts_sink()) {
             borrow_facts_sink() = to;
         }
         Sink(const Sink&) = delete;
         Sink& operator=(const Sink&) = delete;
         ~Sink() {
-            borrow_facts_sink() = nullptr;
+            borrow_facts_sink() = outer;
             if (facts) {
                 dedupe_borrow_facts(*facts);
             }

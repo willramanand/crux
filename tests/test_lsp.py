@@ -3254,6 +3254,21 @@ class LspTests(unittest.TestCase):
         self.assertIsNone(self.hover_at(client,main,text,'new geo::Pair here'))
         self.assertEqual(client.stop(),0)
 
+    def test_systems_hover_new_right_after_a_token(self):
+        # Review carry (R3d.5): the first character of `new` hovers when `new` directly follows
+        # another token (`take(new ...`); the `(` token ends where `new` starts.
+        text=('module main;\n\nstruct Counter {\n    value: i32;\n}\n\n'
+              'fn take(c: own Counter): i32 {\n    return c.value;\n}\n\n'
+              'fn main(): i32 {\n    return take(new Counter { value: 1 });\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client(options={'crux':{'target':'windows-x64'}})
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        for inside in (0,1,2):
+            site=self.hover_at(client,main,text,'new Counter {',inside=inside)
+            self.assertEqual(site['contents']['value'],'allocates own Counter (4 bytes)')
+        self.assertEqual(client.stop(),0)
+
     # ----- auto-import completion (R3c.6, D254) -----
     def test_completion_auto_imports_pub_symbols(self):
         app,library,files=self.packages()

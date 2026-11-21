@@ -75,10 +75,15 @@ std::optional<SymbolReference> Server::resolve_at(Analysis& analysis, size_t off
 std::optional<std::pair<Span, std::string>> Server::new_site(Analysis& analysis, size_t offset) {
     // Parser tokens, not a text scan: `new` inside a comment or string is no allocation.
     const auto& tokens = analysis.layout.tokens;
+    // The token holding the offset; a token ending exactly there (`take(` before `new`) is only
+    // the neighbour, so it counts when no token starts at or after the offset.
     auto at = std::partition_point(tokens.begin(), tokens.end(),
-                                   [&](const Token& token) { return token.span.end < offset; });
+                                   [&](const Token& token) { return token.span.end <= offset; });
+    if ((at == tokens.end() || at->span.start > offset) && at != tokens.begin()) {
+        --at;
+    }
     if (at == tokens.end() || at->kind != Token::Word || at->text != "new" ||
-        at->span.start > offset) {
+        at->span.start > offset || at->span.end < offset) {
         return std::nullopt;
     }
     const auto start = at->span.start, end = at->span.end;
