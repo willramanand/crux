@@ -102,6 +102,8 @@ Usage (Windows: run from a VS x64 environment or pass --include / --lib for clan
   (scripts/perf_gate.py tests slow the candidate with CRUX_INTERNAL_SLOW_LLVM_IR_MS).
   --crux-arg / --baseline-crux-arg ARG (repeatable) append `crux build` arguments to one side only
   (perf_gate.py --timed passes `-j 1` to each side that has parallel_codegen: D38's serial CPU gate).
+  --debug BASE,CANDIDATE (H1.4): shorthand for --baseline-crux-arg=--debug=BASE --crux-arg=--debug=CANDIDATE,
+  baseline binary = --crux unless --baseline-crux is given (e.g. `--debug none,full --clock cpu`).
   --clock cpu (D194, D195): the verdict is on CPU time, paired with a LIVE baseline (--baseline-crux, or
   --baseline-version alone = the binary built from the index commit); no --baseline-cache (rows from another
   window never pair), no --budgets (a wall claim). --max-cpu-ratio R [--cpu-floor-ms 5] with --check: exit 1
@@ -1558,6 +1560,9 @@ def main(argv=None):
                              "(repeatable, e.g. --crux-arg=-j --crux-arg=1)")
     parser.add_argument("--baseline-crux-arg", action="append", default=[], metavar="ARG",
                         help="extra `crux build` argument for --baseline-crux builds only (repeatable)")
+    parser.add_argument("--debug", metavar="BASE,CANDIDATE",
+                        help="H1.4 debug A/B: baseline side builds with --debug=BASE, crux side with "
+                             "--debug=CANDIDATE (none|lines|full); --baseline-crux defaults to --crux")
     parser.add_argument("--work", type=Path, required=True, help="scratch directory (projects, build dirs)")
     parser.add_argument("--out", type=Path, help="result JSON (default benchmarks/performance/<date>/...)")
     parser.add_argument("--label", default="baseline")
@@ -1644,6 +1649,14 @@ def main(argv=None):
         args.jobs = process_cpus()
     elif args.jobs < 1:
         parser.error("--jobs must be >= 1")
+    if args.debug is not None:
+        levels = args.debug.split(",")
+        if len(levels) != 2 or any(level not in ("none", "lines", "full") for level in levels):
+            parser.error("--debug needs BASE,CANDIDATE levels from none|lines|full (e.g. none,full)")
+        # H1.4: the same binary on both sides unless a baseline is named; one level per side.
+        args.baseline_crux = args.baseline_crux or args.crux
+        args.baseline_crux_arg.append(f"--debug={levels[0]}")
+        args.crux_arg.append(f"--debug={levels[1]}")
     explicit_cache = args.baseline_cache is not None
     if args.baseline_version and args.baseline_cache is None:
         args.baseline_cache = bench_baselines.DEFAULT_INDEX

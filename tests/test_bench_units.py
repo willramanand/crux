@@ -512,6 +512,14 @@ class CruxEnvTests(unittest.TestCase):
         self.assertEqual(candidate.describe()["extra_args"], ["-j", "1"])
         self.assertNotIn("extra_args", baseline.describe())
 
+    def test_debug_ab_levels_validated(self):
+        # H1.4: --debug BASE,CANDIDATE needs two known levels.
+        for bad in ("full", "none,verbose", "none,full,lines", ""):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                bench.main(["--crux", "x", "--work", tempfile.gettempdir(), "--debug", bad])
+            self.assertIn("--debug needs BASE,CANDIDATE", err.getvalue())
+
     def test_crux_env_needs_name_and_value(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             bench.main(["--crux", "x", "--work", tempfile.gettempdir(), "--crux-env", "NOVALUE"])
