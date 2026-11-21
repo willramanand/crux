@@ -3915,6 +3915,13 @@ fn main():i32{
             "text after opening": ('let s = """ x\n    """; }', "starts on the line after"),
             "text before closing": ('let s = """\n    a"""; }', "start their own line"),
             "indentation": ('let s = """\n  a\n    """; }', "closing line's indentation"),
+            # Slice 1 review carry: a lone CR as the opening line break slipped through as a
+            # newline (D561 says any lone CR is an error).
+            "lone CR first break": ('let s = """\r    a\n    """; }', "lone CR"),
+            "lone CR in content": ('let s = """\n    a\rb\n    """; }', "lone CR"),
+            "no content line": ('let s = """\n    """; }', "at least one content line"),
+            "blank line other whitespace": ('let s = """\n    a\n\t\n    """; }',
+                                            "closing line's indentation"),
         }
         for name, (body, message) in cases.items():
             with self.subTest(case=name):

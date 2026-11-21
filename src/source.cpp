@@ -407,6 +407,12 @@ static std::string decode_raw(Source& source, const Token& token) {
         fail(quotes, quotes + first_break,
              "a multi-line raw text literal starts on the line after its opening quotes");
     }
+    // D561: a lone CR anywhere in a multi-line raw literal is an error (CRLF reads as LF).
+    for (size_t at = body.find('\r'); at != std::string_view::npos; at = body.find('\r', at + 1)) {
+        if (body.compare(at, 2, "\r\n") != 0) {
+            fail(quotes + at, quotes + at + 1, "a multi-line raw text literal holds a lone CR");
+        }
+    }
     // Split into lines (LF or CRLF), each with its offset in `text`.
     std::vector<std::pair<size_t, std::string_view>> lines;
     for (size_t at = first_break; at < body.size();) {
@@ -414,9 +420,6 @@ static std::string decode_raw(Source& source, const Token& token) {
         size_t end = body.find_first_of("\r\n", at);
         if (end == std::string_view::npos) {
             end = body.size();
-        }
-        if (end < body.size() && body[end] == '\r' && body.compare(end, 2, "\r\n") != 0) {
-            fail(quotes + end, quotes + end + 1, "a raw text literal line ends with a lone CR");
         }
         lines.push_back({quotes + at, body.substr(at, end - at)});
         at = end;
@@ -428,6 +431,10 @@ static std::string decode_raw(Source& source, const Token& token) {
     if (indent.find_first_not_of(" \t") != std::string_view::npos) {
         fail(closing_at, closing_at + indent.size(),
              "the closing quotes of a multi-line raw text literal start their own line");
+    }
+    if (lines.size() < 2) {
+        // C# rejects `"""` + newline + `"""` too: a multi-line literal needs a content line.
+        fail(0, text.size(), "a multi-line raw text literal needs at least one content line");
     }
     std::string result;
     for (size_t i = 0; i + 1 < lines.size(); ++i) {
