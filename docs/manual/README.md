@@ -31,3 +31,60 @@ Design + authoring rules: `docs/architecture/manual.md`. Chapters land in ROADMA
 - A block is a whole file. Show only syntax `cruxc` accepts today; planned features get one "Not yet" line
   that points at the ROADMAP phase.
 - Change a chapter in the same commit as the feature it describes.
+- `expect-output` works in the runner but no chapter uses it until a print / stdout builtin exists (the runtime
+  writes only stderr today); until then chapters use `expect-exit`, `expect-error` and `expect-panic`.
+- Multi-file example: consecutive blocks with `file=path/x.cx` form one module tree; the last one is the entry
+  file and carries the mode.
+
+## Live examples
+
+These blocks are run by `manual-doctest`, so they double as a check of the runner against the real compiler.
+
+A program that only has to type-check (`crux`, `crux compile`):
+
+```crux
+module manual::check;
+
+fn double(value: i32): i32 {
+    return value * 2;
+}
+
+fn main(): i32 {
+    return double(21);
+}
+```
+
+`main(): i32` is the process exit code today, so `run expect-exit=N` is the output check:
+
+```crux run expect-exit=42
+module manual::exit;
+
+fn main(): i32 {
+    return 42;
+}
+```
+
+A rejected program names its diagnostic code, never its message:
+
+```crux expect-error=E0102
+module manual::mismatch;
+
+fn main(): i32 {
+    let flag: i32 = true;
+    return flag;
+}
+```
+
+A runtime trap names its category:
+
+```crux run expect-panic="integer overflow"
+module manual::overflow;
+
+fn increment(value: u8): u8 {
+    return value + 1;
+}
+
+fn main() {
+    let value = increment(255);
+}
+```

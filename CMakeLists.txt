@@ -395,6 +395,13 @@ if(BUILD_TESTING)
   add_custom_target(quality COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_cpp.py" --build-dir "${CMAKE_CURRENT_BINARY_DIR}"
     DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp" VERBATIM)
   add_test(NAME conformance COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-work")
+  # Programmer's manual doc-tests (docs/architecture/manual.md): every ```crux block in docs/manual/*.md is
+  # checked / run with this build tree's cruxc, so a chapter that drifts from the compiler fails here. The
+  # self-test shows the runner reports a drifted block (fixtures in tests/manual_fixtures).
+  add_test(NAME manual-doctest COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_manual.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-manual-work")
+  set_tests_properties(manual-doctest PROPERTIES LABELS fast)
+  add_test(NAME manual-doctest-selftest COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_manual_selftest.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-manual-selftest-work")
+  set_tests_properties(manual-doctest-selftest PROPERTIES LABELS fast)
   # The suite again with every IR build also lowered through the LlvmSink and compared with the
   # TextSink text (fast-builds P1b 10b, D22): a disagreement fails the build with E9000. Full, not
   # fast; a standing gate after the in-process switch too.

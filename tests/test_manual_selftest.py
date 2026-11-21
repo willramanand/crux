@@ -1,0 +1,89 @@
+"""Runner self-test for tests/test_manual.py (manual.md "Doc-test harness", fail-on-old).
+Fixtures: tests/manual_fixtures/{pass,drift,output}. The pass / drift cases use the real cruxc; expect-output
+uses a stub compiler because cruxc has no stdout channel yet (the runtime writes only stderr).
+Usage: test_manual_selftest.py CRUXC WORK_DIR [unittest args]"""
+import io
+import contextlib
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+import test_manual as manual  # noqa: E402
+
+FIXTURES = ROOT / "tests" / "manual_fixtures"
+CRUXC = ""
+WORK = Path()
+
+STUB = """import sys
+if sys.argv[1] == "run":
+    sys.stdout.write("hello\\nworld\\n")
+"""
+
+
+def run_real(docs: Path, sub: str):
+    return manual.run_docs(docs, [CRUXC], WORK / sub)
+
+
+class RunnerTests(unittest.TestCase):
+    def test_every_attribute_passes(self):
+        report = run_real(FIXTURES / "pass", "pass")
+        self.assertEqual(report.failures, [])
+        self.assertEqual((report.blocks, report.passed, report.ignored), (9, 8, 1))
+
+    def test_drifted_blocks_fail(self):
+        report = run_real(FIXTURES / "drift", "drift")
+        lines = sorted(failure.split(": ")[0] for failure in report.failures)
+        self.assertEqual(lines, ["drift.md:11", "drift.md:20", "drift.md:28", "drift.md:3", "drift.md:40",
+                                 "drift.md:49"])
+        self.assertEqual(report.passed, 0)
+
+    def test_exit_code_follows_failures(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(manual.main(["x", CRUXC, str(WORK / "cli-pass"), "--docs", str(FIXTURES / "pass")]), 0)
+            self.assertEqual(manual.main(["x", CRUXC, str(WORK / "cli-drift"), "--docs", str(FIXTURES / "drift")]),
+                             1)
+
+    def test_edited_expectation_fails(self):
+        """fail-on-old: the passing fixture with one expectation edited must be reported."""
+        with tempfile.TemporaryDirectory(dir=WORK.parent) as raw:
+            docs = Path(raw)
+            text = (FIXTURES / "pass" / "pass.md").read_text(encoding="utf-8")
+            self.assertIn("expect-exit=42\nmodule fixture::exit", text)
+            (docs / "edited.md").write_text(text.replace("expect-exit=42\nmodule fixture::exit",
+                                                         "expect-exit=41\nmodule fixture::exit"),
+                                            encoding="utf-8", newline="\n")
+            report = run_real(docs, "edited")
+        self.assertEqual(len(report.failures), 1)
+        self.assertTrue(report.failures[0].startswith("edited.md:"), report.failures)
+        self.assertIn("expected exit 41, got 42", report.failures[0])
+
+    def test_expect_output_against_stub(self):
+        WORK.mkdir(parents=True, exist_ok=True)
+        stub = WORK / "stub_cruxc.py"
+        stub.write_text(STUB, encoding="utf-8")
+        report = manual.run_docs(FIXTURES / "output", [sys.executable, "-I", str(stub)], WORK / "output")
+        self.assertEqual(report.passed, 1)
+        self.assertEqual(len(report.failures), 1)
+        self.assertIn("stdout mismatch", report.failures[0])
+
+    def test_runner_errors(self):
+        with tempfile.TemporaryDirectory(dir=WORK.parent) as raw:
+            docs = Path(raw)
+            (docs / "bad.md").write_text(
+                "# t\n\n```output\norphan\n```\n\n```crux run expect-output\nmodule a;\n```\n\n"
+                "```crux expect-error=E0102 run\nmodule a;\n```\n\n```crux file=../x.cx\nmodule a;\n```\n\n"
+                "```crux\nunterminated\n", encoding="utf-8", newline="\n")
+            report = run_real(docs, "errors")
+        text = "\n".join(report.failures)
+        for needle in ("without a preceding expect-output", "has no ```output block", "cannot combine",
+                       "bad file= path", "unterminated code fence"):
+            self.assertIn(needle, text)
+
+
+if __name__ == "__main__":
+    CRUXC, WORK = sys.argv[1], Path(sys.argv[2])
+    WORK.mkdir(parents=True, exist_ok=True)
+    unittest.main(argv=[sys.argv[0], *sys.argv[3:]])

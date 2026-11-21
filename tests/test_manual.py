@@ -1,0 +1,284 @@
+"""Manual doc-test runner (docs/architecture/manual.md "Doc-test harness", D300-D302, D305).
+
+Every ```crux fenced block in docs/manual/*.md is a test; the fence info string carries the mode:
+  crux | crux compile            cruxc check: exit 0, no diagnostics
+  crux run                       cruxc run: exit 0
+  crux run expect-exit=N         cruxc run: exit N
+  crux run expect-output         cruxc run: stdout == the next ```output block (exit 0)
+  crux expect-error=CODE         cruxc check --format json: non-zero exit, CODE among diagnostics
+  crux run expect-panic="TEXT"   cruxc run: non-zero exit, stderr has ": TEXT"
+  crux ignore                    not run, counted
+  file=PATH                      multi-file group: consecutive blocks with file= form one --module-root tree;
+                                 the last block of the group is the entry file and carries the mode
+Usage: test_manual.py CRUXC WORK_DIR [--docs DIR]   (exit 1 on any failure; WORK_DIR is wiped first)
+"""
+from __future__ import annotations
+
+import json
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+
+ROOT = Path(__file__).resolve().parents[1]
+TIMEOUT = 60
+FENCE = re.compile(r"^(`{3,})\s*(.*?)\s*$")
+RUN_ATTRS = ("expect-exit", "expect-output", "expect-panic")
+
+
+@dataclass
+class Block:
+    chapter: str
+    line: int
+    attrs: dict[str, str | None]
+    code: str
+    expected_output: str | None = None
+
+
+@dataclass
+class Report:
+    blocks: int = 0
+    passed: int = 0
+    ignored: int = 0
+    failures: list[str] = field(default_factory=list)
+
+    def summary(self) -> str:
+        return (f"{self.blocks} blocks, {self.passed} pass, {len(self.failures)} fail, "
+                f"{self.ignored} ignored")
+
+
+def parse_attrs(info: str) -> dict[str, str | None]:
+    """Tokens after the leading `crux`; `key=value` (shell-style quotes) or bare flag. Unknown = ValueError."""
+    attrs: dict[str, str | None] = {}
+    for token in shlex.split(info):
+        key, sep, value = token.partition("=")
+        if key not in ("compile", "run", "ignore", "expect-output", "expect-exit", "expect-error", "expect-panic",
+                       "file"):
+            raise ValueError(f"unknown attribute {key!r}")
+        needs = key in ("expect-exit", "expect-error", "expect-panic", "file")
+        if needs and not sep:
+            raise ValueError(f"attribute {key} needs =VALUE")
+        if not needs and sep:
+            raise ValueError(f"attribute {key} takes no value")
+        if key in attrs:
+            raise ValueError(f"duplicate attribute {key}")
+        attrs[key] = value if sep else None
+    return attrs
+
+
+def parse_chapter(path: Path) -> tuple[list[Block], list[str]]:
+    """Fenced blocks of one chapter (line by line, no Markdown library) + runner errors."""
+    blocks: list[Block] = []
+    errors: list[str] = []
+    pending_output: Block | None = None  # a crux block still waiting for its ```output block
+    lines = path.read_text(encoding="utf-8").splitlines()
+    i = 0
+    name = path.name
+    while i < len(lines):
+        match = FENCE.match(lines[i])
+        if not match:
+            i += 1
+            continue
+        ticks, info = match.group(1), match.group(2)
+        start = i + 1  # 1-based line of the opening fence
+        body: list[str] = []
+        i += 1
+        while i < len(lines) and not re.fullmatch(r"`{%d,}\s*" % len(ticks), lines[i]):
+            body.append(lines[i])
+            i += 1
+        if i >= len(lines):
+            errors.append(f"{name}:{start}: runner: unterminated code fence")
+        i += 1
+        words = info.split(None, 1)
+        lang = words[0] if words else ""
+        if lang == "crux":
+            if pending_output is not None:
+                errors.append(f"{name}:{pending_output.line}: runner: expect-output block has no ```output block")
+                pending_output = None
+            try:
+                attrs = parse_attrs(words[1] if len(words) > 1 else "")
+            except ValueError as error:
+                errors.append(f"{name}:{start}: runner: {error}")
+                continue
+            block = Block(name, start, attrs, "\n".join(body) + "\n")
+            blocks.append(block)
+            if "expect-output" in attrs:
+                pending_output = block
+        elif lang == "output":
+            if pending_output is None:
+                errors.append(f"{name}:{start}: runner: ```output block without a preceding expect-output block")
+            else:
+                pending_output.expected_output = "\n".join(body)
+                pending_output = None
+        elif pending_output is not None and lang:
+            pass  # other fences between a block and its output are tolerated
+    if pending_output is not None:
+        errors.append(f"{name}:{pending_output.line}: runner: expect-output block has no ```output block")
+    return blocks, errors
+
+
+def mode_of(attrs: dict[str, str | None]) -> str:
+    """check | error | run | ignore; ValueError on a contradictory attribute set."""
+    if "ignore" in attrs:
+        return "ignore"
+    if "expect-error" in attrs:
+        if "run" in attrs or any(k in attrs for k in RUN_ATTRS):
+            raise ValueError("expect-error cannot combine with run / expect-exit / expect-output / expect-panic")
+        return "error"
+    if "run" in attrs or any(k in attrs for k in RUN_ATTRS):
+        if sum(k in attrs for k in RUN_ATTRS) > 1:
+            raise ValueError("at most one of expect-exit / expect-output / expect-panic")
+        return "run"
+    return "check"
+
+
+def safe_relative(text: str) -> str | None:
+    path = PurePosixPath(text.replace("\\", "/"))
+    if path.is_absolute() or ".." in path.parts or not path.parts or ":" in text:
+        return None
+    return str(path)
+
+
+def invoke(cruxc: list[str], args: list[str], cwd: Path) -> subprocess.CompletedProcess:
+    return subprocess.run([*cruxc, *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=TIMEOUT)
+
+
+def check_block(cruxc: list[str], mode: str, block: Block, entry: str, extra: list[str], cwd: Path,
+                cache: Path) -> str | None:
+    """None = pass, else a failure reason. `block` carries the mode attrs."""
+    attrs = block.attrs
+    common = [entry, "--cache-root", str(cache), *extra]
+    try:
+        if mode in ("check", "error"):
+            result = invoke(cruxc, ["check", *common, "--format", "json"], cwd)
+            try:
+                document = json.loads(result.stdout)
+                codes = [d.get("code") for d in document.get("diagnostics", [])]
+            except (json.JSONDecodeError, AttributeError):
+                return f"check printed no JSON (exit {result.returncode}): {result.stderr.strip()[:200]}"
+            if mode == "check":
+                if result.returncode != 0 or codes:
+                    return f"expected clean check, got exit {result.returncode} diagnostics {codes}"
+                return None
+            want = attrs["expect-error"]
+            if result.returncode == 0:
+                return f"expected error {want}, check passed"
+            if want not in codes:
+                return f"expected error {want}, got diagnostics {codes}"
+            return None
+        result = invoke(cruxc, ["run", *common], cwd)
+    except subprocess.TimeoutExpired:
+        return f"timed out after {TIMEOUT}s"
+    except OSError as error:
+        return f"cannot run compiler: {error}"
+    if "expect-panic" in attrs:
+        want = attrs["expect-panic"]
+        if result.returncode == 0:
+            return f"expected panic {want!r}, exit 0"
+        if f": {want}" not in result.stderr:
+            return f"expected panic {want!r}, stderr: {result.stderr.strip()[:200]!r}"
+        return None
+    if "expect-exit" in attrs:
+        try:
+            want_exit = int(attrs["expect-exit"] or "")
+        except ValueError:
+            return f"expect-exit={attrs['expect-exit']!r} is not an integer"
+        if result.returncode != want_exit:
+            return f"expected exit {want_exit}, got {result.returncode}: {result.stderr.strip()[:200]!r}"
+        return None
+    if result.returncode != 0:
+        return f"expected exit 0, got {result.returncode}: {result.stderr.strip()[:200]!r}"
+    if "expect-output" in attrs:
+        actual = result.stdout.replace("\r\n", "\n").rstrip("\n")
+        expected = (block.expected_output or "").replace("\r\n", "\n").rstrip("\n")
+        if actual != expected:
+            return f"stdout mismatch: expected {expected!r}, got {actual!r}"
+    return None
+
+
+def run_docs(docs: Path, cruxc: list[str], work: Path) -> Report:
+    report = Report()
+    shutil.rmtree(work, ignore_errors=True)
+    cache = work / "cache"
+    cache.mkdir(parents=True)
+    for chapter in sorted(docs.glob("*.md")):
+        blocks, errors = parse_chapter(chapter)
+        report.failures.extend(errors)
+        report.blocks += len(blocks)
+        index = 0
+        while index < len(blocks):
+            # a group = maximal run of consecutive blocks carrying file=; otherwise a single block
+            end = index + 1
+            if "file" in blocks[index].attrs:
+                while end < len(blocks) and "file" in blocks[end].attrs:
+                    end += 1
+            group = blocks[index:end]
+            index = end
+            reason = run_group(group, cruxc, work, cache, report)
+            if reason:
+                last = group[-1]
+                report.failures.append(f"{last.chapter}:{last.line}: {describe(last)}: FAIL {reason}")
+            elif "ignore" not in group[-1].attrs:
+                report.passed += len(group)
+    return report
+
+
+def describe(block: Block) -> str:
+    return " ".join(f"{k}={v}" if v is not None else k for k, v in block.attrs.items()) or "compile"
+
+
+def run_group(group: list[Block], cruxc: list[str], work: Path, cache: Path, report: Report) -> str | None:
+    last = group[-1]
+    multi = "file" in last.attrs
+    try:
+        mode = mode_of(last.attrs)
+        for block in group[:-1]:
+            if any(k not in ("file", "compile") for k in block.attrs):
+                raise ValueError("only the last block of a file= group carries a mode")
+    except ValueError as error:
+        return str(error)
+    if mode == "ignore":
+        report.ignored += len(group)
+        return None
+    chapter_dir = work / Path(last.chapter).stem / str(last.line)
+    chapter_dir.mkdir(parents=True, exist_ok=True)
+    entry = "main.cx"
+    extra: list[str] = []
+    for block in group:
+        name = "main.cx"
+        if multi:
+            name = safe_relative(block.attrs["file"] or "")
+            if name is None:
+                return f"bad file= path {block.attrs['file']!r}"
+        target = chapter_dir / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(block.code, encoding="utf-8", newline="\n")
+        entry = name
+    if multi:
+        extra = ["--module-root", str(chapter_dir)]
+    return check_block(cruxc, mode, last, str(chapter_dir / entry), extra, chapter_dir, cache)
+
+
+def main(argv: list[str]) -> int:
+    args = list(argv[1:])
+    docs = ROOT / "docs" / "manual"
+    if "--docs" in args:
+        position = args.index("--docs")
+        docs = Path(args[position + 1])
+        del args[position:position + 2]
+    if len(args) != 2:
+        print(__doc__, file=sys.stderr)
+        return 2
+    report = run_docs(docs, [args[0]], Path(args[1]))
+    for failure in report.failures:
+        print(failure)
+    print(report.summary())
+    return 1 if report.failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
