@@ -88,6 +88,7 @@ struct Document {
     // next full/delta request. One per document; an id the client sends is only compared.
     std::string tokens_id;
     std::vector<uint32_t> tokens;
+    int64_t tokens_cut_noted = -1; // the version whose token cut was announced (D368)
     bool stale = true;
     std::optional<int64_t> published;
     // Scheduling (D212). `generation` counts invalidations, so a finished analysis knows whether

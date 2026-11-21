@@ -171,10 +171,14 @@ std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, s
         previous_end = token.end;
         ++kept;
     }
+    // D368: every cut counts, but the notice shows once per document version (full, delta and
+    // range requests come per keystroke / scroll).
     if (truncated) {
         ++stats.truncated_responses;
-        show_message(2, "Crux semantic tokens cut at " + std::to_string(semantic_token_cap) +
-                            " tokens for " + document.uri);
+        if (std::exchange(document.tokens_cut_noted, document.version) != document.version) {
+            show_message(2, "Crux semantic tokens cut at " + std::to_string(semantic_token_cap) +
+                                " tokens for " + document.uri);
+        }
     }
     return data;
 }

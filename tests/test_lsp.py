@@ -3404,6 +3404,11 @@ class LspTests(unittest.TestCase):
         tail={'start':{'line':last_line+10,'character':0},'end':{'line':last_line+20,'character':0}}
         ranged=client.result('textDocument/semanticTokens/range',{'textDocument':{'uri':uri(main)},'range':tail})
         self.assertGreater(len(ranged['data']),0)
+        # D368: a repeated cut of the same version counts but announces nothing new.
+        client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(main)}})
+        self.assertEqual(client.result('crux/stats',{})['truncated_responses'],2)
+        notices=[m for m in client.seen if m.get('method')=='window/showMessage']
+        self.assertEqual(notices,[]) # the first one was taken by wait() above
         self.assertEqual(client.stop(),0)
 
     def test_semantic_tokens_cut_at_the_cap(self):
