@@ -22,7 +22,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | review nit: completion probe base weak_ptr miss path (base restored when the probe did not consume it) untested | src/lsp/features_completion.cpp:683-690 | R3c.7
 - [ ] lsp | review nit: cancelled / pre-disk-event probe recheck (probe_base dropped) untested | src/lsp/documents.cpp:812-828 | R3c.7
 - [ ] build | G8 clang-tidy fails on main in lane-A borrow files (shadow, sign-conversion, unnecessary-value-param, use-std-move); seen at R3c.8, not from that branch | src/borrowing.cpp, src/borrow_view.hpp, src/borrow_sparse.hpp | R3c.8
-- [ ] test | test_borrow_work_budget nested-loops wall-clock cap (10 s) failed at 12.7-13.4 s on a loaded host during R3c.8 G3; use CPU time or a work counter | tests (conformance, ir-sink-equivalence) | R3c.8
+- [ ] test | test_borrow_work_budget nested-loops CPU cap (10 s) fails at 11.9-12.8 s CPU on the R3c.8 base (also run alone, host 26% load); branch touches no borrow code -> borrow cost regression or cap too tight on this host; bisect lane-A borrow commits | tests (conformance, ir-sink-equivalence) | R3c.8
 - [x] lsp | review should: local module named like a dep alias (src/vortex_common.cx + dep vortex_common) resolved by synthetic import, local dropped | src/lsp/workspace.cpp:170, src/modules.cpp:57-75 | R3c.3
 - [x] lsp | review should: `workspaceFolders: null` (no folder open) falls back to rootUri and indexes it | src/lsp/features_workspace.cpp:154-164 | R3c.3
 - [ ] perf | review nit: same_spellings allocates std::set per top-level call; add fast path | src/checker.cpp:287-290 | R3c.3
