@@ -454,8 +454,11 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   by identity through the preheader);
   (2) the exactness condition for sharing. Inner phi = outer phi + inner back edges, so sharing is exact only
   if the inner head's version reaches an outer latch unkilled. Counterexample to naive sharing:
-  `while (c) { discard s; while (c) { s = &a; } s = &b; }`: inner {pre, b, a}, dense outer {pre, b}; a shared
-  region over-approximates the outer head -> verify E9000 (and an unsound reject once sparse decides, sp6).
+  `while (c) { discard s; while (c) { s = &a; } discard s; s = &b; }`: inner {pre, b, a}, dense outer
+  {pre, b}; a shared region over-approximates the outer head -> verify E9000 (and an unsound reject once
+  sparse decides, sp6). `discard s` is a use, not a kill (`Stmt::Discard` only evaluates `s`): the sets
+  hold because the read after the inner loop keeps s live at the inner head (without it every path from
+  the inner head redefines s first -> s dead there, both versions pruned, no mismatch).
   Breaks carry body versions that bypass the inner head; a `return` after the inner loop makes the outer
   latch unreachable from it. Condition to build: share (s, outer L) with inner head h only when every def of s
   in L lies inside h's loop and h's exit reaches every latch of L without a def of s (per-symbol reach over

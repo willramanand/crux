@@ -81,7 +81,6 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | completion / signature D209 miss (D257): root recheck ~27 ms floor at 100k; function-body recheck or borrow-free probe | src/lsp/documents.cpp recheck | R3c.7 slice 2 -> R3d
 - [ ] lsp | lsp_bench R3c rows: no smoke assertion on values (only metric names), workspace warm one sample per run, R3c.7 slice 1 numbers unleased + Windows only | scripts/lsp_bench.py run_case | R3c.7
 - [ ] borrow | sp5 slice 2 sparse-work still quadratic on chain / nloops3 / breaks (loan-set growth; needs regions, D158) | src/borrow_sparse.hpp Shadow::enter | R4a+ sp5 slice 3
-- [ ] borrow | sp5 slice 3 sparse-work still quadratic on nloops3 (14.65: n nested heads x n - j phis; chain / breaks fixed, D159; slice 4 dynamic collapse no gain -> static versions) | src/borrow_sparse.hpp Shadow::phi | R4a+ sp5 slice 5
 - [ ] borrow | nloops3 sparse-work above 4.4 (14.65; slice 5 not built: needs static def set on Forward + sharing exactness condition, borrow-sparse.md Notes sp5 Slice 5) | src/borrow_sparse.hpp Shadow::enter / phi | R4a+ sp6 decides
 - [ ] borrow | sp5 Steensgaard may-defs (D174) not built, may_defs = 0 -> own short slice before sparse decides | src/borrow_sparse.hpp, src/borrowing.cpp Stmt::Assign deref store | R4a+ sp5 may-defs slice
 - [ ] borrow | sp5 slice 4 non-head phi own-among-operands now grows subs (defensive; no program found that reaches it, no test) | src/borrow_sparse.hpp:420 Shadow::phi | HX1
