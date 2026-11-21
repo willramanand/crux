@@ -6,8 +6,9 @@ ROADMAP R3d (after R3c, before H1). Builds on `editor-tooling-r3.md` (R3a-R3c, D
 R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, actions) but "feels okay"
 (`docs/editor-feedback.md`). Crux's edge = ownership + systems detail; editor hides both:
 - Ownership invisible: borrow checker stops at the first error per body (`source.fail`), `Diagnostic::related`
-  carries one note (E0202 `"<kind> loan taken here"`, borrowing.cpp:1853; moved field `"field moved here"`,
-  :2099). Plain E0201 / E0203 (`require_ready`, :1727) = no move site. No move / loan data leaves the checker.
+  carries one note (E0202 `"<kind> loan taken here"`, borrowing.cpp `access`; moved field `"field moved
+  here"`, `check_moved`). Plain E0201 / E0203 (`require_ready`) = no move site. No move / loan data leaves the
+  checker.
 - Systems facts hidden: `StorageLayout {size, align}` per nominal type exists (crux.hpp:942, checker layout pass),
   hover shows none of it; const values, active `@target` branch, `new T {}` sites not shown.
 - Error codes = bare strings; manual ch.13 "Code index" table is the only explanation; no `crux explain`.
@@ -69,9 +70,11 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
 2. [S] Error codes (D263, D264) + D266 + D267: `crux explain`, generated index + sync test, codeDescription,
    diagnostic hover; diagnostics `::` spelling (update goldens, reason in commit); `partial` check value.
    Tests: explain E0202 / unknown code, LSP codeDescription present, JSON `partial` after recovered syntax error.
-3. [S] Quick fixes + type definition: actions for E0108 (insert `return` stub), E0201 / E0203 when the type is
-   copyable via `&` (borrow instead of move), E0101 (rename duplicate, triggers rename), E0110 (add import),
-   E0102 literal width mismatch (cast suffix) - only where the edit is mechanical; `typeDefinition`. One test each.
+3. [S] Quick fixes + type definition: actions for E0108 (insert `return` stub), E0201 / E0203 borrow instead of
+   move (insert `&` only when mechanical: the moving use is an argument whose callee parameter type is `&T` /
+   `&mut T` of the moved value's type `T`; any other move site -> no action, decide-later note), E0101 (rename
+   duplicate, triggers rename), E0110 (add import), E0102 literal width mismatch (cast suffix) - only where the
+   edit is mechanical; `typeDefinition`. One test each.
 4. [S] Systems hover (D262): layout block (size / align / field offsets / padding), const value, active
    `@target` branch, `new` site. Tests: struct with padding on x64, const, `@target` item, `new`.
 5. [O] Borrow seam (D260): `borrow_facts.hpp`, hooks in borrowing.cpp, E0201 / E0203 `moved here` note.
