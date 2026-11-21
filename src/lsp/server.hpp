@@ -17,7 +17,9 @@ class Server {
     std::deque<Pending> pending;
     std::unordered_set<std::string> cancelled;
     std::deque<std::string> cancelled_order;
-    std::map<std::string, Document> documents; // by normalized path key
+    std::map<std::string, Document> documents;              // by normalized path key
+    mutable std::mutex manual_lock;                         // manual_uris (D264 links, hover)
+    mutable std::map<std::string, std::string> manual_uris; // by parent directory
     const TargetDescription* target = &host_target();
     bool utf8 = false, initialized = false, shutting_down = false;
     std::optional<int> exit_code;
@@ -154,6 +156,7 @@ class Server {
     Json location(const Analysis& analysis, const Location& where) const;
     Span foreign_anchor(const Analysis& analysis, const std::string& file) const;
     Json diagnostics(const Analysis& analysis) const;
+    std::string manual_uri(const std::string& file) const;
     std::optional<std::pair<Span, std::string>> diagnostic_hover(const Analysis& analysis,
                                                                  size_t offset) const;
     void publish(Document& document);

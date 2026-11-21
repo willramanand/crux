@@ -30,6 +30,10 @@ std::string explain_text(const DiagnosticExplanation& explanation);
 // Markdown for editors: bold code, meaning, chapters (linked to `manual_uri` + file when it is
 // non-empty, a directory URI ending in '/').
 std::string explain_markdown(const DiagnosticExplanation& explanation, std::string_view manual_uri);
+// The manual link of the code, relative to docs/manual/: the first chapter's section
+// (`06-borrowing.md#anchor`), its file when the chapter does not show the code under a section,
+// else the index row (`13-diagnostics.md#code-index`).
+std::string manual_link(const DiagnosticExplanation& explanation);
 // `crux explain CODE`: prints to stdout; 0 on success, 1 for an unknown code, 2 for bad usage.
 int run_explain(int argc, char** argv);
 } // namespace crux

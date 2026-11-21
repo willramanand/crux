@@ -73,6 +73,16 @@ std::string manual_directory_uri(const std::string& file) {
     }
     return {};
 }
+// manual_directory_uri per directory, looked up once (up to 32 stats; hover asks on every move).
+std::string Server::manual_uri(const std::string& file) const {
+    const auto directory = fs::path(file).parent_path().string();
+    const std::lock_guard guard(manual_lock);
+    const auto found = manual_uris.find(directory);
+    if (found != manual_uris.end()) {
+        return found->second;
+    }
+    return manual_uris.emplace(directory, manual_directory_uri(file)).first->second;
+}
 Json Server::diagnostics(const Analysis& analysis) const {
     const auto& source = *analysis.source;
     const LineIndex lines(source.text);
@@ -118,16 +128,12 @@ Json Server::diagnostics(const Analysis& analysis) const {
         }
         if (const auto explanation = explain_diagnostic(diagnostic.code)) {
             if (!manual) {
-                manual = manual_directory_uri(source.path);
+                manual = manual_uri(source.path);
             }
             if (!manual->empty()) { // D264: the chapter section that shows the code, else the index
-                const auto* chapter =
-                    explanation->chapters.empty() ? nullptr : &explanation->chapters[0];
-                std::string href = *manual;
-                href += chapter ? chapter->file : "13-diagnostics.md";
-                href += '#';
-                href += chapter && *chapter->anchor ? chapter->anchor : "code-index";
-                item.set("codeDescription", Json::object().set("href", Json::string(href)));
+                item.set(
+                    "codeDescription",
+                    Json::object().set("href", Json::string(*manual + manual_link(*explanation))));
             }
         }
         diagnostics.push(std::move(item));
@@ -167,7 +173,7 @@ std::optional<std::pair<Span, std::string>> Server::diagnostic_hover(const Analy
         }
         if (const auto explanation = explain_diagnostic(diagnostic.code)) {
             return std::pair{diagnostic.span,
-                             explain_markdown(*explanation, manual_directory_uri(source.path))};
+                             explain_markdown(*explanation, manual_uri(source.path))};
         }
     }
     return std::nullopt;

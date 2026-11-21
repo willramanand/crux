@@ -431,6 +431,11 @@ if(BUILD_TESTING)
   # `crux explain` + the generated diagnostic index (src/diagnostic_index.inc) in sync with manual chapter 13 (D263).
   add_test(NAME diagnostic-index COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_explain.py" "$<TARGET_FILE:crux>")
   set_tests_properties(diagnostic-index PROPERTIES LABELS fast)
+  add_executable(crux-diagnostic-index-tests tests/diagnostic_index.cpp)
+  target_link_libraries(crux-diagnostic-index-tests PRIVATE crux_frontend)
+  target_compile_options(crux-diagnostic-index-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+  add_test(NAME diagnostic-index-links COMMAND crux-diagnostic-index-tests)
+  set_tests_properties(diagnostic-index-links PROPERTIES LABELS fast)
   # Static manual site (scripts/build_manual.py): builds to a temp dir, every chapter page exists, no dangling links.
   add_test(NAME manual-site COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_manual_site.py")
   set_tests_properties(manual-site PROPERTIES LABELS fast)

@@ -41,6 +41,19 @@ std::string chapter_label(const DiagnosticChapter& chapter) {
     return label;
 }
 } // namespace
+std::string manual_link(const DiagnosticExplanation& explanation) {
+    if (explanation.chapters.empty()) {
+        return "13-diagnostics.md#code-index";
+    }
+    const auto& chapter = explanation.chapters[0];
+    std::string link = chapter.file;
+    if (*chapter.anchor) {
+        link += std::string("#") + chapter.anchor;
+    } else if (link == "13-diagnostics.md") {
+        link += "#code-index";
+    }
+    return link;
+}
 std::string explain_text(const DiagnosticExplanation& explanation) {
     std::string out;
     out += explanation.code;
