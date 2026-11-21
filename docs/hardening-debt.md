@@ -35,3 +35,5 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | semantic tokens: no random-edit delta == full oracle (one example edit only) | tests/test_lsp.py test_semantic_tokens_delta_matches_full_after_an_edit | R3c.5
 - [ ] lsp | semantic tokens: import module prefixes + receiver type of `fn T.m` untokenized; field uses lack `public`; `defaultLibrary` unset | src/lsp/features_tokens.cpp semantic_data | R3c.5
 - [ ] lsp | semantic tokens: 200000-token cap untested; no D209 20 / 5 ms budget measured yet (R3c.7) | src/lsp/bounds.hpp max_semantic_tokens | R3c.5
+- [ ] lsp | review nit: token tests ASCII-only, utf-16 default; no multibyte / text-before-token case | tests/test_lsp.py test_semantic_tokens_full_golden | R3c.5
+- [ ] lsp | review nit: cap hit -> showMessage on every full/delta/range request (spams per keystroke) | src/lsp/features_tokens.cpp:313 | R3c.5
