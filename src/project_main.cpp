@@ -544,7 +544,8 @@ int run_project(int argc, char** argv) {
                    "\"scheduler\":\"serial\",\"target_model\":"
                 << crux::target_description_json(*selected)
                 // H1.5 slice 5c: `--sanitize=` sets the paired cruxc builds for this target.
-                << ",\"sanitizers\":" << crux::sanitizers_json(*selected)
+                << ",\"sanitizers\":"
+                << crux::sanitizers_json(*selected)
                 // H1.7: the --debug= levels crux forwards (dev default full, D298).
                 << ",\"debug_info\":[\"none\",\"lines\",\"full\"]"
                 << ",\"cross_target_checking\":true,\"cross_compilation\":\"native_builds_"

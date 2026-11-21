@@ -388,9 +388,9 @@ std::string symbolize_log(const fs::path& executable, const std::string& log,
     if (auto fake = environment_value("CRUX_INTERNAL_SYMBOLIZER")) {
         symbolizer = *fake;
     }
-    const auto timeout_ms = static_cast<unsigned>(std::max<size_t>(
-        1, internal_lowered_limit("CRUX_INTERNAL_SYMBOLIZER_TIMEOUT_MS",
-                                  symbolize_limits::timeout_ms)));
+    const auto timeout_ms = static_cast<unsigned>(
+        std::max<size_t>(1, internal_lowered_limit("CRUX_INTERNAL_SYMBOLIZER_TIMEOUT_MS",
+                                                   symbolize_limits::timeout_ms)));
     if (symbolizer.empty() || symbolizer.ends_with("-NOTFOUND") ||
         !fs::is_regular_file(symbolizer)) {
         warning = "no llvm-symbolizer configured; frames left raw";

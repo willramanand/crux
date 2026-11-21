@@ -623,8 +623,7 @@ int process(const std::vector<std::string>& arguments, unsigned timeout_ms) {
     }
     CloseHandle(child);
     if (late) {
-        throw std::runtime_error(arguments[0] + " timed out after " +
-                                 timeout_text(timeout_ms));
+        throw std::runtime_error(arguments[0] + " timed out after " + timeout_text(timeout_ms));
     }
     return static_cast<int>(code);
 #else

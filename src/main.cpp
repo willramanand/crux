@@ -176,7 +176,8 @@ void capabilities(const TargetDescription& selected) {
            "\"targets\":"
         << target_capabilities()
         // H1.5 slice 5c: the --sanitize= sets this compiler builds for the selected target.
-        << ",\"sanitizers\":" << sanitizers_json(selected)
+        << ",\"sanitizers\":"
+        << sanitizers_json(selected)
         // H1.7: the --debug= levels (H1.1-H1.3; DWARF on ELF, CodeView + PDB on Windows).
         << ",\"debug_info\":[\"none\",\"lines\",\"full\"],"
            "\"ownership_analysis\":\"intraprocedural_loans_resource_moves_and_cleanup\","
