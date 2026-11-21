@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -227,18 +228,22 @@ void plain_text() {
 
 // D348 guard: doc_links over every block of a file must scale linearly. The old searches ran to
 // the end of the file for each doc line without a `{@link` (quadratic: 4x the blocks -> ~16x
-// the time). Ratio of the best of several runs, 4x blocks: linear ~4, bound 9.
-double links_seconds(size_t blocks) {
+// the time). Ratio of the best of several interleaved runs, 4x blocks: linear ~4, bound 9.
+// Shared-host load (tests/host_timing.py): small / large runs alternate so a load burst hits
+// both minimums alike, and a failing ratio is re-measured (more attempts when the gate's
+// CRUX_TEST_TIMEOUT_SCALE says the host is busy); a quadratic search fails every attempt.
+struct LinksCorpus {
     std::string text;
     std::vector<crux::Span> docs;
-    for (size_t i = 0; i < blocks; ++i) {
-        const size_t start = text.size();
-        text += "/// Plain doc line without links.\n/// A second one, see `code`.\n";
-        docs.push_back({start, text.size()});
-        text += "fn f" + std::to_string(i) + "() {}\n";
+    explicit LinksCorpus(size_t blocks) {
+        for (size_t i = 0; i < blocks; ++i) {
+            const size_t start = text.size();
+            text += "/// Plain doc line without links.\n/// A second one, see `code`.\n";
+            docs.push_back({start, text.size()});
+            text += "fn f" + std::to_string(i) + "() {}\n";
+        }
     }
-    double best = 1e9;
-    for (int run = 0; run < 5; ++run) {
+    double seconds() const {
         size_t found = 0;
         const auto begin = std::chrono::steady_clock::now();
         for (const auto& doc : docs) {
@@ -246,16 +251,31 @@ double links_seconds(size_t blocks) {
         }
         const std::chrono::duration<double> took = std::chrono::steady_clock::now() - begin;
         require(found == 0, "links scaling: no links expected");
-        best = std::min(best, took.count());
+        return took.count();
     }
-    return best;
-}
+};
 
 void links_scale_linearly() {
-    const double small = links_seconds(6000), large = links_seconds(24000);
-    const double ratio = large / std::max(small, 1e-6);
-    std::printf("doc_links scaling: 6k blocks %.4f s, 24k %.4f s, ratio %.1f (bound 9)\n", small,
-                large, ratio);
+    const LinksCorpus small_corpus(6000), large_corpus(24000);
+    double scale = 1;
+    if (const char* env = std::getenv("CRUX_TEST_TIMEOUT_SCALE")) {
+        scale = std::max(1.0, std::atof(env));
+    }
+    const int attempts = 2 + static_cast<int>(scale);
+    double ratio = 0;
+    for (int attempt = 0; attempt < attempts; ++attempt) {
+        double small = 1e9, large = 1e9;
+        for (int run = 0; run < 5; ++run) {
+            small = std::min(small, small_corpus.seconds());
+            large = std::min(large, large_corpus.seconds());
+        }
+        ratio = large / std::max(small, 1e-6);
+        std::printf("doc_links scaling: 6k blocks %.4f s, 24k %.4f s, ratio %.1f (bound 9)\n",
+                    small, large, ratio);
+        if (ratio < 9.0) {
+            return;
+        }
+    }
     require(ratio < 9.0, "doc_links scales superlinearly (D348): ratio " + std::to_string(ratio));
 }
 

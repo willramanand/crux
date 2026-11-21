@@ -49,8 +49,9 @@ void run() {
         }
     }
     std::printf("interval index: %zu queries match brute force\n", checked);
-    // D353: overlapping hits pick by rank, not id order: warning id 0 and error id 2 both
-    // contain offset 5; ids 1 / 2 tie on rank, so the lower id wins.
+    // D353: overlapping hits pick by rank, not id order: ids 0, 1, 2 all contain offset 5.
+    // First: id 0 ranks 2 (warning), ids 1 / 2 rank 1 (errors) and tie, so the lower id 1
+    // wins. Second: only id 2 ranks 1, so it beats the lower ids.
     const IntervalIndex overlap({{0, 10, 0}, {4, 6, 1}, {5, 5, 2}});
     const auto hits = overlap.containing(5);
     require(hits.size() == 3 && hits.front() == 0, "overlap hits");
