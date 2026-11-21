@@ -375,47 +375,93 @@ const LoanSet& no_loans() {
     return empty;
 }
 
-// A value's references (sp6a, D160 region-dense): later a handle into the body's loan regions,
-// for now eager only (holds the materialized LoanSet, behaviour identical). Every use goes through
-// an accessor named after its sp6 tag (borrow-sparse.md Notes `### sp6a`), so the region engine
-// can change each kind separately:
-//   Copy / Join: copy, ==, empty, clear, join (handle operations, symbolic from sp6e).
-//   Def: add + def() (places, reborrows, projections, field writes: materialized from sp6e).
-//   Check: check() (store, active, escape checks: phase-2 queries from sp6f).
-//   Message: message() (certain / may wording: replay only).
+// sp6e2 (borrow-sparse.md sp6 §1): the body's loan regions, owned by its checker and installed
+// by BorrowChecker::run while the sparse engine runs it (thread-local like the pools). Null under
+// the dense engine: every RefSet is then eager.
+struct RegionOps {
+    static void unite(LoanSet& mine, const LoanSet& theirs) {
+        mine.merge(theirs);
+    }
+    static uint64_t key(const LoanSet& refs) {
+        return refs.key();
+    }
+};
+using RefRegions = borrow_sparse::Regions<LoanSet, RegionOps>;
+RefRegions*& ref_regions() {
+    thread_local RefRegions* table = nullptr;
+    return table;
+}
+
+// A value's references (sp6a, D160 region-dense). Every use goes through an accessor named after
+// its sp6 tag (borrow-sparse.md Notes `### sp6a`), so the region engine can change each kind
+// separately:
+//   Copy / Join: copy, ==, empty, clear, join (handle operations).
+//   Def: add + def() (places, reborrows, projections, field writes: materialized).
+//   Check: check() (store, active, escape checks: materialized; phase-2 queries from sp6f).
+//   Message: message() (certain / may wording: materialized; replay only from sp6f).
+// sp6e2: under the sparse engine (a region table installed) a RefSet is a handle into it (null =
+// empty): copy = handle copy, clear = null, join = the pair union memo, add = the base of the
+// materialized set + the reference. Def / Check / Message materialize (phase-1 snapshot,
+// uncached, charged). D406: until keyed joins land (e3), == is same handle or equal materialized
+// sets, so the dense fixpoint converges as today (unnormalized unions make loop-head handles
+// churn round to round). Dense / default: eager (`loans_`), behaviour as before.
 class RefSet {
-    LoanSet loans_;
+    LoanSet loans_;                       // eager (no region table)
+    RefRegions::Handle region_ = nullptr; // symbolic (region table installed)
+
+    LoanSet loans() const {
+        const RefRegions* table = ref_regions();
+        return table ? table->materialize(region_) : loans_;
+    }
 
   public:
     bool empty() const {
-        return loans_.empty();
+        return !region_ && loans_.empty();
     }
     void clear() {
         loans_.clear();
+        region_ = nullptr;
     }
     void join(const RefSet& other) {
-        loans_.merge(other.loans_);
+        if (RefRegions* table = ref_regions()) {
+            region_ = table->unite(region_, other.region_);
+        } else {
+            loans_.merge(other.loans_);
+        }
     }
     void add(const Reference& reference) {
-        loans_.insert(reference);
+        if (RefRegions* table = ref_regions()) {
+            LoanSet loans = table->materialize(region_);
+            loans.insert(reference);
+            region_ = table->base(loans);
+        } else {
+            loans_.insert(reference);
+        }
     }
-    const LoanSet& def() const {
-        return loans_;
+    LoanSet def() const {
+        return loans();
     }
-    const LoanSet& check() const {
-        return loans_;
+    LoanSet check() const {
+        return loans();
     }
-    const LoanSet& message() const {
-        return loans_;
+    LoanSet message() const {
+        return loans();
     }
     // The sp5 shadow's view (`SparseOps`, `copy_source`); goes with the shadow at sp6j.
-    LoanSet& eager() {
-        return loans_;
+    LoanSet eager() const {
+        return loans();
     }
-    const LoanSet& eager() const {
-        return loans_;
+    bool operator==(const RefSet& other) const {
+        if (region_ == other.region_) {
+            return loans_ == other.loans_;
+        }
+        // Symbolic only (eager sets keep region_ null). Null is empty and any other region holds
+        // a loan; two bases are distinct sets (hash-consed); else compare the sets (D406).
+        if (!region_ || !other.region_ || (region_->base && other.region_->base)) {
+            return false;
+        }
+        return loans() == other.loans();
     }
-    bool operator==(const RefSet&) const = default;
 };
 
 bool within(const Projection& path, const Projection& prefix) {
@@ -936,11 +982,11 @@ using State = borrow_view::Dense<StateTraits>;
 struct SparseOps {
     using Local = crux::Local;
     using Refs = LoanSet;
-    static Refs& refs(Local& local) {
+    static Refs refs(const Local& local) {
         return local.value.references.eager();
     }
-    static const Refs& refs(const Local& local) {
-        return local.value.references.eager();
+    static void clear_refs(Local& local) {
+        local.value.references.clear();
     }
     static void join(Local& mine, const Local& theirs) {
         StateTraits::join_local(mine, theirs);
@@ -1341,6 +1387,8 @@ class BorrowChecker {
     // refers into them.
     borrow_place::IdPool id_table{charge};
     LoanPool loan_table{charge};
+    // sp6e2: the sparse engine's loan regions (RefSet handles point into it); empty when dense.
+    RefRegions region_table{charge};
     std::vector<Loan> loans;
     // Per-place loan index: loans counted {all, exclusive} per place node. A place conflicts only
     // with a loan that overlaps it, so access() skips the live-loan scan when no loan that could
@@ -1651,7 +1699,8 @@ class BorrowChecker {
             return true;
         }
         if (type.reference()) {
-            return std::any_of(value.references.def().begin(), value.references.def().end(),
+            const LoanSet refs = value.references.def();
+            return std::any_of(refs.begin(), refs.end(),
                                [&](const Reference& reference) { return reference.at == prefix; });
         }
         if (type.form == Type::Optional) {
@@ -1774,13 +1823,13 @@ class BorrowChecker {
     // `match` through a reference handles the result it designates (D148): the position at the
     // referent leaves the owner's pending set; results nested in its payloads stay there.
     void discharge(const Value& scrutinee, State& state, Span span) {
-        for (const auto& reference : scrutinee.references.def()) {
+        const LoanSet scrutinee_refs = scrutinee.references.def();
+        for (const auto& reference : scrutinee_refs) {
             const auto& path = loans.at(static_cast<size_t>(reference.loan)).path;
             if (!local_find(state, path)) {
                 continue; // a reference parameter's referent: the caller keeps its obligation
             }
-            if (scrutinee.references.def().size() != 1 ||
-                obligation_prefix(path.fields) != path.fields) {
+            if (scrutinee_refs.size() != 1 || obligation_prefix(path.fields) != path.fields) {
                 source.fail("E0902", unidentified_referent, span);
             }
             auto& pending = local_at(state, path)->pending_results;
@@ -1925,8 +1974,9 @@ class BorrowChecker {
     }
     // One unit per reference kept (sp3: a value can carry a reference per loan in a chain).
     void retain(State& state, const Value& value) {
-        charge(value.references.def().size());
-        for (const auto& reference : value.references.def()) {
+        const LoanSet value_refs = value.references.def();
+        charge(value_refs.size());
+        for (const auto& reference : value_refs) {
             state.hold({reference, certain_reference(value, reference)});
         }
     }
@@ -2424,11 +2474,12 @@ class BorrowChecker {
             }
             auto value = expression(*e.args[0], state, true);
             std::vector<Access> result;
-            for (const auto& reference : value.references.def()) {
+            const LoanSet value_refs = value.references.def();
+            for (const auto& reference : value_refs) {
                 const auto& loan = loans.at(static_cast<size_t>(reference.loan));
                 result.push_back({loan.path, reference.permits,
                                   e.args[0]->type.form == Type::MutableReference && loan.mut,
-                                  value.references.def().size() == 1});
+                                  value_refs.size() == 1});
             }
             if (!state.reachable()) {
                 return {};
@@ -2486,8 +2537,9 @@ class BorrowChecker {
         std::vector<Held> reservations;
         if (inherit) {
             operand = expression(*view, state, true);
-            for (const auto& reference : operand.references.def()) {
-                reservations.push_back({reference, operand.references.def().size() == 1});
+            const LoanSet operand_refs = operand.references.def();
+            for (const auto& reference : operand_refs) {
+                reservations.push_back({reference, operand_refs.size() == 1});
             }
         } else {
             paths = places(base, state);
@@ -2532,10 +2584,10 @@ class BorrowChecker {
         const size_t held = state.held().size();
         auto parent = expression(arg, state, true);
         auto result = unknown(arg.type);
-        for (const auto& reference : parent.references.def()) {
+        const LoanSet parent_refs = parent.references.def();
+        for (const auto& reference : parent_refs) {
             const auto loan = loans.at(static_cast<size_t>(reference.loan));
-            Access place{loan.path, reference.permits, loan.mut,
-                         parent.references.def().size() == 1};
+            Access place{loan.path, reference.permits, loan.mut, parent_refs.size() == 1};
             place.ignore_local = arg.symbol;
             place.held_limit = held;
             result.references.add(borrow(arg, place, true, state));
@@ -2558,10 +2610,10 @@ class BorrowChecker {
     Value borrowed_payload(const Expr& arg, const Value& scrutinee, const Projection& suffix,
                            const Type& type, State& state) {
         auto result = unknown(type);
-        for (const auto& reference : scrutinee.references.def()) {
+        const LoanSet scrutinee_refs = scrutinee.references.def();
+        for (const auto& reference : scrutinee_refs) {
             const auto loan = loans.at(static_cast<size_t>(reference.loan));
-            Access place{loan.path, reference.permits, loan.mut,
-                         scrutinee.references.def().size() == 1};
+            Access place{loan.path, reference.permits, loan.mut, scrutinee_refs.size() == 1};
             place.path.fields.insert(place.path.fields.end(), suffix.begin(), suffix.end());
             result.references.add(borrow(arg, place, type.form == Type::MutableReference, state));
         }
@@ -2923,10 +2975,11 @@ class BorrowChecker {
                 if (arg->kind == Expr::Name && arg->type.form == Type::MutableReference) {
                     auto value = expression(*arg, state, true);
                     Value reborrow;
-                    for (const auto& reference : value.references.def()) {
+                    const LoanSet value_refs = value.references.def();
+                    for (const auto& reference : value_refs) {
                         const auto& loan = loans.at(static_cast<size_t>(reference.loan));
                         Access place{loan.path, reference.permits, loan.mut,
-                                     value.references.def().size() == 1};
+                                     value_refs.size() == 1};
                         place.ignore_local = arg->symbol;
                         place.held_limit = argument_start;
                         reborrow.references.add(borrow(*arg, place, true, state));
@@ -3024,11 +3077,12 @@ class BorrowChecker {
                 const size_t projection = returned_projection - origin->second;
                 std::vector<std::pair<Projection, Type::Form>> paths;
                 borrow_paths(e.type, {}, paths);
-                for (const auto& reference : returned_input.references.def()) {
+                const LoanSet returned_input_refs = returned_input.references.def();
+                for (const auto& reference : returned_input_refs) {
                     // Copy the loan before borrow() can grow and reallocate the loan table.
                     const auto loan = loans.at(static_cast<size_t>(reference.loan));
                     Access place{loan.path, reference.permits, loan.mut,
-                                 returned_input.references.def().size() == 1 &&
+                                 returned_input_refs.size() == 1 &&
                                      returned_input.absences.empty()};
                     if (std::find(place.path.fields.begin(), place.path.fields.end(), projection) !=
                         place.path.fields.end()) {
@@ -3787,6 +3841,15 @@ class BorrowChecker {
                 loan_pool() = loans;
             }
         } scope_pools(id_table, loan_table);
+        struct Symbolic { // sp6e2: RefSets are region handles while this run is sparse
+            RefRegions* saved;
+            explicit Symbolic(RefRegions* table) : saved(std::exchange(ref_regions(), table)) {}
+            Symbolic(const Symbolic&) = delete;
+            Symbolic& operator=(const Symbolic&) = delete;
+            ~Symbolic() {
+                ref_regions() = saved;
+            }
+        } scope_symbolic(engine == Engine::sparse ? &region_table : nullptr);
         struct Mask { // D186: stale references masked while this run is sparse
             bool saved;
             explicit Mask(bool on) : saved(std::exchange(stale_masked(), on)) {}
@@ -3908,7 +3971,7 @@ class BorrowChecker {
                       << " phase2=" << phase2_runs << " validations=" << validations
                       << " units=" << borrow_work() << " tables="
                       << id_table.footprint() + loan_table.footprint() + place_index.footprint() +
-                             exit_memo_ids
+                             exit_memo_ids + region_table.footprint()
                       << " exit_hits=" << exit_hits << " exit_misses=" << exit_misses
                       << " revives=" << revive_count() << " addressed_misses=" << addressed_misses
                       << "\n";

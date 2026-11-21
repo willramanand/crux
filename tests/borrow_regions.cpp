@@ -56,7 +56,9 @@ static void run() {
     const auto ab = table.unite(a, b);
     check(ab == table.unite(b, a) && table.size() == 3, "pair union memoized, unordered");
     check(table.materialize(ab) == Refs({1, 2, 3}), "union materializes both");
-    check(table.unite(ab, a) != ab, "union does not normalize (keyed joins do, e3)");
+    check(table.unite(ab, a) == ab, "phi-free superset absorbs its subset (D407)");
+    const auto c4 = table.base({4});
+    check(table.unite(ab, c4) != ab && table.unite(ab, c4) != c4, "a new loan makes a union");
     // Phis: one operand and no phi -> the operand; several -> the key's region.
     check(table.phi({1, 7}, {a}, false) == a, "single operand, no phi");
     check(table.phi({1, 7}, {}, false) == nullptr, "no operand, no phi");

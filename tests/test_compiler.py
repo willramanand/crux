@@ -2456,6 +2456,12 @@ class CompilerTests(unittest.TestCase):
         # (30 breaks + the loop condition share one c) misses once; after 8 other breaks bodies (their
         # (loop, point) keys collide with g's) g still misses once (a kept memo would hit).
         sparse={"CRUX_INTERNAL_BORROW_SPARSE":"1"}
+        # sp6e2: the sparse engine's loan-region table (RefSet handles) is charged and in `tables` too.
+        for name,n in (("indirect",200),("reborrows",200),("nloops2",30),("borrowers",200)):
+            probe=shapes.scaling_probes(n)[name]
+            work=self.forward_work(probe.replace("fn main() {}",""),f"regions_{name}",sparse)
+            with self.subTest(sparse=name,tables=work["tables"],units=work["units"]):
+                self.assertLessEqual(work["tables"],2*work["units"])
         alone=self.forward_work(shapes.breaks(30),"memo_alone",sparse)
         before="".join(shapes.breaks(20+k).replace("fn g(",f"fn h{k}(")+" " for k in range(8))
         after=self.forward_work(before+shapes.breaks(30),"memo_after",sparse)

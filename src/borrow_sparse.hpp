@@ -148,7 +148,8 @@ template <class Local> class Facts {
     std::shared_ptr<const Node> root_;
 };
 
-// Ops: Local, Refs (the reference set), refs(Local&) -> Refs&, join(Local&, const Local&) (the
+// Ops: Local, Refs (the reference set), refs(const Local&) -> Refs, clear_refs(Local&),
+// join(Local&, const Local&) (the
 // dense local join), unite(Refs&, const Refs&). State = borrow_view::Dense<Traits>.
 // sp6e1 (borrow-sparse.md sp6 §1): a body's loan regions, out of the shadow so the engine's
 // RefSet can hold one (slice e2). A region is a base (an explicit set, hash-consed by
@@ -164,6 +165,9 @@ template <class Refs, class Ops> class Regions {
     struct Region {
         std::optional<Refs> base;
         std::vector<const Region*> subs;
+        // D407: the loans of a phi-free region (a base, or a union of phi-free regions), which
+        // never change once made; materialize stops here. Null under a phi (mutable).
+        std::optional<Refs> fixed;
     };
     using Handle = const Region*;
     using Key = std::pair<uint32_t, int>;
@@ -176,7 +180,7 @@ template <class Refs, class Ops> class Regions {
         auto [found, fresh] = bases_.try_emplace(Ops::key(refs), nullptr);
         if (fresh) {
             spend(1, 0);
-            regions_.push_back({refs, {}});
+            regions_.push_back({refs, {}, refs});
             found->second = &regions_.back();
         }
         return found->second;
@@ -194,8 +198,23 @@ template <class Refs, class Ops> class Regions {
         }
         auto [found, fresh] = unions_.try_emplace(std::make_pair(a, b), nullptr);
         if (fresh) {
+            std::optional<Refs> fixed;
+            if (a->fixed && b->fixed) {
+                fixed = *a->fixed;
+                Ops::unite(*fixed, *b->fixed);
+                // D407: a phi-free side that already holds the other's loans is the union (the
+                // memo maps the pair to it): loop-head joins of unchanged sets make no region.
+                if (*fixed == *a->fixed || *fixed == *b->fixed) {
+                    if (charge_) {
+                        charge_(1);
+                    }
+                    ++aliases_;
+                    found->second = *fixed == *a->fixed ? a : b;
+                    return found->second;
+                }
+            }
             spend(1, 2);
-            regions_.push_back({std::nullopt, {a, b}});
+            regions_.push_back({std::nullopt, {a, b}, std::move(fixed)});
             found->second = &regions_.back();
         }
         return found->second;
@@ -229,15 +248,19 @@ template <class Refs, class Ops> class Regions {
         }
         if (operands.size() > 1) {
             spend(1, operands.size());
-            regions_.push_back({std::nullopt, std::move(operands)});
+            regions_.push_back({std::nullopt, std::move(operands), std::nullopt});
             phis_.emplace(key, &regions_.back());
             return &regions_.back();
         }
         return operands.empty() ? nullptr : operands[0];
     }
     // The loans of `region`: the union of every reachable base (a region DAG with cycles
-    // through phis; each region visited once).
+    // through phis; each region visited once). A phi-free region's loans are kept (D407), so
+    // the walk ends there: a union chain built by joins materializes in O(1).
     Refs materialize(Handle region) const {
+        if (region && region->fixed) { // O(1), like an eager set copy: uncharged
+            return *region->fixed;
+        }
         Refs result;
         std::unordered_set<Handle> seen;
         std::vector<Handle> stack;
@@ -253,8 +276,9 @@ template <class Refs, class Ops> class Regions {
             if (charge_) {
                 charge_(1);
             }
-            if (at->base) {
-                Ops::unite(result, *at->base);
+            if (at->fixed) {
+                Ops::unite(result, *at->fixed);
+                continue;
             }
             for (Handle sub : at->subs) {
                 stack.push_back(sub);
@@ -267,7 +291,7 @@ template <class Refs, class Ops> class Regions {
     }
     // Regions + sub edges held (each charged once when made): the forward-work `tables` term.
     uint64_t footprint() const {
-        return regions_.size() + edges_;
+        return regions_.size() + edges_ + aliases_;
     }
 
   private:
@@ -292,6 +316,7 @@ template <class Refs, class Ops> class Regions {
     };
     Charge charge_;
     uint64_t edges_ = 0;
+    uint64_t aliases_ = 0; // union memo entries naming one side (D407)
     std::deque<Region> regions_;
     std::unordered_map<uint64_t, Handle> bases_;
     std::unordered_map<std::pair<Handle, Handle>, Handle, PairHash> unions_;
@@ -478,7 +503,7 @@ template <class State, class Ops> class Shadow {
 
     static Local strip(const Local& local) {
         Local rest = local;
-        Ops::refs(rest) = Refs();
+        Ops::clear_refs(rest);
         return rest;
     }
     static Fact split(const Local& local, const Region* region) {
