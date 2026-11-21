@@ -25,6 +25,13 @@ WORK.mkdir(parents=True,exist_ok=True)
 sys.argv[1:]=sys.argv[3:]
 TIMEOUT=30*SCALE # hang guard; shared-host load scales it (host_timing.py)
 
+def bound(name):
+    """A `constexpr size_t name = N;` from src/lsp/bounds.hpp, so tests track the real cap."""
+    text=(Path(__file__).resolve().parent.parent/'src'/'lsp'/'bounds.hpp').read_text(encoding='utf-8')
+    found=re.search(r'constexpr\s+size_t\s+'+name+r"\s*=\s*([0-9']+)\s*;",text)
+    assert found,f'{name} not in bounds.hpp'
+    return int(found.group(1).replace("'",''))
+
 def uri(path):
     text=Path(path).resolve().as_posix()
     return 'file://'+('' if text.startswith('/') else '/')+quote(text,safe='/:')
@@ -1504,6 +1511,36 @@ class LspTests(unittest.TestCase):
         self.assertLessEqual(mid['cancelled_workspace_builds']-before['cancelled_workspace_builds'],2,mid)
         self.assertGreater(mid['workspace_holds'],before['workspace_holds'],mid)
         self.prewarm_kept(client,kept,'main.cx never prewarmed after the requests')
+        self.wait_stats(client,lambda s: s['workspace_fresh'])
+        self.assertEqual(client.stop(),0)
+
+    def test_workspace_change_never_shortens_the_build_backoff(self):
+        # Review carry C bench 8: a workspace change (here a save of an unopened file every few
+        # requests) set workspace_ready_at = now + 200 ms debounce, overwriting the longer backoff
+        # make_room set after cancelling a background build -> the build restarted early and
+        # was cancelled again. Now the change only pushes the start later.
+        client,path=self.completion_client(prewarm=True,folders=True,
+                                           env={'CRUX_INTERNAL_ANALYSIS_STALL':'__crux_workspace__.cx:1500'})
+        lib=self.root/'shapes'/'geometry.cx'
+        client.open(lib,self.COMPLETION_LIBRARY)
+        client.diagnostics(lib)
+        self.wait_stats(client,lambda s: s['workspace_fresh'])
+        client.version+=1
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':client.version},
+                                                'contentChanges':[{'text':self.COMPLETION_MAIN}]})
+        client.diagnostics(path,client.version)
+        before=client.result('crux/stats',{})
+        at=position(self.COMPLETION_LIBRARY,self.COMPLETION_LIBRARY.index('b.width')+2,False)
+        extra=self.root/'extra_unopened.cx'
+        for i in range(16):
+            client.result('textDocument/completion',{'textDocument':{'uri':uri(lib)},'position':at})
+            if i%2==1:
+                extra.write_text(f'module extra_unopened;\n\npub const N: i32 = {i};\n',encoding='utf-8')
+                client.notify('workspace/didChangeWatchedFiles',{'changes':[{'uri':uri(extra),'type':2 if i>1 else 1}]})
+            time.sleep(0.25)
+        mid=client.result('crux/stats',{})
+        # Old 8 cancelled builds, new 4 (the backoff doubles past the 250 ms gaps).
+        self.assertLessEqual(mid['cancelled_workspace_builds']-before['cancelled_workspace_builds'],5,mid)
         self.wait_stats(client,lambda s: s['workspace_fresh'])
         self.assertEqual(client.stop(),0)
 
@@ -3113,7 +3150,7 @@ class LspTests(unittest.TestCase):
         client=self.client(options={'crux':crux})
         client.open(main,text)
         self.assertEqual(errors(client.diagnostics(main)),[])
-        expected=200000 if cap is None else cap
+        expected=bound('max_semantic_tokens') if cap is None else cap
         full=client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(main)}})
         self.assertEqual(len(full['data']),5*expected)
         last_line=sum(full['data'][0::5])

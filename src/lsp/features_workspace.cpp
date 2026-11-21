@@ -66,7 +66,9 @@ class Lines {
 } // namespace
 void Server::workspace_changed() {
     ++workspace_generation;
-    workspace_ready_at = std::chrono::steady_clock::now() + workspace_debounce;
+    // Never earlier than a backoff make_room set (D345): a change only debounces.
+    workspace_ready_at =
+        std::max(workspace_ready_at, std::chrono::steady_clock::now() + workspace_debounce);
     if (in_flight && in_flight->workspace) {
         in_flight->cancel->store(true); // it read something that changed
     }
