@@ -65,7 +65,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] symbolize | 1500 ms timeout text case added to the Linux-only fake-symbolizer test, not run (Windows host, no G4) | tests/test_project.py test_symbolize_bounds_with_fake_symbolizer | R1d.1
 - [ ] int128 | `cruxc build` of an i128 program before steps 2-3: `/` -> E9002 link fail (`__divti3`), other ops unverified (lowering = step 3) | src/lowering/expressions.cpp | R1d.1
 - [ ] int128 | LSP completion keyword list lacks `i128` / `u128` (lane B excludes src/lsp) | src/lsp/features_completion.cpp:51 | R1d.1
-- [ ] int128 | live-spec hash pin stale after the D51 spec line (191000 -> 191226 bytes): test_package_integrity fails on that pin only; repin with lane C D4 (D399), not here | docs/design_extensions_manifest.json:103 | R1d.1
+- [x] int128 | live-spec hash pin stale after the D51 spec line (191000 -> 191226 bytes) | docs/design_extensions_manifest.json:103 | R1d.1 (resolved: D399 unpinned the live spec on main; test_package_integrity passes, R1d.2)
 - [ ] int128 | host `_BitInt(256)` fold not run under UBSan / fuzz replay (step 6 audit (a)) | src/checker.cpp fold | R1d.1
 
 ## Review carries

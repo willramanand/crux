@@ -323,7 +323,8 @@ Why here: every later lowering feature ships its debug info from day one (rule a
       `Wide = __int128` in `src/crux.hpp:463` cannot hold u128 max or detect i128 overflow -> overflow builtins
       or wider type), lowering incl. checked ops (`llvm.*.with.overflow.i128`), wrapping ops, shifts, `as` casts
       both ways incl. floats, optionals / results / arrays / struct fields, formatter + grammars
-  - [x] Step 1 names + host constants (check only): `Wide = _BitInt(256)` (D44), u128 -> f32 constant E0501 (D51)
+  - [x] Step 1 names + host constants (check only): `Wide = _BitInt(256)` (D44), u128 -> f32 constant E0501 (D51);
+        H1.7 carries 4a5522f (symbolize ms timeout), 03c87d3 (caps debug_info assert), 88697c4 (D530 cite)
   - [ ] Step 2 helper supply, 3 lowering, 4 wrapping operators, 5 boundary matrix + docs, 6 phase end (`int128.md` Steps)
 - [ ] Layout + ABI: 16-byte alignment (x86-64 + AArch64 datalayout), `extern C` params / returns match clang
       `__int128` (C twin call test both ways), Direct-passing leaf rules (`direct_result_leaves`)
