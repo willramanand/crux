@@ -3969,6 +3969,69 @@ fn main():i32{
                    " return 101; }")
         self.native(program, exit_code=7)
 
+    UTF8_VIEW_PROGRAM = (
+        "module utf8_view; import std::string::StringView; import std::string::utf8;"
+        "fn size(text: StringView): usize { return text.byte_len(); }"
+        "fn measure(b: Slice<u8>): usize fails utf8::Utf8Error {"
+        " return ok(size(try utf8::view(b)) + (try utf8::view(b)).byte_len()); }"
+        "fn main(): i32 {"
+        " let word: u8[4] = [0x63, 0xC3, 0xA9, 0x21];"
+        " let n = match measure(word.slice(0, 4)) { ok(n) => n, err(e) => 0, };"
+        " if (n != 8) { return 1; }"
+        # 0xED 0xA0 = an encoded surrogate at offset 2.
+        " let bad: u8[4] = [0x61, 0x62, 0xED, 0xA0];"
+        " return match measure(bad.slice(0, 4)) {"
+        "  ok(n) => 2,"
+        "  err(e) => (e.offset as i32) + 40, }; }")
+
+    def test_utf8_view_run(self):
+        # R2 step 5: view validates then retypes (no copy); invalid bytes fail with the offset.
+        program = self.UTF8_VIEW_PROGRAM
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=42, mode=mode)
+
+    def test_unsafe_fn_rules(self):
+        # D556: calling an unsafe fn needs an unsafe block; an unsafe fn body is not one (spec 15).
+        unsafe_fn = "module m; unsafe fn raw(): i32 { return 1; }"
+        self.accept(unsafe_fn + " fn main() { unsafe { let x = raw(); } }")
+        self.accept(unsafe_fn + " unsafe fn outer(): i32 { unsafe { return raw(); } } fn main() {}")
+        data = self.reject(unsafe_fn + " fn main() { let x = raw(); }", "E0830")
+        self.assertIn("unsafe", data["diagnostics"][0]["message"], data)
+        self.reject(unsafe_fn + " unsafe fn outer(): i32 { return raw(); } fn main() {}", "E0830")
+        self.reject(unsafe_fn + " fn main() { unsafe { } let x = raw(); }", "E0830")
+        # The retype primitive exists only inside the shipped std: safe code has no path to it,
+        # unsafe block or not.
+        for body in ("fn main() { var b: u8[1] = [65];"
+                     " unsafe { let v = StringView.from_utf8_unchecked(b.slice(0, 1)); } }",
+                     "fn main() { var b: u8[1] = [255];"
+                     " let v = StringView.from_utf8_unchecked(b.slice(0, 1)); }"):
+            with self.subTest(body=body):
+                self.reject("module m; import std::string::StringView; " + body, "E0110")
+
+    def test_utf8_view_cannot_escape(self):
+        # D557: the borrow engine does not track a StringView's loan yet, so a view of borrowed
+        # bytes cannot be bound or returned (returning a view of a local array would dangle).
+        head = ("module m; import std::string::StringView; import std::string::utf8;"
+                "fn size(t: StringView): usize { return t.byte_len(); }"
+                "fn count(b: Slice<u8>): usize { return b.len(); }")
+        cases = [
+            "fn f(b: Slice<u8>): StringView fails utf8::Utf8Error { return ok(try utf8::view(b)); }",
+            "fn f(): StringView fails utf8::Utf8Error { let a: u8[1] = [65];"
+            " return ok(try utf8::view(a.slice(0, 1))); }",
+            "fn f(b: Slice<u8>): usize fails utf8::Utf8Error { let v = try utf8::view(b);"
+            " return ok(size(v)); }",
+            "fn f(b: Slice<u8>): usize { let r = utf8::view(b); return 0; }",
+            "fn pass(t: StringView): StringView { return t; }"
+            " fn f(b: Slice<u8>): usize fails utf8::Utf8Error {"
+            " let v = pass(try utf8::view(b)); return ok(0); }",
+            "fn f(b: Slice<u8>): usize fails utf8::Utf8Error {"
+            " return ok(count((try utf8::view(b)).bytes())); }",
+        ]
+        for body in cases:
+            with self.subTest(body=body):
+                self.reject(head + body + " fn main() {}", "E0902", "unsupported")
+
     def test_utf8_std_resolution(self):
         # D549: a local std/ module tree still wins; a missing std module names the shipped root.
         self.reject("module m; import std::string::nothing_here; fn main() {}", "E0110")

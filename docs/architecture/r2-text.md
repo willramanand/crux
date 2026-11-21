@@ -53,7 +53,7 @@ text syntax. Owned `String`, allocation and lossy replacement wait for R5 (alloc
 - [x] 4 (`r2-4-utf8`) `stdlib/` package `std` + `std::string::utf8` in Crux: `validate`, `decode_next(Slice<u8>, usize):
   Decoded?` (yields `char`), `encode(char, SliceMut<u8>)`, `scalar_count`. Check: oracle vectors (shared JSON ->
   generated Crux fixtures), O0/O2, Windows + Linux.
-- [ ] 5 minimal `unsafe fn` + one reviewed retype primitive -> `utf8::view(Slice<u8>): StringView fails
+- [x] 5 (`r2-5-view`, D554-D557) minimal `unsafe fn` + one reviewed retype primitive -> `utf8::view(Slice<u8>): StringView fails
   Utf8Error`. Check: safe callers cannot retype; unsafe call outside `unsafe` = diagnostic.
   Revisit D548 here: views of borrowed slices make a StringView field in a plain struct unsound ->
   `ref struct` / borrowed-struct rule (spec section 6) before `view` ships.
@@ -139,6 +139,23 @@ fuzz seeds, security audit.
      `own` payload of StringView (or `StringView?` / a Result holding one) is E0204; an array of
      StringView is E0901 like other borrowed elements. No `ref struct` yet, so no struct may hold
      one; `ref struct` fields come with spec section 6 borrowed structs.
+556. D556 (5): minimal unsafe = `unsafe fn` (declaration modifier) + `unsafe { }` block statement.
+     Calling an unsafe fn outside an unsafe block = E0830. Spec section 15 wins over the step plan
+     ("body is unsafe context"): an unsafe fn body is NOT an implicit unsafe block, so `view` and
+     any unsafe fn wrap their unsafe calls in `unsafe { }` (user review). The one retype
+     primitive `StringView.from_utf8_unchecked(Slice<u8>): StringView` is recognized only in
+     units loaded from the shipped stdlib/ (`Unit::shipped_std`, std#key) and only inside
+     `unsafe { }` (E0830); elsewhere the spelling is an unknown module alias (E0110), so safe code
+     has no path to it. Lowering = identity Cast (same {ptr, len}, no copy).
+557. D557 (5): the borrow engine (lane A) does not track loans through StringView values, so a view
+     of borrowed bytes is "transient": a call returning a StringView-holding type with a borrowed
+     argument (Slice / reference / StringView), `try` of one, or a borrow-returning call taking
+     one. A transient value may only be a call argument, `try` operand or `.byte_len()` receiver;
+     binding, returning, `.bytes()`, `&`, match / if-let scrutinee = E0902. So `view` never
+     outlives the call that made it (returning a view of a local array is rejected), at the cost
+     of rejecting `let v = try utf8::view(b);` and views of param slices returned with the
+     param's lifetime. Lift when lane A gives StringView values loans (then StringView =
+     `contains_borrow`, view's result loan = its argument's).
 
 ## Implementation notes
 
@@ -192,3 +209,13 @@ fuzz seeds, security audit.
   scratch Source). Manual ch 3 `char` / StringView / utf8 sections, ch 8 `Matching values`; conformance
   `test_char_lexing_and_value_match_conformance`. `unsafe` already in both grammars (no change).
   Debt: `char |` / `match |` / `strview |` / `utf8 |` lane C lines closed or narrowed.
+- 5: parser: `unsafe` before `fn` sets `Function::unsafe_function`; `unsafe` before `{` in a statement
+  = Block with `Stmt::unsafe_block`. Checker: `unsafe_depth` (Block, reset per body); E0830 in the
+  Call path after resolution; `retype_primitive()` beside the `char.from_u32` intercepts (hint,
+  qualification, Call) -> Cast to StringView, lowered by `Backend::cast` as identity. D557 transient
+  tracking = `Expr::transient_view` + `view_consumer` (set by `consume_view` for call arguments,
+  `try`, `byte_len`; any other `expression()` of a transient value = E0902). D555 storage ban =
+  `stores_borrow()` at struct fields, enum payloads, `own` and array elements. `view` = first_error
+  then `unsafe { return ok(StringView.from_utf8_unchecked(bytes)); }` with a SAFETY comment. D554:
+  modules.cpp `request` probes the local path for every `std.*` import (E0116) then always routes
+  to `std_root()`. Run O0 + O2 Windows; Linux targeted (WSL mirror). Debt: `unsafe |`, `view |`.

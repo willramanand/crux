@@ -5,6 +5,8 @@
 /// continuation bytes and sequences truncated by the end of the input.
 module std::string::utf8;
 
+import std::string::StringView;
+
 /// Why a byte sequence is not well-formed UTF-8.
 pub enum Utf8ErrorKind {
     /// A continuation byte (0x80..=0xBF) where a sequence must start.
@@ -248,4 +250,44 @@ pub fn scalar_count(bytes: Slice<u8>): usize? {
         count += 1;
     }
     return count;
+}
+
+/// `bytes` as a StringView, or the first invalid sequence when `bytes` is not well-formed UTF-8.
+/// No copy: the view shares `bytes`' storage.
+///
+/// Until views carry loans (D557) the result may only be passed straight to a call, `try` or
+/// `.byte_len()`; binding or returning it is E0902.
+///
+/// @example run expect-exit=0
+/// ```crux
+/// module demo;
+///
+/// import std::string::StringView;
+/// import std::string::utf8;
+///
+/// fn size(text: StringView): usize {
+///     return text.byte_len();
+/// }
+///
+/// fn measure(bytes: Slice<u8>): usize fails utf8::Utf8Error {
+///     return ok(size(try utf8::view(bytes)));
+/// }
+///
+/// fn main(): i32 {
+///     let word: u8[3] = [0x63, 0xC3, 0xA9];
+///     return match measure(word.slice(0, 3)) {
+///         ok(n) => (n as i32) - 3,
+///         err(e) => 1,
+///     };
+/// }
+/// ```
+pub fn view(bytes: Slice<u8>): StringView fails Utf8Error {
+    if let error = first_error(bytes) {
+        return err(error);
+    }
+    // SAFETY: `first_error` found no invalid sequence, so `bytes` is well-formed UTF-8: the
+    // StringView invariant. The view shares `bytes`' storage and loan (D556).
+    unsafe {
+        return ok(StringView.from_utf8_unchecked(bytes));
+    }
 }

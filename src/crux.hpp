@@ -657,6 +657,10 @@ struct Expr {
     // (borrowing, liveness, lowering) never evaluate it.
     std::shared_ptr<const Expr> count;
     Type type, cast_type;
+    // D557: a StringView (or a borrow made from one) that may view borrowed bytes the borrow
+    // engine does not track (`utf8::view`). Only a call argument, `byte_len()` receiver or
+    // `try` operand may consume it, so it never outlives the call that made it.
+    bool transient_view = false;
     WideConstant constant;
     std::optional<double> floating_constant;
     int symbol = -1;
@@ -698,6 +702,8 @@ struct Stmt {
     Span span;
     std::string name, op;
     bool mutable_binding = false;
+    // `unsafe { ... }` (R2 step 5, D556): a Block whose statements may perform unsafe operations.
+    bool unsafe_block = false;
     std::optional<Type> annotation;
     Type type;
     int symbol = -1;
@@ -760,6 +766,8 @@ struct Function {
     Span span;
     bool public_symbol = false;
     bool receiver = false;
+    // `unsafe fn` (D556): every call needs an `unsafe` block; the body is not one (spec 15).
+    bool unsafe_function = false;
     std::optional<Type> method_type;
     Type result;
     std::vector<Parameter> parameters;
@@ -904,6 +912,9 @@ struct Unit {
     // (`import std::string::StringView;`, R2 step 3): alias -> internal type name.
     std::map<std::string, std::string> builtin_types;
     std::string package_id;
+    // Loaded from the shipped stdlib/ (D554): only these units reach std-internal primitives
+    // such as the unchecked StringView retype (D556).
+    bool shipped_std = false;
     std::vector<Span> inactive_spans;
     // The path runtime panics print: relative to the unit's module root, `/` separators
     // (load_program fills it; empty -> lowering uses source->path).

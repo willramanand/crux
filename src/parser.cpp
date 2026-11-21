@@ -910,6 +910,13 @@ class Parser {
         if (at("{")) {
             return block();
         }
+        if (at("unsafe") && pos + 1 < ts.size() && ts[pos + 1].text == "{") {
+            const auto start = take().span.start;
+            auto inner = block();
+            inner->unsafe_block = true;
+            inner->span.start = start;
+            return inner;
+        }
         auto st = std::make_unique<Stmt>();
         st->span.start = peek().span.start;
         if (at("match")) {
@@ -1163,6 +1170,10 @@ class Parser {
                         }
                         f.destructor_target = "<pending>";
                     }
+                }
+                if (at("unsafe") && pos + 1 < ts.size() && ts[pos + 1].text == "fn") {
+                    take();
+                    f.unsafe_function = true;
                 }
                 if (!at("fn")) {
                     static const std::set<std::string> later = {

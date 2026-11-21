@@ -279,6 +279,7 @@ class Loader {
             throw std::runtime_error("cannot read " + path.string());
         }
         auto loaded = std::make_unique<Unit>();
+        loaded->shipped_std = requested.key.starts_with("std#");
         loaded->storage = std::make_unique<Source>(Source{path.string(), std::move(read.text), {}});
         loaded->source = loaded->storage.get();
         if (before && after && before->size == after->size && before->time == after->time &&

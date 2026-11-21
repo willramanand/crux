@@ -1054,6 +1054,8 @@ class Checker {
     Type result;
     // The function whose body is being checked (null outside bodies: constants, defaults).
     Function* current_function = nullptr;
+    // Nesting of `unsafe { }` blocks around the statement being checked (D556).
+    size_t unsafe_depth = 0;
     // D110: `move local.f..` of a field that needs cleanup -> record its path for lowering's
     // per-field drop flags. Whether the move is allowed is the borrow checker's call.
     void record_partial_move(const Expr& moved) {
@@ -1439,6 +1441,12 @@ class Checker {
         const LocalNames locals = local_names();
         return resolve_type(program, unit, type, span, &locals);
     }
+    // D556: `StringView.from_utf8_unchecked(bytes)` exists only inside the shipped std; anywhere
+    // else the spelling is an ordinary (unknown) static call, so safe code has no path to it.
+    bool retype_primitive(const Expr& e) const {
+        return e.kind == Expr::Call && unit.shipped_std &&
+               e.text == "StringView.from_utf8_unchecked" && !local_root(e.text);
+    }
     bool local_root(const std::string& name) const {
         auto root = name.substr(0, name.find('.'));
         for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope) {
@@ -1478,7 +1486,8 @@ class Checker {
         }
         const auto dot = e->text.find('.');
         if (dot == std::string::npos ||
-            (e->kind == Expr::Call && e->text == "char.from_u32" && !local_root(e->text))) {
+            (e->kind == Expr::Call && e->text == "char.from_u32" && !local_root(e->text)) ||
+            retype_primitive(*e)) {
             return;
         }
         const auto root = e->text.substr(0, dot);
@@ -2131,6 +2140,9 @@ class Checker {
         if (e->kind == Expr::Call && e->text == "char.from_u32" && !local_root(e->text)) {
             return Type::compose(Type::Optional, Type{"char"});
         }
+        if (retype_primitive(*e)) {
+            return canonical_type(Type::string_view_name);
+        }
         if (e->kind == Expr::Integer && e->literal == Expr::Literal::Text) {
             return canonical_type(Type::string_view_name);
         }
@@ -2297,8 +2309,25 @@ class Checker {
     }
     // Every value borrow analysis and lowering track spends its result positions here.
     void expression(E& e, std::optional<Type> expected = {}) {
+        const bool transient_allowed = std::exchange(view_consumer, false);
         expression_value(e, std::move(expected));
+        if (e->transient_view && !transient_allowed) {
+            s.fail("E0902",
+                   "a StringView from a borrowed input (utf8::view) can only be passed straight "
+                   "to a call, `try` or `.byte_len()` until views carry loans (D557)",
+                   e->span);
+        }
         charge_value_results(program, s, e->type, e->span);
+    }
+    // D557: the next expression() may be a transient view (call argument, `try`, byte_len).
+    bool view_consumer = false;
+    void consume_view(E& e, std::optional<Type> expected = {}) {
+        view_consumer = true;
+        expression(e, std::move(expected));
+    }
+    static bool holds_view(const Type& type) {
+        return type.string_view() || (type.element && holds_view(*type.element)) ||
+               (type.error && holds_view(*type.error));
     }
     void expression_value(E& e, std::optional<Type> expected) {
         const bool unsized_allowed = allow_unsized;
@@ -2360,12 +2389,13 @@ class Checker {
                 target = resolve_type(program, unit, target, e->span);
                 expression(e->args[0], target);
             } else {
-                expression(e->args[0]);
+                consume_view(e->args[0]);
             }
             if (e->args[0]->type.form != Type::Result || *e->args[0]->type.error != *result.error) {
                 s.fail("E0302", "try requires exactly the enclosing function's error type",
                        e->span);
             }
+            e->transient_view = e->args[0]->transient_view;
             e->type = *e->args[0]->type.element;
             break;
         }
@@ -2649,6 +2679,25 @@ class Checker {
                 e->cast_type = e->type;
                 break;
             }
+            if (retype_primitive(*e)) {
+                // D556: the one reviewed retype, std-internal and unsafe. The caller (only
+                // `std::string::utf8::view`) has validated `bytes` as UTF-8; the StringView
+                // shares the slice's {ptr, len}, so lowering is the identity Cast `bytes()` uses.
+                if (unsafe_depth == 0) {
+                    s.fail("E0830", "StringView.from_utf8_unchecked requires an `unsafe { }` block",
+                           e->span);
+                }
+                if (e->args.size() != 1) {
+                    s.fail("E0102", "StringView.from_utf8_unchecked takes one Slice<u8>", e->span);
+                }
+                expression(e->args[0], Type::compose(Type::SharedReference,
+                                                     Type::array(Type{"u8"}, Type::unsized)));
+                e->kind = Expr::Cast;
+                e->text.clear();
+                e->type = canonical_type(Type::string_view_name);
+                e->cast_type = e->type;
+                break;
+            }
             if (e->kind == Expr::Call && local_root(e->text) &&
                 e->text.find('.') != std::string::npos) {
                 auto dot = e->text.find_last_of('.');
@@ -2680,7 +2729,11 @@ class Checker {
                 if (e->args.size() != 1) {
                     s.fail("E0102", e->text + "() takes no arguments", e->span);
                 }
-                expression(e->args[0]);
+                if (e->text == "byte_len") {
+                    consume_view(e->args[0]);
+                } else {
+                    expression(e->args[0]);
+                }
                 dereference(e->args[0]);
                 e->kind = Expr::Cast;
                 e->type = *builtin;
@@ -2715,6 +2768,12 @@ class Checker {
             }
             index_call(*e, *function, instance);
             auto& f = *function;
+            if (f.unsafe_function && unsafe_depth == 0) {
+                s.fail("E0830",
+                       "call to unsafe function '" + e->text +
+                           "' requires an `unsafe { }` block (the caller upholds its contract)",
+                       e->span);
+            }
             e->link_name = f.link_name;
             e->borrow_source = f.borrow_source;
             if (e->args.size() != f.parameters.size()) {
@@ -2725,9 +2784,18 @@ class Checker {
                 if (instance && i == 0) {
                     receiver(e->args[i], f.parameters[i].type);
                 } else {
-                    expression(e->args[i], f.parameters[i].type);
+                    consume_view(e->args[i], f.parameters[i].type);
                 }
             }
+            // D557: a returned StringView made from a borrowed argument (or any borrow made
+            // from a transient view) may view untracked bytes.
+            bool borrowed_input = false, transient_input = false;
+            for (auto& argument : e->args) {
+                borrowed_input = borrowed_input || stores_borrow(argument->type);
+                transient_input = transient_input || argument->transient_view;
+            }
+            e->transient_view = (holds_view(f.result) && borrowed_input) ||
+                                (stores_borrow(f.result) && transient_input);
             e->type = f.result;
             e->kind = Expr::Call;
             break;
@@ -2955,11 +3023,13 @@ class Checker {
             if (own_scope) {
                 scopes.emplace_back();
             }
+            unsafe_depth += st.unsafe_block ? 1 : 0;
             bool returned = false;
             for (auto& child : st.statements) {
                 bool r = statement(*child);
                 returned = returned || r;
             }
+            unsafe_depth -= st.unsafe_block ? 1 : 0;
             if (own_scope) {
                 scopes.pop_back();
             }
@@ -3565,6 +3635,7 @@ class Checker {
         scopes.emplace_back();
         result = f.result;
         current_function = &f;
+        unsafe_depth = 0;
         for (auto& p : f.parameters) {
             p.symbol = bind(p.name, p.type, p.mutable_binding, p.span);
         }

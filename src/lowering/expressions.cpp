@@ -72,6 +72,10 @@ Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span)
         // `view.bytes()` is the same {ptr, len}; `view.byte_len()` its length field.
         return to.slice() ? v : fn.extract(v, 1);
     }
+    if (to.string_view() && from.slice()) {
+        // D556 `StringView.from_utf8_unchecked`: same {ptr, len}, no copy.
+        return v;
+    }
     if (from.character()) {
         // A char is its u32 scalar: `as u32` is no instruction, other widths cast from u32.
         return cast(v, Type{"u32"}, to, span);
