@@ -2327,10 +2327,10 @@ class BorrowChecker {
         std::unordered_set<RefRegions::Handle> regions;
         size_t held_count = 0;
     };
-    CHolders c_holders(const State& state, int ignore_local, std::optional<size_t> held_limit) {
+    void c_holders(CHolders& holders, const State& state, int ignore_local,
+                   std::optional<size_t> held_limit) {
         // sp6g2 debt: a per-query holder scan (as H's), not yet the maintained region ->
         // holders index (hardening-debt.md, sp6g2b).
-        CHolders holders;
         charge(1 + state.borrowers().size() + state.deferred().size());
         for (const int id : state.borrowers()) {
             const auto* local = state.local(id);
@@ -2354,7 +2354,6 @@ class BorrowChecker {
                 holders.regions.insert(entry.value->references.region());
             }
         }
-        return holders;
     }
     void index_bases(const RefRegions& table) {
         const auto& made = table.made_bases();
@@ -2454,8 +2453,9 @@ class BorrowChecker {
             return {};
         }
         index_bases(*table);
-        return live_c(candidates, state, c_holders(state, place.ignore_local, place.held_limit),
-                      *table);
+        CHolders holders;
+        c_holders(holders, state, place.ignore_local, place.held_limit);
+        return live_c(candidates, state, holders, *table);
     }
     // sp6g2 close C (`outliving_loan`): candidates = the loans on the closing roots (`close`'s
     // scope list, roots whose storage is declared at `level` or deeper); the lowest live one.
@@ -2467,9 +2467,9 @@ class BorrowChecker {
         std::vector<int> candidates;
         for (const Root& closing : roots) {
             const auto root = loans_by_root.find(closing);
-            const auto scope = root_scopes.find(closing);
-            if (root == loans_by_root.end() || scope == root_scopes.end() ||
-                scope->second < level) {
+            const auto declared = root_scopes.find(closing);
+            if (root == loans_by_root.end() || declared == root_scopes.end() ||
+                declared->second < level) {
                 continue;
             }
             charge(root->second.size());
@@ -2479,7 +2479,9 @@ class BorrowChecker {
             return nullptr;
         }
         index_bases(*table);
-        const IdSet live = live_c(candidates, state, c_holders(state, -1, std::nullopt), *table);
+        CHolders holders;
+        c_holders(holders, state, -1, std::nullopt);
+        const IdSet live = live_c(candidates, state, holders, *table);
         return live.empty() ? nullptr : &loans.at(static_cast<size_t>(*live.begin()));
     }
     // sp6g2: a direct parent of the loans taken through `place`; sparse bodies only (the set is
