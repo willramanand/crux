@@ -443,6 +443,14 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      `defaultLibrary`). Field-use `public` still open. Alt: builtins left to the grammar.
 370. D370 (C batch 14): benchmark_project.py pins `--debug=none` for a crux whose help lists
      `--debug[=` (as D506); other scripts' `build` callers are cruxc (default none) or pinned.
+371. D371 (C batch 15): `ProjectContext::outside_roots` is set only when a resolved graph has no
+     package owning the file; a manifest that fails to resolve gives only the project-context
+     note, never the D365 index warning. Alt: a third "unknown" index note.
+372. D372 (C batch 15): the import prefix scan (D369) starts at the last whole word `import` in
+     the import span (which starts at a `@target(...)` annotation when present). Alt: carry the
+     keyword offset in `Import`. Builtin check named `is_builtin_type_name` (documents.hpp).
+373. D373 (C batch 15): pub field uses + declarations carry the `public` token modifier (read
+     from the field detail `Owner.pub name: T`). Alt: look the Field up in the program.
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,

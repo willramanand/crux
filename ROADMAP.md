@@ -175,6 +175,10 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
         index warning, manual lookup TTL); hints range index + work bound; token cut notice once
         per version; multibyte token test; seeded delta == full oracle; import prefixes, receiver
         type, builtin defaultLibrary tokens; benchmark_project --debug=none
+        [x] T1.16i (C batch 15, D371-D373): broken-manifest outside-roots fix; @target import
+        prefix tokens; is_builtin_type_name; pub field `public` token; save/close index refresh
+        test; nested hint range test; batch 14 nit tests run on the pre-batch-14 binary. D277
+        respelling coverage dropped (time box, debt line open)
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
       (frontend time reported, its target moves to P2)
 - Moved out (user 2026-11-18 reorder): old P1d borrow-checker scaling -> R4 CFG worklist; old P1d frontend
