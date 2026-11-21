@@ -47,6 +47,8 @@ class Server {
         int64_t probe_body_rechecks = 0; // of those, rechecks that skipped other bodies (D270)
         int64_t probe_disk_trusted = 0;  // of those, rechecks that skipped disk revalidation (D272)
         std::map<std::string, int64_t> probe_fallbacks; // why an offered probe base was not reused
+        // Idle prewarms (D341): submitted, installed as the probe base, cancelled.
+        int64_t prewarms = 0, prewarms_kept = 0, prewarms_cancelled = 0;
         // Workspace index (R3c.3): finished / cancelled builds, and of the latest finished one
         // the programs built and files indexed.
         int64_t workspace_builds = 0, cancelled_workspace_builds = 0;
@@ -86,6 +88,7 @@ class Server {
         bool background = false; // a dependent restaled by another document, not an own edit
         std::shared_ptr<std::atomic<bool>> cancel;
         bool workspace = false; // a workspace build; `generation` = workspace_generation then
+        bool prewarm = false;   // an idle prewarm probe (D341); `probing` is set too
     };
     std::optional<InFlight> in_flight;
     uint64_t tickets = 0, generations = 0;
@@ -108,6 +111,16 @@ class Server {
     std::shared_ptr<Analysis> probe(const Document& document, std::string text, size_t focus);
     Document* next_stale(std::chrono::steady_clock::time_point now,
                          std::optional<std::chrono::steady_clock::time_point>& deadline);
+    // Idle prewarm (C bench 6, D341): with nothing else to run, the active document (the last
+    // one opened or edited) gets one background probe of its current text, so its first
+    // completion rechecks a probe base instead of loading the program. Cancelled by any
+    // invalidation and by a request needing the worker (make_room); at most one document holds
+    // a prewarmed base. On unless crux.testing, then only with crux.prewarm: true.
+    bool prewarm = true;
+    std::string active_key;
+    std::weak_ptr<Analysis> prewarmed;     // the prewarm base installed last
+    std::vector<std::string> prewarm_keys; // the open documents the running prewarm read (D272)
+    bool submit_prewarm();
     // ----- workspace index (R3c.3, D245-D249) -----
     std::vector<fs::path> folders; // normalized workspace folders, at most max_workspace_folders
     std::shared_ptr<const WorkspaceIndex> workspace; // latest finished build

@@ -1203,13 +1203,14 @@ class LspTests(unittest.TestCase):
                      '    if (count > 1) {\n        let count = true;\n        //INNER\n    }\n'
                      '    //BODY\n    return total + g.level + c.width + pt.x;\n}\n')
 
-    def completion_client(self,snippets=True,env=None):
+    def completion_client(self,snippets=True,env=None,prewarm=None):
         self.write('shapes/geometry.cx',self.COMPLETION_LIBRARY)
         path=self.write('main.cx',self.COMPLETION_MAIN)
         capabilities={'textDocument':{'completion':{'completionItem':{'snippetSupport':snippets}}}}
         client=self.raw_client(env)
+        crux={'testing':True} if prewarm is None else {'testing':True,'prewarm':prewarm}
         params={'processId':None,'rootUri':None,'capabilities':capabilities,
-                'initializationOptions':{'crux':{'testing':True}}}
+                'initializationOptions':{'crux':crux}}
         result=client.result('initialize',params)
         client.notify('initialized',{})
         self.assertEqual(result['capabilities']['completionProvider']['triggerCharacters'],['.',':'])
@@ -1390,6 +1391,41 @@ class LspTests(unittest.TestCase):
                          sorted(['fn','pub','const','type','struct','enum','import']))
         self.assertEqual(client.result('crux/stats',{})['probe_analyses'],before['probe_analyses'])
         self.assertEqual(client.stop(),0)
+
+    def test_completion_prewarm_makes_the_first_probe_a_recheck(self):
+        # D341 (C bench 6): with prewarm on, the idle server probes the active document once, so the
+        # first completion rechecks that base; answers match a server without prewarm, and a
+        # request sent while the prewarm may run answers at once (it never waits on it).
+        fragments=('    let r = pt.|;','    let r = |;','    let r = geo::|;')
+        def run(prewarm):
+            client,path=self.completion_client(prewarm=prewarm)
+            if prewarm:
+                started=time.monotonic()
+                hover=client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                                                          'position':position(self.COMPLETION_MAIN,
+                                                                              self.COMPLETION_MAIN.index('add('),False)})
+                self.assertIsNotNone(hover)
+                self.assertLess(time.monotonic()-started,2.0*SCALE)
+                for _ in range(500):
+                    stats=client.result('crux/stats',{})
+                    if stats['prewarms_kept']:
+                        break
+                    time.sleep(0.01)
+                self.assertEqual((stats['prewarms'],stats['prewarms_kept']),(1,1))
+            before=client.result('crux/stats',{})
+            got=[sorted((i['label'],i.get('kind'),i.get('detail'),i.get('insertText'))
+                        for i in self.complete(client,path,f)['items']) for f in fragments]
+            after=client.result('crux/stats',{})
+            self.assertEqual(client.stop(),0)
+            return got,before,after
+        off,off_before,off_after=run(False)
+        on,on_before,on_after=run(True)
+        self.assertEqual(on,off)
+        self.assertEqual(off_after['prewarms'],0)
+        # Off: the first probe loads the program; on: every probe is a recheck.
+        self.assertLess(off_after['probe_rechecks']-off_before['probe_rechecks'],len(fragments))
+        self.assertEqual(on_after['probe_analyses']-on_before['probe_analyses'],len(fragments))
+        self.assertEqual(on_after['probe_rechecks']-on_before['probe_rechecks'],len(fragments))
 
     def test_completion_probe_body_scope_matches_unscoped_rechecks(self):
         # D270 differential: the same chained probes with the body scope on (other bodies of the

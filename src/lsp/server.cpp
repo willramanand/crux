@@ -111,6 +111,13 @@ Json Server::initialize(const Json& params) {
         }
     }
     testing = testing_setting(params.get("initializationOptions"));
+    // D341: initializationOptions `crux.prewarm` (nested) overrides the default (off when testing).
+    {
+        const auto* options = params.get("initializationOptions");
+        const auto* crux = options && options->is_object() ? options->get("crux") : nullptr;
+        const auto* value = crux && crux->is_object() ? crux->get("prewarm") : nullptr;
+        prewarm = value && value->is_boolean() ? value->as_boolean() : !testing;
+    }
     set_folders(params);
     initialized = true;
     auto sync = Json::object()
@@ -490,6 +497,9 @@ Json Server::stats_result(const Json&) {
         .set("probe_body_rechecks", Json::number(stats.probe_body_rechecks))
         .set("probe_disk_trusted", Json::number(stats.probe_disk_trusted))
         .set("probe_fallbacks", std::move(probe_fallbacks))
+        .set("prewarms", Json::number(stats.prewarms))
+        .set("prewarms_kept", Json::number(stats.prewarms_kept))
+        .set("prewarms_cancelled", Json::number(stats.prewarms_cancelled))
         .set("workspace_builds", Json::number(stats.workspace_builds))
         .set("cancelled_workspace_builds", Json::number(stats.cancelled_workspace_builds))
         .set("workspace_programs", Json::number(stats.workspace_programs))
@@ -675,6 +685,10 @@ int Server::run() {
                 const auto now = std::chrono::steady_clock::now();
                 if (auto* document = next_stale(now, deadline)) {
                     submit(*document);
+                    continue;
+                }
+                // Then the active document's probe base (D341): its first completion's.
+                if (submit_prewarm()) {
                     continue;
                 }
                 // Then the workspace index (D246), once documents are analyzed.

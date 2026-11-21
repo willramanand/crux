@@ -618,6 +618,13 @@ void Server::invalidate(Document& document, bool own_change) {
     } else if (!document.urgent) {
         document.ready_at = now + dependent_debounce;
     }
+    if (own_change) {
+        active_key = document.key;
+    }
+    if (in_flight && in_flight->prewarm) {
+        in_flight->cancel->store(true); // D341: any invalidation outranks a prewarm
+        return;
+    }
     if (!in_flight || in_flight->probing) {
         return;
     }
@@ -789,6 +796,27 @@ std::optional<AnalysisDone> Server::collect() {
         }
         return done;
     }
+    if (flight && flight->prewarm) {
+        // D341: kept as the probe base only for a document that has none yet (a request's
+        // probe may have installed one meanwhile) and that no disk event since may have changed.
+        auto found = documents.find(flight->key);
+        const auto& analysis = done->analysis;
+        if (done->cancelled) {
+            ++stats.prewarms_cancelled;
+            if (found != documents.end()) {
+                found->second.prewarmed_version = -1; // try again when idle
+            }
+        } else if (analysis && found != documents.end() && !found->second.probe_base &&
+                   analysis->reusable && done->ticket > disk_event_ticket) {
+            // D272: its disk view is as of its submission, like a request's probe.
+            analysis->disk_checked = done->ticket;
+            analysis->overlay_keys = std::move(prewarm_keys);
+            found->second.probe_base = analysis;
+            prewarmed = analysis;
+            ++stats.prewarms_kept;
+        }
+        return done;
+    }
     if (done->cancelled) {
         ++stats.cancelled_analyses;
         return done;
@@ -913,6 +941,36 @@ std::shared_ptr<Analysis> Server::probe(const Document& document, std::string te
         }
     }
     return result;
+}
+// D341: one background probe of the active document's current text when it is analyzed and has
+// no probe base; false when there is nothing to prewarm. The base a prewarm left on another
+// document goes (one prewarmed program at a time); probe bases its own completions made stay.
+bool Server::submit_prewarm() {
+    auto found = prewarm ? documents.find(active_key) : documents.end();
+    if (found == documents.end()) {
+        return false;
+    }
+    auto& document = found->second;
+    if (!document.refused.empty() || document.stale || document.probe_base ||
+        document.prewarmed_version == document.version || !document.analysis ||
+        document.analysis->version != document.version) {
+        return false;
+    }
+    document.prewarmed_version = document.version;
+    if (const auto earlier = prewarmed.lock()) {
+        for (auto& [key, other] : documents) {
+            if (key != document.key && other.probe_base == earlier) {
+                other.probe_base.reset();
+            }
+        }
+    }
+    auto job = job_for(document, document.shared_text(), true);
+    prewarm_keys = overlay_keys(*job.overlays);
+    in_flight = InFlight{job.ticket, document.key, document.generation, true, true, job.cancel};
+    in_flight->prewarm = true;
+    ++stats.prewarms;
+    worker.submit(std::move(job));
+    return true;
 }
 // The next document to analyze in the background: own edits first, then dependents whose
 // debounce passed. `deadline` = when the earliest waiting dependent becomes ready.

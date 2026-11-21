@@ -26,8 +26,10 @@ Timing on a shared host (memory `shared-bench-host`): pass --lease to hold the h
 
 Usage: lsp_bench.py --crux PATH [--cases 10k,100k,std] [--work DIR] [--out FILE]
                     [--samples N] [--edits N] [--starts N] [--build LABEL]
-                    [--lease PATH --lease-owner NAME] [--check benchmarks/budgets.json]
+                    [--lease PATH --lease-owner NAME] [--check benchmarks/budgets.json] [--no-prewarm]
        lsp_bench.py --check benchmarks/budgets.json --from REPORT   (judge a saved report)
+--no-prewarm: initialize with crux.prewarm false (the A/B base of the D341 idle prewarm; default on, as
+an editor runs the server).
 --check judges the budget case's p95 rows + peak RSS against budgets.json `lsp` (D209); exit 1 on a miss.
 """
 import argparse
@@ -326,10 +328,13 @@ def ms(start):
     return (time.perf_counter() - start) * 1000.0
 
 
+PREWARM = True  # crux.prewarm (D341); --no-prewarm clears it
+
+
 def open_server(crux, case, text):
     server = Server(crux, case["root"])
     server.request("initialize", {"processId": None, "rootUri": uri(case["root"]), "capabilities": {},
-                                  "initializationOptions": {"crux": {"testing": True}}})
+                                  "initializationOptions": {"crux": {"testing": True, "prewarm": PREWARM}}})
     server.notify("initialized", {})
     document = uri(case["active"])
     server.notify("textDocument/didOpen", {"textDocument": {"uri": document, "languageId": "crux",
@@ -556,7 +561,10 @@ def main(argv=None):
                         help="benchmarks/budgets.json: judge the `lsp` section (D209); exit 1 on a miss")
     parser.add_argument("--from", dest="report", type=Path, metavar="REPORT",
                         help="with --check: judge an existing report instead of running")
+    parser.add_argument("--no-prewarm", action="store_true", help="crux.prewarm false (D341 A/B base)")
     args = parser.parse_args(argv)
+    global PREWARM
+    PREWARM = not args.no_prewarm
     if args.report:
         if not args.check:
             parser.error("--from needs --check")
@@ -594,7 +602,7 @@ def main(argv=None):
     report = {"schema": SCHEMA, "date": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
               "host": {"system": platform.system(), "machine": platform.machine(), "cpus": os.cpu_count()},
               "build": args.build, "leased": bool(args.lease), "samples": args.samples, "edits": args.edits,
-              "starts": args.starts, "cases": results}
+              "starts": args.starts, "prewarm": PREWARM, "cases": results}
     text = json.dumps(report, indent=1) + "\n"
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
