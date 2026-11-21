@@ -113,7 +113,8 @@ def lookup(value):
     for pattern, printer in _PATTERNS:
         if pattern.match(name):
             return printer(value)
-    if name in ("i8", "u8", "signed char", "unsigned char", "int8_t", "uint8_t"):
+    # DWARF `i8` reads back as plain `char` on Linux; Crux `char` is UTF-32, never C `char`.
+    if name in ("i8", "u8", "char", "signed char", "unsigned char", "int8_t", "uint8_t"):
         return ByteInt(value)
     if _is_payload_enum(type_):
         return EnumPrinter(value)
