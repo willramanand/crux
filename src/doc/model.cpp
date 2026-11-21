@@ -98,7 +98,7 @@ std::vector<DocLink> doc_links(std::string_view text, Span doc) {
         }
         if (!fence && !stripped.starts_with("```")) {
             if (stripped.starts_with("@see") && stripped.size() > 4 && blank(stripped[4])) {
-                size_t start = at + (stripped.data() - content.data()) + 4;
+                size_t start = at + static_cast<size_t>(stripped.data() - content.data()) + 4;
                 while (start < end && blank(text[start])) {
                     ++start;
                 }
@@ -115,7 +115,7 @@ std::vector<DocLink> doc_links(std::string_view text, Span doc) {
                 if (start < end && !blank(text[start]) && text[start] != '}') {
                     continue; // `{@linkx`
                 }
-                if (code != (std::count(text.begin() + at, text.begin() + open, '`') % 2 == 1)) {
+                if (code != (std::count(text.data() + at, text.data() + open, '`') % 2 == 1)) {
                     continue; // inside an inline code span
                 }
                 while (start < end && blank(text[start])) {
@@ -128,7 +128,7 @@ std::vector<DocLink> doc_links(std::string_view text, Span doc) {
                                  std::string(trim(text.substr(stop, label_end - stop))),
                                  {start, stop}});
             }
-            code = code != (std::count(text.begin() + at, text.begin() + end, '`') % 2 == 1);
+            code = code != (std::count(text.data() + at, text.data() + end, '`') % 2 == 1);
         }
         line = end + 1;
     }
@@ -189,7 +189,8 @@ std::optional<std::string> resolve_link(const Program& program, size_t from,
         for (size_t i = 1; i < segments.size(); ++i) {
             full += "." + segments[i];
         }
-        if (!(found = module_unit(full))) {
+        found = module_unit(full);
+        if (!found) {
             auto dot = full.find_last_of('.');
             auto owner = module_unit(std::string_view(full).substr(0, dot));
             if (owner && has_item(program.units[*owner]->module, full.substr(dot + 1))) {
