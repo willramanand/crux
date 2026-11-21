@@ -248,7 +248,8 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   (`${CRYPTO_TEST_EXEC}` / `${SSL_TEST_EXEC}`), googletest + test_support from the tarball, Go-generated
   `crypto_test_data.cc` replaced by `tests/vendor/aws_lc_test_data.cc` (reads the files from the tree),
   `-O1`, C++ runtime allowed (test-only). Windows: `crypto_test` 3085 pass / 1 skip (70 s run, 2m13 total),
-  `ssl_test` 2607 pass / 49 skip (upstream GTEST_SKIP; 8 s run, 1m08 total). Numbers: libcrypto 5.07 MB,
+  `ssl_test` 2607 pass / 49 skip (upstream GTEST_SKIP; 8 s run, 1m08 total). Linux (WSL ext4,
+  clang-23): `crypto_test` 3096 pass / 1 skip (80 s run), `ssl_test` 2607 pass / 49 skip; `vendor-aws-lc` 19/19. Numbers: libcrypto 5.07 MB,
   libssl 1.39 MB (293 objects, 4227 C names renamed), both archives 40 s wall (Windows, 2 passes incl.
   extract). Asm (Windows NASM + Linux `.S` + s2n-bignum, nasm `.inc` / asm prefix headers, perf A/B,
   D-C25) = slice 3.
