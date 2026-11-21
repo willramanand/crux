@@ -193,6 +193,23 @@ class HookTests(unittest.TestCase):
         self.assertGreater(g["units"], 5_200_000)
         self.assertLessEqual(g["units"], 2 * 5_200_000)
 
+    def test_defer_joins_plain_default_verdict(self):
+        # sp6j debt -> sp7g pin (D447): `g` above, plain shipped default (no CRUX_INTERNAL_* hook, scale 1).
+        # Loan-free defers live across joins cost defers x joins (quadratic: 145 / 290 / 580 = 368416 /
+        # 1451566 / 5762416 units lifted), so 580 x 580 passes the 5.2M floor (k x 14.6 KB is far below it):
+        # E0002 at the default, accepted at scale 2. Dense accepted it (~3.4M, D169 class).
+        text = ("module hook; fn noop() {} fn g(c: bool) { " + "defer noop(); " * 580 + "if (c) { } " * 580
+                + "var a: i32 = 0; let r: &i32 = &a; discard r; } fn main() {}")
+        source = self.root / "main.cx"
+        source.write_text(text, encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CRUX_INTERNAL_")}
+        def codes(*extra):
+            run = subprocess.run([str(COMPILER), "check", str(source), "--format", "json", *extra],
+                                 capture_output=True, text=True, encoding="utf-8", env=env, cwd=self.root, timeout=120)
+            return [d["code"] for d in json.loads(run.stdout)["diagnostics"]]
+        self.assertEqual(codes(), ["E0002"])
+        self.assertEqual(codes("--borrow-work-scale", "2"), [])
+
     def test_addressed_miss_reject_keeps_partial(self):
         # sp6d4 slice 2 review carry: a dense rerun that rejects (Stop) still adds the sparse partial to the
         # logged units. `ok` and `bad` share the prefix up to the first loan (the miss), so the sparse partial is
