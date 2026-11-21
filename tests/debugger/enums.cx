@@ -1,0 +1,61 @@
+module enums;
+
+enum Color { red, green, blue, }
+
+enum Shape {
+    empty,
+    circle { radius: i32 },
+    rect { width: i32, height: i64 },
+}
+
+enum Fault { invalid, }
+
+struct Node {
+    value: i32;
+    next: own Link?;
+}
+
+fn parse(valid: bool): Result<i32, Fault> {
+    if (valid) {
+        return ok(7);
+    }
+    return err(.invalid);
+}
+
+fn main(): i32 {
+    let color = Color.green;
+    let shape = Shape.rect { width: 3, height: 9000000000 };
+    let round = Shape.circle { radius: 5 };
+    let some: i32? = 11;
+    let none: i32? = null;
+    let good = parse(true);
+    let bad = parse(false);
+    let tail = new Node { value: 2, next: null };
+    let list = new Node { value: 1, next: move tail };
+    var total = 0;
+    if let found = some {
+        total += found;
+    }
+    total += match round {
+        .empty => 0,
+        .circle { radius } => radius,
+        .rect { width, height } => width,
+    };
+    total += match good {
+        ok(number) => number,
+        err(error) => 0,
+    };
+    total += match bad {
+        ok(number) => number,
+        err(error) => 3,
+    };
+    total += match color {
+        .red => 0,
+        .green => 1,
+        .blue => 2,
+    };
+    return total + list.value;
+}
+
+// An alias of an open struct reached through `own`: must forward, not recurse.
+type Link = Node;

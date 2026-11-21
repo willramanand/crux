@@ -538,8 +538,44 @@ LLVMMetadataRef LlvmSink::debug_type(const lowering::DebugType& type) {
         made = api.LLVMDIBuilderCreateTypedef(di, debug_type(*type.target), type.name.data(),
                                               type.name.size(), di_file, 0, di_file, 0);
         break;
+    case DebugType::Pointer:
+        made = api.LLVMDIBuilderCreatePointerType(di, debug_type(*type.target), type.size_bits,
+                                                  type.align_bits, 0, type.name.data(),
+                                                  type.name.size());
+        break;
+    case DebugType::Enumeration: {
+        std::vector<LLVMMetadataRef> enumerators;
+        enumerators.reserve(type.enumerators.size());
+        for (const auto& [name, number] : type.enumerators) {
+            enumerators.push_back(
+                api.LLVMDIBuilderCreateEnumerator(di, name.data(), name.size(), number, 1));
+        }
+        const std::string underlying = "u" + std::to_string(type.size_bits);
+        made = api.LLVMDIBuilderCreateEnumerationType(
+            di, di_file, type.name.data(), type.name.size(), di_file, 0, type.size_bits,
+            type.align_bits, enumerators.data(), static_cast<unsigned>(enumerators.size()),
+            api.LLVMDIBuilderCreateBasicType(di, underlying.data(), underlying.size(),
+                                             type.size_bits, 0x07, LLVMDIFlagZero));
+        break;
+    }
+    case DebugType::Forward: {
+        if (di_open.count(type.key) == 0) {
+            // Not inside its definition (a cached `own T` reused later): describe it in full.
+            return debug_type(*type.definition);
+        }
+        if (auto found = di_forwards.find(type.key); found != di_forwards.end()) {
+            return found->second;
+        }
+        // DW_TAG_structure_type forward declaration, replaced once the composite is built.
+        auto* forward = api.LLVMDIBuilderCreateReplaceableCompositeType(
+            di, 0x13, type.name.data(), type.name.size(), di_file, di_file, 0, 0, type.size_bits,
+            type.align_bits, LLVMDIFlagZero, type.key.data(), type.key.size());
+        di_forwards.emplace(type.key, forward);
+        return forward;
+    }
     case DebugType::Struct:
     case DebugType::Opaque: {
+        di_open.insert(type.key);
         std::vector<LLVMMetadataRef> members;
         members.reserve(type.members.size());
         for (const auto& member : type.members) {
@@ -552,6 +588,11 @@ LLVMMetadataRef LlvmSink::debug_type(const lowering::DebugType& type) {
             di, di_file, type.name.data(), type.name.size(), di_file, 0, type.size_bits,
             type.align_bits, LLVMDIFlagZero, nullptr, members.data(),
             static_cast<unsigned>(members.size()), 0, nullptr, type.key.data(), type.key.size());
+        di_open.erase(type.key);
+        if (auto forward = di_forwards.find(type.key); forward != di_forwards.end()) {
+            api.LLVMMetadataReplaceAllUsesWith(forward->second, made);
+            di_forwards.erase(forward);
+        }
         break;
     }
     }

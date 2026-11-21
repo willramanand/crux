@@ -446,6 +446,9 @@ void Backend::lower_statement(const Stmt& st) {
         begin(yes);
         scopes.emplace_back();
         if (st.kind == Stmt::IfLet) {
+            if (debug()) {
+                debug_variable(st.name, st.span.start, st.type, locals.at(st.symbol).slot.ptr, 0);
+            }
             if (st.type.needs_cleanup()) {
                 auto resource = local_resource(st.symbol, st.type);
                 fn.store(fn.boolean(true), resource.flag);

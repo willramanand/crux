@@ -11,6 +11,8 @@ MODE:
             objects.
   lldb-vars DEBUGGER = lldb: tests/debugger/vars.cx at --debug=full O0 prints each H1.2a kind
             (scalars, struct, alias, reference, params, shadowed local) as expected (D295).
+  lldb-enums DEBUGGER = lldb: tests/debugger/enums.cx at --debug=full O0 prints C-like + payload
+            enums, optionals, results, a recursive `own` list node, if-let / arm bindings (D296).
   pdb       (Windows) the PDB is published with the executable under `<out>.pdb`, which the
             executable names; nothing staged is left; --debug=none retires it.
   lldb | gdb | cdb
@@ -71,8 +73,8 @@ def disassembly(llvm_bin: Path, obj: Path) -> str:
 
 def check_code(cruxc: str, llvm_bin: Path, work: Path) -> int:
     failures = 0
-    # lines.cx (line tables) and vars.cx (H1.2a: types + variable records at full).
-    for source in (SOURCE, HERE / "debugger" / "vars.cx"):
+    # lines.cx (line tables), vars.cx (H1.2a: types + variable records at full), enums.cx (H1.2b).
+    for source in (SOURCE, HERE / "debugger" / "vars.cx", HERE / "debugger" / "enums.cx"):
         for level in ("", "--release"):
             sets = {}
             for debug in ("none", "lines", "full"):
@@ -272,6 +274,49 @@ def check_vars(debugger: str, cruxc: str, work: Path, llvm_bin: Path) -> int:
     return failures
 
 
+ENUMS = HERE / "debugger" / "enums.cx"
+# enums.cx: the `if let` body, the `.circle` arm's match, and the final return.
+ENUMS_IF_LET_LINE, ENUMS_RETURN_LINE = 37, 57
+
+
+def lldb_at(debugger: str, exe: Path, source: str, line: int, expressions: list[str]) -> str:
+    command = [debugger, "-b", "-o", f"b {source}:{line}", "-o", "run"]
+    for expression in expressions:
+        command += ["-o", f"frame variable {expression}".strip()]
+    command += ["-o", "kill", str(exe)]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=180, env=lldb_environment(),
+                            stdin=subprocess.DEVNULL)
+    return result.stdout + result.stderr
+
+
+def check_enums(debugger: str, cruxc: str, work: Path) -> int:
+    # H1.2b (D296): a C-like enum prints its variant name; a payload enum, optional and result
+    # print `tag = <variant>` plus the payloads at their real offsets; a recursive `own` list node
+    # dereferences through its forward-declared type; `if let` / arm bindings are locals.
+    if not debugger or not Path(debugger).exists() and shutil.which(debugger) is None:
+        return fail(f"lldb not found: {INSTALL['lldb']}")
+    exe = work / f"enums{EXE}"
+    build(cruxc, ENUMS, exe, work / "cache-enums", "--debug=full")
+    cases = [
+        (ENUMS_IF_LET_LINE, ["found", "some"], ["found = 11", "tag = some", "value = 11"]),
+        (ENUMS_RETURN_LINE,
+         ["color", "shape", "round.tag", "round.circle", "none.tag", "good", "bad.tag", "list->value",
+          "list->next.tag", "list->next.value->value", "list->next.value->next.tag"],
+         ["color = green", "tag = rect", "rect = (width = 3, height = 9000000000)", "round.tag = circle",
+          "radius = 5", "none.tag = none", "tag = ok", "ok = 7", "bad.tag = err", "list->value = 1",
+          "list->next.tag = some", "list->next.value->value = 2", "list->next.value->next.tag = none"]),
+    ]
+    failures = 0
+    for line, expressions, expected in cases:
+        output = lldb_at(debugger, exe, "enums.cx", line, expressions)
+        missing = [e for e in expected if e not in output]
+        if missing:
+            failures += fail(f"lldb enums line {line}: missing {missing} in:\n{output[-4000:]}")
+        else:
+            print(f"lldb enums line {line}: {len(expected)} values")
+    return failures
+
+
 def main() -> int:
     if len(sys.argv) < 5:
         print(__doc__, file=sys.stderr)
@@ -288,6 +333,8 @@ def main() -> int:
         return check_pdb(cruxc, llvm_bin, work)
     if mode == "lldb-vars":
         return check_vars(sys.argv[5] if len(sys.argv) > 5 else "", cruxc, work, llvm_bin)
+    if mode == "lldb-enums":
+        return check_enums(sys.argv[5] if len(sys.argv) > 5 else "", cruxc, work)
     if mode in INSTALL:
         return check_debugger(mode, sys.argv[5] if len(sys.argv) > 5 else "", cruxc, work)
     return fail(f"unknown mode {mode}")

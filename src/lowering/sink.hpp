@@ -30,8 +30,12 @@ struct DebugType {
         Struct,
         Reference,
         Typedef,
-        // Not described yet (enums, optionals, results: H1.2b; arrays, views, `own T`: H1.2c;
-        // a reference back into a struct still being described): name + size only.
+        Enumeration, // C-like enum, or the tag of an enum / optional / result (H1.2b)
+        Pointer,     // `own T`
+        // A use of a struct / enum still being described (recursion through `own T` / `&T`):
+        // same key as `definition`, which a sink describes in full or forward-declares.
+        Forward,
+        // Not described yet (arrays, views: H1.2c): name + size only.
         Opaque
     } kind = Opaque;
     std::string key, name;
@@ -43,8 +47,10 @@ struct DebugType {
         std::shared_ptr<const DebugType> type;
     };
     std::vector<Member> members;             // Struct
-    std::shared_ptr<const DebugType> target; // Reference, Typedef
+    std::shared_ptr<const DebugType> target; // Reference, Typedef, Pointer
     bool mutable_reference = false;
+    std::vector<std::pair<std::string, int64_t>> enumerators; // Enumeration
+    const DebugType* definition = nullptr; // Forward: owned by the lowering's type cache
 };
 class Sink {
   public:

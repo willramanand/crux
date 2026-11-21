@@ -143,7 +143,8 @@ class Backend {
     void debug_variable(const std::string& name, size_t at, const Type& type, Ref storage,
                         unsigned argument);
     std::map<std::string, std::shared_ptr<const DebugType>> debug_types;
-    std::set<std::string> debug_types_open;
+    // Structs / enums being described (H1.2b): a recursive use becomes a Forward to the entry.
+    std::map<std::string, const DebugType*> debug_types_open;
     void copy(const Addr& dest, const Addr& from);
     void zero(const Addr& dest);
     void transfer(const Addr& dest, const Addr& from, const Type& type);

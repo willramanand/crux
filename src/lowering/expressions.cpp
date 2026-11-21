@@ -752,6 +752,10 @@ Value Backend::matching(const Expr& e, const Addr& dest) {
         for (size_t i = 0; i < arm.symbols.size(); ++i) {
             if (arm.symbols[i] >= 0) {
                 statement_local(arm.symbols[i], arm.types[i]);
+                if (debug() && i < arm.bindings.size()) {
+                    debug_variable(arm.bindings[i], arm.span.start, arm.types[i],
+                                   locals.at(arm.symbols[i]).slot.ptr, 0);
+                }
             }
         }
         if (arm.wildcard) {

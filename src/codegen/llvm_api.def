@@ -167,5 +167,10 @@ CRUX_LLVM_FN(LLVMDIBuilderCreateParameterVariable)
 CRUX_LLVM_FN(LLVMDIBuilderCreateExpression)
 CRUX_LLVM_FN(LLVMDIBuilderInsertDeclareRecordAtEnd)
 CRUX_LLVM_FN(LLVMGetInsertBlock)
+// H1.2b enums / optionals / results (D74 form, D296) + recursive types (replaceable composites).
+CRUX_LLVM_FN(LLVMDIBuilderCreateEnumerator)
+CRUX_LLVM_FN(LLVMDIBuilderCreateEnumerationType)
+CRUX_LLVM_FN(LLVMDIBuilderCreateReplaceableCompositeType)
+CRUX_LLVM_FN(LLVMMetadataReplaceAllUsesWith)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT

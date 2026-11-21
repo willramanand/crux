@@ -1,4 +1,4 @@
-// H1.2a (debug-sanitizers.md step 2): Crux types -> DebugType descriptions, and the variable
+// H1.2 (debug-sanitizers.md step 2): Crux types -> DebugType descriptions, and the variable
 // records for parameters + locals. Only reached at debug = full.
 #include "lowering/backend.hpp"
 
@@ -40,22 +40,92 @@ std::shared_ptr<const DebugType> Backend::debug_type(const Type& type) {
     made->name = key;
     made->size_bits = layout.size * 8;
     made->align_bits = static_cast<uint32_t>(layout.align * 8);
+    // The target of `&T` / `own T`: a struct / enum still being described is a Forward to it
+    // (recursive types; the sink forward-declares it and replaces the declaration once done).
+    const auto pointee = [&](const Type& element) -> std::shared_ptr<const DebugType> {
+        if (element.form == Type::Named) {
+            // An alias of an open struct / enum is the open type too (`type Link = Node`).
+            Type stripped = element;
+            stripped.spelling.clear();
+            if (auto open = debug_types_open.find(display_type(stripped));
+                open != debug_types_open.end()) {
+                auto forward = std::make_shared<DebugType>();
+                forward->kind = DebugType::Forward;
+                forward->key = open->first;
+                forward->name = open->second->name;
+                forward->size_bits = open->second->size_bits;
+                forward->align_bits = open->second->align_bits;
+                forward->definition = open->second;
+                return forward;
+            }
+        }
+        return debug_type(element);
+    };
+    // The tag of an enum / optional / result: an enumeration of `bits` named `name`.
+    const auto tag = [&](const std::string& tag_key, const std::string& name, uint64_t bits,
+                         std::vector<std::pair<std::string, int64_t>> enumerators) {
+        if (auto found = debug_types.find(tag_key); found != debug_types.end()) {
+            return found->second;
+        }
+        auto made_tag = std::make_shared<DebugType>();
+        made_tag->kind = DebugType::Enumeration;
+        made_tag->key = tag_key;
+        made_tag->name = name;
+        made_tag->size_bits = bits;
+        made_tag->align_bits = static_cast<uint32_t>(bits);
+        made_tag->enumerators = std::move(enumerators);
+        std::shared_ptr<const DebugType> shared = made_tag;
+        debug_types.emplace(tag_key, shared);
+        return shared;
+    };
+    // Members laid out naturally after `offset` bytes (struct fields, variant payloads).
+    const auto record = [&](DebugType& into, const std::vector<Field>& fields) {
+        uint64_t offset = 0, align = 1;
+        for (size_t i = 0; i < fields.size(); ++i) {
+            const auto field_layout = storage_layout(program, fields[i].type);
+            offset = align_up(offset, field_layout.align);
+            align = std::max<uint64_t>(align, field_layout.align);
+            auto name = fields[i].name.empty() ? "_" + std::to_string(i) : fields[i].name;
+            into.members.push_back({std::move(name), offset * 8, debug_type(fields[i].type)});
+            offset += field_layout.size;
+        }
+        into.size_bits = align_up(offset, align) * 8;
+        into.align_bits = static_cast<uint32_t>(align * 8);
+    };
     if (type.reference() && !type.slice()) {
         made->kind = DebugType::Reference;
         made->mutable_reference = type.form == Type::MutableReference;
-        const auto& element = *type.element;
-        if (element.form == Type::Named && debug_types_open.count(display_type(element)) != 0) {
-            // A reference back into a struct being described (recursive types: H1.2b
-            // replaceable composites): an opaque target of the right name.
-            auto opaque = std::make_shared<DebugType>();
-            opaque->key = "opaque " + display_type(element);
-            opaque->name = display_type(element);
-            made->target = opaque;
-        } else {
-            made->target = debug_type(element);
-        }
+        made->target = pointee(*type.element);
         made->size_bits = 64;
         made->align_bits = 64;
+    } else if (type.form == Type::Owner) {
+        made->kind = DebugType::Pointer;
+        made->target = pointee(*type.element);
+        made->size_bits = 64;
+        made->align_bits = 64;
+    } else if (type.form == Type::Optional) {
+        // D296: `{tag: none | some (u8), value: T}` as stored (i1 tag, natural layout).
+        made->kind = DebugType::Struct;
+        made->members.push_back(
+            {"tag", 0, tag("crux.optional.tag", "OptionalTag", 8, {{"none", 0}, {"some", 1}})});
+        const auto element = storage_layout(program, *type.element);
+        made->members.push_back(
+            {"value", align_up(1, element.align) * 8, debug_type(*type.element)});
+    } else if (type.form == Type::Result) {
+        // D296: `{tag: ok | err (u32), ok: T, err: E}`; both payloads have their own storage.
+        made->kind = DebugType::Struct;
+        made->members.push_back(
+            {"tag", 0, tag("crux.result.tag", "ResultTag", 32, {{"ok", 0}, {"err", 1}})});
+        uint64_t offset = 4;
+        const auto element = storage_layout(program, *type.element);
+        offset = align_up(offset, element.align);
+        if (type.element->name != "void") {
+            made->members.push_back({"ok", offset * 8, debug_type(*type.element)});
+        }
+        offset += element.size;
+        const auto error = storage_layout(program, *type.error);
+        offset = align_up(offset, error.align);
+        made->members.push_back({"err", offset * 8, debug_type(*type.error)});
     } else if (type.form == Type::Named && type.floating()) {
         made->kind = DebugType::Float;
     } else if (type.form == Type::Named && type.name == "bool") {
@@ -64,22 +134,54 @@ std::shared_ptr<const DebugType> Backend::debug_type(const Type& type) {
         made->kind = DebugType::Character;
     } else if (type.form == Type::Named && type.integer()) {
         made->kind = type.signed_int() ? DebugType::Signed : DebugType::Unsigned;
+    } else if (type.form == Type::Named && program.enumerations &&
+               program.enumerations->count(type.name.str()) != 0) {
+        const auto& enumeration = *program.enumerations->at(type.name.str());
+        std::vector<std::pair<std::string, int64_t>> enumerators;
+        bool payload = false;
+        for (size_t i = 0; i < enumeration.variants.size(); ++i) {
+            enumerators.emplace_back(enumeration.variants[i].name, static_cast<int64_t>(i));
+            payload = payload || !enumeration.variants[i].fields.empty();
+        }
+        if (!payload) {
+            // A C-like enum: the i32 tag is the whole value.
+            made->kind = DebugType::Enumeration;
+            made->enumerators = std::move(enumerators);
+        } else {
+            // D296: `{tag, <Variant>: {fields}...}` with each payload at its own offset (the
+            // storage does not overlap payloads, so D74's union would misplace them).
+            made->kind = DebugType::Struct;
+            debug_types_open.emplace(key, made.get());
+            made->members.push_back(
+                {"tag", 0, tag(key + "::tag", made->name + "::tag", 32, std::move(enumerators))});
+            uint64_t offset = 4;
+            for (const auto& variant : enumeration.variants) {
+                auto body = std::make_shared<DebugType>();
+                body->kind = DebugType::Struct;
+                body->key = key + "::" + variant.name;
+                body->name = body->key;
+                record(*body, variant.fields);
+                offset = align_up(offset, body->align_bits / 8);
+                if (!variant.fields.empty()) {
+                    made->members.push_back({variant.name, offset * 8, body});
+                }
+                offset += body->size_bits / 8;
+            }
+            debug_types_open.erase(key);
+        }
     } else if (type.form == Type::Named && program.structures &&
                program.structures->count(type.name.str()) != 0) {
         made->kind = DebugType::Struct;
         const auto& structure = *program.structures->at(type.name.str());
-        debug_types_open.insert(key);
-        uint64_t offset = 0;
-        for (const auto& field : structure.fields) {
-            const auto field_layout = storage_layout(program, field.type);
-            offset = align_up(offset, field_layout.align);
-            made->members.push_back({field.name, offset * 8, debug_type(field.type)});
-            offset += field_layout.size;
-        }
+        debug_types_open.emplace(key, made.get());
+        record(*made, structure.fields);
+        made->size_bits = layout.size * 8;
+        made->align_bits = static_cast<uint32_t>(layout.align * 8);
         debug_types_open.erase(key);
     }
-    // Everything else stays Opaque (H1.2b / H1.2c).
-    debug_types.emplace(key, made);
+    // Everything else stays Opaque (arrays, views: H1.2c).
+    // Overwrite: a recursive use may have cached an entry first; the outer one is complete.
+    debug_types[key] = made;
     return made;
 }
 

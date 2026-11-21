@@ -12,6 +12,7 @@
 #include <deque>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 
@@ -105,6 +106,10 @@ class LlvmSink final : public lowering::Sink {
     // The DI node of `type`, cached per CU by its key (H1.2a).
     LLVMMetadataRef debug_type(const lowering::DebugType& type);
     std::map<std::string, LLVMMetadataRef> di_types;
+    // H1.2b recursive types: composites being built, and their forward declarations
+    // (replaceable composites, replaced by the finished node).
+    std::set<std::string> di_open;
+    std::map<std::string, LLVMMetadataRef> di_forwards;
     LLVMDIBuilderRef di = nullptr;
     LLVMMetadataRef di_unit = nullptr, di_file = nullptr, di_subroutine = nullptr;
     LLVMDWARFEmissionKind di_kind = LLVMDWARFEmissionLineTablesOnly;
