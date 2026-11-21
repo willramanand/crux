@@ -458,8 +458,9 @@ struct JoinKey {
     bool head = false;
     std::optional<int> slot; // set only inside one local / argument join
     // sp6i (D422): at a loop head, the head whose phi a local slot joins into (shared phis);
-    // unset = the block itself.
-    std::function<uint32_t(int)> owner;
+    // unset = the block itself. A plain function + context (no std::function per slot join).
+    uint32_t (*owner)(const void*, int) = nullptr;
+    const void* owner_context = nullptr;
     std::map<std::pair<const Stmt*, size_t>, int> arguments;
     int argument_slot(const Stmt* site, size_t index) {
         auto [found, fresh] =
@@ -543,7 +544,7 @@ class RefSet {
                     }
                 }
                 const uint32_t block = key->head && *key->slot >= 0 && key->owner
-                                           ? key->owner(*key->slot)
+                                           ? key->owner(key->owner_context, *key->slot)
                                            : key->block;
                 region_ = table->phi({block, *key->slot}, std::move(operands), key->head);
                 return;
@@ -4944,6 +4945,32 @@ class BorrowChecker {
         std::optional<ShareForest> share;
         const auto heads = std::count_if(graph.blocks.begin(), graph.blocks.end(),
                                          [](const auto& block) { return block.loop_head; });
+        auto shared_owner = [&](int slot) -> uint32_t {
+            const uint32_t h = join_keys.block;
+            const uint32_t o = share->owner(h, slot);
+            if (o == h) {
+                return h;
+            }
+            const auto& edge = graph.blocks[h].predecessors[0];
+            if (edge.index >= outs[edge.from].size() || !outs[edge.from][edge.index]) {
+                return h;
+            }
+            const Local* in = outs[edge.from][edge.index]->local(slot);
+            const RefRegions::Handle x = in ? in->value.references.region() : nullptr;
+            if (!x) {
+                return h;
+            }
+            if (x == ref_regions()->find_phi({o, slot})) {
+                ++shared_joins;
+                return o;
+            }
+            const Local* at = entry[o] ? entry[o]->local(slot) : nullptr;
+            if (at && at->value.references.region() == x) {
+                ++shared_joins;
+                return o;
+            }
+            return h;
+        };
         if (ref_regions() && !share_disabled() && heads >= 2) { // sharing needs a nest
             {
                 MeterPause pause;
@@ -4952,31 +4979,9 @@ class BorrowChecker {
                 share.emplace(graph, rows);
             }
             charge(share->units);
-            join_keys.owner = [&](int slot) -> uint32_t {
-                const uint32_t h = join_keys.block;
-                const uint32_t o = share->owner(h, slot);
-                if (o == h) {
-                    return h;
-                }
-                const auto& edge = graph.blocks[h].predecessors[0];
-                if (edge.index >= outs[edge.from].size() || !outs[edge.from][edge.index]) {
-                    return h;
-                }
-                const Local* in = outs[edge.from][edge.index]->local(slot);
-                const RefRegions::Handle x = in ? in->value.references.region() : nullptr;
-                if (!x) {
-                    return h;
-                }
-                if (x == ref_regions()->find_phi({o, slot})) {
-                    ++shared_joins;
-                    return o;
-                }
-                const Local* at = entry[o] ? entry[o]->local(slot) : nullptr;
-                if (at && at->value.references.region() == x) {
-                    ++shared_joins;
-                    return o;
-                }
-                return h;
+            join_keys.owner_context = &shared_owner;
+            join_keys.owner = [](const void* context, int slot) {
+                return (*static_cast<const decltype(shared_owner)*>(context))(slot);
             };
         }
         struct WritesReset {
