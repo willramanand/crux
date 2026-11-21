@@ -84,6 +84,41 @@ def check_links(case: unittest.TestCase, pages: dict[str, tuple[Page, str]]):
 
 
 class DocSiteTests(unittest.TestCase):
+    def test_search_js_runs(self):
+        """search.js with JS on (tests/doc_search_harness.js: node + fake DOM): box unhides, typed
+        queries list prefix matches before substring ones, links carry data-root, Enter follows the
+        first hit; without the index the box stays hidden."""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not on PATH")
+        site = WORK / "search"
+        build_site(ROOT / "tests/doc/links/app.cx", site)
+        harness = str(ROOT / "tests/doc_search_harness.js")
+
+        def run(*args):
+            result = subprocess.run([node, harness, str(site), *args], capture_output=True, text=True,
+                                    encoding="utf-8", timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        out = run("../", "shi", "  SIDE ", "oint", "zzz", "")
+        self.assertFalse(out["hidden"])
+        queries = out["queries"]
+        self.assertEqual(queries["shi"]["rows"][0][:1] + queries["shi"]["rows"][0][2:],
+                         ["geo::shift", "../m/geo.html#shift"])
+        self.assertTrue(queries["shi"]["rows"][0][1].startswith(" fn - Moves a point"))
+        self.assertEqual(queries["shi"]["enter"], "../m/geo.html#shift")
+        side = [row[0] for row in queries["  SIDE "]["rows"]]
+        self.assertEqual(side, ["geo::Side", "geo::Side.left", "geo::Side.right"])  # prefix, then inner
+        self.assertEqual(queries["  SIDE "]["rows"][0][1:], [" enum - Which way to go.", "../t/geo.Side.html"])
+        self.assertEqual([row[0] for row in queries["oint"]["rows"]],
+                         ["geo::Point", "geo::Point.x", "geo::Point.y"])
+        for query in ("zzz", ""):
+            self.assertEqual(queries[query], {"rows": [], "enter": None})
+        root = run("", "width")["queries"]["width"]
+        self.assertEqual(root["rows"], [["geo::width", " const - Grid width.", "m/geo.html#width"]])
+        self.assertEqual(run("", "--no-index", "geo"), {"hidden": True, "queries": {"geo": {"rows": [], "enter": None}}})
+
     def test_links_fixture(self):
         pages = build_site(ROOT / "tests/doc/links/app.cx", WORK / "links")
         self.assertEqual(sorted(pages), [
