@@ -1955,6 +1955,27 @@ class CompilerTests(unittest.TestCase):
                 text=self.invoke("check",source)
                 self.assertIn(": "+message+"\n",text.stderr)
 
+    def test_diagnostics_d277_loader_spells_colons_and_alias_named_locals_keep_dots(self):
+        # D277 probe pins (C batch 16): the loader's E0110 spells a missing nested import with `::`
+        # (import_spelling); a local named like the import alias (`d.n` with alias `d`) is never
+        # respelled to `d::n`: E0102 / E0202 messages echo no places.
+        source=self.module_fixture({"main.cx":"module app; fn main(){}","data.cx":"module data; pub fn make():i32{return 1;}"})
+        source.write_text("module app; import nothere::inner; fn main(){}")
+        data=self.envelope(self.invoke("check",source,"--format","json"))
+        self.assertEqual(data["diagnostics"][0]["code"],"E0110")
+        self.assertIn("'nothere::inner'",data["diagnostics"][0]["message"])
+        prefix="module app; import data as d; struct P{n:i32;} fn main(){var d:P=P{n:1}; "
+        for body,code,message in [
+            ("let b:bool=d.n;}","E0102","expected bool, found i32"),
+            ("let r=&d.n; d.n=2; let z:i32=*r;}","E0202","access conflicts with shared loan at 1:80"),
+        ]:
+            with self.subTest(code=code):
+                source.write_text(prefix+body)
+                data=self.envelope(self.invoke("check",source,"--format","json"))
+                self.assertEqual(data["diagnostics"][0]["code"],code)
+                self.assertEqual(data["diagnostics"][0]["message"],message)
+                self.assertNotIn("d::",self.invoke("check",source).stderr)
+
     def test_struct_modules_and_privacy(self):
         dependency="module data; pub struct Value{pub n:i32; secret:i32;} pub fn make(n:i32):Value{return {n:n,secret:20};} pub fn sum(v:Value):i32{return v.n+v.secret;} struct Hidden{x:i32;}"
         source=self.module_fixture({"main.cx":'module app; import data as d; fn main():i32{var v:d::Value=d::make(20); v.n+=2; return d::sum(v);}',"data.cx":dependency})
