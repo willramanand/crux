@@ -89,13 +89,13 @@ std::optional<std::pair<Span, std::string>> Server::new_site(Analysis& analysis,
     const auto start = at->span.start, end = at->span.end;
     // The checker records no link for the type of a `new`: resolve the spelled path from the root.
     std::string name;
-    for (++at; at != tokens.end() && at->kind == Token::Word; ++at) {
+    // Words joined by `::`: step over each `::` to the next word.
+    for (++at; at != tokens.end() && at->kind == Token::Word; at += 2) {
         name += at->text;
         if (at + 1 == tokens.end() || at[1].text != "::") {
             break;
         }
         name += '.';
-        ++at;
     }
     if (name.empty() || !analysis.program || analysis.program->units.empty()) {
         return std::nullopt;
