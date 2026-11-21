@@ -207,7 +207,9 @@ def __lldb_init_module(debugger, internal_dict):
     run(f'type summary add -e {category} -x "^Result<.+>$" -F {MODULE}.result_summary')
     run(f"type synthetic add {category} --recognizer-function {MODULE}.is_payload_enum -l {MODULE}.EnumProvider")
     run(f"type summary add -e {category} --recognizer-function {MODULE}.is_payload_enum -F {MODULE}.enum_summary")
-    # D295: CodeView (and lldb's builtin mapping) shows 1-byte ints as characters.
-    for name, form in (("signed char", "d"), ("unsigned char", "u"), ("int8_t", "d"), ("uint8_t", "u")):
+    # D295: CodeView (and lldb's builtin mapping) shows 1-byte ints as characters. DWARF `i8`
+    # reads back as plain `char` on Linux; Crux `char` is a UTF-32 type, never C `char`.
+    for name, form in (("signed char", "d"), ("unsigned char", "u"), ("char", "d"),
+                       ("int8_t", "d"), ("uint8_t", "u")):
         run(f'type format add {category} -f {form} "{name}"')
     run("type category enable crux")
