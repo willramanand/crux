@@ -70,6 +70,18 @@ class SiteTests(unittest.TestCase):
         self.assertIn('<a href="01-one.html#x">the <code>a[0]</code> rule</a>', one)
         self.assertIn("<code>[no](link.md)</code>", one)
 
+    def test_emphasis_spans_code_and_links(self):
+        with tempfile.TemporaryDirectory() as raw:
+            docs = Path(raw) / "docs"
+            docs.mkdir()
+            (docs / "README.md").write_text("# Index\n", encoding="utf-8", newline="\n")
+            (docs / "01-one.md").write_text("# One\n\n**see [x](01-one.md)** and *a `b` c*\n",
+                                            encoding="utf-8", newline="\n")
+            build_manual.build(docs, Path(raw) / "out")
+            one = (Path(raw) / "out" / "01-one.html").read_text(encoding="utf-8")
+        self.assertIn('<strong>see <a href="01-one.html">x</a></strong>', one)
+        self.assertIn("<em>a <code>b</code> c</em>", one)
+
     def test_code_is_escaped(self):
         with tempfile.TemporaryDirectory() as raw:
             docs = Path(raw) / "docs"

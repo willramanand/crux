@@ -63,34 +63,39 @@ class Converter:
     def inline(self, text: str, line_no: int) -> str:
         if text.count("`") % 2:
             self.fail(line_no, "unbalanced inline code backtick")
+        # emphasis runs once over the whole line; code spans + links sit in it as NUL-delimited placeholders, so
+        # `**see [x](y.md)**` and `*a `b` c*` pair their stars across them
         out: list[str] = []
+        held: list[str] = []
         buf = ""
         pos = 0
         while pos < len(text):
             char = text[pos]
             if char == "`":
                 end = text.index("`", pos + 1)
-                out.append(self.inline_text(buf, line_no))
+                out.append(self.plain_text(buf, line_no))
                 buf = ""
-                out.append("<code>" + html.escape(text[pos + 1:end], quote=False) + "</code>")
+                out.append(f"\x00{len(held)}\x00")
+                held.append("<code>" + html.escape(text[pos + 1:end], quote=False) + "</code>")
                 pos = end + 1
                 continue
             match = LINK_RE.match(text, pos) if char == "[" else None
             if match:
                 if buf.endswith("!"):
                     self.fail(line_no, "images are not supported")
-                out.append(self.inline_text(buf, line_no))
+                out.append(self.plain_text(buf, line_no))
                 buf = ""
                 # links are found on the raw text so the label can hold inline code
                 label = self.inline_label(match.group(1), line_no)
                 href = html.escape(self.link(match.group(2), line_no), quote=True)
-                out.append(f'<a href="{href}">{label}</a>')
+                out.append(f"\x00{len(held)}\x00")
+                held.append(f'<a href="{href}">{label}</a>')
                 pos = match.end()
                 continue
             buf += char
             pos += 1
-        out.append(self.inline_text(buf, line_no))
-        return "".join(out)
+        out.append(self.plain_text(buf, line_no))
+        return re.sub("\x00(\\d+)\x00", lambda m: held[int(m.group(1))], self.emphasis("".join(out)))
 
     def inline_label(self, label: str, line_no: int) -> str:
         parts = label.split("`")
@@ -98,11 +103,17 @@ class Converter:
                        else self.inline_text(part, line_no) for index, part in enumerate(parts))
 
     def inline_text(self, text: str, line_no: int) -> str:
+        return self.emphasis(self.plain_text(text, line_no))
+
+    def plain_text(self, text: str, line_no: int) -> str:
+        """Escaped text without emphasis; NUL is reserved for `inline` placeholders."""
+        if "\x00" in text:
+            self.fail(line_no, "NUL character in text")
         if "![" in text:
             self.fail(line_no, "images are not supported")
         if HTML_TAG_RE.search(text):
             self.fail(line_no, "raw HTML is not supported")
-        return self.emphasis(html.escape(text, quote=False))
+        return html.escape(text, quote=False)
 
     @staticmethod
     def emphasis(text: str) -> str:
