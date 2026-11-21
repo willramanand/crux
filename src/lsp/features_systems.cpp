@@ -2,6 +2,7 @@
 // checker's nominal_layouts memo, so offsets here are the ones lowering uses.
 #include "systems.hpp"
 
+#include <array>
 #include <charconv>
 
 namespace crux::lsp {
@@ -153,7 +154,7 @@ std::string systems_block(const Analysis& analysis, const SymbolReference& found
             const auto& value = *constant.expr;
             if (value.constant) {
                 const auto number = *value.constant;
-                if (constant.type.name == "bool") {
+                if (value.type.name == "bool") { // the checked type: an alias of bool too
                     facts = std::string("value ") + (number != 0 ? "true" : "false");
                 } else {
                     facts = "value " + wide_text(number);

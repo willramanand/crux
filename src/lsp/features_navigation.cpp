@@ -73,33 +73,24 @@ std::optional<SymbolReference> Server::resolve_at(Analysis& analysis, size_t off
 }
 // D262: `new T`: the cursor on the `new` keyword answers with what the allocation owns.
 std::optional<std::pair<Span, std::string>> Server::new_site(Analysis& analysis, size_t offset) {
-    const auto& text = analysis.source->text;
-    const auto word = [](char c) {
-        return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
-    };
-    size_t start = std::min(offset, text.size()), end = start;
-    while (start > 0 && word(text[start - 1])) {
-        --start;
-    }
-    while (end < text.size() && word(text[end])) {
-        ++end;
-    }
-    if (text.substr(start, end - start) != "new") {
+    // Parser tokens, not a text scan: `new` inside a comment or string is no allocation.
+    const auto& tokens = analysis.layout.tokens;
+    auto at = std::partition_point(tokens.begin(), tokens.end(),
+                                   [&](const Token& token) { return token.span.end < offset; });
+    if (at == tokens.end() || at->kind != Token::Word || at->text != "new" ||
+        at->span.start > offset) {
         return std::nullopt;
     }
-    auto type = end;
-    while (type < text.size() && std::isspace(static_cast<unsigned char>(text[type]))) {
-        ++type;
-    }
+    const auto start = at->span.start, end = at->span.end;
     // The checker records no link for the type of a `new`: resolve the spelled path from the root.
     std::string name;
-    for (auto at = type; at < text.size() && (word(text[at]) || text[at] == ':'); ++at) {
-        if (text[at] == ':' && at + 1 < text.size() && text[at + 1] == ':') {
-            name += '.';
-            ++at;
-        } else if (text[at] != ':') {
-            name += text[at];
+    for (++at; at != tokens.end() && at->kind == Token::Word; ++at) {
+        name += at->text;
+        if (at + 1 == tokens.end() || at[1].text != "::") {
+            break;
         }
+        name += '.';
+        ++at;
     }
     if (name.empty() || !analysis.program || analysis.program->units.empty()) {
         return std::nullopt;

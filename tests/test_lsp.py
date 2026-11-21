@@ -3231,6 +3231,29 @@ class LspTests(unittest.TestCase):
         self.assertIn("compiled out for target 'windows-x64'",off['contents']['value'])
         self.assertEqual(client.stop(),0)
 
+    def test_systems_hover_edges(self):
+        # Review carry (R3d.4): imported struct, `new mod::T`, negative / aliased-bool constants,
+        # a struct with no padding, `new` inside a comment is no allocation (no string literals yet).
+        self.write('geo.cx','module geo;\npub struct Pair {\n    pub a: i32;\n    pub b: i32;\n}\n')
+        text=('module main;\nimport geo;\n\ntype Flag = bool;\nconst LOW: i32 = -40;\nconst ON: Flag = true;\n\n'
+              'fn first(p: &geo::Pair): i32 {\n    return p.a;\n}\n\nfn main(): i32 {\n    // new geo::Pair here is a comment\n'
+              '    let p = new geo::Pair { a: 1, b: 2 };\n    return LOW;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client(options={'crux':{'target':'windows-x64'}})
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        value=lambda *args,**kw: self.hover_at(client,main,text,*args,**kw)['contents']['value']
+        pair=value('Pair)',inside=1)  # a use of the imported struct
+        self.assertIn('size 8, align 4 (windows-x64)',pair)
+        self.assertNotIn('padding',pair)
+        self.assertIn('value -40',value('LOW:'))
+        self.assertNotIn('0x',value('LOW:'))
+        self.assertIn('value true',value('ON:'))
+        site=self.hover_at(client,main,text,'new geo::Pair {')
+        self.assertEqual(site['contents']['value'],'allocates own Pair (8 bytes)')
+        self.assertIsNone(self.hover_at(client,main,text,'new geo::Pair here'))
+        self.assertEqual(client.stop(),0)
+
     # ----- auto-import completion (R3c.6, D254) -----
     def test_completion_auto_imports_pub_symbols(self):
         app,library,files=self.packages()
