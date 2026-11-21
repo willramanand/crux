@@ -27,6 +27,15 @@ bool imported_type(const Unit& unit, const std::string& name) {
                       symbol->kind == Unit::ImportedSymbol::Enumeration ||
                       symbol->kind == Unit::ImportedSymbol::Alias);
 }
+// D555: a StringView may view borrowed bytes (`utf8::view`), so it is a borrowed type like
+// `Slice<u8>` (spec section 6 `ref struct` storage rule): locals, parameters and returns only,
+// never a struct / enum field, `own` payload or array element. The borrow engine still sees
+// StringView as a plain value; the storage ban is what keeps a borrowed view from escaping.
+bool stores_borrow(const Type& type) {
+    return type.contains_borrow() || type.string_view() ||
+           (type.element && stores_borrow(*type.element)) ||
+           (type.error && stores_borrow(*type.error));
+}
 // The completion probe to fill when `name` (a '.'-joined path) ends in the probe identifier
 // inside the root unit and nothing was recorded yet (D207); null otherwise.
 CompletionProbe* open_probe(const Program& program, const Unit& unit, std::string_view name) {
@@ -501,7 +510,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         if (element.name == "void") {
             unit.source->fail("E0102", "array elements must be value types", span);
         }
-        if (element.contains_borrow()) {
+        if (stores_borrow(element)) {
             unit.source->fail("E0901", "arrays of borrowed elements are not implemented", span);
         }
         if (type.length == Type::unsized) {
@@ -532,7 +541,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
     }
     if (type.form == Type::Owner) {
         auto element = resolve_type(program, unit, *type.element, span, locals);
-        if (element.contains_borrow()) {
+        if (stores_borrow(element)) {
             unit.source->fail("E0204", "owned storage cannot contain borrowed references", span);
         }
         if (element.name == "void") {
@@ -3895,7 +3904,7 @@ class Phases {
                                                field.span);
                         }
                         field.type = resolve_type(program, *unit, field.type, field.span);
-                        if (field.type.contains_borrow()) {
+                        if (stores_borrow(field.type)) {
                             unit->source->fail(
                                 "E0204", "borrowed references cannot be stored in struct fields",
                                 field.span);
@@ -3932,7 +3941,7 @@ class Phases {
                                                    field.span);
                             }
                             field.type = resolve_type(program, *unit, field.type, field.span);
-                            if (field.type.contains_borrow()) {
+                            if (stores_borrow(field.type)) {
                                 unit->source->fail(
                                     "E0204",
                                     "borrowed references cannot be stored in enum payloads",

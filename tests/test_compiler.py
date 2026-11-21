@@ -3845,13 +3845,11 @@ fn main():i32{
         "fn count(b: Slice<u8>): usize { return b.len(); }"
         "fn first(b: Slice<u8>): u8 { return b[0]; }"
         "fn size(v: StringView): usize { return v.byte_len(); }"
-        "struct Named { name: StringView; }"
         "fn label(): std::string::StringView { return \"crux\"; }"
         "fn main(): i32 {"
         " let hello = \"h\\u{E9}llo\\n\"; let v: StringView = \"abc\"; let empty = \"\";"
-        " let named = Named { name: \"abcd\" };"
         " let total = hello.byte_len() + count(v.bytes()) + size(empty) + size(\"xyz\")"
-        "   + named.name.byte_len() + label().byte_len();"
+        "   + size(\"abcd\") + label().byte_len();"
         " if (first(\"A\".bytes()) != 65) { return 1; }"
         " if (first(hello.bytes().slice(1, 2)) != 0xC3) { return 2; }"
         " return total as i32; }")
@@ -3882,11 +3880,18 @@ fn main():i32{
             "fn main() { let x: i32 = -\"5\"; }": "E0102",
             "fn main() { let a: u8[\"x\"] = []; }": "E0102",
             "fn main() { let n = \"abc\".len(); }": "E0102",
+            # D555: StringView is a borrowed type: no struct / enum fields, `own`, arrays.
+            "import std::string::StringView; struct N { name: StringView; } fn main() {}": "E0204",
+            "import std::string::StringView; struct N { name: StringView?; } fn main() {}": "E0204",
+            "import std::string::StringView; enum E { a { name: StringView } } fn main() {}": "E0204",
+            "import std::string::StringView; fn f(x: own StringView) {} fn main() {}": "E0204",
             "fn main() { let n = \"abc\".byte_len(1); }": "E0102",
         }
         for body, code in cases.items():
             with self.subTest(body=body):
                 self.reject("module s; " + body, code)
+        self.reject("module s; import std::string::StringView;"
+                    " fn main() { let a: StringView[2] = [\"a\", \"b\"]; }", "E0901", "unsupported")
 
     @staticmethod
     def utf8_vector_program():

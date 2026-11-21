@@ -115,6 +115,7 @@ fuzz seeds, security audit.
      (reference liveness) until lane A gives literal views a static provenance.
 548. D548 (3): a StringView field is allowed in an ordinary struct for now (static data only); spec
      section 6 restricts borrowed fields to `ref struct` - enforce with D544's loan (step 5).
+     Superseded by D555.
 549. D549 (4): `std` ships as Crux source in `stdlib/` (`CRUX_STDLIB_DIR`, the source tree, set at
      configure). LEAD OVERRIDE (step 5, user review): `std` is a reserved root - every `std.*`
      import resolves to `stdlib/`; a local module file under `std` is E0116 (D554), never a silent
@@ -133,6 +134,11 @@ fuzz seeds, security audit.
 554. D554 (5): E0116 = an import of `std` / `std::*` while a local module file exists at that path
      (outside `stdlib/`). Std modules load once per compilation under the key `std#<name>`, shared by
      every importing package (source plans included). `doc-examples-std` now checks `stdlib/`.
+555. D555 (5, replaces D548): StringView is a borrowed type (spec section 6 `ref struct` storage
+     rule): locals, parameters, returns and `&StringView` only. A struct field, enum payload or
+     `own` payload of StringView (or `StringView?` / a Result holding one) is E0204; an array of
+     StringView is E0901 like other borrowed elements. No `ref struct` yet, so no struct may hold
+     one; `ref struct` fields come with spec section 6 borrowed structs.
 
 ## Implementation notes
 
