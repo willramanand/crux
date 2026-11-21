@@ -2277,6 +2277,17 @@ class LspTests(unittest.TestCase):
         self.assertTrue(stats['workspace_fresh'],stats)
         self.assertEqual(client.stop(),0)
 
+    def test_workspace_indexes_a_local_module_named_like_a_dependency(self):
+        # Bug carry R3c.3: app/src/shared.cx next to the `shared` dependency was resolved as the
+        # dependency by the synthetic workspace import, so the local module was never indexed.
+        app,library,files=self.packages()
+        self.write('app/src/shared.cx','module shared;\npub fn local_only(): i32 { return 3; }\n')
+        client=self.client(folders=[self.root],options={'crux':{'testing':True}})
+        names=lambda query: {s['name'] for s in client.result('workspace/symbol',{'query':query})}
+        self.assertEqual(names('local_only'),{'local_only'})
+        self.assertEqual(names('answer'),{'answer'},'the dependency stays indexed too')
+        self.assertEqual(client.stop(),0)
+
     def test_workspace_symbols_match_rank_and_bound_the_query(self):
         app,library,files=self.packages()
         self.write('loose/tools.cx','module tools;\npub struct Answerer { value: i32; }\n'

@@ -54,9 +54,17 @@ class Loader {
             result.module_root = owner.source_root;
             const auto dot = name.find('.');
             const auto alias = name.substr(0, dot);
-            if (auto found = owner.dependencies.find(alias); found != owner.dependencies.end()) {
-                auto local = name;
-                std::replace(local.begin(), local.end(), '.', '/');
+            auto local = name;
+            std::replace(local.begin(), local.end(), '.', '/');
+            // The LSP workspace entry (partial load) imports every local module by its logical
+            // name: a local module spelled like a dependency alias is that local module, not
+            // the dependency, or it would never be indexed.
+            auto found = owner.dependencies.find(alias);
+            if (found != owner.dependencies.end() && partial && unit.source == &entry &&
+                probe(unit, import, result.module_root / (local + ".cx"))) {
+                found = owner.dependencies.end();
+            }
+            if (found != owner.dependencies.end()) {
                 if (probe(unit, import, result.module_root / (local + ".cx")) ||
                     names.contains(unit.package_id + '.' + name)) {
                     unit.source->fail(
