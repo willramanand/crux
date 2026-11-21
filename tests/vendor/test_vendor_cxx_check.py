@@ -47,6 +47,7 @@ FOREIGN = r"""namespace bssl { inline namespace crux_aws_lc_5_12 { struct Bar { 
 namespace other { int f(); }
 int other::f() { return *new int(1); }
 int free_function(bssl::Bar* b) { return b->v; }
+namespace std { int not_header_only(int x) { return x; } }
 """
 STL_PINS = r"""#pragma comment(lib, "libcpmt")
 #pragma detect_mismatch("RuntimeLibrary", "MT_StaticRelease")
@@ -136,6 +137,16 @@ def main():
                  "?free_function@@YAHPEAUBar@crux_aws_lc_5_12@bssl@@@Z", "??2@YAPEAX_K@Z"):
         expect(f"matcher foreign {name}", not own(name))
 
+    # std:: allow-list (names from nm on the real libssl, D-C24 slice 3b).
+    for name in ("?load@?$_Atomic_storage@H$03@std@@QEBAHW4memory_order@2@@Z",
+                 f"_ZNSt10unique_ptrIN{inner}13SSL_HANDSHAKEENS1_8internal7DeleterEED2Ev",
+                 f"_ZNSt10unique_ptrIN{inner}9ECHConfigENS1_8internal7DeleterEEaSEOS5_"):
+        expect(f"std listed {name}", vendor_c.std_header_only(name, PREFIX))
+    for name in ("_ZNSt6thread6detachEv", "?_Xlength_error@std@@YAXPEBD@Z",
+                 "_ZNSt10unique_ptrIiSt14default_deleteIiEED2Ev",
+                 f"_ZNSt10unique_ptrIN{inner}13SSL_HANDSHAKEENS1_8internal7DeleterEE7releaseEv"):
+        expect(f"std not listed {name}", not vendor_c.std_header_only(name, PREFIX))
+
     # Real archives, both formats.
     for target in (coff, elf):
         _, path = archive(work, clang, ar, "own", OWN, target)
@@ -149,6 +160,7 @@ def main():
                text)
         expect(f"free function with bssl param refused {target}",
                any("free_function" in p and "C++ symbol" in p for p in problems), text)
+        expect(f"unlisted std:: definition refused {target}", any("not_header_only" in p for p in problems), text)
         expect(f"undefined operator new refused {target}", f"C++ symbol {new}" in problems, text)
 
     if failures:

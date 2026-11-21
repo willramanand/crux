@@ -438,7 +438,24 @@ def cxx_namespace_matcher(namespace, prefix):
 # helpers (clang MSVC ABI, COMDAT, call no operator delete) and UCRT inline stdio static locals (D-C21).
 CXX_ABI_HELPER = re.compile(r"^(\?__global_delete@@|\?__empty_global_delete@@|"
                             r"\?_OptionsStorage@\?1\?\?__local_stdio_(printf|scanf)_options@@)")
+# Any std:: name (pass-2 rename skips these: no global identifier to macro-rename).
 STD_DEFINED = re.compile(r"^(_ZN[KVr]*St|_ZNSt|_ZSt|\?.*@std@@)")
+
+
+def std_header_only(name, prefix):
+    """D-C24 (slice 3b): the defined std:: instantiations libssl really emits, listed from nm on both
+    formats; anything else std:: (a real runtime member, another template) is refused. MSVC STL:
+    `std::atomic<int>` ctor + `_Atomic_integral<int,4>::fetch_add` + `_Atomic_storage<int,4>::load`
+    (refcounts). libstdc++: `std::unique_ptr<bssl::T, bssl::internal::Deleter>` reset / dtor / move
+    assign (MSVC's copies of these already match the namespace substring). None depends on the CRT
+    flavor or _ITERATOR_DEBUG_LEVEL, which is why stripping those pins is sound."""
+    if name in ("??$?0H$0A@@?$atomic@H@std@@QEAA@XZ",
+                "?fetch_add@?$_Atomic_integral@H$03@std@@QEAAHHW4memory_order@2@@Z",
+                "?load@?$_Atomic_storage@H$03@std@@QEBAHW4memory_order@2@@Z"):
+        return True
+    inner = prefix.rstrip("_")
+    return bool(re.fullmatch(rf"_ZNSt10unique_ptrIN4bssl{len(inner)}{re.escape(inner)}\d+\w+?"
+                             r"ENS1_8internal7DeleterEE(?:5resetEPS2_|D[12]Ev|aSEOS5_)", name))
 
 
 def cxx_global_identifier(name):
@@ -540,9 +557,9 @@ def check_symbols(archive, prefix, nm=None, cxx_namespace=None):
                 for bad in [[d for d in directives if not neutral(d)]] if bad]
     undefined = archive_symbols(nm, archive, "--undefined-only") - defined
     own = cxx_namespace_matcher(cxx_namespace, prefix) if cxx_namespace else (lambda name: False)
-    # Defined std:: names = header-only template instantiations (std::atomic<int> members), COMDAT
+    # Defined std:: names = the listed header-only template instantiations (std_header_only), COMDAT
     # copies without a runtime reference; an *undefined* std:: name is the runtime and fails (D-C24).
-    header_only = (lambda name: bool(STD_DEFINED.match(name) or CXX_ABI_HELPER.match(name))) \
+    header_only = (lambda name: std_header_only(name, prefix) or bool(CXX_ABI_HELPER.match(name))) \
         if cxx_namespace else (lambda name: False)
     for name in sorted(defined | undefined):
         if CXX_SYMBOL.match(name) and not COMDAT_CONSTANT.match(name) and not own(name) \
