@@ -4,8 +4,10 @@ Usage: python -I tests/vendor/test_vendor_c.py <work_dir>
 
 Legs: cold cache fetch (network) + build; warm cache build with the network unreachable (bogus
 --url, --offline); a tampered tarball (download or cache) refused on sha256; hostile archives
-(`..`, absolute, symlink, outside archive_root) refused before anything is written; a C smoke links
-the archive and round-trips deflate / inflate.
+(`..`, absolute, links, devices, backslash / NUL / Windows-unholdable names, name clashes, member +
+unpacked caps lowered in-process, outside archive_root) refused before anything is written; zconf-ng.h
+unistd line per target; --check-symbols passes the archive and refuses planted unprefixed / C++ /
+non-allow-listed objects; a C smoke links the renamed archive and round-trips deflate / inflate.
 """
 import io
 import os
@@ -58,6 +60,40 @@ def hostile(path, kind):
             add("root/hard", b"", type=tarfile.LNKTYPE, linkname="root/ok.c", size=0)
         elif kind == "outside":
             add("other/evil.txt")
+        elif kind == "backslash":
+            add("root\\..\\..\\evil.txt")
+        elif kind == "nul-name":
+            add("root/evil.txt", pax_headers={"path": "root/evil.txt\0.c"})
+        elif kind == "device":
+            add("root/evil.txt", b"", type=tarfile.CHRTYPE, size=0)
+        elif kind == "members":  # vs a lowered MAX_MEMBERS (3)
+            for index in range(4):
+                add(f"root/m{index}.c")
+            add("root/evil.txt")
+        elif kind == "unpacked":  # vs a lowered MAX_UNPACKED (4 bytes)
+            add("root/evil.txt", b"12345")
+        elif kind == "reserved":
+            add("root/evil.txt")
+            add("root/Con.h")
+        elif kind == "reserved-dir":
+            add("root/evil.txt")
+            add("root/com1", b"", type=tarfile.DIRTYPE, size=0)
+        elif kind == "stream":
+            add("root/evil.txt")
+            add("root/ok.c:evil")
+        elif kind == "dot":
+            add("root/evil.txt")
+            add("root/evil.")
+        elif kind == "space":
+            add("root/evil.txt")
+            add("root/evil ")
+        elif kind == "file-dir":
+            add("root/evil.txt")
+            add("root/sub")
+            add("root/sub/x.c")
+        elif kind == "case":
+            add("root/evil.txt")
+            add("root/OK.C")
 
 
 def main():
@@ -111,17 +147,71 @@ def main():
     expect("oversize download refused", code == 1 and "max_bytes" in out, out)
 
     # Hostile archives: refused, nothing escapes.
-    for kind in ("dotdot", "absolute", "drive", "symlink", "hardlink", "outside"):
+    # Each leg names the refusal it must hit, so another check cannot mask a missing one.
+    hostile_kinds = {"dotdot": "escapes", "absolute": "absolute", "drive": "absolute", "symlink": "not a regular",
+                     "hardlink": "not a regular", "outside": "outside root/", "backslash": "non-portable",
+                     "nul-name": "non-portable", "device": "not a regular", "members": "more than 3 members",
+                     "unpacked": "more than 4 bytes", "reserved": "Windows cannot hold",
+                     "reserved-dir": "Windows cannot hold", "stream": "Windows cannot hold",
+                     "dot": "Windows cannot hold", "space": "Windows cannot hold", "file-dir": "under a file",
+                     "case": "clashes"}
+    caps = vendor_c.MAX_MEMBERS, vendor_c.MAX_UNPACKED
+    for kind, reason in hostile_kinds.items():
         path = work / f"hostile-{kind}.tar.gz"
         hostile(path, kind)
         dest = work / "hostile" / kind / "src"
+        vendor_c.MAX_MEMBERS, vendor_c.MAX_UNPACKED = (3, caps[1]) if kind == "members" else \
+            (caps[0], 4) if kind == "unpacked" else caps
         try:
             vendor_c.safe_extract(path, dest, "root")
-            refused = False
-        except vendor_c.Refused:
-            refused = True
-        escaped = list((work / "hostile").rglob("evil.txt")) + list(work.glob("evil.txt"))
-        expect(f"hostile archive {kind} refused", refused and not escaped and not (dest / "ok.c").exists())
+            message = "not refused"
+        except vendor_c.Refused as error:
+            message = str(error)
+        except Exception as error:  # a traceback is a failure, never a refusal
+            message = f"{type(error).__name__}: {error}"
+        finally:
+            vendor_c.MAX_MEMBERS, vendor_c.MAX_UNPACKED = caps
+        escaped = list((work / "hostile").rglob("evil*")) + list(work.glob("evil*"))
+        expect(f"hostile archive {kind} refused", reason in message and not escaped
+               and not (dest / "ok.c").exists(), message)
+
+    # Generated zconf-ng.h = upstream CMake's shape per target (CMakeLists.txt:1270-1274).
+    src = work / "out-cold" / "src"
+    if src.is_dir():
+        recipe = vendor_c.read_recipe(vendor_c.lib_dir("zlib-ng"))
+        for windows, line in ((False, "#if 1    /* was set to #if 1 by configure/cmake/etc */"),
+                              (True, "#if 0    /* was set to #if 0 by configure/cmake/etc */")):
+            vendor_c.generate(recipe, src, windows)
+            text = (src / "zconf-ng.h").read_text(encoding="utf-8").splitlines()
+            expect(f"zconf-ng.h unistd line ({'windows' if windows else 'unix'})",
+                   line in text and not any(l.startswith("#ifdef HAVE_UNISTD_H") for l in text))
+
+    # Symbol check: the built archive passes; a planted unprefixed C object / C++ object fails.
+    prefix = vendor_c.symbol_prefix(manifest)
+    code, out = vendor("--check-symbols", archive)
+    expect("--check-symbols zlib-ng", code == 0 and "symbols ok" in out, out)
+    header = (work / "out-cold" / "include" / "crux_zlib_ng_prefix.h")
+    expect("prefix header installed", header.is_file()
+           and f"#define zng_deflate {prefix}zng_deflate" in header.read_text(encoding="utf-8"))
+    clang = vendor_c.find_tool(None, ["clang"])
+    ar = vendor_c.find_tool(None, ["llvm-ar"])
+    target = subprocess.run([clang, "-dumpmachine"], capture_output=True, text=True).stdout.strip()
+    planted = {"unprefixed": ("c", f"int {prefix}ok(void) {{ return 1; }}\nint planted_global(void) {{ return 2; }}\n",
+                              "unprefixed defined global planted_global"),
+               "cxx": ("c++", f"extern \"C\" int {prefix}ok(void) {{ return 1; }}\nint planted_cxx(int x) {{ return x; }}\n",
+                       "C++ symbol"),
+               "undefined": ("c", f"int evil_import(void);\nint {prefix}ok(void) {{ return evil_import(); }}\n",
+                             "outside the allow-list evil_import")}
+    for kind, (language, source, reason) in planted.items():
+        unit = work / f"planted-{kind}.{'cpp' if language == 'c++' else 'c'}"
+        unit.write_text(source, encoding="utf-8")
+        obj, lib = work / f"planted-{kind}.o", work / f"planted-{kind}.a"
+        cc = subprocess.run([clang, f"--target={target}", "-x", language, "-c", str(unit), "-o", str(obj)],
+                            capture_output=True, text=True)
+        subprocess.run([ar, "rcsD", str(lib), str(obj)], capture_output=True)
+        code, out = vendor("--check-symbols", lib, "--prefix", prefix)
+        expect(f"planted {kind} object refused", cc.returncode == 0 and code == 1 and reason in out,
+               cc.stderr + out)
 
     # Smoke: link the archive, deflate / inflate round trip.
     if archive.is_file():

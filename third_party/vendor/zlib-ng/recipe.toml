@@ -49,9 +49,14 @@ input = "zlib-ng.h.in"
 output = "zlib-ng.h"
 replace = { "@ZLIB_SYMBOL_PREFIX@" = "" }
 
+# Upstream CMakeLists.txt:1021-1027 + 1270-1274 rewrite the HAVE_UNISTD_H line from its unistd.h
+# check (present on Unix, absent with MSVC): Unix z_off_t becomes off_t, Windows stays long.
+# NEED_PTRDIFF_T is off on both targets, so its line stays as shipped.
 [[generate]]
 input = "zconf-ng.h.in"
 output = "zconf-ng.h"
+replace_unix = { "#ifdef HAVE_UNISTD_H    /* may be set to #if 1 by configure/cmake/etc */" = "#if 1    /* was set to #if 1 by configure/cmake/etc */" }
+replace_windows = { "#ifdef HAVE_UNISTD_H    /* may be set to #if 1 by configure/cmake/etc */" = "#if 0    /* was set to #if 0 by configure/cmake/etc */" }
 
 [[generate]]
 input = "zlib_name_mangling.h.empty"

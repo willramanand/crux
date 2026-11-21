@@ -115,6 +115,13 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
 - D-C12: MANIFEST = flat `key = value` text (name, version, https url, sha256, max_bytes, archive_root,
   license, license_file, license_sha256); upstream license text committed beside it and re-checked against
   the tarball's copy at build. Alt: TOML MANIFEST (one more parser at the trust boundary for no gain).
+- D-C13: prefix tag spells `-` in the library name as `_` (`zlib-ng` 2.2.4 -> `crux_zlib_ng_2_2_`). Alt:
+  drop the separator (`crux_zlibng_2_2_`, can collide: `zlib-ng` vs a future `zlibng`).
+- D-C14: installed public headers start with `#include "crux_<lib>_prefix.h"`, so callers (smoke, std
+  wrappers) reach the renamed symbols through the stock API names. Alt: callers force-include it too.
+- D-C15: MSVC COMDAT constants (`??_C@_` string literals, `__real@` / `__xmm@` FP / vector constants)
+  stay unprefixed: `selectany` + named by content, so copies always fold to identical bytes. Alt: rename
+  them by objcopy (COFF-only edge case, no gain).
 
 ## Notes
 
@@ -129,6 +136,20 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   the cache dir, atomic rename, deleted on failure); every `build` re-hashes the cached tarball (poisoned
   cache refused). Extraction is manual, never `extractall`: only regular files + directories; refused =
   absolute / drive-letter / backslash / NUL names, any `..` component, sym / hard links, devices, members
-  outside `archive_root/`, > 20000 members, > 512 MB unpacked; resolved paths must stay under the
+  outside `archive_root/`, > 20000 members, > 512 MB unpacked, names Windows cannot hold (`:`, trailing dot
+  / space, CON / NUL / COM1.. in any case or extension), a path both file and directory, two files equal
+  after case folding; resolved paths must stay under the
   destination; files written 0644. Nothing from the tarball is executed (no configure, no scripts): only
-  clang compiles the recipe's listed `.c` files. Each mitigation has a refusal leg in `vendor-zlib-ng`.
+  clang compiles the recipe's listed `.c` files. Each mitigation has a refusal leg in `vendor-zlib-ng`
+  (step 2 added the backslash / NUL / device / cap legs, caps lowered in-process; each shown RED on a
+  mutant).
+- Step 2 (`c-vendor-2`): `build` = pass 1 (plain) -> `llvm-nm --defined-only --extern-only` ->
+  `crux_<lib>_prefix.h` -> pass 2 with `-include` -> `check_symbols` hard gate (zlib-ng: 114 globals ->
+  `crux_zlib_ng_2_2_*`; undefined on COFF = memcpy / memmove / memset / strlen / `_aligned_malloc` /
+  `_aligned_free`). `--check-symbols <archive> [--prefix P]`: C++ = `_Z*`, MSVC `?` mangling (not
+  `??_C@_`), `__cxa_*`, `__gxx_personality*`, `_CxxThrowException`, `__CxxFrameHandler*`; allow-list
+  `ALLOWED_UNDEFINED` in `vendor_c.py` (grows per library). Legs: archive passes; planted unprefixed C,
+  C++ and non-allow-listed import objects refused. zconf-ng.h gets upstream's HAVE_UNISTD_H rewrite per
+  target (recipe `replace_unix` / `replace_windows`; missing replacement text refused). `fetch` maps
+  HTTPException (IncompleteRead) / ValueError to a refusal (URLError, RemoteDisconnected are OSError).
+  `.eh_frame` from C++ TUs not inspected (debt).

@@ -3,6 +3,7 @@
   vendor_c.py fetch <lib> [--cache DIR] [--url URL] [--offline]
   vendor_c.py build <lib> --out DIR [--cache DIR] [--target TRIPLE] [--clang PATH] [--ar PATH]
   vendor_c.py --check <lib>|<libdir> [--cache DIR]
+  vendor_c.py --check-symbols <archive> [--prefix P]
 
 <lib> names third_party/vendor/<lib>/ (MANIFEST + recipe.toml + license text).
 
@@ -14,7 +15,12 @@ build: never fetches. Re-verifies the cached tarball, extracts it with path-trav
   (absolute names, drive letters, `..`, links, devices, files outside `archive_root` are refused;
   member count + total size capped), writes the recipe's generated headers, compiles each source
   with clang (C only, --target, -ffile-prefix-map, sections, sorted inputs) and archives with
-  `llvm-ar rcsD` into <out>/<lib>-<version>.a; public headers land in <out>/include.
+  `llvm-ar rcsD` into <out>/<lib>-<version>.a; public headers land in <out>/include. Two passes
+  (D-C4): pass 1 lists the defined globals (llvm-nm), pass 2 force-includes the generated
+  crux_<lib>_prefix.h (`#define sym crux_<lib>_<major>_<minor>_sym`); installed public headers
+  include it first. The renamed archive must pass --check-symbols or the build fails.
+--check-symbols: every defined global prefixed (MSVC COMDAT constants exempt), no C++ symbol, every
+  other undefined reference allow-listed (C runtime / OS). Prefix from the archive's MANIFEST.
 --check: MANIFEST fields well formed, license file present + hashed, recipe parses; a cached
   tarball (if any) matches its sha256. rc 1 on any failure.
 
@@ -22,6 +28,7 @@ Cache: --cache, else $CRUX_VENDOR_CACHE, else ~/.cache/crux/vendor (D-C11).
 Exit codes: 0 ok, 1 refused / failed (message on stderr).
 """
 import hashlib
+import http.client
 import os
 import re
 import shutil
@@ -41,6 +48,7 @@ REQUIRED = ("name", "version", "url", "sha256", "max_bytes", "archive_root", "li
 MAX_MEMBERS = 20000
 MAX_UNPACKED = 512 * 1024 * 1024
 CHUNK = 1 << 16
+WINDOWS_RESERVED = re.compile(r"^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$", re.IGNORECASE)
 
 
 class Refused(Exception):
@@ -175,7 +183,8 @@ def fetch(name, cache_arg=None, url=None, offline=False):
         if actual != manifest["sha256"]:
             raise Refused(f"sha256 mismatch for {source}: got {actual}, MANIFEST pins {manifest['sha256']}")
         os.replace(temp, target)
-    except OSError as error:
+    except (OSError, http.client.HTTPException, ValueError) as error:
+        # URLError / RemoteDisconnected are OSErrors; IncompleteRead is an HTTPException.
         raise Refused(f"fetch failed for {source}: {error}")
     finally:
         if temp.exists():
@@ -189,6 +198,7 @@ def safe_extract(tarball, dest, archive_root):
     dest = Path(dest).resolve()
     dest.mkdir(parents=True, exist_ok=True)
     total = 0
+    kinds, seen_files = {}, set()
     with tarfile.open(tarball, "r:gz") as archive:
         members = []
         for count, member in enumerate(archive, 1):
@@ -204,6 +214,12 @@ def safe_extract(tarball, dest, archive_root):
             parts = PurePosixPath(name).parts
             if ".." in parts:
                 raise Refused(f"archive member {name!r} escapes the extraction directory")
+            for part in parts:
+                # Names Windows cannot hold faithfully: `:` (alternate data streams), trailing dot
+                # or space (silently stripped), reserved device names in any case or extension.
+                if ":" in part or part.endswith((".", " ")) and part != "." or \
+                        WINDOWS_RESERVED.match(part.split(".", 1)[0].rstrip(" ")):
+                    raise Refused(f"archive member {name!r} has a name Windows cannot hold")
             if not parts or parts[0] != archive_root:
                 raise Refused(f"archive member {name!r} is outside {archive_root}/")
             rel = PurePosixPath(*parts[1:]) if len(parts) > 1 else None
@@ -215,6 +231,17 @@ def safe_extract(tarball, dest, archive_root):
             total += member.size
             if total > MAX_UNPACKED:
                 raise Refused(f"archive unpacks to more than {MAX_UNPACKED} bytes")
+            # Case-folded (Windows / macOS filesystems): a path is a file once or a directory, never
+            # both, and no file sits where a directory component is needed.
+            key = str(rel).casefold()
+            kind = "dir" if member.isdir() else "file"
+            if kinds.setdefault(key, kind) != kind or kind == "file" and key in seen_files:
+                raise Refused(f"archive member {name!r} clashes with another member of the same name")
+            if kind == "file":
+                seen_files.add(key)
+            for parent in list(PurePosixPath(key).parents)[:-1]:
+                if kinds.setdefault(str(parent), "dir") != "dir":
+                    raise Refused(f"archive member {name!r} lies under a file of the same name")
             members.append((member, path))
         for member, path in members:
             if member.isdir():
@@ -256,7 +283,8 @@ def msvc_environment():
 def find_tool(explicit, names):
     if explicit:
         return explicit
-    configured = os.environ.get({"clang": "CRUX_CLANG", "llvm-ar": "CRUX_LLVM_AR"}.get(names[0], ""))
+    configured = os.environ.get({"clang": "CRUX_CLANG", "llvm-ar": "CRUX_LLVM_AR",
+                                 "llvm-nm": "CRUX_LLVM_NM"}.get(names[0], ""))
     if configured:
         return configured
     hints = [Path(r"C:\Program Files\LLVM\bin")] if os.name == "nt" else []
@@ -271,12 +299,82 @@ def find_tool(explicit, names):
     raise Refused(f"tool not found: {names[0]}")
 
 
-def generate(recipe, src):
+def generate(recipe, src, windows):
+    """configure_file equivalents: `replace` always, then `replace_windows` / `replace_unix` per
+    target (upstream CMake rewrites lines by host checks, e.g. HAVE_UNISTD_H). A replacement whose
+    text is missing is refused, so upstream drift never silently keeps the stock line."""
     for entry in recipe.get("generate", []):
         text = (src / entry["input"]).read_text(encoding="utf-8")
-        for old, new in entry.get("replace", {}).items():
+        replacements = dict(entry.get("replace", {}))
+        replacements.update(entry.get("replace_windows" if windows else "replace_unix", {}))
+        for old, new in replacements.items():
+            if old not in text:
+                raise Refused(f"generate {entry['output']}: {old!r} not found in {entry['input']}")
             text = text.replace(old, new)
         (src / entry["output"]).write_text(text, encoding="utf-8", newline="\n")
+
+
+# MSVC-ABI COMDAT constants clang emits for C too (string literals, FP / vector constants). They are
+# `selectany` and named by content, so two copies always fold to identical bytes: never renamed.
+COMDAT_CONSTANT = re.compile(r"^(\?\?_C@_|__real@|__xmm@|__ymm@|__zmm@)")
+# C++ runtime / ABI markers: Itanium mangling, MSVC mangling (other than ??_C@ literals), EH runtime.
+CXX_SYMBOL = re.compile(r"^(_Z|\?|__cxa_|__gxx_personality|_Unwind_Resume$|_CxxThrowException$|"
+                        r"__CxxFrameHandler|__std_terminate$|__C_specific_handler$)")
+# Undefined references a vendored archive may make: C runtime + OS libraries the final link already
+# provides (libc / msvcrt-ucrt / kernel32 / ws2_32 / bcrypt / crypt32 names; grows per library).
+ALLOWED_UNDEFINED = frozenset("""
+abort calloc free malloc realloc memchr memcmp memcpy memmove memset strchr strcmp strlen strncmp
+strncpy strrchr strstr strtol strtoul snprintf vsnprintf fprintf printf fputs fwrite fflush stderr
+errno __errno_location _errno getenv qsort time clock_gettime gettimeofday posix_memalign
+aligned_alloc _aligned_malloc _aligned_free __stack_chk_fail __stack_chk_guard _fltused __chkstk
+__security_cookie __security_check_cookie __report_rangecheckfailure
+""".split())
+
+
+def symbol_prefix(manifest):
+    """D-C5 + D-C13: crux_<lib>_<major>_<minor>_ with `-` in the library name spelled `_`."""
+    numbers = re.findall(r"\d+", manifest["version"])
+    if len(numbers) < 2:
+        raise Refused(f"version {manifest['version']!r} needs major.minor for the symbol prefix")
+    return f"crux_{manifest['name'].replace('-', '_')}_{numbers[0]}_{numbers[1]}_"
+
+
+def archive_symbols(nm, archive, *flags):
+    run = subprocess.run([nm, "--extern-only", "--just-symbol-name", *flags, str(archive)],
+                         capture_output=True, text=True)
+    if run.returncode != 0:
+        raise Refused(f"llvm-nm failed on {archive}: {run.stderr[-2000:]}")
+    return {line.strip() for line in run.stdout.splitlines()
+            if line.strip() and not line.endswith(":")}
+
+
+def check_symbols(archive, prefix, nm=None):
+    """Hard gate: every defined global carries `prefix` (COMDAT constants exempt), no C++ symbol
+    defined or referenced, every other undefined reference in ALLOWED_UNDEFINED. Returns problems."""
+    nm = find_tool(nm, ["llvm-nm"])
+    if not Path(archive).is_file():
+        raise Refused(f"no archive {archive}")
+    defined = archive_symbols(nm, archive, "--defined-only")
+    undefined = archive_symbols(nm, archive, "--undefined-only") - defined
+    problems = []
+    for name in sorted(defined | undefined):
+        if CXX_SYMBOL.match(name) and not COMDAT_CONSTANT.match(name):
+            problems.append(f"C++ symbol {name}")
+    for name in sorted(defined):
+        if not name.startswith(prefix) and not COMDAT_CONSTANT.match(name) and not CXX_SYMBOL.match(name):
+            problems.append(f"unprefixed defined global {name}")
+    for name in sorted(undefined):
+        if name not in ALLOWED_UNDEFINED and not name.startswith(prefix) and not CXX_SYMBOL.match(name) \
+                and not COMDAT_CONSTANT.match(name):
+            problems.append(f"undefined reference outside the allow-list {name}")
+    return problems
+
+
+def prefix_header(symbols, prefix, guard):
+    lines = [f"/* Generated by scripts/vendor_c.py (vendored-c.md step 2): two-pass rename. */",
+             f"#ifndef {guard}", f"#define {guard}"]
+    lines += [f"#define {name} {prefix}{name}" for name in sorted(symbols)]
+    return "\n".join(lines + [f"#endif /* {guard} */", ""])
 
 
 def build(name, out, cache_arg=None, target=None, clang=None, ar=None):
@@ -289,6 +387,7 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None):
                       f"{manifest['name']}` first (build never downloads)")
     clang = find_tool(clang, ["clang"])
     ar = find_tool(ar, ["llvm-ar"])
+    nm = find_tool(None, ["llvm-nm"])
     env = msvc_environment()
     if not target:
         target = subprocess.run([clang, "-dumpmachine"], capture_output=True, text=True, env=env).stdout.strip()
@@ -300,38 +399,65 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None):
     license_path = src / manifest["license_file"]
     if not license_path.is_file() or sha256_file(license_path) != manifest["license_sha256"]:
         raise Refused(f"upstream {manifest['license_file']} differs from the MANIFEST license_sha256")
-    generate(recipe, src)
     windows = "windows" in target
+    generate(recipe, src, windows)
     defines = list(recipe.get("defines", [])) + list(recipe.get("defines_windows" if windows else "defines_unix", []))
-    objects = out / "obj"
-    if objects.exists():
-        shutil.rmtree(objects)
-    objects.mkdir(parents=True)
     prefix_map = f"-ffile-prefix-map={src}=/crux-vendor/{manifest['name']}-{manifest['version']}"
-    built = []
-    for rel in sorted(recipe["sources"]):
-        obj = objects / (rel.replace("/", "__")[:-2] + ".o")
-        command = [clang, f"--target={target}", "-x", "c", f"-std={recipe.get('std', 'c11')}", "-O2",
-                   "-ffunction-sections", "-fdata-sections", "-fno-exceptions", prefix_map, "-I", str(src),
-                   *[f"-D{d}" for d in defines], *recipe.get("flags", []), "-c", str(src / rel), "-o", str(obj)]
-        # COFF objects carry a build timestamp unless incremental-linker compatibility is off.
-        command.insert(-4, "-mno-incremental-linker-compatible" if windows else "-fPIC")
-        run = subprocess.run(command, capture_output=True, text=True, env=env)
-        if run.returncode != 0:
-            raise Refused(f"compile failed: {rel}\n{run.stderr[-4000:]}")
-        built.append(str(obj))
     archive = out / f"{manifest['name']}-{manifest['version']}.a"
-    if archive.exists():
-        archive.unlink()
-    run = subprocess.run([ar, "rcsD", str(archive), *built], capture_output=True, text=True)
-    if run.returncode != 0:
-        raise Refused(f"llvm-ar failed: {run.stderr}")
+    tag = manifest["name"].replace("-", "_")
+    header_name = f"crux_{tag}_prefix.h"
+    header = src / header_name
+
+    def compile_all(objects, extra):
+        if objects.exists():
+            shutil.rmtree(objects)
+        objects.mkdir(parents=True)
+        built = []
+        for rel in sorted(recipe["sources"]):
+            obj = objects / (rel.replace("/", "__")[:-2] + ".o")
+            command = [clang, f"--target={target}", "-x", "c", f"-std={recipe.get('std', 'c11')}", "-O2",
+                       "-ffunction-sections", "-fdata-sections", "-fno-exceptions", prefix_map, "-I", str(src),
+                       *[f"-D{d}" for d in defines], *recipe.get("flags", []), *extra,
+                       "-c", str(src / rel), "-o", str(obj)]
+            # COFF objects carry a build timestamp unless incremental-linker compatibility is off.
+            command.insert(-4, "-mno-incremental-linker-compatible" if windows else "-fPIC")
+            run = subprocess.run(command, capture_output=True, text=True, env=env)
+            if run.returncode != 0:
+                raise Refused(f"compile failed: {rel}\n{run.stderr[-4000:]}")
+            built.append(str(obj))
+        if archive.exists():
+            archive.unlink()
+        run = subprocess.run([ar, "rcsD", str(archive), *built], capture_output=True, text=True)
+        if run.returncode != 0:
+            raise Refused(f"llvm-ar failed: {run.stderr}")
+        return built
+
+    # Pass 1: plain build, list the defined globals. Pass 2: force-include the prefix header so
+    # definitions and references rename together, independent of object format (D-C4).
+    compile_all(out / "obj-pass1", [])
+    prefix = symbol_prefix(manifest)
+    globals_ = {name for name in archive_symbols(nm, archive, "--defined-only")
+                if not COMDAT_CONSTANT.match(name)}
+    cxx = sorted(name for name in globals_ if CXX_SYMBOL.match(name))
+    if cxx:
+        raise Refused(f"C++ symbols in a vendored C build: {', '.join(cxx[:10])}")
+    header.write_text(prefix_header(globals_, prefix, f"CRUX_{tag.upper()}_PREFIX_H"), encoding="utf-8",
+                      newline="\n")
+    built = compile_all(out / "obj", ["-include", str(header)])
+    shutil.rmtree(out / "obj-pass1")
+    problems = check_symbols(archive, prefix, nm)
+    if problems:
+        raise Refused(f"symbol check failed for {archive}:\n  " + "\n  ".join(problems[:40]))
     include = out / "include"
     include.mkdir(exist_ok=True)
-    for header in recipe.get("public_headers", []):
-        shutil.copyfile(src / header, include / PurePosixPath(header).name)
+    shutil.copyfile(header, include / header_name)
+    for public in recipe.get("public_headers", []):
+        # Callers see the prefixed names through the same header the archive was built with.
+        text = (src / public).read_text(encoding="utf-8")
+        (include / PurePosixPath(public).name).write_text(f'#include "{header_name}"\n' + text,
+                                                          encoding="utf-8", newline="\n")
     shutil.copyfile(license_path, out / f"{manifest['name']}.notice")
-    print(f"vendor_c: built {archive} ({len(built)} objects, {target})")
+    print(f"vendor_c: built {archive} ({len(built)} objects, {len(globals_)} symbols -> {prefix}*, {target})")
     return archive
 
 
@@ -365,6 +491,21 @@ def main(argv):
         cache = option(args, "--cache")
         if args[:1] == ["--check"] and len(args) == 2:
             check(args[1], cache)
+        elif args[:1] == ["--check-symbols"]:
+            prefix = option(args, "--prefix")
+            if len(args) != 2:
+                raise Refused("usage: --check-symbols <archive> [--prefix P]")
+            archive = Path(args[1])
+            if not prefix:
+                # <lib>-<version>.a names its library: the prefix comes from that MANIFEST.
+                lib = re.match(r"^(.+?)-\d[^-]*\.a$", archive.name)
+                if not lib:
+                    raise Refused(f"cannot tell the library from {archive.name}; pass --prefix")
+                prefix = symbol_prefix(read_manifest(lib_dir(lib.group(1))))
+            problems = check_symbols(archive, prefix)
+            if problems:
+                raise Refused(f"symbol check failed for {archive}:\n  " + "\n  ".join(problems[:40]))
+            print(f"vendor_c: {archive.name} symbols ok ({prefix}*)")
         elif args[:1] == ["fetch"]:
             url = option(args, "--url")
             offline = "--offline" in args
