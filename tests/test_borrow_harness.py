@@ -203,6 +203,25 @@ class HookTests(unittest.TestCase):
         f = next(l for l in self.lines("nocut") if l["function"] == "f")
         self.assertNotIn("out", f["replay"])
 
+    def test_exit_canon(self):
+        # sp6d2 (D187): breaks(5) = 5 break blocks + the loop condition's exit edge -> 6 exit rows; every
+        # break block is pure and funnels into the loop exit, so all 6 share one canonical point. A break
+        # block that reads (`{ discard b0; break; }`) keeps its own point. CLOSE_CHECK runs Liveness::check
+        # (canonical point answers live() as the record point; A split of the full lists).
+        text = "module hook; " + borrow_shapes.breaks(5) + " fn main() {}"
+        own = text.replace("if (c) { break; } ", "if (c) { discard b0; break; } ", 1)
+
+        def rows(source, log):
+            _, run = self.check(source, log, engine_env={"CRUX_INTERNAL_LIVENESS_WORK": "1",
+                                                         "CRUX_INTERNAL_CLOSE_CHECK": "1"})
+            self.assertEqual(run.returncode, 0, run.stdout[:1500])
+            line = next(l for l in run.stderr.splitlines() if l.startswith("liveness-work g "))
+            work = {k: int(v) for k, v in (item.split("=") for item in line.split()[2:])}
+            return work["exit_rows"], work["exit_points"]
+
+        self.assertEqual(rows(text, "shared"), (6, 1))
+        self.assertEqual(rows(own, "own"), (6, 2))
+
     def test_off_by_default(self):
         _, run = self.check(REJECTED, log=None)
         self.assertEqual(run.returncode, 1)

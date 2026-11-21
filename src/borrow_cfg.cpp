@@ -21,6 +21,9 @@ class Builder {
     void body(Stmt& st) {
         statement(st);
         edge(current, exit_block);
+        auto& a = graph.addressed;
+        std::sort(a.begin(), a.end());
+        a.erase(std::unique(a.begin(), a.end()), a.end());
     }
 
   private:
@@ -30,6 +33,20 @@ class Builder {
     Graph& graph;
     uint32_t current = entry_block;
     std::vector<Loop> loops;
+
+    // A (borrow-sparse.md D186): the local a loan path can start at, the root of `e` through
+    // Member / Index / Dereference.
+    void address_root(const Expr& e) {
+        const Expr* at = &e;
+        while ((at->kind == Expr::Member || at->kind == Expr::Index ||
+                at->kind == Expr::Dereference) &&
+               !at->args.empty() && at->args[0]) {
+            at = at->args[0].get();
+        }
+        if ((at->kind == Expr::Name || at->kind == Expr::Temporary) && at->symbol >= 0) {
+            graph.addressed.push_back(at->symbol);
+        }
+    }
 
     uint32_t block() {
         graph.blocks.emplace_back();
@@ -66,7 +83,15 @@ class Builder {
     }
 
     void expression(Expr& e, bool address) {
+        if (e.kind == Expr::Borrow && !e.args.empty() && e.args[0]) {
+            address_root(*e.args[0]);
+        } else if (e.kind == Expr::Temporary && e.symbol >= 0) {
+            graph.addressed.push_back(e.symbol);
+        }
         if (e.kind == Expr::Match) {
+            if (e.args[0]->type.reference()) {
+                address_root(*e.args[0]);
+            }
             expression(*e.args[0], false);
             arms(e.arms, [&](MatchArm& arm) { expression(*arm.expr, false); });
             emit({Instruction::Evaluate, -1, &e});
@@ -115,6 +140,9 @@ class Builder {
             value(st.expr);
             break;
         case Stmt::Match:
+            if (st.expr->args[0]->type.reference()) { // a borrowed scrutinee
+                address_root(*st.expr->args[0]);
+            }
             value(st.expr->args[0]);
             arms(st.expr->arms, [&](MatchArm& arm) {
                 if (arm.body) {
@@ -136,6 +164,9 @@ class Builder {
             break;
         case Stmt::If:
         case Stmt::IfLet: {
+            if (st.kind == Stmt::IfLet && st.condition && st.condition->type.reference()) {
+                address_root(*st.condition); // a borrowed scrutinee
+            }
             value(st.condition);
             const uint32_t from = current, join = block();
             current = block();

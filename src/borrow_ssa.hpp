@@ -22,6 +22,7 @@ constexpr uint32_t none = UINT32_MAX;
 struct Work {
     uint64_t blocks = 0, instructions = 0, loops = 0, points = 0, visits = 0, transfers = 0,
              intervals = 0, deaths = 0, versions = 0, phis = 0, uses = 0, units = 0;
+    uint64_t exit_rows = 0, exit_points = 0; // D187: loop-exit rows, distinct canonical points
 };
 
 class Liveness {
@@ -44,11 +45,16 @@ class Liveness {
     uint32_t arm(const MatchArm* arm) const {
         return lookup(arm_points, arm);
     }
-    // Calls f(symbol) for each death candidate at `point`: every symbol live at the end of a
-    // branching block and dead at `point`, the first record point of that branch's target
-    // (edge deaths, D155). Symbols live through a whole loop come from the loop's list, so a
-    // few candidates are still live at `point`: f checks live() (each candidate = one unit).
-    template <class F> void for_each_death(uint32_t point, F&& f) const {
+    // A member (borrow-sparse.md D186): `symbol` can root a loan path. O(log |A|).
+    bool addressed(int symbol) const;
+    // Death candidates at `point`, the first record point of a branch target (D155), in two
+    // parts. Edge deaths: f(symbol) for every symbol live at the end of a branching block and
+    // dead at `point`. Loop exits: f(h, c) for each loop h the target's entry edge leaves while
+    // symbols are live through all of h (full_plain(h) + full_addressed(h)); some of those are
+    // still live at `point`, so a prune checks live() (each candidate = one unit). c = the
+    // target's canonical exit point (D187): every full(h) symbol is live at c iff it is live at
+    // `point`, and the break blocks of one loop that funnel into its exit share one c.
+    template <class F> void for_each_edge_death(uint32_t point, F&& f) const {
         const uint32_t b = record_block(point); // O(log blocks)
         if (b == none) {
             return;
@@ -56,12 +62,33 @@ class Liveness {
         for (uint32_t i = death_start[b]; i < death_start[b + 1]; ++i) {
             f(death_symbols[i]);
         }
-        for (uint32_t i = exit_start[b]; i < exit_start[b + 1]; ++i) {
-            const auto h = static_cast<uint32_t>(exit_loops[i]);
-            for (uint32_t k = full_start[h]; k < full_start[h + 1]; ++k) {
-                f(full_symbols[k]);
-            }
+    }
+    template <class F> void for_each_exit(uint32_t point, F&& f) const {
+        const uint32_t b = record_block(point); // O(log blocks)
+        if (b == none) {
+            return;
         }
+        for (uint32_t i = exit_start[b]; i < exit_start[b + 1]; ++i) {
+            f(exit_rows[i].loop, exit_rows[i].point);
+        }
+    }
+    // Symbols live through all of loop h, split by A (D186): not addressed / addressed.
+    struct Span {
+        const int* first = nullptr;
+        const int* last = nullptr;
+        const int* begin() const {
+            return first;
+        }
+        const int* end() const {
+            return last;
+        }
+    };
+    Span full_plain(uint32_t h) const {
+        return {plain_symbols.data() + plain_start[h], plain_symbols.data() + plain_start[h + 1]};
+    }
+    Span full_addressed(uint32_t h) const {
+        return {addressed_symbols.data() + addressed_start[h],
+                addressed_symbols.data() + addressed_start[h + 1]};
     }
     // Test hook only (CRUX_INTERNAL_CLOSE_CHECK, O(edges x symbols)): every edge death is a
     // candidate at its record point, explicit candidates are dead there, and the SSA invariants
@@ -102,10 +129,15 @@ class Liveness {
     // Death rows per block (+1 sentinel), applied at the block's first record point.
     std::vector<uint32_t> death_start; // into death_symbols
     std::vector<int> death_symbols;
-    std::vector<uint32_t> exit_start; // into exit_loops (loop heads exiting into the block)
-    std::vector<int> exit_loops;
-    std::vector<uint32_t> full_start;   // per block (loop heads used), into full_symbols
-    std::vector<int> full_symbols;      // symbols live through the whole loop
+    struct ExitRow {
+        uint32_t loop;  // loop head exiting into the block
+        uint32_t point; // the block's canonical exit point (D187)
+    };
+    std::vector<uint32_t> exit_start; // into exit_rows
+    std::vector<ExitRow> exit_rows;
+    // Per block (loop heads used): symbols live through the whole loop, not in A / in A.
+    std::vector<uint32_t> plain_start, addressed_start;
+    std::vector<int> plain_symbols, addressed_symbols;
     std::vector<uint32_t> first_record; // per block: its first record point (none: no record)
     std::vector<uint32_t> idom, dom_in, dom_out; // dominator tree (none: unreachable)
     std::vector<Version> versions;               // index 0 = on entry / undefined

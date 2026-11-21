@@ -338,8 +338,10 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) 
     }
     work.intervals = intervals.size();
     // CSR tables by counting placement (linear, no sort).
-    auto table = [&](const std::vector<std::pair<uint32_t, int>>& pairs, size_t rows,
-                     std::vector<uint32_t>& start, std::vector<int>& items) {
+    // `rows_charged` = false: a second table over the same rows (the split full list, whose
+    // rows the first half already paid for), so the meter matches one table.
+    auto table = [&](const auto& pairs, size_t rows, std::vector<uint32_t>& start, auto& items,
+                     bool rows_charged = true) {
         start.assign(rows + 1, 0);
         for (const auto& pair : pairs) {
             ++start[pair.first + 1];
@@ -352,24 +354,106 @@ Liveness::Liveness(const borrow_cfg::Graph& graph, Charge meter) : graph(graph) 
         for (const auto& [row, item] : pairs) {
             items[fill[row]++] = item;
         }
-        charge(rows + pairs.size());
+        charge((rows_charged ? rows : 0) + pairs.size());
     };
     table(death_pairs, count, death_start, death_symbols);
-    table(full_pairs, count, full_start, full_symbols);
-    std::vector<std::pair<uint32_t, int>> exit_pairs; // (target block, loop head)
+    std::vector<std::pair<uint32_t, int>> plain_pairs, addressed_pairs;
+    for (const auto& pair : full_pairs) {
+        (addressed(pair.second) ? addressed_pairs : plain_pairs).push_back(pair);
+    }
+    std::vector<bool> full_loop(count, false);
+    for (const auto& pair : full_pairs) {
+        full_loop[pair.first] = true;
+    }
+    table(plain_pairs, count, plain_start, plain_symbols);
+    table(addressed_pairs, count, addressed_start, addressed_symbols, false);
+    // Canonical exit points (D187). An instruction is pure when it neither reads nor defines a
+    // symbol: liveness after it = before it. c_entry(b) chases wholly pure single-successor
+    // blocks (live-in(b) = live-out(b) = live-in(succ)), memoized and stamped against pure
+    // cycles; c(s) = c_entry(s) when every instruction up to s's first record point is pure,
+    // else that point. Not charged on its own: each block is scanned at most twice (purity
+    // prefix, whole-block purity), so the work is bounded by the instructions + blocks the
+    // passes above already charged, and the meter (forward-work units) stays unchanged.
+    auto pure = [&](const Instruction& instruction) {
+        switch (instruction.kind) {
+        case Instruction::Evaluate:
+            return instruction.symbol < 0;
+        case Instruction::Kill:
+            return false;
+        case Instruction::Arm:
+            return instruction.arm->symbols.empty();
+        case Instruction::Before:
+        case Instruction::After:
+            return true;
+        }
+        return false;
+    };
+    std::vector<uint32_t> entry_canon(count, none), chase_stamp(count, none), chase;
+    auto canonical_entry = [&](uint32_t start) {
+        chase.clear();
+        uint32_t b = start;
+        uint32_t result = none;
+        while (result == none) {
+            if (entry_canon[b] != none) {
+                result = entry_canon[b];
+                break;
+            }
+            if (chase_stamp[b] == start) { // a pure cycle: every block on it has one live-in
+                result = block_entry[b];
+                break;
+            }
+            chase_stamp[b] = start;
+            chase.push_back(b);
+            const auto& block = blocks[b];
+            if (block.successors.size() != 1 || block.successors[0] == exit_block ||
+                block_entry[block.successors[0]] == none ||
+                !std::all_of(block.instructions.begin(), block.instructions.end(), pure)) {
+                result = block_entry[b];
+                break;
+            }
+            b = block.successors[0];
+        }
+        for (uint32_t visited_block : chase) {
+            entry_canon[visited_block] = result;
+        }
+        return result;
+    };
+    std::vector<uint32_t> exit_canon(count, none);
+    auto canonical = [&](uint32_t s) {
+        if (exit_canon[s] == none) {
+            const auto& instructions = blocks[s].instructions;
+            const uint32_t last = first_record[s] - block_entry[s] - 1; // index of the record
+            const bool pure_prefix =
+                std::all_of(instructions.begin(), instructions.begin() + last + 1, pure);
+            exit_canon[s] = pure_prefix ? canonical_entry(s) : first_record[s];
+        }
+        return exit_canon[s];
+    };
+    std::vector<std::pair<uint32_t, ExitRow>> exit_pairs; // (target block, row)
     std::vector<uint32_t> exit_stamp(count, none);
     for (uint32_t h = 0; h < count; ++h) {
-        if (full_start[h] == full_start[h + 1]) {
+        if (!full_loop[h]) {
             continue;
         }
         for (uint32_t s : exits[h]) {
             if (first_record[s] != none && exit_stamp[s] != h) {
                 exit_stamp[s] = h;
-                exit_pairs.emplace_back(s, static_cast<int>(h));
+                exit_pairs.push_back({s, ExitRow{h, canonical(s)}});
             }
         }
     }
-    table(exit_pairs, count, exit_start, exit_loops);
+    table(exit_pairs, count, exit_start, exit_rows);
+    work.exit_rows = exit_pairs.size();
+    {
+        std::vector<uint32_t> points_used;
+        points_used.reserve(exit_pairs.size());
+        for (const auto& pair : exit_pairs) {
+            points_used.push_back(pair.second.point);
+        }
+        std::sort(points_used.begin(), points_used.end());
+        work.exit_points = static_cast<uint64_t>(
+            std::unique(points_used.begin(), points_used.end()) - points_used.begin());
+    }
     work.deaths = death_pairs.size() + full_pairs.size() + exit_pairs.size();
 
     // Dominators (one pass over reverse postorder, below) and their pre / post numbers for O(1)
@@ -597,6 +681,10 @@ bool Liveness::live_index(uint32_t index, uint32_t point) const {
     return at != begin && (at - 1)->last >= point;
 }
 
+bool Liveness::addressed(int symbol) const {
+    return std::binary_search(graph.addressed.begin(), graph.addressed.end(), symbol);
+}
+
 bool Liveness::live(int symbol, uint32_t point) const {
     const uint32_t index = symbol_index(symbol);
     return index != none && point != none && live_index(index, point);
@@ -626,6 +714,18 @@ void Liveness::check() const {
     };
     const auto& blocks = graph.blocks;
     std::vector<uint32_t> stamp(symbol_ids.size(), none);
+    for (uint32_t h = 0; h + 1 < plain_start.size(); ++h) { // the A split (D186)
+        for (const int symbol : full_plain(h)) {
+            if (addressed(symbol)) {
+                fail("an addressed symbol in a plain full list");
+            }
+        }
+        for (const int symbol : full_addressed(h)) {
+            if (!addressed(symbol)) {
+                fail("a plain symbol in an addressed full list");
+            }
+        }
+    }
     for (uint32_t p = 0; p < blocks.size(); ++p) {
         if (blocks[p].successors.size() < 2) {
             continue;
@@ -637,7 +737,20 @@ void Liveness::check() const {
             }
             const uint32_t point = first_record[s];
             if (point != none) {
-                for_each_death(point, [&](int symbol) { stamp[symbol_index(symbol)] = point; });
+                auto candidate = [&](int symbol) { stamp[symbol_index(symbol)] = point; };
+                for_each_edge_death(point, candidate);
+                for_each_exit(point, [&](uint32_t h, uint32_t c) {
+                    // D187: the canonical point answers live() as the record point does.
+                    for (const Span list : {full_plain(h), full_addressed(h)}) {
+                        for (const int symbol : list) {
+                            candidate(symbol);
+                            const uint32_t index = symbol_index(symbol);
+                            if (live_index(index, point) != live_index(index, c)) {
+                                fail("a canonical exit point disagrees with its record point");
+                            }
+                        }
+                    }
+                });
                 for (uint32_t i = death_start[s]; i < death_start[s + 1]; ++i) {
                     if (live_index(symbol_index(death_symbols[i]), point)) {
                         fail("an edge death of a live symbol");

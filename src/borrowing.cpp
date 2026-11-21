@@ -2023,7 +2023,15 @@ class BorrowChecker {
                 visit(id);
             }
         } else {
-            liveness->for_each_death(point, visit);
+            liveness->for_each_edge_death(point, visit);
+            liveness->for_each_exit(point, [&](uint32_t h, uint32_t) {
+                for (const int id : liveness->full_plain(h)) {
+                    visit(id);
+                }
+                for (const int id : liveness->full_addressed(h)) {
+                    visit(id);
+                }
+            });
             for (const int id : state.touched()) {
                 visit(id);
             }
@@ -3681,7 +3689,8 @@ class BorrowChecker {
                       << " visits=" << work.visits << " transfers=" << work.transfers
                       << " intervals=" << work.intervals << " deaths=" << work.deaths
                       << " versions=" << work.versions << " phis=" << work.phis
-                      << " units=" << work.units << "\n";
+                      << " units=" << work.units << " exit_rows=" << work.exit_rows
+                      << " exit_points=" << work.exit_points << "\n";
         }
         if (close_check()) {
             liveness->check();

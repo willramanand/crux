@@ -37,6 +37,10 @@ struct Block {
 // follows it, so its sets equal the syntactic ones (the forward pass never reaches it).
 struct Graph {
     std::vector<Block> blocks;
+    // A (borrow-sparse.md D186), sorted, unique: every local a loan path can start at (place
+    // roots under `&` through Member / Index / Dereference, every Expr::Temporary, borrowed
+    // `if let` / `match` scrutinee roots). Loan-path reads only reach these.
+    std::vector<int> addressed;
 };
 
 Graph build(Stmt& body);
