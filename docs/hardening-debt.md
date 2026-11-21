@@ -50,7 +50,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - (none yet)
 - [ ] lsp | semantic tokens: no random-edit delta == full oracle (one example edit only) | tests/test_lsp.py test_semantic_tokens_delta_matches_full_after_an_edit | R3c.5
 - [ ] lsp | semantic tokens: import module prefixes + receiver type of `fn T.m` untokenized; field uses lack `public`; `defaultLibrary` unset | src/lsp/features_tokens.cpp semantic_data | R3c.5
-- [ ] lsp | semantic tokens: 200000-token cap untested; no D209 20 / 5 ms budget measured yet (R3c.7) | src/lsp/bounds.hpp max_semantic_tokens | R3c.5
+- [ ] lsp | semantic tokens: 200000-token cap untested; D209 20 / 5 ms measured on a ~500-line doc only (1.5 / 0.4 ms), no 2k-line case | src/lsp/bounds.hpp max_semantic_tokens, scripts/lsp_bench.py | R3c.5, R3c.7
 - [ ] lsp | review nit: token tests ASCII-only, utf-16 default; no multibyte / text-before-token case | tests/test_lsp.py test_semantic_tokens_full_golden | R3c.5
 - [ ] lsp | review nit: cap hit -> showMessage on every full/delta/range request (spams per keystroke) | src/lsp/features_tokens.cpp:313 | R3c.5
 - [ ] lsp | inlay hints: 5000 cap + `workspace/inlayHint/refresh` on settings change untested; no multibyte case | src/lsp/features_hints.cpp inlay_hints | R3c.5b
@@ -71,6 +71,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | call hierarchy: outgoing scans all index references + `enclosing` linear per site (perf at 100k); no cap / multibyte / method tests; no open-doc overlay newer than index | src/lsp/features_hierarchy.cpp | R3c.6 slice 2
 - [ ] lsp | review nit: E0204 ` from NAME` placed by whitespace walk back from `{`; comment before `{` -> wrong spot | src/lsp/features_actions.cpp:316 | R3c.6 slice 2
 - [x] lsp | review nit (carried to R3c.7 first commit): auto-import offers `import m::x;` when `import m;` already present (should offer `m::x`) | src/lsp/features_completion.cpp auto_imports | R3c.6 slice 2
+- [ ] lsp | qualified auto-import: alias read textually from the import span (`as NAME`); no test for multi-segment module import (`import a::b;` -> `b::x`) or a module + symbol import of the same path | src/lsp/features_completion.cpp auto_imports | R3c.7
+- [ ] lsp | lsp_bench R3c rows: no smoke assertion on values (only metric names), workspace warm one sample per run, R3c.7 slice 1 numbers unleased + Windows only | scripts/lsp_bench.py run_case | R3c.7
 - [ ] borrow | sp5 slice 2 sparse-work still quadratic on chain / nloops3 / breaks (loan-set growth; needs regions, D158) | src/borrow_sparse.hpp Shadow::enter | R4a+ sp5 slice 3
 - [ ] borrow | sp5 slice 3 sparse-work still quadratic on nloops3 (14.65: n nested heads x n - j phis; chain / breaks fixed, D159) | src/borrow_sparse.hpp Shadow::phi | R4a+ sp5 slice 4
 - [ ] borrow | sp5 slice 3 copy hint only on whole-local `x = y` assign (not `var x = y`, arm binds, field copies, call returns) -> those stay base regions | src/borrowing.cpp copy_source | R4a+ sp6

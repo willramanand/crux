@@ -345,6 +345,14 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      index / file outside the folders -> null / []); a call = any non-declaration reference site to a fn /
      method inside another callable's declaration extent (function values count; import segments do not);
      items re-resolved from `uri` + `selectionRange.start`, `data` never read; <= 1000 entries per answer.
+255. D255 (R3c.7): budget check = `lsp_bench.py --check benchmarks/budgets.json` (or `--from REPORT`): p95 of each
+     `lsp.p95_ms` row on the 100k case only + peak RSS; a budgeted row missing from the report is a miss.
+     Signature / highlight / references / prepareRename at the hover positions (prepareRename refusals count
+     as answers); semantic tokens on the active doc (~500-line mid-DAG unit, not a 2k-line file) full + a
+     50-line range; workspace warm = initialize -> `crux/stats` `workspace_fresh` (one sample per run).
+     Import-set change (500 ms) and importing-docs refresh (1 s) rows not measured yet (R3c.7 slice 2).
+     Auto-import of a symbol whose module the document already imports whole -> `insertText` `m::x` (alias
+     when `import m as a;`), no import edit.
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
@@ -754,3 +762,22 @@ re-pinned after any grammar commit is rewritten.
   selectionRange). Outgoing = scan of all index references for callable identities (O(refs) per request).
 - Tests (fast mode): `test_code_action_from_name`, `test_completion_auto_imports_pub_symbols`,
   `test_call_hierarchy_incoming_and_outgoing` (alias call, import segment skipped, forged item, outgoing).
+
+### R3c.7 slice 1 latency measurement + budget check (D255)
+- Bug carry: `auto_imports` maps each whole-module import to its bound name (alias / last segment) ->
+  `Candidate::insert` (`insertText` + `filterText`), no `additionalTextEdits`. Test
+  `test_completion_auto_import_module_already_imported_is_qualified` (failed on old code).
+- `scripts/lsp_bench.py`: R3c rows + `check_budgets` / `--check` / `--from`; `benchmarks/budgets.json` `lsp`.
+- Measured (Windows Release, 100k, 30 samples, 10 edits, unleased wall, one run, 2026-11-20 ->
+  `benchmarks/lsp/2026-11-20/windows-release-r3c7.json`), p95 ms vs D209: hover 0.21 / 15, definition
+  0.23 / 15, signature 72.9 / 15 MISS, highlight 0.46 / 15, completion 156 (p50 77) / 40 MISS, edit
+  diagnostics 28.6 / 60, tokens full 1.47 / 20, range 0.36 / 5, references 0.50 / 100, prepareRename 0.24 /
+  100, inlay hints (whole doc) 0.55, cold first diagnostics 106 / 1500, workspace warm 2890 / 5000, RSS 505 /
+  2048 MiB. R3b.6 run had completion 379.
+- Hot spot (read, not profiled): every completion / signature probe (`Server::probe` -> `job_for(.., true)`)
+  is a full analysis: probe jobs get no base (D241), and probe results are never `reusable`, so a probe
+  cannot take `Document::base` without leaving the next edit a full analysis. The debt candidates (D246
+  whole workspace rebuild, hints walk, tokens, hierarchy outgoing) all measured far under budget here.
+- Slice 2: probe root recheck (own probe base slot or reusable probe results; differential edit+probe
+  sequences in `test_lsp_incremental.py`), then the two unmeasured rows (import-set change, importing docs),
+  paired leased Win + Linux run, `--check` all met.
