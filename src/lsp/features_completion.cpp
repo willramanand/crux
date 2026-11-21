@@ -39,6 +39,7 @@ struct Candidate {
     std::string snippet;     // non-empty: a call snippet (insertTextFormat 2)
     std::string import_line; // non-empty: auto-import, inserted at import_at (D254)
     size_t import_at = 0;
+    std::string insert; // non-empty: plain insertText (module already imported: `m::x`)
 };
 constexpr std::array<std::string_view, 19> body_keywords = {
     "let",  "var",   "if",  "else", "while", "return", "break",   "continue", "true", "false",
@@ -720,6 +721,30 @@ Json Server::completion(Document& document, const Json& params) {
             }
         }
         const auto place = import_insertion(text, imports);
+        // Modules the document already imports whole -> the name each one binds (its alias,
+        // else its last path segment): a symbol there is offered qualified, no import edit.
+        std::map<std::string, std::string> bound;
+        for (const auto& [path, where] : imports) {
+            const auto last = path.rfind("::");
+            std::string name = last == std::string::npos ? path : path.substr(last + 2);
+            if (where.start <= where.end && where.end <= text.size()) {
+                const auto line =
+                    std::string_view(text).substr(where.start, where.end - where.start);
+                if (const auto as = line.rfind(" as "); as != std::string_view::npos) {
+                    auto alias = line.substr(as + 4);
+                    while (!alias.empty() && !identifier_char(alias.back())) {
+                        alias.remove_suffix(1);
+                    }
+                    while (!alias.empty() && !identifier_char(alias.front())) {
+                        alias.remove_prefix(1);
+                    }
+                    if (!alias.empty()) {
+                        name = std::string(alias);
+                    }
+                }
+            }
+            bound.emplace(path, std::move(name));
+        }
         std::set<std::string> labels;
         for (const auto& candidate : candidates) {
             labels.insert(candidate.label);
@@ -766,8 +791,13 @@ Json Server::completion(Document& document, const Json& params) {
                 continue;
             }
             Candidate candidate{symbol.name, kind, AutoImports, "import " + path, {}, {}};
-            candidate.import_line = place.line("import " + path + ';');
-            candidate.import_at = place.at;
+            if (const auto whole = bound.find(*module); whole != bound.end()) {
+                candidate.insert = whole->second + "::" + symbol.name;
+                candidate.detail = candidate.insert;
+            } else {
+                candidate.import_line = place.line("import " + path + ';');
+                candidate.import_at = place.at;
+            }
             candidates.push_back(std::move(candidate));
             ++added;
         }
@@ -846,6 +876,9 @@ Json Server::completion(Document& document, const Json& params) {
         if (!candidate.snippet.empty()) {
             item.set("insertText", Json::string(std::move(candidate.snippet)));
             item.set("insertTextFormat", Json::number(2));
+        } else if (!candidate.insert.empty()) {
+            item.set("filterText", Json::string(candidate.label));
+            item.set("insertText", Json::string(std::move(candidate.insert)));
         }
         if (!candidate.import_line.empty()) {
             const Span at{candidate.import_at, candidate.import_at};

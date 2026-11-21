@@ -2918,6 +2918,33 @@ class LspTests(unittest.TestCase):
         self.assertEqual([i['label'] for i in got['items'] if 'additionalTextEdits' in i],[])
         self.assertEqual(client.stop(),0)
 
+    def test_completion_auto_import_module_already_imported_is_qualified(self):
+        # Bug carry (R3c.6 slice 2 nit): `import shared;` present -> offer `shared::answer`,
+        # never a second `import shared::answer;`; an alias binds its own name.
+        app,library,files=self.packages()
+        main=app/'src/main.cx'
+        client=self.client(folders=[self.root])
+        version=1
+        for header,qualified in (('import shared;\n','shared::answer'),
+                                 ('import shared as s;\n','s::answer')):
+            text='module main;\n'+header+'\nfn main(): i32 {\n    return ans;\n}\n'
+            if version==1:
+                client.open(main,text); client.diagnostics(main)
+            else:
+                self.recheck(client,main,text,version)
+            version+=1
+            offset=text.index('ans;')+3
+            got=client.result('textDocument/completion',{'textDocument':{'uri':uri(main)},
+                                                          'position':position(text,offset,False)})
+            items=[i for i in got['items'] if i['label']=='answer']
+            self.assertEqual(len(items),1)
+            self.assertNotIn('additionalTextEdits',items[0])
+            self.assertEqual(items[0]['insertText'],qualified)
+            fixed=text[:offset-3]+qualified+'()'+text[offset:]
+            self.assertEqual(self.recheck(client,main,fixed,version),[])
+            version+=1
+        self.assertEqual(client.stop(),0)
+
     # ----- call hierarchy (R3c.6, D254) -----
     def test_call_hierarchy_incoming_and_outgoing(self):
         app,library,files=self.packages()
