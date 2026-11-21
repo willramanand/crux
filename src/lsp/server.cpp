@@ -688,7 +688,7 @@ int Server::run() {
                     continue;
                 }
                 // Then the active document's probe base (D341): its first completion's.
-                if (submit_prewarm()) {
+                if (submit_prewarm(now, deadline)) {
                     continue;
                 }
                 // Then the workspace index (D246), once documents are analyzed.

@@ -620,6 +620,7 @@ void Server::invalidate(Document& document, bool own_change) {
     }
     if (own_change) {
         active_key = document.key;
+        document.active_tick = ++activity;
     }
     if (in_flight && in_flight->prewarm) {
         in_flight->cancel->store(true); // D341: any invalidation outranks a prewarm
@@ -813,6 +814,7 @@ std::optional<AnalysisDone> Server::collect() {
             analysis->overlay_keys = std::move(prewarm_keys);
             found->second.probe_base = analysis;
             prewarmed = analysis;
+            prewarm_backoff = std::chrono::milliseconds{0};
             ++stats.prewarms_kept;
         }
         return done;
@@ -893,7 +895,16 @@ void Server::make_room(const Document& document) {
     if (!in_flight) {
         return;
     }
-    if (!running_for(document)) {
+    if (in_flight->prewarm) {
+        if (in_flight->key != document.key) {
+            // D342: back the next prewarm off so a stream of requests does not restart it.
+            prewarm_backoff =
+                std::min(max_prewarm_backoff, std::max(min_prewarm_backoff, prewarm_backoff * 2));
+            prewarm_after = std::chrono::steady_clock::now() + prewarm_backoff;
+            in_flight->cancel->store(true);
+        }
+        // Its own document's prewarm runs on: it becomes this request's probe base.
+    } else if (!running_for(document)) {
         if (!in_flight->probing) {
             if (auto found = documents.find(in_flight->key); found != documents.end()) {
                 found->second.stale = true;
@@ -945,7 +956,8 @@ std::shared_ptr<Analysis> Server::probe(const Document& document, std::string te
 // D341: one background probe of the active document's current text when it is analyzed and has
 // no probe base; false when there is nothing to prewarm. The base a prewarm left on another
 // document goes (one prewarmed program at a time); probe bases its own completions made stay.
-bool Server::submit_prewarm() {
+bool Server::submit_prewarm(std::chrono::steady_clock::time_point now,
+                            std::optional<std::chrono::steady_clock::time_point>& deadline) {
     auto found = prewarm ? documents.find(active_key) : documents.end();
     if (found == documents.end()) {
         return false;
@@ -954,6 +966,12 @@ bool Server::submit_prewarm() {
     if (!document.refused.empty() || document.stale || document.probe_base ||
         document.prewarmed_version == document.version || !document.analysis ||
         document.analysis->version != document.version) {
+        return false;
+    }
+    if (now < prewarm_after) { // D342: backed off after a request cancelled the last one
+        if (!deadline || prewarm_after < *deadline) {
+            deadline = prewarm_after;
+        }
         return false;
     }
     document.prewarmed_version = document.version;
@@ -1101,6 +1119,15 @@ void Server::did_close(const Json& params) {
     const auto key = document->key;
     invalidate(*document, true); // a running analysis of it stops; its result finds no document
     documents.erase(key);
+    // D342: the open document active most recently takes over the prewarm.
+    active_key.clear();
+    uint64_t latest = 0;
+    for (const auto& [other_key, other] : documents) {
+        if (other.active_tick >= latest) {
+            latest = other.active_tick;
+            active_key = other_key;
+        }
+    }
     mark_dependents_stale(key);
     send(notification(
         "textDocument/publishDiagnostics",

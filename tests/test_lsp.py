@@ -1427,6 +1427,55 @@ class LspTests(unittest.TestCase):
         self.assertEqual(on_after['probe_analyses']-on_before['probe_analyses'],len(fragments))
         self.assertEqual(on_after['probe_rechecks']-on_before['probe_rechecks'],len(fragments))
 
+    def prewarm_kept(self,client,more_than,message):
+        for _ in range(int(500*SCALE)):
+            stats=client.result('crux/stats',{})
+            if stats['prewarms_kept']>more_than:
+                return stats
+            time.sleep(0.01)
+        self.fail(message)
+
+    def test_completion_prewarm_moves_to_the_last_active_document_on_close(self):
+        # D342 (C bench 7 carry): closing the active document hands the prewarm to the open
+        # document active before it (old: the closed key stayed active, nothing more ran).
+        client,path=self.completion_client(prewarm=True)
+        lib=self.root/'shapes'/'geometry.cx'
+        client.open(lib,self.COMPLETION_LIBRARY)
+        client.diagnostics(lib)
+        client.notify('textDocument/didClose',{'textDocument':{'uri':uri(lib)}})
+        kept=client.result('crux/stats',{})['prewarms_kept']
+        self.prewarm_kept(client,kept,'main.cx never prewarmed after the close')
+        before=client.result('crux/stats',{})
+        self.complete(client,path,'    let r = pt.|;')
+        after=client.result('crux/stats',{})
+        self.assertEqual(after['probe_rechecks']-before['probe_rechecks'],1)
+        self.assertEqual(client.stop(),0)
+
+    def test_completion_prewarm_backs_off_under_requests_for_another_document(self):
+        # D342: a request for another document cancels the active document's prewarm and backs
+        # the next one off, so a stream of requests does not restart a full probe per idle gap
+        # (old: one prewarm per request); a request for the prewarming document awaits it.
+        client,path=self.completion_client(prewarm=True)
+        kept=self.prewarm_kept(client,0,'main.cx never prewarmed')['prewarms_kept']
+        lib=self.root/'shapes'/'geometry.cx'
+        client.open(lib,self.COMPLETION_LIBRARY)
+        client.diagnostics(lib)
+        kept=self.prewarm_kept(client,kept,'geometry.cx never prewarmed')['prewarms_kept']
+        # main.cx active again, without a probe base (the library's prewarm dropped it)
+        client.version+=1
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':client.version},
+                                                'contentChanges':[{'text':self.COMPLETION_MAIN}]})
+        client.diagnostics(path,client.version)
+        before=client.result('crux/stats',{})
+        at=position(self.COMPLETION_LIBRARY,self.COMPLETION_LIBRARY.index('b.width')+2,False)
+        requests=12
+        for _ in range(requests):
+            client.result('textDocument/completion',{'textDocument':{'uri':uri(lib)},'position':at})
+        mid=client.result('crux/stats',{})
+        self.assertLessEqual(mid['prewarms']-before['prewarms'],4,mid)
+        self.prewarm_kept(client,kept,'main.cx never prewarmed after the requests')
+        self.assertEqual(client.stop(),0)
+
     def test_completion_probe_body_scope_matches_unscoped_rechecks(self):
         # D270 differential: the same chained probes with the body scope on (other bodies of the
         # multi-body main.cx skipped) and off (every body rechecked) answer item for item alike.

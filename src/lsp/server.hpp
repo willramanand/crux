@@ -116,11 +116,22 @@ class Server {
     // completion rechecks a probe base instead of loading the program. Cancelled by any
     // invalidation and by a request needing the worker (make_room); at most one document holds
     // a prewarmed base. On unless crux.testing, then only with crux.prewarm: true.
+    // D342: closing the active document hands the role to the open document active most
+    // recently; a request for the prewarming document awaits the prewarm (it becomes the
+    // request's base); a request for another document cancels it and backs the next prewarm
+    // off (prewarm_backoff, doubling per request cancel up to max_prewarm_backoff, reset when
+    // a prewarm is kept), so a stream of requests does not restart a full probe each idle gap.
     bool prewarm = true;
     std::string active_key;
+    uint64_t activity = 0;                 // the last Document::active_tick handed out
     std::weak_ptr<Analysis> prewarmed;     // the prewarm base installed last
     std::vector<std::string> prewarm_keys; // the open documents the running prewarm read (D272)
-    bool submit_prewarm();
+    std::chrono::milliseconds prewarm_backoff{0};
+    std::chrono::steady_clock::time_point prewarm_after{};
+    static constexpr std::chrono::milliseconds min_prewarm_backoff{250};
+    static constexpr std::chrono::milliseconds max_prewarm_backoff{8000};
+    bool submit_prewarm(std::chrono::steady_clock::time_point now,
+                        std::optional<std::chrono::steady_clock::time_point>& deadline);
     // ----- workspace index (R3c.3, D245-D249) -----
     std::vector<fs::path> folders; // normalized workspace folders, at most max_workspace_folders
     std::shared_ptr<const WorkspaceIndex> workspace; // latest finished build

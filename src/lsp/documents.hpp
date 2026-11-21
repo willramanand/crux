@@ -73,6 +73,7 @@ struct Document {
     // offered to the next probe only while nothing else holds it.
     std::shared_ptr<Analysis> probe_base;
     int64_t prewarmed_version = -1; // the version an idle prewarm last ran for (D341)
+    uint64_t active_tick = 0;       // when it last became the active document (D342)
     // Outline of the last text that parsed; answers documentSymbol while the current text has
     // no syntax tree (D227).
     std::optional<Json> symbols;
