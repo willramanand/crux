@@ -130,6 +130,29 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
 - D-C17: installed prefix header = defined globals named as an identifier in a public header; the
   internal all-globals header is build-only. Alt: hand-listed API per recipe (drifts on update), or
   rename callers too (breaks a caller's own same-named globals: the step 2 bug).
+- D-C18: AWS-LC step 4 builds `OPENSSL_NO_ASM` on Windows and Linux. The tarball ships pre-generated
+  perlasm (`generated-src/<os>-<arch>/`, 199 `.S` / `.asm`, no Perl needed), but Windows `.asm` needs
+  NASM (not on the dev host, no system-wide installs), and Linux `.S` (clang assembles them) plus
+  s2n-bignum asm go in the same asm slice with the perf A/B vs no-asm (std-standards), so both targets
+  keep one recipe shape until then; D-C9 stays the target. Alt: Linux-only asm now, or install NASM.
+- D-C19: `DISABLE_CPU_JITTER_ENTROPY`: OS entropy only (BCrypt / ProcessPrng, getentropy); the
+  jitterentropy library (BSD-3-Clause OR GPL-2.0, timing-based second source) is not vendored. Alt:
+  vendor it (non-FIPS builds do not require it; one more license and code base).
+- D-C20: AWS-LC renames natively: pass 2 defines `BORINGSSL_PREFIX=crux_aws_lc_<maj>_<min>` and our
+  generated `include/openssl/boringssl_prefix_symbols.h` (upstream `make_prefix_headers.go` C format,
+  written in Python, no Go); installed headers keep upstream's empty copy and rename through
+  `crux_aws_lc_prefix.h` like every other library (D-C14, D-C17). Alt: force-include the generic
+  internal header (works too; diverges from upstream's prefix path, which covers its asm later).
+- D-C21: UCRT stdio inline functions (`snprintf`, `fprintf`, `__local_stdio_printf_options` ...)
+  that clang emits as COMDAT definitions are exempt from rename + check, like D-C15 constants
+  (renaming trips the SDK's `#define snprintf` guard; every copy is the SDK body). Alt: per-object
+  objcopy localize (COFF-only, no gain).
+- D-C22: weak undefined globals of pass 1 (AWS-LC `OPENSSL_memory_*` allocator hooks, `sdallocx`)
+  rename with the library: a host defining the plain name never captures the vendored copy's
+  allocator; as a cost the vendored AWS-LC never uses a host's jemalloc `sdallocx` (falls back to
+  `free`). Alt: leave them plain (host capture = a cross-copy allocator mix).
+- D-C23: AWS-LC 5.12.0 pinned (2026-10-23 release, 4 weeks old at pin), archive name `aws-lc-5.12.0.a`
+  holds libcrypto only; libssl gets its own archive in slice 2. Alt: newest 5.15.0 (5 days old).
 
 ## Notes
 
@@ -174,3 +197,25 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   `zlibng_version` / `zng_compressBound` (D-C2 style, D-C16); one clang link of both units + harness +
   vendored + host archives at -O0 and -O2: no duplicate symbol, host sees `host-copy`, each unit the pinned
   version, plain and prefixed `zlibng_version` distinct.
+- Step 4 slice 1 (`c-vendor-4`): step 3 nits first (refused rebuild clears `include/` with the archive,
+  headers staged in `include.tmp` + one rename; bare `CRUX_CLANG` looked up on PATH via `clang_dir()`;
+  clash harness `<stdlib.h>` in the literal). `third_party/vendor/aws-lc/` (MANIFEST 5.12.0, recipe,
+  LICENSE). Recipe = 248 C files of upstream `crypto_objects` + `generated-src/err_data.c` (shipped
+  pre-generated, no Go / Perl) + non-FIPS module `bcm.c` / `fips_shared_support.c` / `cpucap.c`;
+  defines `OPENSSL_NO_ASM BORINGSSL_IMPLEMENTATION S2N_BN_HIDE_SYMBOLS DISABLE_CPU_JITTER_ENTROPY`, Windows
+  `_HAS_EXCEPTIONS=0 WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS`, Linux `_XOPEN_SOURCE=700`
+  (upstream CMakeLists.txt:1024). Pipeline additions: recipe `include_dirs`, `prefix_mode = "boringssl"`
+  (D-C20), `public_root` + globbed `public_headers` (installed `include/openssl/*.h`), parallel compile
+  (thread pool, archive order = sorted sources, rebuild byte-identical), `__imp_<name>` allowed when
+  `<name>` is, allow-list + Win32 / ws2_32 / pthread / libc names, D-C21, D-C22.
+  Numbers (x86_64, 2 passes incl. extracting the 148 MB tarball / 11k members): Windows 31-45 s wall,
+  archive 5.07 MB, 3596 globals -> `crux_aws_lc_5_12_*`; Linux (WSL ext4, clang-23) 23 s, 4.80 MB, 3601
+  globals (+ weak hooks). ctest `vendor-aws-lc-check` (fast) + `vendor-aws-lc` (vendor;network: build,
+  `--check-symbols`, installed headers, C smoke `tests/vendor/aws_lc_smoke.c` = SHA-256 "abc" known
+  answer + `RAND_bytes` + AES-128-GCM seal / open / tamper refusal, clash case = host stub defining plain
+  `SHA256` / `OpenSSL_version` / `OPENSSL_memory_alloc` (aborts) + prefixed archive, -O0 / -O2, each caller
+  its own copy). Win + Linux mirror green.
+  Slice 2 open: libssl is C++ upstream (`ssl/*.cc`, 66 files; no exceptions / RTTI, no libstdc++ use),
+  so "C only" + the no-C++-symbol check cannot hold for it as written: needs a call (allow `_ZN4bssl`
+  mangled defined names inside a `crux_aws_lc_*` C++ namespace prefix while still refusing C++ runtime
+  references, or keep libssl out). `crypto_test` / `ssl_test` (C++ + googletest, test-only) not built yet.
