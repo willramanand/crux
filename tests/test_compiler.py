@@ -36,6 +36,12 @@ if CPU_FACTOR < 1:
 
 
 INVOKE_LOCK = threading.Lock()
+# sp6k: CRUX_INTERNAL_SPARSE_CROSSCHECK=1 runs the dense D410 oracle beside the shipped sparse engine
+# (about 2-3 x the borrow pass on ordinary bodies). Hang guards grow by this factor; scale probes and
+# cost bounds run the shipped engine instead (SHIPPED_ENGINE switches the oracle off for that run: the
+# dense oracle is superlinear there), never a loosened bound.
+ORACLE_FACTOR = 3 if os.environ.get("CRUX_INTERNAL_SPARSE_CROSSCHECK") == "1" else 1
+SHIPPED_ENGINE = {"CRUX_INTERNAL_SPARSE_CROSSCHECK": "0"}
 
 
 def slot_ir(slot):
@@ -181,7 +187,7 @@ class CompilerTests(unittest.TestCase):
                 encoding="utf-8") as process:
             before = children_cpu_seconds() if os.name != "nt" else 0.0
             try:
-                stdout, stderr = process.communicate(timeout=20 * SCALE)
+                stdout, stderr = process.communicate(timeout=20 * SCALE * ORACLE_FACTOR)
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.communicate()
@@ -2323,17 +2329,21 @@ class CompilerTests(unittest.TestCase):
         # live parameter loan): 'forward' meters 5200271 units, just over the default budget
         # floor, so this verdict test runs with the budget lifted (borrow-stopgap.md D54).
         source=self.fixture("module ref_limits;fn target("+parameters+"){}fn forward("+parameters+"){target("+arguments+");}fn main(){}")
-        result=self.invoke("check",source,"--format","json","--borrow-work-scale","0")
+        # sp6k: scale limits of the shipped engine (SHIPPED_ENGINE: under CROSSCHECK the dense
+        # oracle took > 60 s on many_returns alone).
+        result=self.invoke("check",source,"--format","json","--borrow-work-scale","0",env=SHIPPED_ENGINE)
         self.assertEqual(result.returncode,0,self.envelope(result))
         # No loan count (the old cap was 16384 per function): 17000 borrow sites, scoped and as
         # returned reborrows.
-        self.accept("module many_loans; fn main(): i32 { var x: i32 = 0;"+"{ let r: &i32 = &x; discard r; }"*17000+"return 0; }")
+        self.accept("module many_loans; fn main(): i32 { var x: i32 = 0;"+"{ let r: &i32 = &x; discard r; }"*17000+"return 0; }",
+                    env=SHIPPED_ENGINE)
         returns="".join(f"if (c == {i}) {{ return &*a; }}" for i in range(17000))
-        self.accept("module many_returns; fn f(a: &i32, c: i32): &i32 {"+returns+"return a; } fn main() {}")
+        self.accept("module many_returns; fn f(a: &i32, c: i32): &i32 {"+returns+"return a; } fn main() {}",
+                    env=SHIPPED_ENGINE)
         # No analysis step budget (the old one was 1e6, hit at 16 levels): nested loops restart
         # from their previous head, so 64 levels stay polynomial.
         nested="var x: i32 = 0; var y: i32 = 0; var r: &i32 = &x;"+"while (x > 1) { discard r; r = &y;"*64+"discard r;"+"}"*64
-        self.accept("module nested_loops; fn main(): i32 {"+nested+"return 0; }")
+        self.accept("module nested_loops; fn main(): i32 {"+nested+"return 0; }",env=SHIPPED_ENGINE)
 
     @unittest.skipUnless(os.environ.get("CRUX_SLOW_TESTS"),"slow: its own ctest (loop-rounds)")
     def test_loop_rounds_above_old_cap(self):
@@ -2479,10 +2489,12 @@ class CompilerTests(unittest.TestCase):
             with self.subTest(blocks=n): self.assertEqual(left(n),1)
 
     def scaling_units(self,name,n):
-        """(borrow work units, source bytes, CPU seconds) of probe `name` at size n, budget lifted."""
+        """(borrow work units, source bytes, CPU seconds) of probe `name` at size n, budget lifted.
+        A scale probe: the shipped engine, no CROSSCHECK oracle (dense, superlinear on these)."""
         source=self.fixture("module scaling; "+shapes.scaling_probes(n)[name],f"scaling_{name}_{n}")
         timing=source.parent/"timings.json"
-        result=self.invoke("check",source,"--timings",timing,"--format","json","--borrow-work-scale","0")
+        result=self.invoke("check",source,"--timings",timing,"--format","json","--borrow-work-scale","0",
+                           env=SHIPPED_ENGINE)
         self.assertEqual(result.returncode,0,result.stdout[:2000])
         return json.loads(timing.read_text())["counters"]["borrow_work"],len(source.read_bytes()),self.last_cpu
 
@@ -2533,7 +2545,13 @@ class CompilerTests(unittest.TestCase):
         # death lists, so nloops2 / breaks prune linearly, but the dense state's whole-state work
         # stays n x n (nloops2: `active` visits every live holder per access; breaks: n exits each
         # clear and join n dead holders): pinned at 1.5 x their sp3 u/B (4.2 / 9.2) until sp6.
-        self.borrow_growth({"nloops2":(15,7),"breaks":(15,14),"nloops3":(15,149),"chain":(15,990)})
+        # sp6k (D428): the sparse engine (sp6j) makes breaks / defers linear -> the D106 gate; base
+        # (dense, 2291c06) fails every one: breaks 15 -> 60 x4 14.1, u/B at 60 nloops2 25.7, nloops3
+        # 99.4, chain 659. nloops2 / chain still grow (x2 2.0 -> 2.3 per
+        # doubling, 15 -> 120) and nloops3 sits at 7.06 u/B (> D144's 7), so they keep growth pins,
+        # re-pinned at 1.5 x the sparse u/B at 60 (4.0 / 7.06 / 6.17; were 1.5 x the a4 / sp3 values).
+        self.borrow_scaling({"breaks":15,"defers":50})
+        self.borrow_growth({"nloops2":(15,6),"nloops3":(15,11),"chain":(15,10)})
 
     def test_sparse_retains_linear(self):
         # R4a+ sp6e4 (D165): the sparse engine retains one Held per value (its RefSet handle, 1
@@ -2685,8 +2703,11 @@ class CompilerTests(unittest.TestCase):
         # 7.1 (30 -> 120: 4.81): store / retain now charge each reference they visit (D155), and
         # r holds one reference per level's loan, so depth's real n x n work is on the meter
         # (Debug wall 120 / 240 / 480: 0.06 / 0.15 / 0.40 s); sparse regions (sp6) take it back.
-        self.borrow_growth({"depth":(30,11),"nloops2":(30,9),"breaks":(30,23),"nloops3":(30,366),
-                            "chain":(30,3773)})
+        # sp6k (D428): depth / breaks / defers linear under the sparse engine (30 -> 120: 3.95 / 4.02,
+        # defers 50 -> 200: 3.86); nloops2 / nloops3 / chain re-pinned at 1.5 x the sparse u/B at 120
+        # (4.41 / 7.08 / 7.25).
+        self.borrow_scaling({"depth":30,"breaks":30,"defers":200})
+        self.borrow_growth({"nloops2":(30,7),"nloops3":(30,11),"chain":(30,11)})
 
     def test_borrow_work_counter(self):
         # Borrow stopgap S1 (borrow-stopgap.md): the timings counter `borrow_work` is
