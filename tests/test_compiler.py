@@ -3644,6 +3644,12 @@ fn main():i32{
                     zero + (minus if signed else "") + r"\s*%\w+ = " + op + r" i128 ", re.S))
                 self.assertEqual(body.group(1).count(f" = {op} i128 "), 1)
         # (c) Linux: each helper is defined once in the exe and it is ours (int128.a), not libgcc's.
+        # No `nm` on Linux: fail under CI, else say SKIP loudly (a silent pass hid part (c)).
+        if sys.platform.startswith("linux") and not shutil.which("nm"):
+            if os.environ.get("CI"):
+                self.fail("test_int128_security (c): `nm` not on PATH under CI; install binutils")
+            print("SKIP test_int128_security (c): `nm` not on PATH; helper-once check not run",
+                  file=sys.stderr)
         if sys.platform.startswith("linux") and shutil.which("nm"):
             archive = COMPILER.parent / "generated/runtime/int128.a"
             self.assertTrue(archive.is_file(), archive)
