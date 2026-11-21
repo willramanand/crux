@@ -695,3 +695,74 @@ Calls (planner defaults, lead-accepted 2026-11-21; user may overrule):
   accept the shift = DENSE=1 path changes, against the plan's "DENSE=1 = today's path").
   Index-only prune (no `local_mut`, stale refs) also leaves field-write `empty -> add_borrower` (borrowing.cpp
   ~2991) re-indexing a dead holder with stale refs: needs a site audit; plan says "never read".
+
+### sp6d plan fix (planner 2026-11-21; replaces §5 `point_` + "full lists walked once at exit join", D163 mechanism)
+- Code facts. (a) J has no step-free window. The forward exit block runs `close()` of the loop level first, then
+  `Prune(after while)` (borrow_cfg.cpp:421-423). Break block t_j = Enter(body) prune p_t, Enter(break), ClearHeld,
+  Close x2 (`jump` :293-297). Close -> `outliving_loan` borrowing.cpp:2111 -> `active` :1869 walks the index (P2 if
+  `loaned`; the CLOSE_CHECK hook always). At J's Close, dense still holds b-side holders that are dead at J (they drop
+  only at after(while)) -> any filter must work per side. (b) prune_scans 2160 = 4% of 50775 units at breaks(30).
+  Inferred bulk: per-break clears (`local_mut` :2014 CoW) + J joining k tries with m distinct leaves (merge :697;
+  test_compiler.py:2405-2407). Index-only prune removes the bulk; the scans need their own fix.
+- Why the gap options lose. (1) Premise false per (a): deferral still needs `point_` + a per-side filter. (2) k
+  points per state -> each walk at J's Close costs O(k) per holder = k*m; a vector in State breaks O(1) copy / ==.
+  (3) Dense drops later -> DENSE=1 != sp6base; t_j's Close steps see dead holders -> new E0204 possible.
+- Chosen (D185): no deferral, no `point_`. After every step the sparse index == dense index (I4 strict). Exit drops
+  are memoized per (loop h, canonical point c) as one hash-consed IdSet `minus` (memo hit O(1)). Canonical point
+  (D187): c(s) = first_record(s), unless every instr up to it is pure (no Evaluate read, no Kill) -> c_entry(s);
+  c_entry(b) = b wholly pure, 1 successor (not exit) ? c_entry(succ) : entry(b) (iterative, stamped). Exact: in a
+  pure block, live after any instr = live-out = live-in(succ). breaks: t_1..t_k and J share c = entry(J) -> full(h)
+  walked once (m), each break = 1 hit -> k + m. Nested loops: inner exit target re-runs hit the memo.
+- Stale refs (D186). Index-only drop leaves refs in storage; eff(x) = x indexed ? refs : {} == dense (dense index ⊇
+  holders with refs, hook :1890-1897). Masked at 3 choke points: (i) `Dense::unite` borrow_view.hpp:166: merge
+  callback gets the key (Locals::merge :697 / :797), a side not indexing x adds no refs. (ii) `local_mut` :60
+  revives: x not indexed + refs non-empty -> clear first (dense had {}). (iii) sparse `==` :159 adds the `borrowers_`
+  id (D189). Loan roots keep the dense clear: A = place roots under `&` (through Member / Index / Deref) + every
+  `Expr::Temporary` + borrowed if-let / match scrutinees, from the a3 Builder (borrow_cfg.cpp:75-82). Loan-path reads
+  only reach A. Guard: `add_loan` :1300 with root not in A (sparse) = miss (D188).
+- Site audit (the :2991 question; now :3111-3127). Writers via `local_at` :1672 -> `local_mut` -> revive: field-write
+  embed :3111 -> add_borrower :3125 (new refs only = dense), reinstate, move_field :2449, consume :1691, pending
+  :2605, move clear :2644-2647. Whole writes via `set_local`: store :2157, params :3707 -> nothing stale. Readers: by
+  name -> live -> indexed (dead x re-read only after Kill / revive); index walks (active :1880, close :2074) ->
+  indexed; through loans -> A -> dense clear. CLOSE_CHECK :1892 adapted (stale allowed iff sparse + not in A);
+  :2043 unchanged. Shadow :901-904 :3188 :3196 = live-only (dies sp6j). `prune_log` :2036 unchanged (assert operand
+  prunes never hit exit rows).
+- Slices (Opus; "fast" = Debug fast tier; vs base = `C:\repos\tmp\r4ap\sp6base`):
+- [ ] sp6d2 [O] Liveness only, engine unchanged. Graph `addressed` list; `Liveness::addressed(sym)`; c per exit row
+  (borrow_ssa.cpp:359-373, charged); split `for_each_death` (borrow_ssa.hpp:51) -> `for_each_edge_death` +
+  `for_each_exit(point, f(h, c))`; `full` CSR split into plain / addressed by A; `check()`: per row, full(h) live at
+  first_record == live at c. Check: forward-work on the 32 shape programs 0 diffs vs slice-1 tip (DENSE + SPARSE);
+  CLOSE_CHECK fast ctest 0 E9000; harness `test_exit_canon` (breaks(5): 6 rows, 1 c; `{ discard b0; break; }` own c).
+- [ ] sp6d3 [O] Seam, prune still dense: key-aware merge, masked unite, revive, sparse ==, A guard -> D188 rerun in
+  `check_body` :3742 (reuse :3787 + D184 meter). Test fault `SPARSE_FAULT=addressed` (A = {}). Check: --oracle fast
+  hard 0 soft 0; vs base hard 0 soft 105 (`moved here`); DENSE=1 forward-work 0 diffs; `addressed_misses=0` on the
+  fast corpus; harness `test_addressed_miss_runs_dense` (fault -> verdicts == dense, misses > 0).
+- [ ] sp6d4 [O] Index-only prune, sparse only (:2013-2019): not in A -> index drop only; in A -> today's clear. Tests:
+  `test_dead_holder_field_write` (s.p = &x; s dropped; `s.q = &y;` = last stmt before the inner Close -> spurious
+  E0204 without revive; show fail with revive off, Notes); `test_masked_join` (holder dropped on one arm, leaves
+  differ). Check: --oracle fast hard 0 soft 0; vs base hard 0; CROSSCHECK + CLOSE_CHECK fast ctest 0 E9000; bench
+  breaks units logged; nloops2 / nloops3 / chain / depth units <= sp6c +1%.
+- [ ] sp6d5 [O] Exit memo: per-body map (h, c) -> IdSet D (miss = walk full_plain(h), 1 unit per id; hit = 1 unit);
+  full_addressed(h) per id. CLOSE_CHECK: D == explicit filter at the point. forward-work gains `exit_hits=`
+  `exit_misses=` `revives=` `addressed_misses=`. Check: breaks(30) prune_scans <= 400 (now 2160); (60)/(30) <= 2.2;
+  bench breaks 4n/n <= 4.4 (now 9.58 / 11.70); nloops2 / nloops3 prune_scans + units <= sp6c; D181 nested-loops case
+  CPU <= sp6c (min of 3, paired, shared-host rule); --oracle fast hard 0 soft 0; vs base hard 0; CROSSCHECK fast
+  ctest 0 E9000; `test_borrow_tables_bounded` covers the memo.
+- [ ] sp6d6 [O] Only if breaks 4n/n > 4.4 after sp6d5: count join_local pairs at J first. Sparse-only merge adoption:
+  value-equal leaf -> take b's pointer; all children shared -> take b's node, so k equal break tries join in O(1).
+  Check: bench breaks <= 4.4; chain / nloops3 / depth <= sp6c; --oracle fast hard 0 soft 0.
+- Calls (planner defaults; user may overrule):
+  - D185 exact index + exit memo; no deferral, no `point_` (D163 index-only kept, its mechanism replaced). Alt:
+    deferral with per-side filter (options 1-3 above).
+  - D186 stale refs masked at unite / local_mut / ==; A members keep the dense clear. Alt: mask every loan-path root
+    read (~20 Def sites, sp6a table).
+  - D187 c = pure single-successor chase. Alt: read / Kill-adjusted funnels (D(h, succ) ± the block's reads / Kills)
+    for `{ use; break; }`.
+  - D188 A miss -> rerun the body dense and take its result whole (verdict, diagnostics, facts), units shared (D184);
+    CLOSE_CHECK -> E9000. Alt: E9000 always.
+  - D189 sparse == = raw storage (stale included) + index id. Stricter than dense -> extra runs only; listed via
+    forward_runs vs DENSE on the 32 shapes. Alt: eff-masked compare (key-aware `equal` :722).
+- Residual: loop-defined holders live at every break -> edge death rows per target (liveness builds k*m pairs).
+  Probe `breaks2` measured in sp6k; fix = c-shared rows (open). Bump: none (D180). Security: per-body tables (A,
+  c, memo) O(source), charged, freed per body; reviewer high on sp6d3 + sp6d4. Edits: §5 points here; slice
+  list sp6d -> sp6d2-6.

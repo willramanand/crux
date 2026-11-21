@@ -16,7 +16,7 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
-**NEXT A:** R4a+ sp6d slice 2: index-only prune + `point_` + exit lists once (borrow-sparse.md Notes `### sp6d` GAP: planner picks how `unite` merges `point_` (options 1-3) first; then `### sp6 engine design` §5, slice sp6d).
+**NEXT A:** R4a+ sp6d2 liveness A set + canonical exit points (borrow-sparse.md Notes `### sp6d plan fix`, slices sp6d2-6, D185-D189).
   sp6d slice 1 done (`r4ap-sp6d`): review carry only (replay shares budget D184, fault text names hook, `Replay::done` dropped); --oracle hard 0 soft 0; breaks cause measured (k+1 exit targets x m full syms x 2 phases). sp6c done (Notes `### sp6c`, D182 replay, D183 hook). Next free D185.
   sp6a + gate fix done (`r4ap-gatefix`: G8 clean to f4d38c7, ~32 newer lane B/C tidy errors -> debt; nested-loops cap 15 s D181 -> 10 s at sp7). Baseline 735f079 `C:\repos\tmp\r4ap\sp6base\`
   (vs it hard 0 per slice); base `C:\repos\tmp\r4ap\base\` kept to sp8. nloops3 14.65 debt to sp6i. User review: D151-D170, D181-D184.
