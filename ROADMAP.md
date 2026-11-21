@@ -388,6 +388,7 @@ Design doc: `docs/architecture/r2-text.md` (steps 1-7, lane split, D534-D543).
 - [ ] F0 text syntax (`docs/architecture/string-format.md` F0): `$"..."` / raw `"""` / `$"""` lexing (`$$` deferred, D626) +
       AST, const `+` + const interpolation folding (D601, D607), runtime holes = error until R5 (D600),
       formatter + grammars + LSP inside holes. Check: string-format.md verification (lexer tables, fold IR)
+      Compiler part done (`r2-6b-interp`, R2 step 6); grammars / LSP / manual = lane C (debt `text | lane C`)
 
 ## R3 Editor tooling E0/E1 (LSP + Zed + VS Code) — main focus after R2
 

@@ -57,7 +57,7 @@ text syntax. Owned `String`, allocation and lossy replacement wait for R5 (alloc
   Utf8Error`. Check: safe callers cannot retype; unsafe call outside `unsafe` = diagnostic.
   Revisit D548 here: views of borrowed slices make a StringView field in a plain struct unsound ->
   `ref struct` / borrowed-struct rule (spec section 6) before `view` ships.
-- [ ] 6 F0 text syntax (`string-format.md` F0): `$"..."`, raw `"""`, `$"""` lexing + AST, const `+` / const
+- [x] 6 F0 text syntax (`string-format.md` F0): `$"..."`, raw `"""`, `$"""` lexing + AST, const `+` / const
   interpolation folding (D601, D607), runtime holes = error until R5 (D600). Check: string-format.md
   verification (lexer tables, fold IR).
 - [ ] 7 phase end: security review (UTF-8 validation + lexer escapes = untrusted input: bounds, overlong,
@@ -164,6 +164,10 @@ fuzz seeds, security audit.
      CR inside a multi-line raw literal = E0007), so the value never depends on checkout line
      endings (git autocrlf). C# keeps the source newline. Blank content lines may be shorter than
      the closing indentation (C#); a non-blank line not starting with it = E0007.
+562. D562 (6): F0 diagnostics: runtime `+` operand = E0102 (D601 is permanent); runtime
+     hole and any hole alignment / format = E0901 ("needs R5", lifted by F1 handlers);
+     hole / text shape errors = E0007; stray tokens in a hole = E0003. A multi-line raw
+     literal with no content line = E0007 (C# also refuses it).
 
 ## Implementation notes
 
@@ -236,3 +240,12 @@ fuzz seeds, security audit.
   shape + indentation and builds the value, so a raw literal is an ordinary `Token::Text` ->
   static StringView, formatter verbatim. Slice 2 (open): `$"..."` / `$"""` holes, const `+` /
   interpolation folding (D601 / D607), D600 runtime-hole error, conformance cases.
+- 6 slice 2 (`r2-6b-interp`, D562): slice 1 carry: any lone CR in a multi-line raw literal =
+  E0007 (was only at a line end, so a lone CR first break read as LF); `"""`+LF+`"""` refused.
+  `$"` / `$"""` = one Text token (`scan_interpolated` / `scan_hole`, src/parser.cpp); parser
+  `interpolated` re-lexes each hole range (`lex_range`) into an inner Parser and builds a
+  left `+` chain marked `Expr::interpolation`; raw form masks holes as U+0001 so decode_raw
+  keeps the indentation rule. Checker `concatenate_text` folds `+` / holes of constant text to
+  one literal (IR: one `@.text.N`), else D562 errors. Formatter verbatim. checker.cpp:543 G8
+  carry: already clean on main tip (no change). Left: text constants (`const X: StringView`),
+  conformance json cases, hole formatting, spans after the first hole in raw `$"""` errors.

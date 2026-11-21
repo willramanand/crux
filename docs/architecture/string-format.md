@@ -123,3 +123,8 @@ semantic tokens / hover; docs/Crux_Language_Spec.md §3 + §10; docs/manual chap
 - F0 slice 1 (`r2-6-f0`): raw `"""` literals (lexer extent in src/parser.cpp `lex`, value +
   indentation rule in src/source.cpp `decode_raw`, D561 CRLF -> LF in r2-text.md Calls). Open: `$"`
   / `$"""` hole scanning + AST, const `+` / const interpolation folds, D600 diagnostic.
+- F0 slice 2 (`r2-6b-interp`, D562 in r2-text.md Calls): `$"` / `$"""` lexed as one Text
+  token (src/parser.cpp `scan_interpolated`, `scan_hole`: D604 split, `{{` / `}}`), parser
+  `interpolated` -> `+` chain (`Expr::interpolation`), checker `concatenate_text` folds
+  D601 / D607, runtime holes / alignment / format = E0901 until F1. Not yet: `const` text
+  items, hole-expression formatting (verbatim), conformance json cases.
