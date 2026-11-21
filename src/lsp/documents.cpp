@@ -115,14 +115,18 @@ std::shared_ptr<const CachedGraph> resolved_graph(const fs::path& root) {
 // so the cancellation tests need no build-speed-dependent fixture. Without <poll> the hold is at
 // the start of every analysis; with it, once per process at the <poll>th cancellation poll of the
 // first root recheck after the new root is installed (1 = its first declaration), which puts a
-// cancel inside a recheck. Unset in normal use.
+// cancel inside a recheck. CRUX_INTERNAL_PROBE_STALL="<file name>:<ms>:<poll>" is the same hold for
+// the first probe recheck only (the edits' own rechecks never take it). Unset in normal use.
 struct StallSpec {
     long millis = 0;
     long poll = 0; // 0: at the start
 };
-std::optional<StallSpec> stall_spec(const fs::path& path) {
-    static const std::string spec =
+std::optional<StallSpec> stall_spec(const fs::path& path, bool probing = false) {
+    static const std::string analysis =
         environment_value("CRUX_INTERNAL_ANALYSIS_STALL").value_or(std::string());
+    static const std::string probe =
+        environment_value("CRUX_INTERNAL_PROBE_STALL").value_or(std::string());
+    const std::string& spec = probing ? probe : analysis;
     const auto first = spec.find(':');
     const auto last = spec.rfind(':');
     if (last == std::string::npos || spec.substr(0, first) != path.filename().string()) {
@@ -170,10 +174,10 @@ void stall_for_tests(const fs::path& path) {
 }
 namespace {
 // The hold inside a recheck: installs the poll observer that holds once (see above).
-std::function<void()> recheck_hold(const fs::path& path) {
-    static std::atomic<bool> used{false};
-    const auto spec = stall_spec(path);
-    if (!spec || spec->poll == 0 || used.exchange(true)) {
+std::function<void()> recheck_hold(const fs::path& path, bool probing) {
+    static std::atomic<bool> used{false}, probe_used{false};
+    const auto spec = stall_spec(path, probing);
+    if (!spec || spec->poll == 0 || (probing ? probe_used : used).exchange(true)) {
         return nullptr;
     }
     return [millis = spec->millis, at = spec->poll, seen = 0L]() mutable {
@@ -353,12 +357,22 @@ Recheck recheck(Analysis& result, Analysis& base, Module& module, const ProjectC
         Analysis& base;
         Analysis& result;
         bool taken = false, moved = false;
+        std::vector<SymbolReference> root_references; // the root's, erased from the base's list
         ~Hold() {
             if (!taken) {
                 base.program->units[0]->source = base.source.get();
                 base.program->resolutions = &base.index;
                 if (moved) {
+                    // The other units' links move back with the root's own: the base stays
+                    // reusable, so its list must be complete again (index.references invariant).
+                    const std::string root = result.source->path;
                     base.index.references = std::move(result.index.references);
+                    std::erase_if(base.index.references, [&](const SymbolReference& reference) {
+                        return reference.file == root;
+                    });
+                    base.index.references.insert(base.index.references.end(),
+                                                 std::make_move_iterator(root_references.begin()),
+                                                 std::make_move_iterator(root_references.end()));
                 }
             }
         }
@@ -380,9 +394,12 @@ Recheck recheck(Analysis& result, Analysis& base, Module& module, const ProjectC
         if (result.index.probing) {
             hold.moved = true;
             result.index.references = std::move(base.index.references);
-            std::erase_if(result.index.references, [&](const SymbolReference& reference) {
-                return reference.file == source.path;
-            });
+            const auto split = std::stable_partition(
+                result.index.references.begin(), result.index.references.end(),
+                [&](const SymbolReference& reference) { return reference.file != source.path; });
+            hold.root_references.assign(std::make_move_iterator(split),
+                                        std::make_move_iterator(result.index.references.end()));
+            result.index.references.erase(split, result.index.references.end());
         } else {
             for (const auto& reference : base.index.references) {
                 if (reference.file != source.path) {
@@ -391,7 +408,7 @@ Recheck recheck(Analysis& result, Analysis& base, Module& module, const ProjectC
             }
         }
         std::optional<PollObserver> hold_observer; // test hold inside the recheck
-        if (auto observer = recheck_hold(source.path)) {
+        if (auto observer = recheck_hold(source.path, result.index.probing)) {
             hold_observer.emplace(std::move(observer));
         }
         try {

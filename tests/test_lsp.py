@@ -1386,6 +1386,37 @@ class LspTests(unittest.TestCase):
         self.assertEqual(after['probe_disk_trusted'],before['probe_disk_trusted'],'the event ends the trust')
         self.assertEqual(client.stop(),0)
 
+    def test_cancelled_probe_recheck_leaves_a_complete_base(self):
+        # A probe recheck moves its base's references; one cancelled inside the recheck must put
+        # them back (the root's too), so the next probe and the edit analysis's references /
+        # rename still see everything. The hold is in the probe recheck only (PROBE_STALL).
+        client,path=self.completion_client(env={'CRUX_INTERNAL_PROBE_STALL':'main.cx:1500:1'})
+        self.complete(client,path,'    let r = geo::|;') # full probe: the next one's base
+        before=client.result('crux/stats',{})
+        text=self.COMPLETION_MAIN.replace('//BODY','    let r = ;')
+        offset=self.COMPLETION_MAIN.index('//BODY')+len('    let r = ')
+        client.version+=1
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':client.version},
+                                                'contentChanges':[{'text':text}]})
+        id,message=client.request_message('textDocument/completion',{'textDocument':{'uri':uri(path)},
+                                                                     'position':position(text,offset,False)})
+        client.send(message)
+        time.sleep(0.4) # inside the 1500 ms hold, after the new root was installed
+        client.send({'jsonrpc':'2.0','method':'$/cancelRequest','params':{'id':id}})
+        self.assertEqual(client.response(id)['error']['code'],-32800)
+        after=client.result('crux/stats',{})
+        self.assertEqual(after['analysis_holds']-before['analysis_holds'],1,'the probe recheck was held')
+        got={i['label'] for i in self.complete(client,path,'    let r = |;')['items']}
+        self.assertIn('count',got)
+        client.version+=1
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':client.version},
+                                                'contentChanges':[{'text':self.COMPLETION_MAIN}]})
+        client.diagnostics(path,client.version)
+        text=self.COMPLETION_MAIN
+        sites=self.sites(self.references(client,path,text,'count = 2'))
+        self.assertEqual(sites,{self.at(path,text,'count = 2'),self.at(path,text,'count > 1')})
+        self.assertEqual(client.stop(),0)
+
     def test_completion_details_docs_snippets_and_counters(self):
         client,path=self.completion_client()
         stats=client.result('crux/stats',{})
