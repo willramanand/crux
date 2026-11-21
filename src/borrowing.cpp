@@ -3824,7 +3824,11 @@ void check_borrows(Program& program, uint64_t& work, bool root_only, BorrowFacts
         ~Sink() {
             borrow_facts_sink() = outer;
             if (facts) {
-                dedupe_borrow_facts(*facts);
+                try {
+                    dedupe_borrow_facts(*facts);
+                } catch (...) { // a destructor never throws: out of memory leaves raw facts
+                    facts->uses.clear();
+                }
             }
         }
     } const sink(facts);
