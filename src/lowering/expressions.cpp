@@ -71,6 +71,12 @@ Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span)
     const auto target = ir(to);
     auto bits = [&](IrType type, double x) { return fn.floating_constant(type, floating_bits(x)); };
     if (from.integer() && to.floating()) {
+        // D51: values that round to +inf as f32 (only u128 reaches 2^128 - 2^103) trap.
+        if (to.name == "f32" && maximum(from) >= f32_overflow_integer()) {
+            auto inf = fn.icmp(from.signed_int() ? Pred::Sge : Pred::Uge, v,
+                               fn.integer(v.type, number(f32_overflow_integer())));
+            guard(inf, "P0004", span);
+        }
         return fn.cast(from.signed_int() ? CastOp::SIToFP : CastOp::UIToFP, v, target);
     }
     if (from.floating() && to.integer()) {
@@ -85,7 +91,13 @@ Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span)
         auto low = exact ? fn.fcmp(FPred::Ole, v, bits(v.type, below_value))
                          : fn.fcmp(FPred::Olt, v, bits(v.type, static_cast<double>(minimum(to))));
         const int value_bits = to.bits() - (to.signed_int() ? 1 : 0);
-        auto high = fn.fcmp(FPred::Oge, v, bits(v.type, std::ldexp(1.0, value_bits)));
+        // D51: 2^128 is no f32; every finite f32 lies below it, so the bound is +inf.
+        const double top = std::ldexp(1.0, value_bits);
+        const bool beyond_f32 =
+            from.name == "f32" && top > static_cast<double>(std::numeric_limits<float>::max());
+        auto high =
+            fn.fcmp(FPred::Oge, v,
+                    bits(v.type, beyond_f32 ? std::numeric_limits<double>::infinity() : top));
         auto nan = fn.fcmp(FPred::Uno, v, v);
         auto range = fn.binary(BinOp::Or, low, high);
         auto invalid = fn.binary(BinOp::Or, nan, range);
@@ -179,13 +191,23 @@ Value Backend::arithmetic(const Expr& e, const Value& x, const Value& y) {
         return fn.binary(kind, x, y);
     }
     if (op == "<<" || op == ">>") {
+        // D48: guard in the count's own width (no i128 widening). When the operand width fits
+        // the count type, one unsigned `count >= bits` also rejects negative signed counts;
+        // otherwise every non-negative count is in range and only `count < 0` traps.
         const auto& count = e.args[1]->type;
-        auto i128 = types.integer(128);
-        auto wide = fn.cast(count.signed_int() ? CastOp::Sext : CastOp::Zext, y, i128);
-        // Unsigned compare rejects negative sign-extended counts as well.
-        auto invalid = fn.icmp(Pred::Uge, wide, fn.integer(i128, std::to_string(t.bits())));
-        guard(invalid, "P0003", e.span);
-        auto narrowed = fn.cast(CastOp::Trunc, wide, x.type);
+        const Wide width = t.bits();
+        std::optional<Value> invalid;
+        if (width <= maximum(count)) {
+            invalid = fn.icmp(Pred::Uge, y, fn.integer(y.type, std::to_string(t.bits())));
+        } else if (count.signed_int()) {
+            invalid = fn.icmp(Pred::Slt, y, fn.integer(y.type, "0"));
+        }
+        if (invalid) {
+            guard(*invalid, "P0003", e.span);
+        }
+        auto narrowed = count.bits() == t.bits()  ? y
+                        : count.bits() > t.bits() ? fn.cast(CastOp::Trunc, y, x.type)
+                                                  : fn.cast(CastOp::Zext, y, x.type);
         auto kind = op == "<<" ? BinOp::Shl : is_signed ? BinOp::AShr : BinOp::LShr;
         return fn.binary(kind, x, narrowed);
     }

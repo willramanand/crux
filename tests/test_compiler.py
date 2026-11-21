@@ -3357,6 +3357,84 @@ fn main():i32{
                 self.native(f"module wide_urem; {fns} fn main():i32{{let z:u128=0;let r=um(1,z);return 0;}}",
                             panic="P0002", mode=mode)
 
+    def test_int128_lowering(self):
+        # R1d step 3: i128 / u128 arithmetic, shifts (D48), casts (D51), aggregates and
+        # Direct-word results (D47) lower, run and trap like every other width.
+        umax, imin = 2**128-1, 2**127
+        imax = imin-1
+        fns = ("fn add(a:i128,b:i128):i128{return a+b;} fn uadd(a:u128,b:u128):u128{return a+b;}"
+               "fn sub(a:i128,b:i128):i128{return a-b;} fn usub(a:u128,b:u128):u128{return a-b;}"
+               "fn mul(a:i128,b:i128):i128{return a*b;} fn umul(a:u128,b:u128):u128{return a*b;}"
+               "fn neg(a:i128):i128{return -a;} fn sd(a:i128,b:i128):i128{return a/b;}"
+               "fn shl(a:u128,n:u32):u128{return a<<n;} fn sar(a:i128,n:i128):i128{return a>>n;}"
+               "fn ushr(a:u128,n:u128):u128{return a>>n;} fn nshl(a:i64,n:u128):i64{return a<<n;}"
+               "fn bshl(a:i128,n:i8):i128{return a<<n;}"
+               "fn tol(a:i128):i64{return a as i64;} fn toul(a:u128):u64{return a as u64;}"
+               "fn wide(a:i64):u128{return a as u128;} fn itou(a:i128):u128{return a as u128;}"
+               "fn utoi(a:u128):i128{return a as i128;} fn dtoi(a:f64):i128{return a as i128;}"
+               "fn dtou(a:f64):u128{return a as u128;} fn ftou(a:f32):u128{return a as u128;}"
+               "fn ftoi(a:f32):i128{return a as i128;} fn utof(a:u128):f32{return a as f32;}"
+               "fn utod(a:u128):f64{return a as f64;}")
+        checks = [f"add({imax},-1)=={imax-1}", f"uadd({umax-1},1)=={umax}", f"sub(-{imax},1)==-{imin}",
+                  f"usub({umax},{umax})==0", f"mul(-{2**63},{2**64})==-{imin}",
+                  f"umul({2**64+1},{2**64-1})=={umax}", f"neg({imax})==-{imax}",
+                  f"shl(1,127)=={2**127}", f"sar(-{imin},127)==-1", f"ushr({umax},127)==1",
+                  "nshl(1,62)==4611686018427387904", f"bshl(1,126)=={2**126}",
+                  f"tol(-{2**63})==-{2**63}", f"toul({2**64-1})=={2**64-1}", f"wide(5)==5",
+                  f"itou({imax})=={imax}", f"utoi({imax})=={imax}", f"dtoi(-1e30)<-{10**29}",
+                  "dtou(1e38)>0", "ftou(3.0e38)>0", f"ftoi(-1.0e38)<0", f"utod({umax})>1.0e38",
+                  f"utof({2**128-2**104})>3.0e38"]
+        body = "".join(f"if(!({c})){{return {i+1};}}" for i, c in enumerate(checks))
+        traps = [
+            (f"add({imax},1)", "P0001"), (f"uadd({umax},1)", "P0001"), (f"sub(-{imin},1)", "P0001"),
+            ("usub(0,1)", "P0001"), (f"mul({2**64},{2**63})", "P0001"), (f"umul({2**64},{2**64})", "P0001"),
+            (f"neg(-{imin})", "P0001"), (f"sd(-{imin},-1)", "P0001"), ("sd(1,0)", "P0002"),
+            ("shl(1,128)", "P0003"), ("sar(1,-1)", "P0003"), (f"ushr(1,{2**127})", "P0003"),
+            ("nshl(1,64)", "P0003"), ("bshl(1,-1)", "P0003"),
+            (f"tol({2**63})", "P0004"), (f"toul({2**64})", "P0004"), ("wide(-1)", "P0004"),
+            ("itou(-1)", "P0004"), (f"utoi({imin})", "P0004"), ("dtoi(1e39)", "P0004"),
+            ("dtou(-1.0)", "P0004"), ("dtou(1e39)", "P0004"), ("ftoi(-2.0e38)", "P0004"),
+            ("ftou(-1.0)", "P0004"), (f"utof({2**128-2**103})", "P0004"), (f"utof({umax})", "P0004"),
+        ]
+        aggregates = ("enum E{bad,} enum P{none,big{v:i128},} struct S{a:u8;b:i128;}"
+                      f"fn opt(f:bool):i128?{{if(f){{return -{imin};}}return null;}}"
+                      f"fn res(f:bool):Result<u128,E>{{if(f){{return ok({umax});}}return err(.bad);}}"
+                      f"fn arr(a:i128[4]):i128[4]{{var b=a;b[3]=b[0]+b[1];return b;}}"
+                      f"fn st(s:S):S{{return S{{a:s.a+1,b:s.b-1}};}}"
+                      f"fn pay(f:bool):P{{if(f){{return .big{{v:{imax}}};}}return .none;}}"
+                      f"fn agg():i32{{if let v=opt(true){{if(v!=-{imin}){{return 1;}}}}else{{return 2;}}"
+                      "if let w=opt(false){discard w;return 3;}"
+                      f"let r=match res(true){{ok(u)=>u,err(_)=>0,}};if(r!={umax}){{return 4;}}"
+                      f"let a=arr([1,{2**100},3,4]);if(a[3]!={2**100+1}){{return 5;}}"
+                      f"let s=st(S{{a:1,b:-{imax}}});if(s.a!=2 || s.b!=-{imin}){{return 6;}}"
+                      f"let p=match pay(true){{.big{{v}}=>v,.none=>0,}};if(p!={imax}){{return 7;}}"
+                      "return 0;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(f"module wide_ops; {fns} {aggregates} fn main():i32{{{body}let g=agg();"
+                            "if(g!=0){return 100+g;}return 42;}", 42, mode=mode)
+                for call, code in traps:
+                    with self.subTest(call=call):
+                        self.native(f"module wide_trap; {fns} fn main():i32{{let x={call};return 0;}}",
+                                    panic=code, mode=mode)
+        # Storage bound: i128? is 32 bytes, so [32768] is exactly 1 MiB.
+        self.accept("module wide_store; fn take(v:(i128?)[32768]){discard v;} fn main(){}")
+        self.reject("module wide_store; fn take(v:(i128?)[32769]){discard v;} fn main(){}", "E0002")
+        # D47: results count 8-byte words; {i128, i128} = 4 words -> sret, {i128, u64} = 3 -> Direct.
+        source = self.fixture("module wide_abi; struct Two{a:i128;b:i128;} struct Mix{a:i128;b:u64;}"
+                              "fn two():Two{return Two{a:1,b:2};} fn mix():Mix{return Mix{a:1,b:2};}"
+                              "fn main():i32{let t=two();let m=mix();return (t.a+t.b) as i32+m.b as i32;}")
+        executable = source.parent / ("abi.exe" if os.name == "nt" else "abi")
+        result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 5)
+        records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(executable)]
+        self.assertTrue(records)
+        ir = slot_ir(records[0].parent)
+        self.assertRegex(ir, r"define [^\n]*void @[^\n(]*two\(ptr [^\n]*sret")
+        self.assertRegex(ir, r"define [^\n]*%crux_user_wide_abi\.Mix @[^\n(]*mix\(\)")
+
     def test_int128_names_and_constants(self):
         # R1d step 1 (check only): i128 / u128 names, full-range constants (D44), D51 f32 bound.
         umax = str(2**128-1)

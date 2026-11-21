@@ -15,10 +15,15 @@ Backend::Passing Backend::passing(const Type& type) const {
 }
 Backend::Passing Backend::returning(const Type& type) {
     const auto how = passing(type);
-    if (how == Passing::Direct && types.leaves(ir(type)).size() > direct_result_leaves) {
-        return Passing::Indirect;
+    if (how != Passing::Direct) {
+        return how;
     }
-    return how;
+    // D47: count 8-byte register words, not leaves: an i128 leaf takes two.
+    size_t words = 0;
+    for (const auto& leaf : types.leaves(ir(type))) {
+        words += std::max<uint64_t>(1, (types.alloc_size(leaf.type) + 7) / 8);
+    }
+    return words > direct_result_leaves ? Passing::Indirect : how;
 }
 // The IR signature of `f`: an Indirect result becomes a leading sret pointer, an Indirect
 // parameter a pointer to the caller's copy. Computes types only; prints nothing.
