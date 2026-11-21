@@ -1,0 +1,95 @@
+# R2 bounded text slice (allocation-free)
+
+Status: step 1 done (`r2-1-char`). Roadmap: `ROADMAP.md` `## R2 Bounded text slice`.
+
+## Problem
+
+Crux has no text type a program can hold. Text literals lex (E0007 escapes) but are E0901 in expressions;
+there is no `char`, no byte literal, no UTF-8 decode. Spec §10 (byte vs scalar length), core-ergonomics D650
+(`'a'..='z'` ranges) and string-format D612 (`char` -> the scalar) already assume `char`. R2 adds the
+allocation-free core: `char`, static `StringView` literals, a `std::string::utf8` module in Crux, and the F0
+text syntax. Owned `String`, allocation and lossy replacement wait for R5 (allocator).
+
+## Approach
+
+- `char` = built-in named type, one Unicode scalar value (0..=0x10FFFF minus 0xD800..=0xDFFF), 4 bytes,
+  `u32` representation (`i32` in IR, unsigned compares). Not an integer: `Type::integer()` is false, so every
+  arithmetic / wrapping / bit operator rejects it through the existing E0102 path; compares accept it.
+- Literals decode in the lexer (bounded: at most one scalar + one escape), so the checker never re-parses
+  them. `'x'` -> `Expr::Integer` with `literal = Char`, `b'x'` -> `Expr::Integer` with `literal = Byte`
+  (type `u8`). No new `Expr` kind: borrow analysis (lane A) and lowering see an ordinary constant.
+- `c as <integer>` = `c as u32` then the normal checked integer cast; `as u32` / `as i64` / `as u64` emit no
+  instruction (same width or zext). `x as char` is rejected: `char.from_u32(x): ?char` is the one checked
+  entry (constant out of range = E0501; run time -> `null`). It is a `Cast` node with an optional target, so
+  no new node kind either.
+- `StringView` (step 3) = `{ptr, len}` like `Slice<u8>` with a UTF-8 invariant; literals are static data.
+  `std` (step 4) is the first Crux-source package shipped with the compiler (`stdlib/`).
+- Untrusted input: every UTF-8 decoder (lexer escapes, `utf8::validate`, `decode-next`) is bounded and
+  rejects overlong / surrogate / > 0x10FFFF forms; step 7 audits it.
+
+## File map
+
+| Area | Files |
+| --- | --- |
+| Lexer char / byte literals | `src/parser.cpp` (`lex`, primary), `src/source.cpp` (`decode_char`), `src/crux.hpp` (`Token::Char`, `Expr::literal`) |
+| `char` type predicates | `src/source.cpp` (`Type::bits`), `src/crux.hpp` (`Type::character`) |
+| Checker | `src/checker.cpp` (Integer literal, `hint`, Binary compare / reject, Cast, `char.from_u32`) |
+| Lowering | `src/lowering/expressions.cpp` (`Backend::cast`, optional `into`) |
+| Tests | `tests/test_compiler.py` (`test_char_*`) |
+| Later | `stdlib/std/string/utf8.cx`, `src/modules.cpp` (std root), `runtime/` none planned |
+
+## Steps
+
+- [x] 1 built-in `char` (`r2-1-char`): type, `'a'` / `'\n'` / `'\u{1F600}'`, `b'a'`: u8, compares, `as`
+  integer, `char.from_u32`, arithmetic rejected. Check: `test_char_*` lexer edge cases + checker rejects,
+  O0 + O2 run, IR `as u32` = no instruction.
+- [ ] 2 `char` + integer patterns in `match`: literal arms, `'a'..='z'` / `0..=9` ranges, or-patterns (D650
+  subset), exhaustiveness = needs `_`. Check: run tests O0/O2, E-code for overlapping / empty range.
+- [ ] 3 string literal -> static `StringView` (no allocation), `.bytes(): Slice<u8>`, `.byte_len()`; literals
+  typed without import, `StringView` name needs import (ROADMAP line). Check: IR = one private constant +
+  `{ptr, len}`, run tests, E0901 removed for text expressions.
+- [ ] 4 `stdlib/` package `std` + `std::string::utf8` in Crux: `validate`, `decode_next(Slice<u8>, usize):
+  ?Decoded` (yields `char`), `encode(char, SliceMut<u8>)`, `scalar_count`. Check: oracle vectors (shared JSON ->
+  generated Crux fixtures), O0/O2, Windows + Linux.
+- [ ] 5 minimal `unsafe fn` + one reviewed retype primitive -> `utf8::view(Slice<u8>): StringView fails
+  Utf8Error`. Check: safe callers cannot retype; unsafe call outside `unsafe` = diagnostic.
+- [ ] 6 F0 text syntax (`string-format.md` F0): `$"..."`, raw `"""`, `$"""` lexing + AST, const `+` / const
+  interpolation folding (D601, D607), runtime holes = error until R5 (D600). Check: string-format.md
+  verification (lexer tables, fold IR).
+- [ ] 7 phase end: security review (UTF-8 validation + lexer escapes = untrusted input: bounds, overlong,
+  surrogates, truncation), fuzz seeds for `utf8::validate` / `decode_next` and char literal lexing, audit
+  `docs/audits/<date>-r2-security.md`, phase gates G1 G8 G2 G7 G3, sign-off checklist in ROADMAP.
+
+## Lane split (ROADMAP split rule)
+
+| Lane | Work |
+| --- | --- |
+| B (core) | steps 1-7: lexer, parser, checker, types, lowering, `stdlib/`, runtime, tests, this doc, spec clarifications |
+| A (borrow) | none expected (`char` / `StringView` are Copy views); a `StringView` borrow-shape check if step 3 needs one |
+| C follow-ups | Tree-sitter + TextMate: `'x'` / `b'x'` / `'\u{..}'` char tokens, `char` builtin type; formatter: `Token::Char` printed verbatim (done), fixture; LSP hover shows `char` + scalar; manual: `char` section in 03-types + E0008 / E0009 in 13-diagnostics (regenerate `diagnostic_index.inc`); conformance cases for char literals; later steps: StringView / utf8 manual + grammar for `$"`/`"""` |
+
+## Verification plan
+
+Per step: targeted `python tests/test_compiler.py <build>/cruxc.exe <work> -k test_char` (or the step's
+prefix) + `gates.ps1 -Gates G1,G2` on the rebased tip (FAST MODE). Phase end: G1 G8 G2 G7 G3 + G4 Linux,
+fuzz seeds, security audit.
+
+## Calls
+
+534. D534 (1): `char` is not an integer: no `+ - * / %`, bit ops or wrapping ops on it (E0102 "char has no
+     arithmetic; convert with `as u32`"). Offsets go through `as u32` + `char.from_u32`.
+535. D535 (1): `c as T` accepts every integer `T` (value = scalar as `u32`, then the normal checked cast, so
+     `'\u{1F600}' as u8` traps P0004 / constant E0501). `x as char` is E0102: use `char.from_u32`.
+536. D536 (1): new lexer codes: E0008 = malformed char / byte literal (empty, unterminated, more than one
+     scalar, bad escape, surrogate or > 0x10FFFF escape); E0009 = byte literal outside ASCII (`b'é'`,
+     `b'\u{..}'`). `b'\xNN'` escapes deferred (no `\x` in text literals either).
+537. D537 (1): char literal escapes = text literal escapes (`\n \r \t \0 \\ \" \u{..}`) plus `\'`; text
+     literals also accept `\'` for symmetry.
+538. D538 (1): match ranges on `char` moved to step 2 (match has no literal patterns yet); step 1 ships
+     compares only.
+
+## Implementation notes
+
+- 1: `'` starts a char literal only when a closing `'` follows the scalar / escape (no lifetimes in Crux, so
+  `'` has no other use). The token text stays the source spelling (formatter prints it verbatim); the parser
+  turns it into `Expr::Integer` with decimal `text` and `literal`.
