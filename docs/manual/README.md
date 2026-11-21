@@ -9,10 +9,10 @@ Design + authoring rules: `docs/architecture/manual.md`. Chapters land in ROADMA
 
 | # | Chapter | Status |
 |---|---|---|
-| 01 | Tour (`01-tour.md`) | planned |
-| 02 | Toolchain: `cruxc`, `crux` projects, `crux fmt` (`02-toolchain.md`) | planned |
-| 03 | Types and numeric checks (`03-types.md`) | planned |
-| 04 | Structs and methods (`04-structs-methods.md`) | planned |
+| 01 | [Tour](01-tour.md) | written |
+| 02 | [Toolchain: `cruxc`, `crux` projects, `crux fmt`](02-toolchain.md) | written |
+| 03 | [Types and numeric checks](03-types.md) | written |
+| 04 | [Structs and methods](04-structs-methods.md) | written |
 | 05 | Ownership and moves (`05-ownership.md`) | planned |
 | 06 | Borrowing and `from` (`06-borrowing.md`) | planned |
 | 07 | Cleanup: `defer` and destructors (`07-cleanup.md`) | planned |

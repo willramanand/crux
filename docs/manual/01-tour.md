@@ -1,0 +1,151 @@
+# A tour of Crux
+
+This chapter walks through one small program end to end. If you know C, C++ or Rust, most of it will look
+familiar; the differences that matter are called out as they come up.
+
+## A whole program
+
+```crux run expect-exit=30
+module tour::sum;
+
+// Sum of the even numbers below a limit.
+fn sum_even(limit: i32): i32 {
+    var total = 0;
+    for (var i = 0; i < limit; i += 1) {
+        if (i % 2 == 0) {
+            total += i;
+        }
+    }
+    return total;
+}
+
+fn main(): i32 {
+    return sum_even(11);
+}
+```
+
+Line by line:
+
+- `module tour::sum;` names the module. Every file starts with one. Paths use `::`, and `.` is only member
+  access (chapter 10 covers modules).
+- `fn name(param: Type): Result { ... }` declares a function. Parameter and return types are always written;
+  leaving out the return type means `void`, never "inferred".
+- `var total = 0;` declares a mutable local. The type comes from the initializer (`i32` for an integer
+  literal with nothing else to go on).
+- `for (init; condition; step) { ... }` is the C loop. The parentheses are required, and so are the braces.
+- `main(): i32` returns the process exit code. A `fn main()` with no result exits with 0.
+- `//` starts a line comment.
+
+Build and run it with `cruxc run sum.cx`, or put it in a project and use `crux run` (chapter 2). The exit
+code is 30 here, which is also how this manual checks the example.
+
+## `let` and `var`
+
+`let` binds a value once. `var` allows reassignment. Assigning to a `let` binding is an error:
+
+```crux expect-error=E0104
+module tour::immutable;
+
+fn main(): i32 {
+    let count = 1;
+    count = 2;
+    return count;
+}
+```
+
+`E0104` is the diagnostic code. Every compiler error has a stable code like this; chapter 13 lists them.
+Types on locals are optional when there is an initializer (`let count: i32 = 1;` is the explicit form).
+There is no uninitialized local and no implicit zero value.
+
+## Control flow
+
+`if` / `else if` / `else`, `while`, `for`, `break`, `continue` and `return` work as in C, with two rules:
+the condition sits in parentheses, and every body is a braced block.
+
+```crux run expect-exit=3
+module tour::control;
+
+fn sign(value: i32): i32 {
+    if (value < 0) {
+        return -1;
+    } else if (value == 0) {
+        return 0;
+    } else {
+        return 1;
+    }
+}
+
+fn main(): i32 {
+    var steps = 0;
+    while (true) {
+        steps += 1;
+        if (steps == 2) {
+            continue;
+        }
+        if (steps >= 4) {
+            break;
+        }
+    }
+    return steps + sign(-7);
+}
+```
+
+A condition must be a `bool`. There is no integer truthiness, so `if (count)` is rejected; write
+`if (count != 0)`:
+
+```crux expect-error=E0102
+module tour::truthiness;
+
+fn main(): i32 {
+    let count = 1;
+    if (count) {
+        return 1;
+    }
+    return 0;
+}
+```
+
+Not yet: a range `for` over collections (spec §7; the syntax is still open, ROADMAP "Open design questions").
+
+## Constants
+
+Module-level constants need a type and a constant initializer. They are private to the module unless marked
+`pub`.
+
+```crux run expect-exit=12
+module tour::constants;
+
+const WIDTH: i32 = 4;
+const HEIGHT: i32 = 3;
+
+fn main(): i32 {
+    return WIDTH * HEIGHT;
+}
+```
+
+## Arithmetic is checked
+
+Integer arithmetic never wraps silently. An overflow, a division by zero, an out-of-range shift or a cast
+that does not fit stops the program with a panic line on stderr (`file:line:col: P0001: integer overflow`)
+and exit code 3:
+
+```crux run expect-panic="integer overflow"
+module tour::overflow;
+
+fn next(value: u8): u8 {
+    return value + 1;
+}
+
+fn main() {
+    let value = next(255);
+}
+```
+
+When the compiler can see the overflow, it is an error at compile time instead (`E0501`). Chapter 3 has the
+full rules.
+
+## Where to go next
+
+- Chapter 2 sets up a `crux` project.
+- Chapter 3 covers the scalar types and conversions.
+- Structs, ownership and borrowing (chapters 4-6) are where Crux differs most from C.
