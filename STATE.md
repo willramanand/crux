@@ -16,7 +16,7 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
-**NEXT A:** R4a+ sp6 BLOCKED -> planner: sparse driver, State lists from versions, query->region per site, static versions, may-def placement (+nit 2); nit a392014 `r4ap-6-switch`. sp5 done (slice 6 = D174 `MayDefs` in borrowing.cpp, Notes
+**NEXT A:** R4a+ sp6a RefSet wrapper (borrow-sparse.md Notes `### sp6 engine design` slices sp6a-k, D160-D170; baseline build 735f079 in C:\repos\tmp\r4ap\sp6base). User review: D159-D170
   `### sp5` "Slice 6"; sp6 places may-defs from the slot class). nloops3 sparse-work 14.65 > 4.4 kept (cause + sharing condition in
   Notes "Slice 5"; debt line; sp6 decides if it blocks the switch). `src/borrow_sparse.hpp`. Base `C:\repos\tmp\r4ap\base\` kept to sp8. Review: D151-D159.
 **NEXT B:** R3c step 8 phase end (editor-tooling-r3.md `## Steps: R3c` step 8; phaseEnd gates + fuzz_lsp, push). R3c.7 done (branch

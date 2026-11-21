@@ -484,3 +484,116 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   scrutinees). Checks: fast ctest with crosscheck 48/48 after that fix, 0 E9000; borrow_diff fast vs base
   (candidate crosscheck): 2167 bodies, hard 0, soft 2 (budget message units); ShadowTests incl.
   `test_may_defs` (m / w = 2, d = 0).
+
+### sp6 engine design (planner 2026-11-21; replaces Approach §4 driver text + Steps sp6 line)
+Blocked because sp5 shadow only observes: every def comes from dense `outs[i]` (`Shadow::finish` borrow_sparse.hpp:274),
+no transfer, no queries. A version-driven transfer = rule code (`evaluate` :2365 / `simple` :2871 + ~32 whole-state
+sites) rewritten as 2nd checker -> D160 instead: **region-dense**. Keep `forward` :3284 worklist, Dense State
+(borrow_view.hpp), rule code. Change what State holds + when checks run.
+1. Symbolic refs: `Value.references` :367 LoanSet -> `RefSet` = handle into per-body `Regions` (borrow_sparse.hpp; moved
+   from Shadow `Region` :157, `phi` :373, `materialize` :447). null = empty; base = hash-consed by LoanSet id; union =
+   memo per pair (in-statement); phi = mutable, keyed (join block | share owner, slot), slot = symbol | (defer site, arg).
+   Copy = handle copy -> chain `r_k = r_{k-1}` shares, head phi gains subs in place -> entry identity stable, 2 runs.
+2. Keyed joins: `Locals::merge` :738 passes id; `StateTraits::join_local` :822 + `join_deferred` :789 -> `Regions::phi`,
+   ctx (block, loop_head) thread-local, set by `forward` before `unite`. Head keeps all operands (= dense
+   unite(entry, joined)); non-head = this run's operands; self-sub grows (slice 4); operand == phi or a sub -> no-op.
+3. `.references` uses (53) tagged by script: Copy/Join -> symbolic; Def (place_paths through refs, reinstate :1649,
+   reborrow permits, `at` projection, field writes) -> `materialize` (phase 1 snapshot, phase 2 memo); Check (store
+   :2008, active :1769) -> phase-2 queries; Message (`certain_reference`) -> replay only. `retain` :1739: 1 Held/value.
+4. Two phases (D161, D162). P1 = worklist, Check-tagged checks off (access conflict, close E0204, store per-ref);
+   rest-fact errors raise (snapshot ⊆ fixpoint, monotone -> real). P2 = one RPO pass, each reachable block re-run on its
+   fixpoint entry, regions frozen, all checks on, outs == P1 outs (persistent ==); else stale snapshot -> take outs,
+   enqueue succs, resume P1, P2 again (metered). Accept only after clean P2 -> lfp w.r.t. frozen regions = dense lfp.
+5. Index-only prune (D163): `prune` :1884 drops borrowers ids, never `local_mut` (no version churn; `died` no-op,
+   `prune_log` :1221 inert). Dead holder stale refs never read (dead at p -> dead to redef). Path field `point_` = last
+   prune point (outside ==, like touched). Loop `full` lists (D155) walked once at exit join target, not per break
+   path; holder walks filter `live(id, point_)` or touched -> breaks k*m -> k+m.
+6. Queries, P2 (D164). Frozen per-region summaries (iterative Tarjan SCC, memo, charged): max root scope, temp-resource /
+   temp-root flags, permit union (IdSet). `store` checks = summaries. `access` :1800 + `outliving_loan` :1992 = dovetail
+   of 2 exact searches, first done decides: (H) today's `active` :1753 over filtered borrowers + deferred + held, memo
+   permit union per holder; (C) candidates = conflict-capable loans overlapping place, not in permits (PlaceIndex
+   borrow_place.hpp:429 gains id lists; close: per-root list from `add_loan` :1206) + child-loan edges (`borrow` :1856:
+   new loan -> loans of refs dereferenced) -> loan->base index -> reverse sub BFS -> region->holders index -> holder in
+   borrowers + filter. nloops2 close: C O(1); reborrows access: H O(1); chain end close: C O(n) once. Hit -> replay:
+   step-start State (saved per step, `transfer` :3122) materialized, eager mode, step re-run -> exact dense diagnostic
+   (min loan id, certain / may text, note, E0902). Replay raises nothing -> E9000.
+7. Static defs + may-defs ((d), D166): per-step CSR = named (incl. `Expr::Temporary`) + M(step) + Close scope list +
+   arm / if-let symbols; M = slot class of each indirect place (`MayDefs::statement` :1119 `slots`) + pointee closure
+   of call args. `may_def_check` :3087 tightened: every step kind, writes - died ⊆ static defs (replaces `reaches` :880).
+   Weak update stays dynamic: rule code writes materialized targets; unwritten class members keep their leaf.
+8. Static versions = share ((c), D167). Loop forest over `Forward` (copy borrow_ssa.cpp:35 union-find + :94 layout).
+   owner(s,h) = owner(s,parent) iff every def of s in parent lies in h (2 binary searches, def blocks sorted by
+   layout) and link(h) (h's exit edge reaches every parent latch def-free; per-loop flag) = Notes slice 5 condition.
+   Owners via per-symbol virtual tree of def loops (O(defs log), never per (head, symbol)); owned CSR per head,
+   restricted to live-in. Owner head 1st run: phi P(owner,s) replaces preheader handle. Inner head: back-edge diff on s ->
+   sub into P iff entry handle == P (guard) else keyed (h,s) fallback. nloops3: 1 phi per r_k, ~2 runs per head.
+
+Site map (b): active / access / outliving -> 6; CLOSE_CHECK holder scan :1776 + "kept dead holder" :1925 -> P2
+crosscheck; prune -> 5; close :1937 drop_deferred / erase / pending / clear_held unchanged, E0204 -> 6; store -> 6;
+held stack (:2172-2178 :2227-2236 :2257 :2346-2357 :2390-2439 :2631 :2790-2807 :2897, clear_held) unchanged,
+statement-local; defer :2721 args = RefSets, keyed join; check_results :3381 (held_results, pending: rest facts) +
+reachable (34 sites) unchanged, both phases; sub-expression prune `expression` :2362 sets `point_`.
+
+Invariants: I1 same inputs -> same handle (base by set id, union memo, phi keyed) -> dense `==` converges. I2 regions
+only grow (non-head replace = superset operands) -> P1 errors real. I3 accept needs clean P2 (I3 + I2 -> = dense lfp).
+I4 index prune drops exactly dense's ids. I5 H, C exact; replay must raise. I6 static defs ⊇ writes - died; miss ->
+over-approx (spurious reject), never unsound accept. I7 permits = own + parents' permits (child edges exact). I8 new
+tables O(source), charged, iterative, freed per body.
+
+Oracle: `CRUX_INTERNAL_BORROW_DENSE=1` = eager RefSet + dense prune + 1 phase + no share = today's path, units == 735f079
+build. `borrow_diff --oracle <cruxc>` = same binary, reference env DENSE=1 (uses existing --reference-env). CROSSCHECK=1:
+eager forward first in-process, then sparse; per block entry live locals rest + materialized refs equal (port
+`shadow_verify` :3067); per P2 query H == C == explicit active; static-defs + permits hooks. Dense deleted R4d (D176).
+Residual: rest-fact copy chains in loops (`o_k = o_{k-1}` tags / moved / pending): height n -> n block re-runs =
+dense-equal. `restchain` probe (D170); 4n/n > 4.4 -> R4a+3 statement driver.
+
+Alternatives (honest call):
+| route | soundness risk | work | perf ceiling |
+| bitset dense | low | low | none: chain needs n+1 rounds any encoding (D158), copy O(loans/64) -> n^3/64, breaks k*m |
+| incremental dense, explicit sets | med | med | none: chain / nloops3 every stmt input changes every round |
+| region-dense (D160) | med: rule code / State / lists kept, ~6 sites + tags | 11 slices | 13 shapes linear (shadow block-granular regions <= 3.95 on 12; nloops3 needs share in any route); rest chains dense-equal |
+| full sparse | high: new driver, State from versions, read-set completeness, 32 sites | region-dense + ~6 | + rest chains |
+-> region-dense now. Full sparse reuses all of it (regions, queries, share, static defs) -> prefix, not throwaway.
+
+Slices (Opus, check each; "bench" = borrow_bench units under SPARSE=1, 4n/n <= 4.4; diff vs base = fast, hard 0):
+- [ ] sp6a [O] RefSet wrapper, eager only; script tags 53 sites (table in Notes). Check: unit diffs 0 vs 735f079 build
+  (`C:\repos\tmp\r4ap\sp6base`), perf gate exact, fast ctest + CROSSCHECK 0 E9000.
+- [ ] sp6b [S] env `CRUX_INTERNAL_BORROW_SPARSE=1` (opt-in, dies sp6j) + DENSE=1; `borrow_diff --oracle`; ctest
+  `borrow-diff` (fast; slow label = model slow). Check: harness test oracle 0 diffs + forced-diff env > 0.
+- [ ] sp6c [O] 2 phases + validation (SPARSE=1, eager). Check: --oracle hard 0, one-error code + span 0; fast ctest
+  SPARSE=1 (allowed: E0002 message units); `forward-work` gains `phase2=` `validations=` (eager: 0, asserted).
+- [ ] sp6d [O] index-only prune, `point_`, exit lists once. Check: --oracle hard 0; CLOSE_CHECK index == dense set;
+  bench breaks.
+- [ ] sp6e [O] regions on: keyed joins, Def materialize, Held/value, oracle-first crosscheck. Check: CROSSCHECK fast
+  ctest 0 E9000; --oracle + diff vs base hard 0; bench chain, depth; stale-snapshot sample -> validations > 0.
+- [ ] sp6f [O] summaries, store checks, H side, replay. Check: H == explicit 0 E9000; --oracle fast + slow hard 0
+  (messages listed); tests: E0202 certain / may, E0902 site, E0204 close via replay.
+- [ ] sp6g [O] C side, child edges, permits hook, dovetail. Check: H == C 0 E9000; bench nloops2, reborrows, defers,
+  indirect; --oracle hard 0.
+- [ ] sp6h [O] static-defs CSR + tightened hook. Check: CROSSCHECK fast ctest 0 E9000; `test_may_defs` + 1 case per
+  step kind; stub M = {} -> E9000 on `indirect` (by hand, Notes).
+- [ ] sp6i [O] Forward forest, owners, anticipated phis, guard. Check: bench nloops3; Notes counterexample sample = no
+  share, 0 E9000, verdict == oracle; CROSSCHECK fast ctest 0 E9000; --oracle hard 0.
+- [ ] sp6j [O] FLIP, sparse decides here: default sparse; delete SPARSE env, Shadow, `sparse-work`, `copy_source` /
+  `copy_hint`; D169. Check: full Win ctest + CROSSCHECK 0 E9000; model fast / slow exact; vs base fast + slow hard 0
+  (D169 list only); --oracle fast + slow hard 0; libFuzzer borrow differential vs oracle (a8 count) 0.
+- [ ] sp6k [O] gates: `borrow_scaling` :2344 all 14 shapes + restchain measured; `borrow_growth` :2358 + D143 pins
+  deleted (D178); RED on base nloops2 / nloops3 / chain / breaks; Linux Debug; bench table. Reviewer high + verifier.
+Part 1 = sp6a-f (engine opt-in, oracle-equal), part 2 = sp6g-k (C, share, flip, gates). e / f / g biggest: split at
+the commit boundary if over 1 h. Security: reviewer high e f g i j, `test_borrow_tables_bounded` extended to the new
+tables. Bump: D180 unchanged (no format / cache change). nloops3 / nloops2 linear = predictions from sp5 shadow
+numbers + code reading, not measured yet.
+
+Calls (planner defaults, lead-accepted 2026-11-21; user may overrule):
+- D160 region-dense now; full sparse = R4a+3 only if restchain > 4.4. Alt: full sparse now.
+- D161 P1 raises rest-fact errors (monotone), region checks P2 only. Alt: P1 silent, every error in P2 RPO order.
+- D162 validation = P2 recompute + outs compare. Alt: push notification on every region growth.
+- D163 index-only prune + full lists once at exit join. Alt: dense prune (breaks stays k*m).
+- D164 dovetail H/C + eager replay for diagnostics. Alt: per-loan point intervals (build n^2 on chain closes).
+- D165 one Held per value; `certain` computed only at replay (message only). Alt: Held per ref (chain n^2 retains).
+- D166 static defs conservative (named + M + scope + bindings). Alt: precise syntactic writes (mirrors rule code).
+- D167 share = Notes slice 5 strong form (every latch). Alt: one latch reachable (more shares, exactness unproven).
+- D168 oracle-first in-process crosscheck replaces Shadow, deleted at flip. Alt: keep Shadow to sp8.
+- D169 flip: only allowed hard diffs = `budget/*` verdicts by name; `test_borrow_work_budget` :2510 under DENSE=1
+  until sp7. Alt: `CRUX_INTERNAL_BORROW_BUDGET` now.
+- D170 restchain measured, not gated, in sp6. Alt: gate it (needs full sparse).
