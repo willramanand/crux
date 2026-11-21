@@ -2781,16 +2781,28 @@ class CompilerTests(unittest.TestCase):
         # permits check) at every sparse access and compares it with the explicit conflicting
         # set (E9000 on a difference). Each reject below needs C to find the live loan through
         # one path: a direct base, a child reborrow, a loop-head phi, a defer argument.
-        env={"CRUX_INTERNAL_BORROW_SPARSE":"1","CRUX_INTERNAL_SPARSE_CROSSCHECK":"1"}
+        # sp6g2: child edges are direct parents only, so a grandchild needs the BFS closure;
+        # C also answers the scope-close outliving query (H == C at every close); in the close
+        # cases the store check raises E0204 first, so both sides find nothing at the close.
+        # CROSSCHECK also asserts C's set is non-empty exactly when H hits, so a stubbed C
+        # (returning nothing) fails every reject here (Notes sp6g2).
+        env={"CRUX_INTERNAL_BORROW_SPARSE":"1","CRUX_INTERNAL_SPARSE_CROSSCHECK":"1",
+             "CRUX_INTERNAL_CLOSE_CHECK":"1"}
         rejects=[
-            ("direct","fn f(){var x=1;let r=&mut x;x=2;*r=3;}fn main(){}"),
-            ("child","fn f(){var x=1;let r=&mut x;let c=&mut *r;x=2;*c=3;}fn main(){}"),
-            ("phi","fn f(c:bool){var x=1;var y=1;var r=&mut y;while(c){r=&mut x;}x=2;*r=3;}fn main(){}"),
-            ("defer","fn use(r:&mut i32){}fn f(){var x=1;defer use(&mut x);x=2;}fn main(){}"),
+            ("direct","fn f(){var x=1;let r=&mut x;x=2;*r=3;}fn main(){}","E0202"),
+            ("child","fn f(){var x=1;let r=&mut x;let c=&mut *r;x=2;*c=3;}fn main(){}","E0202"),
+            ("grandchild","fn f(){var x=1;let r=&mut x;let c=&mut *r;let g=&mut *c;x=2;*g=3;}"
+             "fn main(){}","E0202"),
+            ("phi","fn f(c:bool){var x=1;var y=1;var r=&mut y;while(c){r=&mut x;}x=2;*r=3;}fn main(){}",
+             "E0202"),
+            ("defer","fn use(r:&mut i32){}fn f(){var x=1;defer use(&mut x);x=2;}fn main(){}","E0202"),
+            ("close","fn f(){let y=1;var r=&y;{let x=2;r=&x;}let z=*r;}fn main(){}","E0204"),
+            ("close_child","fn f(){let y=1;var r=&y;{let x=2;let a=&x;r=&*a;}let z=*r;}fn main(){}",
+             "E0204"),
         ]
-        for name,body in rejects:
+        for name,body,code in rejects:
             with self.subTest(case=name):
-                self.reject("module c_side; "+body,"E0202","error",env)
+                self.reject("module c_side; "+body,code,"error",env)
         self.accept("module c_side_ok; fn f(c:bool){var x=1;var r=&mut x;while(c){let s=&mut *r;*s=2;}"
                     "*r=3;x=4;}fn main(){}",env)
 

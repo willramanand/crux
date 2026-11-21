@@ -1419,6 +1419,9 @@ struct Access {
     int ignore_local = -1;
     std::optional<size_t> held_limit = {};
     bool handle_read = false;
+    // sp6g2: the loans of the references this place was reached through (`permits` = the union
+    // of their permits), the direct parents of a loan taken here (the C side's child edges).
+    IdSet parents = {};
 };
 
 // Engine switch (borrow-sparse.md sp6b, D160). CRUX_INTERNAL_BORROW_SPARSE=1 opts into the sp6
@@ -2312,22 +2315,51 @@ class BorrowChecker {
         }
         return all;
     }
-    // sp6g1 C side (sp6 §6): the live loans that conflict with `place`, candidate-first. Each
-    // conflict-capable loan on the place's root, not permitted, walks from the base regions
-    // holding it or a child loan (whose references may permit it) up the `ups` edges to a
-    // holder's region (live borrowers but ignore_local / moved, deferred arguments, held values
-    // under the limit), then checks that region exactly (a reference permitting the loan). A
-    // value-less held entry is checked directly. Slice 1: CROSSCHECK only (H == C == explicit
-    // per access), off the meter; slice 2 charges it and dovetails it with H (sp6g slices).
-    IdSet active_c(const Access& place, bool write, const State& state) {
-        IdSet result;
-        const RefRegions* table = ref_regions();
-        const auto root = loans_by_root.find(place.path.root);
-        if (!table || root == loans_by_root.end()) {
-            return result;
+    // sp6g C side (sp6 §6): which candidate loans are live, candidate-first. A reference's
+    // permits are its own loan + the permits of the references it was taken through (`borrow`,
+    // `Access::parents`), so the references that can permit loan L hold L or a descendant of L
+    // in the direct-parent child graph (`loan_children`, BFS closure). From the base regions
+    // holding those loans the walk goes up the `ups` edges to a holder's region (live borrowers
+    // but ignore_local / moved, deferred arguments, held values under the limit) and checks it
+    // exactly (a reference permitting L). A value-less held entry is checked directly.
+    // sp6g2: charged (1 per candidate, loan of the closure, region visited; materialize its own).
+    struct CHolders {
+        std::unordered_set<RefRegions::Handle> regions;
+        size_t held_count = 0;
+    };
+    CHolders c_holders(const State& state, int ignore_local, std::optional<size_t> held_limit) {
+        // sp6g2 debt: a per-query holder scan (as H's), not yet the maintained region ->
+        // holders index (hardening-debt.md, sp6g2b).
+        CHolders holders;
+        charge(1 + state.borrowers().size() + state.deferred().size());
+        for (const int id : state.borrowers()) {
+            const auto* local = state.local(id);
+            if (local && id != ignore_local && local->status != Local::Moved &&
+                local->value.references.region()) {
+                holders.regions.insert(local->value.references.region());
+            }
         }
-        const auto& made = table->made_bases();
+        for (const auto& action : state.deferred()) {
+            for (const auto& value : action.arguments) {
+                if (value.references.region()) {
+                    holders.regions.insert(value.references.region());
+                }
+            }
+        }
+        holders.held_count =
+            std::min(state.held().size(), held_limit.value_or(state.held().size()));
+        for (size_t i = 0; i < holders.held_count; ++i) {
+            const auto& entry = state.held()[i];
+            if (entry.value && entry.value->references.region()) {
+                holders.regions.insert(entry.value->references.region());
+            }
+        }
+        return holders;
+    }
+    void index_bases(const RefRegions& table) {
+        const auto& made = table.made_bases();
         for (; bases_indexed < made.size(); ++bases_indexed) {
+            charge(1);
             for (const auto& reference : *made[bases_indexed]->base) {
                 auto& bases = loan_bases[reference.loan];
                 if (bases.empty() || bases.back() != made[bases_indexed]) {
@@ -2335,72 +2367,127 @@ class BorrowChecker {
                 }
             }
         }
-        std::unordered_set<RefRegions::Handle> holders;
-        for (const int id : state.borrowers()) {
-            const auto* local = state.local(id);
-            if (local && id != place.ignore_local && local->status != Local::Moved &&
-                local->value.references.region()) {
-                holders.insert(local->value.references.region());
-            }
-        }
-        for (const auto& action : state.deferred()) {
-            for (const auto& value : action.arguments) {
-                if (value.references.region()) {
-                    holders.insert(value.references.region());
-                }
-            }
-        }
-        const size_t held =
-            std::min(state.held().size(), place.held_limit.value_or(state.held().size()));
-        for (size_t i = 0; i < held; ++i) {
-            const auto& entry = state.held()[i];
-            if (entry.value && entry.value->references.region()) {
-                holders.insert(entry.value->references.region());
-            }
-        }
-        for (const int id : root->second) {
-            if (place.permits.contains(id) || !conflicting(place, write, id)) {
-                continue;
-            }
-            bool live = false;
-            for (size_t i = 0; i < held && !live; ++i) {
-                const auto& entry = state.held()[i];
-                live = !entry.value && entry.reference.permits.contains(id);
-            }
-            std::vector<RefRegions::Handle> stack;
-            auto push_bases = [&](int loan) {
-                if (auto found = loan_bases.find(loan); found != loan_bases.end()) {
-                    stack.insert(stack.end(), found->second.begin(), found->second.end());
-                }
-            };
-            push_bases(id);
-            if (auto children = loan_children.find(id); children != loan_children.end()) {
-                for (const int child : children->second) {
-                    push_bases(child);
-                }
-            }
-            std::unordered_set<RefRegions::Handle> seen;
-            while (!live && !stack.empty()) {
-                const RefRegions::Handle at = stack.back();
-                stack.pop_back();
-                if (!seen.insert(at).second) {
-                    continue;
-                }
-                if (holders.contains(at)) {
-                    for (const auto& reference : table->materialize(at)) {
-                        if (reference.permits.contains(id)) {
-                            live = true;
-                            break;
-                        }
+    }
+    // The candidates of one query that are live, in one joint walk (each loan of the candidates'
+    // closure and each region visited once per query, not once per candidate): a candidate is
+    // live iff a holder's reference permits it, and that reference's loan is in the candidate's
+    // closure, its region reachable up from the loan's base region.
+    IdSet live_c(const std::vector<int>& candidates, const State& state, const CHolders& holders,
+                 const RefRegions& table) {
+        IdSet live;
+        const std::unordered_set<int> wanted(candidates.begin(), candidates.end());
+        charge(1 + candidates.size());
+        auto take = [&](const IdSet& permits) {
+            if (permits.size() < wanted.size()) {
+                charge(permits.size());
+                for (const int id : permits) {
+                    if (wanted.contains(id)) {
+                        live.insert(id);
                     }
                 }
-                stack.insert(stack.end(), at->ups.begin(), at->ups.end());
+            } else {
+                charge(wanted.size());
+                for (const int id : candidates) {
+                    if (permits.contains(id)) {
+                        live.insert(id);
+                    }
+                }
             }
-            if (live) {
-                result.insert(id);
+        };
+        for (size_t i = 0; i < holders.held_count; ++i) {
+            const auto& entry = state.held()[i];
+            if (!entry.value) {
+                take(entry.reference.permits);
             }
         }
-        return result;
+        std::vector<RefRegions::Handle> stack;
+        std::unordered_set<int> closure(candidates.begin(), candidates.end());
+        std::vector<int> loans_to_visit(candidates.begin(), candidates.end());
+        while (!loans_to_visit.empty()) {
+            const int loan = loans_to_visit.back();
+            loans_to_visit.pop_back();
+            charge(1);
+            if (auto found = loan_bases.find(loan); found != loan_bases.end()) {
+                stack.insert(stack.end(), found->second.begin(), found->second.end());
+            }
+            if (auto children = loan_children.find(loan); children != loan_children.end()) {
+                for (const int child : children->second) {
+                    if (closure.insert(child).second) {
+                        loans_to_visit.push_back(child);
+                    }
+                }
+            }
+        }
+        std::unordered_set<RefRegions::Handle> seen;
+        while (!stack.empty() && live.size() < wanted.size()) {
+            const RefRegions::Handle at = stack.back();
+            stack.pop_back();
+            if (!seen.insert(at).second) {
+                continue;
+            }
+            charge(1);
+            if (holders.regions.contains(at)) {
+                for (const auto& reference : table.materialize(at)) {
+                    take(reference.permits);
+                }
+            }
+            stack.insert(stack.end(), at->ups.begin(), at->ups.end());
+        }
+        return live;
+    }
+    // The live loans that conflict with `place`: candidates = loans on the place's root that
+    // conflict and are not permitted.
+    IdSet active_c(const Access& place, bool write, const State& state) {
+        const RefRegions* table = ref_regions();
+        const auto root = loans_by_root.find(place.path.root);
+        if (!table || root == loans_by_root.end()) {
+            return {};
+        }
+        std::vector<int> candidates;
+        for (const int id : root->second) {
+            charge(1);
+            if (!place.permits.contains(id) && conflicting(place, write, id)) {
+                candidates.push_back(id);
+            }
+        }
+        if (candidates.empty()) {
+            return {};
+        }
+        index_bases(*table);
+        return live_c(candidates, state, c_holders(state, place.ignore_local, place.held_limit),
+                      *table);
+    }
+    // sp6g2 close C (`outliving_loan`): candidates = the loans on the closing roots (`close`'s
+    // scope list, roots whose storage is declared at `level` or deeper); the lowest live one.
+    const Loan* outliving_c(const State& state, int level, const std::vector<Root>& roots) {
+        const RefRegions* table = ref_regions();
+        if (!table) {
+            return nullptr;
+        }
+        std::vector<int> candidates;
+        for (const Root& closing : roots) {
+            const auto root = loans_by_root.find(closing);
+            const auto scope = root_scopes.find(closing);
+            if (root == loans_by_root.end() || scope == root_scopes.end() ||
+                scope->second < level) {
+                continue;
+            }
+            charge(root->second.size());
+            candidates.insert(candidates.end(), root->second.begin(), root->second.end());
+        }
+        if (candidates.empty()) {
+            return nullptr;
+        }
+        index_bases(*table);
+        const IdSet live = live_c(candidates, state, c_holders(state, -1, std::nullopt), *table);
+        return live.empty() ? nullptr : &loans.at(static_cast<size_t>(*live.begin()));
+    }
+    // sp6g2: a direct parent of the loans taken through `place`; sparse bodies only (the set is
+    // interned and charged, so the default dense pays nothing).
+    void add_parent(Access& place, int loan) {
+        if (body_engine == Engine::sparse) {
+            place.parents.insert(loan);
+        }
     }
     // Whether loan `id` conflicts with an access to `place` (the overlap and handle-read rules).
     bool conflicting(const Access& place, bool write, int id) const {
@@ -2441,6 +2528,8 @@ class BorrowChecker {
                     break;
                 }
             }
+            // sp6g2: C charged beside H (H decides until the sp6g3 dovetail).
+            const IdSet c_side = active_c(place, write, state);
             if (sparse_crosscheck()) {
                 MeterPause pause;
                 IdSet expected;
@@ -2450,7 +2539,7 @@ class BorrowChecker {
                         expected.insert(id);
                     }
                 }
-                if (active_c(place, write, state) != expected) {
+                if (c_side != expected || c_side.empty() == hit) {
                     throw std::logic_error(
                         "internal error: the C query differs from the explicit conflicting loans");
                 }
@@ -2531,10 +2620,12 @@ class BorrowChecker {
             oracle_indexed[at] = true;
             place_index.add_loan(place.path.root, place.path.fields, mut);
         }
-        // sp6g1 child-loan edges (C side). Slice 1: every permit -> id (no closure needed), so
-        // a chain's edges are n^2; kept to CROSSCHECK, where the C query only runs, until
-        // slice 2 records direct parents (sp6g slices).
-        for (const int parent : h_side() && sparse_crosscheck() ? place.permits : IdSet()) {
+        // sp6g2 child-loan edges (C side): direct parents only (the loans of the references
+        // dereferenced), so a chain's edges are n; the query closes them by BFS. Recorded in
+        // every sparse-body pass (the oracle-first dense pass too: extra edges only widen C's
+        // candidates, which the exact permits check filters), one unit per parent.
+        for (const int parent : body_engine == Engine::sparse ? place.parents : IdSet()) {
+            charge(1);
             if (parent != id &&
                 child_edges
                     .insert((static_cast<uint64_t>(static_cast<uint32_t>(parent)) << 32) |
@@ -2694,7 +2785,8 @@ class BorrowChecker {
         }
         state.drop_deferred_if([&](const Deferred& action) { return action.scope >= level; });
         bool loaned = false;
-        IdSet holders, results; // erased locals in the holder / pending index
+        IdSet holders, results;    // erased locals in the holder / pending index
+        std::vector<Root> closing; // sp6g2: the close C candidates' roots
         for (size_t i = 0; i < count; ++i) {
             const int id = symbols[i];
             const auto* local = state.local(id);
@@ -2708,6 +2800,9 @@ class BorrowChecker {
                     function.span);
             }
             loaned = loaned || place_index.loaned(local_root(id));
+            if (h_side()) {
+                closing.push_back(local_root(id));
+            }
             state.erase_local(id);
             if (state.borrowers().contains(id)) {
                 holders.insert(id);
@@ -2732,7 +2827,7 @@ class BorrowChecker {
             // closed theirs; temporaries and arm payloads are listed too, Notes a4). The test
             // hook re-runs the full scan and turns a skipped E0204 into an internal error.
             if (close_check()) {
-                if (const auto* missed = outliving_loan(state, level)) {
+                if (const auto* missed = outliving_loan(state, level, closing)) {
                     throw std::logic_error(
                         "internal error: scope close skipped a loan that outlives its storage "
                         "(root '" +
@@ -2741,22 +2836,33 @@ class BorrowChecker {
             }
             return;
         }
-        if (const auto* outliving = outliving_loan(state, level)) {
+        if (const auto* outliving = outliving_loan(state, level, closing)) {
             source.fail("E0204", "a reference would outlive its source storage", outliving->span);
         }
     }
     // The first active loan whose root storage is declared at `level` or deeper (closing now).
     // sp6f: the H query under the sparse engine (the scan needs no wording, so no replay).
-    const Loan* outliving_loan(const State& state, int level) {
+    // sp6g2: C (`outliving_c`, the closing roots' loans) runs charged beside H, which decides
+    // until the sp6g3 dovetail; CROSSCHECK: H == C (E9000 on a difference).
+    const Loan* outliving_loan(const State& state, int level, const std::vector<Root>& closing) {
+        const Loan* found = nullptr;
         for (const int id : h_side() ? active_h(state) : active(state).all) {
             charge(1);
             const auto& loan = loans.at(static_cast<size_t>(id));
             auto root = root_scopes.find(loan.path.root);
             if (root != root_scopes.end() && root->second >= level) {
-                return &loan;
+                found = &loan;
+                break;
             }
         }
-        return nullptr;
+        if (h_side()) {
+            const Loan* c_side = outliving_c(state, level, closing);
+            if (sparse_crosscheck() && c_side != found) {
+                throw std::logic_error(
+                    "internal error: the close C query differs from the H query (outliving loan)");
+            }
+        }
+        return found;
     }
     void store(State& state, int id, Type type, Value value, int level, Span span) {
         if (!state.reachable()) {
@@ -2951,6 +3057,7 @@ class BorrowChecker {
                 result.push_back({loan.path, reference.permits,
                                   e.args[0]->type.form == Type::MutableReference && loan.mut,
                                   value_refs.size() == 1});
+                add_parent(result.back(), reference.loan);
             }
             if (!state.reachable()) {
                 return {};
@@ -3061,6 +3168,7 @@ class BorrowChecker {
         for (const auto& reference : parent_refs) {
             const auto loan = loans.at(static_cast<size_t>(reference.loan));
             Access place{loan.path, reference.permits, loan.mut, parent_refs.size() == 1};
+            add_parent(place, reference.loan);
             place.ignore_local = arg.symbol;
             place.held_limit = held;
             result.references.add(borrow(arg, place, true, state));
@@ -3087,6 +3195,7 @@ class BorrowChecker {
         for (const auto& reference : scrutinee_refs) {
             const auto loan = loans.at(static_cast<size_t>(reference.loan));
             Access place{loan.path, reference.permits, loan.mut, scrutinee_refs.size() == 1};
+            add_parent(place, reference.loan);
             place.path.fields.insert(place.path.fields.end(), suffix.begin(), suffix.end());
             result.references.add(borrow(arg, place, type.form == Type::MutableReference, state));
         }
@@ -3457,6 +3566,7 @@ class BorrowChecker {
                         const auto& loan = loans.at(static_cast<size_t>(reference.loan));
                         Access place{loan.path, reference.permits, loan.mut,
                                      value_refs.size() == 1};
+                        add_parent(place, reference.loan);
                         place.ignore_local = arg->symbol;
                         place.held_limit = argument_start;
                         reborrow.references.add(borrow(*arg, place, true, state));
@@ -3486,6 +3596,7 @@ class BorrowChecker {
                     }
                     Access place{loan.path, reference.permits, loan.mut,
                                  certain_reference(argument, reference)};
+                    add_parent(place, reference.loan);
                     // Alternatives of this one argument are mutually exclusive, not
                     // simultaneous loans. Earlier arguments and all other holders remain active.
                     place.ignore_local = source_local;
@@ -3558,6 +3669,7 @@ class BorrowChecker {
                     Access place{loan.path, reference.permits, loan.mut,
                                  returned_input_refs.size() == 1 &&
                                      returned_input.absences.empty()};
+                    add_parent(place, reference.loan);
                     if (std::find(place.path.fields.begin(), place.path.fields.end(), projection) !=
                         place.path.fields.end()) {
                         source.fail(
@@ -3712,6 +3824,7 @@ class BorrowChecker {
                     access(handle, false, state, st.span);
                     auto reservation = borrow(*st.place, handle, false, state);
                     target.permits.insert(reservation.loan);
+                    add_parent(target, reservation.loan);
                     state.hold({reservation, target.certain});
                 }
             }
