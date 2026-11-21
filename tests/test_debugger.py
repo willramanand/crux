@@ -310,6 +310,9 @@ def check_vars(debugger: str, cruxc: str, work: Path, llvm_bin: Path) -> int:
 ENUMS = HERE / "debugger" / "enums.cx"
 # enums.cx: the `if let` body, the `.circle` arm's match, and the final return.
 ENUMS_IF_LET_LINE, ENUMS_RETURN_LINE = 37, 57
+RESULTS = HERE / "debugger" / "results.cx"
+# results.cx: both results bound (int + struct err payloads under natvis `{err,en}`).
+RESULTS_BOUND_LINE = 25
 
 
 def lldb_at(debugger: str, exe: Path, source: str, line: int, expressions: list[str]) -> str:
@@ -432,6 +435,10 @@ def formatter_cases(kind: str) -> list[tuple[Path, str, int, list[str], list[str
         (ENUMS, "enums.cx", ENUMS_RETURN_LINE, ["shape", "round", "some", "none", "good", "bad"],
          ["rect", "circle", "some(11)", "none", "ok(7)", "err(invalid)"]),
         (ARRAYS, "arrays.cx", ARRAYS_TOTAL_LINE, ["view"], ["[len]", "[0]", "20", "[1]", "30"]),
+        # `,en` is a no-op on a non-enum err payload: an int prints its value, a struct `{...}`.
+        (RESULTS, "results.cx", RESULTS_BOUND_LINE, ["number", "problem"],
+         ["number           : err(42)", "err              : 42 [Type: int]",
+          "problem          : err({...})", "err              [Type: results::Problem]"]),
     ]
 
 

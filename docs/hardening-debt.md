@@ -48,6 +48,9 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 
 - [ ] debug | gdb `char` ByteInt line not proven failing on old code: Ubuntu gdb keeps DWARF `i8` name (case passes with and without) | runtime/debug/crux_gdb.py lookup | H1.4
 - [ ] debug | D504 param-as-local rule untested for Typedef / Forward / Array params and 3/5/6/7-byte structs; cdb shows such params under locals, not args | src/codegen/llvm_sink.cpp debug_variable | H1.4
+- [ ] debug | D504 aggregate params show under cdb locals, not `kP` / `dv /i` args: clang-cl marks them params only because MSVC passes them by pointer (indirect S_REGREL + param flag); Crux passes by value + spills a copy, so matching = D504 Alt (by-pointer ABI), not cheap | src/codegen/llvm_sink.cpp debug_variable | H1.4b
+- [ ] debug | cdb `bp results.cx:26` (a `total += match` line) "Ambiguous symbol" (3 addresses, match arms); `bp :35` (`return total;` after the matches) unresolved -> one stmt record per line beyond D503 | src/codegen/llvm_sink.cpp location, tests/debugger/results.cx | H1.4b
+- [ ] debug | Result int / struct err payload formatter cases cdb only (lldb + gdb not added) | tests/test_debugger.py formatter_cases | H1.4b
 - [ ] debug | no CodeView test that each line has one line record (only cdb bp proves it); DWARF keeps columns | src/codegen/llvm_sink.cpp location | H1.4
 
 ## Review carries

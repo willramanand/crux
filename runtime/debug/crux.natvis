@@ -35,6 +35,7 @@
   <Type Name="Result&lt;*,*&gt;">
     <DisplayString Condition="tag == 0" Optional="true">ok({ok})</DisplayString>
     <DisplayString Condition="tag == 0">ok</DisplayString>
+    <!-- ,en = enumerator name only; cdb ignores it on int / struct payloads (G11 results.cx). -->
     <DisplayString>err({err,en})</DisplayString>
     <Expand>
       <Item Name="ok" Condition="tag == 0" Optional="true">ok</Item>

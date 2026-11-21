@@ -1,0 +1,35 @@
+module results;
+
+struct Problem {
+    code: i32;
+    line: i32;
+}
+
+fn count(valid: bool): Result<i32, i32> {
+    if (valid) {
+        return ok(7);
+    }
+    return err(42);
+}
+
+fn locate(valid: bool): Result<i32, Problem> {
+    if (valid) {
+        return ok(8);
+    }
+    return err(Problem { code: 5, line: 9 });
+}
+
+fn main(): i32 {
+    let number = count(false);
+    let problem = locate(false);
+    var total = 0;
+    total += match number {
+        ok(value) => value,
+        err(code) => code,
+    };
+    total += match problem {
+        ok(value) => value,
+        err(found) => found.code,
+    };
+    return total;
+}
