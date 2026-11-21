@@ -1447,6 +1447,35 @@ class LspTests(unittest.TestCase):
         self.assertEqual(on_after['probe_analyses']-on_before['probe_analyses'],len(fragments))
         self.assertEqual(on_after['probe_rechecks']-on_before['probe_rechecks'],len(fragments))
 
+    def test_completion_cancels_a_running_prewarm_within_budget(self):
+        # C bench 6 debt: a completion on another document while the active document's prewarm
+        # still runs cancels it (declaration-boundary latency) and answers within budget.
+        big='module main;\n'+''.join(f'fn g{i}(a: i32): i32 {{\n    return a + {i};\n}}\n'
+                                     for i in range(5000))+'fn main() {}\n'
+        small='module other;\nstruct P {\n    x: i32;\n}\nfn main() {\n    let p = P { x: 1 };\n    let r = p.x;\n}\n'
+        other=self.write('warm/other.cx',small)
+        main=self.write('warm/main.cx',big)
+        client=self.client(options={'crux':{'testing':True,'prewarm':True}})
+        client.open(other,small)
+        self.assertEqual(errors(client.diagnostics(other)),[])
+        self.prewarm_kept(client,0,'other.cx never prewarmed')
+        client.open(main,big) # the active document now: its prewarm starts once its analysis is in
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        for _ in range(int(1000*SCALE)):
+            stats=client.result('crux/stats',{})
+            if stats['prewarms']>1: break
+            time.sleep(0.005)
+        self.assertEqual((stats['prewarms'],stats['prewarms_kept']),(2,1),'prewarm finished first: grow the doc')
+        started=time.monotonic() # no edit: the request alone must preempt the prewarm
+        items=client.result('textDocument/completion',{'textDocument':{'uri':uri(other)},
+                                                       'position':position(small,small.index('p.x')+2,False)})
+        elapsed=time.monotonic()-started
+        self.assertIn('x',[i['label'] for i in items['items']])
+        self.assertLess(elapsed,2.0*SCALE)
+        stats=client.result('crux/stats',{})
+        self.assertEqual((stats['prewarms_cancelled'],stats['prewarms_kept']),(1,1),stats)
+        self.assertEqual(client.stop(),0)
+
     def prewarm_kept(self,client,more_than,message):
         for _ in range(int(500*SCALE)):
             stats=client.result('crux/stats',{})

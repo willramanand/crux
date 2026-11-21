@@ -162,7 +162,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] doc | `crux doc`: no test for a dependency-package project (only entry docs built), `--error-limit` passthrough untested, protects_input pre-check has no test (pages are `.html`, inputs `.cx`) | tests/test_project.py | M step 10
 - [ ] doc | site tests: no JS-off / offline browser check, no multi-directory source paths, no CRLF source page case | tests/test_doc_site.py | M step 9
 - [ ] manual | `--target` / packages (`crux` + crux.toml) shown only as `text` / `ignore` blocks: runner has no flags or multi-package mode | docs/manual/10-modules.md, 12-targets.md | M step 2 slice 3
-- [ ] lsp | C bench 6 prewarm: no test that a request needing the worker during a running prewarm answers within budget (cancel latency = next declaration boundary; small test doc finishes first) | tests/test_lsp.py test_completion_prewarm_makes_the_first_probe_a_recheck | C bench 6
+- [x] lsp | C bench 6 prewarm: no test that a request needing the worker during a running prewarm answers within budget (cancel latency = next declaration boundary; small test doc finishes first) (closed C batch 9: test_completion_cancels_a_running_prewarm_within_budget, 5000-fn doc, completion on another doc < 2 s, prewarms_cancelled 1; same-doc request awaits it by design) | tests/test_lsp.py test_completion_prewarm_makes_the_first_probe_a_recheck | C bench 6
 
 ## Parked
 - (none yet)
