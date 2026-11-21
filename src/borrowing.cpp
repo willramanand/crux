@@ -3922,6 +3922,10 @@ class BorrowChecker {
         std::vector<std::optional<State>> entries;
         bool missed = false;
         auto index = place_index;
+        auto origins = returned_origins;
+        // exit_drop (the only exit_memo writer) is the sparse engine's: the dense pass leaves it
+        const size_t memo_size = exit_memo.size();
+        const uint64_t memo_ids = exit_memo_ids;
         const size_t loan_mark = loans.size();
         struct Dense {
             BorrowChecker& self;
@@ -3974,6 +3978,10 @@ class BorrowChecker {
             throw AddressedMiss{};
         }
         place_index = std::move(index);
+        returned_origins = std::move(origins);
+        if (exit_memo.size() != memo_size || exit_memo_ids != memo_ids) {
+            throw std::logic_error("internal error: the dense oracle pass wrote the exit memo");
+        }
         oracle_loans = std::min(oracle_loans, loan_mark); // a later forward() keeps the marks
         oracle_indexed.resize(loans.size() - oracle_loans, false);
         return entries;

@@ -419,6 +419,10 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(dict(counts), {("expected", "budget"): 2})
         self.assertEqual([hard for hard, _, _, _ in diffs], [None, None])
         self.assertEqual(self.hard([record()], [refused]), (["verdict"], []))
+        # a body before the refusal (the reference checked it) missing stays hard
+        later = refused | {"start": 5}
+        _, counts, _ = self.compare([later], [record(start=5), record(function="early", start=1)])
+        self.assertEqual(counts[("hard", "missing")], 1)
         # another file's missing body stays hard
         _, counts, _ = self.compare([refused], [record(), record(hash="other")])
         self.assertEqual(counts[("hard", "missing")], 1)
@@ -694,7 +698,10 @@ class FactsTests(unittest.TestCase):
         strip = lambda facts: [{k: v for k, v in f.items() if k != "file"} for f in facts]  # noqa: E731
         plain = strip(self.check(self.PROGRAM, {"CRUX_INTERNAL_BORROW_DENSE": "1"})[1])
         self.assertTrue(plain)
-        for env in ({"CRUX_INTERNAL_SPARSE_CROSSCHECK": "1"}, {"CRUX_INTERNAL_BORROW_SPARSE": "1"}):
+        # sp6e3 slice 3 carry: the D410 oracle pass restores returned_origins and leaves the exit
+        # memo (it throws E9000 if the dense pass wrote it), so SPARSE + CROSSCHECK keeps the facts.
+        for env in ({"CRUX_INTERNAL_SPARSE_CROSSCHECK": "1"}, {"CRUX_INTERNAL_BORROW_SPARSE": "1"},
+                    {"CRUX_INTERNAL_BORROW_SPARSE": "1", "CRUX_INTERNAL_SPARSE_CROSSCHECK": "1"}):
             with self.subTest(env=env):
                 self.assertEqual(plain, strip(self.check(self.PROGRAM, env)[1]))
         # D182: a sparse reject replayed dense drops the sparse run's facts; the replay's stay.

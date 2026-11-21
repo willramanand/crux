@@ -188,7 +188,7 @@ def compare(reference, candidate):
         counts[("hard" if hard else "expected" if hard is None else "soft", kind)] += 1
         diffs.append((hard, kind, key, detail))
 
-    budget_files = set()
+    budget_files = {}  # hash -> first start the reference refused for budget (its check stopped there)
 
     def pair(key, a, b):
         stats["compared"] += 1
@@ -198,7 +198,7 @@ def compare(reference, candidate):
         if a["verdict"] == "reject" and a.get("code") == "E0002" and b["verdict"] == "accept":
             # D409: the reference ran out of its work budget, the candidate fit it: an engine-cost
             # difference, not a verdict bug (a candidate E0002 the reference accepts stays hard)
-            budget_files.add(key[0])
+            budget_files[key[0]] = min(budget_files.get(key[0], key[2]), key[2])
             note(None, "budget", key, "reject E0002 -> accept")
             return
         if a["verdict"] != b["verdict"]:
@@ -236,10 +236,11 @@ def compare(reference, candidate):
         for side, rest in (("reference", only_a[len(only_b):]), ("candidate", only_b[len(only_a):])):
             for sig in rest:
                 note(True, "missing", key, f"{sig[0]} {sig[1]} only in {side}")
-    # D409: a body only the candidate checked, in a file whose reference stopped at a budget refusal
-    # (the check stops there), is part of that expected difference
+    # D409: a body only the candidate checked after the reference's budget refusal in that file (the
+    # reference's check stops there) is part of that expected difference; one before it stays hard
     for i, (hard, kind, key, detail) in enumerate(diffs):
-        if hard and kind == "missing" and key[0] in budget_files and detail == "only in candidate":
+        if hard and kind == "missing" and key[0] in budget_files and detail == "only in candidate" \
+                and key[2] > budget_files[key[0]]:
             counts[("hard", kind)] -= 1
             counts[("expected", "budget")] += 1
             diffs[i] = (None, "budget", key, "only in candidate (reference refused the file's budget)")
