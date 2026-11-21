@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -2971,6 +2972,98 @@ class LspTests(unittest.TestCase):
         self.assertEqual(got[0],('&mut n',3,first+3))
         self.assertEqual({h[1] for h in got},{3})
         self.assertEqual(client.stop(),0)
+
+    # ----- R3d.7 polish checklist (D268) -----
+    POLISH=('module main;\n\nconst LIMIT: i32 = 4;\n\nstruct Point {\n    x: i32;\n    y: i32;\n}\n\n'
+            'enum Shape {\n    Dot,\n    Line,\n}\n\n'
+            'fn area(p: &Point, scale: i32): i32 {\n    return p.x * p.y * scale;\n}\n\n'
+            'fn main(): i32 {\n    let origin = Point { x: 1, y: 2 };\n    var total: i32 = area(&origin, LIMIT);\n'
+            '    let kind = Shape.Dot;\n    total = total + origin.x;\n    return total;\n}\n')
+    KEYWORDS={'module','const','struct','enum','fn','return','let','var','i32','main'}
+
+    def test_polish_hover_never_empty_on_a_name(self):
+        text=self.POLISH
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        self.assertEqual(errors(client.diagnostics(path)),[])
+        empty=[]
+        for match in re.finditer(r'[A-Za-z_]\w*',text):
+            if match.group() in self.KEYWORDS:
+                continue
+            got=client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                                                    'position':position(text,match.start(),False)})
+            if not got or not got.get('contents',{}).get('value','').strip():
+                line=text.count('\n',0,match.start())+1
+                empty.append(f'{match.group()}@{line}')
+        self.assertEqual(empty,[])
+        self.assertEqual(client.stop(),0)
+
+    def test_polish_tokens_and_hints_hold_while_typing(self):
+        # A half-typed statement in one function keeps the tokens / hints of the other declarations
+        # (per-declaration recovery; hints inside the broken function itself drop until it parses:
+        # hardening-debt.md LSP polish line).
+        text=self.POLISH+'\nfn helper(): i32 {\n    return 0;\n}\n'
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        self.assertEqual(errors(client.diagnostics(path)),[])
+        doc={'textDocument':{'uri':uri(path)}}
+        def area_tokens(current):
+            full=client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(path)}})
+            end=current.index('fn main')
+            return [t[2:] for t in self.decoded(client,current,full['data']) if t[0]<current.count('\n',0,end)]
+        def hints(current):
+            got=client.result('textDocument/inlayHint',{**doc,'range':{'start':position(current,0,False),
+                                                                     'end':position(current,len(current),False)}})
+            return sorted(h['label'] if isinstance(h['label'],str) else ''.join(p['value'] for p in h['label'])
+                          for h in got or [])
+        before_tokens,before_hints=area_tokens(text),hints(text)
+        self.assertTrue(before_tokens)
+        self.assertTrue(before_hints)
+        typing=text.replace('    return 0;\n','    let half = LIMIT.\n    return 0;\n')
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':2},
+                                                'contentChanges':[{'text':typing}]})
+        self.assertTrue(errors(client.diagnostics(path,version=2)))
+        self.assertEqual(area_tokens(typing),before_tokens)
+        self.assertEqual([h for h in hints(typing) if h in before_hints],before_hints)
+        self.assertEqual(client.stop(),0)
+
+    def test_polish_completion_first_item(self):
+        # Common slots: a field after `.`, a local in an expression, a type after `:`.
+        for fragment,first in (('let a = origin.|','x'),('let a = tot|','total'),('let a: Poi|','Point')):
+            with self.subTest(fragment=fragment):
+                body=fragment.replace('|','')
+                text=self.POLISH.replace('    return total;\n','    '+body+'\n    return total;\n')
+                path=self.write('main.cx',text)
+                client=self.client()
+                client.open(path,text)
+                offset=text.index(body)+fragment.index('|')
+                got=client.result('textDocument/completion',{'textDocument':{'uri':uri(path)},
+                                                             'position':position(text,offset,False)})
+                items=got['items'] if isinstance(got,dict) else got
+                # Clients filter by the typed word, then order by sortText.
+                typed=re.search(r'\w*$',fragment.split('|')[0]).group()
+                items=[i for i in items if i.get('filterText',i['label']).startswith(typed)]
+                ranked=sorted(items,key=lambda i:(i.get('sortText',i['label']),i['label']))
+                self.assertEqual(ranked[0]['label'],first,[i['label'] for i in ranked[:5]])
+                self.assertEqual(client.stop(),0)
+
+    def test_polish_error_squiggle_is_narrow(self):
+        for body,code,spelled in (('    let a: i32 = true;\n','E0102','true'),
+                                  ('    let a = missing + 1;\n','E0100','missing')):
+            with self.subTest(code=code):
+                text=self.POLISH.replace('    return total;\n',body+'    return total;\n')
+                path=self.write('main.cx',text)
+                client=self.client()
+                client.open(path,text)
+                found=[d for d in errors(client.diagnostics(path)) if d['code']==code]
+                self.assertEqual(len(found),1)
+                r=found[0]['range']
+                line=text.split('\n')[r['start']['line']]
+                self.assertEqual(r['start']['line'],r['end']['line'])
+                self.assertEqual(line[r['start']['character']:r['end']['character']],spelled)
+                self.assertEqual(client.stop(),0)
 
     def test_loan_region_highlight_spaced_mut(self):
         # `& mut n`: the cursor on `mut` still names the exclusive loan (token span, not 4 chars).
