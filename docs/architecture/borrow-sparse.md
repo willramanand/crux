@@ -1024,7 +1024,19 @@ fast ctest 0 E9000; bench chain / depth / breaks / nloops2 / nloops3 units <= sp
   8n): chain 2754 / 5451 / 11482 / 26554 (4n/n 4.17, was 4.60), depth 3578 / 7013 / 13883 / 27623 (3.88; 8n <=
   42963 met), nloops3 9884 / 28427 / 91870 / 324086 (8n <= 325318 met), breaks / nloops2 equal. SPARSE
   conformance test_borrow_scaling passes (depth 4.58 debt closed). --oracle hard 0 soft 0 expected 4 (loan chain +
-  nested loops, D409; with CLOSE_CHECK expected 2: nested loops refused again, near the budget); vs sp6base hard 0 soft 105 expected 4; DENSE=1 forward-work 0 diffs (28 probe programs) vs
-  main; test_sparse_retains_linear (chain / depth 4n/n <= 4.4).
+  nested loops, D409; with CLOSE_CHECK expected 2: nested loops refused again, near the budget); vs sp6base
+  hard 0 soft 105 expected 4; DENSE=1 forward-work 0 diffs (28 probe programs) vs main;
+  test_sparse_retains_linear (chain / depth 4n/n <= 4.4).
 - [ ] sp6e5 (renumbered: the oracle-first crosscheck itself landed in sp6e3 slice 2, D410) stale-snapshot
   sample (P2 finds a changed out) -> `validations > 0` test. Check: CROSSCHECK fast ctest 0 E9000; sample test; always-list.
+
+### sp6f slices (builder 2026-11-21; from sp6 §6 + Steps sp6f; each < 1 h)
+Always: --oracle fast hard 0 soft 0 (expected <= 4, D409); vs sp6base hard 0 (soft <= 105); SPARSE + CROSSCHECK +
+CLOSE_CHECK fast ctest 0 E9000; DENSE=1 forward-work 0 diffs; SPARSE 8n chain / depth / nloops3 <= sp6e4 +1%.
+- [ ] sp6f1 H side + replay (D414): P2 `active` = H query (per-holder permit union memo per region handle,
+  no `certain`); access hit -> replay = the explicit dense query on the same step state raises the exact
+  diagnostic (certain / may, E0902), replay raising nothing -> E9000; close E0204 = H `all` (no wording).
+  CROSSCHECK: H == explicit per query. Tests: E0202 certain / may, E0902 site, E0204 close under SPARSE.
+- [ ] sp6f2 summaries + store checks: frozen per-region summaries (iterative SCC, charged): max root scope,
+  temp-resource / temp-root flags; `store` :2447 + return / defer / match per-ref checks read them; hit ->
+  replay (per-ref scan). CROSSCHECK: summary verdict == per-ref scan. sp6e5 stale-snapshot sample rides here.

@@ -2135,11 +2135,9 @@ class BorrowChecker {
                 add(held.reference, held.certain);
                 continue;
             }
-            // D165: certain only for a lone reference (certain_reference needs exactly one)
-            const LoanSet refs = held.value->references.check();
-            for (const auto& reference : refs) {
-                add(reference,
-                    held.certain && refs.size() == 1 && certain_reference(*held.value, reference));
+            // D165: certain only for a lone reference (certain_reference checks there is one)
+            for (const auto& reference : held.value->references.check()) {
+                add(reference, held.certain && certain_reference(*held.value, reference));
             }
         }
         return result;
