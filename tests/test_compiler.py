@@ -2890,6 +2890,13 @@ fn main():i32{
                              "fn main() {}")
         data = self.envelope(self.invoke("check", clean, "--format", "json", "--doc-check"))
         self.assertEqual(data["diagnostics"], [])
+        # A crux fence in any spelling doc_examples runs: no W0711 (was: "``` crux" fired).
+        for fence in ("```crux", "  ```crux", "``` crux", "```crux run", "``` crux compile  "):
+            with self.subTest(fence=fence):
+                fenced = self.fixture("module m;\n/// F.\n/// @example\n/// " + fence +
+                                      "\n/// f();\n/// ```\nfn f() {}\nfn main() {}")
+                data = self.envelope(self.invoke("check", fenced, "--format", "json", "--doc-check"))
+                self.assertEqual(data["diagnostics"], [])
         # Indented `@target` items: the block above the dropped one is not an orphan W0701.
         targeted = self.fixture("module m;\n/// W.\n    @target::os(\"windows\") fn f() {}\n"
                                 "/// L.\n    @target::os(\"linux\") fn f() {}\nfn main() {}")

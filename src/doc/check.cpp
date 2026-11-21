@@ -37,17 +37,9 @@ bool is_version(const std::string& text) {
 bool has_crux_fence(std::string_view text) {
     for (size_t pos = 0; pos <= text.size();) {
         const size_t end = std::min(text.find('\n', pos), text.size());
-        auto line = text.substr(pos, end - pos);
+        const auto line = text.substr(pos, end - pos);
         pos = end + 1;
-        const auto first = line.find_first_not_of(" \t");
-        line = first == std::string_view::npos ? std::string_view() : line.substr(first);
-        if (!line.starts_with("```")) {
-            continue;
-        }
-        const auto info_at = line.find_first_not_of('`');
-        auto info = info_at == std::string_view::npos ? std::string_view() : line.substr(info_at);
-        info = info.substr(0, info.find_last_not_of(" \t\r") + 1);
-        if (info == "crux" || info.starts_with("crux ")) {
+        if (crux_info(fence_info(line))) {
             return true;
         }
     }

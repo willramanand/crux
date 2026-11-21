@@ -233,6 +233,20 @@ DocComment parse_doc_comment(std::string_view text, Span span) {
     return out;
 }
 
+std::string_view fence_info(std::string_view line) {
+    line = trim_left(line);
+    if (!line.starts_with("```")) {
+        return {};
+    }
+    const size_t info_at = line.find_first_not_of('`');
+    return info_at == std::string_view::npos ? std::string_view()
+                                             : trim_left(trim_right(line.substr(info_at)));
+}
+
+bool crux_info(std::string_view info) {
+    return info == "crux" || info.starts_with("crux ");
+}
+
 std::vector<DocExample> doc_examples(std::string_view text, Span span) {
     // stage: 0 = after `@example`, waiting for ```crux; 1 = in it; 2 = waiting for ```output;
     // 3 = in it; -1 = outside an example.
@@ -264,11 +278,8 @@ std::vector<DocExample> doc_examples(std::string_view text, Span span) {
         auto stripped = trim_left(line);
         if (stripped.starts_with("```")) {
             in_fence = !in_fence;
-            auto info = stripped.substr(stripped.find_first_not_of('`') == std::string_view::npos
-                                            ? stripped.size()
-                                            : stripped.find_first_not_of('`'));
-            info = trim_left(trim_right(info));
-            if (stage == 0 && in_fence && (info == "crux" || info.starts_with("crux "))) {
+            auto info = fence_info(stripped);
+            if (stage == 0 && in_fence && crux_info(info)) {
                 auto extra = trim_left(info.substr(4));
                 auto& attrs = pending.back().attrs;
                 attrs += attrs.empty() || extra.empty() ? "" : " ";

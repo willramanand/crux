@@ -52,6 +52,11 @@ struct DocExample {
 };
 // An `@example` with no ```crux fence yields nothing.
 std::vector<DocExample> doc_examples(std::string_view text, Span span);
+// Info string of a fence line: `line` with leading spaces / tabs, the backtick run and surrounding
+// whitespace removed (`  ``` crux run` -> `crux run`). Empty when `line` is no ``` fence.
+std::string_view fence_info(std::string_view line);
+// `crux` or `crux attrs`: the info of a fence doc_examples runs.
+bool crux_info(std::string_view info);
 std::string summary_of(std::string_view body);
 
 } // namespace crux::doc
