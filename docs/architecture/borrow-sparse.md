@@ -301,6 +301,14 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   also ran close C + crosscheck). H's real close scan is unchanged (it can meet such a loan only with
   a loaned closing local, which needs an escaping store in that scope, raised first). Alt: filter
   dead roots in H too (H == C then holds even under FAULT=close shapes); kept as the hook-only fix.
+- D418 (sp6g3b, builder call; dovetail): "interleaved step for step" is built as turns under a
+  doubling per-attempt cap (H then C, cap 16, 32, ...; `dovetail_limit` + `DovetailCap` thrown from
+  `charge`), so a query costs <= ~4x the cheaper side + the first cap, not a coroutine pair. A cut
+  attempt's units stay charged (honest work) and its answer is dropped; H / C are pure but for memo /
+  index fills that stay valid when cut. First cap 16 (64: nloops2 4n/n 4.57, 16: 4.34; others equal).
+  Reborrows' dead listed holder keys are not pruned: H decides there now (4n/n 4.02), and a per-state
+  prune of the shared index is unsound across states (another path may still hold the region). Alt:
+  cap 64 / per-side budgets carried across queries; prune at a join point where every state is known.
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -1153,7 +1161,21 @@ ctest 0 E9000, DENSE=1 forward-work 0 diffs, SPARSE 8n chain / depth / nloops3 <
   field / reinstate / join_deferred: no user shape found (struct fields cannot hold references,
   E0204; deferred join regions equal) -> debt. Fault::close skips only the body's first escaping
   store (span start), not every sparse store.
-- [ ] sp6g3b dovetail: H / C interleaved step for step on one meter, first done decides (access +
+- [x] sp6g3b dovetail: H / C interleaved step for step on one meter, first done decides (access +
   close); permits hook (CROSSCHECK: I7 permits == own + parents' permits per new reference); bench
   nloops2 (4n/n 6.05) / reborrows (14.15: prune dead listed keys) / defers / indirect under SPARSE
   (4n/n <= 4.4 where §6 predicts linear); --oracle fast + slow hard 0.
+  Done (`r4ap-sp6g3b`, D418): review nits first (close no-loan branch: CROSSCHECK compares the
+  shortcut's none with close C again; `close_fault_store` span-start key documented). `dovetail(h, c)`
+  in `access` and `outliving_loan` (D418: doubling-cap turns, first done decides, CROSSCHECK runs both
+  in full off the meter: H == C == answer). I7 hook `check_permits_closure` (CROSSCHECK, per borrow):
+  each permit of a new reference is its loan or an ancestor in `loan_children`, the form C relies on
+  (exact equality with parents' permits fails on reused loop loan ids, whose permits grow);
+  FAULT=edges (no child edge) -> test_sparse_permits_hook E9000. SPARSE units 8n vs sp6g2b: chain
+  26820 / depth 27768 / nloops3 324352 / breaks 21914 / defers 18110 unchanged, nloops2 48585 ->
+  34213 (4n/n 6.05 -> 4.34), reborrows 669356 -> 27356 (14.15 -> 4.02), indirect 50448 -> 46848
+  (3.99). Bench target 4n/n <= 4.4 met on nloops2 / reborrows / defers / indirect (nloops3 11.38 =
+  sp6i debt). Checks: SPARSE + CROSSCHECK + CLOSE_CHECK fast ctest 80/80, 0 E9000; --oracle fast hard 0 soft 0
+  expected 4; slow hard 0 soft 0 expected 4; slow + CLOSE_CHECK hard 0 soft 0 expected 2; vs sp6base hard 0 soft 105 expected 4;
+  forward-work DENSE + default 0 diffs (28 probe programs x 2 envs vs sp6g3 tip). Units only (no
+  CPU A/B: deterministic meter, debt).
