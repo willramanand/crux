@@ -5,6 +5,7 @@
 #include "doc/markdown.hpp"
 #include "lsp_json.hpp"
 
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -117,6 +118,28 @@ int main(int argc, char** argv) {
     if (escaped || hostile.pages.empty()) {
         ++failures;
         std::fprintf(stderr, "crafted page stems: a page path leaves the site\n");
+    }
+    // C nits 1: Windows device names are no page stems (`m/con.html` is not a file there).
+    const std::string devices =
+        R"({"modules":[{"path":"con","items":[{"id":"con::P","kind":"struct","name":"P"}]},)"
+        R"({"path":"NUL","items":[]},{"path":"com1","items":[]},{"path":"lpt9","items":[]},)"
+        R"({"path":"aux","items":[]},{"path":"app::con","items":[]},{"path":"com0","items":[]}]})";
+    auto named = crux::doc::render_site(devices, {});
+    bool device_page = static_cast<bool>(named.error);
+    bool renamed = false;
+    for (const auto& page : named.pages) {
+        auto file = page.path.substr(page.path.rfind('/') + 1);
+        auto base = file.substr(0, file.find('.'));
+        for (auto& c : base) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        device_page = device_page || base == "con" || base == "nul" || base == "com1" ||
+                      base == "lpt9" || base == "aux";
+        renamed = renamed || page.path == "m/_con.html";
+    }
+    if (device_page || !renamed) {
+        ++failures;
+        std::fprintf(stderr, "device page stems: a page file is a Windows device name\n");
     }
     std::printf("%d failures, %d markdown cases\n", failures, cases);
     return failures ? 1 : 0;

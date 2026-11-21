@@ -194,6 +194,21 @@ std::string up(std::string_view page) {
     return out;
 }
 
+// A Windows device name (`con`, `nul.x`, `COM1` ...): reserved there whatever the extension, so
+// `con.html` is not a file. Checked per path segment, case-folded, on the part before the first
+// `.`.
+bool windows_device(std::string_view segment) {
+    std::string base(segment.substr(0, segment.find('.')));
+    for (auto& c : base) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    if (base == "con" || base == "prn" || base == "aux" || base == "nul") {
+        return true;
+    }
+    return base.size() == 4 && (base.starts_with("com") || base.starts_with("lpt")) &&
+           base[3] >= '1' && base[3] <= '9';
+}
+
 bool is_type(std::string_view kind) {
     return kind == "struct" || kind == "enum";
 }
@@ -293,6 +308,16 @@ class Renderer {
         }
         if (safe.empty() || safe.front() == '.') {
             safe.insert(safe.begin(), '_');
+        }
+        // `con` -> `_con` (each segment of a source stem too: `src/nul/x.cx`)
+        for (size_t start = 0; start <= safe.size();) {
+            size_t end = safe.find('/', start);
+            end = end == std::string::npos ? safe.size() : end;
+            if (windows_device(std::string_view(safe).substr(start, end - start))) {
+                safe.insert(start, 1, '_');
+                ++end;
+            }
+            start = end + 1;
         }
         std::string path = std::string(dir) + safe + ".html";
         for (int n = 2; taken_.contains(fold(path)); ++n) {
