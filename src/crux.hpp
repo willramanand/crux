@@ -446,6 +446,7 @@ class TypeName {
         return out << *name.text;
     }
 };
+struct TypeArgument;
 struct Type {
     enum Form {
         Named,
@@ -469,6 +470,9 @@ struct Type {
     std::shared_ptr<const Type> element;
     std::shared_ptr<const Type> error;
     std::shared_ptr<TypeTraits> traits;
+    // R4c c1 (D114): `Name<A, B>` type arguments as parsed; the checker refuses them (E0901)
+    // until generics are checked, so no resolved type carries them.
+    std::shared_ptr<const std::vector<TypeArgument>> args;
     Type() = default;
     explicit Type(TypeName name) : name(std::move(name)) {}
     Type(const Type&) = default;
@@ -483,6 +487,7 @@ struct Type {
         element.swap(value.element);
         error.swap(value.error);
         traits.swap(value.traits);
+        args.swap(value.args);
         return *this;
     }
     // Composite builders. Without an unresolved length spelling they are interned per thread by
@@ -572,6 +577,23 @@ struct Type {
                           (form != Result || error == other.error || *error == *other.error) &&
                           (form != Array || length == other.length));
     }
+};
+// One argument of a parsed `<...>` list (D559): a type, or a constant expression (an integer
+// literal or a braced `{ expr }`) for a `const` parameter. A bare name parses as a type; the
+// checker decides later whether it names a const parameter.
+struct TypeArgument {
+    Type type;
+    std::shared_ptr<const Expr> value;
+    Span span;
+};
+using TypeArguments = std::vector<TypeArgument>;
+// `<T: A + B, const N: usize>` on a fn / struct / enum / alias (R4c c1, D114): parsed and kept
+// for the formatter / tools; the checker refuses a generic declaration (E0901) until c3.
+struct GenericParam {
+    std::string name;
+    Span span;
+    std::vector<std::string> bounds; // interface paths, `+`-joined in source
+    std::optional<Type> const_type;  // set for `const N: T`
 };
 // Bytes of distinct composite type names this thread has spelled (the interning cache's text).
 size_t interned_type_name_bytes();
@@ -672,6 +694,9 @@ struct Expr {
     // UTF-8 bytes and there is no integer constant.
     enum class Literal : uint8_t { Number, Char, Byte, Text } literal = Literal::Number;
     size_t module_segments = 0;
+    // `size_of<T>()`, `ArrayList<u8>.create()`: explicit type arguments on a Name (spec section
+    // 11 expression rule, D560); refused by the checker (E0901) until generics are checked.
+    std::shared_ptr<const TypeArguments> type_args;
     std::string link_name;
     std::optional<size_t> borrow_source;
     bool is_place = false, mutable_place = false;
@@ -768,6 +793,7 @@ struct Function {
     bool receiver = false;
     // `unsafe fn` (D556): every call needs an `unsafe` block; the body is not one (spec 15).
     bool unsafe_function = false;
+    std::vector<GenericParam> generics; // R4c c1: parsed only, E0901 in the checker
     std::optional<Type> method_type;
     Type result;
     std::vector<Parameter> parameters;
@@ -822,6 +848,7 @@ struct Structure {
     bool public_symbol = false;
     Function* destructor = nullptr;
     std::vector<Field> fields;
+    std::vector<GenericParam> generics; // R4c c1: parsed only, E0901 in the checker
     std::vector<TargetPredicate> target_conditions = {};
     bool poisoned = false;    // failed to check; uses abort silently (D201)
     bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)
@@ -839,6 +866,7 @@ struct Enumeration {
     Span span;
     bool public_symbol = false;
     std::vector<Variant> variants;
+    std::vector<GenericParam> generics; // R4c c1: parsed only, E0901 in the checker
     std::vector<TargetPredicate> target_conditions = {};
     bool poisoned = false;    // failed to check; uses abort silently (D201)
     bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)
@@ -869,6 +897,7 @@ struct TypeAlias {
     Span span;
     bool public_symbol = false;
     std::vector<TargetPredicate> target_conditions = {};
+    std::vector<GenericParam> generics = {}; // R4c c1: parsed only, E0901 in the checker
     std::optional<Type> resolved = {};
     bool active = false;
     // After resolution: 1 + deepest alias chain the target names; structural depth of `resolved`.

@@ -410,6 +410,118 @@ class Parser {
             mark(need(">"), SyntaxLayout::AngleClose);
         }
     }
+    // `<A, B>` after a type or expression name (R4c c1, D559): each argument is a type, or an
+    // integer / char literal (optionally negated) for a `const` parameter. Richer constant
+    // arguments arrive with const generics (c6).
+    std::shared_ptr<const TypeArguments> type_arguments() {
+        Guard guard(*this);
+        mark(need("<"), SyntaxLayout::AngleOpen);
+        if (at(">")) {
+            s.fail("E0003", "a type argument list needs at least one argument", peek().span);
+        }
+        TypeArguments arguments;
+        do {
+            TypeArgument argument;
+            argument.span.start = peek().span.start;
+            if (peek().kind == Token::Number || peek().kind == Token::Char || at("-")) {
+                if (at("-")) {
+                    mark(peek(), SyntaxLayout::Prefix);
+                }
+                argument.value = pattern_literal();
+            } else {
+                argument.type = type();
+            }
+            argument.span.end = ts[pos - 1].span.end;
+            arguments.push_back(std::move(argument));
+        } while (eat(",") && !at(">"));
+        close_angle();
+        return std::make_shared<const TypeArguments>(std::move(arguments));
+    }
+    // `<T: A + B, const N: usize>` after a declaration name (R4c c1, D114).
+    std::vector<GenericParam> generic_params() {
+        std::vector<GenericParam> params;
+        if (!at("<")) {
+            return params;
+        }
+        Guard guard(*this);
+        mark(take(), SyntaxLayout::AngleOpen);
+        if (at(">")) {
+            s.fail("E0003", "a generic parameter list needs at least one parameter", peek().span);
+        }
+        do {
+            GenericParam param;
+            const bool constant = eat("const");
+            auto name = identifier();
+            param.name = name.text;
+            param.span = name.span;
+            if (constant) {
+                need(":");
+                param.const_type = type();
+            } else if (eat(":")) {
+                do {
+                    param.bounds.push_back(path());
+                } while (eat("+"));
+            }
+            params.push_back(std::move(param));
+        } while (eat(",") && !at(">"));
+        close_angle();
+        return params;
+    }
+    // Spec section 11 expression rule (D560): after a name, `<` opens a type-argument list when
+    // the tokens up to its matching `>` can form one and that `>` is followed by `(`, `.`, `::`
+    // or `{`; otherwise it is less-than. A bounded token scan (stops at the first token no type
+    // argument holds), so no backtracking parse.
+    bool type_arguments_follow() const {
+        if (type_remainder || !at("<")) {
+            return false;
+        }
+        size_t depth = 0, parens = 0;
+        for (size_t i = pos; i < ts.size(); ++i) {
+            const auto& t = ts[i];
+            const auto& x = t.text;
+            const auto& before = i > pos ? ts[i - 1].text : std::string();
+            if (t.kind == Token::End) {
+                return false;
+            }
+            if (x == "<") {
+                ++depth;
+            } else if (!x.empty() && x.front() == '>') {
+                // `>>` closes two lists; `>=` / `>>=` never end a type-argument list.
+                if (x.find_first_not_of('>') != std::string::npos || x.size() > depth || parens) {
+                    return false;
+                }
+                depth -= x.size();
+                if (depth == 0) {
+                    const auto& next = ts[i + 1].text;
+                    return next == "(" || next == "." || next == "::" || next == "{";
+                }
+            } else if (x == "(") {
+                // Only a parenthesized type: never a call such as `f(b)`.
+                if (before != "<" && before != "," && before != "(" && before != "&" &&
+                    before != "mut" && before != "own") {
+                    return false;
+                }
+                ++parens;
+            } else if (x == ")") {
+                if (!parens) {
+                    return false;
+                }
+                --parens;
+            } else if (x == "-") {
+                if ((before != "<" && before != ",") || ts[i + 1].kind != Token::Number) {
+                    return false;
+                }
+            } else if (t.kind == Token::Word) {
+                if (reserved_word(x) && x != "mut" && x != "own") {
+                    return false;
+                }
+            } else if (t.kind != Token::Number && t.kind != Token::Char && x != "::" && x != "," &&
+                       x != "&" && x != "?" && x != "[" && x != "]") {
+                return false;
+            }
+        }
+        return false;
+    }
     Type type_atom() {
         if (eat("(")) {
             auto result = type();
@@ -443,7 +555,11 @@ class Parser {
             return Type::compose(name == "Slice" ? Type::SharedReference : Type::MutableReference,
                                  Type::array(std::move(element), Type::unsized));
         }
-        return Type{name};
+        Type result{name};
+        if (at("<")) {
+            result.args = type_arguments();
+        }
+        return result;
     }
     Type type() {
         Guard guard(*this);
@@ -663,7 +779,7 @@ class Parser {
             value->text = path(&value->module_segments);
             value->span.start = t.span.start;
             if (at("<")) {
-                s.fail("E0901", "generic allocating constructors are not implemented", peek().span);
+                value->type_args = type_arguments();
             }
             need("{");
             initializer(*value);
@@ -738,6 +854,9 @@ class Parser {
                 while (eat("::")) {
                     left->text += '.' + identifier().text;
                     ++left->module_segments;
+                }
+                if (type_arguments_follow()) {
+                    left->type_args = type_arguments();
                 }
             } else {
                 s.fail("E0003", "expected expression", t.span);
@@ -1074,12 +1193,14 @@ class Parser {
                 if (eat("type")) {
                     auto name = identifier();
                     expect(Pending::Kind::Alias, name.text);
+                    auto generics = generic_params();
                     need("=");
                     auto target = type();
                     auto end = need(";");
                     TypeAlias alias{
                         name.text, target, {f.span.start, end.span.end}, f.public_symbol};
                     alias.target_conditions = std::move(f.target_conditions);
+                    alias.generics = std::move(generics);
                     m.aliases.push_back(std::move(alias));
                     continue;
                 }
@@ -1091,6 +1212,7 @@ class Parser {
                     enumeration.module_name = m.name;
                     enumeration.public_symbol = f.public_symbol;
                     enumeration.target_conditions = std::move(f.target_conditions);
+                    enumeration.generics = generic_params();
                     mark(need("{"), SyntaxLayout::Enum);
                     while (!at("}") && peek().kind != Token::End) {
                         auto name = identifier();
@@ -1126,12 +1248,10 @@ class Parser {
                     structure.module_name = m.name;
                     structure.public_symbol = f.public_symbol;
                     structure.target_conditions = std::move(f.target_conditions);
+                    structure.generics = generic_params();
                     if (at(":")) {
                         s.fail("E0901", "interface conformance lists are not implemented",
                                peek().span);
-                    }
-                    if (at("<")) {
-                        s.fail("E0901", "generic structs are not implemented", peek().span);
                     }
                     mark(need("{"), SyntaxLayout::Members);
                     while (!at("}") && peek().kind != Token::End) {
@@ -1208,9 +1328,7 @@ class Parser {
                 } else {
                     expect(Pending::Kind::Function, f.name); // destructors are never named
                 }
-                if (at("<")) {
-                    s.fail("E0901", "generic functions are not implemented", peek().span);
-                }
+                f.generics = generic_params();
                 mark(need("("), SyntaxLayout::List);
                 if (!at(")")) {
                     do {

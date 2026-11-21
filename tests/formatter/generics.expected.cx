@@ -1,0 +1,27 @@
+module generics;
+
+// R4c c1: generic parameters and type arguments parse and format (checking comes later).
+pub fn insert<K: Hash + Eq, V>(map: &mut Map<K, V>, key: K, value: V) {}
+fn sum<const N: usize>(values: &f32[N]): f32 {
+    return 0.0;
+}
+struct Pair<A, B> {
+    first: A;
+    second: B;
+}
+pub enum Maybe<T> {
+    Some { value: T },
+    None
+}
+type Grid<const R: usize, const C: usize> = Mat<R, C>;
+type Nested = Map<u8, Pair<i32, Slice<u8>>>;
+type Signed = Mat<3, -4>;
+
+fn main() {
+    let n = size_of<i32>();
+    let list = ArrayList<u8>.create();
+    let p = Pair<u8, i32> { first: 1, second: 2 };
+    let deep = make<Map<u8, Pair<i32, i32>>>();
+    let less = a < b;
+    let both = f(a < b, c > a);
+}

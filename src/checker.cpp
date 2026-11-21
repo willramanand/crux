@@ -453,6 +453,11 @@ void finish_alias(Program& program, Unit& owner, TypeAlias& alias, size_t outer_
 }
 Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span span,
                         const LocalNames* locals) {
+    if (type.args) {
+        // R4c c1 (D114): `Name<..>` parses; generic types are checked from c5.
+        unit.source->fail("E0901", "generic type arguments are parsed but not checked yet",
+                          type.args->empty() ? span : type.args->front().span);
+    }
     if (type.form == Type::Result) {
         auto value = resolve_type(program, unit, *type.element, span, locals);
         auto error = resolve_type(program, unit, *type.error, span, locals);
@@ -1490,6 +1495,10 @@ class Checker {
         e = std::move(base);
     }
     void validate_qualification(const E& e) {
+        if (e->type_args) {
+            // R4c c1 (D114): `f<T>()` / `Type<T>.member` parse; checked from c3.
+            s.fail("E0901", "explicit type arguments are parsed but not checked yet", e->span);
+        }
         if (e->kind != Expr::Name && e->kind != Expr::Call && e->kind != Expr::Initializer) {
             return;
         }
@@ -2493,6 +2502,7 @@ class Checker {
             break;
         }
         case Expr::New: {
+            validate_qualification(e->args[0]); // `new Pair<T> { .. }`: E0901 (R4c c1)
             auto type = resolve_type(program, unit, Type{e->args[0]->text}, e->span);
             expression(e->args[0], type);
             e->type = Type::compose(Type::Owner, std::move(type));
@@ -3702,6 +3712,14 @@ class Phases {
     // The declare pass: a parser placeholder (D227) registers like any declaration and stays
     // poisoned, so uses abort silently. One that fails to register (a duplicate) is an ordinary
     // poisoned duplicate from then on.
+    // R4c c1 (D114): generic declarations parse and stay in the tree for tools; checking them
+    // arrives with c3 (fns) / c5 (types). The declaration is poisoned, so uses stay quiet.
+    static void refuse_generics(Source& source, const std::vector<GenericParam>& generics) {
+        if (!generics.empty()) {
+            source.fail("E0901", "generic declarations are parsed but not checked yet",
+                        generics.front().span);
+        }
+    }
     template <typename Declaration, typename Body>
     void enter(Source& source, Declaration& declaration, Body&& body) {
         if (!declaration.placeholder) {
@@ -3920,6 +3938,7 @@ class Phases {
                     structure.type = Type{unit->module.name + "." + structure.name};
                     structure.type.traits = std::make_shared<TypeTraits>();
                     (*program.structures)[structure.type.name] = &structure;
+                    refuse_generics(source, structure.generics);
                 });
             }
             for (auto& enumeration : unit->module.enumerations) {
@@ -3930,6 +3949,7 @@ class Phases {
                     enumeration.type.traits = std::make_shared<TypeTraits>();
                     enumeration.type.traits->enumeration = true;
                     (*program.enumerations)[enumeration.type.name] = &enumeration;
+                    refuse_generics(source, enumeration.generics);
                 });
             }
             auto& module = unit->module;
@@ -3947,10 +3967,14 @@ class Phases {
                     declare(module.aliases[i].name, module.aliases[i].span,
                             module.aliases[i].placeholder);
                     (*module.alias_index)[module.aliases[i].name] = i;
+                    refuse_generics(source, module.aliases[i].generics);
                 });
             }
             for (auto& f : unit->module.functions) {
-                enter(source, f, [&] { declare(f.name, f.span, f.placeholder); });
+                enter(source, f, [&] {
+                    declare(f.name, f.span, f.placeholder);
+                    refuse_generics(source, f.generics);
+                });
             }
             for (auto& f : unit->module.functions) {
                 f.link_name = "crux_fn_" + unit->module.name + '$' + f.name;

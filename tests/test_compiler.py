@@ -4478,6 +4478,60 @@ fn main():i32{
         result = self.invoke("check", source, "--format", "json")
         self.assertEqual(result.returncode, 0, self.envelope(result))
 
+    def test_generics_parse_then_refused(self):
+        # R4c c1 (D114): generic declarations and type arguments parse; the checker refuses each
+        # use with E0901 (never a crash) until generics are checked.
+        refused = [
+            "fn id<T: Copy + Eq, const N: usize>(x: T): T { return x; } fn main() {}",
+            "struct Pair<A, B> { a: A; b: B; } fn main() {}",
+            "enum Maybe<T> { Some { v: T }, None } fn main() {}",
+            "type Bytes<const N: usize> = u8[N]; fn main() {}",
+            "struct Box { x: i32; } fn f(b: &Map<u8, Box>) {} fn main() {}",
+            "fn f(m: Mat<3, -4>) {} fn main() {}",
+            "struct Pair { a: u8; } fn main() { let p = new Pair<u8> { a: 1 }; }",
+            "struct Pair { a: u8; } fn main() { let p: Pair<u8> = { a: 1 }; }",
+            "struct Pair { a: u8; } fn main() { let p = Pair<u8>.make(); }",
+        ]
+        for body in refused:
+            with self.subTest(body=body):
+                self.reject("module tests::generic;\n" + body, "E0901", "unsupported")
+
+    def test_generic_expression_rule(self):
+        # Spec section 11 (D560): after a name, `<` starts type arguments when the list parses and
+        # its `>` is followed by `(`, `.`, `::` or `{`; otherwise `<` is less-than. One case per
+        # ambiguous form: generic forms reach the checker's E0901, comparisons type-check.
+        prelude = "module tests::rule; struct Pair { a: u8; } fn f(x: bool, y: bool) {} fn g(x: bool) {}"
+        generic = {
+            "call": "let n = size_of<i32>();",
+            "member": "let n = Pair<u8>.make();",
+            "initializer": "let n = Pair<u8> { a: 1 };",
+            "nested >>": "let n = make<Pair<Pair<u8>>>();",
+            "const arg": "let n = make<3, -4>();",
+            # By the rule `a<b, c>(a)` is one generic call, so `g` gets one argument.
+            "two args read as one list": "let a = 1; let b = 2; let c = 3; g(a < b, c > (a));",
+        }
+        for form, body in generic.items():
+            with self.subTest(form=form):
+                self.reject(prelude + " fn main() { " + body + " }", "E0901", "unsupported")
+        less = {
+            "plain": "let a = 1; let b = 2; let c = a < b;",
+            "two comparisons": "let a = 1; let b = 2; let c = 3; f(a < b, c > a);",
+            "condition": "var i = 0; let n = 3; while (i < n) { i += 1; } if (i < n) { return; }",
+            "shift closes no list": "let a = 1; let b = 2; let c = 3; g(a < b >> (c));",
+            "logical between": "let a = 1; let b = 2; g(a < b && b > (a));",
+            "call inside": "let a = 1; g(a < h(a) > (a));",
+        }
+        for form, body in less.items():
+            with self.subTest(form=form):
+                text = prelude + " fn h(x: i32): i32 { return x; } fn main() { " + body + " }"
+                if form == "call inside":
+                    # `h(a)` is no type argument: `a < h(a) > a` stays a (refused) comparison chain.
+                    self.reject(text, "E0004")
+                else:
+                    self.accept(text)
+        # `>=` never closes a list: `a < b >= (a)` is a comparison chain, not a generic call.
+        self.reject(prelude + " fn main() { let a = 1; let b = 2; let c = a < b >= (a); }", "E0004")
+
     def test_unsupported_and_cli(self):
         for body in ["struct X:Interface{}", "fn main(){unsafe {}}", "fn f(x:(own i32)[2]){} fn main(){}", "async fn main(){}", "fn main(){let x=\"hello\";}"]:
             self.reject('module tests::future;\n'+body, "E0901", "unsupported")
