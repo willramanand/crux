@@ -294,7 +294,7 @@ std::string rewrite_trace(std::string_view log, const TraceScan& scan,
     }
     std::string rewritten;
     size_t copied = 0, number = 0;
-    bool stopped = false;
+    bool stopped = false, located = false;
     for (size_t f = 0; f < scan.frames.size(); ++f) {
         const auto& frame = scan.frames[f];
         if (frame.index == 0) { // a new trace: numbering restarts, main not seen yet
@@ -320,6 +320,7 @@ std::string rewrite_trace(std::string_view log, const TraceScan& scan,
             text += "  #" + std::to_string(number++) + ' ' + name + " at " + std::string(location) +
                     std::string(frame.ending.empty() ? std::string_view("\n") : frame.ending);
             entry = entry || name == "main" || name == "main::main";
+            located = true;
         }
         stopped = stopped || entry;
         if (!known) {
@@ -331,6 +332,13 @@ std::string rewrite_trace(std::string_view log, const TraceScan& scan,
         }
         rewritten += text;
         copied = frame.end;
+    }
+    if (!located) {
+        // Names but no file:line anywhere (an unstripped --release ELF: `<fn>` + `??:0:0` per
+        // frame): dropping the name-only frames would delete the whole trace. Leave it raw, so
+        // the caller warns that there is no debug info (D520, D526).
+        resolved = false;
+        return std::string(log);
     }
     rewritten.append(log.substr(copied));
     return rewritten;
