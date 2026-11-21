@@ -62,7 +62,7 @@
      "cgus_reused": 0,
      "processes_spawned": 1,
      "bytes_hashed": 1088486,
-     "borrow_work": 377764
+     "borrow_work": 524726
     },
     "noop": {
      "functions_lowered": 0,
@@ -80,12 +80,12 @@
      "cgus_reused": 20,
      "processes_spawned": 1,
      "bytes_hashed": 1088498,
-     "borrow_work": 377776
+     "borrow_work": 524744
     }
    },
-   "recorded_utc": "2026-11-21T01:57:27+00:00",
-   "reason": "R4a+ sp3 (D155): sparse liveness charges its passes and tables, store / retain charge each reference; a3 worklist charges gone",
-   "crux_version": "crux 0.3.17-prototype"
+   "recorded_utc": "2026-11-21T20:57:52+00:00",
+   "reason": "sp6j flip: the sparse engine is the default, its borrow work units replace dense's (+39% on cold / one-body; meter recalibrated at sp7, D177)",
+   "crux_version": "crux 0.3.20-prototype"
   }
  },
  "history": [
@@ -218,6 +218,11 @@
    "platform": "windows-amd64",
    "recorded_utc": "2026-11-21T01:57:27+00:00",
    "reason": "R4a+ sp3 (D155): sparse liveness charges its passes and tables, store / retain charge each reference; a3 worklist charges gone"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-21T20:57:52+00:00",
+   "reason": "sp6j flip: the sparse engine is the default, its borrow work units replace dense's (+39% on cold / one-body; meter recalibrated at sp7, D177)"
   }
  ]
 }
