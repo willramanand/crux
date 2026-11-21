@@ -150,6 +150,15 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   (k changes each, n^2 total) -> no version scheme over explicit loan sets is linear there; slice 3 = loan regions
   (subset edges r_k >= r_{k-1}, sets materialized only at queries). Alt: hash-consed Local leaves (identity ==
   value), same asymptotics.
+- D159 (sp5 slice 3, builder call): a version = (local minus references, loan region). Region = base (dense set)
+  or phi node per (block, symbol) with subset edges (loop head: keeps every operand ever seen, = dense
+  `unite(entry, joined)`; other blocks: this run's operands). Whole-local `x = y` gives x y's region (hint
+  `copied`, checked: x's set after the store == y's set before the right side, `snapshot` taken before y's read
+  can drop it). Dead drops (`died`) and erasures keep the old version (no path reads it before a new def).
+  Regions hold the fixpoint early (a chain's r_k region reaches every loan in round 1), so per-step checks
+  compare the non-reference facts only and `verify` after the fixpoint compares every block entry's live locals
+  incl. materialized references. Entry phis re-join only symbols an operand changed since the block's last run
+  (same reachable edges). Alt: per-step reference checks (impossible with regions mid-iteration).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -409,6 +418,14 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   3.88 (13.76), nloops2 4.00 (13.31), depth 3.93, one-block shapes 1.00; nloops3 9.22 (13.04), chain 12.88
   (12.25), breaks 13.79 (13.86) = loan-set growth (D158). Checks: fast ctest with crosscheck 46/46, 0 E9000; borrow_diff fast
   vs base (candidate crosscheck): 2167 bodies, hard 0, soft 2 (sp3 E0002 message units).
-- Slice 3 (open): loan regions (subset edges, D158) for chain / nloops3 / breaks linear; Steensgaard may-defs
-  (D174) + static versions for D173 partial / move / may-defs; def-use worklist (statement re-runs on changed input
-  version); then 4n / n <= 4.4 on every shape; slow corpora + full ctest + libFuzzer stage (HX1 lines).
+- Slice 3 (branch `r4ap-5c-regions`, D159): `Shadow<State, Ops>` with `Region` / `Fact` in borrow_sparse.hpp,
+  write log (symbol, source / -2 snapshot / -3 died); borrowing.cpp `SparseOps`, `copy_source` / `copy_hint` in
+  `Stmt::Assign`, `died` in the dead-reference drop, `shadow_verify` after the worklist. Cleanups: `Facts::find`
+  shared by get / leaf, `enter` lost its unused State param. sparse-work n = 15 / 60: chain 262 / 982 3.75 (was
+  12.88), breaks 99 / 369 3.73 (13.79), borrowers 3.74, nloops2 3.95, whiles / seqloops / widematch / depth
+  3.93-3.94, one-block shapes 1.00; nloops3 3167 / 46412 14.65 (9.22: n nested heads each re-join the n - j
+  symbols their inner loops define = n^2/2 phis, dead versions kept now differ per head). Checks: see report.
+- Slice 4 (open): nloops3 phi collapse (a head phi whose back-edge region already contains the preheader's ->
+  no new phi; or static versions D173 so heads get phis only for symbols defined in their own body); Steensgaard
+  may-defs (D174, may_defs = 0) + static versions for D173 partial / move / may-defs; def-use worklist; then
+  4n / n <= 4.4 on every shape; slow corpora + full ctest + libFuzzer stage (HX1 lines).

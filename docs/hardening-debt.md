@@ -68,4 +68,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | review nit: E0204 ` from NAME` placed by whitespace walk back from `{`; comment before `{` -> wrong spot | src/lsp/features_actions.cpp:316 | R3c.6 slice 2
 - [x] lsp | review nit (carried to R3c.7 first commit): auto-import offers `import m::x;` when `import m;` already present (should offer `m::x`) | src/lsp/features_completion.cpp auto_imports | R3c.6 slice 2
 - [ ] borrow | sp5 slice 2 sparse-work still quadratic on chain / nloops3 / breaks (loan-set growth; needs regions, D158) | src/borrow_sparse.hpp Shadow::enter | R4a+ sp5 slice 3
+- [ ] borrow | sp5 slice 3 sparse-work still quadratic on nloops3 (14.65: n nested heads x n - j phis; chain / breaks fixed, D159) | src/borrow_sparse.hpp Shadow::phi | R4a+ sp5 slice 4
+- [ ] borrow | sp5 slice 3 copy hint only on whole-local `x = y` assign (not `var x = y`, arm binds, field copies, call returns) -> those stay base regions | src/borrowing.cpp copy_source | R4a+ sp6
+- [ ] borrow | sp5 slice 3 references crosschecked only at block entries after the fixpoint (per-step = non-reference facts); stale dead / erased versions trusted via liveness, no test of a dead-then-redef-by-field path | src/borrow_sparse.hpp verify / finish | HX1
+- [ ] borrow | sp5 slice 3 no slow corpora / full ctest / libFuzzer run with the crosscheck (fast tier only) | tests/borrow_diff.py | HX1
 - [ ] borrow | sp5 Facts trie fixed depth 8 x 16-way (8 node copies per def, no empty-node pruning) | src/borrow_sparse.hpp Facts::set | R4a+ sp7
