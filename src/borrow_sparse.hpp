@@ -181,6 +181,10 @@ template <class Refs, class Ops> class Regions {
         // and the operands gathered so far in that run (committed by end_join).
         uint64_t run = 0;
         std::vector<const Region*> pending;
+        // sp6g (C side): every region that ever had this one among its subs, fixed or not (a
+        // replaced phi's old edges stay: the reverse walk over-approximates, its caller filters
+        // exactly). One entry per (super, sub) edge made, so <= the charged edges.
+        mutable std::vector<const Region*> ups;
     };
     using Handle = const Region*;
     using Key = std::pair<uint32_t, int>;
@@ -193,10 +197,15 @@ template <class Refs, class Ops> class Regions {
         auto [found, fresh] = bases_.try_emplace(Ops::key(refs), nullptr);
         if (fresh) {
             spend(1, 0);
-            regions_.push_back({refs, {}, refs, {}, true, 0, 0, {}});
+            regions_.push_back({refs, {}, refs, {}, true, 0, 0, {}, {}});
             found->second = &regions_.back();
+            made_bases_.push_back(found->second);
         }
         return found->second;
+    }
+    // sp6g: the base regions in creation order (the C side indexes them by loan as they come).
+    const std::vector<Handle>& made_bases() const {
+        return made_bases_;
     }
     // a + b: null and a == b are identities; else one union region per unordered pair.
     Handle unite(Handle a, Handle b) {
@@ -227,7 +236,7 @@ template <class Refs, class Ops> class Regions {
                 }
             }
             spend(1, 2);
-            regions_.push_back({std::nullopt, {a, b}, std::move(fixed), {}, true, 0, 0, {}});
+            regions_.push_back({std::nullopt, {a, b}, std::move(fixed), {}, true, 0, 0, {}, {}});
             found->second = &regions_.back();
             link(&regions_.back(), a);
             link(&regions_.back(), b);
@@ -322,7 +331,7 @@ template <class Refs, class Ops> class Regions {
         }
         if (operands.size() > 1) {
             spend(1, operands.size());
-            regions_.push_back({std::nullopt, operands, std::nullopt, {}, true, 0, 0, {}});
+            regions_.push_back({std::nullopt, operands, std::nullopt, {}, true, 0, 0, {}, {}});
             Region* own = &regions_.back();
             for (Handle sub : operands) {
                 link(own, sub);
@@ -516,8 +525,11 @@ template <class Refs, class Ops> class Regions {
     // D411: `super` gains `sub` (super edge kept only under a mutable sub). D412: one entry per
     // (super, sub) pair, each paired with a sub edge charged when it was made (`spend`).
     void link(const Region* super, Handle sub) {
-        if (sub && !sub->fixed && linked_.emplace(super, sub).second) {
-            sub->supers.push_back(super);
+        if (sub && linked_.emplace(super, sub).second) {
+            sub->ups.push_back(super);
+            if (!sub->fixed) {
+                sub->supers.push_back(super);
+            }
         }
     }
     // D411: `region`'s loans changed: drop the memo entries made through it (1 unit per region
@@ -577,6 +589,7 @@ template <class Refs, class Ops> class Regions {
     std::unordered_map<std::pair<Handle, Handle>, Handle, PairHash> unions_;
     std::unordered_map<Key, Region*, PairHash> phis_;
     std::unordered_set<std::pair<Handle, Handle>, PairHash> linked_; // D412: (super, sub) kept
+    std::vector<Handle> made_bases_; // sp6g: base regions in creation order
 };
 
 template <class State, class Ops> class Shadow {

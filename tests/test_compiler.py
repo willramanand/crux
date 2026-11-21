@@ -2775,6 +2775,25 @@ class CompilerTests(unittest.TestCase):
         self.accept("module escapes_ok; fn f(c:bool){let a=1;var out:&i32=&a;var t:&i32=&a;"
                     "while(c){let u=t;t=u;out=t;}discard out;} fn main(){}",env)
 
+    def test_sparse_c_side(self):
+        # R4a+ sp6g1: CROSSCHECK runs the C query (candidate loans on the place's root -> base
+        # regions of the loan or a child loan -> up the region edges -> a holder's region, exact
+        # permits check) at every sparse access and compares it with the explicit conflicting
+        # set (E9000 on a difference). Each reject below needs C to find the live loan through
+        # one path: a direct base, a child reborrow, a loop-head phi, a defer argument.
+        env={"CRUX_INTERNAL_BORROW_SPARSE":"1","CRUX_INTERNAL_SPARSE_CROSSCHECK":"1"}
+        rejects=[
+            ("direct","fn f(){var x=1;let r=&mut x;x=2;*r=3;}fn main(){}"),
+            ("child","fn f(){var x=1;let r=&mut x;let c=&mut *r;x=2;*c=3;}fn main(){}"),
+            ("phi","fn f(c:bool){var x=1;var y=1;var r=&mut y;while(c){r=&mut x;}x=2;*r=3;}fn main(){}"),
+            ("defer","fn use(r:&mut i32){}fn f(){var x=1;defer use(&mut x);x=2;}fn main(){}"),
+        ]
+        for name,body in rejects:
+            with self.subTest(case=name):
+                self.reject("module c_side; "+body,"E0202","error",env)
+        self.accept("module c_side_ok; fn f(c:bool){var x=1;var r=&mut x;while(c){let s=&mut *r;*s=2;}"
+                    "*r=3;x=4;}fn main(){}",env)
+
     def test_sparse_stale_snapshot(self):
         # R4a+ sp6e5: r's loop-head phi grows in place on the 3rd head run (r = s carries s's
         # &y one iteration late), so the head entry compares equal and the body's phase-1
