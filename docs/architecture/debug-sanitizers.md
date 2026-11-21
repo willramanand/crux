@@ -157,6 +157,14 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
 - D502 (3b): `own T` stays a plain pointer (no DI marks it apart from `*T`), so no formatter
     dereferences it: VS / natvis expand pointers natively, lldb / gdb read `p->field` / `*p`.
     Alt: a named wrapper type `Own<T>` in debug info + deref formatters.
+- D503 (4 carry): CodeView instruction locations carry no column (clang-cl `-gno-column-info`
+    default): a column change made a second line record for one line, and cdb `bp file:line` read
+    it as "Ambiguous symbol". DWARF keeps columns. Alt: keep columns, merge same-line records.
+- D504 (4 carry): on CodeView an aggregate parameter whose size is not 1 / 2 / 4 / 8 bytes is
+    described as a local (not a param) at its frame slot: cdb applies the MSVC by-reference rule to
+    such params and dereferences the copy as a pointer. Alt: pass by pointer like MSVC + deref expr.
+- D505 (4 carry): `cruxc check --debug=lines|full` is E0005 (check emits no code); crux never
+    forwards a manifest debug level to check. Alt: accept and ignore it.
 
 ## File map
 - New: `src/codegen/debug_info.{hpp,cpp}` (DIBuilder wrapper, type cache per CGU), `runtime/debug/crux.natvis`,
@@ -316,6 +324,11 @@ Opus `builder`: 1, 2, 3, 5, 6, 7; Sonnet: 4. Reviewer high: 1, 2, 5, 6, 7; mediu
   `crux_gdb.py`: lookup printers for the same kinds (unrun: gdb absent). Tests:
   `debug-info-lldb-formatters`, `debug-info-natvis` (fast; shipped + PDB-exported natvis
   well-formed, allowed elements, enum entries); gdb / cdb formatter cases in debugger-ext (G11).
+- 4 carries (`h1-4-budgets`): first real cdb + gdb runs. cdb: one line record per line (D503),
+  aggregate params as locals (D504), natvis `err({err,en})` (enumerator name only). gdb: ByteInt
+  covers DWARF `char` (i8 on Linux, as 7b7cef2 for lldb). crux check never forwards a manifest
+  debug level (D505). Nested optional DI name recurses: `Optional<Optional<i32>>`
+  (`debug-info-names`, tests/debugger/nested.cx). Budgets (A/B table) = slice 2.
 - 4: A/B table. 5: captured link lines. 6: CFI measurement (D86), audit link.
 
 ## Feasibility audit (H1.0)

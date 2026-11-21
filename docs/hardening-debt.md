@@ -40,11 +40,15 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] debug | D79 dev default `full` not flipped (D298; waits for H1.4 budgets) | src/project_main.cpp debug_level | H1.3a
 - [ ] debug | `crux` does not forward `--remap-path-prefix` (cruxc flag only); `crux test` with --debug untested; no RED for the input-manifest level field (fast mode) | src/project_main.cpp | H1.3a
 - [x] debug | clang-tidy not run on H1.3a touched C++ (fast mode, G8 phase end) | src/noop.cpp, src/project.cpp, src/project_main.cpp, src/main.cpp | H1.3a (done H1.3b: tidy with CRUX_HOST_INCLUDE, 0 findings)
-- [ ] debug | gdb printers + cdb natvis expectations written blind (gdb / cdb absent): strings may need fixing on first G11 run; natvis never rendered by a real VS / cdb | tests/test_debugger.py formatter_cases, runtime/debug/crux_gdb.py | H1.3b
+- [x] debug | gdb printers + cdb natvis expectations written blind (gdb / cdb absent): strings may need fixing on first G11 run; natvis never rendered by a real VS / cdb | tests/test_debugger.py formatter_cases, runtime/debug/crux_gdb.py | H1.3b (done H1.4 carries: cdb G11 + WSL gdb green; natvis `{err,en}`, D504; still never rendered in VS)
 - [ ] debug | natvis only checked well-formed + allowed elements (no natvis.xsd validation: stdlib has no XSD) | tests/test_debugger.py natvis_errors | H1.3b
 - [ ] debug | lldb formatters: no test for void-`ok` Result, empty / garbage-len view, nested enum in optional, struct payload in optional | runtime/debug/crux_lldb.py | H1.3b
 - [ ] debug | natvis stream path names the staging dir (PDB differs per link; part of Windows non-reproducible PDB, H1.4) | src/main.cpp link_extra natvis | H1.3b
-- [ ] debug | gdb absent in WSL (no sudo run): `debug-info-gdb` red, G11 Linux gdb case still unrun (D290 / D292) | tests/test_debugger.py gdb | H1.3a
+- [x] debug | gdb absent in WSL (no sudo run): `debug-info-gdb` red, G11 Linux gdb case still unrun (D290 / D292) | tests/test_debugger.py gdb | H1.3a (done H1.4: gdb installed, debug-info-gdb green on WSL ext4)
+
+- [ ] debug | gdb `char` ByteInt line not proven failing on old code: Ubuntu gdb keeps DWARF `i8` name (case passes with and without) | runtime/debug/crux_gdb.py lookup | H1.4
+- [ ] debug | D504 param-as-local rule untested for Typedef / Forward / Array params and 3/5/6/7-byte structs; cdb shows such params under locals, not args | src/codegen/llvm_sink.cpp debug_variable | H1.4
+- [ ] debug | no CodeView test that each line has one line record (only cdb bp proves it); DWARF keeps columns | src/codegen/llvm_sink.cpp location | H1.4
 
 ## Review carries
 - [ ] lsp | D277 `::` respelling skips loader-phase diagnostics (E0110 / E0112 paths) and warnings; a local / field named like a module or import alias (`d.n` with alias `d`) is respelled | src/checker.cpp spell_item_paths | R3d.2b
@@ -81,7 +85,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | rename builtin refusal covers newName only; no test that the cursor on a builtin type (`i32`) answers no symbol | src/lsp/features_rename.cpp | C bench 8b
 - [x] lsp | review should: local-scope collision assumes units[0] = document module; only fn/struct/enum starts, impl blocks missed (no `impl` in the language: consts / aliases / globals added) | src/lsp/features_rename.cpp:218-244 | R3c.4
 - [x] lsp | review should: alias detection needs every SymbolReference.declaration span = exact name bytes (fields, variants, methods, consts?) -> possible wrong edit (spans verified per kind by test; resolver fallback to a whole-item span now refused) | src/lsp/features_rename.cpp:146 | R3c.4
-- [ ] H1 (lane B, first commit of H1.4): G11 `debug-info-cdb` red on main 79e8d1f: `bp lines.cx:4` -> cdb "Ambiguous symbol" (line 4 = lines_cdb!twice+0x8 and +0x3c; likely epilogue tagged line 4). Fix line table (one stmt address per line, or epilogue on the closing line). gdb case passes (Linux).
+- [x] H1 (lane B, first commit of H1.4): G11 `debug-info-cdb` red on main 79e8d1f: `bp lines.cx:4` -> cdb "Ambiguous symbol" (line 4 = lines_cdb!twice+0x8 and +0x3c; likely epilogue tagged line 4). Fix line table (one stmt address per line, or epilogue on the closing line). gdb case passes (Linux). (done 5c93951: no CodeView columns, D503)
 
 ## Borrow engine (lane A)
 - [ ] perf | Linux perf-gate borrow_work pin stale since sp2 (+ sp3 per-reference charges 2.67x on Win) -> re-record at next G4 | tests perf-gate | R4a+ sp2/sp3
