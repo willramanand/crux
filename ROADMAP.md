@@ -758,6 +758,14 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
   - [x] Step 6 slice 2: cruxc wiring (module `links` metadata -> link line + `<out>.THIRD_PARTY_NOTICES.txt`; non-vendored line unchanged; ctest `vendor-cruxc-link`, fixture module until extern C, D-C33-D-C35)
   - [ ] Steps 6-8 (`vendored-c.md` Steps):
         toolchain shipping + link, targets + reproducibility, supply chain
+  - [ ] Step 6c dead code out (lead 2026-11-21, user asked "only link what is used"): today archive-level only
+        (unused vendored lib = absent; used lib -> linker pulls whole objects), no linker GC (lld-link /DEBUG
+        implies /OPT:NOREF; ld.lld no --gc-sections), Crux objects not split per function, std source compiled
+        whole. Fix: link `/OPT:REF /OPT:ICF` (also with /DEBUG) + `--gc-sections --icf=safe`; vendored C
+        `-ffunction-sections -fdata-sections` on COFF too; Crux codegen function / data sections + internal
+        linkage for non-exported fns; emit only reachable std fns (also cuts compile time). Check: size gate
+        (hello + zlib-using program bytes recorded, unused vendored fn absent via llvm-nm), debug info still
+        valid, perf-gate counters, no runtime regression.
 - [ ] `P0007 stack overflow` runtime handler (Windows vectored handler, Linux sigaltstack), best-effort location;
       executables only, opt-in; never installed by a library
 - [ ] Error-return traces (spec §8): per-thread buffer on try/err paths, on in debug/fast-dev, printed by
