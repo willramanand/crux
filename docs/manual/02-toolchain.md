@@ -17,6 +17,9 @@ Crux ships two programs:
 | `cruxc run FILE.cx [--release]` | build, then run it; the exit code is the program's |
 | `cruxc capabilities [--format json]` | what this compiler supports (features, targets) |
 
+`cruxc build|run FILE.cx --sanitize=address` (Windows for now) builds with AddressSanitizer; its runtime
+DLL is copied beside the executable. A sanitizer this compiler or target cannot build is `E0816`.
+
 Every example in this manual is checked with exactly these commands. Take a file:
 
 ```crux run expect-exit=7

@@ -128,6 +128,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0310` | non-exhaustive enum `match` | [8](08-optionals-enums.md) |
 | `E0311` | duplicate or unreachable `match` arm | [8](08-optionals-enums.md) |
 | `E0501` | bad constant arithmetic (overflow, constant index) | [3](03-types.md), [11](11-arrays-views.md) |
+| `E0816` | sanitizer set not available for this compiler or target | [2](02-toolchain.md) |
 | `E0901` | unsupported feature or target route | [12](12-targets.md) |
 | `E0902` | analysis cannot prove a pattern safe (conservative ownership limit) | [6](06-borrowing.md) |
 | `W0700` | doc check: `pub` item without a `///` doc comment | 13 |
