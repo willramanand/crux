@@ -312,6 +312,8 @@ class Renderer {
     std::map<std::string, std::string, std::less<>> source_pages_; // file -> page path
     std::set<std::string, std::less<>> taken_;                     // case-folded page paths
     std::map<std::string, std::set<std::string, std::less<>>, std::less<>> anchors_; // page -> ids
+    // Page -> heading ids earlier bodies took (D350); filled while pages render.
+    mutable std::map<std::string, std::set<std::string, std::less<>>, std::less<>> headings_;
 
     // `dir + stem + ".html"`, with `-2`, `-3`, ... when the case-folded path is taken.
     std::string claim(std::string_view dir, const std::string& stem) {
@@ -375,31 +377,40 @@ class Renderer {
     // Heading ids of a doc body that equal an item anchor on the same page become `doc-<id>`, so a
     // `## get` never shadows the item `get`. Links stay: `](#get)` names the item (the anchor the
     // page owns), `](#doc-get)` the heading.
+    // D350: a heading id an earlier body on the same page already holds takes `-2`, `-3`, ...
     std::string rename_headings(std::string html, std::string_view page_path) const {
+        static const std::set<std::string, std::less<>> none;
         auto taken = anchors_.find(page_path);
-        if (taken == anchors_.end()) {
-            return html;
-        }
+        const auto& items = taken == anchors_.end() ? none : taken->second;
+        auto& used = headings_[std::string(page_path)];
         std::set<std::string, std::less<>> ids;
         for (size_t at = 0; (at = html.find("<h", at)) != std::string::npos; ++at) {
             if (at + 8 < html.size() && html.compare(at + 3, 5, " id=\"") == 0) {
                 ids.insert(html.substr(at + 8, html.find('"', at + 8) - at - 8));
             }
         }
+        std::set<std::string, std::less<>> finals;
         for (const auto& id : std::set<std::string, std::less<>>(ids)) {
-            if (!taken->second.contains(id)) {
+            const bool item = items.contains(id);
+            if (!item && !used.contains(id)) {
+                finals.insert(id);
                 continue;
             }
-            std::string fresh = "doc-" + id;
-            while (ids.contains(fresh) || taken->second.contains(fresh)) {
-                fresh += '-';
+            const std::string base = item ? "doc-" + id : id;
+            std::string fresh = base;
+            for (int n = 2; ids.contains(fresh) || items.contains(fresh) || used.contains(fresh) ||
+                            finals.contains(fresh);
+                 ++n) {
+                fresh = base + "-" + std::to_string(n);
             }
+            finals.insert(fresh);
             ids.insert(fresh);
             const std::string from = "id=\"" + id + "\"", to = "id=\"" + fresh + "\"";
             for (size_t at = 0; (at = html.find(from, at)) != std::string::npos; at += to.size()) {
                 html.replace(at, from.size(), to);
             }
         }
+        used.insert(finals.begin(), finals.end());
         return html;
     }
 

@@ -191,6 +191,24 @@ int run(int argc, char** argv) {
         ++failures;
         std::fprintf(stderr, "anchors: clash not disambiguated\n%s\n", module_html.c_str());
     }
+    // D350: one heading id in two bodies on one page: the later body's takes `-2`.
+    const std::string twin_headings =
+        R"({"modules":[{"path":"m","items":[)"
+        R"({"id":"m::f","kind":"fn","name":"f","doc":"## notes\n\nF.","summary":"f"},)"
+        R"({"id":"m::g","kind":"fn","name":"g","doc":"## notes\n\nG.","summary":"g"}]}]})";
+    auto twins = crux::doc::render_site(twin_headings, {});
+    std::string twins_html;
+    for (const auto& page : twins.pages) {
+        if (page.path == "m/m.html") {
+            twins_html = page.html;
+        }
+    }
+    if (twins.error || count(twins_html, "<h2 id=\"notes\">") != 1 ||
+        count(twins_html, "<h2 id=\"notes-2\">") != 1) {
+        ++failures;
+        std::fprintf(stderr, "anchors: heading id repeated across bodies\n%s\n",
+                     twins_html.c_str());
+    }
     std::printf("%d failures, %d markdown cases\n", failures, cases);
     return failures ? 1 : 0;
 }

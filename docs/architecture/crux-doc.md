@@ -186,6 +186,8 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   silent loss. Manual `.md` link rule kept behind `MarkdownOptions::known` (empty for doc comments).
 - D322: emphasis boundaries use Python `\w` / `\s` on ASCII; any non-ASCII byte counts as a word
   character (Python: by Unicode class, so `—*x*` differs). Vectors stay ASCII-boundary there.
+- D350 (C batch 10): a doc heading id an earlier body on the same page holds takes `-2`, `-3`, ...
+  (page render order); `](#id)` links are not rewritten (they reach the first heading).
 - D349 (C batch 10): markdown error `repr` matches Python: non-printable code points >= 0x80
   escape `\xhh` / `\uhhhh` / `\Uhhhhhhhh` via a generated range table (`scripts/gen_nonprintable.py`
   -> `src/doc/nonprintable.inc`, Unicode of the generating Python, 15.1). The diff test checks every
