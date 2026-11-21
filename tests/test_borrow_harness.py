@@ -235,6 +235,7 @@ class ShadowTests(unittest.TestCase):
         "copies": "fn g(c: bool): i32 { var x: i32 = 0; var y: i32 = 1; var r: &i32 = &x; "
                   "var s: &i32 = &y; while (c) { if (c) { s = r; } else { r = s; } r = &y; } "
                   "return *s + *r; }",
+        "parameter": "fn g(p: &i32): i32 { return *p; }",  # initial versions carry references
     }
 
     def sparse_work(self, text):

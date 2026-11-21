@@ -838,6 +838,9 @@ struct SparseOps {
     static Refs& refs(Local& local) {
         return local.value.references;
     }
+    static const Refs& refs(const Local& local) {
+        return local.value.references;
+    }
     static void join(Local& mine, const Local& theirs) {
         StateTraits::join_local(mine, theirs);
     }

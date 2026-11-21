@@ -172,7 +172,7 @@ template <class State, class Ops> class Shadow {
 
     void start(const State& initial) {
         initial.for_each_local([&](int id, const Local& local) {
-            initial_.set(id, std::make_shared<const Fact>(split(local, nullptr)));
+            initial_.set(id, std::make_shared<const Fact>(split(local, base(Ops::refs(local)))));
         });
     }
 
@@ -262,8 +262,7 @@ template <class State, class Ops> class Shadow {
             if (!mine || !(mine->rest == strip(local))) {
                 fail(id);
             }
-            Local copy = local;
-            if (!(materialize(mine->region) == Ops::refs(copy))) {
+            if (!(materialize(mine->region) == Ops::refs(local))) {
                 fail(id);
             }
         });
@@ -293,8 +292,7 @@ template <class State, class Ops> class Shadow {
                     continue;
                 }
                 const Leaf before = old ? old->leaf(id) : Leaf();
-                Local copy = *local;
-                const Refs refs = Ops::refs(copy);
+                const Refs& refs = Ops::refs(*local);
                 Fact fact = split(*local, def.dense ? nullptr : def.region);
                 if (def.dense) {
                     if (keeps(phi, fact, refs) || keeps(before, fact, refs)) {
