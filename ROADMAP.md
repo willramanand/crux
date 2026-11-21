@@ -14,7 +14,7 @@ Systems/hardware spec: `docs/Crux_Systems_Hardware_Amendment.md` (phases H1-H9, 
 Debug-info rule (from H1): every new lowering feature emits debug info + a scripted debugger test.
 
 **Order (user 2026-11-19, critical path to self-hosting + Rhift; supersedes older order notes):**
-- Lane A: stopgap S1 -> T1 -> stopgap S2 -> R4 (R4a -> R4a+ -> R4b ..) -> R5 -> R6a -> **HX1** -> S1 `crux fmt` in Crux ->
+- Lane A: stopgap S1 -> T1 -> stopgap S2 -> R4 (R4a -> R4a+ -> R4b ..) -> **L** core ergonomics -> R5 -> R6a -> **HX1** -> S1 `crux fmt` in Crux ->
   H2 -> H3 -> H4 -> H7 -> H9 -> **HX2** -> G0 + G1 Rhift rewrite (direct Vulkan / D3D12 triangle) -> S2.. / G2.. -> rest.
 - R4a+ sparse borrow engine (lead D142, right after R4a): sparse def-use propagation + loan interning per place +
   loop-forest liveness; goal: all D106 shapes linear (nloops2 / nloops3 / chain / depth; data `r4-foundations.md`
@@ -578,6 +578,20 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       fast-dev profile (step 20b), link scaling / in-process lld decision
 - [ ] Sign-off: full one-body edit rebuild (frontend included) <= 150 ms on a 100k-line project
 
+## L Core ergonomics (user 2026-11-21; after R4d, before R5) — design: `docs/architecture/core-ergonomics.md` (D627-D652)
+
+Placement (lead D627 note): needs R4c generics + R4d interfaces / closures; before R5 so std is written with them.
+Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, manual section, conformance cases.
+- [ ] L1 range `for (x in xs)` + `a..b` / `a..=b` ranges + slicing `xs[a..b]` (resolves r4-foundations D103 range-for)
+- [ ] L2 tuples + multiple returns + destructuring `let (a, b) = f();` / `let { x, y } = p;`
+- [ ] L3 `test "name" { }` declarations + `assert` + runner (restart after panic, filters, json)
+- [ ] L4 `@embed("file")` / `@embed_text` (package-root bound, cache-key input; security review)
+- [ ] L5 labeled `break` / `continue`
+- [ ] L6 default parameter values + named arguments (call-site sugar, ABI unchanged)
+- [ ] L7 interface default method bodies
+- [ ] L8 `match` guards + or-patterns + range patterns + slice patterns
+- [ ] Sign-off "L": IR checks show zero-cost lowering per feature; manual chapter examples run
+
 ## R5 Allocation + collections + owned text
 
 - [ ] Allocator interface, `ArrayList<T>` growable (name: user 2026-11-20; contiguous + grows; never `Vec`:
@@ -736,6 +750,7 @@ build flag; perf vs C++ on Vortex's own scenarios.
 
 ## R9 Concurrency II: async + networking (own design gate)
 
+- [ ] Generators `gen fn` + `yield` (core-ergonomics.md D652): reuse the async state-machine transform, no allocation
 - [ ] Async I/O design BEFORE any network API: event loop (IOCP / epoll / io_uring) + integration of wrapped C
       engines' loops (curl multi, c-ares, nghttp2); cancellation; blocking + async API shapes
 - [ ] Then networking: sockets, DNS (c-ares), TLS (AWS-LC, OS cert store glue = own design step), HTTP client

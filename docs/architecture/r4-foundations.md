@@ -65,7 +65,8 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      types. Alt: generics right after R4a (earlier on the R5 path; the surface rows then rebase on generic code).
 103. D103: R4d is not in the rows: `&Interface` + closure stages 1-4, needed by R5 `sort_by`, adaptors and
      handlers. Range-`for` syntax is unspecified (spec l.252) -> open question for the user, not built; std loops
-     use `while` + `match it.next()`. Alt: closures as R5 step 0.
+     use `while` + `match it.next()`. Alt: closures as R5 step 0. Range-`for` decided 2026-11-21 -> phase L1
+     (`core-ergonomics.md` D627-D632).
 104. D104: CFG = blocks of pointers into the existing AST (no new IR). Transfer = today's `statement` / `evaluate`
      per node; `live_before` / `live_after` filled as now. Alt: a MIR-style IR (P2 may want one; it doubles the
      rule surface now).
