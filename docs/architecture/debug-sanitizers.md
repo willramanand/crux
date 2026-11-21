@@ -88,6 +88,23 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
     fns only if step 6 measures missing CFI (G5 re-freeze then). Build id: ELF `--build-id=sha1`; PE RSDS GUID + age
     (PDB) else TimeDateStamp + SizeOfImage (`/Brepro`). Version: H1 = 0.3.15 -> int128.md shifts to 0.3.16 +
     `crux-runtime-6` (lead edits at step 7).
+- D287 (1): module flags via `LLVMAddModuleFlag`: C enum has no `Max` behavior (clang uses Max=7 for "Dwarf
+    Version") -> all four flags `LLVMModuleFlagBehaviorWarning`. cruxc never IR-links modules (one object per CGU),
+    so merge behavior never runs; codegen reads values only. Alt: none needed.
+- D288 (4): ELF type units = `-generate-type-units` cl::opt (DwarfDebug.cpp:79, in libLLVM) set once through
+    D81's `LLVMParseCommandLineOptions`; off by default, H1.4 measures on/off on Linux full one-body + cold, flips on
+    only if faster. Split DWARF stays walled (D80: `SplitDwarfFile` is TargetOptions only, no cl::opt in the lib).
+- D289 (2): DWARF variant parts: H1.2 first tries text-IR route (enum DI node written as IR text, parsed with bound
+    `LLVMParseIRInContext2` into a scratch module in the CGU's context, pulled out via named metadata
+    `LLVMGetNamedMetadataOperands` + `LLVMValueAsMetadata`; uniqued DI nodes shared with DIBuilder's). Works +
+    lldb / gdb show active variant -> DWARF uses it (spec rule 3); fails or > 30 min -> D74 struct+union, named
+    cause in notes. CodeView = union + tag either way (spec).
+- D290 (1): gdb (WSL) + cdb (Win) absent today, agents cannot install (WSL sudo needs password; SDK installer =
+    user). D77 kept: user installs (`sudo apt install gdb`; Windows SDK "Debugging Tools for Windows"). Until then
+    gdb / cdb cases carry CTest label `debugger-ext`, run in G3 (not fast G2), FAIL with install hint, never skip;
+    lldb cases (present both hosts) gate H1.1 in G2.
+- D291 (1): Linux supply = apt LLVM 23.1.6 (libLLVM.so.23.1), headers vendored from 23.1.1 @6dfe1677; same-major
+    C ABI (loader accepts major 23). Every H1 entry below exported by both libs (checked). Alt: pin apt 23.1.1.
 
 ## File map
 - New: `src/codegen/debug_info.{hpp,cpp}` (DIBuilder wrapper, type cache per CGU), `runtime/debug/crux.natvis`,
@@ -165,3 +182,76 @@ Opus `builder`: 1, 2, 3, 5, 6, 7; Sonnet: 4. Reviewer high: 1, 2, 5, 6, 7; mediu
 
 ## Notes (filled per step)
 - 1: PE layout result (D78). 4: A/B table. 5: captured link lines. 6: CFI measurement (D86), audit link.
+
+## Feasibility audit (H1.0)
+Verified 2026-11-21 against real files, not docs: headers `C:\repos\llvm-cairn-23\llvm\include\llvm-c` (HEAD
+6dfe1677 = vendored pin); exports `C:\Program Files\LLVM\bin\LLVM-C.dll` (23.1.1, `llvm-readobj --coff-exports`,
+1238 names) + WSL `/usr/lib/llvm-23/lib/libLLVM.so.23.1` (23.1.6, `nm -D`, 1324 `LLVM*`). Smokes: `t.c` heap
+overflow + fuzz target built with clang + lld, both hosts. Result: every need has a call / flag / file; walls
+only D74 (variant parts, workaround D289) + D80 (split DWARF, budget only); no gap open.
+
+### `.def` entries (H1.1 appends; not appended in H1.0)
+`llvm_api.def` is not a name list: each `CRUX_LLVM_FN(n)` becomes a `decltype(&::n)` member resolved at load
+(llvm_api.hpp:25, llvm_api.cpp:103) -> appending needs `llvm-c/DebugInfo.h` + `llvm-c/Support.h` vendored first
+(add to `ROOTS` scripts/vendor_llvm_headers.py:25; closure = ExternC.h, Types.h, Visibility.h, DataTypes.h, all
+already vendored, no C++ header). So H1.1 commit 1 = vendor + append, in this order, under `// H1.1 debug info`:
+- Builder: `LLVMDebugMetadataVersion`, `LLVMCreateDIBuilder`, `LLVMDisposeDIBuilder`, `LLVMDIBuilderFinalize`,
+  `LLVMDIBuilderFinalizeSubprogram`.
+- Scopes: `LLVMDIBuilderCreateCompileUnit` (Lang `LLVMDWARFSourceLanguageC11` until a Crux DW_LANG exists, Kind
+  `LLVMDWARFEmissionFull` / `LLVMDWARFEmissionLineTablesOnly`, DWOId 0, SplitName ""), `LLVMDIBuilderCreateFile`,
+  `LLVMDIBuilderCreateFunction`, `LLVMDIBuilderCreateLexicalBlock`, `LLVMDIBuilderCreateNameSpace` (modules),
+  `LLVMSetSubprogram`, `LLVMGetSubprogram`.
+- Locations: `LLVMDIBuilderCreateDebugLocation`, `LLVMSetCurrentDebugLocation2` + `LLVMGetCurrentDebugLocation2`
+  (Core.h), `LLVMInstructionSetDebugLoc`.
+- Module flags: `LLVMAddModuleFlag`, `LLVMValueAsMetadata` (bound `LLVMConstInt` for the i32), D287.
+- Sink check: `LLVMStripModuleDebugInfo`.
+- H1.2 adds: `LLVMDIBuilderCreateBasicType`, `CreateStructType`, `CreateMemberType`, `CreateUnionType`,
+  `CreateArrayType`, `GetOrCreateSubrange`, `CreateVectorType` (Simd), `CreatePointerType`, `CreateReferenceType`,
+  `CreateQualifiedType` (`distinct`), `CreateTypedef`, `CreateEnumerationType`, `CreateEnumerator`,
+  `CreateEnumeratorOfArbitraryPrecision` (i128 tags), `CreateSubroutineType`, `CreateUnspecifiedType`,
+  `CreateReplaceableCompositeType`, `LLVMMetadataReplaceAllUsesWith`, `GetOrCreateArray`, `GetOrCreateTypeArray`,
+  `CreateAutoVariable`, `CreateParameterVariable`, `CreateExpression`, `InsertDeclareRecordAtEnd`,
+  `InsertDbgValueRecordAtEnd` (all `LLVMDIBuilder` prefix); D289 route: `LLVMGetNamedMetadataNumOperands`,
+  `LLVMGetNamedMetadataOperands`. H1.5 adds: `LLVMParseCommandLineOptions` (Support.h).
+- All above: in header at pin + exported Win + Linux (scratch header + export grep, 0 misses). Absent everywhere:
+  `LLVMDIBuilderCreateVariantPart`, `CreateVariantMemberType` (-> D74 / D289).
+
+### Module flags (clang 23 `-emit-llvm` output, copied)
+- Win: `!{i32 2, !"CodeView", i32 1}`, `!{i32 2, !"CodeViewGHash", i32 1}`, `!{i32 2, !"Debug Info Version", i32 3}`.
+- Linux: `!{i32 7, !"Dwarf Version", i32 5}`, `!{i32 2, !"Debug Info Version", i32 3}`. C API: Warning (= 2) for
+  all, no Max (D287).
+- DWARF 5 proven: clang `-gdwarf-5` + ld.lld -> `llvm-dwarfdump` CU `version = 0x0005`.
+
+### Link
+- lld-link `/DEBUG:GHASH /PDB:t.pdb /PDBALTPATH:%_PDB% /Brepro` (with `-gcodeview-ghash` objects): ok; debug
+  directory `Type: CodeView`, `PDBFileName: t.pdb`. `/NATVIS:t.natvis`: ok, PDB stream `/src/files/t.natvis`.
+- ld.lld `--build-id=sha1`: ok (`readelf -n` Build ID). Append to captured line per level (D82 pattern).
+
+### Sanitizer runtimes + passes
+- Win `C:\Program Files\LLVM\lib\clang\23\lib\windows\`: `clang_rt.asan_dynamic-x86_64.{dll,lib}`,
+  `asan_dynamic_runtime_thunk`, `asan_static_runtime_thunk`, `fuzzer`, `fuzzer_no_main`, `fuzzer_interceptors`
+  (`-x86_64.lib`). DLL lives here, not `bin\` -> D82 copy source = this dir. Smoke: ASan report `#0 over t.c:7`;
+  libFuzzer `-fsanitize=fuzzer,address` finds planted abort < 60 s (crash file written).
+- Linux `/usr/lib/llvm-23/lib/clang/23/lib/linux/`: `libclang_rt.asan-x86_64.{a,so}`, `asan_cxx`, `asan_static`,
+  `asan-preinit`, `fuzzer`, `fuzzer_no_main`, `fuzzer_interceptors` (`-x86_64.a`). Smoke: ASan `#0 over t.c:7:8`;
+  libFuzzer finds planted abort.
+- Passes at pin: `asan` MODULE_PASS_WITH_PARAMS (PassRegistry.def:201, params `kernel;use-after-scope`),
+  `sancov-module` (:170, `SanitizerCoveragePass()` -> `OverrideFromCL` SanitizerCoverage.cpp:209). cl::opts for
+  clang's fuzzer set (D81): `-sanitizer-coverage-level=3`, `-sanitizer-coverage-inline-8bit-counters`,
+  `-sanitizer-coverage-pc-table`, `-sanitizer-coverage-trace-compares` (SanitizerCoverage.cpp:97-139). Fn attr
+  `sanitize_address` via bound `LLVMGetEnumAttributeKindForName` + `LLVMCreateEnumAttribute`.
+
+### Debuggers
+- lldb: Win `bin\lldb.exe` + `lldb-dap.exe` (DAP for R3d step 8), WSL `/usr/bin/lldb-23`. llvm-symbolizer both
+  (`bin\llvm-symbolizer.exe`, `llvm-symbolizer-23`); `llvm-pdbutil` Win for PDB tests.
+- gdb (WSL) + cdb (Win): absent -> D290 (user installs; tests fail loudly in G3 until then).
+
+### Debug-off baselines
+- No new numbers recorded: H1.4 A/B is none vs full of the same binary, same run, so the `none` column is the
+  baseline. Reference (0.3.13, PERFORMANCE.md "P1c phase end"): Win 100k O0 one-body 761 ms, cold 976 ms.
+- H1.4 command (Release, under host lease, paired interleaved):
+  `python -I scripts/host_lease.py <lease> acquire h1-4 60 "H1.4 debug A/B"` then
+  `python scripts/benchmark_builds.py --crux build-release/crux.exe --baseline-crux build-release/crux.exe
+  --crux-arg=--debug=full --baseline-crux-arg=--debug=none --tools crux --sizes 100k --opts O0,O2
+  --scenarios one-body,cold,link-only --samples 5 --label h1-debug --work C:\repos\tmp\h14`; Linux same on WSL
+  ext4 clone (+ D288 type-units on/off). Needs H1.1 `--debug` forwarded by `crux build`.

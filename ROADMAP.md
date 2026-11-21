@@ -161,7 +161,7 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
 
 Why here: every later lowering feature ships its debug info from day one (rule above); R2 std fuzzing needs
 `--sanitize=fuzzer`; the debug-info budget row is set right after P1 so P1c caching is proven with debug on.
-- [ ] H1.0 [O] Design doc + feasibility audit (walls rule): each need -> LLVM-C `DebugInfo.h` call (append to
+- [x] H1.0 [O] Design doc + feasibility audit (walls rule): each need -> LLVM-C `DebugInfo.h` call (append to
       `src/codegen/llvm_api.def`), CodeView module flag, lld-link `/DEBUG` + GHASH, DWARF 5, ASan / libFuzzer
       runtimes in the LLVM supply (Win + Linux); debug-off baselines. Check: audit lists every gap, none open
 - [ ] H1.1 [O] Line tables + scopes: compile unit / file per module, subprogram per fn, `!dbg` on every instruction
