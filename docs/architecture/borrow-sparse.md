@@ -120,6 +120,17 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   order unchanged). Pool meter: a memo miss = 1 unit (it adds one memo entry + at most one node; hits are O(1) and
   reached only from a charged miss or caller), a leaf = 1 + its items' words; branch nodes uncharged (one per miss).
   Alt: charge every probe + node (reborrows 4n / n 4.49 > 4.4: log-depth inserts into growing permit sets).
+- D155 (sp3, builder call): liveness = per-symbol backward search over blocks from uses to defs, plus D175's loop
+  shortcut (a head reached live with no def in its loop -> whole loop one interval, inner blocks not visited), not
+  the literal Brandner two-pass (its head live-in sets are per loop x symbol: chain quadratic). Point order = forest
+  layout (each loop contiguous), point entry+1+i = after instruction i (the a3 record semantics). Versions: whole-
+  symbol defs only (Kill, arm bindings); D173 partial / move / may-defs land in sp5. Deaths per target block of a
+  branching block's edge, plus per-loop `full` lists (symbols live through the loop) named by the loop's exits, so a
+  loop with k exits and m such symbols is k + m entries; prune walks a block's rows + `touched` (reads / stores since
+  the last prune) and filters by `live`. Dominators: one RPO pass over earlier preds (reducible) with Myers jump
+  pointers for the LCA (walk-up was n x n on n returns / breaks; binary lifting cost log n units per block). Liveness
+  charges its passes / tables (`liveness-work units`); retain / store now charge one unit per reference (a chain
+  copies n references per store, unmetered before: cubic CPU under quadratic units once a3's charges were gone).
 
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
@@ -273,3 +284,72 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   (25.66 -> 26.37) and breaks +32 % (11.46 -> 15.14), both sp3 targets (their loop re-runs grow with the fact sets
   the pools now meter per leaf); linear shapes' constant up 1.2-1.6x (pool leaves + misses on the meter), all far
   under 7 u/B; sp7 recalibrates. indirect / reborrows were linear on base: no-regression guards.
+
+### sp3 (branch `r4ap-3-liveness`; d9c1422 sparse liveness + diff hook, befd1ec prune on deaths)
+- Code: `src/borrow_ssa.hpp/.cpp` (new): loop forest (union-find, heads by decreasing index, `preds[0]` = entry
+  edge, entry absorbed -> irreducible ICE), forest layout (loops contiguous), points, record maps (last write per
+  AST node, block-index order, instructions reversed = a3 record order), per-symbol liveness search + loop shortcut
+  -> merged intervals, death rows per target block + per-loop `full` lists / exit rows, dominators (RPO + jump
+  pointers), pruned phis (IDF where live-in), dom-tree renaming (def-use), `check()` (deaths complete per edge, use /
+  phi-operand dominance, phis only where live). Everything iterative, CSR by counting placement, charged.
+  `borrowing.cpp`: `compute_liveness` builds `borrow_cfg::Graph` + `Liveness`; prune walks `for_each_death(point)` +
+  `State::touched` (place_paths reads, store / field-write holders; joined by unite, ignored by `==`), `none` point =
+  old every-holder rule; CLOSE_CHECK adds `check()` + a dead-holder scan. a3 worklist (`borrow_cfg` liveness /
+  transfer) + `Expr::live_after` / `Stmt::live_before|after` / `MatchArm::live_before` deleted. D155 above.
+- Checks: hook (`CRUX_INTERNAL_LIVENESS_DIFF=1`, commit 1) full Win ctest 0 E9000 (only hook failure: conformance
+  `many_returns` E0002 from the n x n walk-up dominators under the hook's charge -> jump pointers); model slow under
+  the hook pass, baseline exact. borrow_diff vs base: fast 2167 bodies, slow 127376: hard 0, soft 2 (E0002 message
+  units: loan-chain 5200007 -> 5200052, live-borrowers 5201504 -> 5200003). `test_liveness_work_linear` chain
+  transfers <= 3 x size (base 21174 > 2772: RED). `test_borrower_scans_linear` + live_borrowers (sp1 base 437500 at
+  250; now 999 / 3999 at 250 / 1000). Perf gate: only `borrow_work`, 141483 -> 377764 (cold), 141489 -> 377776
+  (one-body), Windows re-recorded (Linux at the next G4 run). gen 10k: liveness = 62 % of borrow units (3.8 / IR
+  instruction; per-point death rows were 5.8 -> per block).
+- Review round 1 (prune equivalence; the hook above compares live sets only, borrow_diff missed both): two
+  false rejects vs base, both "holder kept too long". (1) `if let` body: the forward graph emits no Enter for
+  the body block, but a3 keys the then-edge deaths (and a `break`'s loop-exit lists) to Before(body):
+  `branch_if` now prunes there after the payload store (one charge, like an Enter). (2) right operand of `&&` /
+  `||` / `??`: no block in the a3 graph, so no edge-death row at the join; `unite` restores the left state's
+  holders the operand's prune had dropped. `prune_log` records the drops during the operand, they join the
+  state's `touched`, the prune after the operator re-checks them (live check, so only the dead go).
+  Regression: `test_if_let_edge_deaths`, `test_short_circuit_deaths` (accept, plain + CLOSE_CHECK) and both
+  lists in `test_close_shortcut_holds`; all RED on cc9a6fb (E0202, E9000 "prune kept a dead holder").
+  Evidence with CRUX_INTERNAL_CLOSE_CHECK=1 on the fixed tip: full Win ctest 0 "prune kept a dead holder" / liveness
+  E9000 (borrow-model fast + slow pass baseline exact, borrow-harness, lsp, loop-rounds pass); conformance run
+  test by test 228 tests, 0 E9000 (fails only: `test_borrow_scaling` depth and `test_borrow_work_budget` loan chain
+  CPU, both hook cost, plus `test_package_integrity` 94972 != 94940, fails without the hook too: a package byte-size
+  manifest, no borrow code involved); borrow_diff base vs tip (candidate env CLOSE_CHECK=1) fast 2167 bodies, slow
+  127376: hard 0, soft 3 (E0002 message units), no exit outside {0, 1}. Dynamic only: a prune point missing from
+  the forward pass shows as a kept dead holder under the hook, not statically.
+- Meter hole found: store / retain visit every reference of a value, uncharged. a3's liveness units had hidden it;
+  without them the loan chain was cubic CPU under quadratic units (240 links: 1.0M units, 10 s Debug, accepted;
+  400: 40 s). Now one unit per reference: 240 links 10.5M lifted, refused at the default in ~3 s. Budget fixtures
+  re-sized (comments say why): loan chain 160 -> 240, nested loops 240 -> 480 levels (~7 s Debug to refuse: its
+  forward units cost ~2 us Debug each, sp7 recalibrates), floor fixtures nested borrows 260 / 240 -> live borrowers
+  820 / 720 (nested borrows 300 now 196K units).
+- Bench (sp3, units; base table in sp1):
+
+| shape | n | units n / 2n / 4n / 8n | u/B n / 2n / 4n / 8n | 4n/n |
+|---|---|---|---|---|
+| whiles | 2 | 204 / 340 / 612 / 1156 | 0.35 / 0.55 / 0.91 / 1.50 | 3.00 |
+| seqloops | 50 | 5898 / 11748 / 23448 / 46848 | 2.77 / 2.78 / 2.72 / 2.69 | 3.98 |
+| discards | 3 | 138 / 189 / 291 / 495 | 0.23 / 0.29 / 0.39 / 0.55 | 2.11 |
+| widematch | 200 | 10881 / 21681 / 43281 / 86481 | 1.96 / 1.91 / 1.89 / 1.80 | 3.98 |
+| borrowers | 200 | 15665 / 31265 / 62465 / 124865 | 2.47 / 2.45 / 2.44 / 2.41 | 3.99 |
+| partialmoves | 200 | 13262 / 26462 / 52862 / 105662 | 0.76 / 0.74 / 0.74 / 0.71 | 3.99 |
+| nloops2 | 15 | 2810 / 6298 / 15345 / 41630 | 2.77 / 3.09 / 3.76 / 5.04 | 5.46 |
+| nloops3 | 15 | 11315 / 34451 / 116524 / 423800 | 14.75 / 23.89 / 41.73 / 76.29 | 10.30 |
+| chain | 15 | 9830 / 42422 / 230342 / 1475861 | 17.58 / 42.68 / 123.57 / 402.47 | 23.43 |
+| depth | 15 | 3201 / 6535 / 13908 / 31414 | 4.92 / 5.49 / 6.13 / 7.09 | 4.34 |
+| breaks | 15 | 3384 / 8959 / 26987 / 90279 | 4.12 / 5.65 / 8.66 / 14.52 | 7.97 |
+| indirect | 50 | 4044 / 8044 / 16044 / 32044 | 1.56 / 1.55 / 1.49 / 1.46 | 3.97 |
+| reborrows | 50 | 2211 / 4394 / 8810 / 17742 | 1.39 / 1.40 / 1.37 / 1.36 | 3.98 |
+| defers | 50 | 1494 / 2894 / 5694 / 11294 | 1.71 / 1.73 / 1.74 / 1.74 | 3.81 |
+
+- Findings: prune is linear (death lists): nloops2 107484 -> 15345 at 60, breaks 47164 -> 26987, chain 758305 ->
+  230342, nloops3 232277 -> 116524. Not linear yet, gate moved (Risks: "gate moves to the next step, never
+  loosened") to sp6 with D143-style pins 1.5 x sp3 u/B: nloops2 (`active` visits every live holder per access, n x n
+  with n nested holders), breaks (n exits each clear n dead holders and join them: dense per-block state), depth slow
+  tier (r holds one reference per level's loan; the new per-reference charge meters that n x n work, Debug wall
+  120 / 240 / 480 = 0.06 / 0.15 / 0.40 s; fast tier 15 -> 60 still passes, 4.34). Linear shapes' constant up 2-3x
+  (liveness tables + per-reference charges), all <= 2.8 u/B. Under CLOSE_CHECK the units include hook work (depth
+  scaling fails there: test hook only, no gate runs it).

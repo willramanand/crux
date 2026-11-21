@@ -16,9 +16,9 @@ Roadmap: `ROADMAP.md`. Spec gaps: `docs/Crux_Arrays_Text_Amendment.md`. Std bar:
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G1 Rhift, 3 lanes, order = ROADMAP "Order" block.
-**NEXT A:** R4a+ sp3 loop forest + versions + liveness (borrow-sparse.md ## Steps sp3). sp2 done (branch `r4ap-2-intern`,
-  Notes `### sp2`; Linux perf-gate `borrow_work` re-record due at next G4); base build `C:\repos\tmp\r4ap\base\` kept to sp8.
-  User review: D151 (borrow libFuzzer run count), D152 (TSan CPU factor), D153, D154.
+**NEXT A:** R4a+ sp4 seam (borrow-sparse.md `## Steps` sp4). sp3 done (branch `r4ap-3-liveness`, Notes `### sp3`;
+  Linux perf-gate `borrow_work` re-record due at next G4); base build `C:\repos\tmp\r4ap\base\` kept to sp8.
+  User review: D151, D152, D153, D154, D155 (nloops2 / breaks / slow depth gates moved to sp6, fixtures re-sized).
 **NEXT B:** R3c step 5 (editor-tooling-r3.md `## Steps: R3c` step 5, semantic tokens + inlay hints D221)
   R3c.1-4 done (Notes `### R3c.1`-`.4`). R3b sign-off pending (ROADMAP R3b checklist, Zed + VS Code). User review:
   D227-D236, D237 (hover `::` vs diag `lib.Point`), D238, D239-D244 (worker, root recheck), D245-D249 (workspace refs), D250 (rename).
