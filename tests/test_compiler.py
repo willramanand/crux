@@ -2479,9 +2479,10 @@ class CompilerTests(unittest.TestCase):
     def test_forward_work_site_split(self):
         # sp7 per-site meter: the forward-work line splits `units` by charging site; the split
         # sums to the total (the budget and perf-gate counter are unchanged) and a loop with a
-        # borrow per level charges every site class but region (nloops2); chain's loop makes no
+        # borrow per level charges every site class, region included (nloops2: 424..3145 at
+        # 15..120); chain's loop makes no
         # conflict query (interval 0) but walks regions.
-        for name,live in (("nloops2",4),("chain",3)):
+        for name,live in (("nloops2",5),("chain",3)):
             text=shapes.scaling_probes(8)[name].replace("fn f(","fn g(").replace("fn main() {}","")
             work=self.forward_work(text,f"sites_{name}")
             sites=[work[f"site_{s}"] for s in ("other","version","edge","interval","region")]

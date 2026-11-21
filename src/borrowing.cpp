@@ -182,7 +182,8 @@ struct SiteScope {
     SiteScope& operator=(const SiteScope&) = delete;
 };
 void charge(uint64_t units) {
-    site_units()[static_cast<size_t>(current_site())] += units;
+    auto& site = site_units()[static_cast<size_t>(current_site())];
+    site = units > UINT64_MAX - site ? UINT64_MAX : site + units;
     auto& total = borrow_work();
     total = units > UINT64_MAX - total ? UINT64_MAX : total + units;
     if (total > borrow_budget()) {
@@ -5107,8 +5108,11 @@ class BorrowChecker {
                     }
                 }
             }
-            if (entry[at] && (SiteScope(Site::edge), *entry[at] == *joined)) {
-                continue;
+            if (entry[at]) {
+                const SiteScope edge_scope(Site::edge);
+                if (*entry[at] == *joined) {
+                    continue;
+                }
             }
             entry[at] = std::move(joined);
             ++forward_runs;
