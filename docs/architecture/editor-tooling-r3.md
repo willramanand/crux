@@ -326,6 +326,16 @@ ROADMAP.md `## R3` (user bar 2026-11-18: rust-analyzer / clangd class; E2 + E3 i
      nothing. Settings `crux.inlayHints.{bindingTypes,parameterNames,borrowSources}` (flat, nested under `crux`, or
      bare `inlayHints`), from initializationOptions + didChangeConfiguration; a change sends
      `workspace/inlayHint/refresh` when the client supports it. > 5000 hints -> cut + showMessage.
+253. D253 (R3c.6 slice 1): code actions = `quickfix` kind only, one WorkspaceEdit (versioned `documentChanges`) each.
+     E0310 arms: statement match -> `.v => {}`; value match -> copies the first binding-free arm's expression
+     (none -> no action); payload fields not listed; result (`ok`/`err`) matches and matches with `_` get none.
+     E0100 import: workspace-index pub top-level symbols named as the unknown name, other modules only, path =
+     `display_name(module)` under the document's spellings, another package's entry module -> package name alone
+     (`shared::answer`); labels with `#`/`@` skipped; <= 20 candidates; `isPreferred` only when one. Inserted after
+     the last import line, else after the `module` line. E0104 -> `var` only for a `let` statement binding (not
+     `if let`/`while let`, params). E0111 -> `pub ` at the declaration line's first non-blank, only inside the
+     roots / open docs (rename's `editable`). E0204 `from NAME`, auto-import completion items, callHierarchy =
+     slice 2.
 ## Steps: R3b (diagnostics, R1c, CRLF, E2)
 1. [x] [O] Phase-fn split (commit a: no behavior change, ir_snapshot + full Debug identical) -> per-declaration
    recovery, poison, collector, cap, capability key (commit b). Check: multi-error fixtures for each phase (declare,
@@ -713,3 +723,14 @@ re-pinned after any grammar commit is rewritten.
 - Tests (fast mode): golden hint list (all three kinds, receiver skip, same-name skip, nested calls) + range +
   invalid range; settings round-trip (package.json declares the keys; init nested, didChangeConfiguration flat +
   nested, unnamed switches kept).
+### R3c.6 slice 1 code actions (D215, D253)
+- `src/lsp/features_actions.cpp` (new): `code_actions` walks the document's own `source.diagnostics` in the
+  range (client `context.diagnostics` ignored); E0310 finds the `Match` expr by diagnostic span (body walk),
+  enum from `program.enumerations`; E0100 reads `current_workspace()` symbols; E0104 `resolve_at` -> Local
+  declaration -> preceding `let`; E0111 parses the raw message (internal module name) -> unit decl span.
+- `WorkspaceIndex::Symbol` + `module` (internal), `public_symbol`, `package_entry`; `WorkspacePackage::entry` /
+  `Root::entry` keep the package's real entry (the plan enters at the synthetic one). `server.cpp` capability
+  `codeActionProvider {codeActionKinds:[quickfix]}` + table row (`ParamShape::Range`).
+- Tests (fast mode): `test_code_action_fills_match_arms` (statement + value), `_let_to_var`,
+  `_imports_pub_symbol_and_makes_pub` (cross-package import, E0111 in another open file); each applied edit
+  re-checks clean.

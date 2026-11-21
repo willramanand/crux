@@ -51,3 +51,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] borrow | sp5 crosscheck not run on full ctest / borrow_diff slow corpora / model slow (fast only) | tests/borrow_diff.py --tier slow --candidate-env CRUX_INTERNAL_SPARSE_CROSSCHECK=1 | R4a+ sp5
 - [ ] borrow | sp5 libFuzzer borrow stage with the crosscheck (a8 run count) not run | tests/fuzz_frontend.cpp stage 3 | R4a+ sp5
 - [ ] borrow | sp5 crosscheck never shown to fire (no mutation proof that a missed def -> E9000) | src/borrow_sparse.hpp Shadow::check | R4a+ sp5
+- [ ] lsp | code actions: E0310 arms omit payload fields (result-bearing payload -> E0301 after apply); value-match arm copies another arm's expression; no arms for `ok`/`err` matches | src/lsp/features_actions.cpp E0310 | R3c.6
+- [ ] lsp | code actions: E0100 import path from `display_name` + package entry heuristic; not checked that the doc's package depends on the candidate's package; import line placement is textual | src/lsp/features_actions.cpp E0100 | R3c.6
+- [ ] lsp | code actions: E0111 parses checker message text (`'NAME' is private to module M`); methods / fields / enum payload privacy get no action; `pub ` inserted at line start (attribute on same line -> wrong spot) | src/lsp/features_actions.cpp E0111 | R3c.6
+- [ ] lsp | code actions: no tests for refusal outside roots, multibyte positions, range filtering, 20-candidate cap | tests/test_lsp.py code_action | R3c.6
