@@ -145,6 +145,30 @@ def check_pdb(cruxc: str, llvm_bin: Path, work: Path) -> int:
     return failures
 
 
+def check_names(cruxc: str, llvm_bin: Path, work: Path) -> int:
+    # D501: a nested optional is `Optional<Optional<i32>>`, never the mixed `Optional<i32?>`.
+    root = work / "names"
+    shutil.rmtree(root, ignore_errors=True)
+    root.mkdir(parents=True)
+    exe = root / f"nested{EXE}"
+    build(cruxc, HERE / "debugger" / "nested.cx", exe, root / "cache", "--debug=full")
+    if os.name == "nt":
+        tool, args, target = llvm_bin / f"llvm-pdbutil{EXE}", ["dump", "-types"], exe.with_suffix(".pdb")
+    else:
+        tool, args, target = llvm_bin / "llvm-dwarfdump", ["--debug-info"], exe
+        if not tool.exists():
+            tool = llvm_bin / "llvm-dwarfdump-23"
+    text = subprocess.run([str(tool), *args, str(target)], capture_output=True, text=True, check=True).stdout
+    failures = 0
+    if "Optional<Optional<i32>>" not in text:
+        failures += fail("names: no Optional<Optional<i32>> type")
+    if "Optional<i32?>" in text:
+        failures += fail("names: mixed Optional<i32?> name")
+    if not failures:
+        print("names: nested optional named Optional<Optional<i32>>")
+    return failures
+
+
 def check_corpus(cruxc: str, work: Path) -> int:
     # Every examples/*.cx at --debug=lines, O0 + O2, with the sink check on: the driver's LLVM
     # verifier (debug info included) must accept each module, and the stripped module must still
@@ -520,6 +544,8 @@ def main() -> int:
         return check_remap(cruxc, work)
     if mode == "corpus":
         return check_corpus(cruxc, work)
+    if mode == "names":
+        return check_names(cruxc, llvm_bin, work)
     if mode == "pdb":
         return check_pdb(cruxc, llvm_bin, work)
     if mode == "lldb-vars":

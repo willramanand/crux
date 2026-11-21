@@ -127,7 +127,18 @@ std::shared_ptr<const DebugType> Backend::debug_type(const Type& type) {
         made->kind = DebugType::Struct;
         // D501: named `Optional<T>` (not `T?`) so one natvis wildcard entry and the lldb / gdb
         // name regexes match every optional, like `Result<T, E>` / `Slice<T>`.
-        made->name = "Optional<" + display_type(*type.element) + ">";
+        // A nested optional names the inner one the same way: `Optional<Optional<i32>>`.
+        const Type* innermost = type.element.get();
+        size_t depth = 1;
+        while (innermost->form == Type::Optional) {
+            ++depth;
+            innermost = innermost->element.get();
+        }
+        made->name.clear();
+        for (size_t i = 0; i < depth; ++i) {
+            made->name += "Optional<";
+        }
+        made->name += display_type(*innermost) + std::string(depth, '>');
         made->members.push_back(
             {"tag", 0, tag("crux.optional.tag", "OptionalTag", 8, {{"none", 0}, {"some", 1}})});
         const auto element = storage_layout(program, *type.element);

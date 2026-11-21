@@ -1,0 +1,10 @@
+module nested;
+
+// An optional of an optional (through an alias: `i32??` is forbidden syntax).
+type Maybe = i32?;
+
+fn main(): i32 {
+    let inner: Maybe = 4;
+    let twice: Maybe? = inner;
+    return 0;
+}
