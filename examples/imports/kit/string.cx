@@ -1,13 +1,13 @@
-/// Import fixture standing in for `std::string` (scalar-backed; not a string implementation).
-module std::string;
+/// Local import fixture (scalar-backed; not a string implementation). `std` is reserved for the shipped std.
+module kit::string;
 
-/// A string reduced to its length, so import examples have a `std` type to name.
+/// A string reduced to its length, so import examples have a library type to name.
 ///
 /// @example run expect-exit=3
 /// ```crux
 /// module demo;
 ///
-/// import std::string::String;
+/// import kit::string::String;
 ///
 /// fn main(): i32 {
 ///     let label = String { length: 3 };

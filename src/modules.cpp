@@ -102,10 +102,22 @@ class Loader {
         result.allowed_root = result.package_entry
                                   ? source_plan->packages.at(result.package_id).root
                                   : result.module_root;
-        // D549: a `std.*` module missing from the local root comes from the shipped stdlib/.
+        // D549 (lead override) + D554: `std` is a reserved root. A `std.*` module always comes from
+        // the shipped stdlib/; a local file at that path would shadow it (supply-chain confusion),
+        // so it is E0116 instead of a silent override. Inside stdlib/ the two paths coincide.
+        if (!result.package_entry && (name == "std" || name.starts_with("std."))) {
+            const bool inside_std = !std_root().empty() && within_root(result.path, std_root());
+            if (!inside_std && (probe(unit, import, result.path) ||
+                                probe(unit, import, counterpart(result.path)))) {
+                unit.source->fail("E0116",
+                                  "local module '" + import_spelling(import.path) +
+                                      "' is under the reserved root 'std'; the shipped std cannot "
+                                      "be shadowed - rename the local module",
+                                  import.span);
+            }
+        }
         if (!result.package_entry && (name == "std" || name.starts_with("std.")) &&
-            !std_root().empty() && !names.contains(result.key) &&
-            !probe(unit, import, result.path) && !probe(unit, import, counterpart(result.path))) {
+            !std_root().empty()) {
             auto relative = name;
             std::replace(relative.begin(), relative.end(), '.', '/');
             result.module_root = result.allowed_root = std_root();

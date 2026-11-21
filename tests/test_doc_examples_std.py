@@ -3,7 +3,7 @@
 `cruxc doc` checks every doc comment of the std tree (missing docs / unknown tags are errors in std, D331)
 and writes the JSON; the `@example` blocks of the `std` / `std::*` modules then run through
 `test_manual.py --doc-json` with the std tree as module root, so examples can import std.
-The std tree today = the `examples/imports` fixture (ROADMAP R2 adds `stdlib/`; point ENTRY there then).
+The std tree = the shipped `stdlib/`; ENTRY = a generated module importing every std module (D554).
 Usage: test_doc_examples_std.py CRUXC WORK_DIR
 """
 from __future__ import annotations
@@ -18,8 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 import test_manual as manual  # noqa: E402
 
-STD_ROOT = ROOT / "examples" / "imports"
-ENTRY = STD_ROOT / "main.cx"
+STD_ROOT = ROOT / "stdlib"
 
 
 def main(argv: list[str]) -> int:
@@ -30,7 +29,12 @@ def main(argv: list[str]) -> int:
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     full = work / "doc.json"
-    result = subprocess.run([cruxc, "doc", str(ENTRY), "--format", "json", "--out", str(full),
+    modules = sorted("::".join(p.relative_to(STD_ROOT).with_suffix("").parts)
+                     for p in (STD_ROOT / "std").rglob("*.cx"))
+    entry = work / "main.cx"
+    entry.write_text("module doc_entry;\n" + "".join(f"import {m};\n" for m in modules)
+                     + "fn main() {}\n", encoding="utf-8")
+    result = subprocess.run([cruxc, "doc", str(entry), "--format", "json", "--out", str(full),
                              "--std-root", str(STD_ROOT / "std")],
                             capture_output=True, text=True, timeout=120)
     if result.returncode != 0:

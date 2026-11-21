@@ -1,7 +1,7 @@
 module imports_demo;
 
-import std::collection::Array;
-import std::string::String;
+import kit::collection::Array;
+import kit::string::String;
 import graphics::Array as GraphicsArray;
 
 fn inspect(cpu: &Array, gpu: &GraphicsArray, label: &String): i32 {

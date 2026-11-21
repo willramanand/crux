@@ -3,7 +3,7 @@
 Drives `crux lsp --stdio` over real pipes on three cases and writes one JSON file:
   10k / 100k  scripts/gen_project.py --seed 1 projects; the active document is the mid-DAG module
               (import height = max height // 2, lowest unit index), opened inside its package.
-  std         examples/imports/main.cx (imports examples/imports/std/*.cx).
+  std         examples/imports/main.cx (imports examples/imports/kit/*.cx).
 
 Per case (wall ms, measured at the client, request -> response):
   cold_first_diagnostics  spawn + initialize + didOpen -> first publishDiagnostics (--starts runs)
@@ -207,7 +207,7 @@ def std_case(work):
     del work
     root = ROOT / "examples" / "imports"
     return {"case": "std", "root": root, "active": root / "main.cx", "files": len(list(root.rglob("*.cx"))),
-            "spare_import": "import std::collection;", "imported": root / "graphics.cx"}
+            "spare_import": "import kit::collection;", "imported": root / "graphics.cx"}
 
 
 # ----- client -----

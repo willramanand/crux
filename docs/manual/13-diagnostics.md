@@ -113,6 +113,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0113` | dependency alias conflicts with a local module | [10](10-modules.md) |
 | `E0114` | module resolves outside the declared module root | [10](10-modules.md) |
 | `E0115` | both legacy `.crn` and `.cx` sources exist for one module | [10](10-modules.md) |
+| `E0116` | local module under the reserved root `std` | [10](10-modules.md) |
 | `E0120` | unknown `@target` predicate | [12](12-targets.md) |
 | `E0121` | invalid `@target` value | [12](12-targets.md) |
 | `E0122` | `@target` on an unsupported place, or a non-literal argument | [12](12-targets.md) |

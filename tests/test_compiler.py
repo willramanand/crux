@@ -3434,10 +3434,10 @@ fn main():i32{
         self.assertEqual(self.invoke("build", clean, "--doc-check").returncode, 1)
         # std modules: W0700 / W0707 are errors E0700 / E0707 (D331); a non-std module keeps W.
         std = self.module_fixture({
-            "main.cx": "module app;\nimport std::s::T;\nimport other::U;\nfn main() {}\n",
-            "std/s.cx": "module std::s;\npub struct T {\n/// X.\npub x: i32;\n}\n/// F.\n/// @bogus z\npub fn f() {}\n",
+            "main.cx": "module app;\nimport lib::s::T;\nimport other::U;\nfn main() {}\n",
+            "lib/s.cx": "module lib::s;\npub struct T {\n/// X.\npub x: i32;\n}\n/// F.\n/// @bogus z\npub fn f() {}\n",
             "other.cx": "module other;\npub struct U {}\n"})
-        std_root = str(Path(std).parent / "std")
+        std_root = str(Path(std).parent / "lib")
         result = self.invoke("check", std, "--format", "json", "--doc-check", "--std-root", std_root)
         data = self.envelope(result)
         found = sorted((d["code"], d["severity"]) for d in data["diagnostics"])
@@ -4517,9 +4517,9 @@ fn main():i32{
                   'fn secret():i32{return 7;} struct Hidden{pub n:i32;} '
                   'pub fn Hidden.create():Hidden{return {n:0};} pub fn hidden():Hidden{return Hidden.create();}')
         source=self.module_fixture({
-            'main.cx':'module app::tools; import graphics; import std::numeric as n; fn main():i32{var t:graphics::Texture=graphics::Texture.create(20);t.resize(n::value()+std::numeric::value());return t.width;}',
+            'main.cx':'module app::tools; import graphics; import kit::numeric as n; fn main():i32{var t:graphics::Texture=graphics::Texture.create(20);t.resize(n::value()+kit::numeric::value());return t.width;}',
             'graphics.cx':graphics,
-            'std/numeric.cx':'module std::numeric; fn private_value():i32{return 21;} pub fn value():i32{return std::numeric::private_value();}'})
+            'kit/numeric.cx':'module kit::numeric; fn private_value():i32{return 21;} pub fn value():i32{return kit::numeric::private_value();}'})
         for mode in ([],['--release']):
             output=source.parent/('namespaces.exe' if os.name=='nt' else 'namespaces')
             self.envelope(self.invoke('build',source,'-o',output,'--format','json',*mode))
@@ -5556,22 +5556,22 @@ fn main():i32{
     def test_explicit_symbol_imports_and_aliases(self):
         self.import_program({
             'main.cx':'''module app;
-                import std::collection::Array;
-                import std::string::String;
+                import kit::collection::Array;
+                import kit::string::String;
                 import graphics::Array as GraphicsArray;
                 import math::twice as double;
                 import math::bias;
-                import std::collection as collections;
+                import kit::collection as collections;
                 fn inspect(cpu:&Array,gpu:&GraphicsArray,label:&String):i32{
                     return double(cpu.count)+gpu.count+label.length+bias;
                 }
                 fn main():i32{
-                    let cpu:collections::Array=std::collection::Array{count:10};
+                    let cpu:collections::Array=kit::collection::Array{count:10};
                     let gpu=GraphicsArray{count:10}; let label=String{length:10};
                     return inspect(&cpu,&gpu,&label);
                 }''',
-            'std/collection.cx':'module std::collection; pub struct Array{pub count:i32;}',
-            'std/string.cx':'module std::string; pub struct String{pub length:i32;}',
+            'kit/collection.cx':'module kit::collection; pub struct Array{pub count:i32;}',
+            'kit/string.cx':'module kit::string; pub struct String{pub length:i32;}',
             'graphics.cx':'module graphics; pub struct Array{pub count:i32;}',
             'math.cx':'module math; pub const bias:i32=2; pub fn twice(x:i32):i32{return x*2;}'})
 
@@ -5592,21 +5592,30 @@ fn main():i32{
 
     def test_std_public_root_fixture_layers(self):
         self.import_program({'main.cx':'''module app;
-            import std::collection::Map; import std::collection::Set;
-            import std::string::StringView; import std::memory::Allocator;
-            import std::option; import std::result;
+            import kit::collection::Map; import kit::collection::Set;
+            import kit::string::StringView; import kit::memory::Allocator;
+            import kit::option; import kit::result;
             fn main():i32{let map=Map{n:10};let set=Set{n:10};
                 let view=StringView{n:10};let allocator=Allocator{n:10};
                 return map.n+set.n+view.n+allocator.n+option::one()+result::one();}''',
-            'std/collection.cx':'module std::collection; pub struct Map{pub n:i32;} pub struct Set{pub n:i32;}',
-            'std/string.cx':'module std::string; pub struct StringView{pub n:i32;}',
-            'std/memory.cx':'module std::memory; pub struct Allocator{pub n:i32;}',
-            'std/option.cx':'module std::option; pub fn one():i32{return 1;}',
-            'std/result.cx':'module std::result; pub fn one():i32{return 1;}'})
-        # No allocating or OS fixture is available or required by this graph.
-        source=self.module_fixture({'main.cx':'module app; import std::option::one; import std::result as results; fn main():i32{return one()+results::one();}',
-            'std/option.cx':'module std::option; pub fn one():i32{return 1;}',
-            'std/result.cx':'module std::result; pub fn one():i32{return 1;}'})
+            'kit/collection.cx':'module kit::collection; pub struct Map{pub n:i32;} pub struct Set{pub n:i32;}',
+            'kit/string.cx':'module kit::string; pub struct StringView{pub n:i32;}',
+            'kit/memory.cx':'module kit::memory; pub struct Allocator{pub n:i32;}',
+            'kit/option.cx':'module kit::option; pub fn one():i32{return 1;}',
+            'kit/result.cx':'module kit::result; pub fn one():i32{return 1;}'})
+
+    def test_std_root_reserved(self):
+        # D554 (D549 lead override): a local module under `std` never shadows the shipped std.
+        for module in ('std/option.cx', 'std/string/utf8.cx'):
+            logical = module[:-3].replace('/', '::')
+            source=self.module_fixture({'main.cx':'module app; import '+logical+'; fn main(){}',
+                module:'module '+logical+'; pub fn one():i32{return 1;}'})
+            data=self.envelope(self.invoke('check',source,'--format','json'))
+            self.assertEqual([d['code'] for d in data['diagnostics']],['E0116'],data)
+            self.assertIn("reserved root 'std'",data['diagnostics'][0]['message'])
+        # The shipped std still resolves when no local `std/` file exists.
+        source=self.module_fixture({'main.cx':'module app; import std::string::utf8; '
+            'fn main():i32{let b:u8[2]=[104,105]; if (utf8::validate(b.slice(0,2))) {return 0;} return 1;}'})
         data=self.envelope(self.invoke('check',source,'--format','json'))
         self.assertEqual(data['status'],'success',data)
 

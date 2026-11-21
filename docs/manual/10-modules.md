@@ -114,7 +114,8 @@ fn main(): i32 {
 ```
 
 Related module errors: `E0113` (a dependency alias clashes with a local module), `E0114` (a module resolves
-outside the declared root), `E0115` (both a legacy `.crn` and a `.cx` file exist for one module). The full
+outside the declared root), `E0115` (both a legacy `.crn` and a `.cx` file exist for one module), `E0116` (a local module under the
+reserved root `std`: `std::...` always names the shipped standard library). The full
 list is in chapter 13.
 
 ## Packages
@@ -150,5 +151,5 @@ The block above is not run here because it needs the second package: the full ex
 local `path` dependencies exist today; `crux fetch` writes `crux.lock` and `--locked` refuses to change it.
 
 Not yet: re-exports (an imported name is never visible to the importer's importers), glob imports, import
-cycles (`E0901`: two modules cannot import each other) and a standard library tree. `std::...` paths resolve
-like any other module below the root today (`examples/imports/`).
+cycles (`E0901`: two modules cannot import each other). `std::...` paths always resolve to the shipped
+standard library; a local `std/` tree is `E0116` (`examples/imports/` uses a local `kit/` tree).
