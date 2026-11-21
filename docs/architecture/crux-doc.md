@@ -1,0 +1,148 @@
+# `crux doc` (M)
+
+API docs from `///` comments: checked by the compiler, one JSON model, rendered to an offline HTML site and fed to
+the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Calls D307+ (lane C).
+
+## Problem
+
+- Spec §2 (`docs/Crux_Language_Spec_v0.md:47`) defines `///` doc comments; nothing reads them except the LSP.
+- Facts (src): lexer keeps comments only as `Trivia::LineComment` spans when the caller asks (`src/crux.hpp:267`,
+  `lex(source, &trivia)`, `src/parser.cpp:58`); AST has no doc field. `src/lsp/docs.cpp` (`Docs`, D208) re-scans
+  the raw text for `///` lines above a declaration's line, raw Markdown, cut at `max_completion_doc_bytes`; used
+  by hover (`features_navigation.cpp:93`), completion (`features_completion.cpp:387`), signatureHelp
+  (`features_signature.cpp:221`, R3c.7). No tags, no checks, no links, no site.
+- Users (C/C++/Rust/Java/C#) expect Javadoc / C# XML-doc depth: per-param text, error cases, examples that
+  cannot rot, cross-links that break the build when wrong.
+
+## Approach
+
+### Source
+
+- Doc block = consecutive `///` lines directly above an item (fn, method, struct, field, enum, variant,
+  interface, type alias, const, module decl). `/// ` prefix strip = one space (same as `Docs`). Module docs =
+  `///` block above `module x;` (D307). A `///` block not followed by an item = warning `W0701`.
+- Body = Markdown, the `scripts/build_manual.py` subset (paragraphs, headings, lists, tables, fences, `code`,
+  `**`/`*`, links). Raw HTML / images = warning in user code, error in std (same rules as the manual).
+- First sentence (to first `.` + space / blank line) = summary line for tables, completion, search.
+
+### Tags (block tags start a line, after the body)
+
+| Tag | Form | Check |
+|---|---|---|
+| `@param name text` | one per parameter (not `self`) | name exists; each param documented once; order free |
+| `@returns text` | non-unit return | error on unit return (`W0703`) |
+| `@fails Variant text` | one per error case of `fails E` (spec §8) | `Variant` is a variant of `E`; listed variants unknown = error; undocumented variants = warning |
+| `@panics text` | free text, optional category (`integer overflow`) | none (no effect system) |
+| `@example [attrs]` + fence | ` ```crux ` block, manual fence attrs (D301) | doc-tested (below) |
+| `@see path::Item` / URL | link target | resolved like `{@link}` |
+| `@since 0.4` | version string | dotted version |
+| `@deprecated text` | reason / replacement | item shows struck-through; uses warn `W0710` (D311) |
+
+- Inline `{@link path::Item}` / `{@link path::Item label}`: resolved by the compiler in the item's module scope
+  (imports + `::` paths, members as `Type.member`). Broken link = error `E0705` (all code, D308).
+- Unknown tag = warning (error in std). Tag text continues on following `///` lines until the next tag.
+- Diagnostics: new `W07xx` / `E07xx` block in the error index; manual ch. 13 index + drift test updated.
+
+### Checks
+
+- Tag / param names vs signature (above). Missing docs on `pub` items = warning `W0700`; in `std` (and with
+  `--deny-missing-docs`) = error. Private items: no missing-doc warning, tags still checked.
+- Run in `cruxc check` only when asked (`--doc-check`) so plain builds stay fast (fast-builds goal); `crux doc`
+  always checks; std ctest runs `--doc-check` (D309).
+
+### Model + JSON (one source of truth)
+
+- `src/doc/` builds a `DocModel` after resolution: per module: items, kind, full signature with type references
+  (resolved ids), visibility, `@target` predicate (`TargetPredicate`, `src/crux.hpp:263`), source file + line,
+  summary, body Markdown, tags, resolved links.
+- `cruxc doc --format json [--out FILE]` writes `schema_version "1.0"` (same versioning rule as diagnostics
+  JSON, `src/source.cpp`): `{schema_version, package:{name, version}, modules:[{path, doc, items:[...]}],
+  index:[{path, kind, summary}]}`. Item ids = canonical path (`std::io::print`, `Vec.push`). Additive changes
+  bump minor; removals bump major.
+- LSP: `Docs` keeps working on raw text (open buffers, unsaved edits) but formats through the same
+  `src/doc/` parser (tags -> Markdown sections "Parameters / Returns / Fails / Panics / Example"), so hover,
+  completion and signatureHelp (`activeParameter` -> that param's `@param` text) match the site. Dependency
+  docs (std) load from the JSON of the built package when present (D310).
+
+### HTML site
+
+- `crux doc [--out DIR] [--open]` (project tool) = build project, `cruxc doc --format json`, render. Default out
+  `build/doc/`. Offline, no JS framework, no CDN; one inline stylesheet (light/dark like the manual site).
+- Pages: `index.html` overview (package doc + module list) -> `m/<module>.html` (module doc, summary tables per
+  kind) -> `t/<module>.<Type>.html` (type doc, member summary tables: fields, methods, interface impls, then
+  detail sections). Free fns live on their module page with anchors.
+- Signatures rendered from the model with each type name linked. `@target` badge (`windows`, `linux`, ...) on
+  items + table rows. `@deprecated` badge. Source link = relative path + `#L<n>` to a copied, escaped source page
+  `src/<file>.html` (offline, no host assumption).
+- `all.html` = index of all items A-Z. Search = `search-index.js` (`[path, kind, summary, url]` array) + ~80
+  lines vanilla JS (prefix / substring match, no deps); site works with JS off (search box hidden).
+- Renderer in C++ (`src/doc/html.cpp` + `src/doc/markdown.cpp`): shipped tool, no Python at user side (D307).
+  Markdown subset = build_manual.py's; shared vectors `tests/doc/markdown_cases.json` run by both
+  (`test_manual_site.py` + C++ unit test) so manual + API docs render the same.
+
+### `@example` doc-tests
+
+- Example fences use the manual fence attrs (D301: `run`, `expect-exit=N`, `expect-error=CODE`, `expect-panic`,
+  `ignore`). JSON carries each example with item path + source line.
+- v1 runner = `tests/test_manual.py` gains `--doc-json FILE` (examples as blocks, same per-block dir, cache,
+  timeout, report `file.cx:LINE: mode: FAIL`). ctest `doc-examples-std` runs it on std's JSON. User-facing
+  `crux doc --test` (C++ port of the runner) = later step (D312).
+
+## File map
+
+- New: `src/doc/doc_comment.{hpp,cpp}` (lex `///` blocks from trivia, tag parse), `src/doc/model.{hpp,cpp}`
+  (DocModel + checks + link resolution), `src/doc/json.cpp`, `src/doc/markdown.{hpp,cpp}`, `src/doc/html.cpp`
+  (+ embedded `search.js` / css via `runtime_embed`-style table).
+- Touched: `src/parser.cpp` (attach doc span to items when trivia requested), `src/crux.hpp` (`Span doc` on
+  item structs), `src/main.cpp` (`doc` command, `--doc-check`), `src/project_main.cpp` (`crux doc`),
+  `src/lsp/docs.cpp` (format via `src/doc/`), `CMakeLists.txt` (sources + ctests), `tests/test_manual.py`
+  (`--doc-json`), `scripts/build_manual.py` (shared Markdown vectors), `docs/manual/02-*.md` (toolchain:
+  `crux doc`), `docs/manual/13-*.md` (W07xx/E07xx).
+- Tests: `tests/doc/` fixtures (`.cx` + expected JSON / diagnostics), conformance cases for E07xx.
+
+## Steps (each < 1 h, FAST MODE)
+
+1. Doc comments in the AST: parser attaches `///` block span to items (trivia pass), `doc_comment` splits body +
+   tags; unit test on a fixture (fn with params/returns/fails, struct + field, module doc, orphan W0701).
+2. Checks: param / returns / fails names vs signature, unknown tag, missing docs on `pub` (W0700) behind
+   `cruxc check --doc-check`; conformance cases for each code + manual ch. 13 index rows.
+3. `{@link}` / `@see` resolution in module scope (E0705) + `cruxc doc --format json` schema 1.0; golden JSON for
+   a two-module fixture.
+4. LSP: `Docs` formats via `src/doc/` (sections), signatureHelp shows the active `@param`; LSP tests updated;
+   hover text == JSON body for the fixture.
+5. C++ Markdown subset + shared vectors (`tests/doc/markdown_cases.json`) run by C++ test + `test_manual_site.py`.
+6. HTML site: `crux doc` -> overview / module / type pages, summary tables, linked signatures, source pages,
+   `@target` + deprecated badges; ctest `doc-site` (build fixture, every page exists, no dangling link).
+7. Search index + `all.html` + vanilla JS search; `@example` doc-tests via `test_manual.py --doc-json`;
+   manual ch. 02 `crux doc` section.
+8. std pass: `--doc-check` as error on std, ctest `doc-examples-std`; fill missing std docs (may split by module).
+
+## Verify
+
+- Per step: build + targeted tests above; exit gate `gates.ps1 -Gates G1,G2`.
+- Step 3: JSON golden diff; broken `{@link}` = E0705 with span on the link text.
+- Step 4: same fixture -> hover Markdown == rendered JSON body (string compare in LSP test).
+- Step 6/7: open `build/doc/index.html` offline (network off, JS off + on); links, search, source links work.
+- Perf: `--doc-check` off by default -> 0 cost on `cruxc build` (counter: no doc model built; check in
+  `crux/stats` / perf_gate unchanged).
+
+## Calls (user-overridable)
+
+- D307: Renderer + Markdown subset in C++ (shipped `crux doc`, no Python for users); build_manual.py stays the
+  manual's builder, kept in sync by shared vectors. Module doc = `///` above `module x;` (no `//!` form).
+- D308: Broken `{@link}` / `@see` = error in all code (ROADMAP), not only std.
+- D309: Doc checks opt-in on `cruxc check` (`--doc-check`), always on in `crux doc` + std ctest; keeps the hot
+  build path free of doc work.
+- D310: LSP keeps live raw-text scan for open files (unsaved edits) and formats through `src/doc/`; JSON is used
+  for dependency (std) docs. Supersedes D208 "raw Markdown" once step 4 lands.
+- D311: `@deprecated` -> warning `W0710` at each use site (C#/Java `@Deprecated` behavior), not only a badge.
+- D312: v1 `@example` runner = existing Python `tests/test_manual.py` (`--doc-json`), repo / std only; C++
+  `crux doc --test` for user projects = follow-up after step 8.
+- D313: `@fails` keyed by error-enum variant name (`@fails io text`), matching spec §8 `LoadError.io`; a
+  `fails` type that is not an enum takes one unnamed `@fails text`.
+- D314: Site URLs `m/<module>.html`, `t/<module>.<Type>.html`, `src/<file>.html`; JSON item id = canonical
+  `::` path with `.member` (stable anchors for links from other packages later).
+
+## Implementation notes
+
+(filled per step)
