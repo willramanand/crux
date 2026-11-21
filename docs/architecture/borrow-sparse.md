@@ -373,6 +373,11 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   tests `var a: u8[3] = ...; let v = utf8::view(a.slice(0, 3)); a[0] = 5; discard v.byte_len();`
   -> E0202 and `return utf8::view(local)` -> E0204. Alt: track literal-only locals (accept
   `let v = "abc"; return v.bytes();`; more code, precision only).
+- D430 (sp7 slice 2, builder call; precision, D429 alt taken): an immutable `let` bound directly to
+  a text literal keeps the literal origin (`literal_views`, recorded at the binding; `let` is never
+  reassigned and takes no `&mut`), so `let v = "abc"; return v.bytes();` accepts; `var`, parameters,
+  `*r` and temporaries keep D429. Parens are a flag on the literal node, so `("abc").bytes()` was
+  already static. Alt: keep D429 strict (E0204, precision loss).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON

@@ -3975,6 +3975,14 @@ fn main():i32{
                 self.native(program, exit_code=20, mode=mode)
         self.accept(program, env={"CRUX_INTERNAL_SPARSE_CROSSCHECK": "1"})
         self.accept(program, env={"CRUX_INTERNAL_BORROW_DENSE": "1"})
+        # parens are a flag, not a node: still the literal origin. D430: a `let` bound directly
+        # to a literal keeps the literal origin, so its bytes may be returned.
+        for accepted in ("fn main(): i32 { return ((\"abc\")).bytes()[0] as i32; }",
+                         "fn f(p: &i32): Slice<u8> { let v = \"abc\"; return v.bytes(); }"
+                         " fn main() {}"):
+            for env in (None, {"CRUX_INTERNAL_BORROW_DENSE": "1"}):
+                with self.subTest(accepted=accepted, dense=bool(env)):
+                    self.accept("module s; " + accepted, env=env)
         cases = {
             # writes through the static view stay rejected
             "fn main() { let b = \"abc\".bytes(); b[0] = 1; }": "E0104",
@@ -3987,13 +3995,23 @@ fn main():i32{
             "fn f(p: &i32): Slice<u8> { var arr: u8[2] = [1, 2]; return arr.slice(0, 2); }"
             " fn main() {}": "E0204",
             # D429: static provenance is keyed on literal ORIGIN, never the StringView type:
-            # a parameter view's bytes borrow the parameter, a bound view's bytes the local
+            # a parameter view's bytes borrow the parameter
             "import std::string::StringView; fn f(s: StringView, p: &i32): Slice<u8>"
             " { return s.bytes(); } fn main() {}": "E0204",
-            "fn f(p: &i32): Slice<u8> { let v = \"abc\"; return v.bytes(); } fn main() {}": "E0204",
+            # D430: only an immutable `let` keeps the literal origin; a `var` view borrows itself
+            "fn f(p: &i32): Slice<u8> { var v = \"abc\"; return v.bytes(); } fn main() {}": "E0204",
         }
+        # a non-place view (call result) is refused: bind the view first
+        computed = ("module s; import std::string::StringView; fn g(): StringView"
+                    " { return \"a\"; } fn main() { let b = g().bytes(); }")
+        for env in (None, {"CRUX_INTERNAL_BORROW_DENSE": "1"}):
+            with self.subTest(computed=True, dense=bool(env)):
+                data = self.reject(computed, "E0902", status="unsupported", env=env)
+                self.assertIn("bind the view first",
+                              " ".join(d["message"] for d in data["diagnostics"]), data)
         for body, code in cases.items():
-            for env in (None, {"CRUX_INTERNAL_SPARSE_CROSSCHECK": "1"}):
+            for env in (None, {"CRUX_INTERNAL_SPARSE_CROSSCHECK": "1"},
+                        {"CRUX_INTERNAL_BORROW_DENSE": "1"}):
                 with self.subTest(body=body, crosscheck=bool(env)):
                     self.reject("module s; " + body, code, env=env)
 

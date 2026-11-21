@@ -2053,6 +2053,10 @@ class BorrowChecker {
     uint64_t oracle_runs = 0;  // D410 oracle passes run (forward-work line: tests see it ran)
     size_t end_locals = 0;     // most locals still in a state when the body ends or returns
     int scope = 0;
+    // D429 / D430: `let` locals bound directly to a text literal (never reassigned: `let` is
+    // immutable and takes no `&mut`), so their view's origin stays the literal. Symbol ids are
+    // unique per body, so an entry never names another binding.
+    std::unordered_set<int> literal_views;
     // Set by `move` for its projected operand: that place evaluation consumes its obligations.
     bool consume_next = false;
 
@@ -4426,7 +4430,10 @@ class BorrowChecker {
             if (e.kind == Expr::Cast && e.args.size() == 1 && e.args[0]->type.string_view() &&
                 e.type.contains_borrow()) {
                 const auto& view = *e.args[0];
-                if (view.kind == Expr::Integer && view.literal == Expr::Literal::Text) {
+                const bool literal_local = view.kind == Expr::Name && view.symbol >= 0 &&
+                                           literal_views.contains(view.symbol);
+                if ((view.kind == Expr::Integer && view.literal == Expr::Literal::Text) ||
+                    literal_local) {
                     expression(view, state);
                     if (state.reachable()) {
                         const Access text{{global_root(static_text_name), {}}, {}, false, true};
@@ -4465,6 +4472,10 @@ class BorrowChecker {
             auto value = expression(*st.expr, state);
             if (!state.reachable()) {
                 return;
+            }
+            if (!st.mutable_binding && st.expr->kind == Expr::Integer &&
+                st.expr->literal == Expr::Literal::Text && st.symbol >= 0) {
+                literal_views.insert(st.symbol);
             }
             store(state, st.symbol, st.type, std::move(value), scope, st.span);
             break;
