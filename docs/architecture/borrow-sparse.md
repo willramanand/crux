@@ -213,6 +213,13 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   side (memo entry, 1 unit, `aliases` in footprint): loop-head joins of unchanged sets make no region. Measured
   first without it: chain(15) units 8950 -> 319391, (30) 33402 -> 5943267 (DAG re-walk per Def / `==`). Phis
   (e3) stay walked. Alt: plan text as written (uncached walk, chain x35-x180) or base(merged) per join (= eager).
+- D408 (sp6e3, builder call): materialize of a region under a phi is memoized per table version (bumped whenever a
+  phi's subs change; hit = 1 unit, entries <= regions, in `footprint`); a non-head phi whose run operands equal its
+  subs is left as is (no charge, no bump). Without it keyed joins walked the phi DAG per Def / Check site: depth(8n)
+  43159 -> 2448563, nloops3(8n) 428918 -> 2767959, chain(8n) 918471 -> 1312150. Global version = coarse (one
+  growth anywhere drops every entry): depth / nloops3 still above sp6e2 (slice 2: per-region / SCC-local
+  invalidation). Alt: walk uncached (as above) or incremental per-phi loan sets with super edges (exact replace
+  needs un-propagation; D186 masking can shrink operands).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -924,6 +931,17 @@ fast ctest 0 E9000; bench chain / depth / breaks / nloops2 / nloops3 units <= sp
   (block, loop_head) thread-local set by `forward` before `unite`; head keeps all operands, non-head = this run's,
   self-sub grows, operand == phi or a sub -> no-op; drop D406's materialize `==` (handle only, I1). Check: bench
   chain + depth 4n/n <= 4.4 (expected drop, logged); always-list.
+  Slice 1 (`r4ap-sp6e3`, PARTIAL): review carry (forward-work `regions=`, tables probe vs DENSE tables + regions
+  fails with footprint dropped: indirect 702 < 902; RefSet verify() under CROSSCHECK; Ops comment). Keyed joins:
+  `JoinKey` thread-local (block, head) set by `forward` around its unites, `JoinSlot` per local (symbol) / defer
+  argument (negative slot per (site, arg)), RefSet::join -> `Regions::phi`; `==` handle only. D408 materialize memo.
+  Bench SPARSE (n, 2n, 4n, 8n) sp6e2 -> e3: chain 9535 / 35442 / 164092 / 918471 -> 3435 / 7670 / 19477 / 56900
+  (runs(15) 36 -> 6; 4n/n 17.2 -> 5.67, miss 4.4), depth 3921 / 8155 / 18003 / 43159 -> 4414 / 10026 / 25315 / 72123
+  (+13..67%, 4n/n 5.7), nloops3 12023 / 35789 / 119122 / 428918 -> 11538 / 39121 / 169919 / 922945 (+115% 8n);
+  breaks, nloops2 equal. --oracle (CLOSE_CHECK) + vs sp6base: hard 2, both budget/loan-chain (dense E0002 -> sparse
+  accepts: chain now under the budget; gate expects hard 0 -> lead call), soft 0 / 105; DENSE=1 forward-work 0
+  diffs (18 probe programs). Slice 2: per-region / SCC-local memo invalidation (D408) for depth / nloops3, chain
+  4n/n, budget/loan-chain oracle expectation.
 - [ ] sp6e4 Held/value (D165): `retain` :1739 keeps one Held per value carrying the RefSet handle (not per ref);
   `certain` only at message time. Check: chain retains linear (units logged); always-list.
 - [ ] sp6e5 oracle-first crosscheck (D168): CROSSCHECK=1 runs eager forward first in-process, then sparse; per
