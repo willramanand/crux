@@ -59,8 +59,20 @@ std::optional<Server::RenameTarget> Server::rename_target(Document& document, co
     }
     // An `as` alias spells the declaration under another name: renaming it renames only the
     // alias binding and its uses in this module (D214).
+    // Only an importable item can be bound under another name. The declaration span should be
+    // exactly the name bytes; when it is not (a resolver fallback to the whole item), the
+    // spelling comparison says nothing, so refuse rather than edit the wrong set of sites.
+    const auto kind = found->kind;
+    const bool aliasable = kind != SymbolReference::Local && kind != SymbolReference::Field &&
+                           kind != SymbolReference::Variant && kind != SymbolReference::Method;
+    if (kind != SymbolReference::Module && !valid_identifier(declared)) {
+        return refuse("the declaration of '" + target.name + "' is not located");
+    }
+    if (!aliasable && target.name != declared) {
+        return refuse("the declaration of '" + target.name + "' is spelled '" + declared + "'");
+    }
     target.alias = target.name != declared;
-    if (!target.alias && found->kind == SymbolReference::Module) {
+    if (!target.alias && kind == SymbolReference::Module) {
         return refuse("modules are renamed by moving their file");
     }
     if (!valid_identifier(target.name)) {

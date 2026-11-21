@@ -2492,6 +2492,38 @@ class LspTests(unittest.TestCase):
         self.assertIn('error',self.rename(client,lib,files[lib],'answer',None))   # newName missing
         self.assertEqual(client.stop(),0)
 
+    def test_rename_each_member_kind_edits_its_declaration(self):
+        # Bug carry R3c.4: alias detection compares the use spelling with the declaration span's
+        # text, so every kind's declaration span must be the name bytes (fields, variants,
+        # methods, consts), or a rename turns into an alias rename of one file.
+        library_text=('module shapes::geometry;\n\npub const limit: i32 = 7;\n\n'
+                      'pub struct Box {\n    pub width: i32;\n}\n\n'
+                      'pub fn Box.area(self: &Box): i32 {\n    return self.width;\n}\n')
+        library=self.write('shapes/geometry.cx',library_text)
+        text=('module main;\nimport shapes::geometry as geo;\n\n'
+              'enum Kind {\n    small,\n    large,\n}\n\n'
+              'fn pick(kind: Kind): i32 {\n    return match kind {\n        .small => 0,\n'
+              '        .large => 1,\n    };\n}\n\n'
+              'fn main(): i32 {\n    let b = geo::Box { width: geo::limit };\n'
+              '    return b.width + b.area() + pick(Kind.large);\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client(folders=[self.root])
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        site=lambda path,source,needle,occurrence=0: self.at(path,source,needle,occurrence)[1:]
+        lib_key=uri_key(uri(library)); main_key=uri_key(uri(main))
+        cases=(('width',1,{lib_key:{site(library,library_text,'width'),site(library,library_text,'width',1)},
+                           main_key:{site(main,text,'width'),site(main,text,'width',1)}}),
+               ('limit',0,{lib_key:{site(library,library_text,'limit')},main_key:{site(main,text,'limit')}}),
+               ('area',0,{lib_key:{site(library,library_text,'area')},main_key:{site(main,text,'area')}}),
+               ('large',2,{main_key:{site(main,text,'large'),site(main,text,'large',1),
+                                     site(main,text,'large',2)}}))
+        for needle,occurrence,expected in cases:
+            with self.subTest(kind=needle):
+                got=self.edits(self.rename(client,main,text,needle,'renamed',occurrence=occurrence))
+                self.assertEqual({key:value[1] for key,value in got.items()},expected)
+        self.assertEqual(client.stop(),0)
+
     def test_rename_local_scope_uses_the_documents_own_module(self):
         # Bug carry R3c.4: the local's item bounds came from units[0] and only fn / struct / enum
         # starts, so `const LIMIT` after twice() was inside twice's item and its `BASE` use read
