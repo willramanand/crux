@@ -223,8 +223,12 @@ VendorLink vendor_link_inputs(const std::vector<std::string>& needed, const fs::
         return marks.emplace_back(name, Mark::None).second;
     };
     auto visit = [&](auto& self, const std::string& name, std::size_t depth) -> bool {
-        if (!vendor_name(name) || depth > 64) {
+        if (!vendor_name(name)) {
             result.error = "invalid vendored library name '" + name + "'";
+            return false;
+        }
+        if (depth > 64) {
+            result.error = "vendored library dependencies nest deeper than 64 at '" + name + "'";
             return false;
         }
         if (mark_of(name) == Mark::Done) {
@@ -279,13 +283,33 @@ fs::path vendor_root_for(const fs::path& compiler) {
     return compiler.parent_path().parent_path() / "lib" / "crux" / "vendor";
 }
 
+fs::path third_party_notices_path(const fs::path& output) {
+    return output.parent_path() / (output.filename().string() + ".THIRD_PARTY_NOTICES.txt");
+}
+
 bool write_third_party_notices(const fs::path& output, const std::vector<std::string>& libs,
                                const fs::path& vendor_root, std::string& error) {
+    // First-line marker: only a file that starts with it is ours to remove.
+    static constexpr std::string_view marker = "Third-party software linked into ";
+    const fs::path path = third_party_notices_path(output);
     if (libs.empty()) {
+        std::string first;
+        {
+            std::ifstream in(path, std::ios::binary);
+            if (!in || !std::getline(in, first) || !first.starts_with(marker)) {
+                return true;
+            }
+        }
+        std::error_code removed;
+        fs::remove(path, removed);
+        if (removed) {
+            error = "cannot remove stale " + path.string();
+            return false;
+        }
         return true;
     }
-    std::string text = "Third-party software linked into " + output.filename().string() +
-                       " (vendored by the Crux toolchain).\n";
+    std::string text =
+        std::string(marker) + output.filename().string() + " (vendored by the Crux toolchain).\n";
     for (const auto& lib : libs) {
         std::ifstream in(vendor_root / lib / "NOTICE.txt", std::ios::binary);
         if (!in) {
@@ -299,7 +323,6 @@ bool write_third_party_notices(const fs::path& output, const std::vector<std::st
             text += '\n';
         }
     }
-    const fs::path path = output.parent_path() / "THIRD_PARTY_NOTICES.txt";
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     out << text;
     if (!out.flush()) {

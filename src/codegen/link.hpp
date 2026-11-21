@@ -52,8 +52,13 @@ VendorLink vendor_link_inputs(const std::vector<std::string>& needed,
                               const std::filesystem::path& vendor_root);
 // `bin/../lib/crux/vendor` for a compiler at `compiler`.
 std::filesystem::path vendor_root_for(const std::filesystem::path& compiler);
-// D-C8: writes `THIRD_PARTY_NOTICES.txt` beside `output` (each lib's NOTICE.txt under a header)
-// when `libs` is non-empty; nothing otherwise. Returns false + `error` on I/O failure.
+// D-C34: `<output file name>.THIRD_PARTY_NOTICES.txt` beside `output` (one per output, so two
+// programs in one directory never overwrite each other's notices).
+std::filesystem::path third_party_notices_path(const std::filesystem::path& output);
+// D-C8: writes the notices file (each lib's NOTICE.txt under a header) when `libs` is
+// non-empty. Empty `libs`: removes a notices file only if cruxc wrote it (first-line marker), so a
+// rebuild that drops its vendored code leaves no stale notices and never deletes a user's file.
+// Returns false + `error` on I/O failure.
 bool write_third_party_notices(const std::filesystem::path& output,
                                const std::vector<std::string>& libs,
                                const std::filesystem::path& vendor_root, std::string& error);

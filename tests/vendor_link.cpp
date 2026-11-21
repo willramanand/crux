@@ -116,15 +116,17 @@ int main(int argc, char** argv) {
     const fs::path out = work / "out" / "app.exe";
     fs::create_directories(out.parent_path());
     std::string error;
+    const fs::path notices_file = out.parent_path() / "app.exe.THIRD_PARTY_NOTICES.txt";
+    expect("notices named after the output (D-C34)",
+           crux::third_party_notices_path(out) == notices_file);
     expect("no libs -> ok", crux::write_third_party_notices(out, {}, root, error));
-    expect("no libs -> no notices file",
-           !fs::exists(out.parent_path() / "THIRD_PARTY_NOTICES.txt"));
+    expect("no libs -> no notices file", !fs::exists(notices_file));
     link = crux::vendor_link_inputs({"curl"}, root);
     expect("notices written", crux::write_third_party_notices(out, link.libs, root, error), error);
     std::ostringstream text;
     {
         // Closed before remove_all: Windows refuses to delete an open file.
-        std::ifstream in(out.parent_path() / "THIRD_PARTY_NOTICES.txt", std::ios::binary);
+        std::ifstream in(notices_file, std::ios::binary);
         text << in.rdbuf();
     }
     const auto notices = text.str();
@@ -135,6 +137,19 @@ int main(int argc, char** argv) {
                notices.find("==== aws-lc ====") < notices.find("==== c-ares ====") &&
                notices.find("zlib-ng") == std::string::npos,
            notices);
+    // A rebuild without vendored code retires our notices, never a file someone else wrote.
+    expect("no libs again -> ok", crux::write_third_party_notices(out, {}, root, error), error);
+    expect("stale cruxc notices removed", !fs::exists(notices_file));
+    write(notices_file, "my own notes\n");
+    expect("foreign file -> ok", crux::write_third_party_notices(out, {}, root, error), error);
+    expect("foreign file kept", fs::exists(notices_file));
+    // Depth bound has its own message (not "invalid name").
+    for (int i = 0; i < 70; ++i) {
+        write(root / ("deep" + std::to_string(i)) / "DEPS", "deep" + std::to_string(i + 1) + "\n");
+    }
+    link = crux::vendor_link_inputs({"deep0"}, root);
+    expect("depth limit refused", link.error.find("deeper than 64") != std::string::npos,
+           link.error);
     expect("vendor root beside bin", crux::vendor_root_for(fs::path("C:/t/bin/cruxc.exe")) ==
                                          fs::path("C:/t/lib/crux/vendor"));
 
