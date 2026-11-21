@@ -848,6 +848,34 @@ class ProjectTests(unittest.TestCase):
         self.assertTrue(any((app/'target/fuzz/main.parse/artifacts').glob('crash-*')))
         exe=app/'.crux/build/fuzz-dev'/('main.parse'+('.exe' if os.name=='nt' else ''))
         self.assertTrue(exe.is_file())
+        # Text mode (5f, review carry 5e): the fuzzer inherits crux's stdio, so libFuzzer's
+        # `INFO:` / `#N` lines arrive while it still runs (5e captured them until exit).
+        (app/'src/main.cx').write_text('module main;\n\nfn parse(data: Slice<u8>) {\n}\n\n'
+                                       'fn main(): i32 {\n    return 0;\n}\n')
+        import time
+        live=subprocess.Popen([str(TOOL),'fuzz','main::parse','--manifest-path',str(manifest),'--offline',
+                               '--','-max_total_time=15','-seed=1'],
+                              cwd=self.root,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+        try:
+            seen=[]
+            while not any(line.startswith('INFO:') for line in seen):
+                line=live.stdout.readline()
+                if not line:
+                    break
+                seen.append(line)
+            first=time.monotonic()
+            rest,_=live.communicate(timeout=180*SLOW)
+            ended=time.monotonic()
+        finally:
+            if live.poll() is None:
+                live.kill()
+        # The first INFO: line comes at fuzzer start, ~15 s before the run ends; captured output
+        # (5e) arrived all at once at exit.
+        self.assertGreater(ended-first,5,'fuzzer output arrived only at exit:\n'+''.join(seen)[-2000:])
+        self.assertEqual(live.returncode,0,rest[-2000:])
+        output=''.join(seen)+rest
+        self.assertRegex(output,r'(?m)^#\d+',output[-2000:])
+        self.assertIn('Done',output)
 
     def test_noop_build_runs_in_crux(self):
         """P1c 15 (D70): crux runs cruxc's no-op check (src/noop.hpp) in process. A hit spawns no

@@ -718,9 +718,23 @@ int run_project(int argc, char** argv) {
                 run.insert(run.end(), fuzz_arguments.begin(), fuzz_arguments.end());
                 run.push_back((base / "corpus").string());
                 start = std::chrono::steady_clock::now();
-                report.program = crux::capture_process(run, program_output_limit);
+                if (report.json) {
+                    // The envelope carries the output; keep its tail (the final crash report).
+                    report.program = crux::capture_process(run, program_output_limit, true);
+                    report.phases.push_back({"execution", elapsed(start), std::nullopt});
+                    return report.program->exit_code;
+                }
+                // Text: the fuzzer inherits stdout / stderr, so its progress shows live and
+                // Ctrl-C loses nothing. The build output prints first, then is not re-emitted.
+                std::cout << report.compiler->out;
+                std::cerr << report.compiler->err;
+                report.compiler.reset();
+                std::cout.flush();
+                std::cerr.flush();
+                std::fflush(nullptr);
+                const int code = crux::process(run);
                 report.phases.push_back({"execution", elapsed(start), std::nullopt});
-                return report.program->exit_code;
+                return code;
             }
             return 0;
         };

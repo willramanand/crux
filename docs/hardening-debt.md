@@ -290,3 +290,6 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] borrow | D411: conformance under CRUX_INTERNAL_BORROW_SPARSE=1 fails test_borrow_scaling depth 4n/n (5.74 -> 4.58, gate 4.4; conformance not in the fast label, default dense engine passes) | tests/test_compiler.py test_borrow_scaling | R4a+ sp6e4 / sp7
 - [ ] borrow | D411: SCC memo copies the SCC's loan set into every member's entry (memory members x loans; share one set per SCC if it shows) | src/borrow_sparse.hpp Regions::closure | HX2
 - [ ] borrow | D411: Regions::abandon_join (throw mid block join) has no test; end_join charge path covered only via probes | src/borrow_sparse.hpp abandon_join | HX2
+- [ ] sanitize | D518 fuzz dir `::` -> `.` ambiguous once module names hold `.` (`a.b::c` vs `a::b.c`; validator already admits `.` in names) -> escape or nest per segment when non-root targets land | src/project_main.cpp fuzz_directory | H1.5 5f
+- [ ] sanitize | `crux fuzz --format json` tail keep (last 4 MiB per stream) untested (needs > 4 MiB fuzzer output); tail seek uses `long` ftell (> 2 GiB stream on Windows) | src/process_capture.cpp contents | H1.5 5f
+- [ ] sanitize | text `crux fuzz` Ctrl-C path untested (inherited console; child gets the signal directly) | src/project_main.cpp fuzz | H1.5 5f

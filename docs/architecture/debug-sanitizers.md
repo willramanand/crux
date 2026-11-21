@@ -236,8 +236,12 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
     `target/fuzz/MODULE.FN/corpus` (`::` -> `.`: no `:` in Windows names; findings apart from
     the corpus). Set = flag, else a fuzzer profile set, else `address,fuzzer`. build / run /
     test refuse a fuzzer set (flag or profile) with PKG0001 naming `crux fuzz`; fuzz refuses a
-    non-fuzzer set. Exit = libFuzzer's (finding non-zero). Alt: corpus straight in
-    `target/fuzz/<target>`, crash files beside it.
+    non-fuzzer set. Exit = libFuzzer's (finding non-zero). Text mode: the fuzzer inherits
+    crux's stdout / stderr (live progress, Ctrl-C keeps output); `--format json` captures it,
+    keeping the last 4 MiB per stream (the crash report is at the end). Alt: corpus straight in
+    `target/fuzz/<target>`, crash files beside it. Alt (directory name): `::` -> `.` is
+    ambiguous once module names can contain `.` (`a.b::c` vs `a::b.c`); revisit with
+    non-root targets (escape `.`, or nest one directory per path segment).
 
 ## File map
 - New: `src/codegen/debug_info.{hpp,cpp}` (DIBuilder wrapper, type cache per CGU), `runtime/debug/crux.natvis`,

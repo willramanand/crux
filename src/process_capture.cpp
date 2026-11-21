@@ -80,8 +80,23 @@ class Restore {
         close_descriptor(error);
     }
 };
-std::string contents(FILE* file, size_t limit, bool& truncated) {
-    if (std::fseek(file, 0, SEEK_SET) != 0) {
+std::string contents(FILE* file, size_t limit, bool& truncated, bool tail) {
+    if (tail) {
+        // Start `limit` bytes before the end (the whole stream when it fits).
+        if (std::fseek(file, 0, SEEK_END) != 0) {
+            throw std::runtime_error("cannot seek captured tool output");
+        }
+        const long size = std::ftell(file);
+        if (size < 0) {
+            throw std::runtime_error("cannot size captured tool output");
+        }
+        const auto length = static_cast<size_t>(size);
+        const size_t skip = length > limit ? length - limit : 0;
+        truncated = truncated || skip > 0;
+        if (std::fseek(file, static_cast<long>(skip), SEEK_SET) != 0) {
+            throw std::runtime_error("cannot seek captured tool output");
+        }
+    } else if (std::fseek(file, 0, SEEK_SET) != 0) {
         throw std::runtime_error("cannot seek captured tool output");
     }
     std::array<char, 4096> buffer{};
@@ -104,7 +119,7 @@ std::string contents(FILE* file, size_t limit, bool& truncated) {
     return result;
 }
 } // namespace
-ProcessOutput capture_process(const std::vector<std::string>& arguments, size_t limit) {
+ProcessOutput capture_process(const std::vector<std::string>& arguments, size_t limit, bool tail) {
     // The project driver is serial. Parallel scheduling needs child-local redirection,
     // rather than changing this process's descriptors while other threads may write.
     auto output = temporary(), error = temporary();
@@ -120,8 +135,8 @@ ProcessOutput capture_process(const std::vector<std::string>& arguments, size_t 
         status = process(arguments);
     }
     ProcessOutput result{status, {}, {}};
-    result.out = contents(output.get(), limit, result.truncated);
-    result.err = contents(error.get(), limit, result.truncated);
+    result.out = contents(output.get(), limit, result.truncated, tail);
+    result.err = contents(error.get(), limit, result.truncated, tail);
     return result;
 }
 } // namespace crux

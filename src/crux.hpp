@@ -245,8 +245,10 @@ struct ProcessOutput {
 };
 // Captures stdout and stderr, each up to `limit` bytes (then `truncated`). Unbounded by default:
 // the children are the compiler (diagnostic JSON grows with the project, and a cut envelope is
-// unparseable) and the user's own program. Callers that excerpt output pass a limit.
-ProcessOutput capture_process(const std::vector<std::string>& arguments, size_t limit = SIZE_MAX);
+// unparseable) and the user's own program. Callers that excerpt output pass a limit. `tail` keeps
+// the last `limit` bytes instead of the first (a fuzzer's final crash report ends its output).
+ProcessOutput capture_process(const std::vector<std::string>& arguments, size_t limit = SIZE_MAX,
+                              bool tail = false);
 // Two FNV-1a lanes: a deterministic partition parameter (CGU buckets, D36), not a security hash.
 std::pair<uint64_t, uint64_t> fnv_pair(std::string_view text);
 // BLAKE3 of `text` as 64 lower-case hex digits (hash.hpp, D39): content identity for caches.
