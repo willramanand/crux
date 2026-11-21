@@ -1,8 +1,12 @@
 #include "doc/markdown.hpp"
 
+#include "utf8.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdint>
+#include <iterator>
 #include <optional>
 #include <set>
 #include <string>
@@ -98,15 +102,47 @@ std::string escape(std::string_view text, bool quote) {
     return out;
 }
 
+// Code point ranges (>= 0x80) Python's str.isprintable() rejects, sorted (D349).
+constexpr std::array<uint32_t, 2> nonprintable[] = {
+#include "doc/nonprintable.inc"
+};
+
 // Python repr() of a plain string, for error messages.
 std::string repr(std::string_view text) {
     char quote =
         text.find('\'') != std::string_view::npos && text.find('"') == std::string_view::npos
             ? '"'
             : '\'';
+    static constexpr char hex[] = "0123456789abcdef";
     std::string out(1, quote);
-    for (char c : text) {
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
         auto byte = static_cast<unsigned char>(c);
+        if (byte >= 0x80) {
+            // D349: a code point Python's isprintable() rejects escapes as `\xhh` / `\uhhhh` /
+            // `\Uhhhhhhhh`; printable ones (and invalid bytes) pass through.
+            const auto* bytes = reinterpret_cast<const unsigned char*>(text.data()) + i;
+            const auto scalar = crux_utf8_decode(bytes, text.size() - i);
+            if (scalar.width == 0) {
+                out += c;
+                continue;
+            }
+            const uint32_t cp = scalar.value;
+            const auto* range = std::upper_bound(
+                std::begin(nonprintable), std::end(nonprintable), cp,
+                [](uint32_t value, const std::array<uint32_t, 2>& r) { return value < r[0]; });
+            if (range != std::begin(nonprintable) && cp <= (*std::prev(range))[1]) {
+                const int digits = cp < 0x100 ? 2 : cp < 0x10000 ? 4 : 8;
+                out += digits == 2 ? "\\x" : digits == 4 ? "\\u" : "\\U";
+                for (int shift = (digits - 1) * 4; shift >= 0; shift -= 4) {
+                    out += hex[(cp >> shift) & 15];
+                }
+            } else {
+                out.append(text.substr(i, scalar.width));
+            }
+            i += scalar.width - 1;
+            continue;
+        }
         if (c == '\\' || c == quote) {
             out += '\\';
             out += c;
@@ -117,12 +153,11 @@ std::string repr(std::string_view text) {
         } else if (c == '\r') {
             out += "\\r";
         } else if (byte < 0x20 || byte == 0x7f) {
-            static constexpr char hex[] = "0123456789abcdef";
             out += "\\x";
             out += hex[byte >> 4];
             out += hex[byte & 15];
         } else {
-            out += c; // non-ASCII passes through (Python escapes non-printable code points)
+            out += c;
         }
     }
     return out + quote;

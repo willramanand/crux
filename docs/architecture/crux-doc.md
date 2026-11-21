@@ -186,6 +186,10 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   silent loss. Manual `.md` link rule kept behind `MarkdownOptions::known` (empty for doc comments).
 - D322: emphasis boundaries use Python `\w` / `\s` on ASCII; any non-ASCII byte counts as a word
   character (Python: by Unicode class, so `—*x*` differs). Vectors stay ASCII-boundary there.
+- D349 (C batch 10): markdown error `repr` matches Python: non-printable code points >= 0x80
+  escape `\xhh` / `\uhhhh` / `\Uhhhhhhhh` via a generated range table (`scripts/gen_nonprintable.py`
+  -> `src/doc/nonprintable.inc`, Unicode of the generating Python, 15.1). The diff test checks every
+  table boundary; a Python with another Unicode version skips those cases with a NOTE line.
 - D323: the site renderer (`src/doc/html.cpp`) reads the doc JSON (one source of truth) and ships in
   cruxc as `cruxc doc --format html --out DIR`; `crux doc` (step 7) only wraps it. Page stems spell
   modules with `.` (`m/a.b.html`, `t/a.b.Type.html`): `::` is not a legal Windows file name.

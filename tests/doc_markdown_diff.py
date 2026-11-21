@@ -6,7 +6,7 @@ the Python Converter's (html, or `<line>: <message>` error); the cases go to cru
 in batches as a vectors file, so the C++ side runs exactly like the shared vectors (D307).
 
 Intended differences are not generated (crux-doc.md D322: non-ASCII is a word char / never space in
-C++, Unicode classes in Python; repr of non-printable non-ASCII): the alphabet has non-ASCII
+C++, Unicode classes in Python): the alphabet has non-ASCII
 letters only, no Unicode spaces / punctuation / control characters.
 
 Usage: doc_markdown_diff.py <crux-doc-markdown-tests> [--seconds S] [--cases N] [--seed K]
@@ -16,10 +16,12 @@ from pathlib import Path
 import argparse
 import json
 import random
+import re
 import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -140,6 +142,31 @@ def run_batch(binary: str, cases: list[dict], work: Path) -> list[str]:
     return out or [ascii("<driver> exit %d: %s" % (run.returncode, run.stderr[-2000:]))]
 
 
+def repr_cases() -> list[dict]:
+    """D349: repr() of non-ASCII in error messages, around every boundary of the C++ table.
+
+    Built by hand from Python's repr(), not by the Converter: its link regex treats Unicode
+    spaces as spaces (D322), so it never reaches the message for some of these targets."""
+    table = (ROOT / "src" / "doc" / "nonprintable.inc").read_text(encoding="utf-8")
+    version = table.splitlines()[1].split()[2].rstrip(":")
+    if version != unicodedata.unidata_version:
+        print("NOTE repr cases skipped: table Unicode %s, this Python %s (rerun "
+              "scripts/gen_nonprintable.py with a matching Python)" % (version, unicodedata.unidata_version))
+        return []
+    points = {0xE9, 0x4E2D, 0x1F600}
+    for lo, hi in re.findall(r"\{0x([0-9A-F]+), 0x([0-9A-F]+)\}", table):
+        points |= {int(lo, 16) - 1, int(lo, 16), int(hi, 16), int(hi, 16) + 1}
+    cases = []
+    for cp in sorted(points):
+        if cp < 0x80 or cp > 0x10FFFF or 0xD800 <= cp <= 0xDFFF:
+            continue  # ASCII is the vectors' job; lone surrogates are not UTF-8
+        target = "a" + chr(cp) + ".txt"
+        cases.append({"name": "fuzz:repr-%x" % cp, "markdown": "see [x](%s)\n" % target,
+                      "error": "1: unsupported link target %r (only chapter .md paths, #anchors, http(s))"
+                               % target})
+    return cases
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("binary")
@@ -155,6 +182,9 @@ def main(argv: list[str]) -> int:
     done = 0
     with tempfile.TemporaryDirectory() as raw:
         work = Path(raw)
+        reprs = repr_cases()
+        failures += run_batch(args.binary, reprs, work) if reprs else []
+        print("%d repr cases" % len(reprs))
         while done < args.cases and time.monotonic() < deadline and len(failures) < 20:
             batch = []
             while len(batch) < args.batch and done < args.cases and time.monotonic() < deadline:
