@@ -156,6 +156,10 @@ fuzz seeds, security audit.
      of rejecting `let v = try utf8::view(b);` and views of param slices returned with the
      param's lifetime. Lift when lane A gives StringView values loans (then StringView =
      `contains_borrow`, view's result loan = its argument's).
+558. D558 (5 fix): `&mut T` / `SliceMut<T>` where T holds a view (`stores_borrow(T)`) = E0901 at
+     `resolve_type`. Else a callee given a transient view could store it through `&mut StringView`
+     (`*out = t`) past the call D557 bounds it to (dangling stack read in safe code). Shared
+     `&StringView` stays legal. Lift with D557 when StringView carries loans.
 
 ## Implementation notes
 

@@ -4032,6 +4032,22 @@ fn main():i32{
             with self.subTest(body=body):
                 self.reject(head + body + " fn main() {}", "E0902", "unsupported")
 
+    def test_mut_ref_to_view_rejected(self):
+        # D558: a transient view passed to a callee that holds `&mut StringView` could be stored
+        # through it (`*out = t`) and dangle once the caller's array dies. No `&mut` / `SliceMut`
+        # of a view-holding type until StringView carries loans.
+        head = ("module m; import std::string::StringView; import std::string::utf8;")
+        for param in ("&mut StringView", "&mut StringView?"):
+            with self.subTest(param=param):
+                self.reject(head + f"fn put(out: {param}, t: StringView) {{ *out = t; }}"
+                            " fn main() {}", "E0901", "unsupported")
+        self.reject(head + "fn f(out: &mut StringView): usize fails utf8::Utf8Error"
+                    " { var arr: u8[3] = [97, 98, 99];"
+                    " discard try utf8::view(arr.slice(0, 3)); return ok(0); }"
+                    " fn main() {}", "E0901", "unsupported")
+        # shared references to a view stay legal
+        self.accept(head + "fn size(t: &StringView): usize { return t.byte_len(); } fn main() {}")
+
     def test_utf8_std_resolution(self):
         # D549: a local std/ module tree still wins; a missing std module names the shipped root.
         self.reject("module m; import std::string::nothing_here; fn main() {}", "E0110")

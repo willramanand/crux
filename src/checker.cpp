@@ -537,6 +537,12 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
             unit.source->fail(
                 "E0902", "references to reference-containing storage are not yet supported", span);
         }
+        // D558: a callee could store a transient view through `&mut StringView` (`*out = t`),
+        // past the call D557 bounds it to. Banned until StringView carries loans.
+        if (type.form == Type::MutableReference && stores_borrow(element)) {
+            unit.source->fail("E0901",
+                              "mutable references to a borrowed view are not implemented", span);
+        }
         return Type::compose(type.form, std::move(element));
     }
     if (type.form == Type::Owner) {
