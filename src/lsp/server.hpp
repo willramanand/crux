@@ -116,7 +116,31 @@ class Server {
                        std::optional<std::chrono::steady_clock::time_point>& deadline) const;
     void set_folders(const Json& params);
     void did_change_workspace_folders(const Json& params);
+    // One site of a declaration: file key, path, identifier bytes and the text they index.
+    struct Site {
+        std::string key, path;
+        Span span;
+        const std::string* text = nullptr;
+    };
+    std::vector<Site> declaration_sites(const Analysis& analysis, const SymbolReference& found,
+                                        bool include_declaration,
+                                        const WorkspaceIndex* index) const;
     Json references(Document& document, const Json& params);
+    // ----- rename (R3c.4, D214, D250) -----
+    // Set by a handler that refuses: request() answers this error instead of the result.
+    std::optional<std::pair<int, std::string>> failure;
+    // What a rename at a position changes: the declaration (or, through an `as` alias, only the
+    // alias binding: `alias`), spelled `name` at the cursor's site.
+    struct RenameTarget {
+        std::shared_ptr<Analysis> analysis;
+        SymbolReference found;
+        std::string name;
+        bool alias = false;
+    };
+    std::optional<RenameTarget> rename_target(Document& document, const Json& params);
+    bool editable(const std::string& path_key_text) const;
+    Json prepare_rename(Document& document, const Json& params);
+    Json rename(Document& document, const Json& params);
     Json document_highlight(Document& document, const Json& params);
     Json workspace_symbols(const Json& params);
     // ----- diagnostics -----

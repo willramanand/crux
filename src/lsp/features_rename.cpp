@@ -1,0 +1,243 @@
+// textDocument/prepareRename and textDocument/rename (editor-tooling-r3.md R3c.4, D214, D250):
+// the site set is the one textDocument/references answers (D247); a rename refuses keywords,
+// non-identifiers, names already spelled in an affected scope and declarations outside the
+// workspace folders, and answers versioned documentChanges.
+#include "server.hpp"
+
+#include <unordered_map>
+#include <unordered_set>
+
+namespace crux::lsp {
+namespace {
+std::string spelled(const std::string& text, Span span) {
+    return span.end <= text.size() && span.start < span.end
+               ? text.substr(span.start, span.end - span.start)
+               : std::string{};
+}
+bool under(const std::string& key, const std::string& folder) {
+    return key.starts_with(folder) &&
+           (key.size() == folder.size() || key[folder.size()] == '/' || folder.ends_with('/'));
+}
+} // namespace
+// Edits only target open documents or files under the workspace folders ("Security").
+bool Server::editable(const std::string& key) const {
+    if (documents.contains(key)) {
+        return true;
+    }
+    return std::any_of(folders.begin(), folders.end(),
+                       [&](const fs::path& folder) { return under(key, path_key(folder)); });
+}
+// The declaration (or alias binding) under the cursor, or `failure` set with why not.
+std::optional<Server::RenameTarget> Server::rename_target(Document& document, const Json& params) {
+    const auto refuse = [&](std::string why) -> std::optional<RenameTarget> {
+        failure.emplace(RequestFailed, "cannot rename: " + std::move(why));
+        return std::nullopt;
+    };
+    if (!current(document)) {
+        return refuse("the document has no analysis");
+    }
+    RenameTarget target;
+    target.analysis = document.analysis; // held: waiting for the index may install another
+    const auto& analysis = *target.analysis;
+    const LineIndex lines(analysis.source->text);
+    const auto offset = lines.offset(params.get("position"), utf8);
+    if (!offset) {
+        return refuse("the position is outside the document");
+    }
+    const auto found = resolve_at(*target.analysis, *offset);
+    if (!found || found->target.empty() || found->declaration.end <= found->declaration.start) {
+        return refuse("no symbol at this position");
+    }
+    target.found = *found;
+    target.name = spelled(analysis.source->text, found->span);
+    std::string declared;
+    if (const auto* text = unit_text(analysis, found->target)) {
+        declared = spelled(*text, found->declaration);
+    }
+    if (declared.empty()) {
+        return refuse("the declaration's source is not loaded");
+    }
+    // An `as` alias spells the declaration under another name: renaming it renames only the
+    // alias binding and its uses in this module (D214).
+    target.alias = target.name != declared;
+    if (!target.alias && found->kind == SymbolReference::Module) {
+        return refuse("modules are renamed by moving their file");
+    }
+    if (!valid_identifier(target.name)) {
+        return refuse("'" + target.name + "' is not an identifier");
+    }
+    if (!target.alias && !editable(path_key(fs::path(found->target)))) {
+        return refuse("'" + declared + "' is declared outside the workspace folders");
+    }
+    return target;
+}
+Json Server::prepare_rename(Document& document, const Json& params) {
+    const auto target = rename_target(document, params);
+    if (!target) {
+        return {};
+    }
+    const LineIndex lines(target->analysis->source->text);
+    return Json::object()
+        .set("range", lines.range(target->found.span, utf8))
+        .set("placeholder", Json::string(target->name));
+}
+// D214 / D250: every site spelled like the renamed name, after the collision check over every
+// affected file (each file holding an edited site; for a local, its item only).
+Json Server::rename(Document& document, const Json& params) {
+    const auto& name = *params.string_at("newName");
+    const auto refuse = [&](std::string why) -> Json {
+        failure.emplace(RequestFailed, "cannot rename: " + std::move(why));
+        return {};
+    };
+    if (reserved_word(name)) {
+        return refuse("'" + name + "' is a keyword");
+    }
+    if (!valid_identifier(name)) {
+        return refuse("'" + name + "' is not an identifier");
+    }
+    const auto target = rename_target(document, params);
+    if (!target) {
+        return {};
+    }
+    const auto& analysis = *target->analysis;
+    const auto& found = target->found;
+    const auto index = current_workspace();
+    auto sites = declaration_sites(analysis, found, true, index.get());
+    const auto own_key = document.key;
+    std::erase_if(sites, [&](const Site& site) {
+        // Alias: its binding + uses in this file. Declaration: every site spelled like it
+        // (alias spellings keep their alias).
+        return (target->alias && site.key != own_key) ||
+               spelled(*site.text, site.span) != target->name;
+    });
+    if (sites.empty()) {
+        return refuse("no site of '" + target->name + "' found");
+    }
+    if (sites.size() > max_rename_edits) {
+        return refuse(std::to_string(sites.size()) + " edits exceed the limit of " +
+                      std::to_string(max_rename_edits));
+    }
+    for (const auto& site : sites) {
+        if (!editable(site.key)) {
+            return refuse("'" + site.path + "' is outside the workspace folders");
+        }
+    }
+    if (name == target->name) {
+        return Json::object().set("documentChanges", Json::array());
+    }
+    // Collision (D250): another declaration's site spelled `name` in an affected file. A local
+    // only looks inside its own item (from the item's start to the next item's start).
+    std::unordered_set<std::string> affected;
+    for (const auto& site : sites) {
+        affected.insert(site.key);
+    }
+    std::optional<Span> scope;
+    if (found.kind == SymbolReference::Local && analysis.program &&
+        !analysis.program->units.empty()) {
+        const auto& module = analysis.program->units[0]->module;
+        std::vector<size_t> starts;
+        for (const auto& function : module.functions) {
+            starts.push_back(function.span.start);
+        }
+        for (const auto& structure : module.structures) {
+            starts.push_back(structure.span.start);
+        }
+        for (const auto& enumeration : module.enumerations) {
+            starts.push_back(enumeration.span.start);
+        }
+        std::sort(starts.begin(), starts.end());
+        Span item{0, analysis.source->text.size()};
+        for (const auto start : starts) {
+            if (start <= found.declaration.start) {
+                item.start = start;
+            } else {
+                item.end = start;
+                break;
+            }
+        }
+        scope = item;
+        affected = {own_key};
+    }
+    const auto target_key = path_key(fs::path(found.target));
+    const auto identity = declaration_identity(target_key, found.declaration);
+    std::unordered_map<std::string, std::string> keys;
+    const auto key_of = [&](const std::string& path) -> const std::string& {
+        auto known = keys.find(path);
+        if (known == keys.end()) {
+            known = keys.emplace(path, path_key(fs::path(path))).first;
+        }
+        return known->second;
+    };
+    const auto in_scope = [&](const std::string& key, Span span) {
+        return affected.contains(key) &&
+               (!scope || (span.start >= scope->start && span.end <= scope->end));
+    };
+    const auto collides = [&](const std::string& where) {
+        return refuse("'" + name + "' already names another symbol in " + where);
+    };
+    for (const auto& reference : analysis.index.references) {
+        const auto& key = key_of(reference.file);
+        if (!in_scope(key, reference.span) || reference.target.empty()) {
+            continue;
+        }
+        if (key_of(reference.target) == target_key &&
+            reference.declaration.start == found.declaration.start &&
+            reference.declaration.end == found.declaration.end) {
+            continue; // the renamed symbol itself
+        }
+        const auto* text = unit_text(analysis, reference.file);
+        if (text && spelled(*text, reference.span) == name) {
+            return collides(reference.file);
+        }
+    }
+    if (index && !scope) {
+        for (const auto& [other, others] : index->references) {
+            if (other == identity) {
+                continue;
+            }
+            for (const auto& site : others) {
+                const auto& file = index->files[site.file];
+                if (in_scope(file.key, site.span) && spelled(*file.text, site.span) == name) {
+                    return collides(file.path);
+                }
+            }
+        }
+    }
+    // Versioned documentChanges: open documents carry their version, other files null.
+    auto changes = Json::array();
+    LineIndex* lines = nullptr;
+    std::unique_ptr<LineIndex> owned;
+    Json edits;
+    std::string current_key;
+    const auto flush = [&](const Site& last) {
+        auto uri = path_uri(fs::path(last.path));
+        Json version;
+        if (auto open = documents.find(last.key); open != documents.end()) {
+            uri = open->second.uri;
+            version = Json::number(open->second.version);
+        }
+        changes.push(Json::object()
+                         .set("textDocument", Json::object()
+                                                  .set("uri", Json::string(std::move(uri)))
+                                                  .set("version", std::move(version)))
+                         .set("edits", std::move(edits)));
+    };
+    for (size_t i = 0; i < sites.size(); ++i) {
+        const auto& site = sites[i];
+        if (site.key != current_key) {
+            if (i) {
+                flush(sites[i - 1]);
+            }
+            current_key = site.key;
+            owned = std::make_unique<LineIndex>(*site.text);
+            lines = owned.get();
+            edits = Json::array();
+        }
+        edits.push(Json::object()
+                       .set("range", lines->range(site.span, utf8))
+                       .set("newText", Json::string(name)));
+    }
+    flush(sites.back());
+    return Json::object().set("documentChanges", std::move(changes));
+}
+} // namespace crux::lsp

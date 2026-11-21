@@ -53,6 +53,10 @@ constexpr size_t max_references = 100000;
 constexpr size_t max_workspace_symbols = 1000;
 constexpr size_t max_workspace_query_bytes = 256;
 constexpr size_t max_workspace_folders = 64;
+// Rename (R3c.4, D250): newName longer than this is InvalidParams; a rename that would edit more
+// sites than max_rename_edits is refused whole (a cut rename would leave the code broken).
+constexpr size_t max_rename_name_bytes = 256;
+constexpr size_t max_rename_edits = 100000;
 constexpr auto workspace_debounce = std::chrono::milliseconds(200);
 // D212: a document made stale by another document's change waits this long after the last such
 // change before its background analysis starts; its own edits and requests never wait.

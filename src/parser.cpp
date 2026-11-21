@@ -11,6 +11,22 @@ static bool alpha(char c) {
 static bool digit(char c) {
     return c >= '0' && c <= '9';
 }
+bool reserved_word(std::string_view word) {
+    static const std::set<std::string, std::less<>> reserved = {
+        "fn",       "pub",     "public",  "module", "import",  "let",    "var",       "const",
+        "type",     "if",      "else",    "while",  "for",     "return", "break",     "continue",
+        "true",     "false",   "null",    "as",     "mut",     "own",    "move",      "new",
+        "struct",   "enum",    "match",   "fails",  "try",     "defer",  "drop",      "unsafe",
+        "extern",   "export",  "async",   "await",  "spawn",   "tasks",  "interface", "impl",
+        "distinct", "discard", "reflect", "inline", "noinline"};
+    return reserved.contains(word);
+}
+bool valid_identifier(std::string_view word) {
+    if (word.empty() || !alpha(word.front()) || reserved_word(word)) {
+        return false;
+    }
+    return std::all_of(word.begin(), word.end(), [](char c) { return alpha(c) || digit(c); });
+}
 std::vector<Token> lex(Source& s, std::vector<Trivia>* trivia) {
     std::vector<Token> out;
     size_t i = 0;
@@ -275,15 +291,7 @@ class Parser {
         return take();
     }
     void validate_identifier(const Token& token) {
-        static const std::set<std::string> reserved = {
-            "fn",      "pub",      "public",  "module",    "import", "let",      "var",
-            "const",   "type",     "if",      "else",      "while",  "for",      "return",
-            "break",   "continue", "true",    "false",     "null",   "as",       "mut",
-            "own",     "move",     "new",     "struct",    "enum",   "match",    "fails",
-            "try",     "defer",    "drop",    "unsafe",    "extern", "export",   "async",
-            "await",   "spawn",    "tasks",   "interface", "impl",   "distinct", "discard",
-            "reflect", "inline",   "noinline"};
-        if (token.kind != Token::Word || reserved.contains(token.text)) {
+        if (token.kind != Token::Word || reserved_word(token.text)) {
             s.fail("E0003", "expected identifier", token.span);
         }
     }

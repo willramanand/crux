@@ -14,6 +14,7 @@ enum : int {
     InvalidParams = -32602,
     ServerNotInitialized = -32002,
     RequestCancelled = -32800,
+    RequestFailed = -32803,
 };
 const std::string* target_setting(const Json* settings);
 // `crux.testing: true` (flat or nested): enables the test-only requests (D216).

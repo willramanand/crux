@@ -137,6 +137,7 @@ Json Server::initialize(const Json& params) {
             .set("referencesProvider", Json::boolean(true))
             .set("documentHighlightProvider", Json::boolean(true))
             .set("workspaceSymbolProvider", Json::boolean(true))
+            .set("renameProvider", Json::object().set("prepareProvider", Json::boolean(true)))
             .set("workspace",
                  Json::object().set("workspaceFolders",
                                     Json::object()
@@ -158,6 +159,7 @@ enum class ParamShape {
     Range,     // + range: {start, end} positions
     Positions, // + positions: [position], at most max_selection_positions (D236)
     Query,     // query: string of at most max_workspace_query_bytes (no textDocument)
+    Rename,    // Position + newName: string of at most max_rename_name_bytes
 };
 bool valid_position(const Json* position) {
     if (!position || !position->is_object()) {
@@ -187,8 +189,17 @@ std::string params_problem(ParamShape shape, const Json& params) {
     if (!document || !document->is_object() || !document->string_at("uri")) {
         return "params.textDocument.uri must be a string";
     }
-    if (shape == ParamShape::Position && !valid_position(params.get("position"))) {
+    if ((shape == ParamShape::Position || shape == ParamShape::Rename) &&
+        !valid_position(params.get("position"))) {
         return "params.position must be {line, character} with integers 0 .. 2^31 - 1";
+    }
+    if (shape == ParamShape::Rename) {
+        const auto* name = params.string_at("newName");
+        if (!name || name->size() > max_rename_name_bytes) {
+            return "params.newName must be a string of at most " +
+                   std::to_string(max_rename_name_bytes) + " bytes";
+        }
+        return {};
     }
     if (shape == ParamShape::Positions) {
         const auto* positions = params.get("positions");
@@ -326,6 +337,16 @@ const std::vector<Server::RequestSpec>& Server::request_table() {
              [](Server& server, Document& document, const Json& params) {
                  return server.document_highlight(document, params);
              }},
+        {.method = "textDocument/prepareRename",
+         .params = ParamShape::Position,
+         .document_handler =
+             [](Server& server, Document& document, const Json& params) {
+                 return server.prepare_rename(document, params);
+             }},
+        {.method = "textDocument/rename",
+         .params = ParamShape::Rename,
+         .document_handler = [](Server& server, Document& document,
+                                const Json& params) { return server.rename(document, params); }},
         {.method = "workspace/symbol",
          .params = ParamShape::Query,
          .handler = [](Server& server,
@@ -439,6 +460,7 @@ void Server::request(const Json& id, const std::string& method, const Json& para
         return;
     }
     Json result;
+    failure.reset();
     if (spec->handler) {
         ++stats.requests[method]; // dispatched requests only
         serving = &id;            // workspace/symbol may wait for the index
@@ -476,6 +498,12 @@ void Server::request(const Json& id, const std::string& method, const Json& para
     // A cancellation that arrived during the work still wins; never send both.
     if (take_cancellation(id)) {
         send(error_response(id, RequestCancelled, "request cancelled"));
+        return;
+    }
+    if (failure) {
+        auto [code, message] = std::move(*failure);
+        failure.reset();
+        send(error_response(id, code, message));
         return;
     }
     send(result_response(id, std::move(result)));

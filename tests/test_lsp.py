@@ -211,10 +211,11 @@ class LspTests(unittest.TestCase):
         for name in ('hoverProvider','definitionProvider','documentSymbolProvider','completionProvider',
                      'documentFormattingProvider','documentRangeFormattingProvider','signatureHelpProvider',
                      'foldingRangeProvider','selectionRangeProvider','referencesProvider',
-                     'documentHighlightProvider','workspaceSymbolProvider'):
+                     'documentHighlightProvider','workspaceSymbolProvider','renameProvider'):
             self.assertTrue(capabilities[name],name)
         self.assertEqual(capabilities['signatureHelpProvider'],
                          {'triggerCharacters':['(',','],'retriggerCharacters':[',']})
+        self.assertEqual(capabilities['renameProvider'],{'prepareProvider':True})
         self.assertEqual(capabilities['workspace'],
                          {'workspaceFolders':{'supported':True,'changeNotifications':True}})
         self.assertEqual(client.request('initialize',{'capabilities':{}})['error']['code'],-32600)
@@ -2400,6 +2401,106 @@ class LspTests(unittest.TestCase):
         self.assertEqual(plain.result('workspace/symbol',{'query':'alpha'}),[])
         self.assertEqual(client.stop(),0)
         self.assertEqual(plain.stop(),0)
+
+    # ----- rename (R3c.4, D214, D250) -----
+    def rename(self,client,path,text,needle,name,occurrence=0,delta=0,method='textDocument/rename'):
+        index=-1
+        for _ in range(occurrence+1): index=text.index(needle,index+1)
+        params={'textDocument':{'uri':uri(path)},'position':position(text,index+delta,False)}
+        if method=='textDocument/rename': params['newName']=name
+        return client.request(method,params)
+
+    def edits(self,response):
+        """documentChanges as {file key: (version, {(line, character, end character)}, new texts)}."""
+        assert 'error' not in response,response
+        result={}
+        for change in response['result']['documentChanges']:
+            key=uri_key(change['textDocument']['uri'])
+            result[key]=(change['textDocument']['version'],
+                         {(e['range']['start']['line'],e['range']['start']['character'],
+                           e['range']['end']['character']) for e in change['edits']},
+                         {e['newText'] for e in change['edits']})
+        return result
+
+    def refused(self,response,why):
+        self.assertEqual(response.get('error',{}).get('code'),-32803,response)
+        self.assertIn(why,response['error']['message'])
+
+    def test_rename_cross_module_alias_and_collisions(self):
+        app,library,files=self.packages()
+        lib=library/'src/lib.cx'; helper=app/'src/helper.cx'; main=app/'src/main.cx'
+        client=self.client(folders=[self.root])
+        client.open(lib,files[lib],version=7)
+        self.assertEqual(client.diagnostics(lib)['diagnostics'],[])
+        prepared=self.rename(client,lib,files[lib],'answer',None,method='textDocument/prepareRename')
+        self.assertEqual(prepared['result']['placeholder'],'answer')
+        self.assertEqual(prepared['result']['range']['start'],{'line':2,'character':7})
+        # Every site spelled `answer`: the declaration, the import segment and the qualified call;
+        # the alias `reply` keeps its spelling. The open document carries its version.
+        site=lambda path,needle,occurrence=0: self.at(path,files[path],needle,occurrence)[1:]
+        got=self.edits(self.rename(client,lib,files[lib],'answer','reckon'))
+        self.assertEqual(got,{uri_key(uri(lib)):(7,{site(lib,'answer')},{'reckon'}),
+                              uri_key(uri(helper)):(None,{site(helper,'answer')},{'reckon'}),
+                              uri_key(uri(main)):(None,{site(main,'answer')},{'reckon'})})
+        # Collisions in an affected file: lib's private `helper`, helper.cx's `twice`.
+        self.refused(self.rename(client,lib,files[lib],'answer','helper'),"'helper' already names")
+        self.refused(self.rename(client,lib,files[lib],'answer','twice'),"'twice' already names")
+        # Through the alias: only the binding and its uses in this module.
+        client.open(helper,files[helper])
+        self.assertEqual(client.diagnostics(helper)['diagnostics'],[])
+        got=self.edits(self.rename(client,helper,files[helper],'reply',"respond",occurrence=1))
+        self.assertEqual(got,{uri_key(uri(helper)):(1,{site(helper,'reply'),site(helper,'reply',1)},{'respond'})})
+        # Modules are files; keywords and non-identifiers are refused.
+        client.open(main,files[main])
+        self.assertEqual(client.diagnostics(main)['diagnostics'],[])
+        self.refused(self.rename(client,main,files[main],'helper::',None,method='textDocument/prepareRename'),
+                     'moving their file')
+        self.refused(self.rename(client,helper,files[helper],'return',None,method='textDocument/prepareRename'),
+                     'no symbol')
+        for bad,why in (('while','keyword'),('2x','not an identifier'),('a-b','not an identifier'),
+                        ('',"not an identifier"),('née','not an identifier')):
+            with self.subTest(bad=bad):
+                self.refused(self.rename(client,lib,files[lib],'answer',bad),why)
+        too_long=self.rename(client,lib,files[lib],'answer','a'*257)
+        self.assertEqual(too_long['error']['code'],-32602,too_long)
+        self.assertIn('error',self.rename(client,lib,files[lib],'answer',None))   # newName missing
+        self.assertEqual(client.stop(),0)
+
+    def test_rename_locals_respect_shadowing(self):
+        text=('module main;\n\nfn other(): i32 {\n    let y = 2;\n    return y;\n}\n\n'
+              'fn main(): i32 {\n    let x = 1;\n    let z = 3;\n    return x + z + other();\n}\n')
+        path=self.write('main.cx',text)
+        client=self.client(folders=[self.root])
+        client.open(path,text)
+        self.assertEqual(client.diagnostics(path)['diagnostics'],[])
+        site=lambda needle,occurrence=0: self.at(path,text,needle,occurrence)[1:]
+        # `y` lives in another function: no collision.
+        got=self.edits(self.rename(client,path,text,'x =','y'))
+        self.assertEqual(got,{uri_key(uri(path)):(1,{site('x ='),site('x +')},{'y'})})
+        self.refused(self.rename(client,path,text,'x =','z'),"'z' already names")        # a sibling local
+        self.refused(self.rename(client,path,text,'x =','other'),"'other' already names")  # captures a call
+        self.refused(self.rename(client,path,text,'fn other',"x",delta=3),"'x' already names")  # shadowed by a local
+        self.assertEqual(self.edits(self.rename(client,path,text,'fn other','helper',delta=3)),
+                         {uri_key(uri(path)):(1,{site('other'),site('other',1)},{'helper'})})
+        self.assertEqual(client.stop(),0)
+
+    def test_rename_uses_open_versions_and_stays_in_the_folders(self):
+        app,library,files=self.packages()
+        main=app/'src/main.cx'
+        # Only app is a folder: `shared` (a path dependency) is outside it.
+        client=self.client(folders=[app])
+        client.open(main,files[main])
+        self.assertEqual(client.diagnostics(main)['diagnostics'],[])
+        self.refused(self.rename(client,main,files[main],'answer','reckon'),'outside the workspace folders')
+        # An unsaved edit: the rename reads version 2's text and says so.
+        edited=files[main].replace('fn main(): i32 {','fn main(): i32 {\n    let n = helper::twice();')
+        self.change(client,main,2,edited)
+        got=self.edits(self.rename(client,main,edited,'twice','double'))
+        helper=app/'src/helper.cx'
+        self.assertEqual(got,{uri_key(uri(main)):(2,{self.at(main,edited,'twice')[1:],
+                                                     self.at(main,edited,'twice',1)[1:]},{'double'}),
+                              uri_key(uri(helper)):(None,{self.at(helper,files[helper],'twice')[1:]},{'double'})})
+        self.assertEqual(client.stop(),0)
 
 if __name__=='__main__':
     unittest.main(verbosity=2)

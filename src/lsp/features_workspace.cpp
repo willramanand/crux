@@ -229,8 +229,60 @@ void Server::did_change_workspace_folders(const Json& params) {
         workspace.reset();
     }
 }
-// D247: every site whose resolved declaration is the one under the cursor, from the document's
-// own analysis (its current version) and the workspace index (same open versions, D246).
+// D247: every site of `found`'s declaration, from `analysis` (the document's current version)
+// and `index` (same open versions, D246), sorted by (file key, span) without duplicates.
+std::vector<Server::Site> Server::declaration_sites(const Analysis& analysis,
+                                                    const SymbolReference& found,
+                                                    bool include_declaration,
+                                                    const WorkspaceIndex* index) const {
+    Keys keys;
+    const auto target_key = keys(found.target);
+    std::vector<Site> hits;
+    std::unordered_map<std::string, const std::string*> texts;
+    for (const auto& reference : analysis.index.references) {
+        if (reference.declaration.start != found.declaration.start ||
+            reference.declaration.end != found.declaration.end || reference.target.empty() ||
+            keys(reference.target) != target_key) {
+            continue;
+        }
+        const auto& file_key = keys(reference.file);
+        const bool declaration = file_key == target_key &&
+                                 reference.span.start == reference.declaration.start &&
+                                 reference.span.end == reference.declaration.end;
+        if (declaration && !include_declaration) {
+            continue;
+        }
+        auto text = texts.find(reference.file);
+        if (text == texts.end()) {
+            text = texts.emplace(reference.file, unit_text(analysis, reference.file)).first;
+        }
+        if (text->second) {
+            hits.push_back({file_key, reference.file, reference.span, text->second});
+        }
+    }
+    if (index) {
+        if (const auto* sites = index->sites(declaration_identity(target_key, found.declaration))) {
+            for (const auto& site : *sites) {
+                if (site.declaration && !include_declaration) {
+                    continue;
+                }
+                const auto& file = index->files[site.file];
+                hits.push_back({file.key, file.path, site.span, file.text.get()});
+            }
+        }
+    }
+    std::sort(hits.begin(), hits.end(), [](const Site& a, const Site& b) {
+        return std::tie(a.key, a.span.start, a.span.end) <
+               std::tie(b.key, b.span.start, b.span.end);
+    });
+    hits.erase(std::unique(hits.begin(), hits.end(),
+                           [](const Site& a, const Site& b) {
+                               return a.key == b.key && a.span.start == b.span.start &&
+                                      a.span.end == b.span.end;
+                           }),
+               hits.end());
+    return hits;
+}
 Json Server::references(Document& document, const Json& params) {
     if (!current(document)) {
         return {};
@@ -249,59 +301,8 @@ Json Server::references(Document& document, const Json& params) {
     const auto* flag =
         context && context->is_object() ? context->get("includeDeclaration") : nullptr;
     const bool include_declaration = flag && flag->as_boolean();
-    Keys keys;
-    const auto target_key = keys(found->target);
-    struct Hit {
-        std::string key, path;
-        Span span;
-        const std::string* text;
-    };
-    std::vector<Hit> hits;
-    std::unordered_map<std::string, const std::string*> texts;
-    for (const auto& reference : analysis->index.references) {
-        if (reference.declaration.start != found->declaration.start ||
-            reference.declaration.end != found->declaration.end || reference.target.empty() ||
-            keys(reference.target) != target_key) {
-            continue;
-        }
-        const auto& file_key = keys(reference.file);
-        const bool declaration = file_key == target_key &&
-                                 reference.span.start == reference.declaration.start &&
-                                 reference.span.end == reference.declaration.end;
-        if (declaration && !include_declaration) {
-            continue;
-        }
-        auto text = texts.find(reference.file);
-        if (text == texts.end()) {
-            text = texts.emplace(reference.file, unit_text(*analysis, reference.file)).first;
-        }
-        if (text->second) {
-            hits.push_back({file_key, reference.file, reference.span, text->second});
-        }
-    }
     const auto index = current_workspace();
-    if (index) {
-        if (const auto* sites =
-                index->sites(declaration_identity(target_key, found->declaration))) {
-            for (const auto& site : *sites) {
-                if (site.declaration && !include_declaration) {
-                    continue;
-                }
-                const auto& file = index->files[site.file];
-                hits.push_back({file.key, file.path, site.span, file.text.get()});
-            }
-        }
-    }
-    std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) {
-        return std::tie(a.key, a.span.start, a.span.end) <
-               std::tie(b.key, b.span.start, b.span.end);
-    });
-    hits.erase(std::unique(hits.begin(), hits.end(),
-                           [](const Hit& a, const Hit& b) {
-                               return a.key == b.key && a.span.start == b.span.start &&
-                                      a.span.end == b.span.end;
-                           }),
-               hits.end());
+    auto hits = declaration_sites(*analysis, *found, include_declaration, index.get());
     if (hits.size() > max_references) {
         ++stats.truncated_responses;
         show_message(2, "textDocument/references: " + std::to_string(hits.size()) +

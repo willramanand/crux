@@ -1042,6 +1042,10 @@ bool contains_array(const Program& program, const Type& type);
 // Program (P1c 13). Call after check(), before lowering starts.
 void settle_lowering_memos(const Program& program);
 Module parse(Source& source, const std::vector<Token>& tokens, SyntaxLayout* layout = nullptr);
+// The parser's reserved words (never identifiers), and whether `word` lexes as one identifier
+// token that is not reserved (editor rename, D214).
+bool reserved_word(std::string_view word);
+bool valid_identifier(std::string_view word);
 Program load_program(Source& entry, Module module, const std::filesystem::path& root,
                      const SourcePlan* source_plan = nullptr,
                      const TargetDescription& target = host_target());

@@ -233,7 +233,7 @@ add_executable(crux src/project_main.cpp src/project.cpp src/format_main.cpp src
   src/lsp/diagnostics.cpp src/lsp/docs.cpp src/lsp/documents.cpp src/lsp/features_completion.cpp src/lsp/features_format.cpp
   src/lsp/features_navigation.cpp src/lsp/features_signature.cpp src/lsp/features_structure.cpp
   src/lsp/features_symbols.cpp src/lsp/interval_index.cpp src/lsp/positions.cpp src/lsp/protocol.cpp src/lsp/server.cpp
-  src/lsp/text_scan.cpp src/lsp/transport.cpp src/lsp/worker.cpp src/lsp/features_workspace.cpp
+  src/lsp/text_scan.cpp src/lsp/transport.cpp src/lsp/worker.cpp src/lsp/features_workspace.cpp src/lsp/features_rename.cpp
   src/lsp/workspace.cpp)
 target_link_libraries(crux PRIVATE crux_frontend crux_noop)
 target_include_directories(crux SYSTEM PRIVATE third_party/tomlplusplus)
