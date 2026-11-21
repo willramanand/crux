@@ -767,8 +767,10 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None, asm=None)
             # Response file: 300+ long object paths overflow the Windows 32 K command line (asm names).
             response = Path(f"{path}.rsp")
             response.write_text("\n".join(f'"{Path(m).as_posix()}"' for m in members) + "\n", encoding="utf-8")
-            run = subprocess.run([ar, "rcsD", str(path), f"@{response}"], capture_output=True, text=True)
-            response.unlink()
+            try:
+                run = subprocess.run([ar, "rcsD", str(path), f"@{response}"], capture_output=True, text=True)
+            finally:
+                response.unlink(missing_ok=True)  # also when llvm-ar cannot start (OSError)
             if run.returncode != 0:
                 raise Refused(f"llvm-ar failed: {run.stderr}")
         return built
