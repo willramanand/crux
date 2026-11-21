@@ -1463,6 +1463,9 @@ class MayDefs {
 // The shadow's own work (joins, copies) stays off the meter: units and E0002 must not depend on
 // a test hook.
 struct MeterPause {
+    // sp6h (sp6g3b review): memo / index fills made while paused are undone too, so a hook's
+    // rerun never pre-pays the metered pass (borrow_undo.hpp).
+    borrow_undo::MemoUndoScope undo;
     uint64_t work = borrow_work(), budget = borrow_budget(), limit = dovetail_limit();
     MeterPause() {
         borrow_budget() = UINT64_MAX;
@@ -2316,6 +2319,7 @@ class BorrowChecker {
             charge(1);
             permits.merge(reference.permits);
         }
+        borrow_undo::note_fill(permit_memo, region);
         permit_memo[region] = {region->generation, permits};
         return permits;
     }
@@ -2354,6 +2358,7 @@ class BorrowChecker {
         } else {
             charge(1);
             summary = escape_explicit(refs.check());
+            borrow_undo::note_fill(escape_memo, region);
             escape_memo[region] = {region->generation, scope_version, summary};
         }
         if (sparse_crosscheck()) {
@@ -2400,7 +2405,10 @@ class BorrowChecker {
             }
             all.merge(permits_of(held.value->references));
         }
-        if (sparse_crosscheck() && all != active(state, ignore_local, held_limit).all) {
+        if (sparse_crosscheck() && [&] {
+                MeterPause pause;
+                return all != active(state, ignore_local, held_limit).all;
+            }()) {
             throw std::logic_error(
                 "internal error: the H query differs from the explicit live loans");
         }
@@ -2499,9 +2507,13 @@ class BorrowChecker {
     }
     void index_bases(const RefRegions& table) {
         const auto& made = table.made_bases();
+        if (bases_indexed < made.size()) {
+            borrow_undo::note_value(bases_indexed);
+        }
         for (; bases_indexed < made.size(); ++bases_indexed) {
             charge(1);
             for (const auto& reference : *made[bases_indexed]->base) {
+                borrow_undo::note_fill(loan_bases, reference.loan);
                 auto& bases = loan_bases[reference.loan];
                 if (bases.empty() || bases.back() != made[bases_indexed]) {
                     bases.push_back(made[bases_indexed]);
@@ -2855,6 +2867,8 @@ class BorrowChecker {
             }
             walked += std::max<uint64_t>(ids, 1);
             ++exit_misses;
+            borrow_undo::note_value(exit_memo_ids);
+            borrow_undo::note_fill(exit_memo, key);
             exit_memo_ids += std::max<uint64_t>(held, 1);
             found = exit_memo.emplace(key, dead).first;
         } else {
@@ -4682,6 +4696,8 @@ class BorrowChecker {
             }
         };
         try {
+            // sp6h: its memo fills (set unions / differences) are taken back with its units.
+            const borrow_undo::MemoUndoScope undo;
             const Dense scope_dense(*this, entries);
             forward(std::move(eager));
         } catch (const Stop&) {

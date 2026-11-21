@@ -2937,6 +2937,47 @@ class CompilerTests(unittest.TestCase):
                 data=self.reject(text,"E9000","error",env|{"CRUX_INTERNAL_BORROW_SPARSE_FAULT":"edges"})
                 self.assertIn("I7 permits",data["diagnostics"][0]["message"])
 
+    def test_sparse_crosscheck_meter(self):
+        # R4a+ sp6h (sp6g3b review should): CROSSCHECK's reruns run off the meter and their memo /
+        # index fills are undone (borrow_undo.hpp), so units and the E0002 budget point are the
+        # same with the hook on or off. Old code: the reruns pre-filled memos (chain n=15: 2810
+        # units plain, 2616 with CROSSCHECK; live borrowers ~7K fewer near the budget).
+        plain={"CRUX_INTERNAL_BORROW_SPARSE":"1"}
+        cross=plain|{"CRUX_INTERNAL_SPARSE_CROSSCHECK":"1"}
+        def units(text,name,env,*extra):
+            source=self.fixture(text,name)
+            timing=source.parent/"timings.json"
+            if timing.exists():
+                timing.unlink()
+            result=self.invoke("check",source,"--timings",timing,"--format","json",*extra,env=env)
+            data=self.envelope(result)
+            if not timing.exists(): # a refusal writes no timings
+                return None,data
+            return json.loads(timing.read_text())["counters"].get("borrow_work"),data
+        for shape,n in (("chain",15),("nloops2",15),("reborrows",50),("indirect",50)):
+            with self.subTest(shape=shape):
+                text="module scaling; "+shapes.scaling_probes(n)[shape]
+                got=[units(text,f"meter_{shape}",env,"--borrow-work-scale","0")[0] for env in (plain,cross)]
+                self.assertEqual(got[0],got[1],got)
+        # Budget point: live borrowers padded with cheap `discard b0;` statements up to the first
+        # pad the default budget refuses (plain); CROSSCHECK refuses at that pad and accepts one
+        # below, like plain.
+        def program(pad):
+            return ("module budget_point; "
+                    +shapes.live_borrowers(752).replace("discard b0; ","discard b0; "*pad)+" fn main() {}")
+        def status(pad,env):
+            return units(program(pad),f"budget_point_{pad}",env)[1]["status"]
+        base,_=units(program(1),"budget_point_lifted",plain,"--borrow-work-scale","0")
+        step,_=units(program(2),"budget_point_lifted2",plain,"--borrow-work-scale","0")
+        self.assertLess(base,5_200_000,"recalibrate: the 752-borrower body passes the floor")
+        pad=1+max(1,(5_200_000-base)//max(1,step-base))
+        while status(pad,plain)!="error":
+            pad+=1
+        while pad>1 and status(pad-1,plain)=="error":
+            pad-=1
+        self.assertEqual(status(pad,cross),"error",pad)
+        self.assertEqual(status(pad-1,cross),"success",pad)
+
     def test_sparse_stale_snapshot(self):
         # R4a+ sp6e5: r's loop-head phi grows in place on the 3rd head run (r = s carries s's
         # &y one iteration late), so the head entry compares equal and the body's phase-1

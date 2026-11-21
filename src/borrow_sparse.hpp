@@ -24,6 +24,8 @@
 // operand). Regions are materialized only at queries: a step checks the non-reference facts,
 // the fixpoint check (`verify`) every live local's references too.
 
+#include "borrow_undo.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -363,6 +365,7 @@ template <class Refs, class Ops> class Regions {
         if (!region || region->fixed) {
             return walk(region, true);
         }
+        borrow_undo::note_fill(memo_, region);
         auto [found, fresh] = memo_.try_emplace(region);
         if (!fresh && found->second.first) {
             return found->second.second; // D411: a valid entry is a fixed set (D407): uncharged
@@ -443,6 +446,7 @@ template <class Refs, class Ops> class Regions {
             if (charge_) {
                 charge_(1);
             }
+            borrow_undo::note_value(at->unseen);
             at->unseen = false;
             info.emplace(at, Info{next, next, true, Refs()});
             ++next;
@@ -497,6 +501,7 @@ template <class Refs, class Ops> class Regions {
                 }
                 for (size_t i = from; i < open.size(); ++i) {
                     info.at(open[i]).open = false;
+                    borrow_undo::note_fill(memo_, open[i]);
                     memo_[open[i]] = {true, loans};
                 }
                 open.resize(from);

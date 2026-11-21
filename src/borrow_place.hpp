@@ -6,6 +6,8 @@
 // each memo probe and each place-trie step charges the work meter, so a table's size is bounded by
 // the body's units (budget O(source), D107).
 
+#include "borrow_undo.hpp"
+
 #include <algorithm>
 #include <bit>
 #include <cstddef>
@@ -124,6 +126,7 @@ template <class Item, class Traits> class SetPool {
         }
         charge(1);
         const Id result = merge(a, b);
+        borrow_undo::note_fill(unions, key);
         unions.emplace(key, result);
         return result;
     }
@@ -142,6 +145,7 @@ template <class Item, class Traits> class SetPool {
         }
         charge(1);
         const Id result = subtract(a, b);
+        borrow_undo::note_fill(differences, key);
         differences.emplace(key, result);
         return result;
     }
