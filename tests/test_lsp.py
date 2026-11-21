@@ -1686,13 +1686,16 @@ class LspTests(unittest.TestCase):
                                                       'position':position(text,at,False)})['contents']['value']
         with self.subTest('function, constant, imported constant, field'):
             self.assertTrue(hover('add(local').endswith('\n```\n\nAdds two numbers.\nSecond line.'))
-            self.assertTrue(hover('local_limit,').endswith('\n```\n\nLocal limit doc.'))
-            self.assertTrue(hover('limit)',0).endswith('\n```\n\nDefault upper bound.'))
+            # A constant's folded value (D262 systems block) sits between the code and the docs.
+            self.assertTrue(hover('local_limit,').endswith('\n```\n\nvalue 3\n\nLocal limit doc.'))
+            self.assertTrue(hover('limit)',0).endswith('\n```\n\nvalue 7\n\nDefault upper bound.'))
             self.assertTrue(hover('width: 1').endswith('\n```\n\nWidth in cells.'))
         with self.subTest('no docs: the code block only'):
             self.assertTrue(hover('geo::gauge').endswith('\n```'),hover('geo::gauge'))
             self.assertTrue(hover('r = add').endswith('\n```'))
-            self.assertTrue(hover('Point { x: 1').endswith('\n```'))
+            # A structure has no docs here, only the layout block (D262): nothing after it.
+            self.assertIn('\n```\n\nsize ',hover('Point { x: 1'))
+            self.assertNotIn('///',hover('Point { x: 1'))
         self.assertEqual(client.stop(),0)
 
     FOLDING_TEXT=('module main;\nimport a::b;\nimport a::c;\n\n/// Doc line one.\n/// Doc line two.\n'
