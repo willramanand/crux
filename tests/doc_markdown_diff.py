@@ -147,6 +147,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--cases", type=int, default=1_000_000)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--batch", type=int, default=500)
+    # A time-limited run on a loaded host can stop after ~0 cases and still "pass": fewer than this fails.
+    parser.add_argument("--min-cases", type=int, default=0)
     args = parser.parse_args(argv)
     deadline = time.monotonic() + args.seconds
     failures: list[str] = []
@@ -164,6 +166,9 @@ def main(argv: list[str]) -> int:
     for line in failures[:20]:
         print("DIFF " + line)
     print("%d cases, %d divergences (seed %d)" % (done, len(failures), args.seed))
+    if done < args.min_cases:
+        print("FAIL only %d cases ran, need %d (deadline %.0f s hit)" % (done, args.min_cases, args.seconds))
+        return 1
     return 1 if failures else 0
 
 

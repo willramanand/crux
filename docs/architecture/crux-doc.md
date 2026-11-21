@@ -219,6 +219,9 @@ the LSP so editor + site show the same text. ROADMAP `## M` `crux doc` entry. Ca
   slow tier: 20 s (seed 7). The alphabet leaves out the D322 differences (Unicode spaces / punctuation /
   symbols / control bytes) instead of whitelisting them. A doc heading renamed `doc-<id>` keeps `(#id)`
   links on the item (item anchors win; `#doc-<id>` names the heading).
+- D335 (C bench 1): `](#get)` on a page that has both an item `get` and a doc heading `## get` stays a
+  doc-only rule (manual ch. 2 "Pages"), no doc-check warning: cheaper, and the link still lands on a real
+  anchor. A warning (next free `W07xx`) is debt for HX if writers trip on it.
 - D332 (M phase end, supersedes D331's "std" test): std = units whose source file lies inside the std tree
   given as `cruxc check|doc --std-root DIR`; a module merely named `std::x` elsewhere keeps warnings. No
   root = no std unit (no shipped std until R2; R2 bakes the installed `stdlib/` root in as the default).

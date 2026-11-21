@@ -135,7 +135,9 @@ The site is plain files: open `build/doc/index.html` in a browser, no server or 
 
 Pages: an overview (package name, version from `crux.toml`, module list), one page per module and per
 struct / enum, an A-Z list of all items (`all.html`), a search box (hidden when JavaScript is off) and
-a copy of each source file with line anchors. `cruxc doc FILE --format html --out DIR` is the same for
+a copy of each source file with line anchors. A doc heading whose id equals an item on the same page
+(`## get` beside the method `get`) gets the id `doc-get`: `[x](#get)` links the item, `[x](#doc-get)` the
+heading. `cruxc doc FILE --format html --out DIR` is the same for
 one file; `cruxc doc FILE --format json` prints the data the site is built from.
 
 ## `crux lsp`

@@ -440,8 +440,9 @@ if(BUILD_TESTING)
   add_test(NAME manual-site COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_manual_site.py")
   set_tests_properties(manual-site PROPERTIES LABELS fast)
   # Differential fuzz of src/doc/markdown.cpp vs scripts/build_manual.py (seeded, D334): a short
-  # fixed-count smoke in the fast tier, a time-capped run (different seed) in the slow tier.
-  add_test(NAME doc-markdown-diff-smoke COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/doc_markdown_diff.py" "$<TARGET_FILE:crux-doc-markdown-tests>" --cases 500 --seconds 30)
+  # fixed-count smoke in the fast tier, a time-capped run (different seed) in the slow tier. The smoke
+  # fails when a loaded host lets fewer than 100 cases run before its deadline; the slow run prints its count.
+  add_test(NAME doc-markdown-diff-smoke COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/doc_markdown_diff.py" "$<TARGET_FILE:crux-doc-markdown-tests>" --cases 500 --seconds 30 --min-cases 100)
   set_tests_properties(doc-markdown-diff-smoke PROPERTIES LABELS fast)
   add_test(NAME doc-markdown-diff COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/doc_markdown_diff.py" "$<TARGET_FILE:crux-doc-markdown-tests>" --seconds 20 --seed 7)
   set_tests_properties(doc-markdown-diff PROPERTIES LABELS slow TIMEOUT 180)
