@@ -284,8 +284,10 @@ Json Server::code_actions(Document& document, const Json& params) {
                     last = std::max(last, where.end);
                 }
                 at = line_end(text, std::min(last, text.size()));
-            } else if (const auto module = text.find("module "); module != std::string::npos) {
-                at = line_end(text, module);
+            } else if (const auto module = keyword_path(text, {0, text.size()}, "module");
+                       !module.empty()) {
+                // The declaration's own path, not a "module " inside a header comment.
+                at = line_end(text, module.back().end);
             } else {
                 prefix.clear();
                 suffix = "\n";

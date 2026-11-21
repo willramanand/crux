@@ -2819,6 +2819,21 @@ class LspTests(unittest.TestCase):
         self.assertEqual(self.recheck(client,main,fixed,2),[])
         self.assertEqual(client.stop(),0)
 
+    def test_code_action_import_goes_after_the_module_declaration(self):
+        # Bug carry R3c.6: with no imports, the line was found by text.find("module "), which hit
+        # a header comment and put the import above the declaration.
+        app,library,files=self.packages()
+        main=app/'src/main.cx'
+        text='// The module entry.\nmodule main;\n\nfn main(): i32 {\n    return answer();\n}\n'
+        main.write_text(text)
+        client=self.client(folders=[self.root])
+        client.open(main,text)
+        self.assertEqual([d['code'] for d in client.diagnostics(main)['diagnostics']],['E0100'])
+        fixed=self.applied(text,self.actions(client,main,text)['Import shared::answer'][0])
+        self.assertEqual(fixed.split('\n')[:3],['// The module entry.','module main;','import shared::answer;'])
+        self.assertEqual(self.recheck(client,main,fixed,2),[])
+        self.assertEqual(client.stop(),0)
+
     def test_code_action_imports_pub_symbol_and_makes_pub(self):
         app,library,files=self.packages()
         helper=app/'src/helper.cx'; main=app/'src/main.cx'

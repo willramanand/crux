@@ -54,6 +54,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | code actions: E0310 arms omit payload fields (result-bearing payload -> E0301 after apply); value-match arm copies another arm's expression; no arms for `ok`/`err` matches | src/lsp/features_actions.cpp E0310 | R3c.6
 - [ ] lsp | code actions: E0100 import path from `display_name` + package entry heuristic; not checked that the doc's package depends on the candidate's package; import line placement is textual | src/lsp/features_actions.cpp E0100 | R3c.6
 - [ ] lsp | code actions: E0111 parses checker message text (`'NAME' is private to module M`); methods / fields / enum payload privacy get no action; `pub ` inserted at line start (attribute on same line -> wrong spot) | src/lsp/features_actions.cpp E0111 | R3c.6
+- [x] lsp | review should: E0100 import placement without imports used text.find("module ") -> header comment hit | src/lsp/features_actions.cpp E0100 | R3c.6
 - [ ] lsp | code actions: no tests for refusal outside roots, multibyte positions, range filtering, 20-candidate cap | tests/test_lsp.py code_action | R3c.6
 - [ ] borrow | sp5 slice 2 sparse-work still quadratic on chain / nloops3 / breaks (loan-set growth; needs regions, D158) | src/borrow_sparse.hpp Shadow::enter | R4a+ sp5 slice 3
 - [ ] borrow | sp5 Facts trie fixed depth 8 x 16-way (8 node copies per def, no empty-node pruning) | src/borrow_sparse.hpp Facts::set | R4a+ sp7
