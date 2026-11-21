@@ -179,6 +179,9 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
         prefix tokens; is_builtin_type_name; pub field `public` token; save/close index refresh
         test; nested hint range test; batch 14 nit tests run on the pre-batch-14 binary. D277
         respelling coverage dropped (time box, debt line open)
+        [x] T1.16j (C batch 16): D277 probe pinned by test; semantic `public` modifier from the
+        pub flag (SymbolReference::public_symbol); LSP suite under Linux TSan 0 reports; fuzz_lsp
+        Linux ASan run; fuzz_lsp disk / manifest / second-package opcode, raw outside-path skip
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
       (frontend time reported, its target moves to P2)
 - Moved out (user 2026-11-18 reorder): old P1d borrow-checker scaling -> R4 CFG worklist; old P1d frontend
