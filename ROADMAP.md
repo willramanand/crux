@@ -133,6 +133,9 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
         [x] T1.11 bench / LSP debt (C bench 3): lazy SCALE + 120 s guards scaled; lsp_bench value checks + D209
         import-set / importing-refresh / 2k-token rows measured Win (D338, editor-tooling-r3.md `### C bench 3`);
         semantic-token 200000 cap test
+        [x] T1.12 bench / doc debt (C bench 4): leased Win + Linux Release lsp_bench pair (only miss = completion
+        D257), lsp_bench republish guard, full conformance + lsp-incremental-full run (gate-speed-t1.md
+        `### G2 load flake`), plain-text search / A-Z summaries
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms
       (frontend time reported, its target moves to P2)
 - Moved out (user 2026-11-18 reorder): old P1d borrow-checker scaling -> R4 CFG worklist; old P1d frontend

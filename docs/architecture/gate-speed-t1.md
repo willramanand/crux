@@ -486,3 +486,7 @@ Reviewers at medium effort; step 5 at high (phase-end-class verdict claim).
   wall-time fallback on stderr. New ctest `gates-timeout-scale` (fast, pwsh) pins Get-TimeoutScale +
   `scale_for_busy`; it caught `[Math]::Min(1, x)` / `Max(0, x)` binding the int overloads, so the old
   scale was only ever 1 or 4 (now [double]).
+- C bench 4 full-harness check (Win Debug, branch c-bench-4, 2026-11-21, host otherwise quiet): `conformance`
+  232 tests OK (4 skipped), 69 s alone / 67 s beside lsp-incremental-full; `lsp-incremental-full` 300
+  sequences, 1385 edits, 1059 root rechecks, 0 failures, 147 s alone / 166 s paired. Both far under ctest
+  TIMEOUT; no scaling bug -> no fix. Load arriving mid-run stays unseen (D337 residual).

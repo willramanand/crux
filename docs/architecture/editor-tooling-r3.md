@@ -827,6 +827,16 @@ re-pinned after any grammar commit is rewritten.
   workspace warm 3001 (3 + 1 samples) / 5000. `--check`: 1 miss = completion 74.9 / 40 (D257, known).
   Refresh = active-doc recheck + whole workspace rebuild (D246) behind it; std case 231 ms.
 - Linux: no current Linux Release build in WSL (only an old Debug) -> paired Win + Linux run stays debt.
+- C bench 4 pair (closes that debt): Win Release (build.ps1) + Linux Release (WSL ext4 clone, build-linux.sh,
+  clang), same 100k + std, 30 samples, 10 edits, 3 starts, leased back to back, 2026-11-21 ->
+  `benchmarks/lsp/2026-11-21/{windows,linux}-release-c-bench-4.json`. p95 ms Win / Linux vs D209: import-set
+  change 153 / 130 (500), importing docs refreshed 315 / 293 (1000), tokens 2k full 5.2 / 3.4 (20), range
+  0.82 / 0.50 (5), edit diagnostics 29.6 / 13.2 (60), workspace warm 2878 / 1660 (5000), cold first 104 / 71,
+  rss 505 / 481 MiB. `--check` both: 1 miss = completion 76.5 / 58.9 vs 40 (D257, C bench 5). Win import-set
+  p95 309 (C bench 3) -> 153 here: one run each, host noise; both well under 500.
+- C bench 4 bench fixes: `republished()` waits <= 60 s (REPUBLISH_S) for the importer republish the refresh
+  row depends on and names that dependency on failure (was a bare 600 s hang); odd `--edits` removes the
+  spare import after import_set_change.
 ### R3c.8 phase end (D258)
 - `tests/fuzz/fuzz_lsp.cpp`: one input = one `Server` session over a scratch package (`<temp>/crux-fuzz-lsp`,
   `crux.toml` + `src/main.cx` + `src/util.cx`, `src/extra.cx` overlay-only). The harness frames `initialize`
