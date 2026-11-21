@@ -43,6 +43,8 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
     per brief (no two lanes in the same core file at once).
     - R4c: A = c2 interfaces + impls, c3 checked-once, c4 monomorphize, c5 generic structs / associated types,
       c6 const generics. B = c1 parse + represent (parser / AST only, before c2), c7 operators table (after c4).
+      Lane B runs c1 right after R2 step 5, before R2 steps 6-7 (lead 2026-11-21, user "do what's best"): lane A
+      starts c2 the moment R4a+ ends.
       C = per landed c-step: formatter + grammars + LSP (hover / completion of generic params) + manual + conformance;
       c8 phase end gates prep (`gen_project.py --generics`).
     - R4d: A = d1 `&I` object safety + vtables, d3 borrowing closures, d4 move closures. B = d2 non-capturing
