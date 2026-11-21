@@ -222,6 +222,43 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("hard 1 (verdict 1)", out.getvalue())
 
 
+class ShadowTests(unittest.TestCase):
+    """sp5 slice 1: CRUX_INTERNAL_SPARSE_CROSSCHECK=1 runs the sparse shadow beside the dense pass, no verdict change."""
+
+    SAMPLES = {
+        "straight": "fn g(): i32 { var x: i32 = 0; let r: &i32 = &x; let y: i32 = *r; x = y; return x; }",
+        "branches": "fn g(c: bool): i32 { var x: i32 = 0; var y: i32 = 1; var r: &i32 = &x; "
+                    "if (c) { r = &y; } else { x = 2; } return *r; }",
+        "write_through": "fn g(): i32 { var o: i32? = null; let r = &mut o; *r = 1; return o ?? 0; }",
+        "rejected": REJECTED.split(";", 1)[1].replace(" fn main() {}", ""),
+    }
+
+    def run_check(self, text, crosscheck):
+        root = Path(tempfile.mkdtemp(prefix="shadow-", dir=WORK))
+        source = root / "main.cx"
+        source.write_text(text, encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CRUX_INTERNAL_")}
+        if crosscheck:
+            env |= {"CRUX_INTERNAL_SPARSE_CROSSCHECK": "1", "CRUX_INTERNAL_LIVENESS_WORK": "1"}
+        return subprocess.run([str(COMPILER), "check", str(source)], capture_output=True, text=True,
+                              encoding="utf-8", env=env, cwd=root, timeout=120)
+
+    def test_crosscheck_agrees(self):
+        cases = {name: "module shadow; " + body + " fn main() {}" for name, body in self.SAMPLES.items()}
+        cases |= {shape: "module shadow; " + body for shape, body in borrow_shapes.scaling_probes(3).items()}
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                plain, checked = self.run_check(text, False), self.run_check(text, True)
+                self.assertNotIn("E9000", checked.stdout + checked.stderr)
+                self.assertEqual(plain.returncode, checked.returncode, checked.stdout + checked.stderr)
+                self.assertIn("sparse-work ", checked.stderr)
+        self.assertNotEqual(self.run_check(cases["rejected"], True).returncode, 0)
+
+    def test_off_by_default(self):
+        run = self.run_check("module shadow; " + self.SAMPLES["straight"] + " fn main() {}", False)
+        self.assertNotIn("sparse-work", run.stderr)
+
+
 class SeamTests(unittest.TestCase):
     """sp4 (D156): rule code reaches a flow state only through borrow_view.hpp's methods."""
 

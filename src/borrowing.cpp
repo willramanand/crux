@@ -1,5 +1,6 @@
 #include "borrow_cfg.hpp"
 #include "borrow_place.hpp"
+#include "borrow_sparse.hpp"
 #include "borrow_ssa.hpp"
 #include "borrow_view.hpp"
 #include "crux.hpp"
@@ -815,6 +816,9 @@ struct StateTraits {
             }
         }
     }
+    static void wrote(int id) {
+        borrow_sparse::wrote(id);
+    }
     static void join_local(Local& mine, const Local& theirs) {
         if (mine.status != theirs.status) {
             mine.status = Local::MaybeMoved;
@@ -828,6 +832,26 @@ struct StateTraits {
     }
 };
 using State = borrow_view::Dense<StateTraits>;
+struct LocalJoin {
+    void operator()(Local& mine, const Local& theirs) const {
+        StateTraits::join_local(mine, theirs);
+    }
+};
+using SparseShadow = borrow_sparse::Shadow<State, Local, LocalJoin>;
+// The shadow's own work (joins, copies) stays off the meter: units and E0002 must not depend on
+// a test hook.
+struct MeterPause {
+    uint64_t work = borrow_work(), budget = borrow_budget();
+    MeterPause() {
+        borrow_budget() = UINT64_MAX;
+    }
+    MeterPause(const MeterPause&) = delete;
+    MeterPause& operator=(const MeterPause&) = delete;
+    ~MeterPause() {
+        borrow_work() = work;
+        borrow_budget() = budget;
+    }
+};
 
 State unite(State a, const State& b) {
     return State::unite(std::move(a), b);
@@ -881,6 +905,9 @@ class BorrowChecker {
     uint64_t forward_runs = 0, forward_steps = 0, forward_scans = 0, prune_scans = 0;
     borrow_cfg::Graph cfg;                        // outlives `liveness`, which points into it
     std::optional<borrow_ssa::Liveness> liveness; // built by compute_liveness
+    SparseShadow* shadow = nullptr;               // CRUX_INTERNAL_SPARSE_CROSSCHECK=1 only (sp5)
+    uint32_t shadow_block = 0;
+    borrow_sparse::Work sparse_work;
     size_t end_locals = 0; // most locals still in a state when the body ends or returns
     int scope = 0;
     // Set by `move` for its projected operand: that place evaluation consumes its obligations.
@@ -2671,6 +2698,24 @@ class BorrowChecker {
     }
 
     // Runs one forward-graph block from `state`; outs[i] = the state its successor i receives.
+    // sp5 crosscheck: after a step with a record point, each live local the block has not written
+    // equals its sparse entry phi.
+    void shadow_check(const borrow_cfg::Step& step, const State& state) {
+        using borrow_cfg::Step;
+        uint32_t point = borrow_ssa::none;
+        if (step.kind == Step::Enter) {
+            point = liveness->before(step.stmt);
+        } else if (step.kind == Step::Simple || step.kind == Step::Prune) {
+            point = liveness->after(step.stmt);
+        }
+        if (point == borrow_ssa::none) {
+            return;
+        }
+        auto* log = std::exchange(borrow_sparse::writes(), nullptr);
+        MeterPause pause;
+        shadow->check(shadow_block, state, [&](int id) { return liveness->live(id, point); });
+        borrow_sparse::writes() = log;
+    }
     void transfer(const borrow_cfg::Forward& graph, const borrow_cfg::ForwardBlock& block,
                   State state, std::vector<std::optional<State>>& outs) {
         using borrow_cfg::Step;
@@ -2716,6 +2761,9 @@ class BorrowChecker {
             case Step::End:
                 check_results(state, function.span);
                 return;
+            }
+            if (shadow && state.reachable()) {
+                shadow_check(step, state);
             }
         }
         if (!state.reachable()) {
@@ -2846,6 +2894,20 @@ class BorrowChecker {
                 work.emplace(rank[block], block);
             }
         };
+        std::optional<SparseShadow> sparse;
+        struct WritesReset {
+            SparseShadow*& slot;
+            ~WritesReset() {
+                borrow_sparse::writes() = nullptr;
+                slot = nullptr;
+            }
+        } writes_reset{shadow};
+        if (sparse_crosscheck()) {
+            MeterPause pause;
+            sparse.emplace(count);
+            sparse->start(start);
+            shadow = &*sparse;
+        }
         std::optional<State> initial = std::move(start);
         enqueue(0);
         while (!work.empty()) {
@@ -2878,7 +2940,28 @@ class BorrowChecker {
             entry[at] = std::move(joined);
             ++forward_runs;
             forward_steps += block.steps.size();
+            if (sparse) {
+                MeterPause pause;
+                sparse->enter(
+                    at, block.loop_head, block.predecessors,
+                    [&](uint32_t from, uint32_t index) -> const State* {
+                        if (index >= outs[from].size() || !outs[from][index] ||
+                            !outs[from][index]->reachable()) {
+                            return nullptr;
+                        }
+                        return &*outs[from][index];
+                    },
+                    *entry[at]);
+                shadow_block = at;
+                borrow_sparse::writes() = &sparse->written;
+            }
             transfer(graph, block, *entry[at], outs[at]);
+            if (sparse) {
+                borrow_sparse::writes() = nullptr;
+                MeterPause pause;
+                sparse->finish(at, outs[at]);
+                sparse_work = sparse->work;
+            }
             for (size_t i = 0; i < block.successors.size(); ++i) {
                 if (outs[at][i]) {
                     enqueue(block.successors[i]);
@@ -2969,6 +3052,13 @@ class BorrowChecker {
     // Test hook (a5): CRUX_INTERNAL_CLOSE_CHECK=1 makes close() verify its no-loan shortcut
     // with the full E0204 scan, prune() its death-list walk with a scan of every holder, and
     // the sparse liveness its own invariants (consistency checks for tests; no verdict changes).
+    // Test hook (borrow-sparse.md sp5): CRUX_INTERNAL_SPARSE_CROSSCHECK=1 runs the sparse shadow
+    // beside the dense pass and compares them per forward step (mismatch -> E9000).
+    static bool sparse_crosscheck() {
+        static const bool on =
+            environment_value("CRUX_INTERNAL_SPARSE_CROSSCHECK").value_or("") == "1";
+        return on;
+    }
     static bool close_check() {
         static const bool on = environment_value("CRUX_INTERNAL_CLOSE_CHECK").value_or("") == "1";
         return on;
@@ -3020,6 +3110,12 @@ class BorrowChecker {
                       << " units=" << borrow_work() << " tables="
                       << id_table.footprint() + loan_table.footprint() + place_index.footprint()
                       << "\n";
+            if (sparse_crosscheck()) {
+                std::cerr << "sparse-work " << function.name << " runs=" << sparse_work.runs
+                          << " edges=" << sparse_work.edges << " updates=" << sparse_work.updates
+                          << " may_defs=" << sparse_work.may_defs
+                          << " checks=" << sparse_work.checks << "\n";
+            }
         }
     }
 };

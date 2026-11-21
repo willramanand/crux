@@ -13,7 +13,8 @@
 // Traits supplies the element types, the work meter and the joins of the parts this header does
 // not interpret: Locals (find / at / set / erase / for_each / merge / ==), Local, Ids (IdSet),
 // Held, Deferred, charge(units), facts(Deferred), join_local(Local&, const Local&),
-// join_deferred(std::vector<Deferred>&, const std::vector<Deferred>&).
+// join_deferred(std::vector<Deferred>&, const std::vector<Deferred>&), wrote(id) (each local def
+// the mutators make: the sp5 sparse shadow's version log).
 
 #include <algorithm>
 #include <cstddef>
@@ -57,12 +58,15 @@ template <class Traits> class Dense {
         return storage.at(id);
     }
     Local& local_mut(int id) {
+        Traits::wrote(id);
         return storage.at(id);
     }
     void set_local(int id, Local local) {
+        Traits::wrote(id);
         storage.set(id, std::move(local));
     }
     void erase_local(int id) {
+        Traits::wrote(id);
         storage.erase(id);
     }
     // Whole-state: f(symbol, local) in symbol order.
