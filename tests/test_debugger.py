@@ -214,7 +214,9 @@ def session(kind: str, debugger: str, exe: Path, breakpoint: str) -> list[str]:
     if kind == "gdb":
         return [debugger, "-batch", "-ex", f"break {breakpoint}", "-ex", "run", "-ex", "bt", str(exe)]
     # cdb: a source-line breakpoint is `bp `file:line``; a symbol one is `bp module!name`.
-    target = f"`{breakpoint}`" if ":" in breakpoint else f"{exe.stem}!{breakpoint}"
+    # cdb names the module with `-` as `_` (lines-cdb.exe -> lines_cdb): `lines-cdb!x` only
+    # resolved by chance, so the crux_panic case was flaky.
+    target = f"`{breakpoint}`" if ":" in breakpoint else f"{exe.stem.replace('-', '_')}!{breakpoint}"
     return [debugger, "-lines", "-c", f"bp {target}; g; k; q", str(exe)]
 
 
