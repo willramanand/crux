@@ -2986,6 +2986,54 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual((counts["dovetail_h"],counts["dovetail_c"],counts["dovetail_cut_units"]),
                          (1,0,0),counts)
 
+    def test_sparse_shared_phis(self):
+        # R4a+ sp6i slice 2 (sp6 §8, D422): a loop head whose loop holds every def of a symbol
+        # (and whose exit runs straight to the parent's one latch) joins into its owner head's
+        # phi; the owner anticipates it on its first run. nloops3 then keeps one handle per
+        # r_k: work linear (sp6h 4n/n 11.38), plain units == CROSSCHECK (0 E9000).
+        sparse={"CRUX_INTERNAL_BORROW_SPARSE":"1"}
+        def units(n,env):
+            text="module scaling; "+shapes.scaling_probes(n)["nloops3"]
+            source=self.fixture(text,f"shared_{n}_{len(env)}")
+            timing=source.parent/"timings.json"
+            if timing.exists():
+                timing.unlink()
+            result=self.invoke("check",source,"--timings",timing,"--format","json","--borrow-work-scale","0",env=env)
+            self.assertEqual(result.returncode,0,result.stdout[:1500])
+            return json.loads(timing.read_text())["counters"]["borrow_work"]
+        small,large=units(15,sparse),units(60,sparse)
+        self.assertLessEqual(large/small,4.4)
+        self.assertEqual(units(60,sparse|{"CRUX_INTERNAL_SPARSE_CROSSCHECK":"1"}),large)
+        self.assertGreater(units(60,sparse|{"CRUX_INTERNAL_BORROW_SHARE":"0"}),2*large)
+        nest=shapes.scaling_probes(15)["nloops3"].replace("fn f(","fn g(")
+        self.assertGreater(self.sparse_work_line("module shared; "+nest,"shared_line")["shared_joins"],0)
+        # Notes sp5 slice 5 counterexample: the outer loop defines s outside the inner loop, so
+        # the inner head keeps its own phi (no share, else the outer head holds &a: E9000);
+        # verdicts == dense, also with a conflicting write after the inner loop.
+        bodies={"accept":"discard s; ","reject":"a = 2; discard s; "}
+        for verdict,tail in bodies.items():
+            text=("module counter; fn g(c: bool) { var a: i32 = 0; var b: i32 = 0; var s: &i32 = &b; "
+                  "while (c) { discard s; while (c) { s = &a; } "+tail+"s = &b; } discard s; } fn main() {}")
+            with self.subTest(counterexample=verdict):
+                if verdict=="accept":
+                    self.assertEqual(self.sparse_work_line(text,f"counter_{verdict}")["shared_joins"],0)
+                source=self.fixture(text,f"counter_codes_{verdict}")
+                def codes(env):
+                    result=self.invoke("check",source,"--format","json",env=env)
+                    return [d["code"] for d in self.envelope(result)["diagnostics"]]
+                dense=codes({"CRUX_INTERNAL_BORROW_DENSE":"1"})
+                checked=codes(sparse|{"CRUX_INTERNAL_SPARSE_CROSSCHECK":"1"})
+                self.assertNotIn("E9000",checked)
+                self.assertEqual(checked,dense)
+                self.assertEqual(bool(dense),verdict=="reject",dense)
+        # A rejecting nest: x written while r_15 (sharing the chain's handle) still holds &x.
+        text="module shared_reject; "+nest.replace("discard r15;","x = 3; discard r15;")
+        source=self.fixture(text,"shared_reject")
+        got=[[d["code"] for d in self.envelope(self.invoke("check",source,"--format","json",env=env))["diagnostics"]]
+             for env in ({"CRUX_INTERNAL_BORROW_DENSE":"1"},sparse|{"CRUX_INTERNAL_SPARSE_CROSSCHECK":"1"})]
+        self.assertEqual(got[0],got[1])
+        self.assertTrue(got[0])
+
     def test_sparse_crosscheck_meter(self):
         # R4a+ sp6h (sp6g3b review should): CROSSCHECK's reruns run off the meter and their memo /
         # index fills are undone (borrow_undo.hpp), so units and the E0002 budget point are the

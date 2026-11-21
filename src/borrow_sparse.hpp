@@ -287,6 +287,25 @@ template <class Refs, class Ops> class Regions {
     // phi among its own operands (it flowed back around a loop: own = own + the rest) grows its
     // subs; any other block's phi takes this run's operands (dense is monotone, so they cover
     // every earlier run's, and the regions are read only at the fixpoint).
+    // sp6i (D422): the anticipated phi of an owner head's first run: `key`'s phi over
+    // `operand` alone (a region even with one operand, so the handle never changes as the
+    // loop's back edges add subs). Already made -> grows (loop-head keep).
+    Handle anticipate(Key key, Handle operand) {
+        if (phis_.contains(key)) {
+            return phi(key, {operand}, true);
+        }
+        spend(1, 1);
+        regions_.push_back({std::nullopt, {operand}, std::nullopt, {}, true, 0, 0, {}, {}, {}});
+        Region* own = &regions_.back();
+        link(own, operand);
+        phis_.emplace(key, own);
+        return own;
+    }
+    // The phi made for `key` so far (null: none yet). sp6i: a shared head's guard reads it.
+    Handle find_phi(Key key) const {
+        const auto node = phis_.find(key);
+        return node == phis_.end() ? nullptr : node->second;
+    }
     Handle phi(Key key, std::vector<Handle> operands, bool keep) {
         auto node = phis_.find(key);
         if (node != phis_.end()) {

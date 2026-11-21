@@ -11,6 +11,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -456,6 +457,9 @@ struct JoinKey {
     uint32_t block = 0;
     bool head = false;
     std::optional<int> slot; // set only inside one local / argument join
+    // sp6i (D422): at a loop head, the head whose phi a local slot joins into (shared phis);
+    // unset = the block itself.
+    std::function<uint32_t(int)> owner;
     std::map<std::pair<const Stmt*, size_t>, int> arguments;
     int argument_slot(const Stmt* site, size_t index) {
         auto [found, fresh] =
@@ -538,7 +542,10 @@ class RefSet {
                         operands.push_back(side);
                     }
                 }
-                region_ = table->phi({key->block, *key->slot}, std::move(operands), key->head);
+                const uint32_t block = key->head && *key->slot >= 0 && key->owner
+                                           ? key->owner(*key->slot)
+                                           : key->block;
+                region_ = table->phi({block, *key->slot}, std::move(operands), key->head);
                 return;
             }
             region_ = table->unite(region_, other.region_);
@@ -553,6 +560,12 @@ class RefSet {
             region_ = table->base(loans);
         } else {
             loans_.insert(reference);
+        }
+    }
+    // sp6i (D422): an owner head's first run puts its anticipated (head, slot) phi here.
+    void anticipate(uint32_t head, int slot) {
+        if (RefRegions* table = ref_regions(); table && region_) {
+            region_ = table->anticipate({head, slot}, region_);
         }
     }
     LoanSet def() const {
@@ -932,6 +945,12 @@ class Locals {
         }
         if (level < 0) {
             if (a->leaf != b->leaf) {
+                if (ref_regions() && *a->leaf == *b->leaf) {
+                    // sp6i (D423): an equal leaf keeps its node, so loop states keep sharing
+                    // it (the identity merge skips); charged as equal() charges a leaf.
+                    charge(facts(*b->leaf));
+                    return;
+                }
                 auto& node = own(a);
                 if (node.leaf.use_count() > 1) {
                     node.leaf = std::make_shared<Local>(*node.leaf);
@@ -1534,6 +1553,15 @@ class StaticDefs {
     size_t size() const {
         return defs.size();
     }
+    // Every symbol block `block`'s rows name (steps + branch; may repeat).
+    template <class F> void each_symbol(uint32_t block, F&& f) const {
+        const size_t end = block + 1 < first_row.size() ? first_row[block + 1] : offsets.size() - 1;
+        for (size_t row = first_row[block]; row < end; ++row) {
+            for (uint32_t i = offsets[row]; i < offsets[row + 1]; ++i) {
+                f(defs[i]);
+            }
+        }
+    }
 
   private:
     std::vector<uint32_t> first_row, offsets;
@@ -1598,6 +1626,233 @@ class StaticDefs {
             if (arm->expr) {
                 calls(classes, *arm->expr, row);
             }
+        }
+    }
+};
+
+// sp6i slice 2 (sp6 §8, D167, D422): shared loop-head phis. The loop forest over the forward
+// graph (borrow_ssa.cpp's union-find: a head's first predecessor is its entry edge, inner heads
+// have larger indexes) laid out so each loop is one contiguous position range, and per symbol
+// the sorted positions of the blocks whose static-defs rows name it. A head h shares its phi of
+// symbol s with its parent p's when every def of s in p lies in h (equal def counts) and h's
+// exit reaches p's one latch on a straight path (no branch, no other loop: so that path holds
+// no def of s and every value h's back edges bring reaches p's back edge). Then h's phi equals
+// p's (h's entry = p's entry + h's back-edge values, which p's latch already carries). The
+// owner is the outermost head reached that way; it only needs the counts of h and its top-level
+// loop (equal -> every loop in between has the same defs). O(blocks + defs) to build (charged),
+// O(log defs) per query.
+class ShareForest {
+  public:
+    static constexpr uint32_t none = UINT32_MAX;
+    ShareForest(const borrow_cfg::Forward& graph, const StaticDefs& defs) {
+        const auto& blocks = graph.blocks;
+        const auto count = static_cast<uint32_t>(blocks.size());
+        std::vector<uint32_t> innermost(count, none), rep(count), stamp(count, none), stack;
+        parent_.assign(count, none);
+        head_.assign(count, false);
+        for (uint32_t b = 0; b < count; ++b) {
+            rep[b] = b;
+        }
+        auto find = [&](uint32_t b) {
+            uint32_t root = b;
+            while (rep[root] != root) {
+                root = rep[root];
+            }
+            while (rep[b] != root) {
+                b = std::exchange(rep[b], root);
+            }
+            return root;
+        };
+        for (uint32_t h = count; h-- > 0;) {
+            if (!blocks[h].loop_head || blocks[h].predecessors.empty()) {
+                continue;
+            }
+            head_[h] = true;
+            innermost[h] = h;
+            stamp[h] = h;
+            const auto& preds = blocks[h].predecessors;
+            for (size_t i = 1; i < preds.size(); ++i) {
+                const uint32_t x = find(preds[i].from);
+                if (stamp[x] != h) {
+                    stamp[x] = h;
+                    stack.push_back(x);
+                }
+            }
+            while (!stack.empty()) {
+                const uint32_t x = stack.back();
+                stack.pop_back();
+                if (head_[x]) {
+                    parent_[x] = h;
+                } else {
+                    innermost[x] = h;
+                }
+                rep[x] = h;
+                units += 1 + blocks[x].predecessors.size();
+                for (const auto& edge : blocks[x].predecessors) {
+                    const uint32_t y = find(edge.from);
+                    if (stamp[y] != h) {
+                        stamp[y] = h;
+                        stack.push_back(y);
+                    }
+                }
+            }
+            if (find(preds[0].from) == h) { // irreducible: no sharing anywhere
+                head_.assign(count, false);
+                return;
+            }
+        }
+        // Layout (borrow_ssa.cpp): each loop's blocks and inner loops in block order.
+        const uint32_t root = count;
+        std::vector<std::vector<uint32_t>> children(count + 1);
+        for (uint32_t b = 0; b < count; ++b) {
+            if (head_[b]) {
+                children[parent_[b] == none ? root : parent_[b]].push_back(count + 1 + b);
+                children[b].push_back(b);
+            } else {
+                children[innermost[b] == none ? root : innermost[b]].push_back(b);
+            }
+        }
+        position_.assign(count, none);
+        low_.assign(count, none);
+        high_.assign(count, 0);
+        uint32_t next_position = 0;
+        std::vector<std::pair<uint32_t, size_t>> walk{{root, 0}};
+        while (!walk.empty()) {
+            auto& [node, next] = walk.back();
+            if (next == children[node].size()) {
+                if (node != root && low_[node] != none) {
+                    high_[node] = next_position - 1;
+                }
+                walk.pop_back();
+                continue;
+            }
+            const uint32_t item = children[node][next++];
+            if (item > count) {
+                low_[item - count - 1] = next_position;
+                walk.emplace_back(item - count - 1, 0);
+            } else {
+                position_[item] = next_position++;
+            }
+        }
+        units += count;
+        // Def positions per symbol, in layout order (sorted).
+        std::vector<uint32_t> order(count, none);
+        for (uint32_t b = 0; b < count; ++b) {
+            if (position_[b] != none) {
+                order[position_[b]] = b;
+            }
+        }
+        for (const uint32_t b : order) {
+            if (b == none) {
+                continue;
+            }
+            defs.each_symbol(b, [&](int symbol) {
+                ++units;
+                auto& at = positions_[symbol];
+                if (at.empty() || at.back() != position_[b]) {
+                    at.push_back(position_[b]);
+                }
+            });
+        }
+        // top = outermost loop; link_top = the outermost head reached through linked loops.
+        top_.assign(count, none);
+        link_top_.assign(count, none);
+        for (uint32_t h = 0; h < count; ++h) {
+            if (!head_[h]) {
+                continue;
+            }
+            const uint32_t p = parent_[h];
+            top_[h] = p == none ? h : top_[p];
+            link_top_[h] = p != none && linked(graph, innermost, h, p) ? link_top_[p] : h;
+        }
+        // Anticipated phis: per symbol and top-level loop T holding defs of it, the innermost
+        // loop L holding all of them (ranges nest: the first loop up from the first def's that
+        // spans the last); L's owner o != L -> o anticipates the symbol's phi on its first run,
+        // so the handle the loop nest copies never changes (inner heads then join into it).
+        auto loop_of = [&](uint32_t at) {
+            const uint32_t b = order[at];
+            return head_[b] ? b : innermost[b];
+        };
+        for (const auto& [symbol, at] : positions_) {
+            for (size_t i = 0; i < at.size();) {
+                const uint32_t first = loop_of(at[i]);
+                if (first == none) {
+                    ++i;
+                    continue;
+                }
+                const uint32_t top = top_[first];
+                size_t j = i;
+                while (j + 1 < at.size() && at[j + 1] <= high_[top]) {
+                    ++j;
+                }
+                uint32_t loop = first;
+                while (high_[loop] < at[j]) {
+                    ++units;
+                    loop = parent_[loop];
+                }
+                owned_[link_top_[loop]].push_back(symbol);
+                i = j + 1;
+            }
+        }
+        for (auto& [head, symbols] : owned_) {
+            std::sort(symbols.begin(), symbols.end());
+        }
+    }
+    // The symbols head `h` anticipates a phi for (none: null).
+    const std::vector<int>* owned(uint32_t h) const {
+        const auto found = owned_.find(h);
+        return found == owned_.end() ? nullptr : &found->second;
+    }
+    // The head whose (head, s) phi head `h` joins s into (h itself when it does not share).
+    uint32_t owner(uint32_t h, int symbol) const {
+        if (h >= head_.size() || !head_[h] || link_top_[h] == h) {
+            return h;
+        }
+        const auto found = positions_.find(symbol);
+        if (found == positions_.end()) {
+            return h;
+        }
+        const uint32_t inner = defs_in(found->second, h);
+        if (inner == 0 || inner != defs_in(found->second, top_[h])) {
+            return h;
+        }
+        return link_top_[h];
+    }
+    uint64_t units = 0; // build work, charged by the caller
+
+  private:
+    std::vector<uint32_t> parent_, position_, low_, high_, top_, link_top_;
+    std::vector<bool> head_;
+    std::unordered_map<int, std::vector<uint32_t>> positions_;
+    std::unordered_map<uint32_t, std::vector<int>> owned_;
+
+    uint32_t defs_in(const std::vector<uint32_t>& at, uint32_t loop) const {
+        return static_cast<uint32_t>(std::upper_bound(at.begin(), at.end(), high_[loop]) -
+                                     std::lower_bound(at.begin(), at.end(), low_[loop]));
+    }
+    // h's exit block reaches p's only latch through blocks of p itself, one successor each.
+    bool linked(const borrow_cfg::Forward& graph, const std::vector<uint32_t>& innermost,
+                uint32_t h, uint32_t p) {
+        const auto& head = graph.blocks[h];
+        const auto& outer = graph.blocks[p];
+        if (outer.predecessors.size() != 2 || head.successors.size() != 2) {
+            return false;
+        }
+        const uint32_t latch = outer.predecessors[1].from;
+        uint32_t at = head.successors[1];
+        for (;;) {
+            ++units;
+            if (at >= innermost.size() || innermost[at] != p || head_[at]) {
+                return false;
+            }
+            if (at == latch) {
+                return true;
+            }
+            const auto& block = graph.blocks[at];
+            if (block.successors.size() != 1) {
+                return false;
+            }
+            at = block.successors[0];
         }
     }
 };
@@ -1827,6 +2082,7 @@ class BorrowChecker {
     const StaticDefs* step_defs = nullptr;
     borrow_sparse::WriteLog static_log;
     uint64_t static_def_count = 0;
+    uint64_t shared_joins = 0; // sp6i (D422): head joins keyed by an owner head
     borrow_sparse::Work sparse_work;
     size_t end_locals = 0; // most locals still in a state when the body ends or returns
     int scope = 0;
@@ -4681,6 +4937,48 @@ class BorrowChecker {
         };
         std::optional<SparseShadow> sparse;
         JoinKey join_keys; // sp6e3: keyed join context (defer-argument slots numbered per body)
+        // sp6i slice 2 (D422): shared loop-head phis under the sparse engine. Guard: the head's
+        // entry edge brings the owner's phi (or the owner's entry handle, before its phi is
+        // made), else the head keeps its own phi (exact either way; sharing saves the
+        // per-(head, symbol) versions that made nloops3 quadratic).
+        std::optional<ShareForest> share;
+        const auto heads = std::count_if(graph.blocks.begin(), graph.blocks.end(),
+                                         [](const auto& block) { return block.loop_head; });
+        if (ref_regions() && !share_disabled() && heads >= 2) { // sharing needs a nest
+            {
+                MeterPause pause;
+                MayDefs classes(function);
+                const StaticDefs rows(classes, graph, false);
+                share.emplace(graph, rows);
+            }
+            charge(share->units);
+            join_keys.owner = [&](int slot) -> uint32_t {
+                const uint32_t h = join_keys.block;
+                const uint32_t o = share->owner(h, slot);
+                if (o == h) {
+                    return h;
+                }
+                const auto& edge = graph.blocks[h].predecessors[0];
+                if (edge.index >= outs[edge.from].size() || !outs[edge.from][edge.index]) {
+                    return h;
+                }
+                const Local* in = outs[edge.from][edge.index]->local(slot);
+                const RefRegions::Handle x = in ? in->value.references.region() : nullptr;
+                if (!x) {
+                    return h;
+                }
+                if (x == ref_regions()->find_phi({o, slot})) {
+                    ++shared_joins;
+                    return o;
+                }
+                const Local* at = entry[o] ? entry[o]->local(slot) : nullptr;
+                if (at && at->value.references.region() == x) {
+                    ++shared_joins;
+                    return o;
+                }
+                return h;
+            };
+        }
         struct WritesReset {
             SparseShadow*& slot;
             ~WritesReset() {
@@ -4805,6 +5103,17 @@ class BorrowChecker {
             keyed.reset();
             if (!joined) {
                 continue;
+            }
+            if (share && !entry[at]) { // sp6i (D422): the owner head's anticipated phis
+                if (const auto* owned = share->owned(at)) {
+                    for (const int symbol : *owned) {
+                        if (joined->local(symbol)) {
+                            auto& references = joined->local_mut(symbol).value.references;
+                            references.anticipate(at, symbol);
+                            note_holder(references, symbol, NoteSite::join_local);
+                        }
+                    }
+                }
             }
             if (entry[at] && *entry[at] == *joined) {
                 continue;
@@ -5124,6 +5433,11 @@ class BorrowChecker {
     // the sparse liveness its own invariants (consistency checks for tests; no verdict changes).
     // Test hook (borrow-sparse.md sp5): CRUX_INTERNAL_SPARSE_CROSSCHECK=1 runs the sparse shadow
     // beside the dense pass and compares them per forward step (mismatch -> E9000).
+    // Test / A-B hook (sp6i, D422): CRUX_INTERNAL_BORROW_SHARE=0 turns shared head phis off.
+    static bool share_disabled() {
+        static const bool off = environment_value("CRUX_INTERNAL_BORROW_SHARE").value_or("") == "0";
+        return off;
+    }
     static bool sparse_crosscheck() {
         static const bool on =
             environment_value("CRUX_INTERNAL_SPARSE_CROSSCHECK").value_or("") == "1";
@@ -5210,7 +5524,8 @@ class BorrowChecker {
                           << id_table.footprint() + loan_table.footprint() + place_index.footprint()
                           << " dovetail_h=" << dovetail_counts().h
                           << " dovetail_c=" << dovetail_counts().c
-                          << " dovetail_cut_units=" << dovetail_counts().cut_units << "\n";
+                          << " dovetail_cut_units=" << dovetail_counts().cut_units
+                          << " shared_joins=" << shared_joins << "\n";
                 dovetail_counts() = {};
             }
         }
