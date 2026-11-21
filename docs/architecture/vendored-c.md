@@ -81,6 +81,11 @@ Choice per library still confirmed in its std module design doc (std-standards: 
 6. **Toolchain shipping + link.** Install layout, `links = [...]` metadata, cruxc adds archives only when
    used, notices file. Check: link-line test (used -> archive once; unused -> absent), install tree test,
    notices beside output. Needs `src/codegen/link.*` owner.
+   Slice 1 done (`c-vendor-6`, D-C32): layout + `stage` + install rule, link.cpp
+   `vendor_link_inputs` / `write_third_party_notices` (fake-root ctest `vendor-link`, `vendor-install`).
+   Slice 2: cruxc wiring in `src/main.cpp` link site (~1290) + module metadata (`src/modules.cpp`
+   std resolution): `links` per std module, notices beside the output, non-vendored link line
+   byte-identical (golden / counter). Needs those files' owner + a std module that calls vendored C.
 7. **Targets + reproducibility.** x86_64 windows-msvc + linux-gnu (aarch64 when the target lands); every
    archive built twice -> byte-identical. Check: hash compare ctest, G4 leg.
 8. **Supply chain.** `vendor_c.py update <lib> <tag>` (rewrites MANIFEST, regenerates prefix list),
@@ -209,10 +214,11 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   type-size check; win64 `SSIZE_T` width); consumers build with `NGHTTP2_STATICLIB` +
   `NGHTTP2_NO_SSIZE_T` (only the `nghttp2_ssize` API, no ssize_t in the ABI), c-ares consumers with
   `CARES_STATICLIB` (step 6 link metadata carries these defines). Alt: patch the installed headers.
-- D-C28: COFF `/DEFAULTLIB:ws2_32 | advapi32 | iphlpapi` directives (c-ares `ares.h` `#pragma
-  comment(lib)`) pass the directive check: OS import libraries, CRT-neutral; any other `/DEFAULTLIB`
-  still refused. `ALLOWED_UNDEFINED` grows by the Win32 / IP Helper / registry / IOCP names c-ares
-  calls (`SystemFunction036` = RtlGenRandom; `rand` / `srand` only on c-ares' last-resort RNG path).
+- D-C28: COFF `/DEFAULTLIB:ws2_32 | advapi32 | iphlpapi | bcrypt` directives (c-ares `ares.h`
+  `#pragma comment(lib)`; bcrypt from curl) pass the directive check: OS import libraries,
+  CRT-neutral; any other `/DEFAULTLIB` still refused. c-ares' recipe `allowed_undefined` lists the
+  Win32 / IP Helper / registry / IOCP names it calls (`SystemFunction036` = RtlGenRandom; `rand` /
+  `srand` only on c-ares' last-resort RNG path; per library since D-C31's carry, was global).
   Alt: strip the pragmas, final link names the libs. User review.
 - D-C29: installed prefix header also renames globals matched by recipe `public_symbol_patterns`
   (AWS-LC: `^[A-Z]`, `^(d2i|i2d)_`): macro-declared API (`DECLARE_PEM_rw`, ASN1 families) never
@@ -227,6 +233,20 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   (generate) so the rename survives; callers define `CURL_STATICLIB` + `CURL_DISABLE_TYPECHECK`
   (else typecheck-gcc.h macros call the plain names). Recipe `deps` = vendored libs built first into
   sibling dirs; their prefixes are allowed undefined in the symbol check. User review.
+- D-C31: curl's CA default on Windows = the system root store: the library build sets
+  `native_ca_store` on in `Curl_ssl_easy_config_init` (recipe generate on `lib/vtls/vtls.c`, under
+  `USE_WIN32_CRYPTO`, i.e. `CURLSSLOPT_NATIVE_CA` through the OpenSSL backend on AWS-LC).
+  Verification stays on (curl default); `CURLOPT_CAINFO` adds to the store; a caller setting
+  `CURLOPT_SSL_OPTIONS` without `CURLSSLOPT_NATIVE_CA` drops it. Linux: no build-time bundle, AWS-LC
+  default paths -> callers pass `CURLOPT_CAINFO` (debt). Checked offline: test CA + server cert
+  (openssl CLI), local Python `ssl` server, CAINFO -> 200, no CAINFO -> CURLE_PEER_FAILED_VERIFICATION.
+  Alt: no default store (every caller passes CAINFO). User review.
+- D-C32: toolchain layout = `<prefix>/lib/crux/vendor/<lib>/` with the archives, `ARCHIVES` (link
+  order), `DEPS` (vendored libs it calls) and `NOTICE.txt`, written by `vendor_c.py stage` (no
+  `<triple>` level until step 7 adds targets; doc Approach said `<triple>/vendor/<lib>-<ver>.a`).
+  `link.cpp` `vendor_link_inputs` = DFS closure, every lib before its deps, each archive once;
+  `write_third_party_notices` writes `THIRD_PARTY_NOTICES.txt` beside the output only when a
+  vendored lib links. Alt: one flat dir + a single JSON index. User review.
 
 ## Notes
 
@@ -351,3 +371,10 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   run: curl `runtests.pl` needs the curl tool + libtest + its test servers (Git's perl exists, the
   rest is not vendored), c-ares tests = C++ gtest, nghttp2 tests = munit: debt lines. Linux: only
   nghttp2 ctest (c-ares / curl need ares_config.h / curl_config.h; debt).
+- Step 5 carry + step 6 slice 1 (`c-vendor-6`): base `ALLOWED_UNDEFINED` = libc / CRT / kernel32 /
+  ws2_32 (zlib-ng, AWS-LC, nghttp2 need nothing more); c-ares 58 + curl 71 names in recipe
+  `allowed_undefined`, measured with llvm-nm on Windows builds. curl CA default (D-C31) via recipe
+  generate on `lib/vtls/vtls.c`; `vendor-curl` TLS leg makes test certs with the openssl CLI (Git
+  ships one) + Python `ssl` server. `.gitattributes`: recipe.toml text eol=lf (aws-lc + curl
+  renormalized, EOL only). Step 6 slice 1 per D-C32; ordering among independent libs = reversed DFS
+  post-order (deterministic, any valid topo order).
