@@ -184,7 +184,7 @@ class Server {
     Span foreign_anchor(const Analysis& analysis, const std::string& file) const;
     Json diagnostics(const Analysis& analysis) const;
     std::string manual_uri(const std::string& file) const;
-    std::optional<std::pair<Span, std::string>> diagnostic_hover(const Analysis& analysis,
+    std::optional<std::pair<Span, std::string>> diagnostic_hover(Analysis& analysis,
                                                                  size_t offset) const;
     void publish(Document& document);
     void publish_refused(Document& document);
@@ -227,8 +227,9 @@ class Server {
     struct HintSettings {
         bool binding_types = true, parameter_names = true, borrow_sources = true, moves = true;
     } hint_settings;
-    bool hint_refresh = false;   // client workspace.inlayHint.refreshSupport
-    uint64_t hint_refreshes = 0; // workspace/inlayHint/refresh requests sent (their ids)
+    bool hint_refresh = false;      // client workspace.inlayHint.refreshSupport
+    bool code_descriptions = false; // client publishDiagnostics.codeDescriptionSupport (D344)
+    uint64_t hint_refreshes = 0;    // workspace/inlayHint/refresh requests sent (their ids)
     // Applies the hint switches the settings name; true when one changed.
     bool apply_hint_settings(const Json* settings);
     Json inlay_hints(Document& document, const Json& params);

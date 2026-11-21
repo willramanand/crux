@@ -126,7 +126,9 @@ Json Server::diagnostics(const Analysis& analysis) const {
         if (!related.items().empty()) {
             item.set("relatedInformation", std::move(related));
         }
-        if (const auto explanation = explain_diagnostic(diagnostic.code)) {
+        // D344: only for a client that reads codeDescription.
+        if (const auto explanation =
+                code_descriptions ? explain_diagnostic(diagnostic.code) : std::nullopt) {
             if (!manual) {
                 manual = manual_uri(source.path);
             }
@@ -159,24 +161,30 @@ Json Server::diagnostics(const Analysis& analysis) const {
     return diagnostics;
 }
 // Hover on a compiler diagnostic's range: the explain text of its code (D264). Own-file errors
-// only.
-std::optional<std::pair<Span, std::string>> Server::diagnostic_hover(const Analysis& analysis,
+// only; the first in diagnostic order wins. D344: the explained spans are indexed once per
+// analysis, so a hover never scans every diagnostic.
+std::optional<std::pair<Span, std::string>> Server::diagnostic_hover(Analysis& analysis,
                                                                      size_t offset) const {
     const auto& source = *analysis.source;
-    for (const auto& diagnostic : source.diagnostics) {
-        const auto where = diagnostic.location.value_or(source.locate(diagnostic.span));
-        if (where.file != source.path && path_key(where.file) != path_key(source.path)) {
-            continue;
+    if (!analysis.explained_spans) {
+        std::vector<IntervalIndex::Entry> entries;
+        for (size_t i = 0; i < source.diagnostics.size(); ++i) {
+            const auto& diagnostic = source.diagnostics[i];
+            const auto& file = diagnostic.location ? diagnostic.location->file : source.path;
+            if ((file == source.path || path_key(file) == path_key(source.path)) &&
+                explain_diagnostic(diagnostic.code)) {
+                entries.push_back({diagnostic.span.start, diagnostic.span.end, i});
+            }
         }
-        if (offset < diagnostic.span.start || offset > diagnostic.span.end) {
-            continue;
-        }
-        if (const auto explanation = explain_diagnostic(diagnostic.code)) {
-            return std::pair{diagnostic.span,
-                             explain_markdown(*explanation, manual_uri(source.path))};
-        }
+        analysis.explained_spans.emplace(std::move(entries));
     }
-    return std::nullopt;
+    const auto ids = analysis.explained_spans->containing(offset);
+    if (ids.empty()) {
+        return std::nullopt;
+    }
+    const auto& diagnostic = source.diagnostics[ids.front()];
+    return std::pair{diagnostic.span, explain_markdown(*explain_diagnostic(diagnostic.code),
+                                                       manual_uri(source.path))};
 }
 void Server::publish(Document& document) {
     if (!document.analysis || document.analysis->version != document.version ||

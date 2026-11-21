@@ -1532,7 +1532,15 @@ class LspTests(unittest.TestCase):
         self.write('docs/manual/13-diagnostics.md','# stub\n')
         text='module main;\n\nfn main(): i32 {\n    let flag: i32 = true;\n    return flag;\n}\n'
         path=self.write('main.cx',text)
-        client=self.client()
+        # D344: codeDescription only for a client that declares codeDescriptionSupport.
+        plain=self.client()
+        plain.open(path,text)
+        found=[d for d in plain.diagnostics(path)['diagnostics'] if d.get('code')=='E0102']
+        self.assertEqual(len(found),1)
+        self.assertNotIn('codeDescription',found[0])
+        self.assertEqual(plain.stop(),0)
+        supports={'textDocument':{'publishDiagnostics':{'codeDescriptionSupport':True}}}
+        client=self.client(extra={'capabilities':supports})
         client.open(path,text)
         found=[d for d in client.diagnostics(path)['diagnostics'] if d.get('code')=='E0102']
         self.assertEqual(len(found),1)

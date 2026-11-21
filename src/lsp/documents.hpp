@@ -37,6 +37,9 @@ struct Analysis {
     bool complete = false; // every stage ran; otherwise checking stopped at the first error
     // Position lookups (resolve_at): built on first use, then reused for this analysis.
     std::optional<IntervalIndex> reference_spans, type_path_spans;
+    // Own-file diagnostics with an explanation, by span (hover, D344); ids index
+    // source->diagnostics.
+    std::optional<IntervalIndex> explained_spans;
     // Root recheck (editor-tooling-r3.md R3c.2, D241-D244). `incremental`: this analysis
     // rechecked units[0] of an earlier one's program (`units_checked` = 1) instead of loading
     // and checking every unit; `fallback`: why an offered earlier analysis was not reused.
