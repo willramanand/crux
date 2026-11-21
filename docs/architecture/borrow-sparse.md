@@ -384,7 +384,7 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   entry `==`, liveness build; interval = active_c / conflicting / outliving_c / index_bases; region
   = permits_of / escape_* / c_holders / held_now / live_c / share forest; rest = other. Hash-cons
   = node count (id + loan pools), not units (interning charges nothing). Alt: tag every call.
-- D441 (sp7 slice 3, OPEN for slice 3b, lead / user): legit corpus u/B rose 0.276 (R4a.5) -> 1.47
+- D441 (sp7 slice 3, lead / user; closed by D445 at slice 3c): legit corpus u/B rose 0.276 (R4a.5) -> 1.47
   (gen 100k, 5347703 units / 3628455 B, sparse engine) -> the D52 rule gives k = 16 x 1.47 = 24,
   while borrow_scaling gates u/B <= 7 (D144) and nloops3 sits at 7.07. Default when 3b starts: keep
   the scaling ceiling a linearity check, re-derive k by D52 on the full legit corpus (mix 100 KB /
@@ -412,6 +412,21 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   per-call linearity bound (default 7 = D144 k), decoupled from the budget's k; nloops3 joins the
   D106 gate at ceiling 8 (1.13 x its 7.1 u/B at 120), `borrow_growth` deleted (no users left). k / F
   recal on the legit corpus stays the D441 call (slice 3c). Alt: wait for the new k, gate at k.
+- D445 (sp7 slice 3c, builder call; budget, closes D441): k = 7 -> 32 by D52 on the full legit corpus (max
+  u/B 1.966 lowering_mix 100 KB; gen 100k 1.47), F stays 5.2e6 (largest legit body 3227 units; only live
+  borrowers refuses, 1.7 s Debug). Table: borrow-stopgap.md Notes `### R4a+.7`. Slow borrow-scaling gets a ratio
+  <= 6 on every shape: process CPU, or the borrow pass's own `reference_loans` time for widematch /
+  partialmoves (whole compile resolve-dominated). Alt: keep k = 7 (D52 rule broken: legit 1.97 x 16 > 7).
+- D446 (sp7 slice 3c, builder call; tests): budget_cases' nested loops (157988 units) becomes an accept pin
+  under SPARSE (refusal under DENSE), D181 cap dropped; scale 0 dropped where the body fits (4097-param
+  forward 208965, accepted 260-chain 41131). Alt: grow the fixture until it refuses (impossible: linear, u/B 7
+  < k).
+- D447 (sp7 slice 3c, builder call; pin): 580 defer x 580 if stays E0002 at the plain default (defers x joins
+  quadratic, 5.76M lifted; dense ~3.4M accepted), accepted at scale 2; pinned without hooks. Alt: make the
+  defer-join cost linear first (R4b+ debt).
+- D448 (sp7 slice 3c, builder call; gate, D443 follow-up): no cheap pools fix (pools = id / loan / place
+  Patricia nodes of materialize's prefix sets, path-shared already); gate chain pools 60 -> 240 at an
+  n log n bound (4.4 x log2(240) / log2(60) = 5.89; measured 5.46). Alt: intern prefix sets (rework), or 4.4.
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -1624,3 +1639,15 @@ Build, fast ctest, full Win Debug on tip. borrow-diff `--oracle` fast + slow (CM
 - Left for 3c: D441 k / F on the legit corpus (gen 100k 1.47 u/B, lowering_mix, examples; stopgap
   `### R4a+.7` table), refusal fixtures at the new k, `--borrow-work-scale 0` drops, 580 defer + if
   plain-default pin, CPU ratio on every slow shape, D443 pools, A/B vs base 10k / 100k.
+
+### sp7 slice 3c (branch `r4ap-sp7g`; sp7f review carry + D441 recal)
+
+- Carry: `CRUX_INTERNAL_BORROW_SPARSE_FAULT=permit_fold` adds a bogus id to each permits_of fold miss ->
+  CROSSCHECK E9000 "the permit fold differs" (`test_sparse_permit_fold_fault`, repoint(15)); nloops3 comment
+  says the sp7f measured u/B (7.10).
+- `scripts/borrow_calibrate.py` (legit corpus + refusals, D52 k suggestion); D445 k = 32, F 5.2e6 (stopgap
+  `### R4a+.7`). Meter untouched -> units / perf gate exact (no re-record).
+- D446 fixtures + scale-0 drops, D447 580 defer / if pin (E0002 default, scale 2 accepts), D448 chain pools
+  n log n gate (877 / 1829 / 4301 / 9983 at 30 / 60 / 120 / 240).
+- Slow borrow-scaling: ratio <= 6 on every shape (D445), green (Debug, CRUX_SLOW_TESTS=1, ~10 s).
+- A/B vs base (2291c06) gen 10k / 100k borrow ms + RSS: NOT run, host 77% CPU (shared) -> sp8 quiet window.

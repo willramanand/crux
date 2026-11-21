@@ -159,3 +159,31 @@ Release scratch, `cruxc check --borrow-work-scale 0`; rate = units / `reference_
   gains the 160-link chain case (pinned before only by the a4 growth bound). `test_reference_analysis_limits`
   4097-param `forward` meters 5200271 (> F by 271; same on the a4 binary, so red on main since a4) -> lifted.
   Quadratic in reference arguments (each read scans every live param loan): R4b/c target, not a k/F input.
+### R4a+.7 recalibration (branch `r4ap-sp7g`; borrow-sparse.md D441, D445-D448)
+Engine = R4a+ sparse (sp7 slice 4b). `python -I scripts/borrow_calibrate.py --cruxc build/cruxc.exe --work
+C:\repos\tmp\<short> --per-byte 32 --repeat 2` (committed helper), Win Debug, host loaded (77% CPU: CPU columns
+indicative). Lifted units; max body = largest `CRUX_INTERNAL_BORROW_LOG` line.
+
+| legit | bytes | units | u/B | bodies | max body units | F / max body |
+|---|---|---|---|---|---|---|
+| examples/*.cx (16 files) | 129-987 | 120-1468 | 0.61-1.69 | 1-4 | 673 (borrowed-enums main) | >= 7700 |
+| lowering_mix 100 KB | 424403 | 834205 | **1.966** | 1565 | 534 | 9738 |
+| lowering_mix 1 MB | 4274852 | 8343847 | 1.952 | 15628 | 534 | 9738 |
+| gen 10k | 356401 | 524746 | 1.472 | 361 | 2804 | 1854 |
+| gen 100k | 3628455 | 5347903 | 1.474 | 3555 | 3227 | 1611 |
+
+- k = 16 x 1.966 = 31.5 -> **k = 32** (D445; was 7 at R4a.5's 0.378). k matters only for bodies > F / k = 162 KB
+  (none in the corpus); every legit body fits F with >= 1600x headroom (D441's >= 2x met).
+- F stays **5.2e6**: legit bodies are 3 orders below it, and the refusal CPU (below) is what bounds it (D87).
+
+| refusal (budget_cases, default budget) | bytes | verdict | units | k x bytes | Debug CPU s |
+|---|---|---|---|---|---|
+| loan chain (240) | 7506 | accept (sparse, D409) | 37370 | 240192 | 0.06 |
+| nested loops (480) | 22354 | accept (sparse, D446) | 157988 | 715328 | 0.36 |
+| live borrowers (3000) | 141841 | E0002 | 5200003 | 4538912 | 1.69 |
+
+- Every refusal <= 10 s Debug CPU (D87); the D181 15 s cap is gone. Linear shapes cannot reach the budget any more
+  (max gated u/B 8 < k), so only superlinear bodies refuse: live borrowers (8 n^2) and defers x joins (D447:
+  580 x 580 = 5.76M lifted, E0002 at the default, pinned).
+- Lifted no longer (D446): 4097-param `forward` (208965 units), accepted 260-link chain (41131). Still lifted:
+  scaling / meter probes (they measure units), the rejecting 260-chain tail (D182 dense replay, cubic).
