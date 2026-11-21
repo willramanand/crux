@@ -347,6 +347,12 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   (3 / 5 per n) under DENSE=1; the sparse default (index-only prune) scans live_borrowers 8 per n
   (1998 / 7998, ratio 4.0), gated at ratio <= 4.4 + 2 x the dense constant until sp6k / sp7.
   Alt: pin the test to DENSE=1 only.
+- D426 (sp6j slice 2, builder call): the counters that outlive the sp5 shadow move to the
+  `forward-work` line (`static_defs` (0 without CROSSCHECK), `pools`, `dovetail_h` / `_c` /
+  `_cut_units`, reset per printed body, `shared_joins`); `sparse-work` is gone with the shadow's
+  own counters (runs / edges / updates / may_defs / checks) and the D174 may_defs stat. The
+  shadow-only tests go too (regions_linear, may_defs, off_by_default); CROSSCHECK on the sparse
+  default = the D410 oracle pass + the consistency hooks. Alt: keep `sparse-work` as an alias.
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -762,7 +768,7 @@ Slices (Opus, check each; "bench" = borrow_bench units under SPARSE=1, 4n/n <= 4
   step kind; stub M = {} -> E9000 on `indirect` (by hand, Notes).
 - [x] sp6i [O] Forward forest, owners, anticipated phis, guard. Check: bench nloops3; Notes counterexample sample = no
   share, 0 E9000, verdict == oracle; CROSSCHECK fast ctest 0 E9000; --oracle hard 0.
-- [ ] sp6j [O] FLIP, sparse decides here: default sparse; delete SPARSE env, Shadow, `sparse-work`, `copy_source` /
+- [x] sp6j [O] FLIP, sparse decides here: default sparse; delete SPARSE env, Shadow, `sparse-work`, `copy_source` /
   `copy_hint`; D169. Check: full Win ctest + CROSSCHECK 0 E9000; model fast / slow exact; vs base fast + slow hard 0
   (D169 list only); --oracle fast + slow hard 0; libFuzzer borrow differential vs oracle (a8 count) 0.
 - [ ] sp6k [O] gates: `borrow_scaling` :2344 all 14 shapes + restchain measured; `borrow_growth` :2358 + D143 pins
@@ -1298,3 +1304,30 @@ ctest 0 E9000, DENSE=1 forward-work 0 diffs, SPARSE 8n chain / depth / nloops3 <
   14849, sparse first error differs 1627 (info). libFuzzer `run-libfuzzer.sh 600000 borrowdiff
   C:\repos\tmp\r4a8\snap\corpus` (8 jobs x 75000, WSL, ~25 min, ~50 exec/s/job): 0 findings, cov
   34956 -> 35691, corpus 1257 -> 2943. Full Win ctest (G3) + --oracle / model: see report.
+
+### sp6j slice 2 (branch `r4ap-sp6j2`; deletion + slice 1 carry)
+
+- Carry first: fuzz-borrowdiff-fault now proves the dense side ran (equal outcomes = E9000 on
+  both sides print `both engines raise E9000`, so an ignored override fails the PASS regex;
+  shown failing with the override forced sparse). `JoinKey::owner` gets the key (the
+  shared_owner lambda no longer captures `join_keys`, declared before it). gen-project cgu
+  digests = the pre-existing afed3b0 failure (lane B / C G3 logs too), not the engine.
+- Deleted: sp5 `Shadow` + `Facts` + `Work` (borrow_sparse.hpp keeps the write log + `Regions`),
+  `SparseOps`, `copy_source` / `copy_hint` (+ log entries -2 / copies), `shadow_verify` /
+  `shadow_check`, `RefSet::eager`, MayDefs' may_defs stat, the dead SPARSE env (tests, borrow_diff
+  --oracle candidate = default). Dense stays the D176 oracle (DENSE=1,
+  `set_borrow_engine_for_testing`). D426: counters to `forward-work`.
+- Checks after the deletion (8067f42): slice 1 binary vs slice 2 fast hard 0 / soft 0 / units
+  differ 0; --oracle fast hard 0 (expected 4 budget), slow 127400 bodies hard 0 / soft 0
+  (expected 4; replays 14849, first error differs 1627 info); vs base 2291c06 fast hard 2 (same
+  two `missing` `mix` as slice 1), soft 105, expected 4; borrow-model + borrow-model-slow pass;
+  perf-gate borrow_work unchanged vs 418b2c2; libFuzzer `run-libfuzzer.sh 100000 borrowdiff`
+  (32 jobs x 3125, WSL ext4) 0 findings.
+- First full Win ctest under CROSSCHECK on the sparse default (the unrun slice 1 check): 99/103;
+  one real E9000 `static defs miss symbol 0` on `let s = *q;` of a Result (reading through q
+  observes r's result obligation; both engines, slice 1 binary too) -> 052d1e1: a dereference of
+  a reference reaches its operand's classes (rows widen; 42 fast-tier bodies' units move through
+  the share forest, verdicts unchanged: vs slice 1 hard 0 / soft 0, --oracle fast hard 0,
+  perf-gate pass). Rest = not engine: gen-project (afed3b0), borrow-scaling seqloops CPU ratio
+  7.7 > 6 and test_reference_analysis_limits 34 s timeout (CROSSCHECK oracle cost), one
+  emit_llvm_cache_slot flake (passes alone); debt lines.
