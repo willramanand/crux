@@ -2541,7 +2541,7 @@ class Checker {
             if (e->text == "!" && e->type.name != "bool") {
                 s.fail("E0102", "logical negation requires bool", e->span);
             }
-            if (e->text != "!" && !e->type.numeric()) {
+            if (e->text != "!" && e->text != "-%" && !e->type.numeric()) {
                 s.fail("E0102", "numeric unary operator requires a number", e->span);
             }
             if (e->text == "~" && !e->type.integer()) {
@@ -2631,15 +2631,18 @@ class Checker {
             if (logical && target.name != "bool") {
                 s.fail("E0102", "logical operators require bool", e->span);
             }
-            if (!logical && !(compare && (op == "==" || op == "!=") && target.name == "bool") &&
-                !target.numeric()) {
-                s.fail("E0102", "operator requires numeric operands", e->span);
-            }
-            if (target.floating() && !compare && op != "+" && op != "-" && op != "*" && op != "/") {
-                s.fail("E0102", "operator requires integers", e->span);
-            }
-            if ((op == "+%" || op == "-%" || op == "*%") && !target.integer()) {
+            const bool wrapping = op == "+%" || op == "-%" || op == "*%";
+            // One E0102 per operator: a wrapping operator on a non-integer reports only the
+            // wrapping message, not the generic numeric / integers ones as well.
+            if (wrapping && !target.integer()) {
                 s.fail("E0102", "wrapping operator requires integers", e->span);
+            } else if (!logical &&
+                       !(compare && (op == "==" || op == "!=") && target.name == "bool") &&
+                       !target.numeric()) {
+                s.fail("E0102", "operator requires numeric operands", e->span);
+            } else if (target.floating() && !compare && op != "+" && op != "-" && op != "*" &&
+                       op != "/") {
+                s.fail("E0102", "operator requires integers", e->span);
             }
             e->type = logical || compare ? Type{"bool"} : target;
             if (e->args[0]->constant && e->args[1]->constant) {

@@ -3493,9 +3493,13 @@ fn main():i32{
         self.accept("module wrap_const; const A:i8=127+%1; const B:u128=0-%1; fn main(){}")
         self.reject("module wrap_const; const A:i8=127+1; fn main(){}", "E0501")
         for bad in ("fn f(a:f64):f64{return a+%1.0;}", "fn f(a:bool):bool{return a*%a;}",
-                    "fn f(a:f32):f32{return -%a;}", "fn f(a:f64):f64{var v=a;v-%=1.0;return v;}"):
+                    "fn f(a:f32):f32{return -%a;}", "fn f(a:f64):f64{var v=a;v-%=1.0;return v;}",
+                    "fn f(a:bool):bool{return -%a;}"):
             with self.subTest(bad=bad):
-                self.reject(f"module wrap_bad; {bad} fn main(){{}}", "E0102")
+                data = self.reject(f"module wrap_bad; {bad} fn main(){{}}", "E0102")
+                # One diagnostic, the wrapping one (not the generic numeric / integers message).
+                self.assertEqual([(d["code"], d["message"]) for d in data["diagnostics"]],
+                                 [("E0102", "wrapping operator requires integers")], data)
 
     def test_int128_names_and_constants(self):
         # R1d step 1 (check only): i128 / u128 names, full-range constants (D44), D51 f32 bound.
