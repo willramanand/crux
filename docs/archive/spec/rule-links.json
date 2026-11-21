@@ -41,5 +41,8 @@
  "Crux_Systems_Hardware_Amendment.md#§2.1": "§15.1 Codegen control: section title, gap label dropped",
  "Crux_Systems_Hardware_Amendment.md#§3.1": "§15.1 Raw memory: section title, gap label dropped",
  "Crux_Systems_Hardware_Amendment.md#§4.2": "§17.1 Debug info and sanitizers: problem statement (not folded); sanitizer + fuzzer rule 8 covers it",
- "Crux_Systems_Hardware_Amendment.md#§4.13": "§17.1 Debug info and sanitizers: rule 9 budgets folded, fast-builds.md:373 provenance note dropped"
+ "Crux_Systems_Hardware_Amendment.md#§4.13": "§17.1 Debug info and sanitizers: rule 9 budgets folded, fast-builds.md:373 provenance note dropped",
+ "Crux_Systems_Hardware_Amendment.md#§6.1": "§15.1 Layout control: section title, gap label dropped",
+ "Crux_Systems_Hardware_Amendment.md#§6.19": "§15.1 Layout control: rule 7 C interop amendments, CI:22 / CI:180 line refs -> section 14 subsection names",
+ "Crux_Systems_Hardware_Amendment.md#§8.1": "§16.1 Build conditions: section 8 title; its parts folded as §16 Build conditions (8.1), §14 C variadic imports (8.2), §14 Dynamic libraries / COM / Objective-C (8.3-8.5)"
 }

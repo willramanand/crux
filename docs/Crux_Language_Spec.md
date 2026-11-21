@@ -111,7 +111,7 @@ fn main() {
 - A declaration is private to its module unless prefixed `pub`. Field privacy also uses module boundaries. There is no `private` keyword in v0; privacy is the default. Functions (including methods), constants, types and fields require an explicit `pub` modifier for access from other modules. A `pub struct` does not implicitly expose its fields or methods. `public` is not an alternative visibility spelling; legacy projects migrate explicitly to `pub`.
 - Public interfaces: a `pub` function signature, `pub` struct field or `pub` enum payload must not mention a non-`pub` type (error). Aliases are checked through to their target.
 - All fields MUST be initialized before a value is usable. There is no implicit zero initialization or partial safe object access.
-- Constants are permitted. Global state uses `static NAME: T = const_expr;` (concurrency milestone): `T` must be share-safe (section 12) and the initializer a constant expression, so nothing runs before `main`. A `static` is never directly assignable; mutation goes through `T`'s own synchronized API, e.g. `static FRAMES: Atomic<u64> = Atomic.new(0);`, `static LOG: Mutex<Logger> = Mutex.new(Logger.empty());`. There is no `static mut`.
+- Constants are permitted. Global state uses `static NAME: T = const_expr;` (lands with atomics, section 12 Atomics, memory model and statics rule 8): `T` must be share-safe (`Share`, section 12) and the initializer a constant expression, so nothing runs before `main`. A `static` is never directly assignable; mutation goes through `T`'s own synchronized API, e.g. `static FRAMES: Atomic<u64> = Atomic.new(0);`, `static LOG: Mutex<Logger> = Mutex.new(Logger.empty());`. There is no `static mut`.
 - Lazy global initialization uses library types such as `Once<T>` (`CONFIG.get_or_init(load_config)`), run on first use. `std` also provides `MainThread<T>`: `&mut` access only on the process main thread, checked per access (other threads trap), for single-threaded engine/UI state without locks. `thread_local static` gives per-thread state with the same constant-initializer rule.
 
 For hosted synchronous executables, v0 accepts exactly one entry function, `fn main()` or `fn main(): i32`, with no parameters. Void completion returns process status zero; an integer result is passed to the platform exit mechanism, whose externally observable width is platform-dependent. Command-line arguments come from an explicit standard-library API. Fallible or async entry points are a later extension with explicit error-reporting/executor startup rules; the first compiler must not silently unwrap them.
@@ -150,6 +150,8 @@ fn Player.is_alive(self: &Player): bool {
 | `bool`, `u8/u16/u32/u64/u128`, `i8/i16/i32/i64/i128` | Boolean and fixed-width integer values |
 | `usize`, `isize` | Unsigned/signed target pointer-width integers |
 | `f32`, `f64` | Binary floating-point values |
+| `f16`, `bf16` | IEEE binary16 and bfloat16 values (SIMD and numeric hardware below) |
+| `Simd<T, N>`, `f32x4`, `u8x16`, ... | Fixed-lane SIMD vectors (SIMD and numeric hardware below) |
 | `void` | No result; not an instantiable variable type |
 | `T[N]` | Fixed-size array with compile-time length |
 | `ArrayList<T>` | Owned dynamic contiguous storage |
@@ -213,6 +215,86 @@ A named noncopyable value needs `move` when assigned, passed by value, inserted 
 An owned value produced directly by an expression has no existing binding whose ownership must be marked as leaving: `upload(Image { ... })`, `return Image { ... };` and `return ok(Image { ... });` need no `move`. Likewise a factory call returning an owner can initialize a local or be forwarded directly. No `move` is required around the fresh temporary. Copyable scalars and eligible aggregates still copy normally. Compiler-defined temporary reborrowing of an existing `&mut T` for a call remains permitted; this does not transfer ownership of the referent or duplicate its exclusive access. Closure ownership captures retain the explicit `[move name]` form (section 11); there is no silent capture-by-ownership, and escaping borrowed closures stay invalid. Task argument/capture transfers follow the same rules.
 
 Removing explicit `move` (implicit moves) is not adopted. A separate future implicit-move experiment may compare representative programs for reading clarity, accidental consuming calls, diagnostic quality, and annotation burden. It must keep the same safety model and measure usability rather than assume fewer keywords means clearer code. Do not add a partially implicit default, a new ownership-transfer symbol, or an unadvertised compiler flag; any future adoption requires a deliberate specification/test change. In particular, a required explicit move must not be automatically inserted as a machine-applicable fix merely because it makes the program compile; it can invalidate subsequent uses or change intended resource ownership. A diagnostic can explain both consuming and borrowing alternatives for review. Implicit-move alternatives must not appear as currently supported capability hints. Ownership tests must continue rejecting omitted transfers and use-after-move, and the existing ownership diagnostics `E0201`-`E0205` are retained.
+
+### SIMD and numeric hardware
+
+Rules:
+1. `std::simd::Simd<T, const N: usize>`: `T` is an integer, float, `f16` or `bf16` type, and `N >= 1` (otherwise
+   E0850). Primitive aliases need no import: `TxN` for every element type where N times the element bits is 64,
+   128, 256 or 512 (`f32x4`, `u8x16`, `i64x8`, ...). Size and alignment follow the target data layout of
+   `<N x T>`. Non-power-of-two `N` is allowed. [T10]
+2. Construction and access:
+   - Expected-type array literal (`let v: f32x4 = [1.0, 2.0, 3.0, 4.0];`), `splat(x)`, `from_array`, `to_array`.
+   - Bounds-checked unaligned `Simd.load(slice, index)` and `.store(slice_mut, index)`.
+   - Lane read/write `v[i]`: checked, and a constant index is checked at compile time.
+3. Operators are lane-wise and keep scalar semantics per lane:
+   - Integer `+ - * / %` and negation trap on any lane (P0001/P0002); `+% -% *%` wrap.
+   - Floats are IEEE with no fast-math.
+   - `& | ^ ~ << >>` work per lane, with per-lane shift-count checks (P0003).
+   - Vectors implement neither `Eq` nor `Order`. Comparisons are methods `lanes_eq/ne/lt/le/gt/ge` that return a
+     same-width integer lane mask (all ones or zero). Masks are used with `select(mask, a, b)`, `mask.any()` and
+     `mask.all()`. [T3, T7: no separate mask type]
+4. Methods:
+   - Math: `min`, `max`, `abs`, `sqrt`, `floor`, `ceil`, `round`, `trunc`, and `mul_add` (fused, explicit).
+   - Reductions: `reduce_add`, `reduce_min`, `reduce_max`, `reduce_and`, `reduce_or`, `reduce_xor`. Float
+     `reduce_add` is ordered; `reduce_add_unordered` is the explicit fast form. [T8]
+   - `shuffle(a, b, [indices])` takes a constant index array (E0852 otherwise).
+   - Lane conversions use `as` semantics and are checked.
+5. `f16` (IEEE binary16) and `bf16` are primitive types with literals by expected type.
+   - Arithmetic is correctly rounded (computed in f32 and rounded, which is exact for `+ - * /` and `sqrt`).
+   - `as` follows the arithmetic rules above.
+   - C ABI: `_Float16` / `__bf16` where the target ABI defines them, else E0609.
+   - Shipped runtime helpers cover targets without native support. [T13]
+6. Bit intrinsics: safe, constant-foldable, compiler-known methods on every integer type.
+   - `count_ones`, `count_zeros`, `leading_zeros`, `trailing_zeros` (the bit width for zero).
+   - `rotate_left/right(n: u32)`, with `n` taken modulo the width.
+   - `swap_bytes`, `reverse_bits`, `to_be`, `to_le`, `from_be`, `from_le`.
+   - `to_le_bytes/to_be_bytes/to_ne_bytes(): u8[N]` and `from_*_bytes`.
+   - `is_power_of_two`, and `next_power_of_two` (P0001 on overflow). [T12: conformance vs C builtins]
+7. Target features: `@codegen::target_feature("avx2", "fma")` compiles a function with those LLVM per-arch
+   features (unknown name -> E0802). Calling it, or taking its address, is safe only where the features are known:
+   - inside a function with a superset of the features;
+   - when the profile baseline (`cpu`/`features`) includes them;
+   - inside the then-block of `if (arch::has_feature("avx2") && ...)`, a flow-local guard with literal names.
+   Anywhere else the call needs `unsafe` (the caller asserts CPU support), and E0851 lists these options. [T1, T4]
+8. `std::arch::has_feature("name"): bool` detects features at run time:
+   - x86 `cpuid` + `xgetbv`, Linux `getauxval(AT_HWCAP*)`, Windows `IsProcessorFeaturePresent`, macOS `sysctl`.
+   - Freestanding: x86 `cpuid`; aarch64 ID registers only at EL1, else E0813.
+   - Results go into a lazily filled atomic static (section 12 Atomics, memory model and statics), with no constructor and one load per check after first
+     use. [T11, T8]
+9. Vendor intrinsics: `std::arch::x86_64` and `std::arch::aarch64` use exact vendor names and semantics
+   (`_mm256_add_ps`, `vaddq_f32`).
+   - They are generated from vendor data, and each is tagged with its feature.
+   - Vendor vector types (`M128`, `M128i`, `M256`, ...) are `distinct` over `Simd` and convert with `bitcast`.
+   - Pointer-taking intrinsics are unsafe.
+   - They lower straight to LLVM intrinsics with no Crux bodies. Conformance = differential tests against clang's
+     headers. [T12, T9]
+10. Operator interfaces (additions to the section 11 Operators table): `&` `|` `^` -> `BitAnd`, `BitOr`, `BitXor`; `<<` `>>` ->
+    `Shl<Rhs = Self>`, `Shr<Rhs = Self>`; unary `~` -> `BitNot`. All have an associated `Output` and follow the
+    table's rules (no `fails`, may trap). `+% -% *%` stay non-overloadable (arithmetic rules above).
+11. A function compiled with features is not inlined into a caller without them (LLVM rule). This is documented
+    and measured in the H7 kernels. [T8, T13]
+
+```c
+import std::arch;
+
+@codegen::target_feature("avx2", "fma")
+fn dot_avx2(a: Slice<f32>, b: Slice<f32>): f32 {
+    // f32x8 lanes, mul_add, ordered reduce
+}
+
+pub fn dot(a: Slice<f32>, b: Slice<f32>): f32 {
+    if (arch::has_feature("avx2") && arch::has_feature("fma")) {
+        return dot_avx2(a, b);
+    }
+    return dot_scalar(a, b);
+}
+```
+
+Build speed: `Simd<T, N>` instantiations are cached like other generics (P2), and vendor intrinsics have no bodies
+to compile. [T9]
+Deferred: scalable vectors (SVE, RVV), automatic multiversioning (`target_clones`), fast-math scopes (G math
+library decides), `f128`, x87 `long double`.
 
 ## 6. Ownership and borrowing
 
@@ -541,6 +623,9 @@ Operators on user types are available only by implementing fixed `std::ops` inte
 | --- | --- |
 | `+ - * / %` | `Add<Rhs = Self>`, `Sub`, `Mul`, `Div`, `Rem` (associated `Output`) |
 | unary `-` | `Neg` (associated `Output`) |
+| `& \| ^` | `BitAnd`, `BitOr`, `BitXor` (associated `Output`) |
+| `<< >>` | `Shl<Rhs = Self>`, `Shr<Rhs = Self>` (associated `Output`) |
+| unary `~` | `BitNot` (associated `Output`) |
 | `== !=` | `Eq` |
 | `< <= > >=` | `Order` (`fn compare(self: &Self, other: &Self): Ordering`); requires `Eq` |
 | `a[i]` read / write | `Index<I>` / `IndexMut<I>` (associated `Output`; return borrows per section 6) |
@@ -583,7 +668,7 @@ The initial synchronization library supplies mutexes, atomics, bounded channels,
 
 ### Staging
 
-Concurrency ships in two milestones. First: the memory model, atomics, OS threads, scoped worker jobs (structured joining, borrows allowed into scoped jobs), mutexes and channels, and the transfer/share properties. Async (below) is a later milestone with its own design gate: cancellation representation, executor and I/O event-loop integration, task-frame storage proof. Synchronous and job-based programs never depend on async machinery.
+Atomics, the memory model, `Share` / `Transfer` and statics land before threads (Atomics, memory model and statics below). Concurrency then ships in two milestones. First: OS threads, scoped worker jobs (structured joining, borrows allowed into scoped jobs), mutexes and channels, and the transfer/share properties. Async (below) is a later milestone with its own design gate: cancellation representation, executor and I/O event-loop integration, task-frame storage proof. Synchronous and job-based programs never depend on async machinery.
 
 ### Async syntax and task scopes
 
@@ -623,6 +708,68 @@ Executors are optional library/runtime components: multithreaded and main-thread
 ### Memory model gate
 
 Before M5, specify atomic ordering (relaxed, acquire, release, acquire-release, sequentially consistent), supported operations and widths, synchronization happens-before edges, initialization publication, thread exit/join ordering, and interaction with C atomics. Default ordinary atomic operations should be sequentially consistent. Lock-freedom is a queried target capability, not a universal promise. Safe data-race freedom must be checked before optimizing based on exclusive access.
+
+### Atomics, memory model and statics
+
+Rules:
+1. The model is the C11/C++20 memory model as LLVM implements it.
+   - Orderings (`std::atomic::MemoryOrder`): `relaxed`, `acquire`, `release`, `acq_rel`, `seq_cst`; no `consume`.
+   - A data race (two unordered accesses to one location, at least one a write, not both atomic) is UB that safe
+     code cannot reach (section 1 rule 1, enforced by `Share`/`Transfer`). Mixed-size or mixed atomic/non-atomic access is
+     unsafe-only UB. [T1]
+   - This answers the Memory model gate above: happens-before comes from release/acquire pairs and fences, publication from
+     constant-initialized statics, and thread join/exit edges are added with R8.
+2. `Atomic<T>` exists for `bool`, `u8`-`u64`, `i8`-`i64`, `usize`, `isize`, `T*` and `T*?`, plus `u128`/`i128`
+   where the target has a lock-free 16-byte CAS (x86-64 `cx16`, aarch64).
+   - Only lock-free atomics exist. Any other width -> E0860, naming the target and the missing feature. [T2]
+   - `Atomic<T>.is_lock_free()` is a constant query (lock-freedom is queried, Memory model gate).
+   - No OS dependency: `std::atomic` sits in the allocation-free layer and is safe in ISRs and signal handlers.
+3. Layout is that of `T`, with alignment raised to the size; this equals C `_Atomic T` for lock-free `T`. Section 14
+   (Supported C surface, Foreign storage) is amended: C atomics import as `Atomic<T>`. [T13]
+4. Operations (all take `&self`): `load()`, `store(v)`, `swap(v)`, `compare_exchange(expected, desired): T fails T`,
+   `compare_exchange_weak`, `fetch_add_wrapping`, `fetch_sub_wrapping`, `fetch_and`, `fetch_or`, `fetch_xor`,
+   `fetch_nand`, `fetch_min`, `fetch_max`.
+   - The plain forms are `seq_cst` (the Memory model gate default).
+   - The C11-style `*_explicit` forms take orderings: `load_explicit(.acquire)`,
+     `compare_exchange_explicit(e, d, .acq_rel, .acquire)`.
+   - Orderings are constant expressions; an invalid or non-constant one -> E0861. [T4]
+   - RMW arithmetic says `wrapping` because hardware wraps and section 5 forbids silent wrap. A checked atomic add is a std
+     CAS loop. [T3, T5]
+5. `std::atomic::fence(order)` and `compiler_fence(order)` (an ISR/signal fence that emits no instruction).
+6. `std::memory::InteriorMut<T>` is the only way to mutate through `&`. `Atomic<T>` and later `Cell`/`Mutex`
+   build on it. A parameter or reference whose type contains it never gets `readonly` or `noalias` (this extends
+   the `docs/IMPLEMENTATION.md` readonly / noalias lowering). [T8]
+7. `Share` and `Transfer` (Shared safety model "share-safe" / "transfer-safe") are compiler-inferred structural properties
+   published in interfaces.
+   - Types containing raw pointers or `InteriorMut` have neither, unless they declare
+     `unsafe impl Share for T {}` with a `///` invariant comment (E0863 if missing).
+   - `Atomic<T>` is both `Share` and `Transfer`. [T1, T4]
+8. `static NAME: T = const_expr;` (section 4) lands with atomics.
+   - `T` must be `Share` and the initializer constant (E0862).
+   - `Atomic.new` is a compiler-known constant initializer until `const fn` exists.
+   - Statics are emitted as initialized data, with no constructors and no exit-time destructors. Gate:
+     `.init_array` and `.CRT$XC*` are empty. [T11]
+   - `@layout::align` and the `@link::` directives apply. There is still no `static mut`.
+9. Volatile is not atomic (section 15 Raw memory rule 6). MMIO uses volatile; synchronization between contexts uses atomics + fences.
+
+```c
+import std::atomic::Atomic;
+
+@layout::align(64)
+static TICKS: Atomic<u64> = Atomic.new(0);
+
+extern interrupt fn on_timer(frame: &InterruptFrame) {
+    TICKS.fetch_add_wrapping(1);
+}
+
+pub fn ticks(): u64 {
+    return TICKS.load_explicit(.relaxed);
+}
+```
+
+Build speed: the properties are structural per type and cached in interfaces. [T4, T9]
+Deferred to R8: threads, mutex, `Once<T>`, `MainThread<T>`, `thread_local static`, wait/notify, TSan. Also
+deferred: float atomics (std CAS loop), a loom-style model checker.
 
 ## 13. Reflection, compile-time work, and inlining
 
@@ -713,7 +860,7 @@ c struct Vec2 {
 
 Module syntax preserves the established C import/export, layout, pointer, and callback rules; module punctuation must not appear accidentally in C symbol names or alter an existing foreign ABI.
 
-`c struct` fixes field order, alignment, and padding to the corresponding target C struct. It allows only C-compatible fields and no custom destructor. Publicness does not change layout. Reachable exported C-layout types appear in generated headers. Packed layout is not a shortcut: unaligned safe references are forbidden; packed access is deferred to audited low-level APIs. **Pending (Systems Hardware §6):** `@layout::packed`.
+`c struct` fixes field order, alignment, and padding to the corresponding target C struct. It allows only C-compatible fields and no custom destructor. Publicness does not change layout. Reachable exported C-layout types appear in generated headers. Packed layout is not a shortcut: unaligned safe references are forbidden. `@layout::align`, `@layout::packed` and `@layout::bits` follow section 15 Layout control.
 
 Allowed ABI elements include fixed-width numeric types, explicitly mapped target C scalar types (`c_int`, `c_char`, and similar), raw pointers, nullable raw pointers, C-layout aggregates, and C function pointers. Native bool/enums, strings, arrays, owning references, interface references, generics, and `fails` results require explicit C-compatible wrappers. C function-pointer types use `extern C fn(Type, Type): ReturnType` in a type position; pointer contracts are documented, and nullability is explicit with `?`.
 
@@ -725,11 +872,11 @@ Compiler outputs include object files, static libraries, shared libraries, and g
 
 Ownership contracts specify who allocates, destroys, retains, and invokes callbacks. Library-created resources have library destruction functions; cross-library allocation/free assumptions are forbidden. Pointer-and-length buffers require bounds/validity contracts. Returning a raw pointer does not automatically transfer ownership or validate the foreign caller.
 
-No exception unwinding crosses the C boundary. A `fails` API needs an explicit wrapper with status plus output parameter or a documented C result struct. Async operations need explicit callback/handle/poll wrappers; there is no exported native coroutine frame ABI. C variadic imports can be deferred; they cannot be accepted without target default-promotion support. **Pending (Systems Hardware §8.2):** variadic imports with already-promoted arguments.
+No exception unwinding crosses the C boundary. A `fails` API needs an explicit wrapper with status plus output parameter or a documented C result struct. Async operations need explicit callback/handle/poll wrappers; there is no exported native coroutine frame ABI. C variadic imports cannot be accepted without target default-promotion support: they take arguments already of their C default-promoted type (C variadic imports below).
 
 **LLVM is not a complete C ABI frontend.** The compiler must implement/validate aggregate argument and result lowering against platform conventions. Verify calls in both directions against Clang, and on Windows against MSVC-compatible consumers where available. Native Crux ABI is unstable during v0; only an explicitly versioned C API is a compatibility promise.
 
-The subsections below fold the C interoperability addendum (design draft 0.2, 16 November 2026; D3 slice 3). The goal is bidirectional C interoperability for functions, storage, constants, types, aggregates, callbacks, and target-specific ABIs. Crux does not inherit C's preprocessor or weaken safe ownership rules. Unsupported C features must be identified or bridged explicitly. Rules marked **Pending (Systems Hardware §n)** are amended by the later Systems Hardware amendment, whose sections 5-10 are not folded here yet (sections 0-4 are folded into sections 1, 7, 13, 15, 16 and 17); until then the amendment's text wins where they differ.
+The subsections below fold the C interoperability addendum (design draft 0.2, 16 November 2026; D3 slice 3). The goal is bidirectional C interoperability for functions, storage, constants, types, aggregates, callbacks, and target-specific ABIs. Crux does not inherit C's preprocessor or weaken safe ownership rules. Unsupported C features must be identified or bridged explicitly. The later Systems Hardware amendment amends some of these rules; its sections 0-8 are folded (into sections 1, 4, 5, 7, 12, 13, 14, 15, 16 and 17, the amended rules here edited in place), sections 9-10 not yet, and until then that amendment's text wins where they differ.
 
 ### Supported C surface and implementation order
 
@@ -744,11 +891,13 @@ The subsections below fold the C interoperability addendum (design draft 0.2, 16
 | Incomplete types | `c opaque Name;`, pointer use only | Opaque forward declarations for hidden implementation types |
 | Unions | `c union`, unsafe member access | Matching C union declarations |
 | Callbacks | C function-pointer types and explicit context | C-ABI functions; no implicit capturing-closure conversion |
-| Bitfields, packed layouts, flexible arrays | Explicit C shims or a verified later extension | No native direct definition in the initial extension |
-| C varargs, TLS, volatile, C atomics | Explicit unsupported diagnostics or C shims initially | Not silently exposed as ordinary functions/storage |
+| Bitfields, packed / aligned layouts | `@layout::bits`, `@layout::packed`, `@layout::align` (section 15 Layout control) | Target C ABI layout, clang record layout as oracle |
+| Flexible arrays | Explicit C shims | E0607, no native direct definition |
+| C varargs (imports), C atomics | `...` imports with promoted arguments (C variadic imports); `Atomic<T>` (section 12) | Variadic definitions E0871, no implicit promotion (E0870) |
+| TLS, volatile | Explicit unsupported diagnostics or C shims; volatile via raw-memory volatile operations | Not silently exposed as ordinary functions/storage |
 | Header importing | Explicit, cached Clang-based binding generation | Deterministic generated public headers |
 
-Volatile access goes through the raw-memory volatile operations `read_volatile` / `write_volatile` (section 15, Raw memory rule 6); C `volatile` storage is still not imported as ordinary `let`/`var`. **Pending (Systems Hardware §6, §7, §8.2):** packed layouts and bitfields become `@layout::packed` / `@layout::bits(W)` (flexible array members stay E0607); C atomics import as `Atomic<T>`; C variadic imports are accepted with already-promoted arguments. TLS stays unsupported (deferred to R8).
+Volatile access goes through the raw-memory volatile operations `read_volatile` / `write_volatile` (section 15, Raw memory rule 6); C `volatile` storage is still not imported as ordinary `let`/`var`. Packed layouts and bitfields use `@layout::packed` / `@layout::bits(W)` (section 15 Layout control; flexible array members stay E0607); C atomics import as `Atomic<T>` (section 12); C variadic imports are accepted with already-promoted arguments (C variadic imports below). TLS stays unsupported (deferred to R8).
 
 Split M3 into implementation checkpoints without delaying the first working ABI slice:
 
@@ -772,11 +921,18 @@ export C fn crux_api_version(): u32 {
 
 The target's default C calling convention is selected unless a binding manifest explicitly overrides it. The compiler must preserve recognized imported calling conventions on functions and function pointers. Unsupported conventions produce E0608; they are not treated as the default convention. Named ABIs (`extern <abi> fn`, `export <abi> fn`, `extern <abi> fn(...)` types) and source link directives (`@link::name` on `export`/`extern` items, final-name collisions E0611; `@link::section`, `@link::weak`, `@link::visibility`, `@link::used`) are defined in section 15, Codegen control. Binding/export configuration may still set calling-convention overrides, unusual linker names, symbol versions, and platform visibility/import attributes in bulk, and generated bindings spell them as source; a conflict between source and configuration is E0803.
 
-`extern C` does not parse a header, download a library, discover a library by filename, or invoke a dynamic loader. The project declares target libraries and search paths. Dynamically loading plugins is a separate runtime facility with explicit handle and symbol lifetimes (**Pending (Systems Hardware §8.3):** `std::dylib`).
+`extern C` does not parse a header, download a library, discover a library by filename, or invoke a dynamic loader. The project declares target libraries and search paths. Dynamically loading plugins is a separate runtime facility with explicit handle and symbol lifetimes (`std::dylib`, Dynamic libraries below).
 
 Imported calls require an unsafe block, even when their arguments are scalars. A safe wrapper is a reviewed contract, not an automatically inferred property of a header. `export C unsafe fn` documents obligations for foreign callers; actual unsafe operations in its body still require unsafe blocks.
 
 Foreign callers must not unwind exceptions or use nonlocal jumps across live Crux frames. Callbacks obey the same rule. No native `fails`, panic unwinding, or coroutine-frame representation is exported implicitly. C wrappers return explicit status/results and must document failure behavior.
+
+### C variadic imports
+`extern C fn printf(format: const c_char*, ...): c_int;` declares a variadic import. `...` is allowed only on
+imports; definitions -> E0871. Each variadic argument must already have its C default-promoted type (`c_int` or
+wider integers, `f64`, raw pointers). `f32`, `bool`, 8/16-bit integers and aggregates -> E0870, with the explicit
+`as` fix. [T5: no implicit promotion] Lowering follows each target's variadic ABI (Apple arm64 passes variadics on
+the stack) and is tested per target. [T6]
 
 ### Foreign storage
 
@@ -805,7 +961,7 @@ Rules:
 - Exported mutable storage is a deliberate unsafe foreign-boundary exception to the ban on ordinary safe mutable globals. It does not create a new safe-global facility.
 - Safe references may not be formed to foreign storage. Explicit raw-address operations are unsafe and preserve the binding's pointee constness. Any later conversion to a reference must prove lifetime, synchronization, alignment, initialization, and aliasing conditions.
 - Data import/export decoration must be correct for static libraries and DLL/shared-library builds. Windows data imports are tested separately from function imports. Symbol aliases are configured explicitly, never guessed.
-- Thread-local, volatile, and `_Atomic` storage are not imported as ordinary `let`/`var`. Emit a feature diagnostic or use a C accessor shim preserving their semantics. **Pending (Systems Hardware §7 rule 3):** C atomics import as `Atomic<T>`.
+- Thread-local, volatile, and `_Atomic` storage are not imported as ordinary `let`/`var`. For thread-local and volatile storage, emit a feature diagnostic or use a C accessor shim preserving their semantics; `_Atomic` storage imports as `Atomic<T>` (section 12 Atomics, memory model and statics rule 3).
 
 Prefer accessor functions for public mutable state and for future ABI evolution. Direct data exports remain available for libraries that require them.
 
@@ -850,7 +1006,7 @@ type VendorFlags = c_uint;
 
 `const T*` is a raw pointer to a const-qualified pointee; it does not grant a safe immutable borrow. Top-level C pointer constness is represented by the binding's mutability when appropriate; nested qualifiers must be preserved in semantic type metadata and matching source forms. If the parser/backend cannot represent a required qualifier combination, reject it instead of dropping qualifiers. Dropping a C `restrict` annotation is allowed only if the wrapper remains unsafe, does not add stronger optimizer promises, and records the foreign no-alias caller obligation. Header annotations never manufacture native borrowing guarantees automatically.
 
-Initial direct import rejects required `long double`, complex/vector extension types, unsupported qualifiers, and unsupported ABI-affecting attributes. A C shim may convert them to supported scalars or opaque handles. Do not approximate `long double` as `f64` merely because it works on one platform. **Pending (Systems Hardware §5):** `_Float16` / `__bf16` where the target ABI defines them, else E0609.
+Initial direct import rejects required `long double`, complex/vector extension types, unsupported qualifiers, and unsupported ABI-affecting attributes. A C shim may convert them to supported scalars or opaque handles. Do not approximate `long double` as `f64` merely because it works on one platform. `_Float16` / `__bf16` import as `f16` / `bf16` where the target ABI defines them, else E0609 (section 5 SIMD and numeric hardware rule 5).
 
 ### C enums and flags
 
@@ -902,7 +1058,7 @@ Incomplete types have no constructible value, size, fields, or owner destructor 
 
 A `c union` has overlapping C-compatible, trivially destructible members with the target union size and alignment. It has no hidden tag. Initialization names exactly one member. Every member read/write requires unsafe code; the compiler does not infer an active variant or promise that reinterpretation yields a valid value. No safe reference to a union member may escape unsafe validation. Native tagged enums remain the preferred safe representation.
 
-Initially, required bitfield records, packed/unaligned records, flexible-array-member records, and variable-length types are not directly defined or passed by value in Crux. The binding tool may expose an opaque pointer-only type and generate C accessor/conversion wrappers where configured. A shim must preserve the original C declaration and calling convention. Replacing an unsupported aggregate by an equal-size byte array does not establish an equivalent by-value ABI and is forbidden. **Pending (Systems Hardware §6):** `@layout::packed` and `@layout::bits(W)` define packed and bitfield `c struct` layouts per the target C ABI; flexible array members stay E0607.
+Bitfield and packed/unaligned records are defined directly with `@layout::bits(W)` / `@layout::packed` and passed by value per the target C ABI (section 15 Layout control rule 7). Flexible-array-member records and variable-length types are not directly defined or passed by value in Crux (E0607). The binding tool may expose an opaque pointer-only type and generate C accessor/conversion wrappers where configured. A shim must preserve the original C declaration and calling convention. Replacing an unsupported aggregate by an equal-size byte array does not establish an equivalent by-value ABI and is forbidden.
 
 Unknown or incomplete layout in an otherwise requested by-value signature produces E0607. A pointer-only opaque binding is a supported alternative only if its actual public signature uses a pointer; the importer cannot change a by-value signature into a pointer call without a separately compiled bridge.
 
@@ -982,11 +1138,11 @@ Use the existing JSON diagnostic envelope (section 19), with these stable codes:
 | E0607 | Unsupported or unknown aggregate layout/ABI |
 | E0608 | Unsupported calling convention, qualifier, or ABI-affecting type/attribute |
 | E0609 | Native type/result cannot be exposed in the requested C ABI |
-| E0610 | Requested C binding feature is not implemented, such as TLS/varargs/C atomics |
+| E0610 | Requested C binding feature is not implemented, such as TLS (varargs -> E0870 / E0871, C atomics -> `Atomic<T>`) |
 | E0611 | Duplicate or conflicting C symbol/header name |
 | E0612 | Unsafe C union member access outside unsafe code |
 
-**Pending (Systems Hardware §8.2, §9):** variadic imports leave E0610 for E0870 (unpromoted variadic argument) / E0871 (`...` on a definition); C atomics leave E0610 for `Atomic<T>`.
+Variadic imports and C atomics no longer use E0610: an unpromoted variadic argument -> E0870, `...` on a definition -> E0871 (C variadic imports above); C atomics import as `Atomic<T>` (section 12).
 
 `E0901` remains the compiler-wide unsupported-feature code when the entire extension is absent. Tests require the specific code once the corresponding parser/semantic capability is advertised. A skipped test is not a passing test.
 
@@ -995,6 +1151,44 @@ Use the existing JSON diagnostic envelope (section 19), with these stable codes:
 Run ABI-sensitive cases on actual supported target hosts; do not report Windows DLL data imports or macOS callbacks validated by Linux-only syntax checks. Compile-only C reference checks are useful but cannot establish that Crux emits the same ABI. The fixture package contains designed tests, not execution results for an independently running compiler.
 
 Engineering references (the requirements above are design decisions): Clang declaration/type inspection https://clang.llvm.org/docs/LibClang.html; enum representations, layout queries, qualifiers, and calling conventions https://clang.llvm.org/doxygen/group__CINDEX__TYPES.html; platform and ABI-affecting attributes https://clang.llvm.org/docs/AttributeReference.html; cross-compilation inputs and target libraries https://clang.llvm.org/docs/CrossCompilation.html.
+
+### Dynamic libraries (`std::dylib`)
+- `unsafe fn Library.open(path: PathView): Library fails DylibError`. It is unsafe because loading runs foreign
+  initializers. Lookup uses the exact path or system directories only, never the current directory (Windows
+  `LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_*`, as in `docs/architecture/fast-builds.md`). [security]
+- `unsafe fn Library.symbol<F>(self: &Library, name: StringView): Symbol<F> fails DylibError from self`. `F` must
+  be an `extern <abi> fn` type or a raw pointer type (E0872). A `Symbol` borrows its library, so the library cannot
+  be dropped (closed) while a symbol is live. [T1 via loans]
+- Copying the raw pointer out of a `Symbol` is the caller's obligation (C pointer and callback contracts above). Dropping a `Library` closes it.
+  Hot reload (G) builds on this API.
+
+### COM (Windows)
+There is no new syntax. [T7]
+- COM interfaces are `c struct` vtables of `extern C fn` pointers (`stdcall` is C on x64).
+- The binding tool gets a COM mode that generates interfaces, IIDs and typed method wrappers from SDK headers
+  (`d3d12.h`, `dxgi.h`, ...).
+- `std::win::com::Com<T>` owns one reference: `clone()` = AddRef, drop = Release, and
+  `cast<U>(): Com<U> fails HResult` = QueryInterface. HRESULT failures map to `fails`. [T5: explicit refcount,
+  section 1 rule 7]
+- Crux objects implement COM interfaces through static vtables of `extern C fn` definitions (section 15 Codegen control rule 2).
+
+### Objective-C (macOS)
+`std::objc` provides:
+- `Class.get(name)`.
+- Selectors registered lazily and cached in atomic statics (no load-time registration). [T11]
+- Typed message sends, generated per selector by the binding tool from ObjC headers: the exact `objc_msgSend` cast
+  for each signature, with `_stret` forms on x86-64.
+- `Id<T>` with explicit retain/release (no ARC). [T5]
+- `objc::autorelease_pool(...)`, and class definitions whose methods are `extern C fn` implementations.
+- Blocks per Apple's Block ABI: `objc::Block<F>` built from a non-capturing function or an `own Fn` closure (a heap
+  block with copy/dispose helpers).
+
+None of this is claimed before macOS execution tests (section 2 M7). [T6]
+
+Build speed: generated binding modules are large but compile once per toolchain/SDK and are cached per CGU.
+Conditions remain a filter that runs before resolution. [T9]
+Deferred: defining C variadic functions, `va_list` pass-through (`vprintf`), WinRT, Swift interop, C++ interop
+(never automatic; use C shims).
 
 ## 15. Unsafe operations and optimizer contracts
 
@@ -1092,7 +1286,7 @@ since symbol interposition can break invariants. [T1]
 Build speed: asm templates are parsed once in the frontend for placeholders and assembled by in-process LLVM with
 no external assembler. Conventions and directives are per function. [T9]
 Deferred: `preserve_most`/`preserve_all`/`preserve_none`, `asm goto`, weak data imports, symbol versioning, ifunc
-(runtime dispatch lives in Systems Hardware §5).
+(runtime dispatch lives in section 5 SIMD and numeric hardware).
 
 ### Raw memory
 
@@ -1100,7 +1294,7 @@ Rules:
 1. Pointer types: `T*` is a non-null raw pointer to a mutable pointee, `const T*` to a read-only pointee (section 14),
    `T*?` nullable with the null representation. They are copyable and not lifetime-tracked (above).
 2. Making pointers is safe: `&raw place` -> `const T*`, `&raw mut place` -> `T*` (needs a mutable place). No
-   reference is created, so packed fields (Systems Hardware §6), `Uninit<T>` contents and places under a live loan can be
+   reference is created, so packed fields (Layout control below), `Uninit<T>` contents and places under a live loan can be
    addressed. `&raw *r` takes a reference's address. A non-place operand -> E0836. [T1: references keep their
    validity invariant]
 3. Unsafe operations (E0830 outside `unsafe`):
@@ -1134,7 +1328,7 @@ Rules:
    - A scalar, pointer or `Simd` access that the target can perform natively is exactly one access of that width.
      It is never merged, split or elided, and never reordered against other volatile accesses.
    - Other `Plain` aggregates become a sequence of accesses; order and tearing are unspecified.
-   - Volatile is not atomic and gives no inter-thread ordering (Systems Hardware §7). [T13]
+   - Volatile is not atomic and gives no inter-thread ordering (section 12 Atomics, memory model and statics). [T13]
 7. `Plain` is a compiler-inferred property published in the interface, like copy eligibility (section 5).
    - Plain: integers, floats, `f16`/`bf16`, `Simd` of Plain, arrays of Plain, `distinct` over Plain, and structs
      whose fields are all Plain with no padding bytes and no destructor.
@@ -1178,6 +1372,62 @@ Build speed: every rule is local and adds no new analysis pass. [T4, T9]
 Deferred: `NonNull`-style std wrappers and a `Volatile<T>` register type (std, after this phase); allocation APIs
 (R5); an executable provenance model or interpreter (may grow from the R4 reference model).
 
+### Layout control
+
+Rules:
+1. `@layout::align(N)` on structs, fields and statics raises alignment to `N` (a constant power of two, else E0802)
+   and never lowers it; size rounds up to the alignment. It works on native structs, `c struct` (same as
+   `_Alignas`) and `c union`.
+2. `@layout::packed` / `@layout::packed(N)` on structs caps field alignment at 1 / `N`. On `c struct` it follows
+   the target's C `packed` / `#pragma pack(N)` rule exactly.
+   - Packed fields must be cleanup-free (E0833).
+   - Reading or writing a field by value is safe; the compiler emits unaligned accesses.
+   - `&`/`&mut` (including implicit receiver borrows) to a field whose natural alignment exceeds its packed
+     alignment -> E0833. Use `&raw` or copy the field out. [T1]
+3. `@layout::bits(W)` on an integer, `bool` (W = 1) or `c enum` field declares a bitfield.
+   - In `c struct` the target C ABI decides allocation (MSVC vs Itanium rules, verified against clang). Native
+     structs keep implementation-defined layout (section 5).
+   - Reads zero- or sign-extend. Writing a value that does not fit in W bits traps (P0004; a constant -> E0842).
+     [T3, T5: no silent truncation]
+   - No `&`, `&mut` or `&raw` to a bitfield (E0833). `W = 0` or W wider than the type -> E0842.
+4. Exact layouts use `c struct` with explicit padding fields (`_reserved: u8[12]`) plus `static_assert` on
+   `size_of`/`offset_of` (section 13 Static assertions and layout queries). There is no per-field offset attribute. [T7]
+5. `distinct D: T` has the size, alignment and call ABI of `T`, so it can serve as an FFI handle type. [T13]
+6. `@layout::gpu("std140" | "std430" | "scalar" | "hlsl_cbuffer")` on a `c struct` checks every field offset, the
+   struct size and array strides against the Vulkan "Offset and Stride Assignment" rules or HLSL constant-buffer
+   packing.
+   - A mismatch -> E0841, naming the field, its actual and required offset, and the fix (a padding field or
+     `@layout::align`).
+   - It only checks and never inserts padding. Shader compilation stays out of scope (section 16). [T7, T8]
+7. C interop amendments (section 14 Supported C surface; C structs, unions, arrays, and incomplete types):
+   - Packed, aligned and bitfield records can be defined directly and imported by the header tool, passed by value
+     per the target C ABI, with clang record layout as the oracle.
+   - Flexible array members stay E0607.
+   - Generated headers emit the matching attributes plus `_Static_assert(offsetof(...))` lines, and the ABI
+     manifest records alignment, packing and bit offsets.
+
+```c
+@layout::gpu("std430")
+c struct Light {
+    position: f32[3];
+    radius: f32;
+    @layout::align(16) color: f32[3];
+    intensity: f32;
+}
+
+c struct PageEntry {
+    @layout::bits(1) present: u64;
+    @layout::bits(1) writable: u64;
+    @layout::bits(10) flags: u64;
+    @layout::bits(40) frame: u64;
+    @layout::bits(12) high: u64;
+}
+static_assert(memory::size_of<PageEntry>() == 8, "x86-64 page table entry");
+```
+
+Build speed: layout is already computed per type, and the GPU check is O(fields). [T9]
+Deferred: explicit tag types for native enums, exact bit layout in native structs.
+
 ## 16. Platform and library architecture
 
 | Layer | Contract |
@@ -1204,6 +1454,29 @@ Existing restrictions on unsupported global/native storage must not be weakened 
 Before implementing a platform-dependent public API, document its portable inputs/preconditions, successful results/side effects, error categories, ownership/cleanup and partial-operation behavior, concurrent-change guarantees and platform differences/unsupported capabilities. Matching signatures alone is insufficient. Keep native operations and error translation narrow and share buffering, bounds/size checks, loops and portable policy. Stable public error categories retain native domain/code details without requiring identical codes/messages or misclassifying unrelated errors. Define primary/cleanup failure precedence; unsupported operations cannot succeed as no-ops. Preserve existing panic/allocation-failure policies and use ordinary error returns for expected OS failures.
 
 For the proposed filesystem read operation: return bytes without text conversion, produce an empty array for an empty file, handle short native reads, never convert read failures into successful truncated output, and release owned resources on success and ordinary errors. Specify file kinds and concurrent-change behavior without implying an atomic snapshot. Shared public-API conformance covers real platform backends, binary/empty/larger contents, controlled access/missing cases, resources, injected short operations/mid-operation failures, mappings and documented platform differences. Environment skips have reasons. A backend is supported only after applicable shared/platform tests pass there; cross-checking, cross-compilation and fixtures are not runtime validation. The first milestone combines target selection with one small real filesystem operation, a written contract and conformance tests.
+
+### Build conditions
+
+1. Combinators `@target::any(...)`, `@target::all(...)` and `@target::not(...)` take nested bare predicates, for
+   example `@target::not(os("windows"))` and `@target::any(os("linux"), os("macos"))`. Stacked annotations still
+   AND.
+2. Predicates:
+   - `os` gains `none` and `uefi`; `arch` gains `riscv64`; `family` gains `freestanding`.
+   - New: `abi`, `env`, `endian("little" | "big")`, `pointer_width("64")`.
+   - `feature("avx2")` tests the features the target configuration enables statically (Freestanding targets and runtime hooks rule 2). It is not
+     runtime detection (section 5 SIMD and numeric hardware rule 8).
+3. `@build::profile("dev" | "release" | <custom>)` and `@build::feature("name")`. Profile-dependent code is the
+   user's explicit choice; the compiler changes no semantics, so section 1 rule 4 holds. [T3]
+4. Package features:
+   - Manifest `[features]` has `default = [...]` and entries like `name = ["dep/feature", ...]`.
+   - The project tool unifies features per package across the graph, records the set in `crux.lock`, and feature
+     sets enter cache keys.
+   - Features are additive: a `pub` item gated by `not(feature(...))`, or an undeclared feature name -> E0804.
+   - Feature tables are bounded at the manifest parse boundary. [T2, security]
+5. Conditions attach to imports, declarations and now block statements (`@target::os("windows") { ... }`).
+   Inactive blocks are parsed and then skipped before resolution (as above). Fields, variants and expressions
+   stay E0122.
+6. E0120-E0123 cover the extended grammar.
 
 ### Freestanding targets and runtime hooks
 
@@ -1482,7 +1755,7 @@ abi         = "C" | "sysv64" | "win64" | "efiapi" | "vectorcall" | "interrupt" ;
 function    = modifiers "fn" [ identifier "." ] identifier
               [ generic_params ] "(" [ parameters ] ")"
               [ ":" type ] [ "fails" type ] [ "from" identifier ] ( block | "=>" expression ";" | ";" ) ;
-parameters  = parameter { "," parameter } ;
+parameters  = parameter { "," parameter } [ "," "..." ] ;
 parameter   = [ "var" ] identifier ":" type ;
 binding     = ( "let" | "var" ) identifier [ ":" type ] "=" expression ";" ;
 constant    = [ "pub" ] "const" identifier ":" type "=" const_expr ";" ;
@@ -1496,10 +1769,13 @@ field_decl  = identifier ":" type ;
 distinct    = [ "pub" ] "distinct" identifier ":" type ";" ;
 interface   = [ "pub" ] "interface" identifier [ generic_params ]
               "{" { "type" identifier ";" | function } "}" ;
-impl        = "impl" module_path [ "<" type { "," type } ">" ] "for" type
+impl        = [ "unsafe" ] "impl" module_path [ "<" type { "," type } ">" ] "for" type
               "{" { "type" identifier "=" type ";" | function } "}" ;
 global_asm  = "asm" "(" string_literal { "," ( string_literal | asm_operand | asm_options ) } ")" ";" ;
-target_annotation = "@" "target" "::" ( "os" | "arch" | "family" ) "(" string_literal ")" ;
+target_annotation = "@" "target" "::" target_pred ;
+target_pred = ( "os" | "arch" | "family" | "abi" | "env" | "endian" | "pointer_width" | "feature" )
+              "(" string_literal ")"
+            | ( "any" | "all" | "not" ) "(" target_pred { "," target_pred } ")" ;
 type        = prefix_type [ "?" ] ;
 prefix_type = "own" prefix_type | "&" [ "mut" ] prefix_type | raw_pointee | postfix_type ;
 postfix_type= atom_type { "*" | "[" const_expr "]" } ;
@@ -1525,7 +1801,7 @@ await_expr  = "await" unary_expression ;
 spawn_expr  = "spawn" unary_expression ;
 ```
 
-Prefix type parsing consumes the reference/owner expression before an unparenthesized optional suffix, giving the grouping defined in section 5. `&mut` is two tokens, `&` followed by `mut`; the EBNF spelling is shorthand. `try await f()` parses as `try (await f())`. C interop items (section 14): `extern <abi>`/`export <abi>` functions use `function` with those modifiers (`abi` names, section 15 Codegen control; storage stays `C`); `directive` covers the built-in annotation namespaces (section 13), whose argument forms each directive defines; `asm(...)` statements and `global_asm` items follow section 15 Codegen control rule 6 (`asm_operand` / `asm_options` spelled there; module level takes `sym`/`const` operands only); `enum` = tagged unions (section 7), `distinct` = nominal value types (section 5), `interface` / `impl` = section 11, `static` = section 4; `raw_pointee` spells `const T*`, `const T**` and `const T[N]*` (the `const` qualifies the innermost pointee; parenthesize it before `?`: `(const T*)?`); C item productions are `declaration` alternatives, so the grammar has one closed top level (statement and expression productions below `function` bodies are summarized, not exhaustive); function-pointer parameter names do not affect type identity. `T[N]*` is a pointer to a fixed array; explicit parentheses may be used for clarity. Angle-bracket nesting is parsed in type context without treating two closing generic brackets as a shift. Declaration modifier combinations are validated rather than accepting all permutations; the formatter emits `pub`, `export C`/`extern C`, `unsafe`, `async`, `inline`/`noinline`, `const` in that order where legal. Zero or more target annotations may precede an import/declaration and combine with AND semantics. Imports with no alias introduce the last path component as their module binding or selected symbol name.
+Prefix type parsing consumes the reference/owner expression before an unparenthesized optional suffix, giving the grouping defined in section 5. `&mut` is two tokens, `&` followed by `mut`; the EBNF spelling is shorthand. `try await f()` parses as `try (await f())`. C interop items (section 14): `extern <abi>`/`export <abi>` functions use `function` with those modifiers (`abi` names, section 15 Codegen control; storage stays `C`); `directive` covers the built-in annotation namespaces (section 13), whose argument forms each directive defines; `asm(...)` statements and `global_asm` items follow section 15 Codegen control rule 6 (`asm_operand` / `asm_options` spelled there; module level takes `sym`/`const` operands only); `enum` = tagged unions (section 7), `distinct` = nominal value types (section 5), `interface` / `impl` = section 11, `static` = section 4; `...` ends `extern` import parameters only (section 14 C variadic imports, E0871); `not` takes one predicate and conditions also precede block statements (section 16 Build conditions); `raw_pointee` spells `const T*`, `const T**` and `const T[N]*` (the `const` qualifies the innermost pointee; parenthesize it before `?`: `(const T*)?`); C item productions are `declaration` alternatives, so the grammar has one closed top level (statement and expression productions below `function` bodies are summarized, not exhaustive); function-pointer parameter names do not affect type identity. `T[N]*` is a pointer to a fixed array; explicit parentheses may be used for clarity. Angle-bracket nesting is parsed in type context without treating two closing generic brackets as a shift. Declaration modifier combinations are validated rather than accepting all permutations; the formatter emits `pub`, `export C`/`extern C`, `unsafe`, `async`, `inline`/`noinline`, `const` in that order where legal. Zero or more target annotations may precede an import/declaration and combine with AND semantics. Imports with no alias introduce the last path component as their module binding or selected symbol name.
 
 ## 21. Conformance and validation gates
 

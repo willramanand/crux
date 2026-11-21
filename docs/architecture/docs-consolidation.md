@@ -81,7 +81,7 @@ Std Imports, Target Platform, Arrays Text (records only) -> D3 verifies each rul
 | `Crux_Std_Imports_Amendment.md` | §4 imports, §10, §16 std root, §19 | done D3.1, archived |
 | `Crux_Target_Platform_Requirements.md` | §13 target annotations, §16 platform API, §19, §20 | done D3.1, archived |
 | `Crux_Arrays_Text_Amendment.md` | §5 aliases, §10 arrays / views / text, stack exhaustion | done D3.1 (folded), archived |
-| `Crux_Systems_Hardware_Amendment.md` | §1-2, 4, 5, 6, 8, 11, 12, 13, 14, 15, 16 + CI §1-3, 6, 10 + TARGETS | §0-4 done D3.4 (D393); §5-10 + Calls slices 5-6 |
+| `Crux_Systems_Hardware_Amendment.md` | §1-2, 4, 5, 6, 8, 11, 12, 13, 14, 15, 16 + CI §1-3, 6, 10 + TARGETS | §0-4 done D3.4 (D393); §5-8 done D3.5 (D394); §9-10 + Calls slice 6 |
 | `Crux_Rename_Update.md`, `..._and_Toolchain_Update.md` | names only (already applied) | archive |
 
 Slices (< 1 h each, each = one commit, spec builds as one file from slice 1):
@@ -175,6 +175,19 @@ comments keep resolving). `IMPLEMENTATION.md` / `PERFORMANCE.md`: drop per-step 
   hook -> `@runtime::panic`, E0811; §13 other annotations E0901; §14 configuration-only conventions rule
   amended (source directives allowed, conflict E0803), §2 + §3 volatile Pending markers replaced; §19 E08xx
   area; §20 `declaration` + `directive` + `static_assert` + `abi` productions. User review.
+- D394: Systems Hardware §5-8 placement (D3.5): §5 numeric / SIMD -> §5 `### SIMD and numeric hardware` (+ `f16`
+  / `bf16` / `Simd` type-table rows, bitwise operator rows in the §11 Operators table); §7 atomics -> §12
+  `### Atomics, memory model and statics` after the Memory model gate (gate text kept, answered there; §12
+  Staging: atomics / statics / `Share` land before threads; §4 `static` "concurrency milestone" -> lands with
+  atomics); §6 layout -> §15 `### Layout control` after Raw memory; §8.1 -> §16 `### Build conditions` before
+  Freestanding; §8.2 -> §14 `### C variadic imports` after C function declarations; §8.3-8.5 -> §14
+  `### Dynamic libraries`, `### COM`, `### Objective-C` after C interop diagnostics. Every §14 **Pending** marker
+  replaced in place (packed / bitfields, varargs E0870 / E0871, dylib, C atomics, `_Float16`; support table rows
+  split); E0610 now TLS only. §20: `unsafe impl`, variadic `...` parameters, `target_pred` with `any` / `all` /
+  `not` + new predicates. Pure later-wins, no conflict (base "lock-freedom queried, not promised" narrowed to
+  lock-free only; base "packed access deferred" -> safe by-value packed field access). Fixture
+  `c_interop_cases.json` bitfield / varargs / atomics cases now contradict the spec -> hardening-debt, not edited.
+  User review.
 
 ## Implementation notes
 - D3.2 (`d-3b-spec`): pure later-wins inside the fold (no D-call): addendum "one named interface per generic
