@@ -1589,7 +1589,9 @@ class BorrowChecker {
     std::unordered_map<int, std::vector<RefRegions::Handle>> loan_bases;
     size_t bases_indexed = 0;
     // Fault::close (sp6g3 review nit): only the body's first escaping store (by span start) skips
-    // its E0204, so the fault never hides a later store's own escape.
+    // its E0204, so the fault never hides a later store's own escape. Keyed on span.start alone:
+    // a BorrowChecker checks one function, and a fixpoint revisits the same store at the same
+    // span, so one start names one store site.
     std::optional<size_t> close_fault_store;
     // sp6f2 (sp6 §6): a region's escape summary for the store / match / defer checks: the
     // deepest root scope its loans borrow from and whether any borrows a temporary resource /
@@ -2924,6 +2926,15 @@ class BorrowChecker {
             // hook re-runs the full scan and turns a skipped E0204 into an internal error.
             if (close_check()) {
                 close_check_scan(state, level, symbols, count);
+            }
+            if (h_side() && sparse_crosscheck()) {
+                // sp6g3 review nit: the hook no longer runs outliving_loan, so the H == C
+                // compare it ran there is kept here: the shortcut's answer (none) == close C.
+                MeterPause pause;
+                if (outliving_c(state, level, closing) != nullptr) {
+                    throw std::logic_error("internal error: the close C query differs from the "
+                                           "no-loan shortcut (outliving loan)");
+                }
             }
             return;
         }
