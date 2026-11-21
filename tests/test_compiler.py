@@ -2615,12 +2615,13 @@ class CompilerTests(unittest.TestCase):
         # cost ~1.1 us each until sp7 recalibrates them, so its cap is 15 s until then.
         caps={"nested loops":15}
         # D409: the sparse engine fits the 240-link loan chain (~186K units), so under
-        # CRUX_INTERNAL_BORROW_SPARSE=1 (DENSE unset) it is accepted, not refused.
+        # CRUX_INTERNAL_BORROW_SPARSE=1 (DENSE unset) it is accepted, not refused. sp6e4 (D165,
+        # one Held per value): the 480-level nested loops chain fits it too (D409 expected class).
         sparse=bool(os.environ.get("CRUX_INTERNAL_BORROW_SPARSE")) and not os.environ.get("CRUX_INTERNAL_BORROW_DENSE")
         for name,(function,text) in shapes.budget_cases().items():
             with self.subTest(case=name):
                 text="module budget; "+text+" fn main() {}"
-                if sparse and name=="loan chain":
+                if sparse and name in ("loan chain","nested loops"):
                     self.accept(text)
                     continue
                 data=self.reject(text,"E0002")
