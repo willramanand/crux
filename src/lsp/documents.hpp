@@ -30,8 +30,8 @@ struct Analysis {
     std::vector<std::pair<std::string, Span>> imports;
     std::set<std::string> inputs;
     bool depends_on_everything = true;
-    std::string context_note;
     bool outside_roots = false; // ProjectContext::outside_roots
+    std::string context_note;
     // How this analysis's plan spells packages (D237); null for a standalone file. Requests and
     // publishing bind it, so a later analysis of another document never respells this one.
     std::shared_ptr<const PackageSpellings> spellings;
