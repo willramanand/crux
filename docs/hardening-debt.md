@@ -44,6 +44,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] borrow | borrow-diff-slow (slow model tier --oracle) not run in sp6b; G2 fast `borrow-diff` only | CMakeLists.txt borrow-diff-slow | R4a+ sp6b
 - [ ] borrow | D182 dense replay on every sparse reject: revisit at sp6j flip (dense engine goes test-only; sparse needs own first-error order or keep dense for diagnostics); "sparse first error differs" 26 on fast corpus, info only | src/borrowing.cpp check_body | R4a+ sp6c
 - [ ] borrow | sp6c: slow-tier --oracle not run (fast mode); a sparse reject at the error limit (recover's E0002 note) or a dense-replay E0002 refusal untested | src/borrowing.cpp check_body | R4a+ sp6c
+- [ ] borrow | sp6d D184: a replay that runs out of budget keeps the partial replay's borrow facts (sparse facts already cut); slow-tier --oracle not run (fast mode) | src/borrowing.cpp check_body | R4a+ sp6d
 - [ ] borrow | sp6c review perf nit: nested-loops CPU A/B Debug, 3 runs, no host lease, vs sp6base 735f079 (not main tip; same code at the 3 sites) | src/borrowing.cpp store / match arm / capture | R4a+ sp7
 - [ ] borrow | sp3 fix verified by builder evidence (borrow_diff hard 0 on 127k bodies, CLOSE_CHECK sweep), no re-review | src/borrowing.cpp branch_if / Binary | R4a+ sp3
 

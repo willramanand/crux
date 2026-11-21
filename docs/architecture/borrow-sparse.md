@@ -176,6 +176,9 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   every body analyse() accepted) but `check_body` replays it dense like a real reject, so a harness test reaches
   the "dense accepts a sparse reject -> sparse diagnostics kept" branch. Test-only hook. Alt: a new fault code
   (needs a diagnostic index entry for a test hook).
+- D184 (sp6d review carry, builder call): the D182 replay continues the sparse run's meter (one budget per body);
+  a replay that runs out keeps the sparse diagnostics (reject either way, sparse error real) instead of E0002.
+  Alt: replay gets its own budget (2x worst case) or raises E0002 (loses the real error).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -666,3 +669,29 @@ Calls (planner defaults, lead-accepted 2026-11-21; user may overrule):
   empty set) not a `LoanSet{}` prvalue: units equal on nloops2/3, depth, chain; nested-loops budget case 6.98 vs
   6.91 s Debug CPU vs sp6base (min of 3, noise). D183 `SPARSE_FAULT=replay` -> `test_dense_accepts_a_sparse_reject`.
   Check: --oracle fast hard 0 soft 0 (replays 254); vs sp6base hard 0 soft 105 (all `moved here`).
+
+### sp6d (branch `r4ap-sp6d`; slice 1 = review carry only, prune slice stopped on a plan gap)
+- Review carry: `BorrowChecker(..., spent)` -> `run()` starts the meter at `spent`; replay passes the sparse units
+  (D184; `test_replay_shares_the_budget` fails on old: 6.6M units vs 5.2M budget). E9000 fault text names
+  `=replay` / `=1`. `Replay::done` dropped (`sparse_first` set iff replayed). Check: --oracle fast hard 0 soft 0
+  (replays 254, 374280 units = sp6c); vs sp6base hard 0 soft 105 (`moved here`); CROSSCHECK fast ctest 0 E9000.
+- Measured (SPARSE=1, Debug, before any prune change): bench breaks units 5302 / 15467 / 50775 / 181027, x4 9.58 /
+  11.70. Cause confirmed: forward-work breaks(30) prune_scans 2160, breaks(60) 7920 = (k+1) exit targets x m full
+  symbols x 2 phases. Each `if (c) { break; }` then-block lies outside the natural loop (cannot reach the latch),
+  so every break block is its own exit target (`exits[h]`) and walks the loop's full list (borrow_ssa.hpp
+  `for_each_death`).
+- GAP (planner): §5 "`point_` = last prune point, holder walks filter `live(id, point_)` or touched" is exact on
+  one path (CLOSE_CHECK invariant: dense index at p = live at p + touched since), but `Dense::unite` must merge
+  two `point_`s and the plan does not say how. Break block t (deferred full list, dead holders still indexed)
+  joins J with the loop's condition block b (no deferral; its holders live at b via the body edge, dense keeps
+  them until J's first record point). One joined `point_` cannot filter both: J-entry point drops b's (dense
+  keeps them), t's point keeps nothing right. Per-side filtering at unite = m per break pred -> k*m again.
+  Options to decide: (1) defer only into J whose first step is its first record point (prove no `active()` /
+  close between block entry and first record point; `forward` + borrow_cfg step order) and filter only ids
+  from pending sides via a pending-loop set (`full(h)` membership, revived = touched or live at `point_`);
+  (2) J-entry filter + per-pred `point_` kept as a small vector (k entries, unioned) and filter = live at any;
+  (3) drop deferral, cut the cost in liveness instead: the exit list for a break block that funnels into J with
+  a single successor is emitted at J only (dense too: same drops, one point later; needs the dense oracle to
+  accept the shift = DENSE=1 path changes, against the plan's "DENSE=1 = today's path").
+  Index-only prune (no `local_mut`, stale refs) also leaves field-write `empty -> add_borrower` (borrowing.cpp
+  ~2991) re-indexing a dead holder with stale refs: needs a site audit; plan says "never read".
