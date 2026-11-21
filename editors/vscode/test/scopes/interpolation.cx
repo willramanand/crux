@@ -1,0 +1,17 @@
+// SYNTAX TEST "source.crux" "interpolated text holes and brace escapes"
+fn main(): i32 {
+    let s = $"he{"ll" + "o_"}fold {{x}}";
+//          ^^ punctuation.definition.string.begin.crux
+//            ^^ string.interpolated.crux
+//              ^ punctuation.section.interpolation.begin.crux
+//               ^^^^ string.quoted.double.crux
+//                    ^ keyword.operator.crux
+//                                ^^ constant.character.escape.brace.crux
+    let n = $"{count} items";
+//             ^^^^^ meta.interpolation.crux
+//                  ^ punctuation.section.interpolation.end.crux
+    let r = $"""raw {n} "q" """;
+//          ^^^^^^^^^^^^^^^^^^^ string.interpolated.triple.crux
+//                  ^ meta.interpolation.crux
+    return 0;
+}

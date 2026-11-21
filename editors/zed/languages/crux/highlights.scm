@@ -119,6 +119,12 @@
 (float_literal) @number
 (string_literal) @string
 (raw_string_literal) @string
+(raw_interpolated_string_literal) @string
+(interpolated_string_literal "$\"" @string "\"" @string)
+(interpolated_content) @string
+(brace_escape) @string.escape
+(format_specifier) @string.special
+(interpolation "{" @punctuation.special "}" @punctuation.special)
 
 (const_parameter
   name: (identifier) @constant)

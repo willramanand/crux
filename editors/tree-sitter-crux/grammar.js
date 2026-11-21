@@ -509,6 +509,8 @@ module.exports = grammar({
       $.char_literal,
       $.string_literal,
       $.raw_string_literal,
+      $.interpolated_string_literal,
+      $.raw_interpolated_string_literal,
       $.boolean_literal,
       $.null_literal,
       $.parenthesized_expression,
@@ -803,6 +805,39 @@ module.exports = grammar({
       /"""([^"]|"[^"]|""[^"])*"""/,
       /""""([^"]|"[^"]|""[^"]|"""[^"])*""""/,
       /"""""([^"]|"[^"]|""[^"]|"""[^"]|""""[^"])*"""""/,
+    ))),
+
+    // `$"he{name}llo {{x}}"` (string-format.md F0): holes hold any expression, optionally
+    // `,alignment` / `:format` (the compiler decides what it supports); `{{` / `}}` are braces.
+    interpolated_string_literal: $ => seq(
+      '$"',
+      repeat(choice(
+        $.interpolated_content,
+        $.escape_sequence,
+        $.brace_escape,
+        $.interpolation,
+      )),
+      token.immediate('"'),
+    ),
+
+    interpolated_content: _ => token.immediate(prec(1, /[^"\\{}\r\n]+/)),
+
+    brace_escape: _ => token.immediate(choice('{{', '}}')),
+
+    interpolation: $ => seq(
+      token.immediate('{'),
+      field('value', $._expression),
+      optional(seq(',', field('alignment', seq(optional('-'), $.integer_literal)))),
+      optional(seq(':', field('format', $.format_specifier))),
+      '}',
+    ),
+
+    format_specifier: _ => token.immediate(/[^}"\r\n]+/),
+
+    // `$"""..."""` raw interpolated text: one token here (holes inside are not parsed yet).
+    raw_interpolated_string_literal: _ => token(prec(2, choice(
+      /\$"""([^"]|"[^"]|""[^"])*"""/,
+      /\$""""([^"]|"[^"]|""[^"]|"""[^"])*""""/,
     ))),
 
     string_content: _ => token.immediate(prec(1, /[^"\\\r\n]+/)),

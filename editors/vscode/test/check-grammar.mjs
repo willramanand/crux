@@ -95,7 +95,8 @@ for (const file of files) {
         for (const token of result.tokens) {
             const last = token.scopes.at(-1);
             // Raw `"""` text may span lines (D561); only single-line strings must balance.
-            const raw = token.scopes.includes("string.quoted.triple.crux");
+            const raw = token.scopes.includes("string.quoted.triple.crux") ||
+                token.scopes.includes("string.interpolated.triple.crux");
             if (!raw && last === "punctuation.definition.string.begin.crux") stringBalance++;
             if (!raw && last === "punctuation.definition.string.end.crux") stringBalance--;
             const piece = text.slice(token.startIndex, token.endIndex);

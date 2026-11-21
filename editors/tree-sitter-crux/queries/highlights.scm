@@ -124,6 +124,12 @@
 (float_literal) @number.float
 (string_literal) @string
 (raw_string_literal) @string
+(raw_interpolated_string_literal) @string
+(interpolated_string_literal "$\"" @string "\"" @string)
+(interpolated_content) @string
+(brace_escape) @string.escape
+(format_specifier) @string.special
+(interpolation "{" @punctuation.special "}" @punctuation.special)
 (char_literal) @character
 (escape_sequence) @string.escape
 (boolean_literal) @boolean

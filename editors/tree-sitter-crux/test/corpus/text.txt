@@ -134,3 +134,77 @@ fn sign(x: i32): i32 {
             (match_arm
               (wildcard_pattern)
               (integer_literal))))))))
+
+================================================================================
+Interpolated text holes, brace escapes, format and raw form (F0)
+================================================================================
+
+fn main(): i32 {
+    let s = $"he{"ll" + "o_"}fold";
+    let a = $"{{x}} {n} \n";
+    let b = $"{"a":X4}{"a",5}{"b",-3}";
+    let c = $"{x}}}";
+    let d = $"""raw {n} "q" """;
+    let e = $"";
+    return 0;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (type_identifier)
+    (block
+      (let_declaration
+        (identifier)
+        (interpolated_string_literal
+          (interpolated_content)
+          (interpolation
+            (binary_expression
+              (string_literal
+                (string_content))
+              (string_literal
+                (string_content))))
+          (interpolated_content)))
+      (let_declaration
+        (identifier)
+        (interpolated_string_literal
+          (brace_escape)
+          (interpolated_content)
+          (brace_escape)
+          (interpolated_content)
+          (interpolation
+            (identifier))
+          (interpolated_content)
+          (escape_sequence)))
+      (let_declaration
+        (identifier)
+        (interpolated_string_literal
+          (interpolation
+            (string_literal
+              (string_content))
+            (format_specifier))
+          (interpolation
+            (string_literal
+              (string_content))
+            (integer_literal))
+          (interpolation
+            (string_literal
+              (string_content))
+            (integer_literal))))
+      (let_declaration
+        (identifier)
+        (interpolated_string_literal
+          (interpolation
+            (identifier))
+          (brace_escape)))
+      (let_declaration
+        (identifier)
+        (raw_interpolated_string_literal))
+      (let_declaration
+        (identifier)
+        (interpolated_string_literal))
+      (return_statement
+        (integer_literal)))))

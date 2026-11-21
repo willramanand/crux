@@ -25,4 +25,6 @@
   (block_comment)
   (string_literal)
   (raw_string_literal)
+  (raw_interpolated_string_literal)
+  (interpolated_string_literal)
 ] @indent.ignore

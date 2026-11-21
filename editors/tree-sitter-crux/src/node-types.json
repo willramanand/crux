@@ -114,6 +114,10 @@
         "named": true
       },
       {
+        "type": "interpolated_string_literal",
+        "named": true
+      },
+      {
         "type": "match_expression",
         "named": true
       },
@@ -135,6 +139,10 @@
       },
       {
         "type": "parenthesized_expression",
+        "named": true
+      },
+      {
+        "type": "raw_interpolated_string_literal",
         "named": true
       },
       {
@@ -2102,6 +2110,73 @@
     }
   },
   {
+    "type": "interpolated_string_literal",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "brace_escape",
+          "named": true
+        },
+        {
+          "type": "escape_sequence",
+          "named": true
+        },
+        {
+          "type": "interpolated_content",
+          "named": true
+        },
+        {
+          "type": "interpolation",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "interpolation",
+    "named": true,
+    "fields": {
+      "alignment": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "-",
+            "named": false
+          },
+          {
+            "type": "integer_literal",
+            "named": true
+          }
+        ]
+      },
+      "format": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "format_specifier",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "let_condition",
     "named": true,
     "fields": {
@@ -2184,6 +2259,10 @@
             "named": true
           },
           {
+            "type": "interpolated_string_literal",
+            "named": true
+          },
+          {
             "type": "match_expression",
             "named": true
           },
@@ -2205,6 +2284,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "raw_interpolated_string_literal",
             "named": true
           },
           {
@@ -2412,6 +2495,10 @@
             "named": true
           },
           {
+            "type": "interpolated_string_literal",
+            "named": true
+          },
+          {
             "type": "match_expression",
             "named": true
           },
@@ -2433,6 +2520,10 @@
           },
           {
             "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "raw_interpolated_string_literal",
             "named": true
           },
           {
@@ -3566,6 +3657,10 @@
     "named": false
   },
   {
+    "type": "$\"",
+    "named": false
+  },
+  {
     "type": "%",
     "named": false
   },
@@ -3767,6 +3862,10 @@
     "extra": true
   },
   {
+    "type": "brace_escape",
+    "named": true
+  },
+  {
     "type": "break",
     "named": false
   },
@@ -3847,6 +3946,10 @@
     "named": false
   },
   {
+    "type": "format_specifier",
+    "named": true
+  },
+  {
     "type": "from",
     "named": false
   },
@@ -3877,6 +3980,10 @@
   {
     "type": "interface",
     "named": false
+  },
+  {
+    "type": "interpolated_content",
+    "named": true
   },
   {
     "type": "let",
@@ -3918,6 +4025,10 @@
   {
     "type": "own",
     "named": false
+  },
+  {
+    "type": "raw_interpolated_string_literal",
+    "named": true
   },
   {
     "type": "raw_string_literal",

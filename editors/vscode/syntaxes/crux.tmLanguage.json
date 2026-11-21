@@ -47,6 +47,29 @@
     "strings": {
       "patterns": [
         {
+          "comment": "Raw interpolated `$\"\"\"...{expr}...\"\"\"` (string-format.md F0): raw rules + holes.",
+          "name": "string.interpolated.triple.crux",
+          "begin": "\\$(\"{3,})",
+          "end": "\\1(?!\")",
+          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.crux" } },
+          "endCaptures": { "0": { "name": "punctuation.definition.string.end.crux" } },
+          "patterns": [{ "include": "#interpolation" }]
+        },
+        {
+          "comment": "Interpolated `$\"he{name}llo {{x}}\"` (string-format.md F0); single-line like plain text.",
+          "name": "string.interpolated.crux",
+          "begin": "\\$\"",
+          "end": "\"|(?=$)",
+          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.crux" } },
+          "endCaptures": { "0": { "name": "punctuation.definition.string.end.crux" } },
+          "patterns": [
+            { "name": "constant.character.escape.unicode.crux", "match": "\\\\u\\{[0-9A-Fa-f]{1,6}\\}" },
+            { "name": "constant.character.escape.crux", "match": "\\\\[nrt0\\\\\"]" },
+            { "name": "invalid.illegal.escape.crux", "match": "\\\\(?:u\\{[^}\"]*\\}?|.)?" },
+            { "include": "#interpolation" }
+          ]
+        },
+        {
           "comment": "Raw text `\"\"\"...\"\"\"` (D561): an opening run of N >= 3 quotes closes at the next run of exactly N; no escapes; may span lines.",
           "name": "string.quoted.triple.crux",
           "begin": "(\"{3,})",
@@ -183,6 +206,19 @@
         {
           "match": "\\bfn\\b",
           "name": "storage.type.function.crux"
+        }
+      ]
+    },
+    "interpolation": {
+      "patterns": [
+        { "name": "constant.character.escape.brace.crux", "match": "\\{\\{|\\}\\}" },
+        {
+          "name": "meta.interpolation.crux",
+          "begin": "\\{",
+          "end": "\\}",
+          "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.crux" } },
+          "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.crux" } },
+          "patterns": [{ "include": "$self" }]
         }
       ]
     },
