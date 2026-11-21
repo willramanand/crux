@@ -73,7 +73,7 @@ release builds alike (chapter 3).
 
 ## Code index
 
-Generated from the codes in `src/` and `runtime/` (compiler 0.3.17). "Chapter" is where the code is shown.
+Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doctest-selftest` test fails when a code there is missing from this table. "Chapter" is where the code is shown.
 
 | Code | Meaning | Chapter |
 |---|---|---|

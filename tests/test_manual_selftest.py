@@ -5,6 +5,7 @@ Usage: test_manual_selftest.py CRUXC WORK_DIR [unittest args]"""
 import io
 import contextlib
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -109,6 +110,23 @@ class RunnerTests(unittest.TestCase):
         for needle in ("without a preceding expect-output", "has no ```output block", "cannot combine",
                        "bad file= path", "unterminated code fence"):
             self.assertIn(needle, text)
+
+
+class CodeIndexTests(unittest.TestCase):
+    """Drift check: every E/P diagnostic code in src/ + runtime/ is listed in the ch. 13 code index."""
+
+    SUFFIXES = {".cpp", ".hpp", ".h", ".c", ".def", ".in"}
+
+    def test_every_source_code_is_indexed(self):
+        found = set()
+        for root in (ROOT / "src", ROOT / "runtime"):
+            for path in root.rglob("*"):
+                if path.is_file() and path.suffix in self.SUFFIXES:
+                    found.update(re.findall(r"\b[EP][0-9]{4}\b", path.read_text(encoding="utf-8", errors="replace")))
+        text = (ROOT / "docs" / "manual" / "13-diagnostics.md").read_text(encoding="utf-8")
+        indexed = set(re.findall(r"^\| `([EP][0-9]{4})`", text, re.M))
+        self.assertGreater(len(found), 30)
+        self.assertEqual(sorted(found - indexed), [], "code in src/ or runtime/ missing from the ch. 13 index")
 
 
 if __name__ == "__main__":
