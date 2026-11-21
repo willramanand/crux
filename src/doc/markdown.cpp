@@ -354,12 +354,12 @@ class Converter {
                 ++i;
             } else if (line.starts_with("```")) {
                 i = code(out, i);
-            } else if (line.starts_with("#")) {
+            } else if (line.starts_with('#')) {
                 heading(out, line, i + 1);
                 ++i;
-            } else if (lstrip(line).starts_with("|")) {
+            } else if (lstrip(line).starts_with('|')) {
                 i = table(out, i);
-            } else if (line.starts_with(">")) {
+            } else if (line.starts_with('>')) {
                 i = quote(out, i);
             } else if (match_marker(line)) {
                 i = list(out, i);
@@ -381,7 +381,8 @@ class Converter {
 
   private:
     [[noreturn]] static void fail(size_t line, std::string message) {
-        throw Failure{line, std::move(message)};
+        // Internal control flow, caught in render_markdown; never escapes the module.
+        throw Failure{line, std::move(message)}; // NOLINT(bugprone-std-exception-baseclass)
     }
 
     std::string plain_text(std::string_view text, size_t line) {
@@ -424,14 +425,19 @@ class Converter {
             }
             auto match = c == '[' ? match_link(text, pos) : std::nullopt;
             if (match) {
-                if (buf.ends_with("!")) {
+                if (buf.ends_with('!')) {
                     fail(line, "images are not supported");
                 }
                 out += plain_text(buf, line);
                 buf.clear();
                 auto label = inline_label(match->label, line);
                 auto href = escape(link(match->target, line), true);
-                out += hold(held, "<a href=\"" + href + "\">" + label + "</a>");
+                std::string anchor = "<a href=\"";
+                anchor += href;
+                anchor += "\">";
+                anchor += label;
+                anchor += "</a>";
+                out += hold(held, std::move(anchor));
                 pos = match->end;
                 continue;
             }
@@ -464,7 +470,7 @@ class Converter {
 
     std::string link(std::string_view target, size_t line) {
         if (target.starts_with("http://") || target.starts_with("https://") ||
-            target.starts_with("#")) {
+            target.starts_with('#')) {
             return std::string(target);
         }
         auto hash = target.find('#');
@@ -585,7 +591,7 @@ class Converter {
     }
 
     static std::vector<std::string> cells(std::string_view row) {
-        auto inner = row.size() >= 2 && row.ends_with("|")
+        auto inner = row.size() >= 2 && row.ends_with('|')
                          ? row.substr(1, row.size() - 2)
                          : row.substr(std::min<size_t>(1, row.size()));
         std::vector<std::string> parts;
@@ -616,7 +622,7 @@ class Converter {
     size_t table(std::vector<std::string>& out, size_t i) {
         std::vector<std::string_view> rows;
         size_t start = i;
-        for (; i < lines_.size() && lstrip(lines_[i]).starts_with("|"); ++i) {
+        for (; i < lines_.size() && lstrip(lines_[i]).starts_with('|'); ++i) {
             rows.push_back(strip(lines_[i]));
         }
         auto separator = [](std::string_view row) {
@@ -658,7 +664,7 @@ class Converter {
     size_t quote(std::vector<std::string>& out, size_t i) {
         size_t start = i;
         std::string text;
-        for (; i < lines_.size() && lines_[i].starts_with(">"); ++i) {
+        for (; i < lines_.size() && lines_[i].starts_with('>'); ++i) {
             text +=
                 (i == start ? "" : " ") + std::string(strip(std::string_view(lines_[i]).substr(1)));
         }
@@ -680,7 +686,7 @@ class Converter {
             if (auto marker = match_marker(line)) {
                 items.push_back(
                     {marker->indent, marker->ordered, std::string(marker->rest), i + 1});
-            } else if (!strip(line).empty() && line.starts_with(" ") && !items.empty()) {
+            } else if (!strip(line).empty() && line.starts_with(' ') && !items.empty()) {
                 items.back().text += " " + std::string(strip(line));
             } else {
                 break;
@@ -714,8 +720,8 @@ class Converter {
         for (; i < lines_.size(); ++i) {
             std::string_view line = lines_[i];
             auto marker = match_marker(line);
-            if (strip(line).empty() || line.starts_with("```") || line.starts_with("#") ||
-                line.starts_with(">") || line.starts_with("|") || (marker && marker->indent == 0)) {
+            if (strip(line).empty() || line.starts_with("```") || line.starts_with('#') ||
+                line.starts_with('>') || line.starts_with('|') || (marker && marker->indent == 0)) {
                 break;
             }
             text += (i == start ? "" : " ") + std::string(strip(line));
