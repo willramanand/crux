@@ -303,6 +303,9 @@ void Backend::lower_statement(const Stmt& st) {
     case Stmt::Binding: {
         local_slot(st.symbol, st.type);
         const auto& local = locals.at(st.symbol);
+        if (debug()) {
+            debug_variable(st.name, st.span.start, st.type, local.slot.ptr, 0);
+        }
         if (memory(st.type)) {
             into(*st.expr, local.slot);
         } else {

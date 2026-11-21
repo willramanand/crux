@@ -9,6 +9,8 @@ MODE:
             with debug info).
   remap     the same module built from two directories with --remap-path-prefix gives byte-equal
             objects.
+  lldb-vars DEBUGGER = lldb: tests/debugger/vars.cx at --debug=full O0 prints each H1.2a kind
+            (scalars, struct, alias, reference, params, shadowed local) as expected (D295).
   pdb       (Windows) the PDB is published with the executable under `<out>.pdb`, which the
             executable names; nothing staged is left; --debug=none retires it.
   lldb | gdb | cdb
@@ -20,6 +22,7 @@ MODE:
 import glob
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -68,21 +71,23 @@ def disassembly(llvm_bin: Path, obj: Path) -> str:
 
 def check_code(cruxc: str, llvm_bin: Path, work: Path) -> int:
     failures = 0
-    for level in ("", "--release"):
-        sets = {}
-        for debug in ("none", "lines"):
-            cache = work / f"code-{debug}{level}"
-            shutil.rmtree(cache, ignore_errors=True)
-            flags = [f"--debug={debug}"] + ([level] if level else [])
-            build(cruxc, SOURCE, work / f"code-{debug}{EXE}", cache, *flags)
-            sets[debug] = sorted(disassembly(llvm_bin, obj) for obj in objects(cache))
-        name = "O2" if level else "O0"
-        if sets["none"] != sets["lines"]:
-            failures += fail(f"{name}: executable sections differ between --debug=none and --debug=lines")
-        elif not any(sets["none"]):
-            failures += fail(f"{name}: no disassembly")
-        else:
-            print(f"code {name}: {len(sets['none'])} objects, code equal none vs lines")
+    # lines.cx (line tables) and vars.cx (H1.2a: types + variable records at full).
+    for source in (SOURCE, HERE / "debugger" / "vars.cx"):
+        for level in ("", "--release"):
+            sets = {}
+            for debug in ("none", "lines", "full"):
+                cache = work / f"code-{source.stem}-{debug}{level}"
+                shutil.rmtree(cache, ignore_errors=True)
+                flags = [f"--debug={debug}"] + ([level] if level else [])
+                build(cruxc, source, work / f"code-{debug}{EXE}", cache, *flags)
+                sets[debug] = sorted(disassembly(llvm_bin, obj) for obj in objects(cache))
+            name = f"{source.name} " + ("O2" if level else "O0")
+            if not any(sets["none"]):
+                failures += fail(f"{name}: no disassembly")
+            for debug in ("lines", "full"):
+                if sets["none"] != sets[debug]:
+                    failures += fail(f"{name}: executable sections differ between --debug=none and --debug={debug}")
+            print(f"code {name}: {len(sets['none'])} objects compared none vs lines vs full")
     return failures
 
 
@@ -140,7 +145,7 @@ def check_corpus(cruxc: str, work: Path) -> int:
     for source in sorted((HERE.parent / "examples").glob("*.cx")):
         for level in ([], ["--release"]):
             result = subprocess.run([cruxc, "build", str(source), "-o", str(work / f"corpus{EXE}"), "--cache-root",
-                                     str(work / "corpus-cache"), "--debug=lines", *level],
+                                     str(work / "corpus-cache"), "--debug=full", *level],
                                     capture_output=True, text=True, timeout=300, env=environment)
             output = result.stdout + result.stderr
             # Examples that are meant to be rejected fail in the checker (E0xxx), never in codegen.
@@ -206,6 +211,67 @@ def check_debugger(kind: str, debugger: str, cruxc: str, work: Path) -> int:
     return failures
 
 
+VARS = HERE / "debugger" / "vars.cx"
+# vars.cx: the inner-scope statement after `product`, and probe's body.
+VARS_INNER_LINE, VARS_PROBE_LINE = 36, 17
+
+
+def lldb_vars(debugger: str, exe: Path, line: int, expressions: list[str]) -> str:
+    command = [debugger, "-b", "-o", f"b vars.cx:{line}", "-o", "run"]
+    for expression in expressions:
+        # `:<command>` = a raw lldb command; otherwise `frame variable <expression>`.
+        raw = expression.startswith(":")
+        command += ["-o", expression[1:] if raw else f"frame variable {expression}".strip()]
+    command += ["-o", "kill", str(exe)]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=180, env=lldb_environment(),
+                            stdin=subprocess.DEVNULL)
+    return result.stdout + result.stderr
+
+
+def check_vars(debugger: str, cruxc: str, work: Path, llvm_bin: Path) -> int:
+    # H1.2a: each kind prints as expected at O0 under --debug=full: integer widths, bool, u8,
+    # f32 / f64, nested struct, alias name, reference target, parameters, a shadowed local in a
+    # nested scope (the inner one wins).
+    if not debugger or not Path(debugger).exists() and shutil.which(debugger) is None:
+        return fail(f"lldb not found: {INSTALL['lldb']}")
+    exe = work / f"vars{EXE}"
+    build(cruxc, VARS, exe, work / "cache-vars", "--debug=full")
+    # D295: CodeView has no 8-bit integer kind lldb prints as a number (it shows `'\xfb'`) and
+    # keeps no typedef name for a scalar local, so Windows reads i8 / u8 with a format and sees
+    # the alias's target type; DWARF keeps `Meters` (H1.3 formatters cover the rest).
+    alias = "(int) length = 42" if os.name == "nt" else "(Meters) length = 42"
+    # CodeView pointers carry no `&`: lldb shows `*` (the PDB record is checked below).
+    view = "(vars::Box *) view" if os.name == "nt" else "(vars::Box &) view"
+    cases = [
+        (VARS_INNER_LINE, [":frame variable --format d small", "half", "word", "big",
+                           ":frame variable --format u byte boxed.tag", "flag", "single", "double", "length",
+                           "boxed", "view", "shadow", "view->corner.x"],
+         ["small = -5", "half = 300", "word = 4000000000", "big = -9000000000", "byte = 200", "tag = 7",
+          "flag = true", "single = 1.5", "double = 2.25", alias, "(vars::Box) boxed",
+          "corner = (x = 3, y = 4)", "ok = false", view, "view->corner.x = 3", "(int) shadow = 2"]),
+        (VARS_PROBE_LINE, [""], ["scale = -9000000000", "x = 3", "y = 4"]),
+    ]
+    failures = 0
+    if os.name == "nt":
+        # `&T` / `&mut T` must be 64-bit pointers in the PDB: VS / cdb / WinDbg read the kind.
+        dump = subprocess.run([str(llvm_bin / f"llvm-pdbutil{EXE}"), "dump", "--types", str(exe.with_suffix(".pdb"))],
+                              capture_output=True, text=True, check=True).stdout
+        # (the PDB also holds CRT pointer records: look only at pointers to vars::Box.)
+        box = re.search(r"(0x[0-9A-F]+) \| LF_STRUCTURE \[[^\]]*\] `vars::Box`", dump)
+        kinds = re.findall(r"referent = " + box.group(1) + r", mode = (\w+), opts = \w+, kind = (\w+)", dump) \
+            if box else []
+        if not kinds or any(kind != ("pointer", "ptr64") for kind in kinds):
+            failures += fail(f"pdb: `&Box` is not a 64-bit pointer record: {kinds}")
+    for line, expressions, expected in cases:
+        output = lldb_vars(debugger, exe, line, expressions)
+        missing = [e for e in expected if e not in output]
+        if missing:
+            failures += fail(f"lldb vars line {line}: missing {missing} in:\n{output[-4000:]}")
+        else:
+            print(f"lldb vars line {line}: {len(expected)} values")
+    return failures
+
+
 def main() -> int:
     if len(sys.argv) < 5:
         print(__doc__, file=sys.stderr)
@@ -220,6 +286,8 @@ def main() -> int:
         return check_corpus(cruxc, work)
     if mode == "pdb":
         return check_pdb(cruxc, llvm_bin, work)
+    if mode == "lldb-vars":
+        return check_vars(sys.argv[5] if len(sys.argv) > 5 else "", cruxc, work, llvm_bin)
     if mode in INSTALL:
         return check_debugger(mode, sys.argv[5] if len(sys.argv) > 5 else "", cruxc, work)
     return fail(f"unknown mode {mode}")

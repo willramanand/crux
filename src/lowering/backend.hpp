@@ -6,6 +6,7 @@
 #include "lowering/ir.hpp"
 #include "lowering/sink.hpp"
 
+#include <set>
 #include <string_view>
 #include <unordered_set>
 
@@ -135,6 +136,14 @@ class Backend {
         DebugRestore(const DebugRestore&) = delete;
         DebugRestore& operator=(const DebugRestore&) = delete;
     };
+    // H1.2a (debug_types.cpp): the debug description of `type` (cached per CGU by identity;
+    // aliases keep their spelling), and the record of a parameter (`argument` 1-based) or local
+    // (0) declared at byte `at`, living at `storage`. No-op below debug = full.
+    std::shared_ptr<const DebugType> debug_type(const Type& type);
+    void debug_variable(const std::string& name, size_t at, const Type& type, Ref storage,
+                        unsigned argument);
+    std::map<std::string, std::shared_ptr<const DebugType>> debug_types;
+    std::set<std::string> debug_types_open;
     void copy(const Addr& dest, const Addr& from);
     void zero(const Addr& dest);
     void transfer(const Addr& dest, const Addr& from, const Type& type);

@@ -1,0 +1,44 @@
+module vars;
+
+type Meters = i32;
+
+struct Point {
+    x: i32;
+    y: i32;
+}
+
+struct Box {
+    corner: Point;
+    tag: u8;
+    ok: bool;
+}
+
+fn probe(p: Point, scale: i64): i64 {
+    return (p.x as i64) * scale;
+}
+
+fn main(): i32 {
+    let small: i8 = -5;
+    let half: i16 = 300;
+    let word: u32 = 4000000000;
+    let big: i64 = -9000000000;
+    let byte: u8 = 200;
+    let flag: bool = true;
+    let single: f32 = 1.5;
+    let double: f64 = 2.25;
+    let length: Meters = 42;
+    var boxed = Box { corner: Point { x: 3, y: 4 }, tag: 7, ok: false };
+    let view = &boxed;
+    let shadow: i32 = 1;
+    {
+        let shadow: i32 = 2;
+        let product = probe(view.corner, big);
+        boxed.corner.x = shadow + (product % 2) as i32;
+    }
+    var total = boxed.corner.x + shadow + (small as i32) + (half as i32) + (byte as i32) + length;
+    total += ((word % 2) as i32) + (single as i32) + (double as i32);
+    if (flag) {
+        total += 1;
+    }
+    return total;
+}

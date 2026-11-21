@@ -136,6 +136,10 @@ void Backend::begin_function(const Function& f) {
             local.slot = fn.stack_slot(slot(p.symbol), ir(p.type));
             fn.frame_store(fn.argument("%arg" + std::to_string(i)), local.slot);
         }
+        if (debug()) {
+            debug_variable(p.name, p.span.start, p.type, local.slot.ptr,
+                           static_cast<unsigned>(i + 1));
+        }
         if (p.type.needs_cleanup()) {
             local.live = fn.stack_slot(live(p.symbol), types.i1());
             fn.frame_store(fn.boolean(true), local.live);

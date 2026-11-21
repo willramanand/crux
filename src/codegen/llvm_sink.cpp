@@ -494,6 +494,95 @@ void LlvmSink::debug_artificial(const std::string& link_name) {
         artificial_subprogram(current, link_name);
     }
 }
+LLVMMetadataRef LlvmSink::debug_type(const lowering::DebugType& type) {
+    using lowering::DebugType;
+    if (auto found = di_types.find(type.key); found != di_types.end()) {
+        return found->second;
+    }
+    LLVMMetadataRef made = nullptr;
+    // DWARF base type encodings (DW_ATE_*); u8 stays unsigned so it prints as a number.
+    const auto basic = [&](unsigned encoding) {
+        return api.LLVMDIBuilderCreateBasicType(di, type.name.data(), type.name.size(),
+                                                type.size_bits, encoding, LLVMDIFlagZero);
+    };
+    switch (type.kind) {
+    case DebugType::Signed:
+        made = basic(0x05);
+        break;
+    case DebugType::Unsigned:
+        made = basic(0x07);
+        break;
+    case DebugType::Boolean:
+        made = basic(0x02);
+        break;
+    case DebugType::Float:
+        made = basic(0x04);
+        break;
+    case DebugType::Character:
+        made = basic(0x10); // DW_ATE_UTF: a Unicode scalar value
+        break;
+    case DebugType::Reference:
+        if (codeview) {
+            // The C API's reference type carries no size, and CodeView reads size != 64 as a
+            // 32-bit near pointer (VS / cdb / WinDbg would read 4 bytes): a sized pointer named
+            // `&T` / `&mut T`, as rustc does.
+            made = api.LLVMDIBuilderCreatePointerType(di, debug_type(*type.target), type.size_bits,
+                                                      type.align_bits, 0, type.name.data(),
+                                                      type.name.size());
+        } else {
+            // DW_TAG_reference_type for `&T` and `&mut T` (both non-null, auto-dereferenced).
+            made = api.LLVMDIBuilderCreateReferenceType(di, 0x10, debug_type(*type.target));
+        }
+        break;
+    case DebugType::Typedef:
+        made = api.LLVMDIBuilderCreateTypedef(di, debug_type(*type.target), type.name.data(),
+                                              type.name.size(), di_file, 0, di_file, 0);
+        break;
+    case DebugType::Struct:
+    case DebugType::Opaque: {
+        std::vector<LLVMMetadataRef> members;
+        members.reserve(type.members.size());
+        for (const auto& member : type.members) {
+            members.push_back(api.LLVMDIBuilderCreateMemberType(
+                di, di_file, member.name.data(), member.name.size(), di_file, 0,
+                member.type->size_bits, member.type->align_bits, member.offset_bits, LLVMDIFlagZero,
+                debug_type(*member.type)));
+        }
+        made = api.LLVMDIBuilderCreateStructType(
+            di, di_file, type.name.data(), type.name.size(), di_file, 0, type.size_bits,
+            type.align_bits, LLVMDIFlagZero, nullptr, members.data(),
+            static_cast<unsigned>(members.size()), 0, nullptr, type.key.data(), type.key.size());
+        break;
+    }
+    }
+    di_types.emplace(type.key, made);
+    return made;
+}
+void LlvmSink::debug_variable(const std::string& name, size_t line, size_t column,
+                              const lowering::DebugType& type, lowering::Ref storage,
+                              unsigned argument) {
+    if (!di || di_scopes.empty() || di_kind != LLVMDWARFEmissionFull) {
+        return;
+    }
+    auto* block = api.LLVMGetInsertBlock(builder);
+    if (!block) {
+        return;
+    }
+    const auto at = static_cast<unsigned>(line);
+    auto* scope = argument ? di_scopes.front() : di_scopes.back();
+    auto* described = debug_type(type);
+    auto* variable =
+        argument ? api.LLVMDIBuilderCreateParameterVariable(di, scope, name.data(), name.size(),
+                                                            argument, di_file, at, described, 1,
+                                                            LLVMDIFlagZero)
+                 : api.LLVMDIBuilderCreateAutoVariable(di, scope, name.data(), name.size(), di_file,
+                                                       at, described, 1, LLVMDIFlagZero, 0);
+    auto* location = api.LLVMDIBuilderCreateDebugLocation(
+        context, at, static_cast<unsigned>(column), scope, nullptr);
+    api.LLVMDIBuilderInsertDeclareRecordAtEnd(di, value(storage), variable,
+                                              api.LLVMDIBuilderCreateExpression(di, nullptr, 0),
+                                              location, block);
+}
 void LlvmSink::apply_location() {
     if (di_scopes.empty() || di_line == 0) {
         return;

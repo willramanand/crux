@@ -152,5 +152,20 @@ CRUX_LLVM_FN(LLVMValueAsMetadata)
 CRUX_LLVM_FN(LLVMStripModuleDebugInfo)
 // H1.1: a subprogram needs a DISubroutineType (audit listed it under H1.2; pulled forward, D293).
 CRUX_LLVM_FN(LLVMDIBuilderCreateSubroutineType)
+// H1.2a types + variables (audit list; enums / arrays / views in H1.2b / H1.2c).
+CRUX_LLVM_FN(LLVMDIBuilderCreateBasicType)
+CRUX_LLVM_FN(LLVMDIBuilderCreateStructType)
+CRUX_LLVM_FN(LLVMDIBuilderCreateMemberType)
+CRUX_LLVM_FN(LLVMDIBuilderCreatePointerType)
+CRUX_LLVM_FN(LLVMDIBuilderCreateReferenceType)
+CRUX_LLVM_FN(LLVMDIBuilderCreateTypedef)
+CRUX_LLVM_FN(LLVMDIBuilderCreateUnspecifiedType)
+CRUX_LLVM_FN(LLVMDIBuilderGetOrCreateArray)
+CRUX_LLVM_FN(LLVMDIBuilderGetOrCreateTypeArray)
+CRUX_LLVM_FN(LLVMDIBuilderCreateAutoVariable)
+CRUX_LLVM_FN(LLVMDIBuilderCreateParameterVariable)
+CRUX_LLVM_FN(LLVMDIBuilderCreateExpression)
+CRUX_LLVM_FN(LLVMDIBuilderInsertDeclareRecordAtEnd)
+CRUX_LLVM_FN(LLVMGetInsertBlock)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT

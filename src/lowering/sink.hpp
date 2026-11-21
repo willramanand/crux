@@ -18,6 +18,34 @@ struct Partition;
 } // namespace crux
 
 namespace crux::lowering {
+// H1.2a: a Crux type as debug info describes it, built by lowering (debug_types.cpp) so a sink
+// needs no checker types. `key` is the type's identity (a sink caches its node by it).
+struct DebugType {
+    enum Kind {
+        Signed,
+        Unsigned,
+        Boolean,
+        Float,
+        Character,
+        Struct,
+        Reference,
+        Typedef,
+        // Not described yet (enums, optionals, results: H1.2b; arrays, views, `own T`: H1.2c;
+        // a reference back into a struct still being described): name + size only.
+        Opaque
+    } kind = Opaque;
+    std::string key, name;
+    uint64_t size_bits = 0;
+    uint32_t align_bits = 0;
+    struct Member {
+        std::string name;
+        uint64_t offset_bits = 0;
+        std::shared_ptr<const DebugType> type;
+    };
+    std::vector<Member> members;             // Struct
+    std::shared_ptr<const DebugType> target; // Reference, Typedef
+    bool mutable_reference = false;
+};
 class Sink {
   public:
     virtual ~Sink() = default;
@@ -101,6 +129,13 @@ class Sink {
     // The function define() just started is compiler-made (a drop helper): an artificial
     // subprogram at line 0, so calls inlined from it keep a location (H1.2a).
     virtual void debug_artificial(const std::string& /*link_name*/) {}
+    // H1.2a: a parameter (`argument` 1-based) or local (`argument` 0) named `name` of `type`,
+    // declared at line / column in the innermost scope, living at `storage` (a frame slot or
+    // an indirect parameter's pointer) for its whole scope. Called only at debug = full, at the
+    // point the variable comes into scope, with the instruction position in an open block.
+    virtual void debug_variable(const std::string& /*name*/, size_t /*line*/, size_t /*column*/,
+                                const DebugType& /*type*/, Ref /*storage*/, unsigned /*argument*/) {
+    }
     // The source position the instructions that follow come from (1-based line and column).
     virtual void location(size_t /*line*/, size_t /*column*/) {}
     // A lexical block (a `{ ... }` body) opens at line / column, or the innermost one closes.

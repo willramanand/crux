@@ -88,6 +88,9 @@ class LlvmSink final : public lowering::Sink {
     void debug_function(const std::string& name, const std::string& link_name,
                         size_t line) override;
     void debug_artificial(const std::string& link_name) override;
+    void debug_variable(const std::string& name, size_t line, size_t column,
+                        const lowering::DebugType& type, lowering::Ref storage,
+                        unsigned argument) override;
     void location(size_t line, size_t column) override;
     void scope_open(size_t line, size_t column) override;
     void scope_close() override;
@@ -99,6 +102,9 @@ class LlvmSink final : public lowering::Sink {
     // An artificial subprogram for `function` (drop helper, `main` shim): line 0, every
     // instruction located there.
     void artificial_subprogram(LLVMValueRef function, const std::string& link_name);
+    // The DI node of `type`, cached per CU by its key (H1.2a).
+    LLVMMetadataRef debug_type(const lowering::DebugType& type);
+    std::map<std::string, LLVMMetadataRef> di_types;
     LLVMDIBuilderRef di = nullptr;
     LLVMMetadataRef di_unit = nullptr, di_file = nullptr, di_subroutine = nullptr;
     LLVMDWARFEmissionKind di_kind = LLVMDWARFEmissionLineTablesOnly;
