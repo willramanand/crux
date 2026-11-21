@@ -217,6 +217,7 @@ class Server {
     void index_positions(Analysis& analysis);
     std::optional<SymbolReference> resolve_at(Analysis& analysis, size_t offset);
     std::optional<std::pair<Span, std::string>> new_site(Analysis& analysis, size_t offset);
+    std::optional<std::pair<Span, std::string>> literal_site(Analysis& analysis, size_t offset);
     Json hover(Document& document, const Json& params);
     Json definition(Document& document, const Json& params);
     Json type_definition(Document& document, const Json& params);

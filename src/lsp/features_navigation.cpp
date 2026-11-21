@@ -110,6 +110,56 @@ std::optional<std::pair<Span, std::string>> Server::new_site(Analysis& analysis,
     }
     return std::make_pair(Span{start, end}, std::move(note));
 }
+// R2 literals (no symbol, so no checker link): a char / byte literal answers with its type and
+// scalar (`U+0041`), a text literal with `StringView` and its decoded byte length. The token is
+// decoded by the lexer's own helpers on a scratch Source, so escapes read exactly as compiled; a
+// malformed literal (E0008 / E0007) has no hover beyond its diagnostic.
+std::optional<std::pair<Span, std::string>> Server::literal_site(Analysis& analysis,
+                                                                 size_t offset) {
+    const auto& tokens = analysis.layout.tokens;
+    auto at = std::partition_point(tokens.begin(), tokens.end(),
+                                   [&](const Token& token) { return token.span.end <= offset; });
+    if (at == tokens.end() || at->span.start > offset ||
+        (at->kind != Token::Char && at->kind != Token::Text)) {
+        return std::nullopt;
+    }
+    Source scratch;
+    scratch.text = at->text;
+    std::string code, note;
+    try {
+        if (at->kind == Token::Char) {
+            size_t cursor = 0;
+            const auto scalar = scan_char_literal(scratch, cursor);
+            char hex[16];
+            if (at->text.front() == 'b') {
+                std::snprintf(hex, sizeof hex, "0x%02X", static_cast<unsigned>(scalar));
+                code = at->text + ": u8";
+                note = "Byte value " + std::to_string(scalar) + " (" + hex + ").";
+            } else {
+                std::snprintf(hex, sizeof hex, "U+%04X", static_cast<unsigned>(scalar));
+                code = at->text + ": char";
+                note = std::string("Unicode scalar ") + hex + " (" + std::to_string(scalar) + ").";
+            }
+        } else {
+            const auto bytes =
+                decode_text(scratch, Token{at->text, {0, at->text.size()}, Token::Text});
+            // Long literals are cut (on a UTF-8 boundary) so the hover stays one short line.
+            size_t cut = at->text.size();
+            if (cut > 80) {
+                cut = 77;
+                while (cut > 0 && (static_cast<unsigned char>(at->text[cut]) & 0xc0) == 0x80) {
+                    --cut;
+                }
+            }
+            code = (cut < at->text.size() ? at->text.substr(0, cut) + "...\"" : at->text) +
+                   ": std::string::StringView";
+            note = "byte_len " + std::to_string(bytes.size()) + " (UTF-8, static).";
+        }
+    } catch (...) {
+        return std::nullopt;
+    }
+    return std::make_pair(at->span, "```crux\n" + code + "\n```\n\n" + note);
+}
 Json Server::hover(Document& document, const Json& params) {
     auto* analysis = current(document);
     if (!analysis) {
@@ -133,6 +183,9 @@ Json Server::hover(Document& document, const Json& params) {
         } else if (const auto site = new_site(*analysis, *offset); site) {
             at = site->first;
             note = site->second;
+        } else if (const auto literal = literal_site(*analysis, *offset); literal) {
+            at = literal->first;
+            note = literal->second;
         } else {
             for (const auto& span : analysis->inactive) {
                 if (span.start <= *offset && *offset < span.end) {

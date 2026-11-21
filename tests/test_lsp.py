@@ -4462,6 +4462,25 @@ class LspTests(unittest.TestCase):
         self.assertEqual(site['range']['end']['character']-site['range']['start']['character'],3)
         self.assertEqual(client.stop(),0)
 
+    def test_literal_hover_char_and_text(self):
+        # R2: char / byte literals show their scalar, text literals StringView + byte_len.
+        text=('module main;\n\nfn main(): i32 {\n    let a = \'A\';\n    let e = \'\\u{1F600}\';\n'
+              '    let b: u8 = b\'z\';\n    let s = "h\\u{e9}!";\n    return 0;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        value=lambda *args,**kw: self.hover_at(client,main,text,*args,**kw)['contents']['value']
+        self.assertEqual(value("'A'",inside=1),"```crux\n'A': char\n```\n\nUnicode scalar U+0041 (65).")
+        self.assertIn('U+1F600 (128512)',value("'\\u{",inside=1))
+        self.assertIn("b'z': u8",value("b'z'",inside=2))
+        self.assertIn('Byte value 122 (0x7A)',value("b'z'",inside=2))
+        site=self.hover_at(client,main,text,'"h',inside=1)
+        self.assertIn(': std::string::StringView',site['contents']['value'])
+        self.assertIn('byte_len 4 ',site['contents']['value'])  # h + 2-byte U+00E9 + !
+        self.assertEqual(site['range']['end']['character']-site['range']['start']['character'],10)
+        self.assertEqual(client.stop(),0)
+
     def test_systems_hover_target_branches(self):
         text=('module main;\n@target::os("linux") fn pick(): i32 { return 1; }\n'
               '@target::os("windows") fn pick(): i32 { return 2; }\n'
