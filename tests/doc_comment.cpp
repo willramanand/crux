@@ -4,7 +4,10 @@
 
 #include "crux.hpp"
 #include "doc/editor.hpp"
+#include "doc/model.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -222,6 +225,40 @@ void plain_text() {
     }
 }
 
+// D348 guard: doc_links over every block of a file must scale linearly. The old searches ran to
+// the end of the file for each doc line without a `{@link` (quadratic: 4x the blocks -> ~16x
+// the time). Ratio of the best of several runs, 4x blocks: linear ~4, bound 9.
+double links_seconds(size_t blocks) {
+    std::string text;
+    std::vector<crux::Span> docs;
+    for (size_t i = 0; i < blocks; ++i) {
+        const size_t start = text.size();
+        text += "/// Plain doc line without links.\n/// A second one, see `code`.\n";
+        docs.push_back({start, text.size()});
+        text += "fn f" + std::to_string(i) + "() {}\n";
+    }
+    double best = 1e9;
+    for (int run = 0; run < 5; ++run) {
+        size_t found = 0;
+        const auto begin = std::chrono::steady_clock::now();
+        for (const auto& doc : docs) {
+            found += crux::doc::doc_links(text, doc).size();
+        }
+        const std::chrono::duration<double> took = std::chrono::steady_clock::now() - begin;
+        require(found == 0, "links scaling: no links expected");
+        best = std::min(best, took.count());
+    }
+    return best;
+}
+
+void links_scale_linearly() {
+    const double small = links_seconds(6000), large = links_seconds(24000);
+    const double ratio = large / std::max(small, 1e-6);
+    std::printf("doc_links scaling: 6k blocks %.4f s, 24k %.4f s, ratio %.1f (bound 9)\n", small,
+                large, ratio);
+    require(ratio < 9.0, "doc_links scales superlinearly (D348): ratio " + std::to_string(ratio));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -234,6 +271,7 @@ int main(int argc, char** argv) {
         indented_fence();
         editor_markdown();
         plain_text();
+        links_scale_linearly();
         std::puts("Doc comment tests passed.");
         return 0;
     } catch (const std::exception& error) {
