@@ -9,6 +9,8 @@ MODE:
             with debug info).
   remap     the same module built from two directories with --remap-path-prefix gives byte-equal
             objects.
+  pdb       (Windows) the PDB is published with the executable under `<out>.pdb`, which the
+            executable names; nothing staged is left; --debug=none retires it.
   lldb | gdb | cdb
             DEBUGGER (the tool path, or "" when CMake found none) breaks by file:line in
             tests/debugger/lines.cx, `bt` shows the Crux caller line, and a break on crux_panic
@@ -100,6 +102,35 @@ def check_remap(cruxc: str, work: Path) -> int:
     return 0
 
 
+def check_pdb(cruxc: str, llvm_bin: Path, work: Path) -> int:
+    # Windows: the PDB is linked beside the staged executable and published with it (H1.2a): the
+    # executable names `<out>.pdb` (not the staged name), no staged file survives, and a later
+    # --debug=none build retires the PDB.
+    root = work / "pdb"
+    shutil.rmtree(root, ignore_errors=True)
+    root.mkdir(parents=True)
+    exe, pdb = root / f"p{EXE}", root / "p.pdb"
+    build(cruxc, SOURCE, exe, root / "cache", "--debug=lines")
+    failures = 0
+    if not pdb.exists():
+        failures += fail("pdb: p.pdb missing after a --debug=lines build")
+    leftovers = [p.name for p in root.iterdir() if "crux-staged" in p.name]
+    if leftovers:
+        failures += fail(f"pdb: staged files left: {leftovers}")
+    tool = llvm_bin / f"llvm-readobj{EXE}"
+    text = subprocess.run([str(tool), "--coff-debug-directory", str(exe)], capture_output=True, text=True,
+                          check=True).stdout
+    names = [line.split(":", 1)[1].strip() for line in text.splitlines() if "PDBFileName" in line]
+    if names != ["p.pdb"]:
+        failures += fail(f"pdb: executable names {names}, want ['p.pdb']")
+    build(cruxc, SOURCE, exe, root / "cache", "--debug=none")
+    if pdb.exists():
+        failures += fail("pdb: p.pdb survives a --debug=none build")
+    if not failures:
+        print("pdb: published with the executable, named p.pdb, retired at --debug=none")
+    return failures
+
+
 def check_corpus(cruxc: str, work: Path) -> int:
     # Every examples/*.cx at --debug=lines, O0 + O2, with the sink check on: the driver's LLVM
     # verifier (debug info included) must accept each module, and the stripped module must still
@@ -187,6 +218,8 @@ def main() -> int:
         return check_remap(cruxc, work)
     if mode == "corpus":
         return check_corpus(cruxc, work)
+    if mode == "pdb":
+        return check_pdb(cruxc, llvm_bin, work)
     if mode in INSTALL:
         return check_debugger(mode, sys.argv[5] if len(sys.argv) > 5 else "", cruxc, work)
     return fail(f"unknown mode {mode}")

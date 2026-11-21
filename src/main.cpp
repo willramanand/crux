@@ -872,6 +872,10 @@ static int run_compiler(int argc, char** argv) {
             const RemoveOnExit staged_output(output.parent_path() /
                                              ("." + output.stem().string() + ".crux-staged-" +
                                               unique_suffix() + output.extension().string()));
+            // H1.2a: a Windows debug link writes its PDB beside the staged executable and both
+            // are published together, so a failed link leaves no partial PDB and the published
+            // executable never names a stale one.
+            const RemoveOnExit staged_pdb(fs::path(staged_output.path).replace_extension(".pdb"));
             const LoweringOptions lowering_options{trace_resources,
                                                    fault == IrFault::Type,
                                                    fault == IrFault::Width,
@@ -1150,9 +1154,11 @@ static int run_compiler(int argc, char** argv) {
             std::vector<std::string> link_extra;
             if (debug_level != LoweringOptions::Debug::None &&
                 std::string_view(selected->os) == "windows") {
-                auto pdb = output;
-                pdb.replace_extension(".pdb");
-                link_extra = {"/DEBUG:GHASH", "/PDB:" + pdb.string(), "/PDBALTPATH:%_PDB%"};
+                // The executable records the published PDB name, not the staged one.
+                auto pdb_name = output.filename();
+                pdb_name.replace_extension(".pdb");
+                link_extra = {"/DEBUG:GHASH", "/PDB:" + staged_pdb.path.string(),
+                              "/PDBALTPATH:" + pdb_name.string()};
             }
             const auto link_args = link_command(link_inputs, staged_output.path,
                                                 staging.path / "link.rsp", link_extra);
@@ -1210,6 +1216,16 @@ static int run_compiler(int argc, char** argv) {
             // Kept in the slot (unrecorded: the executable record covers its content) for
             // link-only experiments.
             publish_file(staged_runtime, runtime_object);
+            {
+                auto pdb = output;
+                pdb.replace_extension(".pdb");
+                if (fs::exists(staged_pdb.path, ignored)) {
+                    publish_file(staged_pdb.path, pdb);
+                } else if (std::string_view(selected->os) == "windows") {
+                    // A debug-off build retires the PDB an earlier debug build left.
+                    fs::remove(pdb, ignored);
+                }
+            }
             publish_file(staged_output.path, output);
             // A good build retires the slot's earlier failed module.
             fs::remove(failed_ir_path(cache), ignored);
@@ -1315,7 +1331,10 @@ static int run_compiler(int argc, char** argv) {
             const auto cgu_manifest =
                 read_bounded(manifest_file, manifest_size_bound(manifest_read_entries(cgu_count)));
             const auto executable = file_product_digest(secret, output, UINT64_MAX);
-            if (use_store && cgu_manifest.status == BoundedRead::Ok && executable) {
+            // D294: the no-op context has no debug / remap fields yet (H1.3), so such a build
+            // leaves no input manifest: a later debug-off build must not reuse its executable.
+            if (use_store && !debug_or_remap && cgu_manifest.status == BoundedRead::Ok &&
+                executable) {
                 InputManifest record;
                 record.context = input_context(secret, noop_context_fields(request));
                 record.output = output.string();
