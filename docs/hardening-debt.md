@@ -60,7 +60,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] sanitize | ASan DLL publish over a copy a running exe holds fails on Windows (rename over loaded DLL) -> E9xxx message / retry | src/main.cpp staged_dll | H1.5a
 - [ ] sanitize | --sanitize=address untested at --release (O2 + asan pipeline), under CRUX_INTERNAL_SINK_CHECK, and with --debug=none (no file:line, no PDB); --trace-resources tested since 5b | tests/test_sanitizers.py | H1.5a
 - [ ] sanitize | ASan link extras = token diff vs the plain line (order-free assumption for lld-link; Linux: drops a repeated `--no-as-needed`, extras appended after crtn.o, ok for GNU ld + lld, unchecked for others); `-debug` / `-incremental:no` dropped | scripts/link_command.cmake | H1.5a/b
-- [ ] sanitize | Linux ASan report symbolizes only with `llvm-symbolizer` on PATH or ASAN_SYMBOLIZER_PATH (Ubuntu ships `llvm-symbolizer-23`): cruxc could name the toolchain's one (D512) | tests/test_sanitizers.py, CMakeLists.txt CRUX_LLVM_SYMBOLIZER | H1.5b
+- [x] sanitize | Linux ASan report symbolizes only with `llvm-symbolizer` on PATH or ASAN_SYMBOLIZER_PATH (Ubuntu ships `llvm-symbolizer-23`): cruxc could name the toolchain's one (D512) | tests/test_sanitizers.py, CMakeLists.txt CRUX_LLVM_SYMBOLIZER | H1.5b (done 5c: D514 bakes the configured symbolizer)
 - [ ] sanitize | `--sanitize=address --emit-llvm` IR printed from a names-discarded context (numbered values) and the ir-text fault path parses TextSink text without `sanitize_address` (test-only) | src/main.cpp emit_llvm write | H1.5b
 
 ## Review carries

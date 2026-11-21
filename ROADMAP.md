@@ -252,7 +252,7 @@ Why here: every later lowering feature ships its debug info from day one (rule a
       - [x] H1.4 slice 2: budgets (`benchmark_builds.py --debug none,full`, A/B, byte-identical, D298 flip)
         (done: Win O0 one-body 1.08x, cold 1.04x; D298 dev = full, D506; Win rebuild not identical D507 and
         Linux A/B -> debt)
-- [ ] H1.5 [O] Sanitizers: `--sanitize=address|fuzzer` for Crux programs + runtime variant, `crux fuzz`.
+- [x] H1.5 [O] Sanitizers: `--sanitize=address|fuzzer` for Crux programs + runtime variant, `crux fuzz`.
       Check: planted overflow (C twin writing into a Crux array) reported with Crux source line; fuzzer finds a
       planted bug in a Crux function; Win + Linux
   - [x] 5a Win `cruxc --sanitize=address` (D508-D511: D84 report names Crux line, PATH DLL never loaded)
@@ -263,7 +263,8 @@ Why here: every later lowering feature ships its debug info from day one (rule a
         Linux, ELF ctors into `.init_array`)
   - [x] 5e `crux fuzz` (D518: build / run / test refuse fuzzer sets, corpus
         `target/fuzz/M.F/corpus`, planted P0001 found Win + Linux; D517 comdat fix)
-  - [ ] 5f close (debug-sanitizers.md Notes `### H1.5 slices`)
+  - [x] 5f close (5e carry: live `crux fuzz` output; TOOLCHAIN / IMPLEMENTATION docs, G5 identical,
+        Linux slice tests, debt sweep)
 - [ ] H1.6 [O] Traces: programs emit raw frames + build id; out-of-process symbolization (`crux run|test|symbolize`);
       security review `docs/audits/<date>-h1-security.md` (debug-format parsing = untrusted input). Check: nested
       panic prints symbolized frames; symbolizer fuzz run or delegation test

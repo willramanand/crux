@@ -451,6 +451,12 @@ Each < 1 h, own check; D508 E0816 for sets whose slice has not landed.
   within `-max_total_time=60`, PKG0001 / E0005 cases). 5d review fix: `.init_array` slots keep
   the ctor comdat + `llvm.compiler.used` (two-module Linux address / fuzzer link failed).
 - 5f (close): docs TOOLCHAIN / IMPLEMENTATION, G4 + G5 with sanitize off, debt sweep.
+  Done (`h1-5f-close`): 5e carry: text `crux fuzz` inherits stdio (live libFuzzer output, test
+  fails on 5e: first `INFO:` arrived at exit), json keeps the output tail; D518 alt for the
+  `::` -> `.` dir name. TOOLCHAIN "Sanitizers" paragraph + `crux fuzz` row, IMPLEMENTATION
+  scope line. Checks: G5 vs the 5e compiler identical; Linux fresh WSL ext4 build: sanitize /
+  debug ctest 14/14, `test_fuzz_project` + `test_sanitize_project`. G4 full Linux suite stays
+  H1.7 phase end (fast mode). Debt: symbolizer row ticked (D514), 3 rows added.
 
 ## Feasibility audit (H1.0)
 Verified 2026-11-21 against real files, not docs: headers `C:\repos\llvm-cairn-23\llvm\include\llvm-c` (HEAD

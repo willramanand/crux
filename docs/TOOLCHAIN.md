@@ -20,6 +20,7 @@ The current file loader first resolves an exact module path; otherwise it resolv
 | crux | new, add --path, fetch | writes project declarations/resolution; fetch never compiles or executes |
 | crux | check, plan, capabilities, --version | reads prepared local metadata; no fetching or project execution |
 | crux | build, run, test | reuses a compatible lock or resolves changed local declarations; run/test execute explicitly requested programs |
+| crux | fuzz MODULE::FN [-- ARGS] | builds a libFuzzer binary for one root-module target and runs it on `target/fuzz/MODULE.FN/corpus` |
 | crux | migrate [DIRECTORY] | preflights and explicitly migrates legacy formats |
 | crux | fmt [FILE\|DIR\|@LIST]..., fmt --stdin --stdin-filepath PATH | shared syntax formatter; optional --check/configuration; no semantic/build work |
 
@@ -48,6 +49,8 @@ debug = "none"
 ~~~
 
 Debug level: `--debug` flag, else the root package's `[profile.dev]` / `[profile.release]` `debug`, else `none`. Only `dev` / `release` and the `debug` key exist; any other profile, key or value is `PKG0001`. Windows writes CodeView into `<exe>.pdb` beside the executable (retired by a debug-off build); Linux keeps DWARF 5 inside the executable. Each level has its own cache keys: changing it rebuilds, repeating it is a no-op.
+
+Sanitizers (H1.5, `docs/architecture/debug-sanitizers.md` D508-D518): `cruxc build --sanitize=address|fuzzer|address,fuzzer` and crux `build`/`run`/`test --sanitize=<set>|none` (else the root package's `[profile.dev|release] sanitize`, else off; off forwards nothing, so sanitize-off IR is byte-identical to a build without the flag). `address` instruments every Crux function and links the ASan runtime (Windows: the runtime DLL is copied beside the executable and loaded only from there; Linux: static runtime, symbolizer path baked at configure time, a user `ASAN_SYMBOLIZER_PATH` wins). Reports name the Crux `file:line` with `--debug=lines` or `full`. Fuzzer sets build only through `crux fuzz MODULE::FN [--sanitize=fuzzer|address,fuzzer] [--release] [-- libFuzzer args]` (default `address,fuzzer`): FN is a root-module `fn FN(data: Slice<u8>)`; the binary is `.crux/build/fuzz-dev|fuzz-release/MODULE.FN`, findings go to `target/fuzz/MODULE.FN/artifacts/`, the exit code is libFuzzer's (a finding is non-zero). Text mode streams the fuzzer's output; `--format json` captures it (last 4 MiB per stream). Windows builds `address` and `address,fuzzer` (plain `fuzzer` off); `thread` is unbuilt (E0816). `capabilities` lists the buildable sets under `sanitizers`. Each set (and fuzz target) has its own cache keys.
 
 Debugger formatters (H1.3b) ship in `share/crux/debug/` (source `runtime/debug/`): views list their elements, payload enums show only the active variant, optionals / results read `some(v)` / `none` / `ok(v)` / `err(e)`, `i8` / `u8` print as numbers. Windows: every debug PDB embeds `crux.natvis` (+ one entry per payload enum), so Visual Studio / cdb / WinDbg need nothing. LLDB: `command script import <toolchain>/share/crux/debug/crux_lldb.py` (once per session or in `~/.lldbinit`). GDB: `source <toolchain>/share/crux/debug/crux_gdb.py` (or in `~/.gdbinit`). Optionals are named `Optional<T>` in debug info.
 
