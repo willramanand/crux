@@ -41,6 +41,13 @@ def uri_key(value):
     if os.name=='nt' and len(path)>2 and path[0]=='/' and path[2]==':': path=path[1:]
     return os.path.normcase(os.path.normpath(path))
 
+def merged(base,extra):
+    """Deep-merge dict `extra` into a copy of `base` (extra wins on non-dict leaves)."""
+    out=dict(base)
+    for key,value in extra.items():
+        out[key]=merged(out[key],value) if isinstance(value,dict) and isinstance(out.get(key),dict) else value
+    return out
+
 def frame(message):
     body=json.dumps(message).encode() if not isinstance(message,bytes) else message
     return b'Content-Length: %d\r\n\r\n'%len(body)+body
@@ -126,7 +133,10 @@ class Client:
         capabilities={'general':{'positionEncodings':encodings}} if encodings is not None else {}
         # VS Code and Zed both announce versioned edits; False = the rename `changes` fallback.
         if document_changes: capabilities['workspace']={'workspaceEdit':{'documentChanges':True}}
-        params={'processId':None,'rootUri':None,'capabilities':capabilities,**(extra or {})}
+        extra=dict(extra or {})
+        # Merge extra capabilities into the defaults: replacing the dict would drop documentChanges.
+        params={'processId':None,'rootUri':None,
+                'capabilities':merged(capabilities,extra.pop('capabilities',{})),**extra}
         if folders is not None:
             params['workspaceFolders']=[{'uri':uri(f),'name':Path(f).name} for f in folders]
         if options is not None: params['initializationOptions']=options
@@ -3078,6 +3088,20 @@ class LspTests(unittest.TestCase):
         for name in ('i128x','u8s','boolean'):
             with self.subTest(name=name):
                 self.assertIn('documentChanges',self.rename(client,lib,files[lib],'answer',name)['result'])
+        self.assertEqual(client.stop(),0)
+
+    def test_initialize_extra_capabilities_keep_document_changes(self):
+        # Test-helper guard: extra capabilities merge into the defaults instead of replacing them.
+        self.assertEqual(merged({'workspace':{'workspaceEdit':{'documentChanges':True}}},
+                                {'workspace':{'symbol':{}},'textDocument':{}}),
+                         {'workspace':{'workspaceEdit':{'documentChanges':True},'symbol':{}},'textDocument':{}})
+        app,library,files=self.packages()
+        lib=library/'src/lib.cx'
+        supports={'textDocument':{'publishDiagnostics':{'codeDescriptionSupport':True}}}
+        client=self.client(folders=[self.root],extra={'capabilities':supports})
+        client.open(lib,files[lib])
+        self.assertEqual(client.diagnostics(lib)['diagnostics'],[])
+        self.assertIn('documentChanges',self.rename(client,lib,files[lib],'answer','reckon')['result'])
         self.assertEqual(client.stop(),0)
 
     def test_rename_answers_changes_without_document_changes_support(self):
