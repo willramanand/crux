@@ -571,7 +571,7 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
 
 ## H4 Atomics + memory model + statics (after H3; before P2, R5, R8, G) — design: `docs/architecture/memory-model.md` (spec §12 gate), spec: amendment §7
 
-- [ ] H4.0 [O] Memory-model gate doc (spec §12 l.512-514): C11 / C++20 model via LLVM, orderings, mixed-size,
+- [ ] H4.0 [O] Memory-model gate doc (spec §12 Memory model gate): C11 / C++20 model via LLVM, orderings, mixed-size,
       C `_Atomic` interop, ISR / signal use, lock-free table per profile, litmus plan
 - [ ] H4.1 [O] `InteriorMut<T>`, `Share` / `Transfer` inference + `unsafe impl` (E0863); no `readonly` / `noalias`
       through InteriorMut. Check: IR scan test; rejection tests

@@ -7,11 +7,11 @@ compiles it; d5 runs all of them as `tests/r4_paper/*.cx`.
 
 ## Problem
 - Bodies checked once (D115) -> body rules hold for every admissible instance; spec never says what plain `T` admits.
-- Spec defers containers of `ref struct` (l.235) / linear values (l.367) to generics; associated types get no bounds
-  (l.412) yet `Iterator` yields `&T`; `from` defaults (l.206-208) lack a generic rule; closures are ref structs
-  (l.452) yet `sort_by<T, F: Fn..>` (l.454) passes plain-looking `F`.
+- Spec defers containers of `ref struct` (§6 Borrowed structs (`ref struct`)) / linear values (§9 Linear types (must finish)) to generics; associated types get no bounds
+  (§11 Generics, interfaces, and closures) yet `Iterator` yields `&T`; `from` defaults (§6 Returned borrows and readable dependency contracts) lack a generic rule; closures are ref structs
+  (§11 Closures and callable types) yet `sort_by<T, F: Fn..>` (§11 Closures and callable types) passes plain-looking `F`.
 - Rust holes (implied bounds, variance, coherence + dyn, dropck) + over-strict cases (NLL 3); no lifetime params
-  here (l.214). Meaning of plain `T` / `ref T` = breaking to change once std exists -> fixed now; rest liftable.
+  here (§6 Returned borrows and readable dependency contracts). Meaning of plain `T` / `ref T` = breaking to change once std exists -> fixed now; rest liftable.
 
 ## Approach: one capability set per type parameter
 | Param | Body may | Admitted args |
@@ -36,22 +36,22 @@ compiles it; d5 runs all of them as `tests/r4_paper/*.cx`.
      cycles can never leak a linear value). Alt: plain `T` = any type; rejected: every body would carry all limits.
 121. D121: `Copy` and `Linear` are compiler-implemented marker interfaces in `src/std_ops.cx`. A user `impl` of
      either -> E04xx; `Copy + Linear` -> E04xx. `T: Linear`: every `T` is consumed on each success exit (E0208,
-     names consumers); never `discard`ed or overwritten; error exits clean up normally (l.366). A result may be
-     `discard`ed (l.308), a linear value may not (l.365) -> they differ, but result-bearing implies the linear flag
+     names consumers); never `discard`ed or overwritten; error exits clean up normally (§9 Linear types (must finish)). A result may be
+     `discard`ed (§8 Errors and panics), a linear value may not (§9 Linear types (must finish)) -> they differ, but result-bearing implies the linear flag
      for admission only: a result-bearing arg needs a `Linear` slot, whose body never drops or discards it, which is
      legal for both. c2 interface flags = {copy, linear, result-bearing, ref}. A generic aggregate's flags come from
      its fields under the bounds, published per param ("copyable when K, V copyable").
 122. D122: `ref T` / `ref type X;` (spelling Q3). A value of `T` carries an opaque loan set: storage limited to the
-     ref-struct sites (l.235); an aggregate with a `T` field must be a `ref struct` (E0204). Moves carry the set.
-     Dropck: an instance may have a destructor (l.237) -> dropping any value whose type contains a `ref` param, a
+     ref-struct sites (§6 Borrowed structs (`ref struct`)); an aggregate with a `T` field must be a `ref struct` (E0204). Moves carry the set.
+     Dropck: an instance may have a destructor (§6 Borrowed structs (`ref struct`)) -> dropping any value whose type contains a `ref` param, a
      call-bound param (`F: Fn..`) or a `ref` associated type (transitively: fields, optionals, arrays, closure
      captures) is a use of all its loans at the drop point. `let t = make(&buf); use(&t); buf.clear();` in a body ->
      E0202 (t is only borrowed, so its implicit drop at scope end follows the clear); same for `W<T>` (`ref struct
      W<ref T> { t: T; }`, no destructor of its own), `T?`, `T[N]`, `I.Item` and a `[move t]` closure; `consume(move t)`
      or an inner block ends it earlier. No `may_dangle`. A bound on
-     `Fn` / `FnMut` / `FnOnce` implies `ref` (l.454 works as written). Lands c5 (params + `ref type`) and d3 (Fn
+     `Fn` / `FnMut` / `FnOnce` implies `ref` (§11 Closures and callable types works as written). Lands c5 (params + `ref type`) and d3 (Fn
      implication). Before c5: a borrowed arg to a generic param -> E04xx "needs a `ref` parameter".
-123. D123: `from` defaults in generic signatures = l.206-208 unchanged. Borrowed inputs = `Type::contains_borrow`
+123. D123: `from` defaults in generic signatures = §6 Returned borrows and readable dependency contracts unchanged. Borrowed inputs = `Type::contains_borrow`
      (crux.hpp:404) extended to `ref`-capable / call-bound params and `ref` associated types; plain `T`, `Copy`,
      `Linear` and plain `T.X` never count. Computed once on the generic signature (checker.cpp:3116-3150); instances
      inherit it. Substitution never adds an input. `ref T := u32` keeps a superset contract (conservative, sound).
@@ -59,7 +59,7 @@ compiles it; d5 runs all of them as `tests/r4_paper/*.cx`.
      needs `from s` (two inputs). Tests c3.
 124. D124: associated types. Plain `type X;` -> an impl `type X = ..` that is borrowed, linear or result-bearing ->
      E04xx. `ref type X;` -> ref capability. A result typed `Self.X` (X ref) depends on the loans the `self` value
-     holds, not on the call's receiver borrow (generic `from self.field`, l.236; default site checker.cpp:3133). An
+     holds, not on the call's receiver borrow (generic `from self.field`, §6 Borrowed structs (`ref struct`); default site checker.cpp:3133). An
      impl matches only when its contract lies inside those loans (`from self.rest` ok, `from self` -> E0204) ->
      `Iterator` is never lending; lending APIs stay inherent. Exclusive loans: a shared view or reborrow of a place
      holding an exclusive loan is a borrow of that place, the same as `&mut self.rest[i]` -> a shared `from
@@ -69,11 +69,11 @@ compiles it; d5 runs all of them as `tests/r4_paper/*.cx`.
      that left through that move-out + split path and carry one exclusive loan are disjoint by construction, so they
      never conflict with each other (a conflict needs a new access to the loaned place): `let a = it.next(); let b =
      it.next();` both stay live (P1b). No other value can carry an exclusive loan without a borrow of its place, so
-     a live `&T` never coexists with a `&mut T` on one item. Coherence makes `T.X` unique (l.422, D127).
-125. D125: closures: capture rules l.451-456; a borrowing closure = anonymous ref struct, one scope. Param and result
-     types are written (l.449) -> no signature inference. A closure result may borrow only from its params (l.206
-     default), never from captures (E0204). Copyable iff every capture is copyable and none is `&mut` (l.237).
-     Linear iff a `[move x]` capture is linear or result-bearing (aggregate rule l.367 on l.452); in a generic body
+     a live `&T` never coexists with a `&mut T` on one item. Coherence makes `T.X` unique (§11 Generics, interfaces, and closures, D127).
+125. D125: closures: capture rules §11 Closures and callable types; a borrowing closure = anonymous ref struct, one scope. Param and result
+     types are written (§11 Closures and callable types) -> no signature inference. A closure result may borrow only from its params (§6 Returned borrows and readable dependency contracts
+     default), never from captures (E0204). Copyable iff every capture is copyable and none is `&mut` (§6 Borrowed structs (`ref struct`)).
+     Linear iff a `[move x]` capture is linear or result-bearing (aggregate rule §9 Linear types (must finish) on §11 Closures and callable types); in a generic body
      a `[move t]` capture of a `T: Linear` param counts as linear (an instance may be), so `fn g<T: Linear>(t: T)
      { run(fn [move t]() { .. }); }` with plain `run<F: FnOnce()>` -> bound error at the call (K19). Such a closure
      implements only FnOnce, never Fn / FnMut (the call-by-value of Fn / FnMut would be the body's only way to
@@ -87,18 +87,18 @@ compiles it; d5 runs all of them as `tests/r4_paper/*.cx`.
      linear diagnostic or a hole. An instantiation reports only (a) bound failures at the instantiating call, or
      (b) E0002 representation limits (D117). Required: no implied bounds (each fn restates bounds); method resolution
      fixed at the definition (D118); const params bare in types in R4 (`f32[N]`, not `f32[N + 1]`); folding in an
-     instance never turns a runtime trap into a compile error; one destructor per generic type (l.409). `void` is
+     instance never turns a runtime trap into a compile error; one destructor per generic type (§11 Generics, interfaces, and closures). `void` is
      never a type argument (E04xx at the call; else checker.cpp:412 fires in the instance). A type param in a
-     `c struct` field (l.574), an `extern` / `export` signature -> E04xx at the definition (C-compat is per type).
+     `c struct` field (§14 C interoperability and ABI), an `extern` / `export` signature -> E04xx at the definition (C-compat is per type).
 127. D127: impl heads name a nominal constructor (`impl<T: Hash> Hash for Box<T>`). Overlap key = (interface with its
      type args, constructor), spec §11 "with given type arguments": two impls overlap when their interface args
      unify; a generic arg overlaps any concrete one. `impl<T> I for Items<T>` + `impl I for Items<u32>` -> E04xx
      (overlap, c2); `impl<T> Mul<T> for V` + `impl Mul<f32> for V` -> E04xx; `impl Mul<f32> for Vec3` + `impl Mul
-     for Vec3` (Rhs = Self) do not overlap, accepted (l.437). D118's one-method-name rule (E0404) would reject that
+     for Vec3` (Rhs = Self) do not overlap, accepted (§11 Operators). D118's one-method-name rule (E0404) would reject that
      pair (both `mul`): default taken = c2 exempts impls of one interface with different args from E0404, and a
-     `.mul(..)` method call on such a pair -> E0405 (use the operator; operators dispatch on operand types, l.437);
+     `.mul(..)` method call on such a pair -> E0405 (use the operator; operators dispatch on operand types, §11 Operators);
      c2 / c7 confirm, d5 friction entry. Blanket `impl<T> I for T` -> E04xx. No automatic `impl I for &I`.
-     `f32` / `f64` implement `Eq` (IEEE `==`), not `Order` (l.440) or
+     `f32` / `f64` implement `Eq` (IEEE `==`), not `Order` (§11 Operators) or
      `Hash` -> `Map<f32, V, N>` fails at the bound.
 128. D128: no subtyping or variance anywhere. Callable types (`fn(..)`, `Fn(..)`) compare exactly, contracts
      included. A borrowed result in a callable type needs exactly one borrowed param (no `from` in type syntax).
@@ -106,7 +106,7 @@ compiles it; d5 runs all of them as `tests/r4_paper/*.cx`.
      already holds those loans (`self.rest = self.rest.slice(..)` ok; `*slot = y`, `self.text = other` -> E0204).
      The caller's view of a target's loans never grows.
 129. D129: no two-phase borrows in R4. `v.push(v.len())` keeps the receiver `&mut` live while the args evaluate
-     (left to right, l.162; arg loop borrowing.cpp:1488-1530) -> E0202 + hint "bind `v.len()` first" (hint a5).
+     (left to right, §5 Types and numeric behavior; arg loop borrowing.cpp:1488-1530) -> E0202 + hint "bind `v.len()` first" (hint a5).
 
 ## Check-once guarantee (D115 + D126)
 - Claim: body accepted with param capabilities C, args satisfy C at every call -> each instance is accepted with the
@@ -130,9 +130,9 @@ compiles it; d5 runs all of them as `tests/r4_paper/*.cx`.
 - K7 rust#25860 implied bounds + fn-pointer variance -> cannot arise (D126, D128). d2 coerce-contract rejection.
 - K8 `&mut` invariance / store-through (`fn f(x: &mut &i32, y: &i32) { *x = y; }`) -> E0204 (D128). a2 seed, b6.
 - K9 rust#57893 coherence + dyn + associated types -> cannot arise: nominal heads, no blanket impls (D127). c2.
-- K10 dropck, concrete: a ref-struct destructor runs before its loans end (l.237); its drop point uses its loans. b6.
+- K10 dropck, concrete: a ref-struct destructor runs before its loans end (§6 Borrowed structs (`ref struct`)); its drop point uses its loans. b6.
 - K11 rust#24292 leak + scoped guard -> safety never relies on destructors; `Shared<T>` plain (D120). c5.
-- K12 rust#66544 Pin / CoerceUnsized -> N/A: no self-refs (l.214), user `Deref`, unsizing. K18 specialization: l.409.
+- K12 rust#66544 Pin / CoerceUnsized -> N/A: no self-refs (§6 Returned borrows and readable dependency contracts), user `Deref`, unsizing. K18 specialization: §11 Generics, interfaces, and closures.
 - K13 escaping borrowing closure (`new fn() { use(&x); }`; `ref T` capture in `new`) -> E04xx in the body. d4.
 - K14 closure result borrowing a capture -> E0204; closure arg vs earlier `&mut` arg (P3 rejected) -> E0202. d3.
 - K15 lending `Iterator` impl (`next` result from `&mut self`) -> E0204 at the impl (D124). c5.
@@ -252,7 +252,7 @@ fn record<F: FnOnce(&mut Pass)>(cb: &mut CommandBuffer, body: F) {
     body(&mut pass);                                 // pass ends before cb's loan does
 }
 fn submit_both<T: Linear + Finish>(a: T, b: T, queue: &mut Queue) fails GpuError {
-    try (move a).finish(queue);                      // error exit: b is cleaned up normally (l.366)
+    try (move a).finish(queue);                      // error exit: b is cleaned up normally (§9 Linear types (must finish))
     return (move b).finish(queue);
 }
 fn frame(queue: &mut Queue, mesh: &Mesh) fails GpuError {
@@ -273,15 +273,15 @@ fn wrap<T>(state: T, apply: fn(&mut T, &Event)): own FnMut(&Event) {
     return new fn [move state, move apply](e: &Event) { apply(&mut state, e); };   // owned, plain T not linear
 }
 fn setup(bus: &mut Bus) { bus.on(wrap(Counter { hits: 0 }, Counter.record)); }
-// rejected: fn tap(bus: &mut Bus, hits: &mut u32) { bus.on(new fn(e: &Event) { *hits += 1; }); } -> E04xx (l.456)
+// rejected: fn tap(bus: &mut Bus, hits: &mut u32) { bus.on(new fn(e: &Event) { *hits += 1; }); } -> E04xx (§11 Closures and callable types)
 //           wrap with `ref T` or `T: Linear` -> E04xx in wrap's body (D125)
 ```
 
 ## Open questions (spec gaps; default taken, no extra syntax built)
-- Q1 range-`for` (l.252, D103): not in R4. Protocol = `Iterator` (l.412); std loops use `while` + `if let` (P1).
+- Q1 range-`for` (§7 Control flow, optionals, and tagged unions, D103): not in R4. Protocol = `Iterator` (§11 Generics, interfaces, and closures); std loops use `while` + `if let` (P1).
 - Q2 generic method / impl spelling (spec shows neither): default `fn Items.next<T>(self: &mut Items<T>)` and
   `impl<T> I for Items<T>`. Alt `fn Items<T>.next`. P2 repeats bounds per method -> d5 friction entry.
-- Q3 `ref` capability spelling: default `<ref T>` / `ref type Item;` (mirrors `ref struct`, l.233). c5.
+- Q3 `ref` capability spelling: default `<ref T>` / `ref type Item;` (mirrors `ref struct`, §6 Borrowed structs (`ref struct`)). c5.
 - Q4 `Linear` reads as "is linear" but means "may be linear": default keep ROADMAP name.
 - Q5 spec §11 Closures and callable types `a.cost.cmp(b.cost)` vs table §11 Operators `compare(self: &Self, other: &Self)`: default `compare(&x)`; c7.
 - Q6 `[null; N]` with a noncopyable payload (E0102, checker.cpp:1966): default allow (fresh constant per slot). c6.
@@ -292,7 +292,7 @@ fn setup(bus: &mut Bus) { bus.on(wrap(Counter { hits: 0 }, Counter.record)); }
 
 ## Restrictions liftable later (each lift accepts strictly more programs; no accepted program changes meaning)
 - Two-phase receiver reservation (D129). Fn-bound params stop counting for `from` (only ambiguous signatures change).
-- Closure results borrowing captures (D125). Several independent `from` sources (l.208). Out-param contracts (D128).
+- Closure results borrowing captures (D125). Several independent `from` sources (§6 Returned borrows and readable dependency contracts). Out-param contracts (D128).
 - Containers of linear values / results / borrowed values (conditional ref-ness per instance). Linear `own Fn..`.
 - A "no destructor" bound that lets `ref T` loans end at last use (D122). Non-overlapping specific impls (D127).
 - Const arithmetic in types (D126). Associated-type equality / bounds (Q8). Qualified calls for E0405.

@@ -64,7 +64,7 @@ R4d (interfaces + closures exist) and before R5, so R5 std code is written with 
 
 ## 6. Default parameter values + named arguments
 - **Defaults (D645):** `fn draw(sprite: &Sprite, flip_x: bool = false, scale: f32 = 1.0)`; default = constant
-  expression (same rule as field defaults, spec §9 l.323: no calls, allocation, side effects); defaulted params
+  expression (same rule as field defaults, spec §9 Construction, destruction, and defer: no calls, allocation, side effects); defaulted params
   after required ones; not on `params` (variadics.md) or `extern C` functions.
 - **Named args (D646, C# syntax):** `draw(sprite, scale: 2.0)`; positional first, then named in any order; each
   param once; arguments evaluate in **written** order (C# rule, filter (e)). Parameter names become public API
