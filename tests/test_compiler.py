@@ -3016,11 +3016,21 @@ class CompilerTests(unittest.TestCase):
         base,_=units(program(1),"budget_point_lifted",plain,"--borrow-work-scale","0")
         step,_=units(program(2),"budget_point_lifted2",plain,"--borrow-work-scale","0")
         self.assertLess(base,5_200_000,"recalibrate: the 752-borrower body passes the floor")
-        pad=1+max(1,(5_200_000-base)//max(1,step-base))
-        while status(pad,plain)!="error":
+        pad=start=1+max(1,(5_200_000-base)//max(1,step-base))
+        # The estimate lands within a few pads of the point (units are linear in pads); a walk
+        # longer than 16 means the meter changed shape: fail with the numbers, never spin.
+        for _ in range(16):
+            if status(pad,plain)=="error":
+                break
             pad+=1
-        while pad>1 and status(pad-1,plain)=="error":
+        else:
+            self.fail(f"recalibrate: no refusal within 16 pads of {start} (base {base}, step {step})")
+        for _ in range(16):
+            if pad<=1 or status(pad-1,plain)!="error":
+                break
             pad-=1
+        else:
+            self.fail(f"recalibrate: still refused 16 pads below {start} (base {base}, step {step})")
         self.assertEqual(status(pad,cross),"error",pad)
         self.assertEqual(status(pad-1,cross),"success",pad)
 
