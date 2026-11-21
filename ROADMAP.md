@@ -709,6 +709,12 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [ ] Allocator interface, `ArrayList<T>` growable (name: user 2026-11-20; contiguous + grows; never `Vec`:
   `Vec2` / `Vec3` / `Vec4` stay free for math), owned `String` (`String.from`), checked `from_utf8`
 - [ ] Map/Set, formatting into writers, binary primitives
+- [ ] Shared ownership (spec §6 / §375, user 2026-11-21 "do what's best"): `Shared<T>` single-thread refcount
+      (non-atomic, never `Share` / `Transfer`), explicit `.clone()`, no hidden count ops (rule 7), `ref struct` /
+      linear `T` rejected (D113); `Weak<T>` via `.downgrade()` / `.upgrade(): Shared<T>?` (cycle story; leaks
+      stay safe, K11). Payload read-only through `&`; mutation via `InteriorMut<T>` (H4.1). Check: count IR only
+      at clone / drop, leak + cycle + upgrade-after-free tests, ASan. Thread-safe `AtomicShared<T>` /
+      `AtomicWeak<T>` = threads phase. Names = lead default, user may overrule.
 - [ ] F1 interpolation handlers (`string-format.md` F1): sealed std handler set (Writer, Buffer.try_write,
       String.format / append, lazy assert), C#-subset numeric formats checked at compile time (D610-D614).
       Check: .NET-invariant output vectors, 0 allocations for Writer / Buffer, every-hole-evaluated side-effect tests (D608)
@@ -870,6 +876,9 @@ build flag; perf vs C++ on Vortex's own scenarios.
 - [ ] Threads build on H4 (memory model, `Atomic<T>`, `static`, `Share` / `Transfer`): thread join / exit
       happens-before edges, litmus suite on Crux threads, TSan (`--sanitize=thread`, H1 plumbing)
 - [ ] OS threads, scoped worker jobs (structured join, borrows into scoped jobs), mutex, channels, transfer/share
+- [ ] `AtomicShared<T>` / `AtomicWeak<T>` (atomic refcount on H4 `Atomic<T>`; `Share` only if `T: Share`; counts =
+      ownership, not data-race safety, spec §667); differential vs `Shared<T>` single-thread tests + litmus-style
+      clone / drop races under TSan
 - [ ] Globals (spec §4; `static` itself = H4): `Once<T>`, `MainThread<T>`, `thread_local static`
 
 ## R9 Concurrency II: async + networking (own design gate)
