@@ -229,10 +229,6 @@ std::optional<lowering::IrType> laid_out(lowering::IrTypes& types, const Program
     };
     return lowering::ir_shape(types, t, named, true);
 }
-// H3.1b2 (spec section 15 C interop, D699): a `c struct` field type: fixed-width numbers, raw
-// pointers, sized arrays of those, other `c struct`s. Native bool / char / enums, views, owners,
-// references, results and native structs need a C-facing wrapper (E0609). `T*?` too for now:
-// it is still laid out {flag, pointer} (16 bytes), not the null pointer C expects.
 // H3.1b3 (D702, D692 leftover): folds the named const arguments of `directives` (`@layout::
 // align(PAGE)`) into `number` with the parser's literal range rules; E0802 when the name is no
 // folded non-negative integer const of the argument's range. Constants are checked first.
@@ -290,6 +286,10 @@ bool c_union_type(const Program& program, const Type& t) {
     const auto found = program.structures->find(t.name.str());
     return found != program.structures->end() && found->second->c_union;
 }
+// H3.1b2 (spec section 15 C interop, D699): a `c struct` field type: fixed-width numbers, raw
+// pointers, sized arrays of those, other `c struct`s. Native bool / char / enums, views, owners,
+// references, results and native structs need a C-facing wrapper (E0609). `T*?` too for now:
+// it is still laid out {flag, pointer} (16 bytes), not the null pointer C expects.
 bool c_compatible(const Program& program, const Type& t) {
     switch (t.form) {
     case Type::Pointer:
@@ -576,8 +576,8 @@ uint64_t offset_path(const Program& program, const Unit& unit, const Type& root,
             continue;
         }
         std::set<std::string> step_open;
-        const auto step = laid_out(types, program, parents[i], step_open);
-        offset += lowering::field_offset(types, *step, {indices[i]});
+        const auto parent = laid_out(types, program, parents[i], step_open);
+        offset += lowering::field_offset(types, *parent, {indices[i]});
     }
     return offset;
 }
