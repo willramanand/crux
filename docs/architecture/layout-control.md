@@ -287,6 +287,34 @@ Each row: case — expected — test (step).
 - D-C79 (s1-fmt-4, H9.0 review) `hlsl_cbuffer` padded array elements = explicit `@layout::cb_element` marker on the
   record (std `CbF32` / `CbI32` / `CbU32`), not a 16-byte-scalar-first shape guess. Alternative: generic
   `CbScalar<T>` once generic `c struct` exists.
+- D692 (H3.1a, lane B) Slice a validates directives in the parser against the registry, with literal arguments
+  only (unsuffixed integer, string); a named constant / expression argument -> E0802 "named constants are not
+  supported yet". Const-expr args (`@layout::align(PAGE)`) + the checker-side fold move to H3.1b, where the
+  engine first reads them; no directive has any effect before then, so nothing is silently ignored.
+- D693 (H3.1a) The interface-hash fold of directives moves from slice a to H3.1b together with its L30 cache test:
+  with no layout effect a directive edit cannot change a dependent, so no stale-ABI window opens; the cache prefix
+  is unchanged in slice a.
+- D694 (H3.1a) `@layout::bits(W)` checks 1 <= W <= 128 at parse (widest integer); the per-field width bound
+  (W <= the field type's bits) lands with the bitfield engine (H3.3a). `@target` on a struct field -> E0122 (top
+  level only, like an expression), unattached directives (e.g. on `fn`, `import`, `const`) -> E0801 naming the
+  allowed attachments.
 
 ## Implementation notes
-(filled per step)
+
+### H3.1a
+- `src/annotations.{hpp,cpp}`: registry table (namespace, name, attachment bit set, argument kind, choices,
+  attachment text) for `target::os/arch/family` + `layout::align/packed/bits/gpu/vec/cb_element`; reserved
+  namespaces `target build link codegen layout runtime`; `capabilities_json()` feeds `crux capabilities`
+  `"builtin_annotations"` (now objects `{name, argument, attaches[, choices]}`, was a string list).
+- `src/parser.cpp`: `target_annotations()` routes non-`target` reserved namespaces to `builtin_annotation()` (one
+  literal argument at most, `,` -> E0802, repeat -> E0803), into member `builtins`; `attach_builtins()` at
+  `struct` (Struct), module `let` / `var` (Static) and struct fields (`field_builtins()`, Field); any other
+  declaration leaves them for `refuse_unattached()` at the next loop turn / module end (E0801); `recover()`
+  clears the stack. `@target` path and E0120-E0122 untouched.
+- AST: `BuiltinAnnotation {space, name, number?, text?, span}` on `Structure`, `Field`, `GlobalDeclaration`.
+- Bounds: every schema takes <= 1 argument and the parser takes one token, so no argument nesting; distinct
+  directives per stack <= registry rows (repeat = E0803); `@target` stacks stay uncapped (existing test).
+- `c struct` / `c union` / gpu-field rows exist but no such decl yet -> `gpu`, `vec`, `cb_element` are E0801
+  everywhere until H3.1b / H3.4a.
+- Tests: `test_builtin_layout_annotations_registry` (accept + O0 / O2 run unchanged, 22 reject rows E0801-E0803 /
+  E0122 / E0901, capabilities rows); existing target tests unchanged. Manual ch. 13 index rows E0801-E0803.

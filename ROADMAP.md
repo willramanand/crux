@@ -759,6 +759,8 @@ Lane C (tooling):
 - [ ] H3.1 [O] Annotation framework + `@layout::align` (struct / field / static), `distinct` = repr ABI.
       Slices (layout-control.md Steps): a registry + E0801-E0803, b engine + `c struct` decls (D-C57) + align,
       c `distinct` (D-C63). Check: oracle vs `_Alignas` twins, 6 profiles; E0801-E0803 tests
+      [x] a `h3-1a-registry`: registry + parse + E0801-E0803 + `capabilities` rows, literal args (D692-D694);
+      const-expr args + interface-hash fold moved to b (layout-control.md `### H3.1a`).
 - [ ] H3.2 [O] `@layout::packed[(N)]` native + `c struct`, by-value unaligned access, E0833.
       Slices: a native + E0833, b `c struct` + C by value (after `extern C`).
       Check: oracle vs `packed` / `#pragma pack` twins; C round trip Win + Linux; rejection tests
