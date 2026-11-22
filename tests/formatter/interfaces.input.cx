@@ -12,3 +12,20 @@ pub fn area(self:&Square):i32{ return self.side*self.side; }
 impl Pick for Square{ fn pick(self:&Square,o:&i32):&i32 from self{ return &self.side; } }
 
 fn main():i32{ let s=Square{ side:3 }; return s.area(); }
+
+// IS1 (spec section 11): conformance lists, statements, `type T.Name`, qualified receivers.
+interface Score{ fn score(self:&Self):i32; }
+struct Holder<T:Score> impl Score{ item:T; }
+struct Sprite impl Score,Debug{ position:i32; }
+struct Cell impl unsafe Share,Mul<f32>{ p:u8*; }
+enum Kind impl Score{ circle, square }
+u32 impl Hash;
+q::Sq impl Shape,Debug;
+@target::os("linux") Vec3 impl Mul<f32>;
+type Bytes.Item=u8;
+type Vec3.Mul<f32>.Output=Vec3;
+@target::os("linux") type q::Sq.Unit=i32;
+fn Holder.score(self:&Self):i32{ return self.item.score(); }
+fn q::Sq.area(self:&q::Sq):i32{ return 1; }
+fn Vec3.Mul<f32>.mul(self:Vec3,rhs:f32):Vec3{ return self; }
+fn Pair.pick<C>(self:&Pair,c:C){}

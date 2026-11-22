@@ -81,6 +81,16 @@ Syntax syntax(Source& source) {
     // D-C85: interfaces and impls too (an impl without methods has no function to carry them).
     annotation_ends(module.interfaces);
     annotation_ends(module.implementations);
+    // IS1 C2: `@target::os(..) u32 impl Hash;` and `type T.Name = X;` items. List items share
+    // their struct's annotations (already ended above), so only statements add theirs.
+    for (const auto& conformance : module.conformances) {
+        if (conformance.statement) {
+            for (const auto& condition : conformance.target_conditions) {
+                result.statement_ends.push_back(condition.span.end);
+            }
+        }
+    }
+    annotation_ends(module.associated_definitions);
     // c-static-assert-ed4: an annotated static_assert item breaks after its annotation too.
     annotation_ends(module.static_asserts);
     for (const auto& global : module.globals) {
@@ -319,8 +329,16 @@ class Formatter {
     }
     void render(size_t begin, size_t end, Role context, bool multi) {
         const Item* previous = nullptr;
+        // IS1 C2: `struct S impl A, B {` / `u32 impl A, B;`: the conformance list's commas stay on
+        // the head line (a top-level `,` otherwise breaks).
+        bool conformance_head = false;
         for (size_t i = begin; i < end; ++i) {
             const auto& item = items[i];
+            if (!item.comment && item.text == "impl") {
+                conformance_head = true;
+            } else if (!item.comment && (item.text == ";" || item.text == "{")) {
+                conformance_head = false;
+            }
             if (multi && i > 0 && out.starts_line() &&
                 newline_between(items[i - 1].span.end, item.span.start, 2)) {
                 out.line(2);
@@ -402,7 +420,7 @@ class Formatter {
                     out.line();
                 }
             } else if (item.text == ",") {
-                if (multi && context != SyntaxLayout::Control) {
+                if (multi && context != SyntaxLayout::Control && !conformance_head) {
                     out.line();
                 } else {
                     out.space();
