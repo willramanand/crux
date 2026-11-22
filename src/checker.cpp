@@ -4617,8 +4617,10 @@ class Phases {
                 // the module's own name poisons the methods quietly).
                 if (module.name + '.' + impl.target.name != target.name) {
                     source.fail("E0111",
-                                "conformance through an alias or a qualified path is not "
-                                "supported; name the struct '" +
+                                std::string(impl.target.name.find('.') != std::string::npos
+                                                ? "conformance through a qualified path"
+                                                : "conformance through an alias") +
+                                    " is not supported; name the struct '" +
                                     target.name.substr(module.name.size() + 1) + "'",
                                 impl.target_span);
                 }

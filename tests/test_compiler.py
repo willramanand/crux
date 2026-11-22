@@ -4763,8 +4763,8 @@ fn main():i32{
             "duplicate": ("impl Shape for Sq { " + ok + " } impl Shape for Sq { " + ok + " }", "E0101", "already implemented"),
             "unknown": ("impl Nope for Sq { " + ok + " }", "E0102", "unknown interface"),
             # Spec 11: conformance through an alias or a self-qualified path is unsupported.
-            "alias": ("type Al = Sq; impl Shape for Al { " + ok + " }", "E0111", "through an alias"),
-            "self path": ("impl Shape for tests::iface::Sq { " + ok + " }", "E0111", "through an alias"),
+            "alias": ("type Al = Sq; impl Shape for Al { " + ok + " }", "E0111", "through an alias is"),
+            "self path": ("impl Shape for tests::iface::Sq { " + ok + " }", "E0111", "through a qualified path"),
         }
         for label, (body, code, message) in cases.items():
             with self.subTest(rule=label):
