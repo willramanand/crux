@@ -985,30 +985,32 @@ class Parser {
         scan_interpolated(s, t.span.start, &holes, 0, scans.get());
         std::vector<std::string> segments;
         if (t.text.starts_with("$\"\"\"")) {
-            // Each hole byte reads as U+0001, so decode_raw sees the line structure (newlines
-            // inside a hole are not content lines), its error offsets stay the source's, and
-            // the value splits at the holes (hole i = a run of its own length).
-            std::string masked(s.text, t.span.start + 1, t.span.end - t.span.start - 1);
-            size_t hole_bytes = 0;
+            // Each hole reads as one U+0001 byte, so decode_raw sees the line structure
+            // (newlines inside a hole are not content lines), the marks map its error offsets
+            // back to the source, and the value splits at the holes. Copying only this level's
+            // own text keeps nested `$"""` linear (a full copy per level was O(size x depth)).
+            std::string masked;
+            std::vector<RawHoleMark> marks;
+            size_t at = t.span.start + 1;
             for (const auto& hole : holes) {
-                const size_t length = hole.close + 1 - hole.open;
-                masked.replace(hole.open - t.span.start - 1, length, length, '\x01');
-                hole_bytes += length;
+                masked.append(s.text, at, hole.open - at);
+                marks.push_back({masked.size(), hole.close + 1 - hole.open});
+                masked += '\x01';
+                at = hole.close + 1;
             }
+            masked.append(s.text, at, t.span.end - at);
             if (static_cast<size_t>(std::count(masked.begin(), masked.end(), '\x01')) !=
-                hole_bytes) {
+                holes.size()) {
                 s.fail("E0007", "an interpolated raw text literal cannot hold U+0001", t.span);
             }
-            const auto value =
-                decode_text(s, Token{masked, {t.span.start + 1, t.span.end}, Token::Text});
+            const auto value = decode_raw_masked(
+                s, Token{masked, {t.span.start + 1, t.span.end}, Token::Text}, marks);
             size_t from = 0;
             for (size_t i = 0; i <= holes.size(); ++i) {
                 const size_t to = i < holes.size() ? value.find('\x01', from) : value.size();
                 segments.push_back(
                     collapse_braces(std::string_view(value).substr(from, to - from), false));
-                if (i < holes.size()) {
-                    from = to + holes[i].close + 1 - holes[i].open;
-                }
+                from = to + 1;
             }
         } else {
             size_t at = t.span.start + 2;

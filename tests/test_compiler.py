@@ -4038,6 +4038,17 @@ fn main():i32{
         self.assertEqual(result.returncode, 0, self.envelope(result))
         self.assertLess(self.last_cpu, 6.0, "nested interpolation must check in linear time")
 
+    def test_raw_interpolated_nesting_linear(self):
+        # R2 review: the raw `$"""` branch still copied (and masked) everything inside it at
+        # each level, O(size x depth): this input took 10.4 s Debug. Holes now mask to one
+        # marker byte, so each level touches only its own text: linear.
+        source = self.fixture("module nest;\nfn main(): i32 {\n    let s = " +
+                              '$"""{' * 200 + '"' + "a" * 4_000_000 + '"' + '}"""' * 200 +
+                              ";\n    return s.byte_len() as i32;\n}\n")
+        result = self.invoke("check", source, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        self.assertLess(self.last_cpu, 6.0, "nested raw interpolation must check in linear time")
+
     def test_text_diagnostic_spans(self):
         # Step 6 slice 2 review nit: escape / segment errors point at the real offset inside
         # the literal (were the literal's start; raw `$"""` drifted after the first hole).

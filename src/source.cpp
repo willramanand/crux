@@ -386,11 +386,24 @@ std::string json_string(const std::string& value) {
 // opening run ends its line, the closing run starts its own line after whitespace W; every
 // content line starts with W (blank lines may be shorter), W is removed, the first and last
 // newline are not part of the value, CRLF reads as LF (D561).
-static std::string decode_raw(Source& source, const Token& token) {
+static std::string decode_raw(Source& source, const Token& token,
+                              const std::vector<RawHoleMark>* marks = nullptr) {
     const std::string_view text = token.text;
     const size_t quotes = text.find_first_not_of('"');
+    // A text offset past a masked hole's marker stands `length - 1` source bytes further on.
+    const auto source_offset = [&](size_t at) {
+        size_t shifted = at;
+        if (marks) {
+            for (const auto& mark : *marks) {
+                if (mark.at < at) {
+                    shifted += mark.length - 1;
+                }
+            }
+        }
+        return token.span.start + shifted;
+    };
     const auto fail = [&](size_t from, size_t to, const std::string& message) {
-        source.fail("E0007", message, {token.span.start + from, token.span.start + to});
+        source.fail("E0007", message, {source_offset(from), source_offset(to)});
     };
     if (quotes == std::string_view::npos || text.size() < 2 * quotes) {
         fail(0, text.size(), "expected a complete raw text literal");
@@ -451,6 +464,10 @@ static std::string decode_raw(Source& source, const Token& token) {
         }
     }
     return result;
+}
+std::string decode_raw_masked(Source& source, const Token& token,
+                              const std::vector<RawHoleMark>& marks) {
+    return decode_raw(source, token, &marks);
 }
 std::string decode_text(Source& source, const Token& token) {
     if (token.kind == Token::Text && token.text.starts_with("\"\"\"")) {

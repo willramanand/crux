@@ -270,6 +270,14 @@ struct Token {
 // `at` moves past the closing quote. The lexer and the parser share it (R2 step 1).
 uint32_t scan_char_literal(Source& source, size_t& at);
 std::string decode_text(Source& source, const Token& token);
+// Interpolated raw literal `"""..."""` (token.text) with each hole masked to one U+0001 byte:
+// mark i sits at text offset `at` and stands for `length` source bytes, so error offsets map
+// back to the source (a hole costs one byte per level, not its whole nested extent).
+struct RawHoleMark {
+    size_t at, length;
+};
+std::string decode_raw_masked(Source& source, const Token& token,
+                              const std::vector<RawHoleMark>& marks);
 struct TargetPredicate {
     std::string predicate, value;
     Span span;
