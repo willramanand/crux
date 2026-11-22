@@ -106,6 +106,63 @@ on the same shape; 1 where Crux is looser (asset_cache).
   `Uninit.assume_init_mut` (lane B raw memory), implicit move of a `&mut` local in `return` and
   the E0901-before-E0100 diagnostic order (lane A). Each has a `docs/friction-log.md` entry.
 
+### GE.1 interior mutability: one primitive, one flag (SR-b; D-C214, D-C215, D-C128, D-C129)
+
+Source: simplicity-review.md X16 / X17, D-C214 / D-C215. The decision table is manual chapter 15 `## Which one
+to use` (landed GE.1b); this section does not repeat it, it records the rules the table rests on.
+
+- **Cell (D-C215): landed GE.1b.** `new` / `get` (Copy `T`) / `set` (any `T`, D-C125) / `replace` / `swap` /
+  `into_inner`, built only on `InteriorMut<T>` (D-C126 `get_ptr`). Still open: `take` (needs an "empty value"
+  interface, R5 with `ArrayList` / `Default`-like). Soundness: no method returns a reference into the cell, and
+  no user code runs between a method's raw read and its raw write (the old value's destructor in `set` runs after
+  the write), so two live `&Cell` never yield two references to the payload. `Cell` is not `Share` (H4.1 check).
+- **MainThread (D-C214): decided, builds at R8 (ROADMAP R8 "Globals").** Spec section 4's "`&mut` checked per
+  access" form is withdrawn: it lets two nested calls on one thread each take `&mut` (X17). The API is
+  closure-scoped:
+
+  ```crux
+  static UI: MainThread<Ui> = MainThread.new(Ui.empty());
+  pub fn MainThread.with<R, F: FnOnce(&mut T): R>(self: &Self, f: F): R;   // the only accessor (D-C128)
+
+  fn redraw() { UI.with(fn(ui: &mut Ui) { ui.dirty = true; layout(); }); }
+  fn layout() { UI.with(fn(ui: &mut Ui) { ui.w = 0; }); }   // re-entry: traps before a 2nd &mut exists
+  ```
+
+  Why at most one `&mut T` is live (each point is a rule `with` must keep; R8 safety review re-checks them):
+  1. `with` is the only way to reach `T`: no `get` / `get_mut` / `&T` accessor, reads go through `with` too
+     (D-C128). One exclusive flag, no shared-read counter (that would be a general `RefCell`).
+  2. Thread check first (D-C129): `with` compares the current thread with the main thread before it reads the
+     flag; off-main -> trap. So the flag and `T` are only touched by one thread (no data race on the flag), and
+     `MainThread<T>` may be `Share` (needed for a `static`, E0862) through an `impl unsafe Share` whose
+     invariant comment cites rules 1-2.
+  3. Re-entry flag: set -> trap (P-code, numbered at R8); clear -> set it, call `f`, clear it, return. Any nested
+     `with` on the same value (direct, through other functions, through a C callback) traps before the second
+     `&mut` is made. Nested `with` on a different `MainThread` value is fine (different payload).
+  4. The borrow cannot leave `f`: `R` is a plain parameter (D120: holds no loans), so `f` cannot return `ui` or
+     a ref struct holding it; storing `ui` into a capture is a store-through of a shorter borrow (E0204, K8 /
+     D128). So when `with` clears the flag, no `&mut T` derived from the call exists.
+  5. No path skips the clear and resumes: panics abort without unwinding (spec section 8); C must not unwind or
+     `longjmp` across Crux frames (spec section 14); `f` is a sync closure, so nothing suspends with the flag held.
+  6. Cost: one thread-id compare + one flag per `with`. This is the one audited runtime borrow flag in std;
+     there is no general `RefCell` until a corpus pattern needs one after GE.2 (user review, ROADMAP GE.2).
+
+  Not justified yet (flag for the R8 safety review, not claimed sound here):
+  - `&mut T` handed to a scoped task / thread inside `f`: memory-safe only if `T: Transfer` (H4.1), but
+    main-thread affinity of OS handles (window, GL context) is not a type property; such handles must be a
+    non-`Transfer` type. R8 decides whether `with` requires anything of `T`.
+  - "Main thread" when Crux is a library called from a foreign thread (no Crux `main`): R8 defines how the main
+    thread id is recorded.
+  - Move / drop off-main (chosen, R8 re-checks): a non-static `MainThread<T>` is `Share` (rule 2) and would be
+    movable to another thread if it were also `Transfer`, so `T`'s destructor (or a future `into_inner`) could run
+    off-main with no thread check. Chosen: `MainThread<T>` is never `Transfer` (no `impl unsafe Transfer`; its
+    layout must not derive `Transfer` structurally, R8 pins this with an E0863 test) and lives only in a
+    `static`, which is never dropped. No `into_inner` / `Drop` path exists, so no thread check is needed there.
+    If R8 ever allows a non-static `MainThread<T>` with a destructor, drop / `into_inner` must do the thread
+    check first.
+- **Corpus impact:** event_queue NOTES gains the planned `Shared<Cell<..>>` sketch (R5); asset_cache unchanged.
+  GE.2 field-scoped receivers stay the zero-cost fix for event_queue; Cell / MainThread are for state that really
+  is shared.
+
 ## File map
 
 - `docs/architecture/game-ergonomics.md` (this doc).
@@ -162,6 +219,13 @@ on the same shape; 1 where Crux is looser (asset_cache).
   deref is already `unsafe`, so an `unsafe fn` would add friction, not safety.
 - D-C127 `Cell<T>` is Copy when `T` is (plain struct rule; Rust's Cell is only Clone). A copy
   is a read under shared borrows on one thread, so sound; revisit if H4.1 `Share` wants it.
+- D-C128 (SR-b, D-C214 shape) `MainThread.with<R, F: FnOnce(&mut T): R>(self: &Self, f: F): R` is the only
+  accessor: no `get` / `get_mut` / shared-read form, one exclusive flag (reads re-enter = trap too). `R` stays a
+  plain parameter (never `<ref R>`) so the `&mut T` cannot be returned out of `f`.
+- D-C129 (SR-b) `with` checks the thread before the flag (off-main traps without touching it); re-entry trap
+  P-code numbered with R8. Main-thread affinity of `&mut T` handed to scoped tasks + the library-host main
+  thread, and move / drop of `MainThread<T>` off-main (chosen: never `Transfer`, static only), are R8
+  safety-review items, not claimed here.
 
 ## Implementation notes (GE.0)
 

@@ -1065,7 +1065,9 @@ user review.
       O0 + O2; sanitizer run. Lane C next after c-debt-batch12, before b2 (user 2026-11-22). One interior-mutability
       primitive (user 2026-11-22): this step lands `InteriorMut<T>` core (single-thread, not `Share`, no `noalias` /
       `readonly` through it; IR scan test) pulled forward from H4.1, and `Cell<T>` = std copy-in / copy-out wrapper
-      built on it (no flag, no second primitive); manual explains both on one page. H4.1 keeps `Share` / `Transfer`
+      built on it (no flag, no second primitive); manual explains both on one page. Flag statement (SR-b,
+      D-C214): the one runtime borrow flag in std = `MainThread<T>` re-entry trap (R8 Globals; rules in
+      game-ergonomics.md `### GE.1 interior mutability`); `Cell` / `InteriorMut` never have one. H4.1 keeps `Share` / `Transfer`
       inference. Check adds: double_buffer + pairwise_collision natural.cx flip to pass
       Slice a done `ge-1a-split`: `memory::swap<T>`, `slice::swap<T: Copy>(view, i, j)`, double_buffer natural
       (D-C123; game-ergonomics.md `## Implementation notes (GE.1a)`). Slice a2 BLOCKED (D-C124): `get_two_mut` /
@@ -1081,7 +1083,8 @@ user review.
       pub method's written view is wider than inferred. Zero runtime cost. Steps: spec §6 amendment + design doc (view grammar, nested fields, inference
       fixpoint over recursive / mutually calling methods, interface methods, generics, LSP hover shows inferred view,
       diagnostics naming the conflicting field), then borrow engine + parser + formatter / grammars / LSP.
-      `RefCell`-like runtime flag: not planned; only if a corpus pattern still needs it after GE.2 (user review).
+      General `RefCell`-like runtime flag: not planned; only if a corpus pattern still needs it after GE.2 (user review).
+      The only planned runtime flag is `MainThread<T>`'s re-entry trap (D-C214, R8), not a general type.
       Check: ecs_two_stores + event_queue natural.cx flip to pass; reference model (`borrow-model`) unsound 0
 - [ ] GE.3 [O] `ref struct` multi-scope pain (spec :365 one loan scope): measure in corpus; if friction, design note
       (ties to R4-14 multi-source `from a, b`). Check: system-with-3-borrows pattern scored
@@ -1177,7 +1180,9 @@ build flag; perf vs C++ on Vortex's own scenarios.
 - [ ] `AtomicShared<T>` / `AtomicWeak<T>` (atomic refcount on H4 `Atomic<T>`; `Share` only if `T: Share`; counts =
       ownership, not data-race safety, spec §667); differential vs `Shared<T>` single-thread tests + litmus-style
       clone / drop races under TSan
-- [ ] Globals (spec §4; `static` itself = H4): `Once<T>`, `MainThread<T>`, `thread_local static`
+- [ ] Globals (spec §4; `static` itself = H4): `Once<T>`, `MainThread<T>`, `thread_local static`. `MainThread` =
+      closure API `with` + re-entry trap (D-C214, D-C128, D-C129; game-ergonomics.md `### GE.1 interior mutability`),
+      safety review covers the two open items listed there
 - [ ] Rhift need R8-5: scoped job returns a linear value (linear join handle, `join` moves the result out) (rhift-design.md §7)
 
 ## R9 Concurrency II: async + networking (own design gate)

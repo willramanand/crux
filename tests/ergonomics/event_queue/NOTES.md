@@ -8,6 +8,20 @@
 - The second system (`ai(&world.bodies, &mut world.events)`) is natural and builds.
 - Fix row: D-C118 [L] (field-scoped receivers: `emit` only touches `events`), GE.2 (shared
   single-threaded queue, `Cell` / checked `RefCell`-like).
+- Planned shared-queue shape (R5 `Shared` + `ArrayList`; X16, D-C215; not built): each system holds a
+  clone of one queue and pushes by take / set, no flag:
+
+  ```crux
+  let events: Shared<Cell<ArrayList<Event>>> = Shared.new(Cell.new(ArrayList<Event>.create(alloc)));
+  fn emit(q: &Shared<Cell<ArrayList<Event>>>, e: Event) {
+      var list = q.take();          // R5 `take`; until then `q.replace(ArrayList<Event>.create(alloc))`
+      list.push(e);
+      q.set(move list);
+  }
+  ```
+
+  Sound (no reference into the cell), but an `emit` nested between `take` and `set` pushes to the empty
+  stand-in and is lost at `set`: a logic bug, not UB. GE.2 field-scoped receivers stay the zero-cost fix here.
 
 natural-fails: E0202
 
