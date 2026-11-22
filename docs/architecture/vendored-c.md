@@ -99,6 +99,8 @@ Choice per library still confirmed in its std module design doc (std-standards: 
    Still open (D-C40 deferred): data sections, `.llvm_addrsig`, reachable-only std emission.
 7. **Targets + reproducibility.** x86_64 windows-msvc + linux-gnu (aarch64 when the target lands); every
    archive built twice -> byte-identical. Check: hash compare ctest, G4 leg.
+   Done (`c-vendor-7`, D-C41): ctest `vendor-repro` (zlib-ng archives + cruxc exes, Notes `- step 7`).
+   Open: repro legs for aws-lc (asm) / curl / nghttp2 / c-ares, Windows debug across paths, aarch64.
 8. **Supply chain.** `vendor_c.py update <lib> <tag>` (rewrites MANIFEST, regenerates prefix list),
    CVE / update policy section in `std-standards.md`, upstream suites in CI. Check: update dry run on
    zlib-ng changes only MANIFEST + prefix list.
@@ -306,6 +308,17 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   compile time is left, which is a P2 frontend item). Alt: emit per-fn
   sections in the sink / lowering text (sink-check visible), or a C++ shim for TargetOptions.
   User review.
+- D-C41 (step 7): "reproducible" = two cold builds (fresh out dir / cache root) give the same bytes
+  when only the absolute parent directory differs: vendored archive + installed headers + notice,
+  and cruxc release / O0 exes + THIRD_PARTY_NOTICES (both OSes), Linux `--debug=full` too. Windows
+  `--debug=full` is held to a cold rebuild at the same paths (exe + PDB): the PDB records absolute
+  object / staged / natvis paths and /Brepro hashes the PDB into the exe's GUID, so a different
+  cache root or output dir changes 20 exe bytes. Out of scope here (verifier note on D507): no
+  lld-link option remaps those paths; relative object paths from a fixed cwd or a PDB path rewrite
+  would be needed. The ctest covers zlib-ng only (fast, ~2 MB fetch); the other libraries build
+  with the same flags (`-ffile-prefix-map`, `llvm-ar rcsD`, `-mno-incremental-linker-compatible`,
+  NASM `--reproducible`) but their repro legs are debt (aws-lc ~150 MB fetch, minutes per build).
+  Alt: hold Windows debug to the cross-path bar (needs the path rewrite first). User review.
 
 ## Notes
 
@@ -480,3 +493,15 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   sections: exactly the reachable set {validate, step, fail, continuation, used_helper,
   multi$main, main} + panic runtime (O0 bounds checks), exe 153600 B. GC per section was enough,
   so no reachable-only emission seam (compile time only, debt).
+- step 7 (`c-vendor-7`, D-C41). First: G4 editor-manifests failed in the WSL gate mirror (no .git
+  for `check_zed_grammar_pin.py`'s `git show <rev>:...`); `wsl_mirror.py --git-dir` now writes
+  `<mirror>/.crux-git-dir` (the worktree's git dir as /mnt/c path, from gates.ps1 Invoke-Mirror,
+  also used by phase_end.ps1 via -MirrorOnly) and the check runs `git --git-dir` from it when the
+  tree has no .git; stale rev stays red in a .git-less copy (test). Reproducibility needed no
+  flag change: the build already had `-ffile-prefix-map=<src>=/crux-vendor/<lib>-<ver>`, `llvm-ar
+  rcsD`, `-mno-incremental-linker-compatible` (COFF timestamp), NASM `--reproducible`, sorted
+  sources + member order, and cruxc links with /Brepro + fixed staged names (D507). Measured
+  (ctest `vendor-repro`, parents `a/` vs `b/nested/`): zlib-ng 6 output files identical on
+  Windows + Linux; cruxc exes identical release / O0 on both, debug on Linux; Windows debug exe
+  differs by 20 bytes across paths (PDB GUID + timestamp hashed from a PDB holding absolute
+  paths), identical exe + PDB on a cold same-path rebuild (D-C41).

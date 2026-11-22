@@ -580,6 +580,11 @@ if(BUILD_TESTING)
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-vendor-clash" "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache")
   set_tests_properties(vendor-clash PROPERTIES LABELS "vendor;network" TIMEOUT 600
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
+  # Reproducibility (vendored-c.md step 7, D-C41): two cold zlib-ng builds + cruxc links -> same bytes.
+  add_test(NAME vendor-repro COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/vendor/test_vendor_repro.py"
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-vendor-repro" "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache")
+  set_tests_properties(vendor-repro PROPERTIES LABELS "vendor;network" TIMEOUT 900
+    ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   # AWS-LC (vendored-c.md step 4): libcrypto build + symbol check + C smoke + OpenSSL-named host stub clash.
   add_test(NAME vendor-aws-lc-check COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/vendor_c.py"
     --check aws-lc --cache "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache")
