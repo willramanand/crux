@@ -605,29 +605,44 @@ std::optional<GenericHit> generic_at(const Analysis& analysis, size_t offset) {
     }
     return std::nullopt;
 }
-// The bound interface of `param` (this module) declaring associated type `name`, and that
-// `type Name;` declaration; {nullptr, nullptr} = no bound declares it.
-std::pair<const Interface*, const AssociatedType*>
-bound_declaring(const Module& module, const GenericParam& param, std::string_view name) {
-    for (const auto& interface : module.interfaces) {
-        if (std::ranges::find(param.bounds, interface.name) == param.bounds.end()) {
-            continue;
-        }
-        for (const auto& type : interface.types) {
-            if (type.name == name) {
-                return {&interface, &type};
+// The bound interface of `param` declaring associated type `name`, that `type Name;`
+// declaration and the file declaring it; interface null = no bound declares it. This module
+// first (bare `Show`), then imported units (`shapes::Show`) (c-static-assert-ed; was units[0]
+// only).
+struct BoundHit {
+    const Interface* interface = nullptr;
+    const AssociatedType* type = nullptr;
+    std::string file;
+};
+BoundHit bound_declaring(const Program& program, const GenericParam& param, std::string_view name) {
+    for (const auto& unit : program.units) {
+        // The parser stores `src::Source` as `src.Source`; a bare bound names this module's.
+        const bool here = unit.get() == program.units[0].get();
+        const auto bound_named = [&](const std::string& interface) {
+            return std::ranges::any_of(param.bounds, [&](const std::string& bound) {
+                return here ? bound == interface : bound == unit->module.name + "." + interface;
+            });
+        };
+        for (const auto& interface : unit->module.interfaces) {
+            if (!bound_named(interface.name)) {
+                continue;
+            }
+            for (const auto& type : interface.types) {
+                if (type.name == name) {
+                    return {&interface, &type, unit->source->path};
+                }
             }
         }
     }
-    return {nullptr, nullptr};
+    return {};
 }
 // `T.Name` hover (c-fmt-generics2): the projection, the bound interface declaring `Name` and,
 // per impl of it in this module, the type the checker resolved `Name` to. A name no bound
 // declares (a typo `T.Itme`, a method) says so instead (c-generic-methods).
-std::string projection_hover(const Module& module, const GenericParam& param,
+std::string projection_hover(const Program& program, const GenericParam& param,
                              std::string_view owner, const std::string& name) {
     const std::string code = "```crux\n" + param.name + "." + name + "\n```\n\n";
-    const auto bound = bound_declaring(module, param, name).first;
+    const auto bound = bound_declaring(program, param, name).interface;
     if (!bound) {
         return code + "Unknown associated type `" + name + "`: no bound of type parameter `" +
                param.name + "` of `" + std::string(owner) + "` declares it" +
@@ -637,15 +652,20 @@ std::string projection_hover(const Module& module, const GenericParam& param,
                        "` of `" + std::string(owner) + "`, declared by bound `" + bound->name +
                        "`.";
     std::string instances;
-    for (const auto& implementation : module.implementations) {
-        if (display_type(implementation.interface_type) != bound->name) {
-            continue;
-        }
-        for (const auto& type : implementation.types) {
-            const auto& resolved = type.resolved ? type.resolved : type.type;
-            if (type.name == name && resolved) {
-                instances += "\n- `" + display_type(implementation.target) + "`: `" +
-                             display_type(*resolved) + "`";
+    for (const auto& unit : program.units) {
+        for (const auto& implementation : unit->module.implementations) {
+            const auto interface = display_type(implementation.interface_type);
+            const auto colon = interface.rfind("::");
+            if ((colon == std::string::npos ? interface : interface.substr(colon + 2)) !=
+                bound->name) {
+                continue;
+            }
+            for (const auto& type : implementation.types) {
+                const auto& resolved = type.resolved ? type.resolved : type.type;
+                if (type.name == name && resolved) {
+                    instances += "\n- `" + display_type(implementation.target) + "`: `" +
+                                 display_type(*resolved) + "`";
+                }
             }
         }
     }
@@ -667,9 +687,8 @@ std::optional<std::pair<Span, std::string>> Server::generic_site(Analysis& analy
         const auto& source = analysis.source->text;
         const auto name =
             source.substr(hit->projection->start, hit->projection->end - hit->projection->start);
-        return std::make_pair(*hit->projection,
-                              projection_hover(analysis.program->units[0]->module, param,
-                                               site.owner, std::string(name)));
+        return std::make_pair(*hit->projection, projection_hover(*analysis.program, param,
+                                                                 site.owner, std::string(name)));
     }
     {
         std::string code;
@@ -730,7 +749,9 @@ std::optional<std::string> method_instance_note(const Analysis& analysis,
     if (!line.starts_with("fn ")) {
         return std::nullopt;
     }
-    const auto name = line.substr(3, line.find('(') - 3);
+    // `fn Pair.map<U>(..)` -> `Pair.map` (the method's own generic list is no part of the name).
+    auto name = line.substr(3, line.find('(') - 3);
+    name = name.substr(0, name.find('<'));
     const Function* method = nullptr;
     for (const auto& unit : analysis.program->units) {
         if (unit->source->path != found.target) {
@@ -949,13 +970,12 @@ Json Server::definition(Document& document, const Json& params) {
                 const auto& text = analysis->source->text;
                 const auto name = std::string_view(text).substr(
                     hit->projection->start, hit->projection->end - hit->projection->start);
-                const auto* type =
-                    bound_declaring(analysis->program->units[0]->module, *hit->site.param, name)
-                        .second;
-                if (!type) {
+                const auto bound = bound_declaring(*analysis->program, *hit->site.param, name);
+                if (!bound.type) {
                     return {};
                 }
-                where.bytes = type->span;
+                where.file = bound.file;
+                where.bytes = bound.type->span;
             }
             return location(*analysis, where);
         }

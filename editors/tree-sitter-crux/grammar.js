@@ -81,6 +81,10 @@ module.exports = grammar({
     // `&raw;` / `&raw.f` / `&raw - 1` borrow a name `raw`; `&raw x` / `&raw *p` / `&raw(x)` take a raw
     // address (D595): GLR keeps both, dynamic precedence picks (raw_address_expression).
     [$._scrutinee, $.raw_address_expression],
+    // `raw {` = a name `raw` then a block / match arms, or an initializer of a type `raw`
+    // (`&raw { a: 1 }`): GLR keeps both, the scrutinee drops the initializer.
+    [$._scrutinee, $.struct_expression],
+    [$._scrutinee, $.struct_expression, $.raw_address_expression],
   ],
 
   rules: {
@@ -142,6 +146,21 @@ module.exports = grammar({
       $.impl_declaration,
       $.distinct_declaration,
       $.type_alias_declaration,
+      $.static_assertion,
+    ),
+
+    // `static_assert(memory::size_of<H>() == 8, "msg");` (H2.3a, spec section 5): a module item
+    // (annotations allowed: `@target::os(..)`) or a block statement; `static_assert` is a keyword.
+    static_assertion: $ => seq(
+      optional($.annotations),
+      'static_assert',
+      '(',
+      field('condition', $._expression),
+      ',',
+      field('message', choice($.string_literal, $.raw_string_literal)),
+      optional(','),
+      ')',
+      ';',
     ),
 
     visibility_modifier: _ => 'pub',
@@ -449,6 +468,7 @@ module.exports = grammar({
       $.tasks_block,
       $.block,
       $.empty_statement,
+      $.static_assertion,
     ),
 
     _binding: $ => seq(
@@ -619,11 +639,13 @@ module.exports = grammar({
         field('body', $.initializer_list),
       )),
       // `&raw { a: 1 }` = a borrow of the initializer of a type `raw` (compiler
-      // raw_address_follows: `{` is no raw operand): +1 beats the raw reading's -1.
-      prec(PREC.postfix + 1, seq(
+      // raw_address_follows: `{` is no raw operand): +1 beats the raw reading's -1. Static
+      // precedence = the name reading's (PREC.unary) so `match raw {` / `if let a = raw {`
+      // keep the scrutinee name (no `{` initializer there) instead of a shift to an ERROR.
+      prec.dynamic(1, prec(PREC.unary, seq(
         field('type', alias($.raw_specifier, $.identifier)),
         field('body', $.initializer_list),
-      )),
+      ))),
     ),
 
     // `.quit`, `.invalid` in `err(.invalid)`.

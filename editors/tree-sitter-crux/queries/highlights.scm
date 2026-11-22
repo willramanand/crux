@@ -226,6 +226,7 @@
   "discard"
   "from"
   "for"
+  "static_assert"
 ] @keyword
 
 (visibility_modifier) @keyword.modifier

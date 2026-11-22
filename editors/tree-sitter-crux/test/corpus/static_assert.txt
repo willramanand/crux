@@ -1,0 +1,208 @@
+================================================================================
+Static assert items and statements
+================================================================================
+
+import std::memory;
+static_assert(memory::size_of<Header>() == 8, "Header is the on-disk layout");
+@target::os("windows")
+static_assert(memory::align_of<u64>() == 8, "align");
+fn f() {
+    static_assert(size_of<u32*>() == 8, "ptr");
+    let n = memory::size_of<Pair<u8, u64>>();
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (import_declaration
+    (module_path
+      (identifier)
+      (identifier)))
+  (static_assertion
+    (binary_expression
+      (call_expression
+        (generic_expression
+          (scoped_identifier
+            (identifier)
+            (identifier))
+          (type_arguments
+            (type_identifier)))
+        (arguments))
+      (integer_literal))
+    (string_literal
+      (string_content)))
+  (static_assertion
+    (annotations
+      (annotation
+        (annotation_path
+          (identifier)
+          (identifier))
+        (arguments
+          (string_literal
+            (string_content)))))
+    (binary_expression
+      (call_expression
+        (generic_expression
+          (scoped_identifier
+            (identifier)
+            (identifier))
+          (type_arguments
+            (type_identifier)))
+        (arguments))
+      (integer_literal))
+    (string_literal
+      (string_content)))
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (block
+      (static_assertion
+        (binary_expression
+          (call_expression
+            (generic_expression
+              (identifier)
+              (type_arguments
+                (pointer_type
+                  (type_identifier))))
+            (arguments))
+          (integer_literal))
+        (string_literal
+          (string_content)))
+      (let_declaration
+        (identifier)
+        (call_expression
+          (generic_expression
+            (scoped_identifier
+              (identifier)
+              (identifier))
+            (type_arguments
+              (generic_type
+                (type_identifier)
+                (type_arguments
+                  (type_identifier)
+                  (type_identifier)))))
+          (arguments))))))
+
+================================================================================
+Raw as a scrutinee or condition name
+================================================================================
+
+fn f(raw: bool) {
+    match raw {
+        true => g(),
+        _ => h(),
+    }
+    if let a = raw {
+        g();
+    }
+    if (raw) {
+        g();
+    }
+    while (raw) {
+        g();
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (block
+      (expression_statement
+        (match_expression
+          (identifier)
+          (match_block
+            (match_arm
+              (boolean_literal)
+              (call_expression
+                (identifier)
+                (arguments)))
+            (match_arm
+              (wildcard_pattern)
+              (call_expression
+                (identifier)
+                (arguments))))))
+      (if_statement
+        (let_condition
+          (identifier)
+          (identifier))
+        (block
+          (expression_statement
+            (call_expression
+              (identifier)
+              (arguments)))))
+      (if_statement
+        (condition
+          (identifier))
+        (block
+          (expression_statement
+            (call_expression
+              (identifier)
+              (arguments)))))
+      (while_statement
+        (condition
+          (identifier))
+        (block
+          (expression_statement
+            (call_expression
+              (identifier)
+              (arguments))))))))
+
+================================================================================
+Impl on a generic type with implicit params
+================================================================================
+
+struct Deep<T: Score> {
+    inner: T;
+}
+impl Score for Deep {
+    fn score(self: &Deep<T>): i32 {
+        return self.inner.score() * 2;
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (type_bounds
+          (type_identifier))))
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (type_identifier))))
+  (impl_declaration
+    (type_identifier)
+    (type_identifier)
+    (declaration_list
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (reference_type
+              (generic_type
+                (type_identifier)
+                (type_arguments
+                  (type_identifier))))))
+        (type_identifier)
+        (block
+          (return_statement
+            (binary_expression
+              (call_expression
+                (member_expression
+                  (member_expression
+                    (identifier)
+                    (field_identifier))
+                  (field_identifier))
+                (arguments))
+              (integer_literal))))))))
