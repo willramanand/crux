@@ -1,0 +1,27 @@
+// SYNTAX TEST "source.crux" "static_assert, layout queries, offset_of field paths (H2.3a, c-static-assert-ed2)"
+static_assert(memory::size_of<Header>() == 8, "Header");
+// <------------- keyword.other.crux
+//            ^^^^^^ entity.name.namespace.crux
+//                    ^^^^^^^ support.function.builtin.crux
+//                            ^^^^^^ entity.name.type.crux
+//                                            ^^^^^^^^ string.quoted.double.crux
+fn f() {
+    static_assert(memory::align_of<u64>() == 8, "a");
+//  ^^^^^^^^^^^^^ keyword.other.crux
+//                        ^^^^^^^^ support.function.builtin.crux
+//                                 ^^^ storage.type.primitive.crux
+    let n = memory::offset_of<Q>(.s.b);
+//                  ^^^^^^^^^ support.function.builtin.crux
+//                            ^ entity.name.type.crux
+//                               ^ punctuation.accessor.crux
+//                                ^ variable.other.property.crux
+//                                  ^ variable.other.property.crux
+    let m = memory::offset_of<P<u16>>(.v);
+//                            ^ entity.name.type.crux
+//                              ^^^ storage.type.primitive.crux
+//                                     ^ variable.other.property.crux
+    let j = make<T>(.Red);
+//                   ^^^ variable.other.enummember.crux
+    let s = size_of(3);
+//          ^^^^^^^ entity.name.function.call.crux
+}
