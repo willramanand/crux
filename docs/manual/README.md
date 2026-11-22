@@ -24,6 +24,7 @@ Static site: `python scripts/build_manual.py` (output `build/manual-site/`, offl
 | 12 | [Targets and `@target`](12-targets.md) | written |
 | 13 | [Reading diagnostics](13-diagnostics.md) (error code index) | written |
 | 14 | [Unsafe and raw memory](14-unsafe-raw-memory.md) | written |
+| 15 | [Interior mutability: `InteriorMut`, `Cell`](15-interior-mutability.md) | written |
 
 ## Authoring rules (short)
 

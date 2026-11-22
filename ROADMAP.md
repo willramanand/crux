@@ -789,7 +789,8 @@ Lane C (tooling):
 - [ ] H4.0 [O] Memory-model gate doc (spec §12 Memory model gate): C11 / C++20 model via LLVM, orderings, mixed-size,
       C `_Atomic` interop, ISR / signal use, lock-free table per profile, litmus plan
 - [ ] H4.1 [O] `InteriorMut<T>`, `Share` / `Transfer` inference + `unsafe impl` (E0863); no `readonly` / `noalias`
-      through InteriorMut. Check: IR scan test; rejection tests
+      through InteriorMut. Check: IR scan test; rejection tests. InteriorMut core landed in GE.1b (trait +
+      param gating + IR scan); H4.1 keeps Share / Transfer + Cell-not-Share rejection test
 - [ ] H4.2 [O] `Atomic<T>` ops + `_explicit` orders + `fence` / `compiler_fence`, E0860 / E0861. Check: IR per
       op x order; x86-64 + aarch64 asm spot checks (`lock`, `ldar` / `stlr`); C `_Atomic` twin
 - [ ] H4.3 [O] `static` items (spec §4): const init, Share check (E0862), `@layout::align`, per-CGU emission.
@@ -1062,7 +1063,10 @@ user review.
       inference. Check adds: double_buffer + pairwise_collision natural.cx flip to pass
       Slice a done `ge-1a-split`: `memory::swap<T>`, `slice::swap<T: Copy>(view, i, j)`, double_buffer natural
       (D-C123; game-ergonomics.md `## Implementation notes (GE.1a)`). Slice a2 BLOCKED (D-C124): `get_two_mut` /
-      `split_at_mut` / pair + chunk iteration need `ref struct` (R4b b6-b7) + compiler-known disjoint view split
+      `split_at_mut` / pair + chunk iteration need `ref struct` (R4b b6-b7) + compiler-known disjoint view split.
+      Slice b done (`ge-1b-cell`): `InteriorMut<T>` (std::memory, `interior` trait, no noalias / readonly on
+      by-value params holding it, IR scan) + `std::cell::Cell<T>` (new / get Copy / set / replace / swap /
+      into_inner; `take` -> R5) + manual ch 15; D-C125-D-C127 (game-ergonomics.md `## Implementation notes (GE.1b)`)
 - [ ] GE.2 [L] Field-scoped method receivers (D-C118, user 2026-11-22, revised same day to one rule): callers in the
       method's own module see the fields `self` borrows inferred from the body (pub or not, no syntax); callers in
       other modules see only the signature: `self: &mut World` = whole value, or an optional written view

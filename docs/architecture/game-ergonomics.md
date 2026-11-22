@@ -156,6 +156,12 @@ on the same shape; 1 where Crux is looser (asset_cache).
   fields are disjoint today). `get_two_mut(i, j)` is then std on top of (2). Error model then:
   panic on i == j / out of range (spec section 8 programmer error) plus an optional-returning
   `try_get_two_mut`; std has no message-carrying panic call yet, so i == j needs one too.
+- D-C125 `Cell.set` accepts any `T` (drops the old value, = Rust); only `get` needs Copy. D-C215
+  said get / set for Copy; set for non-Copy is sound and saves a `replace` + discard.
+- D-C126 `InteriorMut.get_ptr(&self)` is a safe fn returning `T*` (= Rust `UnsafeCell::get`);
+  deref is already `unsafe`, so an `unsafe fn` would add friction, not safety.
+- D-C127 `Cell<T>` is Copy when `T` is (plain struct rule; Rust's Cell is only Clone). A copy
+  is a read under shared borrows on one thread, so sound; revisit if H4.1 `Share` wants it.
 
 ## Implementation notes (GE.0)
 
@@ -183,3 +189,21 @@ on the same shape; 1 where Crux is looser (asset_cache).
 - Not landed (slice 2, D-C124): `get_two_mut`, `split_at_mut`, pair / chunk iteration ->
   pairwise_collision stays E0202. ASan run skipped (no new raw-pointer arithmetic: swap reads /
   writes two valid `&mut` targets).
+
+## Implementation notes (GE.1b)
+
+- `InteriorMut<T>` = `pub struct` in `stdlib/std/memory.cx`, compiler-known by name (like `Uninit`):
+  `TypeTraits::interior_root` on its instances, `interior` settled with copyable / cleanup / results
+  (struct + enum fixpoint in `traits()`, `settle_traits` for instances); query
+  `Type::contains_interior_mut()` (skips references / raw pointers).
+- Lowering: only Indirect by-value parameters carried `noalias readonly captures(none)`
+  (`src/lowering/abi.cpp` begin_function); a type holding InteriorMut now gets none. `&` params
+  were already bare `ptr`; no `!invariant.load` is emitted anywhere. Generic instances checked by hand.
+- `Cell<T>` = `stdlib/std/cell.cx`; `Cell.get` Copy check in the checker call path next to the
+  `Uninit.write` Linear check (E0102). `into_inner` = read + `forget` (field move out of a generic
+  `self` is E9000 in lowering, debt). std::memory bodies may name their operations unqualified.
+- Tests: `test_cell` (O0 + O2 run, aliasing two `&Cell`, non-Copy payloads, IR scan incl. nested
+  + plain twin), `test_cell_rejections` (non-Copy get both forms, `&mut` exclusive E0202, private
+  E0111, raw deref E0830). Manual chapter 15 (decision table). Corpus not rescored: event_queue /
+  asset_cache hold non-Copy lists behind `&` (RefCell-like / `Shared<Cell<..>>`, GE.2 / R5); Cell
+  alone does not make them natural; GE.4 rescores.

@@ -985,3 +985,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] interop | H3.1b2: `T*?` refused in `c struct` (16-byte `{flag, ptr}` layout, D699); null-niche optional raw pointer then allow + twin | src/checker.cpp c_compatible | R6a
 - [ ] fmt | H3.1b2: cx formatter / tree-sitter / VS Code / LSP know no `c struct` (C++ accepts it) -> grammar + round-trip | stdlib fmt, editors/ | lane C H3.5
 - [ ] layout | H3.1b: E0843 only at `new`; other heap paths (std containers, R5 allocator API) must pass alignment | src/checker.cpp Expr::New | R5
+- [ ] interior | GE.1b: Cell / InteriorMut not-Share is doc-only (no Share check before H4.1); add a rejection test (send to thread / static) with H4.1 | stdlib/std/cell.cx | H4.1
+- [ ] interior | GE.1b: `Cell.take` waits for an empty-value interface (Default-like); add with it | stdlib/std/cell.cx | R5
+- [ ] interior | GE.1b: by-value field move out of a generic `self` (`move self.value`) is E9000 "partial move has no drop flag" in lowering; InteriorMut / Cell into_inner use read + forget instead | src/lowering (drop flags) | HX
+- [ ] interior | GE.1b: shared constant borrows lower to immutable globals; a `const` holding an InteriorMut would be written through `&` (no const can build one today: private fields, no const fn) -> refuse or emit mutable when const fn lands | src/lowering constants | H4.3
+- [ ] interior | GE.1b: IR scan covers by-value params only (refs already bare); no exploit test showing O2 miscompile on old code (feature, FAST MODE) | tests/test_compiler.py test_cell | HX

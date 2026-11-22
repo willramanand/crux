@@ -748,6 +748,15 @@ Rules:
 6. `std::memory::InteriorMut<T>` is the only way to mutate through `&`. `Atomic<T>` and later `Cell`/`Mutex`
    build on it. A parameter or reference whose type contains it never gets `readonly` or `noalias` (this extends
    the `docs/IMPLEMENTATION.md` readonly / noalias lowering). [T8]
+   - Core (GE.1b): `InteriorMut.new(v)`, `into_inner()`, and `get_ptr(self: &Self): T*`. Getting the
+     pointer is safe; reading or writing through it is `unsafe` (section 15), and the caller keeps no
+     other live `&` / `&mut` into the contents across the access. "Contains" is structural: fields,
+     enum payloads, array / optional / result elements and generic arguments; a reference or raw
+     pointer to it does not count. `InteriorMut` is not `Share` (rule 7).
+   - `std::cell::Cell<T>` is built only on it, with no runtime flag (D-C215): `new`, `get` (Copy `T`,
+     E0102 otherwise), `set` (drops the old value), `replace(v): T`, `swap(other: &Cell<T>)`,
+     `into_inner`. It never yields a reference to its contents. `take` waits for an empty-value
+     interface.
 7. `Share` and `Transfer` (Shared safety model "share-safe" / "transfer-safe") are compiler-inferred structural properties
    published in interfaces.
    - Types containing raw pointers or `InteriorMut` have neither, unless they declare
