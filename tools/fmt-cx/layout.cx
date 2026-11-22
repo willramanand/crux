@@ -769,6 +769,10 @@ pub fn parse(src: Slice<u8>, p: &mut Layout) {
                 identifier(src, p);
             }
             need(src, p, ";".bytes());
+        } else if (at(src, p, "static_assert".bytes())) {
+            // H2.3a: a module-level `static_assert(c, "m");` parses as the call the statement is.
+            expression(src, p, 1, true, false);
+            need(src, p, ";".bytes());
         } else {
             eat(src, p, "pub".bytes());
             declaration(src, p);

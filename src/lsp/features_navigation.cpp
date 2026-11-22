@@ -614,23 +614,49 @@ struct BoundHit {
     const AssociatedType* type = nullptr;
     std::string file;
 };
+// The interface a bound / impl path names from `unit`, as the checker resolves it
+// (exact_module): the parser stores `a::b::Show` as `a.b.Show`; the prefix is this module's
+// logical name, an import alias or an import path; a bare name = this module's
+// (c-static-assert-ed2: was a `module.name + "." + name` compare, nested modules missed).
+std::pair<const Interface*, const Unit*> interface_named(const Program& program, const Unit& unit,
+                                                         const std::string& path) {
+    const Unit* home = &unit;
+    std::string name = path;
+    if (const auto dot = path.rfind('.'); dot != std::string::npos) {
+        const auto prefix = path.substr(0, dot);
+        name = path.substr(dot + 1);
+        auto logical = unit.module.name;
+        if (!unit.package_id.empty() && logical.size() > unit.package_id.size()) {
+            logical.erase(0, unit.package_id.size() + 1);
+        }
+        home = nullptr;
+        if (prefix == logical) {
+            home = &unit;
+        } else if (const auto found = unit.imports.find(prefix); found != unit.imports.end()) {
+            home = program.units[found->second].get();
+        } else if (const auto at = unit.import_paths.find(prefix); at != unit.import_paths.end()) {
+            home = program.units[at->second].get();
+        }
+        if (!home) {
+            return {nullptr, nullptr};
+        }
+    }
+    for (const auto& interface : home->module.interfaces) {
+        if (interface.name == name) {
+            return {&interface, home};
+        }
+    }
+    return {nullptr, nullptr};
+}
 BoundHit bound_declaring(const Program& program, const GenericParam& param, std::string_view name) {
-    for (const auto& unit : program.units) {
-        // The parser stores `src::Source` as `src.Source`; a bare bound names this module's.
-        const bool here = unit.get() == program.units[0].get();
-        const auto bound_named = [&](const std::string& interface) {
-            return std::ranges::any_of(param.bounds, [&](const std::string& bound) {
-                return here ? bound == interface : bound == unit->module.name + "." + interface;
-            });
-        };
-        for (const auto& interface : unit->module.interfaces) {
-            if (!bound_named(interface.name)) {
-                continue;
-            }
-            for (const auto& type : interface.types) {
-                if (type.name == name) {
-                    return {&interface, &type, unit->source->path};
-                }
+    for (const auto& bound : param.bounds) {
+        const auto [interface, home] = interface_named(program, *program.units[0], bound);
+        if (!interface) {
+            continue;
+        }
+        for (const auto& type : interface->types) {
+            if (type.name == name) {
+                return {interface, &type, home->source->path};
             }
         }
     }
@@ -654,10 +680,9 @@ std::string projection_hover(const Program& program, const GenericParam& param,
     std::string instances;
     for (const auto& unit : program.units) {
         for (const auto& implementation : unit->module.implementations) {
-            const auto interface = display_type(implementation.interface_type);
-            const auto colon = interface.rfind("::");
-            if ((colon == std::string::npos ? interface : interface.substr(colon + 2)) !=
-                bound->name) {
+            // Same interface, not just the same last name (c-static-assert-ed review nit).
+            if (interface_named(program, *unit, implementation.interface_type.name).first !=
+                bound) {
                 continue;
             }
             for (const auto& type : implementation.types) {

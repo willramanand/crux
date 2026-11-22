@@ -403,3 +403,21 @@ Verification: test_lsp `test_hints_last_good_per_declaration` (break fn A's body
   size_of / align_of (folded value per target), static_assert (condition value), document symbols for
   static_assert items, go-to-def from a bound call on a generic type via `impl I` -> impl method, "At this
   call" for more receiver forms; fmt-cx + C++ formatter fixtures (static_assert item / statement, generic impls).
+
+### c-static-assert-ed2 (slice 2a: review nits, offset_of grammar, VS Code scopes, fmt-cx)
+- Nits: LSP `interface_named` resolves a bound / impl path like the checker's exact_module (own logical
+  name, import alias, import path); `bound_declaring` uses it (alias of nested module `geo::Show`), "Per
+  impl" compares interface identity (same-named `Show` elsewhere no longer listed). Test
+  `test_projection_bound_nested_module_and_interface_identity` (fails on old: other module's impl listed).
+- Tree-sitter (Zed `rev` re-pinned next commit; merge with merge commit): `offset_of<T>(.a.b)` operand =
+  `field_path` node (`offset_of` contextual keyword after `::`, GLR conflict keeps `a::offset_of(3)` a
+  call); static_assertion = exactly 2 operands, `string_literal` message. Corpus `static_assert.txt`.
+- VS Code: `static_assert` keyword.other; `size_of` / `align_of` / `offset_of` before `<` =
+  support.function.builtin; offset_of operand `.s.b` = property accesses (was enum members). Scope test
+  `static_assert.cx`; generics.cx size_of expectation moved to the builtin scope.
+- fmt-cx: module-level static_assert parsed (was refused); fixtures `static-assert-offset-of`,
+  `generic-impl-bound` byte-equal with C++ (annotated static_assert item differs -> debt row).
+- Left (slice 2b): LSP hover on size_of / align_of / offset_of (folded value per target) + static_assert
+  (condition value), static_assert document symbols, go-to-def on offset_of path fields (checker
+  index_member), go-to-def via `impl I` on generic types, more "At this call" receivers; annotated
+  static_assert formatting (C++ + fmt-cx).

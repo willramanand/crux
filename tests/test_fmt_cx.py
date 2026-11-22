@@ -347,6 +347,15 @@ LAYOUT_SNIPPETS = {
                              b"    let t = Twin<u8> { a: 1, b: 2 }; let o = Opt<u8>.some { v: 1 }; let n = Opt<u8>.none;\n"
                              b"    let s = p.swap();\n}\n"),
     "raw-address-amp-brace": b"module m;\nfn f() {\n    let q = &raw &x; let p = &raw { a: 1 };\n}\n",
+    # c-static-assert-ed2: static_assert item / statement, offset_of field paths (H2.3a), impls
+    # on generic types (c5 slice 4).
+    "static-assert-offset-of": (b"module m;\nimport std::memory;\nstruct S { a: u8; b: u32; }\nstruct Q { s: S; }\n"
+                                b"static_assert(memory::size_of<S>() == 8, \"S\");\n"
+                                b"static_assert(memory::offset_of<Q>(.s.b) == 4,   \"b\");\n"
+                                b"fn f() {\n    static_assert(memory::align_of<u64>()==8, \"a\"); let n = memory::offset_of<Q>( .s );\n}\n"),
+    "generic-impl-bound": (b"module m;\ninterface Show { fn show(self: &Self): i32; }\n"
+                           b"struct Box<T> { v: T; }\nimpl Show for Box { fn show(self: &Self): i32 { return 1; } }\n"
+                           b"fn f() { let b = Box<u8> { v: 1 }; let n = b.show(); }\n"),
 }
 
 # Layout-only load cases (over `writer::max_items`, so not rendered): 5000 D560 `<` scans in one

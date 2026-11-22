@@ -206,3 +206,105 @@ impl Score for Deep {
                   (field_identifier))
                 (arguments))
               (integer_literal))))))))
+
+================================================================================
+Offset of a field path
+================================================================================
+
+static_assert(memory::offset_of<Q>(.s.b) == 40, "q");
+fn f() {
+    let n = memory::offset_of<P<u16>>(.v);
+    let j = make<T>(.Red);
+    let k = a::offset_of;
+    let i = a::offset_of(3) + offset_of(1);
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (static_assertion
+    (binary_expression
+      (call_expression
+        (generic_expression
+          (scoped_identifier
+            (identifier)
+            (identifier))
+          (type_arguments
+            (type_identifier)))
+        (arguments
+          (field_path
+            (field_identifier)
+            (field_identifier))))
+      (integer_literal))
+    (string_literal
+      (string_content)))
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (block
+      (let_declaration
+        (identifier)
+        (call_expression
+          (generic_expression
+            (scoped_identifier
+              (identifier)
+              (identifier))
+            (type_arguments
+              (generic_type
+                (type_identifier)
+                (type_arguments
+                  (type_identifier)))))
+          (arguments
+            (field_path
+              (field_identifier)))))
+      (let_declaration
+        (identifier)
+        (call_expression
+          (generic_expression
+            (identifier)
+            (type_arguments
+              (type_identifier)))
+          (arguments
+            (variant_expression
+              (identifier)))))
+      (let_declaration
+        (identifier)
+        (scoped_identifier
+          (identifier)
+          (identifier)))
+      (let_declaration
+        (identifier)
+        (binary_expression
+          (call_expression
+            (scoped_identifier
+              (identifier)
+              (identifier))
+            (arguments
+              (integer_literal)))
+          (call_expression
+            (identifier)
+            (arguments
+              (integer_literal))))))))
+
+================================================================================
+Static assert takes a Text message and exactly two operands
+================================================================================
+
+static_assert(true, r"raw");
+static_assert(true, "m",);
+
+--------------------------------------------------------------------------------
+
+
+
+(source_file
+  (ERROR
+    (call_expression
+      (boolean_literal)
+      (ERROR
+        (identifier)
+        (raw_specifier))
+      (arguments
+        (boolean_literal)
+        (string_literal
+          (string_content))))))

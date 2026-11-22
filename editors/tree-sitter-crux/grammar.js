@@ -68,6 +68,8 @@ module.exports = grammar({
   supertypes: $ => [$._declaration, $._statement, $._expression, $._type, $._pattern],
 
   conflicts: $ => [
+    // `m::offset_of<T>(` = a field-path call or a plain generic call (`(1)`); the operand decides.
+    [$.scoped_identifier, $._offset_of_scoped],
     // `{}` at statement start or after `=>` is a block; elsewhere an initializer.
     [$.block, $.initializer_list],
     // `match x {` / `if let v = x {`: the scrutinee never takes a named initializer.
@@ -157,8 +159,9 @@ module.exports = grammar({
       '(',
       field('condition', $._expression),
       ',',
-      field('message', choice($.string_literal, $.raw_string_literal)),
-      optional(','),
+      // Exactly two operands, the message a plain Text literal (the checker's rule; no raw
+      // string, no trailing comma: c-static-assert-ed review nit).
+      field('message', $.string_literal),
       ')',
       ';',
     ),
@@ -592,7 +595,8 @@ module.exports = grammar({
     scoped_identifier: $ => seq(
       field('path', choice($.identifier, $.scoped_identifier)),
       '::',
-      field('name', $.identifier),
+      // `a::offset_of` stays a plain path where no field-path call follows.
+      field('name', choice($.identifier, alias('offset_of', $.identifier))),
     ),
 
     // `size_of<i32>()`, `mem::swap<T>(a, b)`, `Pair<u8, i32> { .. }` (D560: the compiler reads
@@ -664,10 +668,33 @@ module.exports = grammar({
       field('body', $.initializer_list),
     ),
 
-    call_expression: $ => prec(PREC.postfix, seq(
-      field('function', choice($._expression, $.generic_expression)),
-      field('arguments', $.arguments),
+    call_expression: $ => prec(PREC.postfix, choice(
+      seq(
+        field('function', choice($._expression, $.generic_expression)),
+        field('arguments', $.arguments),
+      ),
+      // `memory::offset_of<T>(.a.b)` (H2.3a slice 2, D669): the operand is a field path, not a
+      // leading-dot variant; `offset_of` is a contextual keyword after `::` only.
+      seq(
+        field('function', alias($._offset_of_function, $.generic_expression)),
+        field('arguments', alias($._field_path_arguments, $.arguments)),
+      ),
     )),
+
+    _offset_of_function: $ => seq(
+      field('function', alias($._offset_of_scoped, $.scoped_identifier)),
+      field('type_arguments', $.type_arguments),
+    ),
+
+    _offset_of_scoped: $ => seq(
+      field('path', choice($.identifier, $.scoped_identifier)),
+      '::',
+      field('name', alias('offset_of', $.identifier)),
+    ),
+
+    _field_path_arguments: $ => seq('(', $.field_path, ')'),
+
+    field_path: $ => repeat1(seq('.', $._field_identifier)),
 
     arguments: $ => seq('(', commaSep($._expression), ')'),
 
