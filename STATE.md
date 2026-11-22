@@ -3,7 +3,7 @@
 Roadmap: `ROADMAP.md`. Spec: `docs/Crux_Language_Spec.md` (one file, D3 done; sources in `docs/archive/spec/`). Std bar: `docs/architecture/std-standards.md`.
 
 ## Current
-**IN FLIGHT (2026-11-21 handoff):** workflows A sp6f `r4ap-sp6f` (w1wsbzar7), B 6b `h1-6b-audit` (w1x2j862u), C batch 20 `c-batch-20` (woa9k933b); results in session `subagents/workflows/*/journal.jsonl` if notice lost. On done: merge snippet (autorun memory), lane A range fix, next step with should/nits first. B after 6b = H1.7 phase end -> push + notify.
+**IN FLIGHT (2026-11-21 handoff 2):** workflows A sp8 phase end `r4ap-sp8`, B R2 step 7 phase end `r2-7-end`, C 6c slice 2 `c-vendor-6d` (session 5315ffcd `subagents/workflows/wf_*/journal.jsonl` if notice lost; else check branch tips vs main). On done: `merge_lane.sh <branch> <A|B|C>`; A + B = phase ends -> push (pre-push ~10 min, no merges meanwhile, verify ls-remote) + notify; then A -> R4c c2, B -> next per ROADMAP Order, C -> vendored step 7. Carry review shoulds/nits as first commits. Disk was low: 177 merged worktrees removed 2026-11-21; agents delete own scratch.
 - R1-R1c done (0.3.10), rename pushed (ea4b7ed; `scripts/rename_to_crux.py` on old branches before merge). P1a done
   (0.3.11); follow-ups: `src/project.cpp:992` wrong path; `:892`/`:968` dangling `.cx`.
 - P1b done (0.3.12; `fast-builds-p1b-plan.md`): in-process LLVM C API codegen (`src/codegen/llvm_api.*` append to
