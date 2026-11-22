@@ -352,7 +352,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0009` | byte literal outside ASCII | [3](03-types.md) |
 | `E0100` | unknown name (or invalid character) | [12](12-targets.md) |
 | `E0101` | duplicate name | [4](04-structs-methods.md) |
-| `E0102` | type mismatch | [3](03-types.md), [9](09-errors.md) |
+| `E0102` | type mismatch (also: an operator on a type without its `std::ops` conformance) | [3](03-types.md), [9](09-errors.md), [16](16-operators.md) |
 | `E0103` | missing initializer field or enum payload field | [4](04-structs-methods.md) |
 | `E0104` | assignment to an immutable place (`let`, `&`, `Slice<T>`) | [1](01-tour.md), [11](11-arrays-views.md) |
 | `E0105` | `break` / `continue` outside a loop | |

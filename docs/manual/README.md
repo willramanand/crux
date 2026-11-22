@@ -25,6 +25,7 @@ Static site: `python scripts/build_manual.py` (output `build/manual-site/`, offl
 | 13 | [Reading diagnostics](13-diagnostics.md) (error code index) | written |
 | 14 | [Unsafe and raw memory](14-unsafe-raw-memory.md) | written |
 | 15 | [Interior mutability: `InteriorMut`, `Cell`](15-interior-mutability.md) | written |
+| 16 | [Operators on your own types (`std::ops`)](16-operators.md) | written |
 
 ## "Which one" tables (simplicity-review.md D-C222)
 
