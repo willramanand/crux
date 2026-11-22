@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -112,23 +113,29 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 #ifndef CRUX_LIBFUZZER
 int main(int argc, char** argv) {
     size_t files = 0;
-    for (int i = 1; i < argc; ++i) {
-        std::vector<std::filesystem::path> paths;
-        if (std::filesystem::is_directory(argv[i])) {
-            for (const auto& entry : std::filesystem::recursive_directory_iterator(argv[i])) {
-                if (entry.is_regular_file()) {
-                    paths.push_back(entry.path());
+    // Filesystem walks and reads throw (missing dir, bad_alloc): report and fail, never escape.
+    try {
+        for (int i = 1; i < argc; ++i) {
+            std::vector<std::filesystem::path> paths;
+            if (std::filesystem::is_directory(argv[i])) {
+                for (const auto& entry : std::filesystem::recursive_directory_iterator(argv[i])) {
+                    if (entry.is_regular_file()) {
+                        paths.push_back(entry.path());
+                    }
                 }
+            } else {
+                paths.emplace_back(argv[i]);
             }
-        } else {
-            paths.emplace_back(argv[i]);
+            for (const auto& path : paths) {
+                std::ifstream in(path, std::ios::binary);
+                const std::vector<unsigned char> bytes{std::istreambuf_iterator<char>(in), {}};
+                check(bytes.data(), bytes.size());
+                ++files;
+            }
         }
-        for (const auto& path : paths) {
-            std::ifstream in(path, std::ios::binary);
-            const std::vector<unsigned char> bytes{std::istreambuf_iterator<char>(in), {}};
-            check(bytes.data(), bytes.size());
-            ++files;
-        }
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "fuzz_utf8: input %zu: %s\n", files + 1, error.what());
+        return 1;
     }
     std::printf("fuzz_utf8: %zu inputs ok\n", files);
     return files == 0 ? 1 : 0;
