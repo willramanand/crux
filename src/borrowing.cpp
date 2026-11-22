@@ -4363,7 +4363,11 @@ class BorrowChecker {
             Value returned_input;
             // `&mut` arguments into result-bearing storage, reinstated once the call runs (D149).
             std::vector<std::pair<Path, const Type*>> replaced;
-            for (size_t argument_index = 0; argument_index < e.args.size(); ++argument_index) {
+            for (size_t step = 0; step < e.args.size(); ++step) {
+                // c7 slice 4: `operands_first` evaluates the arguments after the first, then the
+                // first.
+                const size_t argument_index =
+                    e.operands_first && e.args.size() > 1 ? (step + 1) % e.args.size() : step;
                 const auto& arg = e.args[argument_index];
                 size_t argument_start = state.held().size();
                 int source_local = -1;
@@ -4716,6 +4720,16 @@ class BorrowChecker {
             break;
         }
         case Stmt::Assign: {
+            // c7 slice 4 (D736): `a[i] = v` through `a.index_mut(i)` evaluates `v` first, so the
+            // `&mut a` loan of the place starts after the operands (`b[0] = b[1]`).
+            const Expr& right = st.op == "=" ? *st.expr : *st.expr->args[1];
+            std::optional<Value> early;
+            if (st.value_first) {
+                early = expression(right, state);
+                if (!state.reachable()) {
+                    return;
+                }
+            }
             auto targets = places(*st.place, state, st.op == "=");
             // A destination address into a heap allocation must survive evaluation of the RHS.
             // Reserve each owning handle crossed to reach it; payload reads remain permitted.
@@ -4739,7 +4753,7 @@ class BorrowChecker {
                     access(place, false, state, st.span);
                 }
             }
-            auto value = expression(st.op == "=" ? *st.expr : *st.expr->args[1], state);
+            auto value = early ? std::move(*early) : expression(right, state);
             if (!state.reachable()) {
                 return;
             }

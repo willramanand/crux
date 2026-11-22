@@ -13,6 +13,9 @@ Addr Backend::address(const Expr& e) {
     case Expr::Name:
         return e.link_name.empty() ? place(e.symbol) : constant(e.link_name);
     case Expr::PlaceValue:
+        if (!compound_place && compound_late) {
+            compound_place = address(*std::exchange(compound_late, nullptr));
+        }
         if (!compound_place) {
             throw std::logic_error("internal error: compound operand outside its assignment");
         }

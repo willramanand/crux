@@ -604,6 +604,7 @@ class Instantiator {
         c->mutable_place = e.mutable_place;
         c->terminates = e.terminates;
         c->statement_match = e.statement_match;
+        c->operands_first = e.operands_first;
         c->interpolation = e.interpolation;
         c->result_constructor = e.result_constructor;
         c->wrap = e.wrap;
@@ -672,6 +673,7 @@ class Instantiator {
         c->op = s.op;
         c->mutable_binding = s.mutable_binding;
         c->unsafe_block = s.unsafe_block;
+        c->value_first = s.value_first;
         if (s.annotation) {
             c->annotation = substitute(*s.annotation);
         }

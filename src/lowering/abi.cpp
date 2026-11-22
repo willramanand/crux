@@ -177,31 +177,47 @@ void Backend::begin_function(const Function& f) {
 std::vector<Arg> Backend::operands(const Expr& call) {
     std::vector<Arg> out;
     out.reserve(call.args.size());
-    for (const auto& arg : call.args) {
-        const auto& type = arg->type;
+    const auto append = [&](const Expr& arg, std::vector<Arg>& into_out) {
+        const auto& type = arg.type;
         switch (passing(type)) {
         case Passing::Scalar: {
-            auto value = expression(*arg);
+            auto value = expression(arg);
             if (value.type == types.i1()) {
                 value = widen_bool(value);
             }
-            out.emplace_back(value);
+            into_out.emplace_back(value);
             break;
         }
         case Passing::Direct: {
             // Read at the argument's position: later arguments may mutate the place.
-            auto place = view(*arg);
+            auto place = view(arg);
             for (auto& leaf : fn.load_leaves(place)) {
-                out.emplace_back(leaf.type == types.i1() ? widen_bool(leaf) : leaf);
+                into_out.emplace_back(leaf.type == types.i1() ? widen_bool(leaf) : leaf);
             }
             break;
         }
         case Passing::Indirect: {
             auto copy = scratch(type);
-            into(*arg, copy);
-            out.emplace_back(copy, types);
+            into(arg, copy);
+            into_out.emplace_back(copy, types);
             break;
         }
+        }
+    };
+    if (call.operands_first && call.args.size() > 1) {
+        // c7 slice 4: the arguments after the first run first (the borrow engine's order); the
+        // IR operands stay in parameter order.
+        std::vector<std::vector<Arg>> parts(call.args.size());
+        for (size_t step = 1; step <= call.args.size(); ++step) {
+            const size_t i = step % call.args.size();
+            append(*call.args[i], parts[i]);
+        }
+        for (auto& part : parts) {
+            out.insert(out.end(), part.begin(), part.end());
+        }
+    } else {
+        for (const auto& arg : call.args) {
+            append(*arg, out);
         }
     }
     for (const auto& arg : call.args) {

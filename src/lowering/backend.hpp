@@ -131,6 +131,9 @@ class Backend {
     // R4c c7: the target of `a op= b` lowered as an operator method call; its PlaceValue
     // operand (the old value of `a`) reads here.
     std::optional<Addr> compound_place;
+    // c7 slice 4: the place of a value-first `a[i] op= b` (Stmt::value_first); its address is taken
+    // when the PlaceValue operand is first read, after the right operand ran.
+    const Expr* compound_late = nullptr;
     struct ValueScope {
         bool& flag;
         bool saved;

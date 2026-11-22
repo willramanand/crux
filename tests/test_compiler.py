@@ -5249,6 +5249,143 @@ fn main():i32{
         data = self.reject("module main; import std::ops::Nope;\nfn main() {}\n", "E0110", "error")
         self.assertIn("declares no symbol 'Nope'", data["diagnostics"][0]["message"])
 
+    INDEX_PRELUDE = (
+        "module main; import std::ops;\n"
+        "struct Buf impl ops::Index, ops::IndexMut { items: i32[4]; }\n"
+        "type Buf.Output = i32;\n"
+        "fn Buf.index(self: &Buf, i: usize): &i32 { return &self.items[i]; }\n"
+        "fn Buf.index_mut(self: &mut Buf, i: usize): &mut i32 { return &mut self.items[i]; }\n"
+        "fn buf(): Buf { return Buf { items: [1, 2, 3, 4] }; }\n")
+
+    def test_operator_index_run(self):
+        # R4c c7 slice 4 (D736): `a[i]` = `*a.index(i)`, `a[i] = v` / `a[i] += v` / `&mut a[i]`
+        # / `a[i].f = v` = `*a.index_mut(i)`; nested user-in-user, through `&mut`, a generic body
+        # bounded by ops::Index, an `Index<i32>` beside `Index<usize>`. Arrays keep the built-in path.
+        body = (
+            "struct P { x: i32; y: i32; }\n"
+            "struct Ps impl ops::Index, ops::IndexMut { items: P[2]; }\n"
+            "type Ps.Output = P;\n"
+            "fn Ps.index(self: &Ps, i: usize): &P { return &self.items[i]; }\n"
+            "fn Ps.index_mut(self: &mut Ps, i: usize): &mut P { return &mut self.items[i]; }\n"
+            "struct Grid impl ops::Index, ops::IndexMut { rows: Buf[2]; }\n"
+            "type Grid.Output = Buf;\n"
+            "fn Grid.index(self: &Grid, i: usize): &Buf { return &self.rows[i]; }\n"
+            "fn Grid.index_mut(self: &mut Grid, i: usize): &mut Buf { return &mut self.rows[i]; }\n"
+            "struct Ring impl ops::Index, ops::Index<i32> { items: i32[3]; }\n"
+            "type Ring.ops::Index.Output = i32; type Ring.ops::Index<i32>.Output = i32;\n"
+            "fn Ring.ops::Index.index(self: &Ring, i: usize): &i32 { return &self.items[i]; }\n"
+            "fn Ring.ops::Index<i32>.index(self: &Ring, i: i32): &i32 {\n"
+            "return &self.items[((i % 3 + 3) % 3) as usize]; }\n"
+            "fn bump(v: &mut i32) { *v += 1; }\n"
+            "fn get<T: ops::Index>(t: &T, i: usize): &T.Output { return &t[i]; }\n"
+            "fn put<T: ops::Index + ops::IndexMut>(t: &mut T, i: usize, v: T.Output) { t[i] = move v; }\n"
+            "fn main(): i32 {\n"
+            "var b = buf(); b[1] = 10; b[2] += 5; bump(&mut b[3]);\n"
+            "let x = b[1]; if (x + b[2] + b[0] + b[3] != 24) { return 1; }\n"
+            "var ps = Ps { items: [P { x: 1, y: 2 }, P { x: 3, y: 4 }] }; ps[1].y = 9;\n"
+            "if (ps[1].y + ps[0].x != 10) { return 2; }\n"
+            "var g = Grid { rows: [buf(), buf()] }; g[1][2] = 7; g[1][2] *= 6;\n"
+            "if (g[1][2] != 42 || g[0][2] != 3) { return 3; }\n"
+            "let r: &mut Buf = &mut b; r[0] = 5; if (b[0] != 5) { return 4; }\n"
+            "let gv: i32 = *get(&b, 1); if (gv != 10) { return 5; }\n"
+            "put(&mut b, 0, 40); if (b[0] != 40) { return 6; }\n"
+            "let ring = Ring { items: [7, 8, 9] }; let k: i32 = -1;\n"
+            "if (ring[k] != 9 || ring[1] != 8) { return 7; }\n"
+            "let a: i32[2] = [1, 2]; if (a[1] != 2) { return 8; }\n"
+            "return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(self.INDEX_PRELUDE + body, 42, mode=mode)
+
+    def test_operator_index_operands_run(self):
+        # D736 fix round: `a[i] = v` / `a[i] op= v` evaluate the right side and the index before
+        # the `&mut a` receiver borrow (Rust's order), so they may read `a`; side effects run right
+        # side first, then the index. `-1` picks the signed Index<i32> beside Index<usize>.
+        body = (
+            "struct P impl ops::Add { x: i32; y: i32; }\n"
+            "type P.Output = P;\n"
+            "fn P.add(self: P, o: P): P { return P { x: self.x + o.x, y: self.y + o.y }; }\n"
+            "struct Grid impl ops::Index, ops::IndexMut { rows: Buf[2]; }\n"
+            "type Grid.Output = Buf;\n"
+            "fn Grid.index(self: &Grid, i: usize): &Buf { return &self.rows[i]; }\n"
+            "fn Grid.index_mut(self: &mut Grid, i: usize): &mut Buf { return &mut self.rows[i]; }\n"
+            "struct Ps impl ops::Index, ops::IndexMut { items: P[2]; }\n"
+            "type Ps.Output = P;\n"
+            "fn Ps.index(self: &Ps, i: usize): &P { return &self.items[i]; }\n"
+            "fn Ps.index_mut(self: &mut Ps, i: usize): &mut P { return &mut self.items[i]; }\n"
+            "struct Ring impl ops::Index, ops::Index<i32> { items: i32[3]; }\n"
+            "type Ring.ops::Index.Output = i32; type Ring.ops::Index<i32>.Output = i32;\n"
+            "fn Ring.ops::Index.index(self: &Ring, i: usize): &i32 { return &self.items[i]; }\n"
+            "fn Ring.ops::Index<i32>.index(self: &Ring, i: i32): &i32 {\n"
+            "return &self.items[((i % 3 + 3) % 3) as usize]; }\n"
+            "fn put<T: ops::Index + ops::IndexMut>(t: &mut T, i: usize, v: T.Output) { t[i] = move v; }\n"
+            "fn tick(c: &mut i32): i32 { *c += 1; return *c; }\n"
+            "fn zero(b: &mut Buf): i32 { b.items[3] = 77; return 5; }\n"
+            "fn main(): i32 {\n"
+            "var b = buf();\n"
+            "b[0] = b[1]; if (b[0] != 2) { return 1; }\n"
+            "b[0] += b[1]; if (b[0] != 4) { return 2; }\n"
+            "b[3] = 9; b[b[0] as usize - 3] = 7; if (b[1] != 7) { return 3; }\n"
+            "b[b[1] as usize - 6] += b[2]; if (b[1] != 10) { return 4; }\n"
+            "var g = Grid { rows: [buf(), buf()] };\n"
+            "g[1][2] = g[0][0] + g[1][1]; if (g[1][2] != 3) { return 5; }\n"
+            "g[g[0][0] as usize][g[0][1] as usize] += g[1][2]; if (g[1][2] != 6) { return 6; }\n"
+            "var ps = Ps { items: [P { x: 1, y: 2 }, P { x: 3, y: 4 }] };\n"
+            "ps[0].x = ps[1].y; if (ps[0].x != 4) { return 7; }\n"
+            "ps[0] += ps[1]; if (ps[0].x != 7 || ps[0].y != 6) { return 8; }\n"
+            "let ring = Ring { items: [7, 8, 9] };\n"
+            "if (ring[-1] != 9 || ring[1] != 8) { return 9; }\n"
+            "let t2 = b[2]; put(&mut b, 0, t2); if (b[0] != 3) { return 10; }\n"
+            "var h = buf(); var c = 0;\n"
+            "h[tick(&mut c) as usize] = tick(&mut c); if (h[2] != 1 || c != 2) { return 11; }\n"
+            "h[0] = zero(&mut h); if (h[0] != 5 || h[3] != 77) { return 12; }\n"
+            "c = 0; h[tick(&mut c) as usize] += tick(&mut c); if (h[2] != 2 || c != 2) { return 13; }\n"
+            "return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(self.INDEX_PRELUDE + body, 42, mode=mode)
+
+    def test_operator_index_cross_module(self):
+        # D736 across modules: the container's module implements Index / IndexMut, the user
+        # imports it (also with `as`) and the interfaces by symbol.
+        self.import_program({
+            "main.cx": "module app; import store; import store::Store as S;\n"
+                       "fn main(): i32 { var s = store::make(); s[0] = 30; s[1] += 12;\n"
+                       "let t: S = store::make(); return s[0] + s[1] + t[1] - 0; }\n",
+            "store.cx": "module store; import std::ops::Index; import std::ops::IndexMut;\n"
+                        "pub struct Store impl Index, IndexMut { items: i32[2]; }\n"
+                        "type Store.Output = i32;\n"
+                        "pub fn Store.index(self: &Store, i: usize): &i32 { return &self.items[i]; }\n"
+                        "pub fn Store.index_mut(self: &mut Store, i: usize): &mut i32 { return &mut self.items[i]; }\n"
+                        "pub fn make(): Store { return Store { items: [0, 0] }; }\n"}, exit_code=42)
+
+    def test_operator_index_rejected(self):
+        # The result borrows `a` (shared for a read, exclusive for a write): no aliasing holes.
+        cases = {
+            "write while read borrow": ("fn main() { var b = buf(); let r = &b[0]; b[1] = 3; let z = *r; }",
+                                        "E0202", "conflicts with shared loan"),
+            "mut borrow while read borrow": ("fn bump(v: &mut i32) {}\n"
+                                             "fn main() { var b = buf(); let r = &b[0]; bump(&mut b[1]); let z = *r; }",
+                                             "E0202", "conflicts with shared loan"),
+            "write reading a, earlier borrow live": (
+                "fn main() { var b = buf(); let r = &b[0]; b[1] = b[2]; let z = *r; }",
+                "E0202", "conflicts with"),
+            "read while mut borrow": ("fn main() { var b = buf(); let m = &mut b[0]; let z = b[1]; *m = 1; }",
+                                      "E0202", "conflicts with"),
+            "immutable base": ("fn main() { let b = buf(); b[0] = 1; }", "E0104", "immutable place"),
+            "shared ref base": ("fn f(p: &Buf) { p[0] = 1; }\nfn main() {}", "E0104", "immutable place"),
+            "no index": ("struct W { n: i32; }\nfn main() { let w = W { n: 1 }; let z = w[0]; }",
+                         "E0102", "to implement ops::Index"),
+            "no index_mut": ("struct R impl ops::Index { n: i32; }\ntype R.Output = i32;\n"
+                             "fn R.index(self: &R, i: usize): &i32 { return &self.n; }\n"
+                             "fn main() { var r = R { n: 1 }; r[0] = 2; }", "E0104", "not ops::IndexMut"),
+            "index type": ("fn main() { let b = buf(); let z = b[true]; }", "E0102", ""),
+        }
+        for label, (body, code, message) in cases.items():
+            with self.subTest(case=label):
+                data = self.reject(self.INDEX_PRELUDE + body + "\n", code, "error")
+                self.assertIn(message, " ".join(d["message"] for d in data["diagnostics"]))
+
     def test_operator_interfaces_rejected(self):
         cases = {
             # Not overloadable (spec 11 Operators): logical / wrapping operators.

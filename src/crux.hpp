@@ -839,6 +839,10 @@ struct Expr {
     uint64_t packed_align = 0;
     bool terminates = false;
     bool statement_match = false;
+    // R4c c7 slice 4 (D736): a call whose arguments after the first are evaluated before the
+    // first: `a.index_mut(i)` (the index before the `&mut a` receiver borrow, a two-phase
+    // borrow in effect) and the operator call of `a[i] op= v` (the right side before the place).
+    bool operands_first = false;
     // Binary `+` built from `$"..."` (string-format.md F0): folded or refused per D600 / D607.
     bool interpolation = false;
     bool result_constructor = false;
@@ -872,6 +876,10 @@ struct Stmt {
     Span span;
     std::string name, op;
     bool mutable_binding = false;
+    // R4c c7 slice 4 (D736): an assignment whose place holds an `a.index_mut(i)` call: the right
+    // side is evaluated before the place (Rust's order for `a[i] = v`), so the `&mut a` loan
+    // starts only after the operands are computed and `b[0] = b[1]` borrow-checks.
+    bool value_first = false;
     // `unsafe { ... }` (R2 step 5, D556): a Block whose statements may perform unsafe operations.
     bool unsafe_block = false;
     std::optional<Type> annotation;

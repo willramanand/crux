@@ -321,15 +321,28 @@ void Backend::lower_statement(const Stmt& st) {
         break;
     }
     case Stmt::Assign: {
-        auto target = address(*st.place);
+        // c7 slice 4: `a[i] = v` through `a.index_mut(i)` runs `v` before the place (the borrow
+        // engine's order), so the `&mut a` loan starts after the operands are computed.
+        const bool late = st.value_first;
+        Addr target;
+        bool placed = false;
+        if (!late) {
+            target = address(*st.place);
+            placed = true;
+        }
         Value value;
         Addr built;
         const bool in_memory = memory(st.type);
         // R4c c7: `a op= b` on a user type is `a = a.op(b)`; its PlaceValue reads `target`.
         const bool operator_call = st.op != "=" && st.expr->kind != Expr::Binary;
         std::optional<Addr> outer = std::exchange(compound_place, std::nullopt);
+        const Expr* outer_late = std::exchange(compound_late, nullptr);
         if (operator_call) {
-            compound_place = target;
+            if (late) {
+                compound_late = st.place.get(); // taken when the call reads the old value
+            } else {
+                compound_place = target;
+            }
         }
         if (in_memory) {
             // The target is live and may be read by the right side (`p = P{a: p.b, b: p.a}`).
@@ -337,12 +350,23 @@ void Backend::lower_statement(const Stmt& st) {
             into(*st.expr, built);
         } else if (st.op == "=" || operator_call) {
             value = expression(*st.expr);
+        } else if (late) {
+            auto rhs = expression(*st.expr->args[1]);
+            target = address(*st.place);
+            placed = true;
+            auto old = fn.load(target);
+            value = arithmetic(*st.expr, old, rhs);
         } else {
             auto old = fn.load(target);
             auto rhs = expression(*st.expr->args[1]);
             value = arithmetic(*st.expr, old, rhs);
         }
+        if (!placed) {
+            // The right side ran; the place's address is next (or the call already took it).
+            target = late && operator_call && compound_place ? *compound_place : address(*st.place);
+        }
         compound_place = outer;
+        compound_late = outer_late;
         if (st.type.needs_cleanup()) {
             int symbol = -1;
             std::vector<size_t> path;

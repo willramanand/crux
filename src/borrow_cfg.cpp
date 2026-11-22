@@ -100,8 +100,15 @@ class Builder {
         }
         // A place under `&` (and the base of a member path under it) is addressed, not read.
         const bool child_address = (address && e.kind == Expr::Member) || e.kind == Expr::Borrow;
-        for (auto& arg : e.args) {
-            expression(*arg, child_address);
+        if (e.operands_first && e.args.size() > 1) { // c7 slice 4: the borrow engine's order
+            for (size_t i = 1; i < e.args.size(); ++i) {
+                expression(*e.args[i], child_address);
+            }
+            expression(*e.args[0], child_address);
+        } else {
+            for (auto& arg : e.args) {
+                expression(*arg, child_address);
+            }
         }
         const bool reads =
             e.kind == Expr::Name && e.link_name.empty() && e.type.contains_borrow() && !address;
@@ -131,8 +138,13 @@ class Builder {
             if (st.place && st.place->kind != Expr::Name) {
                 address_root(*st.place);
             }
-            value(st.place, st.op == "=");
-            value(st.expr);
+            if (st.value_first) { // c7 slice 4: the right side runs before the place
+                value(st.expr);
+                value(st.place, st.op == "=");
+            } else {
+                value(st.place, st.op == "=");
+                value(st.expr);
+            }
             if (st.place->kind == Expr::Name && st.op == "=") {
                 emit({Instruction::Kill, st.place->symbol});
             }

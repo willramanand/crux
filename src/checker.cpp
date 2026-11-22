@@ -4125,6 +4125,14 @@ class Checker {
             }
             f->result = bound_signature_type(requirement->result, param->type, *owner, span);
         }
+        // c7 slice 4: a returned borrow (`index(self: &Self, ..): &Self.Output`) comes from
+        // the requirement's `from` or its borrowed receiver, like a module fn's (E0204 rule).
+        if (f->result.contains_borrow()) {
+            f->borrow_source = requirement->borrow_source;
+            if (!f->borrow_source && f->receiver && f->parameters[0].type.contains_borrow()) {
+                f->borrow_source = 0;
+            }
+        }
         f->replaces_parameters.assign(f->parameters.size(), false);
         bound_requirements[f.get()] = {owner, requirement};
         slot = std::move(f);
@@ -4744,7 +4752,7 @@ class Checker {
             temporary->args.push_back(std::move(e));
             e = std::move(temporary);
         }
-        if (expected.form == Type::MutableReference && !e->mutable_place) {
+        if (expected.form == Type::MutableReference && !e->mutable_place && !mutable_index(*e)) {
             s.fail("E0104", "exclusive receiver borrow requires a mutable place", e->span);
         }
         refuse_packed_borrow(*e, "the method receiver");
@@ -6297,6 +6305,178 @@ class Checker {
         expression_value(e, expected);
         return true;
     }
+    // c7 slice 4 (D736, spec 11 Operators): `a[i]` on a user type (or a type parameter bounded
+    // by ops::Index) is the place `*a.index(i)`, a shared borrow of `a`. A mutable use
+    // (assignment, compound assignment, `&mut`, a `&mut self` receiver) switches the node to
+    // `*a.index_mut(i)` through `mutable_index`. The value is the IndexMut function or null.
+    std::unordered_map<const Expr*, Function*> index_places;
+    Function* index_method(const Type& base, std::string_view interface_name,
+                           std::string_view method, const E& index) {
+        const Interface* interface = ops_interface(interface_name);
+        if (!interface) {
+            return nullptr;
+        }
+        std::vector<Function*> candidates;
+        if (base.form == Type::Parameter) {
+            if (satisfies_interface(program, base, interface)) {
+                candidates.push_back(bound_method(base, std::string(method), index->span));
+            }
+        } else {
+            const auto key = conformance_key(program, base);
+            for (auto it = program.conformance_methods.lower_bound({interface, key, "", ""});
+                 it != program.conformance_methods.end() && std::get<0>(it->first) == interface &&
+                 std::get<1>(it->first) == key;
+                 ++it) {
+                if (std::get<3>(it->first) == method) {
+                    candidates.push_back(it->second.first);
+                }
+            }
+        }
+        if (candidates.size() <= 1) {
+            return candidates.empty() ? nullptr : candidates[0];
+        }
+        // `Index<usize>` + `Index<Key>`: the index operand's type picks; an untyped integer
+        // literal picks `usize` (else the only integer Idx).
+        auto given = hint(index);
+        // `-1` is a unary minus over a literal: still a literal, and only a signed Idx takes it.
+        const Expr* operand = index.get();
+        const bool negated =
+            operand->kind == Expr::Unary && operand->text == "-" && operand->args.size() == 1;
+        if (negated) {
+            operand = operand->args[0].get();
+        }
+        const bool literal =
+            !given && operand->kind == Expr::Integer && operand->literal == Expr::Literal::Number;
+        Function* chosen = nullptr;
+        Function* integral = nullptr;
+        for (auto* f : candidates) {
+            const Type& want = f->parameters[1].type;
+            if (given && *given == want) {
+                chosen = f;
+            }
+            if (literal && want.integer() && (!negated || want.signed_int())) {
+                if (want.name == (negated ? "isize" : "usize")) {
+                    chosen = f;
+                }
+                integral = integral ? integral : f;
+            }
+        }
+        if (!chosen && literal) {
+            chosen = integral;
+        }
+        if (!chosen) {
+            s.fail("E0102",
+                   "indexing: no ops::" + std::string(interface_name) + " conformance of " +
+                       display_type(base) + " takes this index" +
+                       (given ? " (" + display_type(*given) + ")" : std::string()),
+                   index->span);
+        }
+        return chosen;
+    }
+    bool index_operator(E& e, const std::optional<Type>& expected) {
+        auto base = hint(e->args[0]);
+        while (base && base->reference()) {
+            base = *base->element;
+        }
+        if (!base || (base->form != Type::Parameter &&
+                      (!user_operand(*base) || distinct_structure(program, *base)))) {
+            return false;
+        }
+        Function* read = index_method(*base, "Index", "index", e->args[1]);
+        if (!read) {
+            s.fail("E0102",
+                   "indexing needs " + display_type(*base) +
+                       " to implement ops::Index (spec 11 Operators)",
+                   e->span);
+        }
+        Function* write = index_method(*base, "IndexMut", "index_mut", e->args[1]);
+        if (write && base->form != Type::Parameter && read->result.element &&
+            write->result.element && *read->result.element != *write->result.element) {
+            s.fail("E0102",
+                   display_type(*base) + ": the ops::IndexMut Output must be the ops::Index one",
+                   e->span);
+        }
+        auto call = std::make_unique<Expr>();
+        call->kind = Expr::MethodCall;
+        call->text = "index";
+        call->span = e->span;
+        call->args = std::move(e->args);
+        operator_methods[call.get()] = read;
+        // The Index node itself becomes the Dereference, so place marks on it stay valid.
+        e->args.clear();
+        e->kind = Expr::Dereference;
+        e->args.push_back(std::move(call));
+        index_places[e.get()] = write;
+        expression_value(e, expected);
+        return true;
+    }
+    // A mutable use of `place` (assignment target, `&mut`, `&mut self` receiver): switch the
+    // `*a.index(i)` it projects from (field / built-in element of it) to `*a.index_mut(i)`.
+    // False when there is none or the base is not mutable (the caller reports E0104).
+    bool mutable_index(Expr& place) {
+        if ((place.kind == Expr::Member || place.kind == Expr::Index) && !place.args.empty() &&
+            place.args[0] && !place.args[0]->type.reference()) {
+            if (!mutable_index(*place.args[0])) {
+                return false;
+            }
+            place.mutable_place = place.args[0]->mutable_place;
+            return true;
+        }
+        const auto found = index_places.find(&place);
+        if (found == index_places.end() || place.mutable_place || place.args.empty()) {
+            return false;
+        }
+        Function* write = found->second;
+        Expr& call = *place.args[0];
+        if (!write) {
+            auto base = call.args.empty() ? Type{} : call.args[0]->type;
+            while (base.reference()) {
+                base = *base.element;
+            }
+            s.fail("E0104",
+                   "this `a[i]` needs mutable access: " + display_type(base) +
+                       " implements ops::Index but not ops::IndexMut (spec 11 Operators)",
+                   place.span);
+        }
+        if (call.args.empty() || call.args[0]->kind != Expr::Borrow || call.args[0]->args.empty()) {
+            return false;
+        }
+        Expr& borrow = *call.args[0];
+        Expr& base = *borrow.args[0];
+        if (!base.mutable_place && !mutable_index(base)) {
+            return false;
+        }
+        if (!base.mutable_place) {
+            return false;
+        }
+        borrow.text = "&mut";
+        borrow.type = Type::compose(Type::MutableReference, *borrow.type.element);
+        call.text = "index_mut";
+        call.operands_first = true;
+        call.link_name = write->link_name;
+        call.bound_interface = write->bound_interface;
+        call.borrow_source = write->borrow_source;
+        call.type = Type::compose(Type::MutableReference, *call.type.element);
+        operator_methods[&call] = write;
+        place.mutable_place = true;
+        return true;
+    }
+    // Whether `place` projects from a `*a.index_mut(i)` (c7 slice 4): the write evaluates its
+    // right side first (Stmt::value_first).
+    static bool through_index_mut(const Expr* place) {
+        while (place && !place->args.empty()) {
+            if (place->kind == Expr::Dereference && place->args[0]->kind == Expr::Call &&
+                place->args[0]->operands_first) {
+                return true;
+            }
+            if (place->kind != Expr::Member && place->kind != Expr::Index &&
+                place->kind != Expr::Dereference) {
+                return false;
+            }
+            place = place->args[0].get();
+        }
+        return false;
+    }
     std::optional<Type> hint(const E& e) {
         validate_qualification(e);
         if (e->kind == Expr::Try) {
@@ -6471,6 +6651,15 @@ class Checker {
             auto base = hint(e->args[0]);
             while (base && (base->reference() || base->form == Type::Owner)) {
                 base = *base->element;
+            }
+            if (base && base->form == Type::Named && user_operand(*base) &&
+                !distinct_structure(program, *base)) {
+                // c7 slice 4: `a[i]` on a user type is its ops::Index Output.
+                if (Function* read = index_method(*base, "Index", "index", e->args[1]);
+                    read && read->result.element) {
+                    return *read->result.element;
+                }
+                return {};
             }
             return base && base->form == Type::Array ? std::optional<Type>{*base->element}
                                                      : std::optional<Type>{};
@@ -6766,6 +6955,9 @@ class Checker {
             break;
         }
         case Expr::Index: {
+            if (index_operator(e, expected)) {
+                break; // c7 slice 4: `*a.index(i)` on a user type
+            }
             {
                 PlaceMark base{place_operands, e->args[0].get()};
                 array_base(e->args[0]);
@@ -6862,7 +7054,7 @@ class Checker {
             if (!e->args[0]->is_place) {
                 s.fail("E0106", "a borrow requires an addressable place", e->span);
             }
-            if (e->text == "&mut" && !e->args[0]->mutable_place) {
+            if (e->text == "&mut" && !e->args[0]->mutable_place && !mutable_index(*e->args[0])) {
                 s.fail("E0104", "an exclusive borrow requires a mutable place", e->span);
             }
             refuse_packed_borrow(*e->args[0], "`" + e->text + "`");
@@ -6911,7 +7103,7 @@ class Checker {
                 s.fail("E0836", "`&raw` operand is not a place", e->span);
             }
             const bool writable = e->text == "&raw mut";
-            if (writable && !place.mutable_place) {
+            if (writable && !place.mutable_place && !mutable_index(*e->args[0])) {
                 s.fail("E0104", "`&raw mut` requires a mutable place", e->span);
             }
             e->type = Type::compose(writable ? Type::Pointer : Type::ConstPointer, place.type);
@@ -7752,7 +7944,8 @@ class Checker {
             if (!st.place->is_place) {
                 s.fail("E0106", "assignment requires an addressable place", st.place->span);
             }
-            if (!st.place->mutable_place) {
+            // c7 slice 4: `a[i] = v` / `a[i] op= v` write through `a.index_mut(i)`.
+            if (!st.place->mutable_place && !mutable_index(*st.place)) {
                 const Expr* root = st.place.get();
                 while ((root->kind == Expr::Member || root->kind == Expr::Index) &&
                        !root->args[0]->type.reference()) {
@@ -7766,6 +7959,7 @@ class Checker {
                 s.fail("E0104", "cannot assign through an immutable place", st.place->span);
             }
             st.type = st.place->type;
+            st.value_first = through_index_mut(st.place.get());
             if (st.op != "=") {
                 auto bin = std::make_unique<Expr>();
                 bin->kind = Expr::Binary;
@@ -7780,6 +7974,9 @@ class Checker {
                 st.expr = std::move(bin);
             }
             expression(st.expr, st.type);
+            if (st.value_first && st.op != "=" && st.expr->kind == Expr::Call) {
+                st.expr->operands_first = true; // `a[i] op= v` on a user type: v before the place
+            }
             break;
         }
         case Stmt::Return:
@@ -10947,6 +11144,26 @@ class Phases {
                                          : "any interface " + d.owner.name.str() + " declares"),
                                 d.span);
                 }
+                // c7 slice 4 (D736): `std::ops` Index + IndexMut with the same `Idx` share one
+                // `type T.Output = X;` (IndexMut's place is the Index one, so the two agree).
+                const auto index_pair = [&] {
+                    if (qualifier || found.size() != 2) {
+                        return false;
+                    }
+                    const Interface* a = found[0]->interface.interface;
+                    const Interface* b = found[1]->interface.interface;
+                    if (a->module_name != "std.ops" || b->module_name != "std.ops" ||
+                        found[0]->interface.instance_arguments !=
+                            found[1]->interface.instance_arguments) {
+                        return false;
+                    }
+                    return (a->name == "Index" && b->name == "IndexMut") ||
+                           (a->name == "IndexMut" && b->name == "Index");
+                };
+                ListConformance* partner = index_pair() ? found[1] : nullptr;
+                if (partner) {
+                    found.resize(1); // the partner gets the same type below
+                }
                 if (found.size() > 1) {
                     source.fail("E0416",
                                 "associated type '" + d.name +
@@ -10975,7 +11192,8 @@ class Phases {
                 d.resolved = resolve_type(program, unit, d.type, d.span);
                 // A bound's `T.Name` maps the template's parameters (bare `T` or compound
                 // `Pair<T>`) to the instance's arguments (project_associated, is1-a7).
-                if (!entry.c.types.emplace(d.name, *d.resolved).second) {
+                if (!entry.c.types.emplace(d.name, *d.resolved).second ||
+                    (partner && !partner->c.types.emplace(d.name, *d.resolved).second)) {
                     source.fail("E0101", "duplicate associated type '" + d.name + "'", d.span);
                 }
             });

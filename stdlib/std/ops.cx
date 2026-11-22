@@ -128,3 +128,17 @@ pub fn Ordering.is_ge(self: Ordering): bool {
 pub interface Order {
     fn compare(self: &Self, other: &Self): Ordering;
 }
+
+/// `a[i]` read: `a[i]` is the place `*a.index(i)`, a shared borrow of `a` (copy out, `&a[i]`,
+/// `a[i].field`). `Idx` defaults to `usize`, so `T: ops::Index` is `Index<usize>`.
+pub interface Index<Idx = usize> {
+    type Output;
+    fn index(self: &Self, idx: Idx): &Self.Output;
+}
+
+/// `a[i] = v`, `a[i] += v`, `&mut a[i]`: the place `*a.index_mut(i)`, an exclusive borrow of `a`.
+/// Its `Output` must be the `Index` one (one `type T.Output = X;` meets both).
+pub interface IndexMut<Idx = usize> {
+    type Output;
+    fn index_mut(self: &mut Self, idx: Idx): &mut Self.Output;
+}
