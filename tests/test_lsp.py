@@ -4244,6 +4244,64 @@ class LspTests(unittest.TestCase):
         self.assertIn('    let s = "\U0001F600"; let x: u8 = n as u8;\n',fixed)
         self.assertEqual(client.stop(),0)
 
+    def test_code_action_make_pub_refused_outside_roots_until_open(self):
+        # c-debt-batch9 (R3c.6 row "refusal outside roots"): E0111 edits only a file inside the
+        # workspace folders or open; here the folder is the library, helper.cx is neither.
+        app,library,files=self.packages()
+        helper=app/'src/helper.cx'; main=app/'src/main.cx'
+        text=files[main].replace('helper::twice()','helper::helper()')
+        main.write_text(text)
+        client=self.client(folders=[library])
+        client.open(main,text)
+        self.assertEqual([d['code'] for d in client.diagnostics(main)['diagnostics']],['E0111'])
+        self.assertEqual(self.actions(client,main,text),{})
+        client.open(helper,files[helper],version=2)
+        self.assertEqual(list(self.actions(client,main,text)),["Make 'helper' public"])
+        self.assertEqual(client.stop(),0)
+
+    def test_code_action_range_filters_diagnostics(self):
+        # c-debt-batch9 (R3c.6 row "range filtering"): only diagnostics touching the request
+        # range get fixes; a range on `take` gives its two actions, not `pick`'s.
+        text=('module main;\n\nfn pick(first: &i32, second: &i32): &i32 {\n    return first;\n}\n\n'
+              'fn take(left: &i32, right: &i32): &i32 {\n    return left;\n}\n\n'
+              'fn main(): i32 {\n    return 0;\n}\n')
+        main=self.write('ranged.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(len(client.diagnostics(main)['diagnostics']),2)
+        def titles(start,end):
+            got=client.result('textDocument/codeAction',{'textDocument':{'uri':uri(main)},
+                'range':{'start':position(text,start,False),'end':position(text,end,False)},
+                'context':{'diagnostics':[]}})
+            return sorted(a['title'] for a in got)
+        at=text.index('fn take')
+        self.assertEqual(titles(at,at+7),["Return a borrow from 'left'","Return a borrow from 'right'"])
+        at=text.index('fn main')
+        self.assertEqual(titles(at,len(text)),[])
+        self.assertEqual(len(titles(0,len(text))),4)
+        self.assertEqual(client.stop(),0)
+
+    def test_code_action_import_candidates_capped_at_20(self):
+        # c-debt-batch9 (R3c.6 row "20-candidate cap", D253): 25 modules with a pub `answer`
+        # -> 20 import actions, none preferred.
+        project=self.root/'many'
+        subprocess.run([str(TOOL),'new',str(project)],check=True,capture_output=True,timeout=60*SCALE)
+        for i in range(25):
+            (project/f'src/m{i:02}.cx').write_text(f'module m{i:02};\n\npub fn answer(): i32 {{\n    return {i};\n}}\n')
+        main=project/'src/main.cx'
+        text='module main;\n\nfn main(): i32 {\n    return answer();\n}\n'
+        main.write_text(text)
+        client=self.client(folders=[self.root])
+        client.open(main,text)
+        self.assertEqual([d['code'] for d in client.diagnostics(main)['diagnostics']],['E0100'])
+        got=client.result('textDocument/codeAction',{'textDocument':{'uri':uri(main)},
+            'range':{'start':position(text,0,False),'end':position(text,len(text),False)},
+            'context':{'diagnostics':[]}})
+        imports=[a for a in got if a['title'].startswith('Import ')]
+        self.assertEqual(len(imports),20,[a['title'] for a in got])
+        self.assertFalse(any(a.get('isPreferred') for a in imports))
+        self.assertEqual(client.stop(),0)
+
     def test_doc_check_findings_publish_as_warnings(self):
         # D347: the open file's doc checks publish as warnings with their codes (E07xx too);
         # W0700 missing docs stays a CI lint; the imported module's doc problems stay its own.
