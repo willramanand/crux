@@ -5137,6 +5137,10 @@ fn main():i32{
         # Wrong args on the qualifier: no such member -> not a qualified call (E0901 generic path).
         self.reject(head + "fn main() { let v = Vec3 { x: 1.0 }; let w = Vec3.Mul<u8>.mul(v, 2); }\n",
                     "E0901", status="unsupported")
+        # Cascade (debt :858): a conformance failing first (missing type) reports once, with
+        # no follow-on E0413 for its qualified member.
+        data = self.reject(head.replace("type Vec3.Mul<f32>.Output = Vec3;\n", "") + "fn main() {}\n", "E0412")
+        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0412"], data)
         # `<` stays a comparison elsewhere.
         self.native("module tests::is1;\nstruct P { b: i32; }\n"
                     "fn main(): i32 { let a = 1; let b = 2; let p = P { b: 3 };\n"

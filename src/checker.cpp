@@ -9228,6 +9228,15 @@ class Phases {
                     }
                     source.fail(std::move(d));
                 };
+                // This conformance owns its qualified members even when a check below fails
+                // first: no follow-on "not a requirement" E0413 for them (cascade).
+                for (const auto& r : interface.requirements) {
+                    if (auto q = qualified.find(
+                            {decl.target.name.str(), &interface, entry.arguments, r.name});
+                        q != qualified.end()) {
+                        qualified_used.insert(q->second);
+                    }
+                }
                 for (const auto& r : interface.types) {
                     if (!entry.c.types.contains(r.name) &&
                         !failed_definitions.contains({decl.target.name.str(), r.name})) {
