@@ -4,6 +4,7 @@
 #include "codegen/link.hpp"
 
 #include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -55,14 +56,13 @@ std::string joined(const std::vector<std::string>& names) {
 
 std::string archive_names(const crux::VendorLink& link) {
     std::vector<std::string> names;
+    names.reserve(link.archives.size());
     for (const auto& path : link.archives) {
         names.push_back(path.filename().string());
     }
     return joined(names);
 }
-} // namespace
-
-int main(int argc, char** argv) {
+int run(int argc, char** argv) {
     if (argc != 2) {
         return 2;
     }
@@ -160,4 +160,15 @@ int main(int argc, char** argv) {
     fs::remove_all(work);
     std::printf("vendor_link: ok\n");
     return 0;
+}
+} // namespace
+
+// Filesystem setup throws on I/O errors: report and fail, never escape main.
+int main(int argc, char** argv) {
+    try {
+        return run(argc, argv);
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "vendor_link: %s\n", error.what());
+        return 1;
+    }
 }
