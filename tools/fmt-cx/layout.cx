@@ -256,6 +256,15 @@ fn identifier(src: Slice<u8>, p: &mut Layout) {
     take(src, p);
 }
 
+// C++ `member_name` (D678): after `.`, the keyword `new` is a member name too.
+fn member_name(src: Slice<u8>, p: &mut Layout) {
+    if (lex::code(p.tok.kind) == 0 && at(src, p, "new".bytes())) {
+        take(src, p);
+        return;
+    }
+    identifier(src, p);
+}
+
 fn path(src: Slice<u8>, p: &mut Layout) {
     identifier(src, p);
     while (p.failed == 0 && eat(src, p, "::".bytes())) {
@@ -735,7 +744,7 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
     need(src, p, "fn".bytes());
     path(src, p);
     if (eat(src, p, ".".bytes())) {
-        identifier(src, p);
+        member_name(src, p);
     }
     signature(src, p);
     block_stmt(src, p);
@@ -1128,7 +1137,7 @@ fn expression(src: Slice<u8>, p: &mut Layout, lowest: u32, named: bool, statemen
             continue;
         }
         if (eat(src, p, ".".bytes())) {
-            identifier(src, p); // a name path stays a name (C++ folds `a.b` into the Name)
+            member_name(src, p); // a name path stays a name (C++ folds `a.b` into the Name)
             if (shape != shape_name) {
                 shape = shape_member;
             }
