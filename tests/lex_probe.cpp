@@ -39,6 +39,10 @@ int main(int argc, char** argv) {
         }
     } catch (const crux::Stop&) {
         // `error <code number> <start> <end>`: the first diagnostic (E0007 -> 7) and its span.
+        if (source.diagnostics.empty()) {
+            std::fprintf(stderr, "lex stopped without a diagnostic\n");
+            return 2;
+        }
         const auto& error = source.diagnostics.front();
         std::printf("error %d %zu %zu\n", std::atoi(error.code.c_str() + 1), error.span.start,
                     error.span.end);
