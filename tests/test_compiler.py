@@ -5192,6 +5192,12 @@ fn main():i32{
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(head + main, exit_code=22, mode=mode)
+                # Called from a generic body, and over an owner (cleanup type).
+                self.native("module tests::nest;\nstruct Box { n: i32; }\n"
+                            "fn Box.pick<T>(self: &Box, a: T, b: T, first: bool): T { if (first) { return move a; } return move b; }\n"
+                            "fn relay<T: Copy>(b: &Box, x: T, y: T): T { return b.pick(x, y, false); }\n"
+                            "fn main(): i32 { let b = Box { n: 1 }; let o = b.pick(new Box { n: 4 }, new Box { n: 7 }, true);"
+                            " return relay(&b, 3, 9) + o.n; }\n", exit_code=13, mode=mode)
         cases = {
             "binding clash": ("fn g() { let x = Box.pick(1, true, false); }", "expected i32, found bool", "E0102"),
             "unsatisfied bound": ("fn g(b: &Box) { let x = b.add(&b); }", "does not implement Shape", "E0414"),
