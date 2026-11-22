@@ -5853,6 +5853,38 @@ fn main():i32{
                 data = self.reject(prelude + body, code, "unsupported" if code == "E0901" else "error")
                 self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
 
+    def test_generic_literal_field_inference(self):
+        # c5 slice 7 (D485): a bare generic literal / variant payload with no expected instance
+        # infers the template's args from its field values (typed values first, then `2` ->
+        # i32); nested literals, call args; uninferable / conflict / borrow errors; O0 + O2.
+        text = ("module tests::ginfer;\n"
+                "struct Pair<A, B> { a: A; b: B; }\nstruct Holder<T> { item: T; n: i32; }\n"
+                "enum Opt<T> { some { v: T }, none }\n"
+                "fn first(p: Pair<u8, i32>): i32 { return p.a as i32; }\n"
+                "fn main(): i32 { let p = Pair { a: 1 as u8, b: 2 }; let x: u16 = 7;"
+                " let q = Pair { b: x, a: true }; let h = Holder { item: Pair { a: 3 as u8, b: 4 as u64 }, n: 5 };"
+                " let k: Pair<u8, i32> = p; var s = first(Pair { a: 6 as u8, b: 1 });"
+                " if (q.a) { s = s + (q.b as i32); }\n"
+                " let o = Opt.some { v: 3 as u8 }; let w = Opt.some { v: Pair { a: 4 as u16, b: true } };\n"
+                " match (o) { .some { v } => { s = s + (v as i32); } .none => {} }\n"
+                " match (w) { .some { v } => { s = s + (v.a as i32); } .none => {} }\n"
+                " return (k.a as i32) + k.b + (h.item.b as i32) + h.n + s; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(text, exit_code=32, mode=mode)
+        prelude = ("module tests::gibad; struct Pair<A, B> { a: A; b: B; } struct Same<T> { a: T; b: T; }\n"
+                   "struct Holder<T> { item: T; n: i32; } enum Opt<T> { some { v: T }, none }\n")
+        cases = {
+            "uninferable": ("fn main() { let p = Pair { a: 1 as u8 }; }", "E0102", "cannot infer type parameter 'B' of 'Pair'"),
+            "conflict": ("fn main() { let p = Same { a: 1 as u8, b: true }; }", "E0102", "expected u8, found bool"),
+            "borrow": ("fn main() { let x = 1; let h = Holder { item: &x, n: 1 }; }", "E0204", "cannot be borrowed"),
+            "bare unit variant": ("fn main() { let o = Opt.none; }", "E0102", "needs type arguments here"),
+        }
+        for label, (body, code, message) in cases.items():
+            with self.subTest(rule=label):
+                data = self.reject(prelude + body, code)
+                self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
+
     def test_generic_instance_depth_limit(self):
         # c5 slice 6 (D481): self-growing instantiation through struct args (a generic fn
         # calling itself with `Holder<T>`, a destructor making `Holder<Tag<T>>`) stops at the

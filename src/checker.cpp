@@ -2878,6 +2878,125 @@ class Checker {
     // path) name instances; other args on a type (`Pair<u8>.make()`) wait for slice 2.
     // A struct literal's written type: its args (`Pair<u8, u64> { .. }`), or for a bare
     // generic name the expected instance of that template (`let p: Pair<u8, u64> = Pair {..}`).
+    // c5 slice 7 (D485): a bare generic literal (`Pair { a: 1u8, b: 2 }`) with no expected
+    // instance infers the template's params from its field values like a generic call infers
+    // from its args: a value that tells its type (name, borrow, typed literal) without being
+    // checked binds first, anything else is checked alone (`2` -> i32) and coerced after.
+    // `checked` marks the args already checked. Templates with const params need args.
+    // `Opt.some { .. }` naming a generic enum template bare (no `Opt<u8>.some`).
+    bool bare_generic_variant(const Expr& e) {
+        const auto dot = e.text.find_last_of('.');
+        if (dot == std::string::npos || dot == 0 || (e.type_args && e.type_args_on_type)) {
+            return false;
+        }
+        Module* owner = nullptr;
+        return find_template(program, unit, e.text.substr(0, dot), &owner).second != nullptr;
+    }
+    std::optional<Type> infer_literal(E& e, const std::optional<Type>& expected,
+                                      std::vector<bool>& checked) {
+        if (e->type_args || e->text.empty() || e->args.empty()) {
+            return {};
+        }
+        Module* owner = nullptr;
+        // A variant payload `Opt.some { v: .. }` infers the enum's instance the same way.
+        Enumeration* variant_of = nullptr;
+        const std::vector<Field>* fields = nullptr;
+        std::string template_name = e->text;
+        if (const auto dot = e->text.find_last_of('.'); dot != std::string::npos && dot != 0) {
+            if (auto* en = find_template(program, unit, e->text.substr(0, dot), &owner).second) {
+                for (const auto& v : en->variants) {
+                    if (v.name == e->text.substr(dot + 1)) {
+                        variant_of = en;
+                        fields = &v.fields;
+                        template_name = e->text.substr(0, dot);
+                    }
+                }
+            }
+        }
+        Structure* generic =
+            variant_of ? nullptr : find_template(program, unit, e->text, &owner).first;
+        if (!generic && !variant_of) {
+            return {};
+        }
+        if (generic) {
+            fields = &generic->fields;
+        }
+        if (expected) {
+            const void* of = nullptr;
+            if (auto found = program.structures->find(expected->name);
+                found != program.structures->end()) {
+                of = found->second->instance_of;
+            } else if (auto en = program.enumerations->find(expected->name);
+                       en != program.enumerations->end()) {
+                of = en->second->instance_of;
+            }
+            if (of && (of == generic || of == variant_of)) {
+                return {};
+            }
+        }
+        const auto& generics = generic ? generic->generics : variant_of->generics;
+        for (const auto& p : generics) {
+            if (p.const_type) {
+                return {};
+            }
+        }
+        Function shape;
+        shape.generics = generics;
+        Bindings bound(shape.generics.size());
+        checked.assign(e->args.size(), false);
+        const auto pattern_of = [&](size_t i) -> const Type* {
+            for (const auto& f : *fields) {
+                if (f.name == e->field_names[i]) {
+                    return &f.type;
+                }
+            }
+            return nullptr;
+        };
+        for (size_t i = 0; i < e->args.size(); ++i) {
+            const Type* pattern = pattern_of(i);
+            if (!pattern || !mentions_unbound(shape, *pattern, bound)) {
+                continue;
+            }
+            Bindings trial = bound;
+            std::optional<Type> told;
+            {
+                const bool outer = infer_hint;
+                infer_hint = true;
+                told = hint(e->args[i]);
+                infer_hint = outer;
+            }
+            if (told && unify(shape, *pattern, *told, trial)) {
+                bound = std::move(trial);
+            }
+            if (!mentions_unbound(shape, *pattern, bound)) {
+                continue;
+            }
+            consume_view(e->args[i]);
+            checked[i] = true;
+            if (!unify(shape, *pattern, e->args[i]->type, bound)) {
+                s.fail("E0102",
+                       "field '" + e->field_names[i] + "' of '" + e->text + "' is " +
+                           display_type(e->args[i]->type) + ", which does not fit " +
+                           display_type(*pattern),
+                       e->args[i]->span);
+            }
+        }
+        std::vector<Type> args;
+        for (size_t i = 0; i < bound.size(); ++i) {
+            if (!bound[i]) {
+                s.fail("E0102",
+                       "cannot infer type parameter '" + shape.generics[i].name + "' of '" +
+                           template_name + "' from its fields; write " + template_name + "<..>" +
+                           e->text.substr(template_name.size()) + " { .. }",
+                       e->span);
+            }
+            if (stores_borrow(*bound[i])) {
+                s.fail("E0204", "generic type arguments cannot be borrowed references", e->span);
+            }
+            args.push_back(*bound[i]);
+        }
+        return make_instance(program, generic, variant_of, std::move(args), &unit, e->span);
+    }
     Type literal_type(const Expr& e, const std::optional<Type>& expected) {
         Type written{e.text};
         if (e.type_args && !e.type_args_on_type) {
@@ -4710,6 +4829,10 @@ class Checker {
     // Set while generic_call infers from an argument's hint: a nested generic call's own
     // parameters then hint nothing (see hint()).
     bool infer_hint = false;
+    // D485: a variant literal whose payload inferred its enum instance (Initializer case) and
+    // which of its args that inference already checked.
+    const Expr* inferred_variant = nullptr;
+    std::vector<bool> inferred_checked;
     // Unsized `T[]` places exist only as the base of an index, length, slice or borrow.
     bool allow_unsized = false;
     void array_base(E& e) {
@@ -5178,7 +5301,9 @@ class Checker {
             e->field_names.assign(count, "payload");
             e->result_constructor = true;
         }
-        if (e->kind == Expr::Name || e->kind == Expr::Initializer) {
+        if (e->kind == Expr::Initializer && bare_generic_variant(*e)) {
+            e->kind = Expr::Variant; // D485: the Variant case infers or takes `expected`
+        } else if (e->kind == Expr::Name || e->kind == Expr::Initializer) {
             if (variant_named(e->text, e->span, expected, e.get())) {
                 e->kind = Expr::Variant;
             }
@@ -5288,7 +5413,15 @@ class Checker {
             if (expected && expected->form == Type::Result && !e->result_constructor) {
                 s.fail("E0102", "results are constructed with ok(...) or err(...)", e->span);
             }
-            auto variant = variant_named(e->text, e->span, expected, e.get());
+            std::vector<bool> checked;
+            std::optional<Type> instance = expected;
+            if (inferred_variant == e.get()) {
+                checked = std::move(inferred_checked);
+                inferred_variant = nullptr;
+            } else if (auto inferred = infer_literal(e, expected, checked)) {
+                instance = std::move(inferred); // D485: `Opt.some { v: 3 as u8 }`
+            }
+            auto variant = variant_named(e->text, e->span, instance, e.get());
             if (!variant) {
                 s.fail("E0102", "unknown enum constructor", e->span);
             }
@@ -5303,7 +5436,11 @@ class Checker {
                     s.fail("E0101", "duplicate enum initializer field", e->args[i]->span);
                 }
                 e->field_indices.push_back(index);
-                expression(e->args[i], field->type);
+                if (i < checked.size() && checked[i]) {
+                    coerce(e->args[i], field->type);
+                } else {
+                    expression(e->args[i], field->type);
+                }
             }
             if (seen.size() != variant->first->variants[variant->second].fields.size()) {
                 s.fail("E0103", "missing required enum payload field", e->span);
@@ -5495,12 +5632,24 @@ class Checker {
             break;
         }
         case Expr::Initializer: {
-            if (variant_named(e->text, e->span, expected, e.get())) {
+            std::vector<bool> checked;
+            auto inferred = infer_literal(e, expected, checked);
+            if (inferred && inferred->traits && inferred->traits->enumeration) {
+                // D485: the payload inferred the enum instance; its checked args carry over.
+                e->kind = Expr::Variant;
+                inferred_variant = e.get();
+                inferred_checked = std::move(checked);
+                expression(e, *inferred);
+                return;
+            }
+            if (!inferred && variant_named(e->text, e->span, expected, e.get())) {
                 e->kind = Expr::Variant;
                 expression(e, expected);
                 return;
             }
-            if (!e->text.empty()) {
+            if (inferred) {
+                e->type = std::move(*inferred);
+            } else if (!e->text.empty()) {
                 e->type = literal_type(*e, expected);
             } else if (expected) {
                 e->type = *expected;
@@ -5523,7 +5672,11 @@ class Checker {
                            e->args[i]->span);
                 }
                 e->field_indices.push_back(index);
-                expression(e->args[i], f->type);
+                if (i < checked.size() && checked[i]) {
+                    coerce(e->args[i], f->type);
+                } else {
+                    expression(e->args[i], f->type);
+                }
             }
             for (size_t i = 0; i < structure.fields.size(); ++i) {
                 if (!seen.contains(i)) {
