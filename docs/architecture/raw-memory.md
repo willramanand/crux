@@ -823,3 +823,7 @@ defined neighbour.
   `LLVMAddAttributeAtIndex`). Test `test_sanitize_address_sinks_agree_on_glue` (Holder<T> of
   owners + Pair aggregate): E9000 on old, green on new.
 - NOLINT nit: Conformance + Program -> inline `NOLINTNEXTLINE(check): reason`.
+- G3 run 1 on tip: 1 other red, ir-sink-equivalence test_layout_queries_vs_clang (st<T>, D668):
+  built `getelementptr (i8, ptr null, i64 4096)` vs parsed text folded (DataLayout) to
+  `inttoptr (i64 4096 to ptr)`. Sink check now spells the null byte GEP as the inttoptr
+  (`fold_null_byte_gep`, sink_check.cpp). G8 + G3 rerun on the final tip still owed.
