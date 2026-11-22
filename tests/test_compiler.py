@@ -5184,6 +5184,73 @@ fn main():i32{
         self.native(text, exit_code=24)
         self.native(text, exit_code=24, mode="release")
 
+    def test_interface_is1_statement_qualified_members(self):
+        # IS1 A6 slice 3 (D721): `fn u32.Score.score` / `fn q::Sq.Shape.area` belong to the
+        # statement whose interface reads like the qualifier; bound dispatch reaches them by key
+        # (statements fill conformance_methods); two `Mul<A>` statements both reachable through
+        # qualified calls; native O0 + O2 (old: E0111 / E0901).
+        head = ("module tests::is1;\ninterface Score { fn score(self: &Self): i32; }\n"
+                "interface Mul<R> { fn mul(self: Self, rhs: R): i32; }\n"
+                "u32 impl Score;\nu32 impl Mul<f32>;\nu32 impl Mul<u8>;\n"
+                "fn u32.Score.score(self: &u32): i32 { return 5; }\n"
+                "fn u32.Mul<f32>.mul(self: u32, rhs: f32): i32 { return 10; }\n")
+        mul_u8 = "fn u32.Mul<u8>.mul(self: u32, rhs: u8): i32 { return 20; }\n"
+        total = "fn total<T: Score>(x: &T): i32 { return x.score(); }\n"
+        run = (head + mul_u8 + total + "fn main(): i32 { let n: u32 = 3;\n"
+               "  return n.score() + total(&n) + u32.Mul<f32>.mul(n, 1.0) + u32.Mul<u8>.mul(n, 2 as u8); }\n")
+        self.native(run, exit_code=40)
+        self.native(run, exit_code=40, mode="release")
+        data = self.reject(head + mul_u8 + "fn main() { let n: u32 = 3; let m = n.mul(1.0); }\n", "E0416")
+        self.assertIn("call u32.Mul<f32>.mul(..) or u32.Mul<u8>.mul(..)", data["diagnostics"][0]["message"])
+        data = self.reject(head.replace("u32 impl Mul<u8>;\n", "") + mul_u8 + "fn main() {}\n", "E0413")
+        self.assertIn("u32.Mul<u8>.mul", data["diagnostics"][0]["message"])
+        data = self.reject(head + mul_u8 + "fn u32.score(self: &u32): i32 { return 1; }\nfn main() {}\n", "E0416")
+        self.assertIn("already met by a qualified member", data["diagnostics"][0]["message"])
+        # Foreign struct / enum / primitive receivers + a generic interface across modules.
+        files = dict(self.IS1_STATEMENT_FILES)
+        files["shapes.cx"] = (files["shapes.cx"].replace("pub fn q::Sq.area(", "pub fn q::Sq.Shape.area(")
+                              .replace("pub fn u32.area(", "pub fn u32.Shape.area(")
+                              .replace("pub fn q::Coin.area(", "pub fn q::Coin.Shape.area("))
+        files["vec.cx"] = files["vec.cx"].replace("pub fn f32.mul(", "pub fn f32.o::Mul<Vec3>.mul(")
+        stray = dict(files, **{"shapes.cx": files["shapes.cx"] + "pub fn q::Sq.Other.area(self: &q::Sq): i32 { return 0; }\n"})
+        data = self.envelope(self.invoke("check", self.module_fixture(stray), "--format", "json"))
+        self.assertTrue(any(d["code"] == "E0413" and "q::Sq.Other.area" in d["message"]
+                            for d in data["diagnostics"]), data)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                source = self.module_fixture(files)
+                executable = source.parent / ("is1sq.exe" if os.name == "nt" else "is1sq")
+                args = ["build", source, "-o", executable, "--format", "json"] + (["--release"] if mode == "release" else [])
+                result = self.invoke(*args)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                self.assertEqual(subprocess.run([str(executable)]).returncode, 53)
+        # Foreign struct, two statements of one interface: both qualified members link apart.
+        self.import_program({
+            "main.cx": "module app; import sq as q;\ninterface Mul<R> { fn mul(self: &Self, rhs: R): i32; }\n"
+                       "q::Sq impl Mul<f32>;\nq::Sq impl Mul<u8>;\n"
+                       "fn q::Sq.Mul<f32>.mul(self: &q::Sq, rhs: f32): i32 { return 10; }\n"
+                       "fn q::Sq.Mul<u8>.mul(self: &q::Sq, rhs: u8): i32 { return 32; }\n"
+                       "fn main(): i32 { let s = q::Sq { v: 1 };\n"
+                       "  return q::Sq.Mul<f32>.mul(&s, 1.0) + q::Sq.Mul<u8>.mul(&s, 2 as u8); }\n",
+            "sq.cx": "module sq; pub struct Sq { pub v: i32; }\n"}, exit_code=42)
+
+    def test_interface_is1_qualified_self_name(self):
+        # IS1 A6 slice 3 (D722, debt :839): a qualified member reads `Self.Output` from its own
+        # `type T.I<A>.Output` (old: E0100); elsewhere a Name only qualified defs give for two
+        # interfaces is ambiguous -> E0416.
+        head = ("module tests::is1;\n"
+                "interface Mul<R> { type Output; fn mul(self: Self, rhs: R): Self.Output; }\n"
+                "struct Vec3 impl Mul<f32>, Mul<Vec3> { x: f32; }\n"
+                "type Vec3.Mul<f32>.Output = Vec3;\ntype Vec3.Mul<Vec3>.Output = f32;\n"
+                "fn Vec3.Mul<f32>.mul(self: Vec3, rhs: f32): Self.Output { return Vec3 { x: self.x * rhs }; }\n"
+                "fn Vec3.Mul<Vec3>.mul(self: Vec3, rhs: Vec3): Self.Output { return self.x * rhs.x; }\n")
+        run = head + ("fn main(): i32 { let v = Vec3 { x: 2.0 }; let w = Vec3.Mul<f32>.mul(v, 3.0);\n"
+                      "  let d = Vec3.Mul<Vec3>.mul(w, v); return d as i32; }\n")
+        self.native(run, exit_code=12)
+        self.native(run, exit_code=12, mode="release")
+        data = self.reject(head + "fn Vec3.other(self: Vec3): Self.Output { return self.x; }\nfn main() {}\n", "E0416")
+        self.assertIn("'Self.Output' is ambiguous", data["diagnostics"][0]["message"])
+
     def test_interface_is1_later_words_keep_e0901(self):
         # is1-a1 review SHOULD: the statement branch needs `T [args] impl`, so a `later`
         # declaration word (non-reserved `c` included) keeps its E0901, not E0003.

@@ -210,6 +210,17 @@ E0111, private methods via D569).
   (`T.` + qualifier text + `.m`) equals a declared qualified key (D719); other spellings (alias,
   module path, other args) fall to the generic-call path (E0901 / E0102). Receiver = first arg
   (UFCS like `T.m(v)`). Alt: resolve the qualifier as a type and compare resolved args. Next D721.
+- D721 (A6 slice 3 default): a statement-target qualified member `fn u32.Mul<f32>.mul` /
+  `fn q::Sq.Shape.area` belongs to the statement of its target whose interface resolves to the
+  same Interface and reads the same (qualifier text incl. args) as the qualifier; none -> E0413
+  "qualifier names no conformance statement here". A plain `fn T.m` for a requirement a
+  qualified member already meets in that statement -> E0416 (one method per requirement).
+  Alt: compare resolved interface args (needs the statement resolved before the declare pass).
+- D722 (A6 slice 3 default): `Self.Name` in a qualified member `fn T.I<A>.m` reads
+  `type T.I<A>.Name` first (then the short `type T.Name`); in any other `fn T.m`, a Name that
+  only qualified defs give, for two or more interfaces -> E0416 "'Self.Name' is ambiguous ...
+  write the type, or define the method as a qualified member". One qualified def + plain
+  method stays unresolved (E0100). Alt: accept `Self.I<A>.Name` spelling. Next D723.
 
 ## Implementation notes
 
@@ -405,3 +416,28 @@ E0111, private methods via D569).
 - Kept + marked: "IS1 A5/C4 flips" test_lsp requirement_definition_lists_every_impl (new-form twin exists),
   test_fmt_cx render-options (impl next-line brace); "IS1 C4 flips" 5 tree-sitter corpus cases (titles) +
   VS Code scopes/interfaces.cx impl block (impl_declaration scopes). No grammar edit.
+### A6 slice 3 (branch `is1-a6c-qualified`)
+- First commit (is1-a6b review): `Holder<i32>.Score.score(&h)` -> owner_args takes the owner
+  before the qualifier when the text is a qualified key (old E0901); concrete_method looks up
+  conformance_methods by the template key for a generic instance (still template_method for
+  generic members).
+- Statement targets (D721): desugar_statements hands each qualified member to the statement
+  reading like its qualifier (before the plain `fn T.m` pass; claimed (statement, method)
+  pairs keep a plain duplicate out -> E0416). Declared + linked by key; implementation_other's
+  one-name-per-type E0416 skips qualified members; check_conformances' qualified index skips
+  statement-claimed ones; unmatched -> E0413 (local and `q::T` receivers; old E0901 gate gone).
+  Foreign struct: implementation_structure registers a qualified member under its key
+  (`Mul<f32>.mul`) and under the plain name only while it is the sole one (no D566 clash).
+- Statement bound dispatch: check_implementations fills Program::conformance_methods
+  (interface, conformance_key, args text, method) for statements, so `x.score()` on
+  `T: Score` reaches `fn u32.Score.score` by key; pruned with the root by module.
+  impl_method (`n.mul(..)`): plain match first, else qualified_candidate (one -> it, several
+  -> E0416 naming each `u32.Mul<A>.mul(..)`).
+- `Self.Name` (D722): adopt_owner_generics feeds a qualified member's own `type T.I<A>.Name`;
+  ambiguous Name in a plain method -> E0416 (Source passed in from the declare pass).
+- LSP: no interface_text format change (qualified pub members already print their key,
+  crux-deep-5 kept). lsp-incremental shape not added (lane C owns the file; debt row).
+- Tests: test_interface_is1_a6b_review_fixes, _statement_qualified_members (primitive +
+  two `Mul<A>` statements + multi-module foreign struct / enum / generic interface, O0 + O2),
+  _qualified_self_name. CRUX_INTERNAL_RECHECK_INSTANCES=1 on is1 tests.
+- Left in A6: D720 / D721 alias spellings (HX), operator dispatch (c7).

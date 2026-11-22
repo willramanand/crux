@@ -686,7 +686,7 @@ Lane A (compiler):
 - [x] A3 statements (primitives, foreign types, D700 placement, D569 import rule, link names) (done is1-a3-stmts, D715-D716; generic instance targets -> debt)
 - [x] A4 fixture migration (test_compiler, syntax cases, manual ch13 / ch04) (done is1-a4-fixtures, D717-D718; rows 847 / 850 / 851 open)
 - [ ] A5 remove `impl` block -> E0701
-- [ ] A6 qualified members `fn Vec3.Mul<f32>.mul` + E0416 ambiguous call (slice 1 done is1-a6-qualified, D719: declare / check / link + E0416 + bad qualifier; slice 2 done is1-a6b-qualified, D720: enum qualified, bound dispatch via conformance_methods, qualified call syntax, cascade, interface text crux-deep-5; slice 3 = statement-target qualifiers + short `Self.Name` E0416, debt rows "IS1 A6" :857 / :839)
+- [x] A6 qualified members `fn Vec3.Mul<f32>.mul` + E0416 ambiguous call (slice 1 done is1-a6-qualified, D719: declare / check / link + E0416 + bad qualifier; slice 2 done is1-a6b-qualified, D720: enum qualified, bound dispatch via conformance_methods, qualified call syntax, cascade, interface text crux-deep-5; slice 3 done is1-a6c-qualified, D721-D722: statement-target qualifiers, statement bound dispatch via conformance_methods, `Holder<i32>.I.m` calls, `Self.Name` from qualified defs + E0416; left: D720 / D721 alias spellings (HX debt), operator dispatch (c7))
 Lane C (tooling):
 - [x] C1 grammars (tree-sitter, Zed, VS Code) (done is1-c12-tools)
 - [x] C2 formatters (formatter.cpp, fmt-cx) (done is1-c12-tools)

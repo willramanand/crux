@@ -3837,10 +3837,21 @@ class Checker {
         }
         Function* match = nullptr;
         const Module* match_home = nullptr;
+        // IS1 A6 slice 3: a statement's qualified members answer `v.m()` like find_method's
+        // (D719): only with no plain match, one key -> it, several -> E0416.
+        std::vector<Function*> qualified;
+        const Module* qualified_home = nullptr;
         for (auto* home : homes) {
             for (auto& g : home->functions) {
                 if (!g.implementation || !g.method_type || *g.method_type != type ||
                     g.name.substr(g.name.rfind('.') + 1) != name || &g == match) {
+                    continue;
+                }
+                if (g.conformance_qualifier) {
+                    if (std::ranges::find(qualified, &g) == qualified.end()) {
+                        qualified.push_back(&g);
+                        qualified_home = qualified_home ? qualified_home : home;
+                    }
                     continue;
                 }
                 if (match) {
@@ -3852,6 +3863,12 @@ class Checker {
                 }
                 match = &g;
                 match_home = home;
+            }
+        }
+        if (!match && !qualified.empty()) {
+            if (auto* f = qualified_candidate(qualified, *qualified_home, display_type(type), name,
+                                              span)) {
+                return usable(f);
             }
         }
         if (!match) {
@@ -7339,7 +7356,18 @@ class Phases {
             t.args = std::make_shared<const std::vector<TypeArgument>>(std::move(args));
         }
     }
-    static void adopt_owner_generics(Module& module, Function& f) {
+    static bool mentions_self(const Type& t, const std::string& name) {
+        if (t.form == Type::Named && !t.args && t.name.str() == "Self." + name) {
+            return true;
+        }
+        if ((t.element && mentions_self(*t.element, name)) ||
+            (t.error && mentions_self(*t.error, name))) {
+            return true;
+        }
+        return t.args && std::ranges::any_of(
+                             *t.args, [&](const auto& a) { return mentions_self(a.type, name); });
+    }
+    static void adopt_owner_generics(Module& module, Function& f, Source* source = nullptr) {
         const auto dot = f.implementation ? f.name.rfind('.') : f.name.find('.');
         // c5 slice 5: `drop fn Holder(self: &mut Self)` on a generic struct takes its params too.
         if (dot == std::string::npos && f.destructor_target.empty()) {
@@ -7372,14 +7400,50 @@ class Phases {
             f.implementation && module.implementations[*f.implementation].statement
                 ? &module.implementations[*f.implementation]
                 : nullptr;
+        // IS1 A6 slice 3 (D722): a qualified member `fn T.I<A>.m` reads `Self.Name` from
+        // `type T.I<A>.Name` first; a Name only qualified defs give, for two or more
+        // interfaces, is ambiguous in any other method -> E0416.
+        std::map<std::string, Type> own;
+        std::map<std::string, std::set<std::string>> qualified_defs;
+        const auto qualifier =
+            f.conformance_qualifier ? qualifier_text(*f.conformance_qualifier) : std::string();
         for (const auto& d : module.associated_definitions) {
-            if ((!f.implementation || statement_impl) && d.owner.name == owner && !d.interface &&
-                !associated.emplace(d.name, d.type).second) {
+            if ((f.implementation && !statement_impl) || d.owner.name != owner) {
+                continue;
+            }
+            if (d.interface) {
+                if (f.conformance_qualifier && qualifier_text(*d.interface) == qualifier) {
+                    own.emplace(d.name, d.type);
+                } else {
+                    qualified_defs[d.name].insert(qualifier_text(*d.interface));
+                }
+            } else if (!associated.emplace(d.name, d.type).second) {
                 ambiguous.insert(d.name);
             }
         }
         for (const auto& name : ambiguous) {
             associated.erase(name);
+        }
+        for (auto& [name, type] : own) {
+            associated[name] = type;
+        }
+        for (const auto& [name, interfaces] : qualified_defs) {
+            if (source && interfaces.size() > 1 && !associated.contains(name) &&
+                (std::ranges::any_of(f.parameters,
+                                     [&](const auto& p) { return mentions_self(p.type, name); }) ||
+                 mentions_self(f.result, name))) {
+                std::string options;
+                for (const auto& i : interfaces) {
+                    options += (options.empty() ? "" : ", ") + i;
+                }
+                source->fail("E0416",
+                             "'Self." + name + "' is ambiguous for " + owner + " (defined for " +
+                                 options +
+                                 "); write the type, or define the method as a qualified "
+                                 "member 'fn " +
+                                 owner + ".I<A>." + f.name.substr(f.name.rfind('.') + 1) + "'",
+                             f.span);
+            }
         }
         const SelfAssociated scope_associated(associated);
         if (!owner_params) {
@@ -7795,7 +7859,7 @@ class Phases {
                                         f.span);
                         }
                         declare(qualified_member_name(f), f.span, f.placeholder);
-                        adopt_owner_generics(unit->module, f);
+                        adopt_owner_generics(unit->module, f, &source);
                         declare_generics(source, f);
                     });
                     continue;
@@ -7803,9 +7867,12 @@ class Phases {
                 if (f.receiver_path) {
                     enter(source, f, [&] {
                         if (f.conformance_qualifier) {
-                            source.fail("E0901",
-                                        "a qualified member of a conformance statement "
-                                        "(`fn q::T.I<A>.m`) is not implemented",
+                            // IS1 A6 slice 3 (D721): no statement reads like the qualifier.
+                            source.fail("E0413",
+                                        "'" + qualified_member_name(f) +
+                                            "' is not a requirement of a conformance of " +
+                                            f.receiver_path->name.str() +
+                                            " (qualifier names no conformance statement here)",
                                         f.span);
                         }
                         // D707: legal only where a statement names the type (A3); with none,
@@ -7819,7 +7886,7 @@ class Phases {
                 }
                 enter(source, f, [&] {
                     declare(f.name, f.span, f.placeholder);
-                    adopt_owner_generics(unit->module, f);
+                    adopt_owner_generics(unit->module, f, &source);
                     declare_generics(source, f);
                 });
             }
@@ -7828,19 +7895,21 @@ class Phases {
                     continue;
                 }
                 enter(source, f, [&] {
-                    if (names.contains(f.name)) {
+                    // IS1 A6 slice 3: a statement's qualified member keys by its qualifier.
+                    const auto key = f.conformance_qualifier ? qualified_member_name(f) : f.name;
+                    if (names.contains(key)) {
                         source.fail("E0416",
-                                    "method '" + f.name +
+                                    "method '" + key +
                                         "' is already defined for this type (inherent or by "
                                         "another impl); interfaces sharing a method name need "
                                         "distinct methods or an adapter type",
                                     f.span);
                     }
-                    declare(f.name, f.span, f.placeholder);
+                    declare(key, f.span, f.placeholder);
                     refuse_generics(source, f.generics);
                     // D479: a method of `impl I for Holder` takes Holder's params like `fn
                     // Holder.m`.
-                    adopt_owner_generics(unit->module, f);
+                    adopt_owner_generics(unit->module, f, &source);
                     if (f.owner_generics) {
                         declare_generics(source, f);
                     }
@@ -8090,6 +8159,16 @@ class Phases {
                             }
                         } else if (method.find('.') != std::string::npos ||
                                    (found == program.structures->end() && !enumeration)) {
+                            if (f.conformance_qualifier) {
+                                // IS1 A6 slice 3 (D721): no statement of the target reads
+                                // like the qualifier.
+                                unit->source->fail(
+                                    "E0413",
+                                    "'" + qualified_member_name(f) +
+                                        "' is not a requirement of a conformance of " + owner +
+                                        " (qualifier names no conformance statement here)",
+                                    f.span);
+                            }
                             unit->source->fail(
                                 "E0111", "methods must be defined on a type in its defining module",
                                 f.span);
@@ -8476,7 +8555,9 @@ class Phases {
             throw Poisoned{};
         }
         for (const auto& g : unit.module.functions) {
+            // IS1 A6 slice 3: qualified members key apart (D719); same keys are E0101.
             if (&g != &f && g.implementation && g.method_type && *g.method_type == target &&
+                !g.conformance_qualifier && !f.conformance_qualifier &&
                 g.name.substr(g.name.rfind('.') + 1) == method) {
                 unit.source->fail("E0416",
                                   "method '" + method + "' is already defined for " +
@@ -8516,6 +8597,25 @@ class Phases {
         if (!structure.interface_methods) {
             structure.interface_methods =
                 std::make_unique<std::map<std::string, std::pair<Function*, const Module*>>>();
+        }
+        if (f.conformance_qualifier) {
+            // IS1 A6 slice 3 (D719): qualified members key apart (`Mul<f32>.mul`); `v.m()`
+            // reaches a sole one by name, several stay call-by-key (E0102 on `v.m()`).
+            const auto key = qualified_member_name(f).substr(owner.size() + 1);
+            auto& methods = *structure.interface_methods;
+            if (auto plain = methods.find(method); plain != methods.end()) {
+                if (plain->second.first && plain->second.first->conformance_qualifier) {
+                    methods.erase(plain);
+                }
+            } else if (!std::ranges::any_of(methods, [&](const auto& m) {
+                           return m.second.first && m.second.first != &f &&
+                                  m.second.first->conformance_qualifier &&
+                                  m.first.ends_with('.' + method);
+                       })) {
+                methods[method] = {&f, &unit.module};
+            }
+            methods[key] = {&f, &unit.module};
+            return found;
         }
         bool clash = structure.interface_methods->contains(method);
         for (const auto& other : program.units) {
@@ -8819,6 +8919,32 @@ class Phases {
             auto owners = owners_of(target, name, type);
             return owners.empty() ? std::nullopt : std::optional<size_t>(owners.front());
         };
+        // IS1 A6 slice 3 (D721): a qualified member `fn u32.Mul<f32>.mul` belongs to the
+        // statement of its target whose interface + args read the same as its qualifier
+        // (written spelling, like D720); none -> left to the declare pass's E0413.
+        std::set<std::pair<size_t, std::string>> claimed; // (statement, method)
+        for (auto& f : module.functions) {
+            if (f.implementation || !f.conformance_qualifier) {
+                continue;
+            }
+            const auto dot = f.name.rfind('.');
+            const auto target = f.name.substr(0, dot);
+            if (failed.contains(target)) {
+                f.poisoned = true;
+                continue;
+            }
+            const auto* wanted = written_interface(unit, *f.conformance_qualifier);
+            const auto text = qualifier_text(*f.conformance_qualifier);
+            for (const auto& [spelled, index] : made) {
+                const auto& written = module.implementations[index].interface_type;
+                if (spelled == target && wanted && written_interface(unit, written) == wanted &&
+                    qualifier_text(written) == text) {
+                    f.implementation = index;
+                    claimed.emplace(index, f.name.substr(dot + 1));
+                    break;
+                }
+            }
+        }
         for (auto& f : module.functions) {
             if (f.implementation || f.conformance_qualifier) {
                 continue;
@@ -8832,7 +8958,22 @@ class Phases {
                 f.poisoned = true; // the statement's own error is reported
                 continue;
             }
-            if (auto owners = owners_of(target, f.name.substr(dot + 1), false); !owners.empty()) {
+            const auto method = f.name.substr(dot + 1);
+            auto owners = owners_of(target, method, false);
+            // A requirement a qualified member meets is not met twice (D721).
+            const auto before = owners.size();
+            std::erase_if(owners, [&](size_t i) { return claimed.contains({i, method}); });
+            if (before && owners.empty()) {
+                enter(source, f, [&] {
+                    source.fail("E0416",
+                                "method '" + f.name +
+                                    "' is already met by a qualified member of the same "
+                                    "conformance; keep one",
+                                f.span);
+                });
+                continue;
+            }
+            if (!owners.empty()) {
                 f.implementation = owners.front();
                 f.also_implements.assign(owners.begin() + 1, owners.end());
             }
@@ -8960,6 +9101,11 @@ class Phases {
                 }
                 claim_conformance(source, interface, conformance_key(program, target),
                                   instance_arguments, module, impl.span, path, target);
+                // IS1 A6 slice 3: the conformance_methods args text (check_conformances').
+                std::string arguments_text;
+                for (const auto& a : instance_arguments) {
+                    arguments_text += display_type(a) + ',';
+                }
                 lists.push_back(std::move(instance_arguments));
                 // Bound satisfaction (c3 slice 2) trusts the declaration; its body errors are
                 // reported here, not again at every generic call. Bounds never name a generic
@@ -9040,6 +9186,12 @@ class Phases {
                         message += " for a public type, so it must be 'pub'";
                         source.fail("E0417", std::move(message), f.span);
                     }
+                    // IS1 A6 slice 3: bound dispatch reaches a statement's method by key
+                    // (a qualified member has no `T.m` link name).
+                    if (impl.statement) {
+                        program.conformance_methods[{interface, key, arguments_text, method}] = {
+                            &f, &module};
+                    }
                 }
                 for (const auto& r : interface->requirements) {
                     if (!implemented.contains(r.name) && !impl.unnamed_failure) {
@@ -9077,7 +9229,7 @@ class Phases {
             qualified;
         std::set<const Function*> qualified_used;
         for (auto& f : module.functions) {
-            if (!f.conformance_qualifier || f.poisoned ||
+            if (!f.conformance_qualifier || f.poisoned || f.implementation ||
                 f.receiver_path->name.str().find('.') != std::string::npos) {
                 continue;
             }
