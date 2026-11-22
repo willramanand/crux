@@ -169,12 +169,14 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   512) on the 1 MiB main stack (~400 KiB `Format` + ~260 KiB `Layout`): Crux has no global
   storage yet (E0901 "active global variable storage"); overflow refuses (`failed` 2) -> R5
   slice 7 drops the caps (`ArrayList` / `String`).
-- D-C85 (slice 5): annotation statement ends follow C++ exactly: C++ walks only imports /
-  functions / structs / enums / consts / globals / aliases, so `@target` on an interface or on an
-  impl without methods forces no break after `)` (impl methods inherit the impl's ends). Kept
-  bug-compatible; changing it = C++ formatter change first (user call). **User 2026-11-22: fix in
-  both** -> C++ `statement_ends` walk covers interfaces + method-less impls (`@target` / annotation
-  `)` forces a break), then Crux `layout.ends` + probe copy follow; regression test each side.
+- D-C85 (slice 5; **fixed both `fmt-dc85`**): annotation statement ends follow C++ exactly. Slice
+  5 C++ walked only imports / functions / structs / enums / consts / globals / aliases, so
+  `@target` on an interface or on an impl without methods forced no break after `)`; Crux was kept
+  bug-compatible. User 2026-11-22 "fix in both": C++ `statement_ends` walk now covers
+  `module.interfaces` + `module.implementations` (b390ee91, probe copy too; `test_formatter`
+  `test_target_annotations_break_on_interfaces_and_impls`, fails on old code), Crux
+  `layout.declaration` keeps every declaration's ends (399ce8e4; snippet `annotation-ends`).
+  No tracked `.cx` changes format (no annotated interface / impl in the repo).
 - D-C86 (slice 5): probe `e <byte>` = a copy of the formatter's file-local `statement_ends` walk
   in `tests/lex_probe.cpp` (src/ stays untouched), dedup'd (methods repeat impl ends).
 - D-C87 (slice 6): option matrix (11 sets: each option non-default once + 2 combos) compares
@@ -303,3 +305,7 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   `net-reparse`), 2 E0005 option refusals; mutating the tab pad fails `tabs` (exit 232).
 - Friction: enum `==` is E0102 ("operator requires numeric operands") -> `match` helpers
   (`next_line_braces`, `multiline_commas`).
+
+### D-C85 fix (`fmt-dc85`)
+- C++ + Crux annotation ends on interfaces / method-less impls (D-C85 Calls); writer.cx unreachable
+  trailing returns after `while (true)` dropped (checker accepts; slice 6 review nit).
