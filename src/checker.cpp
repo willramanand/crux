@@ -8741,11 +8741,13 @@ class Phases {
                 }
                 if (decl.target.form == Type::Named && !decl.target.args && local_type(target)) {
                     // D702: one spelling per place.
-                    source.fail("E0415",
-                                "conformance statement for " + target +
-                                    " in its own module; list it on the declaration: `struct " +
-                                    target + " impl " + path + "`",
-                                decl.span);
+                    std::string message = "conformance statement for " + target;
+                    message += " in its own module; list it on the declaration: `struct ";
+                    message += target;
+                    message += " impl ";
+                    message += path;
+                    message += '`';
+                    source.fail("E0415", message, decl.span);
                 }
                 if (decl.target.form != Type::Named || decl.target.args) {
                     source.fail("E0901",
