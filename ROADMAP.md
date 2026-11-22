@@ -429,6 +429,11 @@ Design doc: `docs/architecture/r2-text.md` (steps 1-7, lane split, D534-D543).
       align_of / offset_of / static_assert, static_assert symbols (done `c-static-assert-ed3`)
 - [x] Lane C static_assert editors slice 2c: offset_of path go-to-def, go-to-def via `impl I` on generic types,
       annotated module static_assert fmt (C++ + fmt-cx), H2.3b memory op hovers (done `c-static-assert-ed4`, D-C98)
+- [x] Lane C raw memory editors slice 1: ed4 nits (std.memory-resolved byte-op hover, active annotated
+      static_assert test, requirement go-to-def pinned), `T: Plain` hover, Uninit method hovers (done `c-raw-mem-ed`)
+- [ ] Lane C raw memory editors slice 2: Uninit type hover in expr form, completion after `memory::`, tree-sitter
+      corpus (`.new`, Uninit, unsafe assume_init), VS Code scopes, fmt-cx / C++ fixtures, block static_assert
+      inner hover (editor-r3d.md `### c-raw-mem-ed` Left)
 - [ ] F0 text syntax (`docs/architecture/string-format.md` F0): `$"..."` / raw `"""` / `$"""` lexing (`$$` deferred, D626) +
       AST, const `+` + const interpolation folding (D601, D607), runtime holes = error until R5 (D600),
       formatter + grammars + LSP inside holes. Check: string-format.md verification (lexer tables, fold IR)

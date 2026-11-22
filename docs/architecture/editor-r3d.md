@@ -426,6 +426,20 @@ Verification: test_lsp `test_hints_last_good_per_declaration` (break fn A's body
   index_member), go-to-def via `impl I` on generic types, more "At this call" receivers; annotated
   static_assert formatting (C++ + fmt-cx).
 
+### c-raw-mem-ed (slice 1: ed4 nits, Plain bound hover, Uninit hovers pinned)
+- Nits: `Analysis::import_aliases` (bound name -> import path); byte-op hover needs the qualifier
+  to name `std.memory` (unresolved `memory::` no std doc, `import std::memory as mem` gets it;
+  test `test_user_memory_module_keeps_own_hover`, std doc on old). Active-target annotated
+  `static_assert(false)` still E0835 (`--target macos-arm64`). Default-body nit moot: requirements
+  end in `;` (parser), so every impl overrides; `test_requirement_definition_lists_every_impl`.
+- Hover: `Plain` in a bound slot (token before is `:` / `+`) = builtin doc (rule, not-Plain list,
+  E0832); never inside `$"` holes. Uninit<T> methods already hover their std/memory.cx docs.
+  Test `test_plain_bound_and_uninit_hovers` (Plain empty on old).
+- Left (slice 2+): `memory::Uninit<u32>` type name in expression form (`.new()` call) has no
+  hover (no type reference recorded); per-type "why not Plain" detail from checker; completion
+  after `memory::`; tree-sitter `.new` / Uninit corpus; VS Code scopes; fmt-cx / C++ fixtures for
+  Plain / byte ops / Uninit; block static_assert inner hover.
+
 ### c-static-assert-ed4 (slice 2c: ed3 nits, offset_of / bound-call go-to-def, annotated static_assert, byte op hovers)
 - Nits: layout hover cut backs off to a UTF-8 scalar start (old cut killed the server); checker tags
   folded size_of / align_of / offset_of (`Expr::layout_query`, copied for instances); test for failing /
