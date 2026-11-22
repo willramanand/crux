@@ -301,6 +301,21 @@ D-C116 (c-debt-batch7): TextMate: the D-C115 continuation also stops before a li
      at the next line's end and accept a broken multi-comment hole. User review.
 
 ## Notes (filled per step)
+### c-debt-batch12 (branch `c-debt-batch12`, base `main`)
+- First commit (ge-0 nits; the batch9-11 rows the brief listed were already ticked): corpus
+  runner `natural_problem` drops severity "warning" diagnostics, so a warnings-only natural.cx
+  reads "promote it"; `self_test()` runs before the corpus and fails on the old logic. Blank
+  line before `## Parked`.
+- VS Code `offset_of<T>(` operand may span lines: the `(` opens a nested rule (field path, then
+  `$self`), the call ends after its `)`. Path match takes leading blanks (the leading-dot variant
+  rule matches from line start; earlier match wins). static_assert.cx multi-line case fails on old.
+- No C++ touched (no tidy run needed). No D-numbers (lane C next free stays D-C123).
+- Left (batch 13): auto-import probe-imports fallback (only reachable before the idle analysis,
+  timing-dependent test) + `#` / `@` labels; VS Code `T.Name` heuristic (710, needs semantic
+  tokens, TextMate cannot tell enum variants); tree-sitter bare `offset_of` (749: keyword
+  extraction would break `offset_of` identifiers, parser.c regen needs tree-sitter npm ci);
+  `new T {` hover / block static_assert / offset_of fold links (checker.cpp, lane A/B);
+  c-lsp-interp nested scans (parser.cpp); IS1 C3 requirement references / completion probe.
 ### c-debt-batch11 (branch `c-debt-batch11`, base `main`)
 - First commit (batch10 nits): spelled `std::string::StringView` type hover needs an import from
   std.string (or the shipped std), like `std::memory::name`; fails on old. E0110 comment now

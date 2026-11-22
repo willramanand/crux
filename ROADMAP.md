@@ -703,6 +703,7 @@ Lane C (tooling):
 - [x] Lane C tooling debt batch 9: i128 / u128 type completion, StringView type-name hover, code action roots / range / 20-cap pins, auto-import 50 cap, method call hierarchy + astral pins, wrapping operators over LSP, 5 stale rows ticked (done c-debt-batch9)
 - [x] Lane C tooling debt batch 10: batch9 nits (StringView alias-name hover, hierarchy test, dup rows), `std::string::StringView` path hover, type-slot auto-import + hierarchy 1000 cap pins, `new mod::T` hover spelling (done c-debt-batch10)
 - [x] Lane C tooling debt batch 11: batch10 nits (full StringView path needs std.string import, E0110 comment, alias walk-back `{`), `let p: Po;` type-slot completion, std::memory completion pins (done c-debt-batch11)
+- [x] Lane C tooling debt batch 12: ge-0 nits (warnings-only natural.cx = promote, `## Parked` blank line), VS Code multi-line `offset_of` field path (done c-debt-batch12)
 
 ## H2 Raw memory + unsafe (right after R4) — design: `docs/architecture/raw-memory.md`, spec: amendment §0 + §3
 
