@@ -470,6 +470,22 @@ def run_shapes(crux, work, sequences, rng, checker):
             if ("E0412" in json.dumps(session.dump(main))) != code:
                 checker.failures += 1
                 print(f"FAIL shapes root {label}: E0412 expected={code}")
+        # c-debt-batch6 (IS1 A6 slice 3 row): a root statement-target qualified member
+        # `fn u64.Tick.tick` add / remove / re-add; removing it brings E0412 back on the root
+        # recheck (statement methods pruned with the root's conformance_methods).
+        tick = ("interface Tick { fn tick(self: &Self): u64; }\n"
+                "u64 impl Tick;\n"
+                "fn need_tick<T: Tick>(x: &T): u64 { return x.tick(); }\n"
+                "fn tk(): u64 { let n: u64 = 4; return need_tick(&n); }\n")
+        member = "fn u64.Tick.tick(self: &u64): u64 { return *self; }\n"
+        for label, text, code in (("statement qualified", tick + member, False),
+                                  ("statement qualified removed", tick, True),
+                                  ("statement qualified back", tick + member, False)):
+            session.change(main, MAIN + "\n" + text)
+            checker.check(session, main, f"shapes root {label}", root_only=True, allowed=("shape",))
+            if ("E0412" in json.dumps(session.dump(main))) != code:
+                checker.failures += 1
+                print(f"FAIL shapes root {label}: E0412 expected={code}")
         for sequence in range(sequences):
             inserted = []
             session.change(main, MAIN)
