@@ -80,9 +80,9 @@ Port the algorithm, not the lines. Crux-idiomatic shape:
 4. [x] slice 4 `s1-fmt-4` (+ slice 3 nits): layout part 2: statements + expressions (precedence,
    prefix / suffix, generics `<`, match arms, `T*` / `const T*`); compare roles on whole corpus.
    Statement ends -> slice 5 (D-C82).
-5. slice 5: `Writer` + `render` with fixed output buffer; options default only; differential:
-   Crux output bytes == `crux fmt` output on corpus (output compared via exit code + checksum, or
-   via stdout once R6a lands).
+5. [x] slice 5 `s1-fmt-5` (+ slice 4 carries, statement ends): `Writer` + `render` with fixed
+   output buffer; options default only; differential: Crux output bytes == `crux fmt` output on
+   corpus (expected bytes embedded, compared in the program; stdout once R6a lands).
 6. slice 6: options (indent, width, tabs, braces, wrapping, commas, newline auto D206), signature +
    fixpoint safety net (E0902).
 7. after R5: switch tables to `ArrayList`, output to `String`; drop capacity limits (memory
@@ -160,6 +160,21 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
 - D-C82 (slice 4): statement ends (match / annotation / initializer ends that force a break) not
   produced yet: C++ computes them from the AST walk, the probe does not dump them, and only the
   Writer (slice 5) reads them -> slice 5 adds probe `e <byte>` lines + the Crux side together.
+- D-C83 (slice 5): render differential = default options only (`crux fmt --config <empty>`); the
+  expected output is embedded and compared in the program (no checksum: an exact first-mismatch
+  line in the exit code is cheaper to debug). `crux fmt` E0902 inputs are skipped until the
+  safety net (slice 6; none in the corpus today); `deep-interpolation.cx` = Crux cap refusal
+  (D-C48, `CAP_REFUSALS`), C++ formats it on its bigger frontend stack.
+- D-C84 (slice 5): Writer tables fixed (`max_items` 16384, `max_output` 128 KiB, render nesting
+  512) on the 1 MiB main stack (~400 KiB `Format` + ~260 KiB `Layout`): Crux has no global
+  storage yet (E0901 "active global variable storage"); overflow refuses (`failed` 2) -> R5
+  slice 7 drops the caps (`ArrayList` / `String`).
+- D-C85 (slice 5): annotation statement ends follow C++ exactly: C++ walks only imports /
+  functions / structs / enums / consts / globals / aliases, so `@target` on an interface or on an
+  impl without methods forces no break after `)` (impl methods inherit the impl's ends). Kept
+  bug-compatible; changing it = C++ formatter change first (user call).
+- D-C86 (slice 5): probe `e <byte>` = a copy of the formatter's file-local `statement_ends` walk
+  in `tests/lex_probe.cpp` (src/ stays untouched), dedup'd (methods repeat impl ends).
 - D-C47 (slice 2): differential corpus = every `.cx` in the repo (minus `.git`, `.claude`,
   `third_party`, `build*`) + 44 inline snippets; files C++ rejects are negative cases (code + span
   must match), so fixture rejects (`char-rejects.cx`, `editors/.../invalid.cx`) count too.
@@ -236,3 +251,22 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   (3616 C++ roles), 17 refusals (6 deep: type / expr / prefix / block / pointer / `$"`; 11
   `reject-*` C++-rejected shapes, Crux `failed` too), 10 C++-rejected corpus files skipped (D-C50).
   Mutation check: `while (` Control -> List + D560 verdict "any" -> 15 of 82 fail.
+
+### slice 5 (`s1-fmt-5`)
+- Slice 4 carries first: D560 verdicts behind the parser dropped before each scan (cap bounds one
+  scan); calls only on a name / member (C++ E0901 indirect calls refused: `a[0](1)`, `f()(x)`,
+  `.v(1)`); `(a)` returns the inner shape (`(a) { x: 1 }`, `(a).b` as C++). `layout.ends` =
+  statement `match` `}` ends + `@target` `)` ends (D-C85); probe `e` lines compared by
+  `fmt-cx-layout` (exit 11). 87 layout cases pass (+ `statement-ends`, 3 `reject-indirect-*`).
+- `tools/fmt-cx/writer.cx` (module `writer`): `format(src, &mut Layout, &mut Format)` = C++
+  `format_source` minus safety net. Items = `Item { start, end, closing, info }` (info = role |
+  kind << 4 | flags: comment, line comment, statement end, has newline, opener, closer); texts are
+  source spans (line comments end before trailing `\r`). Bracket matching via a linked stack in
+  `closing` (no extra table). Writer = C++ `Writer` field for field (pending lines / space,
+  `line_ends`, indent 4, width 100); "output empty" = `len == base` (BOM written first, C++
+  prepends it after). D206 newline auto from the first whitespace `\n` / line comment end.
+- ctest `fmt-cx-render` (`test_fmt_cx.py --render <cruxc> <crux> <work>`): 101 cases byte-equal
+  (106 KB output: corpus + layout snippets + 5 `render-*` snippets: comments / blank lines,
+  wrapping, CRLF + pattern signs, BOM, annotation ends), 29 refusals equal (C++-rejected corpus
+  files + 17 deep / reject snippets + 3 indirect), `cap-items` / `cap-output` refuse `failed` 2,
+  `deep-interpolation.cx` skipped (D-C83). ~13 s with lexer + layout tests (-j 3).
