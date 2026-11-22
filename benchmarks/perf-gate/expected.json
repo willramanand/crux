@@ -64,7 +64,7 @@
      "cgus_built": 21,
      "cgus_reused": 0,
      "processes_spawned": 1,
-     "bytes_hashed": 1088566,
+     "bytes_hashed": 1088646,
      "borrow_work": 384329,
      "instances": 0
     },
@@ -84,13 +84,13 @@
      "cgus_built": 1,
      "cgus_reused": 20,
      "processes_spawned": 1,
-     "bytes_hashed": 1088578,
+     "bytes_hashed": 1088658,
      "borrow_work": 384341,
      "instances": 0
     }
    },
-   "recorded_utc": "2026-11-22T17:51:31+00:00",
-   "reason": "H3.1b2: interface text gains c= per struct (c struct flag), +80 bytes hashed",
+   "recorded_utc": "2026-11-22T19:04:20+00:00",
+   "reason": "H3.1b3: interface text gains u= per struct (c union flag), +80 bytes hashed",
    "crux_version": "crux 0.3.22-prototype"
   }
  },
@@ -259,6 +259,11 @@
    "platform": "windows-amd64",
    "recorded_utc": "2026-11-22T17:51:31+00:00",
    "reason": "H3.1b2: interface text gains c= per struct (c struct flag), +80 bytes hashed"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-22T19:04:20+00:00",
+   "reason": "H3.1b3: interface text gains u= per struct (c union flag), +80 bytes hashed"
   }
  ]
 }
