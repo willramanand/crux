@@ -59,7 +59,7 @@ static const DiagnosticChapter diagnostic_chapters[] = {
     {"04-structs-methods.md", "Structs and methods", "`unsafe` blocks", "unsafe-blocks"},
     {"04-structs-methods.md", "Structs and methods", "`unsafe` blocks", "unsafe-blocks"},
     {"12-targets.md", "Targets and `@target`", "`--target` and `capabilities`", "--target-and-capabilities"},
-    {"04-structs-methods.md", "Structs and methods", "Generics (parsed, not checked yet)", "generics-parsed-not-checked-yet"},
+    {"04-structs-methods.md", "Structs and methods", "Generics", "generics"},
     {"06-borrowing.md", "Borrowing and `from`", "Borrowed returns and `from`", "borrowed-returns-and-from"},
     {"13-diagnostics.md", "Reading diagnostics", "Doc checks", "doc-checks"},
     {"13-diagnostics.md", "Reading diagnostics", "Doc checks", "doc-checks"},

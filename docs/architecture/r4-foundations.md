@@ -326,6 +326,18 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      glue calls the destructor's instance for its args. A bare `Box` written in an impl
      method (not `Self`) is the bare template (E0102), not the instance. Enum destructors
      (generic or not) stay unsupported. Alt: `drop fn Box<T>(..)` with explicit params.
+481. D481 (c5 slice 6): an instance nests at most 256 levels of generic type arguments
+     (`Box<Tag<Box<..>>>`, counted per instance through its args, composites included);
+     past it make_instance fails E0002. Self-growing instantiation (generic fn calling
+     itself with `Box<T>`, destructor building `Box<Tag<T>>`) stops in ~0.1 s, not at the
+     name budget (4 s / 20 s). Alt: the 4096-level type nesting limit (slow: quadratic names).
+482. D482 (c5 slice 6): `Self` in a generic struct / enum method's or destructor's body is
+     the parametric instance `Pair<A, B>` (annotations, casts, type args, `Self { .. }`,
+     `Self.make()`, `Self.some { .. }`), rewritten at declare like the signature. A
+     non-generic owner's body still has no `Self` (E0100). Alt: resolve `Self` per lookup.
+483. D483 (c5 slice 6): `Twin<u8>.make()` through a generic alias calls the target
+     template's method with the expanded instance's args (`Pair<u8, u8>.make()`); an alias
+     whose target template lives in another module keeps E0901. Alt: alias methods.
 559. D559 (c1): a type argument is a type, or an integer / char literal (optionally `-`) for a `const` parameter
      (`Mat<3, -4>`); a bare name (`Mat<R, C>`) parses as a type and the checker decides later whether it names a
      const parameter. Braced `{ expr }` const arguments wait for c6. Bounds are `+`-joined paths; no `where`.
@@ -925,3 +937,20 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   payloads `Opt.Some(3u8)`); const params on types (`struct Buf<const N: usize>`; spec check
   first); enum destructors; impls for another module's generic type; associated types in
   generic impls.
+
+### c5 slice 6 (branch `r4c-c5f`; D481-D483)
+- Done: bug `g(Box<u8> { .. })` as a generic call's argument (E0102: the call's arg hint
+  resolved the literal's bare name; now `literal_type`, bare template literal = no hint).
+  Instance nesting limit (D481): `instance_nesting` / `Structure::instance_depth` /
+  `Enumeration::instance_depth`, checked in `make_instance`. `Self` in generic method bodies
+  (D482): `replace_self_in_body` / `replace_self_in_expr` from `adopt_owner_generics`.
+  Alias static calls (D483): `alias_owner_call` (start of `validate_qualification`). No new
+  syntax, no new E-codes, no crux-cgu bump.
+- Tests: `test_generic_literal_call_argument` (O0 + O2 exit 42; old E0102),
+  `test_generic_instance_depth_limit` (fn + dtor cases E0002 < 2 s CPU; old 4 s / 20 s),
+  `test_generic_self_in_bodies` (O0 + O2 exit 14; E0102 alias arity, E0100 non-generic
+  owner). `-k generic -k destructor` plain + RECHECK_INSTANCES pass; manual doctest.
+- Slice 7 (next, in order): literal arg inference (`Pair { a: 1u8, b: 2u64 }`, variant
+  payloads `Opt.Some(3u8)`); const params on types (`struct Buf<const N: usize>`, array
+  field `T[N]`, layout + size_of per instance; spec check first); enum destructors; impls
+  for another module's generic type; associated types in generic impls.

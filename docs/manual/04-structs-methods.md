@@ -150,7 +150,7 @@ fn main(): i32 {
 Not yet: `=> expression` bodies for short methods (spec §4; ROADMAP R4). Not yet: interfaces (spec §11;
 ROADMAP R4).
 
-## Generics (parsed, not checked yet)
+## Generics
 
 Functions, structs, enums and `type` aliases take generic parameters after their name: type
 parameters with optional `+`-joined interface bounds, and `const` parameters with an integer type.
@@ -159,10 +159,12 @@ literal for a `const` parameter). In an expression, `name<...>` reads as type ar
 the matching `>` is followed by `(`, `.`, `::` or `{` (`size_of<i32>()`); otherwise `<` is a
 comparison.
 
-The compiler parses all of this today (editors and the formatter handle it) but does not check it:
-the first generic parameter, type argument or generic call is `E0901`.
+Each argument set of a generic struct or enum is its own type (`Pair<u8, u16>`). A method
+`fn Pair.make(..)` takes the struct's parameters; `Self` in its signature and body is
+`Pair<A, B>`, and a call names the instance on the type (`Pair<u8, u16>.make(..)`) or through a
+generic alias (`Twin<u8>.make(..)`).
 
-```crux expect-error=E0901
+```crux run expect-exit=7
 module structs::generic_pair;
 
 struct Pair<A, B> {
@@ -170,16 +172,23 @@ struct Pair<A, B> {
     second: B;
 }
 
-fn largest<T: Ord + Copy, const N: usize>(items: &T[N]): T {
-    return items[0];
+type Twin<T> = Pair<T, T>;
+
+fn Pair.make(first: A, second: B): Self {
+    return Self { first: move first, second: move second };
 }
 
 fn main(): i32 {
-    return 0;
+    let p = Pair<u8, u16>.make(1, 2);
+    let t = Twin<i32>.make(3, 4);
+    return (p.first as i32) + t.second - (p.second as i32) + 4;
 }
 ```
 
-Not yet: checking, instantiation and interface bounds (ROADMAP R4c).
+An instance nests at most 256 levels of generic type arguments: a generic fn or destructor that
+instantiates itself with ever larger arguments (`f<T>` calling `f<Box<T>>`) stops with `E0002`.
+
+Not yet: `const` parameters on types (`E0901`), argument inference from literal field values.
 
 ## `unsafe` blocks
 
