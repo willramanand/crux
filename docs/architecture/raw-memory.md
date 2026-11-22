@@ -21,7 +21,8 @@ no new analysis pass. Unsafe is a checker property (E0830) + lowering that never
 
 ### Types + representation
 - `Type::Form` gains `Pointer` (`T*`) and `ConstPointer` (`const T*`); `element` = pointee. `T*?` = `Optional` over a
-  pointer form, null repr (one `ptr`, no tag) like references' optionals. Copyable, no cleanup, not `Plain`.
+  pointer form; spec repr = null (one `ptr`, no tag); H2.1a lowers the generic optional `{i1, ptr}` until M3 (D592).
+  Copyable, no cleanup, not `Plain`, never a borrow (`contains_borrow` / `stores_borrow` stop at pointers).
 - LLVM type: opaque `ptr` (addrspace 0). Pointee type only drives GEP element type + load/store type.
 - `const T*` -> `T*` only via `p.cast_mut()` (D586). `T*` -> `const T*` implicit (widening, like `&mut` -> `&`).
 
@@ -229,7 +230,7 @@ defined neighbour.
 - Phase end H2.6: security review of the unsafe boundary (every safe op proven not to reach UB; P0008 coverage),
   G1 G8 G2 G7 G3 + G4 Linux.
 
-## Calls (lane B D572-D590; user review = language-shaping marked [L])
+## Calls (lane B D572-D592; user review = language-shaping marked [L])
 572. D572 [L] Foreign provenance (Rhift H2-5): a pointer returned by, or written by, `extern C` code carries the
      provenance of the foreign allocation it points into; no `with_exposed_provenance` needed. A Crux pointer
      passed to `extern C` is implicitly exposed (its allocation may then be reached by foreign-returned
@@ -274,6 +275,22 @@ defined neighbour.
      safe forget, against D584); safe for every other T. Uninit<Linear> itself stays non-linear.
 590. D590 `p.diff(origin)` on a ZST pointee is defined as `0` (lowered as a constant, no `sdiv` by 0; Rust panics
      instead). Ops: catalogue A20.
+591. D591 [L] No pointer suffix in the type after `as` (no cast makes a pointer): `x as u64 * 2` stays a
+     multiplication. A pointer cast target needs parentheses (and is refused by the checker anyway).
+592. D592 H2.1a lowers `T*?` as the generic optional `{i1, ptr}`; the null repr (spec 14: `T*?` = one `ptr` at the
+     C boundary) lands before `extern C` (R6a M3) with the optional rework (debt row).
 
 ## Implementation notes
-(filled per step)
+### H2.1a (branch `h2-1a-ptr`, D588-D592)
+- Parser `type_head`: one suffix loop for `[N]` and `*` (left to right: `T[4]*`, `T*[4]`); a leading `const`
+  makes the first `*` a `ConstPointer` (spec: const qualifies the innermost pointee). `const T` without `*` and
+  a spelled `const T*?` -> E0003 (write `(const T*)?`). No `*` suffix inside an `as` type (D591). `*` marked
+  `Suffix` so the formatter prints `u8*`, `const u8**`.
+- `Type::Form::{Pointer, ConstPointer}` (crux.hpp), names / display `T*`, `const T*`, `(const T*)?`, `(&T)*`,
+  `const (T*)*`; resolve any pointee (incl. `void`); layout 8/8; copyable, no cleanup, no result positions.
+- Compare: both operands checked against one pointer type -> `icmp eq/ne/ult/ule/ugt/uge ptr` (existing
+  `arithmetic` path, unsigned). Other operators and `p[i]` (array_base) -> E0830 with the `use p.add(n)` note in
+  the message (`pointer_operator`). Lowering `ptr`, debug info = pointer type. No attributes on ptr params (D582).
+- Tests: `test_raw_pointer_types` (conformance; O0 + O2 run, IR icmp, 11 spelling round trips, E0830 x5, E0003
+  x2; fails on old parser with E0901), formatter `test_raw_pointer_types`. Pointer values exist only as `null`
+  optionals until `&raw` (H2.1b), so run-level compare + `T*` -> `const T*` widening move there (debt).

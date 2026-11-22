@@ -5213,9 +5213,49 @@ fn main():i32{
                 self.assertGreater(small, 0)
                 self.assertLessEqual(large / small, 4.4)
 
+    def test_raw_pointer_types(self):
+        # H2.1a (raw-memory.md Types): `T*` / `const T*` / `T*?` parse, resolve, copy, compare as
+        # addresses (icmp on ptr, unsigned order) and lower to `ptr` with no attributes (D582).
+        # Old compilers refused every `T*` with E0901.
+        program = ("module main; struct Node{next:Node*?; data:(const u8*)?; raw:void*?;}"
+                   "fn same(a:i32*,b:i32*):bool{let c=a;return a==c&&!(a!=b)||a<b||a>=b;}"
+                   "fn deep(p:const u8**,r:u8*[4]*,s:u8[4]*,t:&i32*):i32{let q=p;return 0;}"
+                   "fn main():i32{let n=Node{next:null,data:null,raw:null};var m=n;m.next=null;"
+                   "let x:u64=3;let y=x as u64*2;"
+                   "if(n.next==null&&m.data==null&&n.raw==null&&y==6){return 42;}return 1;}")
+        self.native(program, 42)
+        self.native(program, 42, mode="release")
+        source = self.fixture(program)
+        executable = source.parent / ("ir.exe" if os.name == "nt" else "ir")
+        result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(executable)]
+        self.assertTrue(records)
+        body = function_body(slot_ir(records[0].parent), "crux_fn_main$same")
+        self.assertIn("(ptr %arg0, ptr %arg1)", body)
+        for compare in ("icmp eq ptr", "icmp ne ptr", "icmp ult ptr", "icmp uge ptr"):
+            self.assertIn(compare, body)
+        # Type round trip: every spelling comes back unchanged in diagnostics.
+        for spelling in ["u8*", "const u8*", "const u8**", "(const u8*)?", "u8*?", "u8*[4]*",
+                         "u8[4]*", "&i32*", "(&i32)*", "void*?", "const (u8*)*"]:
+            with self.subTest(spelling=spelling):
+                data = self.reject("module main; fn f(p:" + spelling + "){let x:i32=p;} fn main(){}",
+                                   "E0102")
+                self.assertIn("found " + spelling, data["diagnostics"][0]["message"])
+        # Spec 15 Raw memory rule 10: no pointer operators.
+        for body in ["return p+1;", "return 1+p;", "let d=p-p;return p;", "var q=p;q+=1;return q;",
+                     "let v=p[0];return p;"]:
+            with self.subTest(body=body):
+                data = self.reject("module main; fn f(p:i32*):i32*{" + body + "} fn main(){}", "E0830")
+                self.assertIn("use `p.add(n)`", data["diagnostics"][0]["message"])
+        for bad in ["fn f(p:const u8*?){}", "fn f(p:const u8){}"]:
+            with self.subTest(bad=bad):
+                self.reject("module main; " + bad + " fn main(){}", "E0003")
+
     def test_unsupported_and_cli(self):
         # `unsafe {}` (R2 step 5) and string literals (R2 step 3) are implemented: still-future forms only.
-        for body in ["struct X:Interface{}", "fn f(x:u8*){} fn main(){}", "fn f(x:(own i32)[2]){} fn main(){}", "async fn main(){}", "fn main(){let f=fn(){};}"]:
+        for body in ["struct X:Interface{}", "fn f(x:(own i32)[2]){} fn main(){}", "async fn main(){}", "fn main(){let f=fn(){};}"]:
             self.reject('module tests::future;\n'+body, "E0901", "unsupported")
         self.envelope(self.invoke("build", "--format", "json"))
         self.envelope(self.invoke("check", WORK/"nonexistent.cx", "--format", "json"))

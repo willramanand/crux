@@ -117,7 +117,7 @@ std::shared_ptr<const DebugType> Backend::debug_type(const Type& type) {
         made->target = pointee(*type.element);
         made->size_bits = 64;
         made->align_bits = 64;
-    } else if (type.form == Type::Owner) {
+    } else if (type.form == Type::Owner || type.pointer()) {
         made->kind = DebugType::Pointer;
         made->target = pointee(*type.element);
         made->size_bits = 64;

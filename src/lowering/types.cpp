@@ -14,7 +14,7 @@ IrType ir_type(IrTypes& types, const Type& t) {
     if (t.slice() || t.string_view()) {
         return types.literal({types.ptr(), types.i64()}, true);
     }
-    if (t.reference() || t.form == Type::Owner) {
+    if (t.reference() || t.form == Type::Owner || t.pointer()) {
         return types.ptr();
     }
     if (t.form == Type::Array) {

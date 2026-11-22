@@ -266,11 +266,18 @@ class FormatterTests(unittest.TestCase):
         self.assertEqual(result.stdout,b'')
         self.assertFalse((self.root/'unsaved.cx').exists())
 
+    def test_raw_pointer_types(self):
+        # H2.1a: pointer suffixes attach to the pointee, `const` stays spaced.
+        source=b'module test;fn f(x:u8 *,y:const u8 * *,z:(const u8*)?,w:u8*[4]*){}'
+        expected=b'module test;\nfn f(x: u8*, y: const u8**, z: (const u8*)?, w: u8*[4]*) {}\n'
+        self.assertEqual(self.format(source),expected)
+        self.stable(expected)
+
     def test_invalid_or_unsupported_input_never_edits(self):
         cases=[b'',b'// comment only',b'module test;fn f(',b'module test;fn f(){let x=;}',
                b'module test;/* unterminated',b'module test;fn f(){let x=await g();}',
                b'module test;@json::object struct A{}',b'module test;fn f(){let x=fn(){};}',
-               b'module test;fn f(x:u8*){}',b'module test;\xff',b'module test;\x00']
+               b'module test;\xff',b'module test;\x00']
         for source in cases:
             with self.subTest(source=source):
                 path=self.root/'bad.cx'; path.write_bytes(source)

@@ -403,6 +403,11 @@ class Parser {
         mark(ts[pos - 1], role);
     }
     size_t pos = 0;
+    // Parsing the type after `as`: a `*` there is multiplication, not a pointer suffix (D591).
+    bool in_cast_type = false;
+    // The last type_head ended in its own spelled `const T*` (not a parenthesized one): `?`
+    // right after it is ambiguous, spec grammar notes ask for `(const T*)?`.
+    bool spelled_const_pointer = false;
     // Statement-level resyncs so far: a function body that needed one is marked partial (D227).
     size_t resyncs = 0;
     // The declaration being parsed, from its name on: when it fails, a poisoned placeholder keeps
@@ -623,12 +628,30 @@ class Parser {
         if (eat("own")) {
             return Type::compose(Type::Owner, type_head());
         }
+        // H2.1a: `const T*` qualifies the innermost pointee: the first `*` suffix is const.
+        const bool constant = eat("const");
+        std::optional<Token> constant_token;
+        if (constant) {
+            constant_token = ts[pos - 1];
+        }
+        bool pending_const = constant;
+        bool outer_const = false; // the outermost suffix is the spelled `const` pointer
         auto result = type_atom();
-        // Postfix array suffixes apply left to right: `T[2][3]` is three `T[2]` arrays.
+        // Postfix array / pointer suffixes apply left to right: `T[2][3]` is three `T[2]`
+        // arrays, `T[4]*` a pointer to an array, `T*[4]` an array of pointers.
         // Each suffix is one nesting level for the shared limit: later passes recurse per level.
         std::deque<Guard> suffix_levels;
-        while (at("[")) {
+        while (at("[") || (at("*") && !in_cast_type)) {
             suffix_levels.emplace_back(*this);
+            if (at("*")) {
+                mark(take(), SyntaxLayout::Suffix);
+                result = Type::compose(pending_const ? Type::ConstPointer : Type::Pointer,
+                                       std::move(result));
+                outer_const = pending_const;
+                pending_const = false;
+                continue;
+            }
+            outer_const = false;
             auto opening = take();
             mark(opening, SyntaxLayout::Tight);
             if (at("]")) {
@@ -652,9 +675,11 @@ class Parser {
             result = Type::array(std::move(result), 0, std::move(text));
             result.length_expr = std::move(length);
         }
-        if (at("*")) {
-            s.fail("E0901", "raw pointer types are not implemented", peek().span);
+        if (pending_const) {
+            s.fail("E0003", "'const' in a type qualifies a raw pointee; write 'const T*'",
+                   constant_token->span);
         }
+        spelled_const_pointer = outer_const;
         return result;
     }
     void close_angle() {
@@ -887,6 +912,10 @@ class Parser {
     Type type() {
         Guard guard(*this);
         auto result = type_head();
+        if (spelled_const_pointer && at("?")) {
+            s.fail("E0003", "parenthesize a const pointer before '?': write '(const T*)?'",
+                   peek().span);
+        }
         if (eat("?")) {
             mark_previous(SyntaxLayout::Suffix);
             result = Type::compose(Type::Optional, std::move(result));
@@ -894,7 +923,7 @@ class Parser {
         if (at("?") || at("??")) {
             s.fail("E0003", "repeated optional suffixes are forbidden", peek().span);
         }
-        if (at("*") || at("[")) {
+        if ((at("*") && !in_cast_type) || at("[")) {
             s.fail("E0003", "parenthesize an optional before applying a pointer or array suffix",
                    peek().span);
         }
@@ -1351,7 +1380,12 @@ class Parser {
                 auto cast = std::make_unique<Expr>();
                 cast->kind = Expr::Cast;
                 cast->span.start = left->span.start;
+                // D591: no pointer suffix after `as` (no cast makes a pointer), so
+                // `x as u64 * 2` stays a multiplication.
+                const bool outer = in_cast_type;
+                in_cast_type = true;
                 cast->cast_type = type();
+                in_cast_type = outer;
                 cast->span.end = ts[pos - 1].span.end;
                 cast->args.push_back(std::move(left));
                 tree_limit(*cast);

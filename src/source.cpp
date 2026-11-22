@@ -1038,7 +1038,15 @@ Type Type::make_composite(Form form, Type element) {
         result.name =
             (form == SharedReference ? "Slice<" : "SliceMut<") + element.element->name + '>';
     } else if (form == Optional) {
-        result.name = element.form == Optional ? '(' + element.name + ")?" : element.name + '?';
+        result.name = element.form == Optional || element.form == ConstPointer
+                          ? '(' + element.name + ")?"
+                          : element.name + '?';
+    } else if (form == Pointer || form == ConstPointer) {
+        // `T*`, `const T*`; `const` qualifies the innermost pointee (spec grammar notes).
+        const bool group = element.form == Optional || element.reference() ||
+                           element.form == Owner || (form == ConstPointer && element.pointer());
+        result.name = std::string(form == ConstPointer ? "const " : "") +
+                      (group ? '(' + element.name + ')' : element.name.str()) + '*';
     } else {
         result.name = std::string(form == SharedReference    ? "&("
                                   : form == MutableReference ? "&mut ("

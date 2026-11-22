@@ -34,6 +34,10 @@ bool imported_type(const Unit& unit, const std::string& name) {
 bool stores_borrow(const Type& type) {
     // One walk: contains_borrow() here re-walked the whole element chain at every level, so
     // a 4000-deep alias array cost O(depth^2) per call and O(depth^3) per resolution.
+    // A raw pointer is never a borrow (H2.1a): its pointee is not lifetime-tracked.
+    if (type.pointer()) {
+        return false;
+    }
     return type.reference() || type.string_view() ||
            (type.element && stores_borrow(*type.element)) ||
            (type.error && stores_borrow(*type.error));
@@ -586,6 +590,10 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         }
         return Type::compose(type.form, std::move(element));
     }
+    if (type.pointer()) {
+        // `void*` / `const void*` are opaque pointers; any pointee is allowed (H2.1a).
+        return Type::compose(type.form, resolve_type(program, unit, *type.element, span, locals));
+    }
     if (type.form == Type::Owner) {
         auto element = resolve_type(program, unit, *type.element, span, locals);
         if (stores_borrow(element)) {
@@ -788,7 +796,7 @@ StorageLayout layout_step(const Type& type, const Part& part, const Nominal& nom
     if (type.slice() || type.string_view()) {
         return {16, 8};
     }
-    if (type.reference() || type.form == Type::Owner) {
+    if (type.reference() || type.form == Type::Owner || type.pointer()) {
         return {8, 8};
     }
     if (type.form == Type::Array) {
@@ -842,9 +850,9 @@ TypeFacts& type_facts(const Program& program, const Type& type) {
     const bool error_cleanup = error && error->cleanup;
     TypeFacts facts;
     facts.name = type.name;
-    facts.contains_result =
-        !type.reference() && (type.form == Type::Result || (type.traits && type.traits->results) ||
-                              (element && element->contains_result));
+    facts.contains_result = !type.reference() && !type.pointer() &&
+                            (type.form == Type::Result || (type.traits && type.traits->results) ||
+                             (element && element->contains_result));
     if (type.form == Type::Array) {
         facts.copyable = element_copyable;
         facts.cleanup = element_cleanup;
@@ -885,7 +893,7 @@ size_t saturating_add(size_t a, size_t b) {
 // borrow engine keeps the positions behind an owner as one per-type summary, expanded only
 // where a place projects into it (R4a.7, D105), which also keeps recursive nominal types finite.
 size_t nominal_result_positions(Program& program, const Type& type) {
-    if (type.reference() || type.form == Type::Owner) {
+    if (type.reference() || type.form == Type::Owner || type.pointer()) {
         return 0;
     }
     auto& facts = type_facts(program, type);
@@ -1009,7 +1017,7 @@ bool contains_array(const Program& program, const Type& type) {
     if (type.form == Type::Array) {
         return true;
     }
-    if (type.reference() || type.form == Type::Owner) {
+    if (type.reference() || type.form == Type::Owner || type.pointer()) {
         return false;
     }
     if (type.element && contains_array(program, *type.element)) {
@@ -2546,7 +2554,17 @@ class Checker {
         allow_unsized = true;
         expression(e);
         allow_unsized = false;
+        if (e->type.pointer()) {
+            pointer_operator(e->span);
+        }
         array_place(e);
+    }
+    // Spec 15 Raw memory rule 10: no pointer operators (`p + n`, `p[i]`); one spelling.
+    [[noreturn]] void pointer_operator(Span span) {
+        s.fail("E0830",
+               "raw pointers have no operators; note: use `p.add(n)` (unsafe) to offset and "
+               "`*p` in `unsafe { }` to access",
+               span);
     }
     // `base.slice(start, end)`. A view operand keeps its mutability unless a Slice is expected
     // (shared reborrow); an array place gives a Slice unless a SliceMut is expected and the place
@@ -3527,6 +3545,9 @@ class Checker {
                 op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
             bool shift = op == "<<" || op == ">>";
             auto a = hint(e->args[0]), b = hint(e->args[1]);
+            if (!compare && !logical && ((a && a->pointer()) || (b && b->pointer()))) {
+                pointer_operator(e->span);
+            }
             Type fallback{floating_literal(e->args[0]) || floating_literal(e->args[1]) ? "f64"
                                                                                        : "i32"};
             Type target = logical ? Type{"bool"}
@@ -3539,6 +3560,15 @@ class Checker {
             }
             expression(e->args[0], target);
             expression(e->args[1], shift ? std::optional<Type>{} : std::optional<Type>{target});
+            if (e->args[0]->type.pointer() || e->args[1]->type.pointer()) {
+                // Pointer compare = address compare (icmp on ptr, unsigned order; raw-memory.md
+                // Provenance lowering). Both sides were checked against one pointer type.
+                if (!compare) {
+                    pointer_operator(e->span);
+                }
+                e->type = Type{"bool"};
+                break;
+            }
             // `("a" + "b") + ("c" + "d")`: an operand only shows it is text once checked (a
             // parenthesised `+` chain folds to one literal), so the D601 fold runs here too.
             if (op == "+" && (e->args[0]->type.string_view() || e->args[1]->type.string_view())) {
@@ -4415,7 +4445,8 @@ class Phases {
             append_field(out, inner);
             return check({finish_record(out), depth + 1});
         }
-        if (type.bits() || type.form == Type::Owner || type.reference() || type.string_view()) {
+        if (type.bits() || type.form == Type::Owner || type.reference() || type.pointer() ||
+            type.string_view()) {
             return {layout_with(type, [](const Type&) { return StorageLayout{}; }), 0};
         }
         if (type.form == Type::Array) {

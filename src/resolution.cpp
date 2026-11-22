@@ -69,8 +69,19 @@ std::string display_type(const Type& type) {
         }
         return display_name(type.name.str());
     case Type::Optional:
-        return type.element->form == Type::Optional ? '(' + display_type(*type.element) + ")?"
-                                                    : display_type(*type.element) + '?';
+        return type.element->form == Type::Optional || type.element->form == Type::ConstPointer
+                   ? '(' + display_type(*type.element) + ")?"
+                   : display_type(*type.element) + '?';
+    case Type::Pointer:
+    case Type::ConstPointer: {
+        const auto& element = *type.element;
+        auto text = display_type(element);
+        if (element.form == Type::Optional || element.reference() || element.form == Type::Owner ||
+            (type.form == Type::ConstPointer && element.pointer())) {
+            text = '(' + text + ')';
+        }
+        return (type.form == Type::ConstPointer ? "const " : "") + text + '*';
+    }
     case Type::SharedReference:
         if (type.slice()) {
             return "Slice<" + display_type(*type.element->element) + '>';

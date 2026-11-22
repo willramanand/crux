@@ -466,7 +466,11 @@ struct Type {
         Array,
         // R4c c3 (D114, D115): a generic fn's type parameter inside its own signature / body: a
         // leaf named after the parameter, opaque (not copyable, no cleanup) until bounds say more.
-        Parameter
+        Parameter,
+        // H2.1a (raw-memory.md Types): `T*` / `const T*` raw pointers; `element` = pointee.
+        // Copyable, no cleanup, never a borrow (raw pointers are not lifetime-tracked).
+        Pointer,
+        ConstPointer
     } form = Named;
     // Array length; `unsized` marks the internal `T[]` referent of a `Slice<T>` view.
     static constexpr uint64_t unsized = UINT64_MAX;
@@ -513,19 +517,24 @@ struct Type {
     // Whether a value of this type carries result obligations. A reference does not: the
     // obligation stays with the owner of the referent (R4a.7, D148).
     bool contains_result() const {
-        return !reference() && (form == Result || (traits && traits->results) ||
-                                (element && element->contains_result()));
+        return !reference() && !pointer() &&
+               (form == Result || (traits && traits->results) ||
+                (element && element->contains_result()));
     }
     bool reference() const {
         return form == SharedReference || form == MutableReference;
     }
+    bool pointer() const {
+        return form == Pointer || form == ConstPointer;
+    }
     bool contains_borrow() const {
-        return reference() || (element && element->contains_borrow()) ||
-               (error && error->contains_borrow());
+        return !pointer() && (reference() || (element && element->contains_borrow()) ||
+                              (error && error->contains_borrow()));
     }
     bool contains_mutable_borrow() const {
-        return form == MutableReference || (element && element->contains_mutable_borrow()) ||
-               (error && error->contains_mutable_borrow());
+        return !pointer() &&
+               (form == MutableReference || (element && element->contains_mutable_borrow()) ||
+                (error && error->contains_mutable_borrow()));
     }
     bool slice() const {
         // Any view: Slice<T> (shared) or SliceMut<T> (mutable) reference to an unsized array.
