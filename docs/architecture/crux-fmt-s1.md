@@ -309,3 +309,11 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
 ### D-C85 fix (`fmt-dc85`)
 - C++ + Crux annotation ends on interfaces / method-less impls (D-C85 Calls); writer.cx unreachable
   trailing returns after `while (true)` dropped (checker accepts; slice 6 review nit).
+
+### c-fmt-generics
+- Layout: `raw_address_follows` (C++ D595 token set: `mut`, non-keyword word, operand keyword, number / char /
+  text, `*`; float = borrow as in C++) and `T.Name` via `type_parameter` (word after `<` / `,` / `const` in
+  `params_start..params_end`, set per `signature`, cleared after fn / impl method bodies = C++
+  `type_parameter_names`). `T*` / `const T*` / `T*?` / `never` / generic decls / instances / aliases already matched.
+- C++ formatter correct on all new forms (no fix). Fixture `tests/formatter/generic_types`; fmt-cx-render 123 ok
+  (38 refused), layout 98 ok, lexer 123 ok.
