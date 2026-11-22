@@ -3,7 +3,7 @@ Generic parameters with bounds and const parameters (R4c c1)
 ================================================================================
 
 fn insert<K: Hash + Eq, V, const N: usize>(m: &mut Map<K, V>, k: K): Mat<3, -4> {}
-struct Box<T> { v: T; }
+struct Holder<T> { v: T; }
 enum Opt<T> { some { v: T }, none }
 type Grid<const W: usize> = Mat<W, W>;
 

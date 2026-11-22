@@ -666,7 +666,7 @@ class CompilerTests(unittest.TestCase):
             "enum Choice{a,b,} fn main():i32{let value:Choice?=Choice.a;if let c=value{return match c{.a=>42,.b=>0,};}return 1;}",
             "enum Choice{a,b,} fn main():i32{let c=Choice.a;let value:i32?=match c{.a=>42,.b=>null,};return value??0;}",
             "enum Number{value{n:i32},} fn get(n:Number):i32{return match n{.value{n}=>n,};} fn main():i32{return get(.value{n:42});}",
-            "enum Empty{a,} struct Box{v:Empty;} fn main():i32{var b:Box={v:Empty.a};b.v=.a;return match b.v{.a=>42,};}",
+            "enum Empty{a,} struct Holder{v:Empty;} fn main():i32{var b:Holder={v:Empty.a};b.v=.a;return match b.v{.a=>42,};}",
             "enum Choice{a,b,} fn main():i32{var c=Choice.a;c=Choice.b;return match c{.a=>0,.b=>42,};}",
         ]
         for mode in ("debug","release"):
@@ -705,7 +705,7 @@ class CompilerTests(unittest.TestCase):
             "enum Choice{a,b,} fn use(a:&i32,b:&i32):i32{return *a+*b;} fn main():i32{var x=20;var y=22;let c=Choice.a;return use(&x,match c{.a=>&y,.b=>&x,});}",
             "enum Choice{a,b,} fn main():i32{let x=42;let y=1;let c=Choice.a;let r=match c{.a=>&x,.b=>&y,};return *r;}",
             "enum Choice{a,b,} fn main():i32{let c=Choice.a;return match c{.a=>match c{.a=>42,.b=>1,},.b=>0,};}",
-            "enum Tree{leaf{n:i32},branch{child:own Box},} struct Box{value:Tree;} fn main():i32{let t=Tree.branch{child:new Box{value:Tree.leaf{n:42}}};return 42;}",
+            "enum Tree{leaf{n:i32},branch{child:own Holder},} struct Holder{value:Tree;} fn main():i32{let t=Tree.branch{child:new Holder{value:Tree.leaf{n:42}}};return 42;}",
         ]
         for mode in ("debug","release"):
             for body in programs:
@@ -1280,48 +1280,48 @@ class CompilerTests(unittest.TestCase):
         for mode in ("debug","release"):self.native(prefix+accepted,42,mode=mode)
 
     def test_result_aggregate_optional_enum(self):
-        prefix="module aggregate_tags; enum E{bad,} struct Box{r:Result<i32,E>?;} enum Message{empty,data{box:Box,other:Result<i32,E>?},} fn use(r:Result<i32,E>):i32{return match r{ok(n)=>n,err(_)=>0,};} "
+        prefix="module aggregate_tags; enum E{bad,} struct Holder{r:Result<i32,E>?;} enum Message{empty,data{box:Holder,other:Result<i32,E>?},} fn use(r:Result<i32,E>):i32{return match r{ok(n)=>n,err(_)=>0,};} "
         programs=[
-            "fn main():i32{let b=Box{r:null};return 42;}",
-            "fn main():i32{let b=Box{r:ok(42)};return use(b.r??err(.bad));}",
-            "fn main():i32{let b=Box{r:ok(42)};if let r=b.r{return use(r);}return 0;}",
-            "fn main():i32{let b:Box?=Box{r:ok(42)};if let value=b{if let r=value.r{return use(r);}}return 0;}",
+            "fn main():i32{let b=Holder{r:null};return 42;}",
+            "fn main():i32{let b=Holder{r:ok(42)};return use(b.r??err(.bad));}",
+            "fn main():i32{let b=Holder{r:ok(42)};if let r=b.r{return use(r);}return 0;}",
+            "fn main():i32{let b:Holder?=Holder{r:ok(42)};if let value=b{if let r=value.r{return use(r);}}return 0;}",
             "fn main():i32{let m=Message.empty;match m{.empty=>{return 42;}.data{box,other}=>{discard box;discard other;return 0;}}}",
-            "fn main():i32{let m=Message.data{box:Box{r:null},other:null};match m{.empty=>{return 0;}.data{box,other}=>{return 42;}}}",
-            "fn main():i32{let m=Message.data{box:Box{r:ok(20)},other:ok(22)};match m{.empty=>{return 0;}.data{box,other}=>{return use(box.r??err(.bad))+use(other??err(.bad));}}}",
-            "fn main():i32{var b=Box{r:null};b.r=ok(42);if let r=b.r{return use(r);}return 0;}",
-            "fn main():i32{var b=Box{r:ok(1)};discard b.r;b.r=null;return 42;}",
+            "fn main():i32{let m=Message.data{box:Holder{r:null},other:null};match m{.empty=>{return 0;}.data{box,other}=>{return 42;}}}",
+            "fn main():i32{let m=Message.data{box:Holder{r:ok(20)},other:ok(22)};match m{.empty=>{return 0;}.data{box,other}=>{return use(box.r??err(.bad))+use(other??err(.bad));}}}",
+            "fn main():i32{var b=Holder{r:null};b.r=ok(42);if let r=b.r{return use(r);}return 0;}",
+            "fn main():i32{var b=Holder{r:ok(1)};discard b.r;b.r=null;return 42;}",
         ]
         for mode in ("debug","release"):
             for body in programs:
                 with self.subTest(body=body,mode=mode):self.native(prefix+body,42,mode=mode)
         for body in (
-            "fn main(){let m=Message.data{box:Box{r:ok(1)},other:null};match m{.empty=>0,.data{box,other}=>0,};}",
-            "fn main(){let m=Message.data{box:Box{r:ok(1)},other:null};match m{.empty=>0,.data{box:_,other}=>0,};}",
+            "fn main(){let m=Message.data{box:Holder{r:ok(1)},other:null};match m{.empty=>0,.data{box,other}=>0,};}",
+            "fn main(){let m=Message.data{box:Holder{r:ok(1)},other:null};match m{.empty=>0,.data{box:_,other}=>0,};}",
             "fn main(){let m=Message.empty;match m{_=>0,};}",
         ):self.reject(prefix+body,"E0301")
 
     def test_v14_omitted_result_payloads(self):
-        prefix="module omitted_results; enum E{bad,} struct Box{r:Result<i32,E>;} enum Message{data{box:Box,n:i32},} "
+        prefix="module omitted_results; enum E{bad,} struct Holder{r:Result<i32,E>;} enum Message{data{box:Holder,n:i32},} "
         for pattern in (".data", ".data{}", ".data{n}"):
-            body="fn main():i32{let m=Message.data{box:Box{r:ok(1)},n:42};return match m{"+pattern+"=>42,};}"
+            body="fn main():i32{let m=Message.data{box:Holder{r:ok(1)},n:42};return match m{"+pattern+"=>42,};}"
             with self.subTest(pattern=pattern):self.reject(prefix+body,"E0301")
 
     def test_result_aggregate_wrapper_facts(self):
-        prefix="module wrapper_facts; enum E{bad,} struct Box{r:Result<i32,E>?;} "
+        prefix="module wrapper_facts; enum E{bad,} struct Holder{r:Result<i32,E>?;} "
         programs=[
-            "fn main():i32{let r:Result<Box,E>=ok(Box{r:null});match r{ok(b)=>{return 42;}err(_)=>{return 0;}}}",
-            "fn main():i32{let r:Result<i32,Box>=err(Box{r:null});match r{ok(_)=>{return 0;}err(b)=>{return 42;}}}",
+            "fn main():i32{let r:Result<Holder,E>=ok(Holder{r:null});match r{ok(b)=>{return 42;}err(_)=>{return 0;}}}",
+            "fn main():i32{let r:Result<i32,Holder>=err(Holder{r:null});match r{ok(_)=>{return 0;}err(b)=>{return 42;}}}",
             "fn main():i32{let r:Result<Result<i32,E>?,E>=ok(null);match r{ok(inner)=>{return 42;}err(_)=>{return 0;}}}",
-            "fn work() fails E{let r:Result<Box,E>=ok(Box{r:null});let b=try r;return ok();} fn main():i32{return match work(){ok()=>42,err(_)=>0,};}",
+            "fn work() fails E{let r:Result<Holder,E>=ok(Holder{r:null});let b=try r;return ok();} fn main():i32{return match work(){ok()=>42,err(_)=>0,};}",
             "enum Message{empty,data{r:Result<i32,E>},} fn main():i32{let r:Result<Message,E>=ok(Message.empty);match r{ok(m)=>{return 42;}err(_)=>{return 0;}}}",
             "fn work():i32 fails E{let outer:Result<Result<i32,E>,E>=err(.bad);return match outer{ok(inner)=>ok(try inner),err(_)=>ok(42),};} fn main():i32{return match work(){ok(n)=>n,err(_)=>0,};}",
         ]
         for mode in ("debug","release"):
             for body in programs:
                 with self.subTest(body=body,mode=mode):self.native(prefix+body,42,mode=mode)
-        self.reject(prefix+"fn main(){let r:Result<Box,E>=ok(Box{r:ok(1)});match r{ok(b)=>{}err(_)=>{}}}","E0301")
-        self.reject(prefix+"fn make():Box fails E{return ok(Box{r:null});} fn main(){match make(){ok(b)=>{}err(_)=>{}}}","E0301")
+        self.reject(prefix+"fn main(){let r:Result<Holder,E>=ok(Holder{r:ok(1)});match r{ok(b)=>{}err(_)=>{}}}","E0301")
+        self.reject(prefix+"fn make():Holder fails E{return ok(Holder{r:null});} fn main(){match make(){ok(b)=>{}err(_)=>{}}}","E0301")
 
     RESULTS = "enum E{bad,} struct B{r:Result<i32,E>;} struct Item{v:i32;} "
 
@@ -1465,8 +1465,8 @@ class CompilerTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.accept("module returned_reads; " + self.RESULTS + body)
         # Forward declarations must not hide the result-bearing trait behind an owner.
-        self.reject("module forward_results; fn f(value:own Outer){} struct Outer{box:Box;} "
-                    "struct Box{r:Result<i32,E>;} enum E{bad,} fn main(){}", "E0301")
+        self.reject("module forward_results; fn f(value:own Outer){} struct Outer{box:Holder;} "
+                    "struct Holder{r:Result<i32,E>;} enum E{bad,} fn main(){}", "E0301")
 
     def test_result_projection_budget(self):
         def layers(count):
@@ -1506,7 +1506,7 @@ class CompilerTests(unittest.TestCase):
     def test_result_aggregate_modules(self):
         source=self.module_fixture({
             "main.cx":'module app; import data as d; fn main():i32{let b=d::make();return match b.r{ok(n)=>n,err(_)=>0,};}',
-            "data.cx":"module data; pub enum E{bad,} pub struct Box{pub r:Result<i32,E>;} pub fn make():Box{return {r:ok(42)};}",
+            "data.cx":"module data; pub enum E{bad,} pub struct Holder{pub r:Result<i32,E>;} pub fn make():Holder{return {r:ok(42)};}",
         })
         output=source.parent/("aggregate.exe" if os.name=="nt" else "aggregate")
         def build():
@@ -1525,8 +1525,8 @@ class CompilerTests(unittest.TestCase):
         data=self.envelope(self.invoke("check",source,"--format","json"))
         self.assertEqual(data["diagnostics"][0]["code"],"E0111")
         # The result-bearing trait crosses modules even through a private field: an owner of
-        # an imported Box keeps its obligation (R4a.7), a reference carries none.
-        source.write_text('module app; import data as d; fn inspect(x:&d::Box){} fn keep(x:own d::Box){} fn main(){}')
+        # an imported Holder keeps its obligation (R4a.7), a reference carries none.
+        source.write_text('module app; import data as d; fn inspect(x:&d::Holder){} fn keep(x:own d::Holder){} fn main(){}')
         data=self.envelope(self.invoke("check",source,"--format","json"))
         self.assertEqual([d["code"] for d in data["diagnostics"]],["E0301"])
 
@@ -1630,7 +1630,7 @@ class CompilerTests(unittest.TestCase):
             ("struct Pair { x:i32; y:i32; } fn make(n:i32):Pair{return {y:n+1,x:n};} fn main():i32{return make(20).x+make(20).y+1;}",42),
             ("struct Pair { x:i32; y:i32; } fn main():i32{var a=Pair{x:1,y:2}; let b=a; a.x+=10; a.y=b.x; return a.x+b.y+a.y;}",14),
             ("struct Outer { pair:Pair; ok:bool; } struct Pair { x:i16; y:f64; } fn main():i32{var p:Outer={ok:true,pair:{y:1.5,x:20}}; p.pair.x+=2; if(p.ok){return p.pair.x as i32+(p.pair.y as i32)+19;} return 0;}",42),
-            ("struct Box { n:i32; } fn change(var value:Box):Box{value.n+=1; return value;} fn main():i32{let a=Box{n:20}; let b=change(a); return a.n+b.n+1;}",42),
+            ("struct Holder { n:i32; } fn change(var value:Holder):Holder{value.n+=1; return value;} fn main():i32{let a=Holder{n:20}; let b=change(a); return a.n+b.n+1;}",42),
             ("struct Empty {} struct Envelope { empty:Empty; n:u8; } fn keep(e:Empty):Empty{return e;} fn main():i32{let a:Envelope={empty:keep({}),n:42}; return a.n as i32;}",42),
             ("struct Pair{x:i32;y:i32;} fn select(a:Pair,b:Pair,flag:bool):Pair{if(flag){return a;}return b;} fn main():i32{var p=Pair{x:0,y:0}; for(var i=0;i<6;i+=1){p.x+=i;p.y=p.x;} p=select(p,{x:42,y:9},false); return p.x;}",42),
             ("struct Inner{x:i32;} struct Outer{inner:Inner;} fn make():Outer{return {inner:{x:42}};} fn main():i32{return make().inner.x;}",42),
@@ -2024,7 +2024,7 @@ class CompilerTests(unittest.TestCase):
         for mode in ("debug","release"):
             self.native(prefix+"fn main(){let a=Pair{second:zero(0),first:overflow(255)};}",panic="P0002",mode=mode)
             self.native(prefix+"fn main(){let a=Pair{first:overflow(255),second:zero(0)};}",panic="P0001",mode=mode)
-            self.native("module checked_field; struct Box{n:u8;} fn main(){var p=Box{n:255};p.n+=1;}",panic="P0001",mode=mode)
+            self.native("module checked_field; struct Holder{n:u8;} fn main(){var p=Holder{n:255};p.n+=1;}",panic="P0001",mode=mode)
 
     def test_diagnostics_spell_item_paths_with_colons(self):
         # D266: diagnostics name items the way source does (`data::Value`, `app::Mine`), text + JSON;
@@ -2123,7 +2123,7 @@ class CompilerTests(unittest.TestCase):
             ("fn choose(v:((i32)?)):i32{return v??42;} fn main():i32{return choose(null);}",42),
             ("fn choose(v:f32?):i32{if let n=v{return n as i32;}return 0;} fn main():i32{return choose(42.5);}",42),
             ("struct Point{x:i32;y:i32;} fn make():Point?{return {x:20,y:22};} fn main():i32{let p=make();if let n=p{return n.x+n.y;}return 0;}",42),
-            ("struct Box{value:i32?;} fn main():i32{var box=Box{value:null};box.value=42;return box.value??0;}",42),
+            ("struct Holder{value:i32?;} fn main():i32{var box=Holder{value:null};box.value=42;return box.value??0;}",42),
             ("struct Point{x:i32;} fn keep(value:Point?):Point?{return value;} fn main():i32{let original:Point?=Point{x:42};let copy=keep(original);if let p=copy{return p.x;}return 0;}",42),
             ("fn main():i32{let a:i32?=null;let b:i32?=42;return a??b??99;}",42),
             ("fn main():i32{let a:bool?=false;if let value=a{if(!value){return 42;}}return 0;}",42),
@@ -4968,7 +4968,7 @@ fn main():i32{
             "fn id<const N: usize>(x: i32): i32 { return x; } fn main() {}",
             "interface I { fn get(self: &Self): i32; } struct S { a: i32; } impl I for S { fn get<T>(self: &S): i32 { return self.a; } } fn main() {}",
             "type Bytes<const N: usize> = u8[N]; fn main() {}",
-            "struct Box { x: i32; } fn f(b: &Map<u8, Box>) {} fn main() {}",
+            "struct Holder { x: i32; } fn f(b: &Map<u8, Holder>) {} fn main() {}",
             "fn f(m: Mat<3, -4>) {} fn main() {}",
             "struct Pair { a: u8; } fn main() { let p = new Pair<u8> { a: 1 }; }",
             "struct Pair { a: u8; } fn main() { let p: Pair<u8> = { a: 1 }; }",
@@ -5181,27 +5181,27 @@ fn main():i32{
                 "struct Sq { side: i32; }\n"
                 "impl Shape for Sq { fn area(self: &Sq): i32 { return self.side * self.side; }"
                 " fn scaled(self: &Sq, k: i32): i32 { return self.side * k; } }\n"
-                "struct Box { n: i32; }\n"
-                "fn Box.add<T: Shape>(self: &Box, x: &T): i32 { return self.n + x.area() + x.scaled(2); }\n"
-                "fn Box.pick<T>(a: T, b: T, first: bool): T { if (first) { return move a; } return move b; }\n"
-                "fn Box.plain(self: &Box): i32 { return self.n; }\n")
-        main = ("fn main(): i32 { let b = Box { n: 1 }; let s = Sq { side: 3 };"
-                " let z = Box.pick<i64>(1, 2, true); let w = b.add<Sq>(&s);"
-                " return b.add(&s) + Box.pick(4, 5, false) + (z as i32) + w - 16; }\n")
+                "struct Holder { n: i32; }\n"
+                "fn Holder.add<T: Shape>(self: &Holder, x: &T): i32 { return self.n + x.area() + x.scaled(2); }\n"
+                "fn Holder.pick<T>(a: T, b: T, first: bool): T { if (first) { return move a; } return move b; }\n"
+                "fn Holder.plain(self: &Holder): i32 { return self.n; }\n")
+        main = ("fn main(): i32 { let b = Holder { n: 1 }; let s = Sq { side: 3 };"
+                " let z = Holder.pick<i64>(1, 2, true); let w = b.add<Sq>(&s);"
+                " return b.add(&s) + Holder.pick(4, 5, false) + (z as i32) + w - 16; }\n")
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(head + main, exit_code=22, mode=mode)
                 # Called from a generic body, and over an owner (cleanup type).
-                self.native("module tests::nest;\nstruct Box { n: i32; }\n"
-                            "fn Box.pick<T>(self: &Box, a: T, b: T, first: bool): T { if (first) { return move a; } return move b; }\n"
-                            "fn relay<T: Copy>(b: &Box, x: T, y: T): T { return b.pick(x, y, false); }\n"
-                            "fn main(): i32 { let b = Box { n: 1 }; let o = b.pick(new Box { n: 4 }, new Box { n: 7 }, true);"
+                self.native("module tests::nest;\nstruct Holder { n: i32; }\n"
+                            "fn Holder.pick<T>(self: &Holder, a: T, b: T, first: bool): T { if (first) { return move a; } return move b; }\n"
+                            "fn relay<T: Copy>(b: &Holder, x: T, y: T): T { return b.pick(x, y, false); }\n"
+                            "fn main(): i32 { let b = Holder { n: 1 }; let o = b.pick(new Holder { n: 4 }, new Holder { n: 7 }, true);"
                             " return relay(&b, 3, 9) + o.n; }\n", exit_code=13, mode=mode)
         cases = {
-            "binding clash": ("fn g() { let x = Box.pick(1, true, false); }", "expected i32, found bool", "E0102"),
-            "unsatisfied bound": ("fn g(b: &Box) { let x = b.add(&b); }", "does not implement Shape", "E0414"),
-            "not generic": ("fn g(b: &Box) { let x = b.plain<i32>(); }", "is not generic", "E0102"),
-            "wrong arity": ("fn g() { let x = Box.pick<i32, i32>(1, 2, true); }", "takes 1 type argument", "E0102"),
+            "binding clash": ("fn g() { let x = Holder.pick(1, true, false); }", "expected i32, found bool", "E0102"),
+            "unsatisfied bound": ("fn g(b: &Holder) { let x = b.add(&b); }", "does not implement Shape", "E0414"),
+            "not generic": ("fn g(b: &Holder) { let x = b.plain<i32>(); }", "is not generic", "E0102"),
+            "wrong arity": ("fn g() { let x = Holder.pick<i32, i32>(1, 2, true); }", "takes 1 type argument", "E0102"),
             # Builtin array / StringView methods are not generic either (was accepted silently).
             "builtin len": ("fn g() { let a: i32[3] = [1, 2, 3]; let n = a.len<i32>(); }", "is not generic", "E0102"),
             "builtin byte_len": ("fn g(s: std::string::StringView) { let n = s.byte_len<u8>(); }", "is not generic", "E0102"),
@@ -5352,7 +5352,7 @@ fn main():i32{
                 self.reject(prelude + body, code)
         # Bounds on struct params check since c5 slice 3 (test_generic_type_bounds).
         for body in ("struct S<const N: usize> { a: u8; } fn main() {}",
-                     "struct Box { a: u8; } fn main() { let b = new Box<u8> { a: 1 }; }"):
+                     "struct Holder { a: u8; } fn main() { let b = new Holder<u8> { a: 1 }; }"):
             with self.subTest(body=body):
                 self.reject("module tests::gbad;\n" + body, "E0901", "unsupported")
 
@@ -5458,10 +5458,10 @@ fn main():i32{
         # cycle is E0102 (not an internal error), polymorphic recursion ends in E0002 (a doubling
         # argument at the instance name budget, a linear one at the type nesting limit) and does
         # not hang, and a later use of the failed instance stays silent (D201).
-        prelude = "module tests::gbodybad;\nstruct Pair<A, B> { a: A; b: B; }\nstruct Box<A> { a: A; }\n"
+        prelude = "module tests::gbodybad;\nstruct Pair<A, B> { a: A; b: B; }\nstruct Holder<A> { a: A; }\n"
         self.reject(prelude + "struct S<T> { v: T; inner: S<T>; }\n"
                     "fn main(): i32 { let s: S<u8>? = null; let t: S<u8>? = null; return 0; }", "E0102")
-        for name, field in (("doubling", "Pair<T, T>"), ("linear", "Box<T>")):
+        for name, field in (("doubling", "Pair<T, T>"), ("linear", "Holder<T>")):
             with self.subTest(growth=name):
                 data = self.reject(prelude + "struct S<T> { v: T; next: own S<" + field + ">?; }\n"
                                    "fn main(): i32 { let s = S<u8> { v: 1, next: null }; return 0; }", "E0002")
@@ -5617,40 +5617,40 @@ fn main():i32{
                       " pub fn Opt.get(self: &Self): i32 { return 6; }"}, exit_code=6)
 
     def test_generic_type_impls(self):
-        # c5 slice 4 (D479): `impl I for Box` on a generic struct / enum (params implicit):
+        # c5 slice 4 (D479): `impl I for Holder` on a generic struct / enum (params implicit):
         # direct calls, dispatch through a bounded generic fn, a bounded template param used in
         # the impl body, an instance as the arg of a bounded template; O0 + O2.
         text = ("module tests::gi;\n"
                 "interface Score { fn score(self: &Self): i32; }\n"
                 "struct Sq { side: i32; }\n"
                 "impl Score for Sq { fn score(self: &Sq): i32 { return self.side; } }\n"
-                "struct Box<T> { item: T; n: i32; }\n"
-                "impl Score for Box { fn score(self: &Self): i32 { return self.n + 1; } }\n"
+                "struct Holder<T> { item: T; n: i32; }\n"
+                "impl Score for Holder { fn score(self: &Self): i32 { return self.n + 1; } }\n"
                 "struct Deep<T: Score> { inner: T; }\n"
                 "impl Score for Deep { fn score(self: &Deep<T>): i32 { return self.inner.score() * 2; } }\n"
                 "enum Opt<T> { some { v: T }, none }\n"
                 "impl Score for Opt { fn score(self: &Opt<T>): i32 { return 10; } }\n"
                 "fn total<T: Score>(x: &T): i32 { return x.score(); }\n"
-                "fn main(): i32 { let b = Box<u8> { item: 1, n: 4 }; let o = Opt<bool>.none;"
-                " let d = Deep<Box<u8>> { inner: Box<u8> { item: 2, n: 1 } }; let s = Deep<Sq> { inner: Sq { side: 3 } };"
+                "fn main(): i32 { let b = Holder<u8> { item: 1, n: 4 }; let o = Opt<bool>.none;"
+                " let d = Deep<Holder<u8>> { inner: Holder<u8> { item: 2, n: 1 } }; let s = Deep<Sq> { inner: Sq { side: 3 } };"
                 " return b.score() + total(&b) + o.score() + total(&o) + total(&d) + s.score(); }\n")
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(text, exit_code=40, mode=mode)
         prelude = ("module tests::gibad; interface Score { fn score(self: &Self): i32; }\n"
-                   "struct Box<T> { item: T; } struct Need<T: Score> { v: T; }\n")
+                   "struct Holder<T> { item: T; } struct Need<T: Score> { v: T; }\n")
         cases = {
-            "instance target": ("impl Score for Box<u8> { fn score(self: &Box<u8>): i32 { return 1; } } fn main() {}",
+            "instance target": ("impl Score for Holder<u8> { fn score(self: &Holder<u8>): i32 { return 1; } } fn main() {}",
                                 "impls for this type form", "E0901"),
-            "bare template type": ("fn f(b: &Box): i32 { return 0; } fn main() {}", "needs type arguments", "E0102"),
-            # c5 slice 4 review nit: only a written `Self` means `Box<T>`; a bare `Box` in an impl
+            "bare template type": ("fn f(b: &Holder): i32 { return 0; } fn main() {}", "needs type arguments", "E0102"),
+            # c5 slice 4 review nit: only a written `Self` means `Holder<T>`; a bare `Holder` in an impl
             # method is the bare template (old code silently read it as the instance).
-            "bare target in impl": ("impl Score for Box { fn score(self: &Box): i32 { return 1; } } fn main() {}",
+            "bare target in impl": ("impl Score for Holder { fn score(self: &Holder): i32 { return 1; } } fn main() {}",
                                     "needs type arguments", "E0102"),
             "missing method": ("interface Two { fn a(self: &Self): i32; fn b(self: &Self): i32; }"
-                               " impl Two for Box { fn a(self: &Self): i32 { return 1; } } fn main() {}",
+                               " impl Two for Holder { fn a(self: &Self): i32 { return 1; } } fn main() {}",
                                "is missing method 'b'", "E0412"),
-            "no impl": ("fn main() { let n = Need<Box<u8>> { v: Box<u8> { item: 1 } }; }", "does not implement Score", "E0414"),
+            "no impl": ("fn main() { let n = Need<Holder<u8>> { v: Holder<u8> { item: 1 } }; }", "does not implement Score", "E0414"),
         }
         for label, (body, message, code) in cases.items():
             with self.subTest(rule=label):
@@ -5659,9 +5659,9 @@ fn main():i32{
         # An impl body edit rebuilds the dependent CGU (the impl method is generic, D116).
         source = self.module_fixture({
             "main.cx": "module app; import dep; fn total<T: dep::Score>(x: &T): i32 { return x.score(); }"
-                       " fn main(): i32 { let b = dep::Box<i32> { v: 1 }; return total(&b); }",
-            "dep.cx": "module dep; pub interface Score { fn score(self: &Self): i32; } pub struct Box<T> { pub v: T; }"
-                      " impl Score for Box { pub fn score(self: &Self): i32 { return 1; } }"})
+                       " fn main(): i32 { let b = dep::Holder<i32> { v: 1 }; return total(&b); }",
+            "dep.cx": "module dep; pub interface Score { fn score(self: &Self): i32; } pub struct Holder<T> { pub v: T; }"
+                      " impl Score for Holder { pub fn score(self: &Self): i32 { return 1; } }"})
         dep = source.parent / "dep.cx"; executable = source.parent / "gti.exe"; timing = source.parent / "t.json"
         def build():
             result = self.invoke("build", source, "-o", executable, "--timings", timing, "--format", "json")
@@ -5675,22 +5675,22 @@ fn main():i32{
         self.assertEqual(subprocess.run([str(executable)]).returncode, 2)
 
     def test_generic_type_destructors(self):
-        # c5 slice 5: `drop fn Box(self: &mut Self)` on a generic struct: drop glue per
+        # c5 slice 5: `drop fn Holder(self: &mut Self)` on a generic struct: drop glue per
         # instance (a local, a generic fn's moved param, a field of another instance); O0 + O2.
-        body = ("struct Marker {} struct Box<T> { item: T; n: i32; }\n"
-                "drop fn Box(self: &mut Self) { new Marker {}; }\n"
-                "struct Wrap<B> { a: i32; b: Box<B>; }\n"
-                "fn keep<T>(b: Box<T>): i32 { return b.n; }\n"
-                "fn main(): i32 { let a = Box<u8> { item: 1, n: 2 }; let b = Box<bool> { item: true, n: 3 };"
-                " let p = Wrap<u64> { a: 4, b: Box<u64> { item: 5, n: 6 } }; return a.n + keep(move b) + p.b.n + 31; }\n")
+        body = ("struct Marker {} struct Holder<T> { item: T; n: i32; }\n"
+                "drop fn Holder(self: &mut Self) { new Marker {}; }\n"
+                "struct Wrap<B> { a: i32; b: Holder<B>; }\n"
+                "fn keep<T>(b: Holder<T>): i32 { return b.n; }\n"
+                "fn main(): i32 { let a = Holder<u8> { item: 1, n: 2 }; let b = Holder<bool> { item: true, n: 3 };"
+                " let p = Wrap<u64> { a: 4, b: Holder<u64> { item: 5, n: 6 } }; return a.n + keep(move b) + p.b.n + 31; }\n")
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.resources(body, frees=[1, 2, 3], mode=mode,
-                               drops=["Box<bool>", "Wrap<u64>", "Box<u64>", "Box<u8>"])
-        prelude = "module tests::gdbad; struct Box<T> { item: T; }\n"
+                               drops=["Holder<bool>", "Wrap<u64>", "Holder<u64>", "Holder<u8>"])
+        prelude = "module tests::gdbad; struct Holder<T> { item: T; }\n"
         cases = {
-            "instance receiver": ("drop fn Box(self: &mut Box<u8>) {} fn main() {}", "a destructor requires", "E0102"),
-            "copy": ("drop fn Box(self: &mut Self) {} fn f<T: Copy>(x: T) {} fn main() { let b = Box<u8> { item: 1 }; f(move b); }",
+            "instance receiver": ("drop fn Holder(self: &mut Holder<u8>) {} fn main() {}", "a destructor requires", "E0102"),
+            "copy": ("drop fn Holder(self: &mut Self) {} fn f<T: Copy>(x: T) {} fn main() { let b = Holder<u8> { item: 1 }; f(move b); }",
                      "Copy", "E0102"),
         }
         for label, (text, message, code) in cases.items():
@@ -5699,10 +5699,10 @@ fn main():i32{
                 self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
         # Review fix: a partial move out of an instance would skip the template's destructor (E0206).
         moves = ("module tests::gdmove; struct Res { v: i32; } drop fn Res(self: &mut Res) {}\n"
-                 "struct Box<T> { item: T; n: i32; } drop fn Box(self: &mut Self) {}\n")
+                 "struct Holder<T> { item: T; n: i32; } drop fn Holder(self: &mut Self) {}\n")
         cases = {
-            "concrete instance": "fn main() { let b = Box<Res> { item: Res { v: 1 }, n: 2 }; let r = move b.item; }",
-            "parametric instance": "fn f<T>(b: Box<T>) { let r = move b.item; } fn main() {}",
+            "concrete instance": "fn main() { let b = Holder<Res> { item: Res { v: 1 }, n: 2 }; let r = move b.item; }",
+            "parametric instance": "fn f<T>(b: Holder<T>) { let r = move b.item; } fn main() {}",
         }
         for label, text in cases.items():
             with self.subTest(rule="partial move " + label):
@@ -5710,8 +5710,8 @@ fn main():i32{
                 self.assertTrue(any("custom destructor" in d["message"] for d in data["diagnostics"]), data)
         # A destructor body edit rebuilds the CGU whose drop glue calls its instance.
         source = self.module_fixture({
-            "main.cx": "module app; import dep; fn main(): i32 { let b = dep::Box<i32> { v: 1 }; return b.v; }",
-            "dep.cx": "module dep; pub struct Box<T> { pub v: T; } struct M {} drop fn Box(self: &mut Self) { new M {}; }"})
+            "main.cx": "module app; import dep; fn main(): i32 { let b = dep::Holder<i32> { v: 1 }; return b.v; }",
+            "dep.cx": "module dep; pub struct Holder<T> { pub v: T; } struct M {} drop fn Holder(self: &mut Self) { new M {}; }"})
         dep = source.parent / "dep.cx"; executable = source.parent / "gtd.exe"; timing = source.parent / "t.json"
         def build():
             result = self.invoke("build", source, "-o", executable, "--timings", timing, "--format", "json")
@@ -5728,24 +5728,24 @@ fn main():i32{
         # c5 fix: a destructor-bearing instance first made while instantiating a generic fn
         # (no concrete literal anywhere else) still gets its destructor instance: direct, two
         # generic calls deep, as a field of another generic struct, as an enum payload; O0 + O2.
-        prelude = ("struct Marker {} struct Box<T> { item: T; n: i32; }\n"
-                   "drop fn Box(self: &mut Self) { new Marker {}; }\n")
+        prelude = ("struct Marker {} struct Holder<T> { item: T; n: i32; }\n"
+                   "drop fn Holder(self: &mut Self) { new Marker {}; }\n")
         cases = {
-            "direct": ("fn wrap<T>(x: T): i32 { let b = Box<T> { item: move x, n: 1 }; return b.n; }\n"
-                       "fn main(): i32 { let a: u8 = 5; return wrap(a) + 41; }\n", 42, ["Box<u8>"]),
-            "nested": ("fn wrap2<T>(x: T): i32 { let b = Box<T> { item: move x, n: 2 }; return b.n; }\n"
+            "direct": ("fn wrap<T>(x: T): i32 { let b = Holder<T> { item: move x, n: 1 }; return b.n; }\n"
+                       "fn main(): i32 { let a: u8 = 5; return wrap(a) + 41; }\n", 42, ["Holder<u8>"]),
+            "nested": ("fn wrap2<T>(x: T): i32 { let b = Holder<T> { item: move x, n: 2 }; return b.n; }\n"
                        "fn wrap<T>(x: T): i32 { return wrap2(move x) + 1; }\n"
-                       "fn main(): i32 { let a: u16 = 5; return wrap(a) + 39; }\n", 42, ["Box<u16>"]),
-            "field": ("struct Outer<T> { b: Box<T>; k: i32; }\n"
-                      "fn wrap<T>(x: T): i32 { let o = Outer<T> { b: Box<T> { item: move x, n: 3 }, k: 4 };"
+                       "fn main(): i32 { let a: u16 = 5; return wrap(a) + 39; }\n", 42, ["Holder<u16>"]),
+            "field": ("struct Outer<T> { b: Holder<T>; k: i32; }\n"
+                      "fn wrap<T>(x: T): i32 { let o = Outer<T> { b: Holder<T> { item: move x, n: 3 }, k: 4 };"
                       " return o.b.n + o.k; }\n"
                       "fn main(): i32 { let a: u32 = 5; return wrap(a) + 35; }\n", 42,
-                      ["Outer<u32>", "Box<u32>"]),
-            "enum payload": ("enum Opt<T> { some { v: Box<T> }, none }\n"
-                             "fn wrap<T>(x: T): i32 { let o = Opt<T>.some { v: Box<T> { item: move x, n: 5 } };"
+                      ["Outer<u32>", "Holder<u32>"]),
+            "enum payload": ("enum Opt<T> { some { v: Holder<T> }, none }\n"
+                             "fn wrap<T>(x: T): i32 { let o = Opt<T>.some { v: Holder<T> { item: move x, n: 5 } };"
                              " match (move o) { .some { v } => { return v.n; } .none => { return 0; } } }\n"
                              "fn main(): i32 { let a: i64 = 5; return wrap(a) + 37; }\n", 42,
-                             ["Box<i64>"]),
+                             ["Holder<i64>"]),
         }
         for label, (text, code, drops) in cases.items():
             for mode in ("debug", "release"):
@@ -5756,13 +5756,13 @@ fn main():i32{
 
     def test_generic_literal_call_argument(self):
         # c5 slice 6 fix: a generic struct literal with args as a generic call's argument
-        # (`g(Box<u8> { .. })`) hinted its bare template -> E0102 "needs type arguments".
+        # (`g(Holder<u8> { .. })`) hinted its bare template -> E0102 "needs type arguments".
         text = ("module tests::glarg;\n"
-                "struct Box<T> { item: T; } enum Opt<T> { some { v: T }, none }\n"
-                "drop fn Box(self: &mut Self) {}\n"
-                "fn f<T>(b: Box<T>): i32 { return 3; } fn g<T>(x: T): i32 { return 4; }\n"
-                "fn main(): i32 { return f(Box<u8> { item: 1 }) + g(Box<u16> { item: 2 })"
-                " + g(Box<Box<u8>> { item: Box<u8> { item: 1 } }) + g(Opt<u8>.some { v: 3 }) + 27; }\n")
+                "struct Holder<T> { item: T; } enum Opt<T> { some { v: T }, none }\n"
+                "drop fn Holder(self: &mut Self) {}\n"
+                "fn f<T>(b: Holder<T>): i32 { return 3; } fn g<T>(x: T): i32 { return 4; }\n"
+                "fn main(): i32 { return f(Holder<u8> { item: 1 }) + g(Holder<u16> { item: 2 })"
+                " + g(Holder<Holder<u8>> { item: Holder<u8> { item: 1 } }) + g(Opt<u8>.some { v: 3 }) + 27; }\n")
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(text, exit_code=42, mode=mode)
@@ -5800,14 +5800,14 @@ fn main():i32{
 
     def test_generic_instance_depth_limit(self):
         # c5 slice 6 (D481): self-growing instantiation through struct args (a generic fn
-        # calling itself with `Box<T>`, a destructor making `Box<Tag<T>>`) stops at the
+        # calling itself with `Holder<T>`, a destructor making `Holder<Tag<T>>`) stops at the
         # instance nesting limit with E0002 fast, not at the name budget (old: 4 s / 20 s).
-        prelude = "module tests::gdepth; struct Tag<T> { item: i32; } struct Box<T> { item: T; }\n"
+        prelude = "module tests::gdepth; struct Tag<T> { item: i32; } struct Holder<T> { item: T; }\n"
         cases = {
-            "generic fn": "fn f<T>(x: T): i32 { let b = Box<T> { item: move x }; return f(move b); }\n"
+            "generic fn": "fn f<T>(x: T): i32 { let b = Holder<T> { item: move x }; return f(move b); }\n"
                           "fn main(): i32 { let a: u8 = 1; return f(a); }\n",
-            "destructor": "drop fn Box(self: &mut Self) { let t = Box<Tag<T>> { item: Tag<T> { item: 1 } }; }\n"
-                          "fn main() { let b = Box<u8> { item: 1 }; }\n",
+            "destructor": "drop fn Holder(self: &mut Self) { let t = Holder<Tag<T>> { item: Tag<T> { item: 1 } }; }\n"
+                          "fn main() { let b = Holder<u8> { item: 1 }; }\n",
         }
         for label, text in cases.items():
             with self.subTest(case=label):
@@ -5821,31 +5821,31 @@ fn main():i32{
 
     def test_generic_type_bounds(self):
         # c5 slice 3 (D478): bounds on a generic struct's params: a method calls the bound's
-        # method, a generic fn over `&Box<T>` dispatches through it, instances check their
+        # method, a generic fn over `&Keeper<T>` dispatches through it, instances check their
         # args (E0414 interface / E0102 Copy, also one written before the impl, and a param
         # arg without the bound); O0 + O2.
         text = ("module tests::gb;\n"
                 "interface Score { fn score(self: &Self): i32; }\n"
                 "struct Sq { side: i32; }\n"
-                "struct Holder { h: Box<Sq>; }\n"
+                "struct Holder { h: Keeper<Sq>; }\n"
                 "impl Score for Sq { fn score(self: &Sq): i32 { return self.side * 2; } }\n"
-                "struct Box<T: Score> { item: T; n: i32; }\n"
-                "fn Box.total(self: &Self): i32 { return self.item.score() + self.n; }\n"
+                "struct Keeper<T: Score> { item: T; n: i32; }\n"
+                "fn Keeper.total(self: &Self): i32 { return self.item.score() + self.n; }\n"
                 "struct Cp<T: Copy> { v: T; }\n"
                 "fn Cp.twice(self: &Self): T { let a = self.v; return a; }\n"
-                "fn sum<T: Score>(b: &Box<T>): i32 { return b.total(); }\n"
-                "fn main(): i32 { let b = Box<Sq> { item: Sq { side: 4 }, n: 1 }; let c = Cp<i32> { v: 5 };"
-                " let h = Holder { h: Box<Sq> { item: Sq { side: 1 }, n: 0 } };"
+                "fn sum<T: Score>(b: &Keeper<T>): i32 { return b.total(); }\n"
+                "fn main(): i32 { let b = Keeper<Sq> { item: Sq { side: 4 }, n: 1 }; let c = Cp<i32> { v: 5 };"
+                " let h = Holder { h: Keeper<Sq> { item: Sq { side: 1 }, n: 0 } };"
                 " return b.total() + sum(&b) + c.twice() + h.h.total(); }\n")
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(text, exit_code=25, mode=mode)
         prelude = ("module tests::gbbad; interface Score { fn score(self: &Self): i32; } struct Item { v: i32; }\n"
-                   "struct Box<T: Score> { item: T; } struct Cp<T: Copy> { v: T; }\n")
+                   "struct Keeper<T: Score> { item: T; } struct Cp<T: Copy> { v: T; }\n")
         cases = {
-            "interface": ("fn main() { let b = Box<i32> { item: 3 }; }", "does not implement Score", "E0414"),
+            "interface": ("fn main() { let b = Keeper<i32> { item: 3 }; }", "does not implement Score", "E0414"),
             "copy before impls": ("struct W { c: Cp<own Item>; } fn main() {}", "does not implement Copy", "E0102"),
-            "param without bound": ("fn bad<T>(b: &Box<T>): i32 { return 0; } fn main() {}", "type T does not implement Score", "E0414"),
+            "param without bound": ("fn bad<T>(b: &Keeper<T>): i32 { return 0; } fn main() {}", "type T does not implement Score", "E0414"),
             "unknown bound": ("struct S<T: Nope> { a: T; } fn main() {}", "unknown interface", "E0102"),
         }
         for label, (body, message, code) in cases.items():
@@ -7158,8 +7158,8 @@ fn main():i32{
         # Review fix: a never call's argument temporaries (a struct rvalue with an `own` field, an
         # `own` allocation) are dropped from the pending list, not flushed: no ICE "statement slot
         # released with a pending drop", and no stale drops on the next reachable statement.
-        temporaries = ("module main; struct Item{value:i32;} struct Box{item: own Item; n: i32;}"
-                       "fn make(): Box { return Box{item: new Item{value:1}, n: 7}; }"
+        temporaries = ("module main; struct Item{value:i32;} struct Holder{item: own Item; n: i32;}"
+                       "fn make(): Holder { return Holder{item: new Item{value:1}, n: 7}; }"
                        "fn die(x: i32): never { let y = 10 / x; while (true) {} }"
                        "fn main(): i32 { let c = 0;"
                        "if (c > 0) { die(make().n); }"
@@ -9756,10 +9756,10 @@ fn main(): i32 {
                 # Owned payloads: `??` fallbacks, `if let` over a condition with temporaries,
                 # and match arms moving a field out keep their allocation and drop order.
                 self.resources("""struct Item { n: i32; }
-struct Box { item: own Item; tag: i32; }
+struct Holder { item: own Item; tag: i32; }
 enum Slot { full { item: own Item }, empty, }
 fn get(on: bool, n: i32): (own Item)? { if (on) { return new Item { n: n }; } return null; }
-fn boxed(n: i32): Box { return Box { item: new Item { n: n }, tag: n }; }
+fn boxed(n: i32): Holder { return Holder { item: new Item { n: n }, tag: n }; }
 fn fill(n: i32): Slot { if (n > 0) { return Slot.full { item: new Item { n: n } }; } return Slot.empty; }
 fn main(): i32 {
     let a = get(false, 1) ?? new Item { n: 2 };
@@ -9771,7 +9771,7 @@ fn main(): i32 {
     total = total + s.n + t.n;
     return total + 13;
 }
-""", exit_code=40, frees=[3, 4, 6, 5, 2, 1], drops=["Box"], mode=mode)
+""", exit_code=40, frees=[3, 4, 6, 5, 2, 1], drops=["Holder"], mode=mode)
         for ir in self.generated_ir(self.AGGREGATE_BRANCHES):
             self.assert_memory_values(ir)
 
@@ -10288,8 +10288,8 @@ int main(void) {
             "noinline fn deferred(x: i32): i32 { defer make(1); " +
             " ".join(f"if (x == {i}) {{ return {i}; }}" for i in sites) + " return 14; }",
             # Match scrutinees and arm / `if let` bindings live only within their statement.
-            "enum Box { empty, full { v: Big }, }",
-            "noinline fn boxed(t: u64): Box { return Box.full { v: make(t) }; }",
+            "enum Holder { empty, full { v: Big }, }",
+            "noinline fn boxed(t: u64): Holder { return Holder.full { v: make(t) }; }",
             "noinline fn maybe(t: u64): Big? { return make(t); }",
             "noinline fn matched(): u64 { var s: u64 = 0; " +
             "s += match boxed(1) { .empty => 0, .full { v } => v.tag, }; " * len(sites) +
@@ -10337,7 +10337,7 @@ int main(void) {
                     self.assertEqual(len(slots), expected, slots)
                     # At most one slot per large type: no site takes a slot of its own.
                     large = [t for t in re.findall(r"= alloca (.+)$", body, re.M)
-                             if any(name in t for name in ("Big", "Box", "Res", "37500"))]
+                             if any(name in t for name in ("Big", "Holder", "Res", "37500"))]
                     self.assertEqual(len(large), len(set(large)), large)
             body = function_body(ir, "crux_fn_main$dereferenced")
             self.assertNotRegex(body, r"alloca %crux_user_main\.Big\b")
@@ -10363,12 +10363,12 @@ fn main(): i32 {
         pad = "[" + ", ".join(["t"] * 40) + "]"
         flow = """struct Item { value: u64; }
 struct Pay { tag: u64; item: own Item; pad: u64[40]; }
-enum Box { empty, full { v: Pay }, pair { a: Pay, b: Pay }, }
+enum Holder { empty, full { v: Pay }, pair { a: Pay, b: Pay }, }
 noinline fn pay(t: u64): Pay { return Pay { tag: t, item: new Item { value: t * 3 }, pad: PAD }; }
-noinline fn boxed(t: u64): Box {
-    if (t % 3 == 0) { return Box.empty; }
-    if (t % 3 == 1) { return Box.full { v: pay(t) }; }
-    return Box.pair { a: pay(t), b: pay(t + 100) };
+noinline fn boxed(t: u64): Holder {
+    if (t % 3 == 0) { return Holder.empty; }
+    if (t % 3 == 1) { return Holder.full { v: pay(t) }; }
+    return Holder.pair { a: pay(t), b: pay(t + 100) };
 }
 noinline fn maybe(t: u64): Pay? { if (t % 2 == 0) { return null; } return pay(t); }
 noinline fn fallible(t: u64): Result<Pay, u64> { if (t == 7) { return err(t); } return ok(pay(t)); }

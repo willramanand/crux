@@ -399,7 +399,7 @@ Verification: test_lsp `test_hints_last_good_per_declaration` (break fn A's body
   LSP `bound_declaring` walks all units (bounds stored `src.Source`) -> `T.Item` hover + go-to-def across
   imports; "Per impl" list walks all units; `method_instance_note` strips `<U>` (defensive: detail omits it).
 - Tree-sitter (D-C97, Zed `rev` re-pinned next commit): `static_assertion` item + statement; `static_assert`
-  highlights as keyword (tree-sitter + Zed queries). `memory::size_of<T>()` + `impl I for Box` on generic
+  highlights as keyword (tree-sitter + Zed queries). `memory::size_of<T>()` + `impl I for Holder` on generic
   types (implicit params, c5 slice 4) parse already; corpus `static_assert.txt` pins all three.
 - Tests: corpus `static_assert.txt` (raw case ERROR on old), `test_generic_method_own_params_and_imported_bound`
   (fails on old).
@@ -465,7 +465,7 @@ Verification: test_lsp `test_hints_last_good_per_declaration` (break fn A's body
 - Go-to-def: checker `index_offset_path` links each `.f` of an offset_of path to its field; bound calls
   link to the interface requirement (`bound_requirements` map of synthesized bound methods), LSP
   `interface_impl_methods` appends the impl methods (D-C98). A direct call on a generic instance
-  (`bx.score()`, `impl Score for Box`) already went to the impl method. Test
+  (`bx.score()`, `impl Score for Holder`) already went to the impl method. Test
   `test_offset_of_path_and_generic_impl_definition` (bound call None on old).
 - Annotated module static_assert: root cause = parser dropped its `@target` conditions (never gated:
   inactive false assertion = E0835). `Module::static_asserts` = `StaticAssertion {expr, span,

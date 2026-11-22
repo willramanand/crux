@@ -186,7 +186,7 @@ fn main(): i32 {
 ```
 
 An instance nests at most 256 levels of generic type arguments: a generic fn or destructor that
-instantiates itself with ever larger arguments (`f<T>` calling `f<Box<T>>`) stops with `E0002`.
+instantiates itself with ever larger arguments (`f<T>` calling `f<Holder<T>>`) stops with `E0002`.
 
 Not yet: `const` parameters on types (`E0901`), argument inference from literal field values.
 

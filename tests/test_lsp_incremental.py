@@ -42,7 +42,7 @@ pub struct Cells {
     pub r: Result<u64[N], E>;
 }
 
-pub struct Box {
+pub struct Holder {
     pub r: Result<u32, E>;
 }
 

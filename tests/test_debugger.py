@@ -276,7 +276,7 @@ def check_vars(debugger: str, cruxc: str, work: Path, llvm_bin: Path) -> int:
     # the alias's target type; DWARF keeps `Meters` (H1.3 formatters cover the rest).
     alias = "(int) length = 42" if os.name == "nt" else "(Meters) length = 42"
     # CodeView pointers carry no `&`: lldb shows `*` (the PDB record is checked below).
-    view = "(vars::Box *) view" if os.name == "nt" else "(vars::Box &) view"
+    view = "(vars::Holder *) view" if os.name == "nt" else "(vars::Holder &) view"
     # A DWARF reference is read with `.` (lldb refuses `->` on `T &`), a CodeView pointer with `->`.
     member = "view->corner.x" if os.name == "nt" else "view.corner.x"
     cases = [
@@ -284,7 +284,7 @@ def check_vars(debugger: str, cruxc: str, work: Path, llvm_bin: Path) -> int:
                            ":frame variable --format u byte boxed.tag", "flag", "single", "double", "length",
                            "boxed", "view", "shadow", member],
          ["small = -5", "half = 300", "word = 4000000000", "big = -9000000000", "byte = 200", "tag = 7",
-          "flag = true", "single = 1.5", "double = 2.25", alias, "(vars::Box) boxed",
+          "flag = true", "single = 1.5", "double = 2.25", alias, "(vars::Holder) boxed",
           "corner = (x = 3, y = 4)", "ok = false", view, f"{member} = 3", "(int) shadow = 2"]),
         (VARS_PROBE_LINE, [""], ["scale = -9000000000", "x = 3", "y = 4"]),
     ]
@@ -293,12 +293,12 @@ def check_vars(debugger: str, cruxc: str, work: Path, llvm_bin: Path) -> int:
         # `&T` / `&mut T` must be 64-bit pointers in the PDB: VS / cdb / WinDbg read the kind.
         dump = subprocess.run([str(llvm_bin / f"llvm-pdbutil{EXE}"), "dump", "--types", str(exe.with_suffix(".pdb"))],
                               capture_output=True, text=True, check=True).stdout
-        # (the PDB also holds CRT pointer records: look only at pointers to vars::Box.)
-        box = re.search(r"(0x[0-9A-F]+) \| LF_STRUCTURE \[[^\]]*\] `vars::Box`", dump)
+        # (the PDB also holds CRT pointer records: look only at pointers to vars::Holder.)
+        box = re.search(r"(0x[0-9A-F]+) \| LF_STRUCTURE \[[^\]]*\] `vars::Holder`", dump)
         kinds = re.findall(r"referent = " + box.group(1) + r", mode = (\w+), opts = \w+, kind = (\w+)", dump) \
             if box else []
         if not kinds or any(kind != ("pointer", "ptr64") for kind in kinds):
-            failures += fail(f"pdb: `&Box` is not a 64-bit pointer record: {kinds}")
+            failures += fail(f"pdb: `&Holder` is not a 64-bit pointer record: {kinds}")
     for line, expressions, expected in cases:
         output = lldb_vars(debugger, exe, line, expressions)
         missing = [e for e in expected if e not in output]

@@ -253,8 +253,8 @@ fn main(): i32 {{
 
 # Declaration shapes the corpus lacks (layout mode only; all must parse in C++).
 LAYOUT_SNIPPETS = {
-    "nested-generics": b"module m;\ntype A = Box<Box<i32>>;\ntype B = Result<Slice<u8>, Map<K, Box<V>>>;\n",
-    "split-ge": b"module m;\nconst a: Box<Box<i32>>= 1;\nvar g: Box<i32>= 2;\n",
+    "nested-generics": b"module m;\ntype A = Holder<Holder<i32>>;\ntype B = Result<Slice<u8>, Map<K, Holder<V>>>;\n",
+    "split-ge": b"module m;\nconst a: Holder<Holder<i32>>= 1;\nvar g: Holder<i32>= 2;\n",
     "const-args": b"module m;\ntype V = Vec<i32, -4>;\ntype W = Vec<char, 'x'>;\n",
     "shapes": (b"module m;\n@target::os(\"windows\") import a::b as c;\n"
                b"pub struct S<T: A + B, const N: usize> { pub a: &mut T?; b: own u8[N * 2][3]; }\n"
@@ -269,10 +269,10 @@ LAYOUT_SNIPPETS = {
     "expressions": (b"module m;\nconst K: i32 = -(1 + 2) * 3 << 1;\n"
                     b"fn f(a: &mut S, b: i32*, c: const u8*, d: (const u8*)?): i32 {\n"
                     b"    let x = a.b.c(1, -b[2], &mut q, *p, !t, ~u) as u64 * 2;\n"
-                    b"    var y = Box<i32>.make(1) ?? g<A, B>(c) + (a < b) as i32;\n"
+                    b"    var y = Holder<i32>.make(1) ?? g<A, B>(c) + (a < b) as i32;\n"
                     b"    let w = a < b && c > d;\n"
                     b"    x += [1, 2][0]; y = [0; 4]; q = S { a: 1, b: .v { x: 2 } };\n"
-                    b"    let n = new Box<i32> { v: 1 }; defer close(x); discard try f(move s);\n"
+                    b"    let n = new Holder<i32> { v: 1 }; defer close(x); discard try f(move s);\n"
                     b"    if (a) { return 1; } else if (b) { break; } else { continue; }\n"
                     b"    if let v = opt { } while (x > 0) { x -= 1; }\n"
                     b"    for (var i = 0; i < n; i += 1) { } for (;;) { }\n"
@@ -367,8 +367,8 @@ LAYOUT_SNIPPETS = {
                                 b"@target::os(\"linux\")\n@target::arch(\"x86_64\")   static_assert(true, \"l\");\n"
                                 b"fn f() {}\n"),
     "generic-impl-bound": (b"module m;\ninterface Show { fn show(self: &Self): i32; }\n"
-                           b"struct Box<T> { v: T; }\nimpl Show for Box { fn show(self: &Self): i32 { return 1; } }\n"
-                           b"fn f() { let b = Box<u8> { v: 1 }; let n = b.show(); }\n"),
+                           b"struct Holder<T> { v: T; }\nimpl Show for Holder { fn show(self: &Self): i32 { return 1; } }\n"
+                           b"fn f() { let b = Holder<u8> { v: 1 }; let n = b.show(); }\n"),
 }
 
 # Layout-only load cases (over `writer::max_items`, so not rendered): 5000 D560 `<` scans in one

@@ -7,7 +7,7 @@ struct Point {
     y: i32;
 }
 
-struct Box {
+struct Holder {
     corner: Point;
     tag: u8;
     ok: bool;
@@ -27,7 +27,7 @@ fn main(): i32 {
     let single: f32 = 1.5;
     let double: f64 = 2.25;
     let length: Meters = 42;
-    var boxed = Box { corner: Point { x: 3, y: 4 }, tag: 7, ok: false };
+    var boxed = Holder { corner: Point { x: 3, y: 4 }, tag: 7, ok: false };
     let view = &boxed;
     let shadow: i32 = 1;
     {

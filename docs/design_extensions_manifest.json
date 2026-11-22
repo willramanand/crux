@@ -203,6 +203,20 @@
       "prior_authorities": [
         "Crux_Rename_Update.md"
       ]
+    },
+    {
+      "name": "conformance_cases.json",
+      "original_path": "archive/original/conformance_cases.json",
+      "bytes": 11894,
+      "sha256": "abf8a737b5c9669608b5de0f04aadfedc159fb6cb9db34c6269b7e340b44a193",
+      "authority": "User decision, 2026-11-22: rename example type Box to Holder (Crux has no Box; own T is the heap owner)",
+      "sections": [
+        "use_after_move",
+        "duplicate_ownership_argument",
+        "explicit_ownership_transfer",
+        "branch_dependent_move"
+      ],
+      "original_name": "conformance_cases.json"
     }
   ]
 }

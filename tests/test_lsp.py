@@ -588,9 +588,9 @@ class LspTests(unittest.TestCase):
 
     def test_cross_module_definition_through_alias_and_privacy(self):
         library=self.write('shapes/geometry.cx',
-            'module shapes::geometry;\n\npub struct Box {\n    pub width: i32;\n}\n\n'
-            'pub fn area(b: &Box): i32 {\n    return b.width;\n}\n\nfn hidden(): i32 {\n    return 1;\n}\n')
-        text=('module main;\nimport shapes::geometry::Box as Crate;\nimport shapes::geometry as geo;\n\n'
+            'module shapes::geometry;\n\npub struct Holder {\n    pub width: i32;\n}\n\n'
+            'pub fn area(b: &Holder): i32 {\n    return b.width;\n}\n\nfn hidden(): i32 {\n    return 1;\n}\n')
+        text=('module main;\nimport shapes::geometry::Holder as Crate;\nimport shapes::geometry as geo;\n\n'
               'fn main(): i32 {\n    let item = Crate { width: 3 };\n    return geo::area(&item) + item.width;\n}\n')
         main=self.write('main.cx',text)
         client=self.client()
@@ -604,7 +604,7 @@ class LspTests(unittest.TestCase):
         def declared(needle):
             index=library_text.index(needle)
             return {'start':position(library_text,index,False),'end':position(library_text,index+len(needle),False)}
-        cases=(('Crate',1,'Box','struct Box'),('area',0,'area','fn area'),('width',0,'width','width: i32'),
+        cases=(('Crate',1,'Holder','struct Holder'),('area',0,'area','fn area'),('width',0,'width','width: i32'),
                ('width',1,'width','width: i32'),('geo',1,None,'module shapes::geometry'))
         for needle,occurrence,target,detail in cases:
             with self.subTest(needle=needle,occurrence=occurrence):
@@ -614,8 +614,8 @@ class LspTests(unittest.TestCase):
                 hover=client.result('textDocument/hover',at(needle,occurrence))
                 self.assertIn(detail,hover['contents']['value'])
         # The alias in the import itself names the imported struct.
-        imported=client.result('textDocument/hover',at('Box'))
-        self.assertIn('struct Box',imported['contents']['value'])
+        imported=client.result('textDocument/hover',at('Holder'))
+        self.assertIn('struct Holder',imported['contents']['value'])
         # Privacy: a private function is not visible through the module.
         changed=text.replace('geo::area(&item)','geo::hidden()')
         client.notify('textDocument/didChange',{'textDocument':{'uri':uri(main),'version':2},
@@ -629,8 +629,8 @@ class LspTests(unittest.TestCase):
         self.assertEqual(client.stop(),0)
 
     FEATURE_LIBRARY=('module shapes::geometry;\n\npub const limit: i32 = 7;\n\n'
-                     'pub struct Box {\n    pub width: i32;\n}\n')
-    FEATURE_MAIN=('module main;\nimport shapes::geometry::Box as Crate;\nimport shapes::geometry as geo;\n\n'
+                     'pub struct Holder {\n    pub width: i32;\n}\n')
+    FEATURE_MAIN=('module main;\nimport shapes::geometry::Holder as Crate;\nimport shapes::geometry as geo;\n\n'
                   'const local_limit: i32 = 3;\n\nstruct Point {\n    x: i32;\n}\n\n'
                   'fn Point.sum(self: &Point): i32 {\n    return self.x;\n}\n\n'
                   'enum Kind {\n    small,\n    large { size: i32 },\n}\n\n'
@@ -659,18 +659,18 @@ class LspTests(unittest.TestCase):
         # (use needle, occurrence, defining file, declaration needle, occurrence, hover text)
         cases=(
             ('count',1,main,'count',0,'let count: i32'),                 # parameter use
-            ('item',1,main,'item',0,'let item: &shapes::geometry::Box'),                   # parameter of aliased type
+            ('item',1,main,'item',0,'let item: &shapes::geometry::Holder'),                   # parameter of aliased type
             ('sum',1,main,'sum',0,'fn Point.sum'),                       # method call
             ('large',2,main,'large',0,'large'),                          # variant construction
             ('large',1,main,'large',0,'large'),                          # variant in a match arm
             ('local_limit',1,main,'local_limit',0,'const local_limit: i32'),
             ('limit',2,library,'limit',0,'pub const limit: i32'),       # geo::limit
-            ('Crate',1,library,'Box',0,'struct Box'),                    # aliased type in a signature
+            ('Crate',1,library,'Holder',0,'struct Holder'),                    # aliased type in a signature
             ('Point',2,main,'Point',0,'struct Point'),                   # type in a parameter
             ('self',1,main,'self',0,'let self: &main::Point'),               # receiver in a member path
             ('pt',1,main,'pt',0,'let pt: main::Point'),                        # local in a method call
             ('Kind',1,main,'Kind',0,'enum Kind'),                        # local type in a signature
-            ('Crate',0,library,'Box',0,'struct Box'),                    # alias on the import line
+            ('Crate',0,library,'Holder',0,'struct Holder'),                    # alias on the import line
         )
         for needle,occurrence,target,declaration,declared,detail in cases:
             with self.subTest(needle=needle,occurrence=occurrence):
@@ -690,7 +690,7 @@ class LspTests(unittest.TestCase):
     def test_type_alias_hover_and_definition(self):
         # R3b.4: an alias is its own symbol kind. A use hovers with both spellings (as written,
         # then resolved) and goes to the `type` item, not through it to the target struct.
-        library_text='module shapes::geometry;\n\npub struct Box {\n    pub width: i32;\n}\n\npub type Crate = Box;\n'
+        library_text='module shapes::geometry;\n\npub struct Holder {\n    pub width: i32;\n}\n\npub type Crate = Holder;\n'
         library=self.write('shapes/geometry.cx',library_text)
         text=('module main;\nimport shapes::geometry::Crate;\nimport shapes::geometry as geo;\n\n'
               'struct Point {\n    x: i32;\n}\n\nenum Kind {\n    small,\n    large,\n}\n\n'
@@ -719,11 +719,11 @@ class LspTests(unittest.TestCase):
             ('Wide',1,main,'Wide',0,('type Wide = Bytes','// resolves to u8[4]')),         # alias of an alias
             ('Wide',2,main,'Wide',0,('type Wide = Bytes','// resolves to u8[4]')),         # let annotation
             ('Bytes',1,main,'Bytes',0,('type Bytes = u8[4]',)),                             # same spelling: one line
-            ('Crate',1,library,'Crate',0,('pub type Crate = Box','// resolves to shapes::geometry::Box')),
-            ('Crate',2,library,'Crate',0,('pub type Crate = Box',)),                        # initializer
-            ('Crate',0,library,'Crate',0,('pub type Crate = Box',)),                        # the import line
+            ('Crate',1,library,'Crate',0,('pub type Crate = Holder','// resolves to shapes::geometry::Holder')),
+            ('Crate',2,library,'Crate',0,('pub type Crate = Holder',)),                        # initializer
+            ('Crate',0,library,'Crate',0,('pub type Crate = Holder',)),                        # the import line
             ('Point',2,main,'Point',0,('struct Point',)),                                   # a struct stays a struct
-            ('Crate',3,library,'Crate',0,('pub type Crate = Box',)),                        # module-qualified geo::Crate
+            ('Crate',3,library,'Crate',0,('pub type Crate = Holder',)),                        # module-qualified geo::Crate
             ('Sort',1,main,'Sort',0,('type Sort = Kind','// resolves to main::Kind')),      # `Sort.` variant qualifier
         )
         for needle,occurrence,target,declaration,declared,lines in cases:
@@ -1244,14 +1244,14 @@ class LspTests(unittest.TestCase):
 
     # ----- completion (R3b.6): probe analysis, contexts, privacy, docs, snippets, caps -----
     COMPLETION_LIBRARY=('module shapes::geometry;\n\n/// Default upper bound.\npub const limit: i32 = 7;\n'
-                        'const secret: i32 = 1;\n\n/// A box.\npub struct Box {\n    /// Width in cells.\n'
+                        'const secret: i32 = 1;\n\n/// A box.\npub struct Holder {\n    /// Width in cells.\n'
                         '    pub width: i32;\n}\n\npub struct Gauge {\n    pub level: i32;\n    hidden_level: i32;\n}\n\n'
                         'pub fn Gauge.read(self: &Gauge): i32 {\n    return self.level;\n}\n\n'
                         'fn Gauge.tune(self: &Gauge): i32 {\n    return self.hidden_level;\n}\n\n'
                         'pub fn gauge(): Gauge {\n    return Gauge { level: 1, hidden_level: 2 };\n}\n\n'
-                        'pub fn area(b: &Box): i32 {\n    return b.width;\n}\n\n'
+                        'pub fn area(b: &Holder): i32 {\n    return b.width;\n}\n\n'
                         'fn hidden(): i32 {\n    return 1;\n}\n\npub type Size = i32;\n')
-    COMPLETION_MAIN=('module main;\nimport shapes::geometry::Box as Crate;\nimport shapes::geometry as geo;\n\n'
+    COMPLETION_MAIN=('module main;\nimport shapes::geometry::Holder as Crate;\nimport shapes::geometry as geo;\n\n'
                      '/// Local limit doc.\nconst local_limit: i32 = 3;\n\n'
                      'struct Point {\n    x: i32;\n    y: i32;\n}\n\n'
                      '/// Sum doc.\nfn Point.sum(self: &Point): i32 {\n    return self.x + self.y;\n}\n\n'
@@ -1304,7 +1304,7 @@ class LspTests(unittest.TestCase):
             ('let r = pt.|;',{'x','y','sum'},{'origin','count'}),                  # fields + methods
             ('let r = pt.s|;',{'x','y','sum'},{'origin'}),
             ('let r = Point.|;',{'origin'},{'sum','x','y'}),                      # static methods
-            ('let r = geo::|;',{'limit','area','gauge','Box','Gauge','Size'},{'secret','hidden','count'}),
+            ('let r = geo::|;',{'limit','area','gauge','Holder','Gauge','Size'},{'secret','hidden','count'}),
             ('let r = g.|;',{'level','read'},{'hidden_level','tune'}),           # foreign privacy
             ('let r = Kind.|;',{'small','large'},{'count'}),                      # variants
             ('let r: Kind = .|;',{'small','large'},{'count'}),                    # contextual variant
@@ -1312,7 +1312,7 @@ class LspTests(unittest.TestCase):
             ('let r = Crate { | };',{'width'},{'count'}),                         # through an import alias
             ('let r = c.|;',{'width'},{'count'}),                                 # value of an aliased type
             ('let r: |= 1;',{'Point','Kind','Crate','i32','bool','geo'},{'count','add','let'}),
-            ('let r: geo::| = 1;',{'Box','Gauge','Size'},{'limit','area','Point'}),
+            ('let r: geo::| = 1;',{'Holder','Gauge','Size'},{'limit','area','Point'}),
             ('let r = add(1, pt.|);',{'x','y'},{'count'}),
             # incomplete text: no ';', an unterminated call
             ('let r = pt.|',{'x','y','sum'},{'count'}),
@@ -1375,7 +1375,7 @@ class LspTests(unittest.TestCase):
                 self.assertTrue({'add','local_limit','true'}<=got,sorted(got))
         with self.subTest('qualified'):
             got={i['label'] for i in self.complete(client,path,'    let x: geo::|')['items']}
-            self.assertTrue({'Box','Gauge','Size'}<=got,sorted(got))
+            self.assertTrue({'Holder','Gauge','Size'}<=got,sorted(got))
             self.assertFalse({'limit','area'}&got)
         self.assertEqual(client.stop(),0)
 
@@ -3255,14 +3255,14 @@ class LspTests(unittest.TestCase):
         # text, so every kind's declaration span must be the name bytes (fields, variants,
         # methods, consts), or a rename turns into an alias rename of one file.
         library_text=('module shapes::geometry;\n\npub const limit: i32 = 7;\n\n'
-                      'pub struct Box {\n    pub width: i32;\n}\n\n'
-                      'pub fn Box.area(self: &Box): i32 {\n    return self.width;\n}\n')
+                      'pub struct Holder {\n    pub width: i32;\n}\n\n'
+                      'pub fn Holder.area(self: &Holder): i32 {\n    return self.width;\n}\n')
         library=self.write('shapes/geometry.cx',library_text)
         text=('module main;\nimport shapes::geometry as geo;\n\n'
               'enum Kind {\n    small,\n    large,\n}\n\n'
               'fn pick(kind: Kind): i32 {\n    return match kind {\n        .small => 0,\n'
               '        .large => 1,\n    };\n}\n\n'
-              'fn main(): i32 {\n    let b = geo::Box { width: geo::limit };\n'
+              'fn main(): i32 {\n    let b = geo::Holder { width: geo::limit };\n'
               '    return b.width + b.area() + pick(Kind.large);\n}\n')
         main=self.write('main.cx',text)
         client=self.client(folders=[self.root])
@@ -3476,7 +3476,7 @@ class LspTests(unittest.TestCase):
         self.assertEqual(got,[
             # Imports: every module prefix, the last path segment and the alias (D369).
             ('shapes','namespace',[]),('geometry','namespace',[]),
-            ('Box','struct',['public']),('Crate','struct',['public']),
+            ('Holder','struct',['public']),('Crate','struct',['public']),
             ('shapes','namespace',[]),('geometry','namespace',[]),('geo','namespace',[]),
             ('local_limit','variable',['declaration','readonly']),('i32','type',['defaultLibrary']),
             ('Point','struct',['declaration']),('x','property',['declaration']),
@@ -4399,7 +4399,7 @@ class LspTests(unittest.TestCase):
                 self.assertIn(f'    let y = x;\n    return {value};\n}}',fixed)
                 self.assertEqual(self.recheck(client,main,fixed,2),[])
                 self.assertEqual(client.stop(),0)
-        text='module main;\n\nstruct Box {\n    n: i32;\n}\n\nfn make(): Box {\n    let y = 1;\n}\n\nfn main(): i32 {\n    return 0;\n}\n'
+        text='module main;\n\nstruct Holder {\n    n: i32;\n}\n\nfn make(): Holder {\n    let y = 1;\n}\n\nfn main(): i32 {\n    return 0;\n}\n'
         main=self.write('rs/main.cx',text)
         client=self.client()
         client.open(main,text)
@@ -4943,8 +4943,8 @@ class LspTests(unittest.TestCase):
         # declares `T.Item` (was a `module.name + "."` compare); "Per impl" lists impls of that interface
         # only, not of a same-named `Show` in another module (was a last-segment compare).
         geo=self.write('shapes/geometry.cx','module shapes::geometry;\npub interface Show { type Item; fn get(self: &Self): Self.Item; }\n'
-                   'pub struct Box { pub v: i32; }\n'
-                   'impl Show for Box { type Item = i32; pub fn get(self: &Box): i32 { return self.v; } }\n')
+                   'pub struct Holder { pub v: i32; }\n'
+                   'impl Show for Holder { type Item = i32; pub fn get(self: &Holder): i32 { return self.v; } }\n')
         self.write('other.cx','module other;\npub interface Show { type Item; fn get(self: &Self): Self.Item; }\n'
                    'pub struct Thing { pub v: u8; }\n'
                    'impl Show for Thing { type Item = u8; pub fn get(self: &Thing): u8 { return self.v; } }\n')
@@ -4957,7 +4957,7 @@ class LspTests(unittest.TestCase):
         self.assertEqual(errors(client.diagnostics(main)),[])
         item=(self.hover_at(client,main,text,'Item {',inside=0) or {}).get('contents',{}).get('value','')
         self.assertIn('declared by bound `Show`',item)
-        self.assertIn('- `Box`: `i32`',item)
+        self.assertIn('- `Holder`: `i32`',item)
         self.assertNotIn('Thing',item)
         got=client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},
             'position':position(text,text.index('Item {'),False)})
@@ -4998,17 +4998,17 @@ class LspTests(unittest.TestCase):
 
     def test_offset_of_path_and_generic_impl_definition(self):
         # c-static-assert-ed4: each `.f` of an offset_of path goes to its field; a method call on
-        # a generic struct instance (`b.score()`, `impl Score for Box`) goes to the impl method.
+        # a generic struct instance (`b.score()`, `impl Score for Holder`) goes to the impl method.
         text=('module main;\nimport std::memory;\n\n'
               'interface Score { fn score(self: &Self): i32; }\n'
               'struct Pair {\n    a: u8;\n    b: u32;\n}\n\n'
               'struct Outer {\n    p: Pair;\n    c: u64;\n}\n\n'
-              'struct Box<T> { item: T; n: i32; }\n'
-              'impl Score for Box { fn score(self: &Self): i32 { return self.n; } }\n\n'
+              'struct Holder<T> { item: T; n: i32; }\n'
+              'impl Score for Holder { fn score(self: &Self): i32 { return self.n; } }\n\n'
               'static_assert(memory::offset_of<Outer>(.c) == 8, "c offset");\n\n'
               'fn total<T: Score>(x: &T): i32 { return x.score(); }\n'
               'fn main(): i32 {\n    let o = memory::offset_of<Outer>(.p.b);\n'
-              '    let bx = Box<u8> { item: 1, n: 2 };\n'
+              '    let bx = Holder<u8> { item: 1, n: 2 };\n'
               '    return (o as i32) + bx.score() + total(&bx);\n}\n')
         main=self.write('main.cx',text)
         client=self.client()

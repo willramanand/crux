@@ -1063,7 +1063,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
                               "instantiates itself with ever larger arguments never ends",
                           use ? use_span : (structure ? structure->span : enumeration->span));
     }
-    // D481: instance args nest through other instances (`Box<Tag<Box<..>>>`), which the type
+    // D481: instance args nest through other instances (`Holder<Tag<Holder<..>>>`), which the type
     // nesting limit does not see (an instance is one Named node) and rounds that make instances
     // afresh (destructor rooting) never deepen a request chain: count the nesting per instance
     // so self-growing instantiation stops here, long before the name budget.
@@ -4736,7 +4736,7 @@ class Checker {
             return resolve_local(e->cast_type, e->span);
         }
         if (e->kind == Expr::Initializer && !e->text.empty()) {
-            // A generic literal's hint carries its args (`Box<u8> { .. }` as a generic
+            // A generic literal's hint carries its args (`Holder<u8> { .. }` as a generic
             // call's argument); a bare template literal has no hint of its own.
             Module* owner = nullptr;
             if (!e->type_args && (find_template(program, unit, e->text, &owner).first ||
@@ -6684,7 +6684,7 @@ class Phases {
     // R4c c5 slice 3 (D476): `fn Pair.m(..)` on a generic struct takes the template's params
     // (bounds included) as its leading generics; `Self` in its signature is `Pair<A, B>`.
     // An impl method's `Self` reaches here as the parser's substitution (the written target,
-    // D479, marked `self_spelled`); a bare written `Box` stays bare (E0102 needs type args).
+    // D479, marked `self_spelled`); a bare written `Holder` stays bare (E0102 needs type args).
     static void replace_self(Type& t, const Type& with) {
         if (t.form == Type::Named && (t.name == "Self" || t.self_spelled) && !t.args) {
             t = with;
@@ -6710,7 +6710,7 @@ class Phases {
     }
     static void adopt_owner_generics(Module& module, Function& f) {
         const auto dot = f.implementation ? f.name.rfind('.') : f.name.find('.');
-        // c5 slice 5: `drop fn Box(self: &mut Self)` on a generic struct takes its params too.
+        // c5 slice 5: `drop fn Holder(self: &mut Self)` on a generic struct takes its params too.
         if (dot == std::string::npos && f.destructor_target.empty()) {
             return;
         }
@@ -7108,7 +7108,7 @@ class Phases {
                     }
                     declare(f.name, f.span, f.placeholder);
                     refuse_generics(source, f.generics);
-                    // D479: a method of `impl I for Box` takes Box's params like `fn Box.m`.
+                    // D479: a method of `impl I for Holder` takes Holder's params like `fn Holder.m`.
                     adopt_owner_generics(unit->module, f);
                     if (f.owner_generics) {
                         declare_generics(source, f);
@@ -7275,7 +7275,7 @@ class Phases {
                         }
                         const auto& type = found->second->type;
                         // c5 slice 5: a generic struct's destructor takes the parametric
-                        // `&mut Box<T>` (its own params, in order; `Self` spells it).
+                        // `&mut Holder<T>` (its own params, in order; `Self` spells it).
                         const auto receiver_matches = [&](const Type& t) {
                             if (t == type) {
                                 return true;
@@ -7661,9 +7661,9 @@ class Phases {
     // An impl method on an enum or a primitive (D570): no method table, find_method scans impl
     // functions. One method name per type in a module. A struct target -> nullopt; an
     // unsupported target poisons quietly (check_implementations names the impl).
-    // c5 slice 4 (D479): `impl I for Box` on a local generic struct / enum targets the
-    // template; its params are implicit (as for `fn Box.m`, D476), so the resolved target is
-    // the parametric shape `Box<T>`. Args on the target (one instance) are E0102; a generic
+    // c5 slice 4 (D479): `impl I for Holder` on a local generic struct / enum targets the
+    // template; its params are implicit (as for `fn Holder.m`, D476), so the resolved target is
+    // the parametric shape `Holder<T>`. Args on the target (one instance) are E0102; a generic
     // type from another module is E0901 for now.
     Type implementation_target(Unit& unit, const Implementation& impl) {
         Module* owner = nullptr;

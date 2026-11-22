@@ -90,7 +90,7 @@ compiles it; d5 runs all of them as `tests/r4_paper/*.cx`.
      instance never turns a runtime trap into a compile error; one destructor per generic type (§11 Generics, interfaces, and closures). `void` is
      never a type argument (E04xx at the call; else checker.cpp:412 fires in the instance). A type param in a
      `c struct` field (§14 C interoperability and ABI), an `extern` / `export` signature -> E04xx at the definition (C-compat is per type).
-127. D127: impl heads name a nominal constructor (`impl<T: Hash> Hash for Box<T>`). Overlap key = (interface with its
+127. D127: impl heads name a nominal constructor (`impl<T: Hash> Hash for Holder<T>`). Overlap key = (interface with its
      type args, constructor), spec §11 "with given type arguments": two impls overlap when their interface args
      unify; a generic arg overlaps any concrete one. `impl<T> I for Items<T>` + `impl I for Items<u32>` -> E04xx
      (overlap, c2); `impl<T> Mul<T> for V` + `impl Mul<f32> for V` -> E04xx; `impl Mul<f32> for Vec3` + `impl Mul

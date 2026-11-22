@@ -4,6 +4,7 @@ docs/archive/original/Cairn_Language_Spec_v0.md -text
 docs/archive/original/Cairn_Code_Agent_Prompt.md -text
 docs/archive/original/README.md -text
 docs/archive/original/diagnostics.schema.json -text
+docs/archive/original/conformance_cases.json -text
 docs/conformance_cases.json -text
 docs/design_manifest.json -text
 docs/diagnostic_example.json -text

@@ -598,7 +598,7 @@ void place_instances(const Program& program, Partition& result) {
     // that destructor's instance; every CGU gets it (program.structures is name-ordered, so
     // the order is deterministic; narrowing to CGUs whose drop glue reaches it = debt).
     // Instantiating a generic fn (or a destructor) makes struct instances on demand
-    // (substitute_instance_type: `Box<T>` in `wrap<u8>`, an instance's fields, enum payloads),
+    // (substitute_instance_type: `Holder<T>` in `wrap<u8>`, an instance's fields, enum payloads),
     // so instantiate every CGU's calls and every destructor to a fixpoint first: each round
     // roots the destructors of the struct instances the previous round made.
     std::map<std::string, std::shared_ptr<InstanceCall>> destructors; // by struct name

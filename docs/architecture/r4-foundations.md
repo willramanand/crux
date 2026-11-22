@@ -309,27 +309,27 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      units); each instance with a use site checks its args: concrete -> conformance (E0414) / Copy
      (E0102), after every impl is known (instances written earlier queue in
      `Program::instance_bound_checks`); a param arg needs the same bound on its declaration;
-     parametric composites (`Box<Opt<T>>`) unchecked (clone instances inherit the generic call's
+     parametric composites (`Holder<Opt<T>>`) unchecked (clone instances inherit the generic call's
      bound checks). Alias param bounds stay E0901. Alt: check bounds only at literals.
-479. D479 (c5 slice 4): `impl I for Box` on a local generic struct / enum names the template bare;
+479. D479 (c5 slice 4): `impl I for Holder` on a local generic struct / enum names the template bare;
      its params are implicit (as D476), so one impl covers every instance: the target is the
-     parametric `Box<T>`, `Self` = `Box<T>`, template bounds hold in the bodies, and the
+     parametric `Holder<T>`, `Self` = `Holder<T>`, template bounds hold in the bodies, and the
      conformance is recorded for the template (an instance satisfies `T: I` through it). Args
-     on the target (`impl I for Box<u8>`, one instance) stay the parser's E0901; impls for
+     on the target (`impl I for Holder<u8>`, one instance) stay the parser's E0901; impls for
      another module's generic type E0901. Inherent `fn Opt.m` on any enum (generic or not)
-     works like a struct's. Alt: `impl<T> I for Box<T>` (explicit params, per-instance /
+     works like a struct's. Alt: `impl<T> I for Holder<T>` (explicit params, per-instance /
      conditional impls).
-480. D480 (c5 slice 5): `drop fn Box(self: &mut Self)` on a local generic struct names the
+480. D480 (c5 slice 5): `drop fn Holder(self: &mut Self)` on a local generic struct names the
      template bare; its params are implicit (as D476), the receiver is the parametric
-     `&mut Box<T>` (written `Self` or `Box<T>` with the template's params in order), and one
+     `&mut Holder<T>` (written `Self` or `Holder<T>` with the template's params in order), and one
      destructor covers every instance: each instance is not Copy, needs cleanup, and its drop
-     glue calls the destructor's instance for its args. A bare `Box` written in an impl
+     glue calls the destructor's instance for its args. A bare `Holder` written in an impl
      method (not `Self`) is the bare template (E0102), not the instance. Enum destructors
-     (generic or not) stay unsupported. Alt: `drop fn Box<T>(..)` with explicit params.
+     (generic or not) stay unsupported. Alt: `drop fn Holder<T>(..)` with explicit params.
 481. D481 (c5 slice 6): an instance nests at most 256 levels of generic type arguments
-     (`Box<Tag<Box<..>>>`, counted per instance through its args, composites included);
+     (`Holder<Tag<Holder<..>>>`, counted per instance through its args, composites included);
      past it make_instance fails E0002. Self-growing instantiation (generic fn calling
-     itself with `Box<T>`, destructor building `Box<Tag<T>>`) stops in ~0.1 s, not at the
+     itself with `Holder<T>`, destructor building `Holder<Tag<T>>`) stops in ~0.1 s, not at the
      name budget (4 s / 20 s). Alt: the 4096-level type nesting limit (slow: quadratic names).
 482. D482 (c5 slice 6): `Self` in a generic struct / enum method's or destructor's body is
      the parametric instance `Pair<A, B>` (annotations, casts, type args, `Self { .. }`,
@@ -643,7 +643,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 - Tests: `test_results_through_owners` (9 programs x Debug / Release under `--trace-resources` + 3 accepts),
   `test_results_through_references` (10 x Debug / Release + 3 accepts), `test_result_indirection_rejections`
   (19, exact code; E0902 cases also pin the new message) replace `test_result_aggregate_indirection_rejections`;
-  `test_result_aggregate_modules` now pins E0301 for `own d::Box`. RED on old: all 45 cases (old: E0902 "result
+  `test_result_aggregate_modules` now pins E0301 for `own d::Holder`. RED on old: all 45 cases (old: E0902 "result
   handling through references is not implemented"; the 3 E0902 cases by message).
 - Model: type `res` (pending flag), `handle` / `discard` / `fill` / `set_res`, 'unhandled' rejects at scope
   exit and overwrite; seeds R1-R15 as Crux text, RECORDED: agree on 13 (accept 6, E0301 7), R13 / R14 imprecise
@@ -902,7 +902,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 - Done: review fix: methods on generic enums (`adopt_owner_generics` scans `module.enumerations`;
   declare pass accepts an enum owner; `enum_method` in find_method; `Opt<i32>.wrap()` through
   `owner_args` / `find_function`). Nit: bounds match in one `satisfies_interface`.
-  `impl I for Box` on generic types (D479): `implementation_target` (parametric shape),
+  `impl I for Holder` on generic types (D479): `implementation_target` (parametric shape),
   impl methods adopt owner generics (`replace_self` also rewrites the parser's written-target
   `Self`), `conformance_key` = template name (check_implementations, implementation_structure,
   satisfies_interface), codegen `template_method` links a bound call on an instance to the
@@ -919,7 +919,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 
 ### c5 slice 5 (branch `r4c-c5e`; D480)
 - Done: slice 4 nits (comment placement; `Type::self_spelled` marks the parser's impl-method
-  `Self` substitution, so only it becomes `Box<T>` in `replace_self`; bare `Box` -> E0102).
+  `Self` substitution, so only it becomes `Holder<T>` in `replace_self`; bare `Holder` -> E0102).
   Destructors on generic structs (D480): `adopt_owner_generics` takes the destructor's target as
   owner, the declare check accepts the parametric receiver, instance traits start from
   `traits.destructor` (`settle_traits`, set at make + in the traits fixpoint), lowering drop
@@ -939,7 +939,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   generic impls.
 
 ### c5 slice 6 (branch `r4c-c5f`; D481-D483)
-- Done: bug `g(Box<u8> { .. })` as a generic call's argument (E0102: the call's arg hint
+- Done: bug `g(Holder<u8> { .. })` as a generic call's argument (E0102: the call's arg hint
   resolved the literal's bare name; now `literal_type`, bare template literal = no hint).
   Instance nesting limit (D481): `instance_nesting` / `Structure::instance_depth` /
   `Enumeration::instance_depth`, checked in `make_instance`. `Self` in generic method bodies

@@ -101,7 +101,7 @@
       "id": "use_after_move",
       "minimum_stage": "M2",
       "files": {
-        "main.crn": "module tests.use_after_move;\nstruct Box { value: u32; }\nfn main() {\n    let first = new Box { value: 1 };\n    let second = move first;\n    let seen = first.value;\n}\n"
+        "main.crn": "module tests.use_after_move;\nstruct Holder { value: u32; }\nfn main() {\n    let first = new Holder { value: 1 };\n    let second = move first;\n    let seen = first.value;\n}\n"
       },
       "expected": {
         "status": "compile_error",
@@ -112,7 +112,7 @@
       "id": "duplicate_ownership_argument",
       "minimum_stage": "M2",
       "files": {
-        "main.crn": "module tests.duplicate_ownership_argument;\nstruct Box { value: u32; }\nfn consume(value: own Box) { }\nfn main() {\n    let first = new Box { value: 1 };\n    consume(first);\n}\n"
+        "main.crn": "module tests.duplicate_ownership_argument;\nstruct Holder { value: u32; }\nfn consume(value: own Holder) { }\nfn main() {\n    let first = new Holder { value: 1 };\n    consume(first);\n}\n"
       },
       "expected": {
         "status": "compile_error",
@@ -123,7 +123,7 @@
       "id": "explicit_ownership_transfer",
       "minimum_stage": "M2",
       "files": {
-        "main.crn": "module tests.explicit_ownership_transfer;\nstruct Box { value: u32; }\nfn consume(value: own Box) { }\nfn main() {\n    let first = new Box { value: 1 };\n    consume(move first);\n}\n"
+        "main.crn": "module tests.explicit_ownership_transfer;\nstruct Holder { value: u32; }\nfn consume(value: own Holder) { }\nfn main() {\n    let first = new Holder { value: 1 };\n    consume(move first);\n}\n"
       },
       "expected": {
         "status": "run_success",
@@ -156,7 +156,7 @@
       "id": "branch_dependent_move",
       "minimum_stage": "M2",
       "files": {
-        "main.crn": "module tests.branch_dependent_move;\nstruct Box { value: u32; }\nfn consume(value: own Box) { }\nfn check(flag: bool) {\n    let value = new Box { value: 1 };\n    if (flag) { consume(move value); }\n    let seen = value.value;\n}\nfn main() { check(true); }\n"
+        "main.crn": "module tests.branch_dependent_move;\nstruct Holder { value: u32; }\nfn consume(value: own Holder) { }\nfn check(flag: bool) {\n    let value = new Holder { value: 1 };\n    if (flag) { consume(move value); }\n    let seen = value.value;\n}\nfn main() { check(true); }\n"
       },
       "expected": {
         "status": "compile_error",

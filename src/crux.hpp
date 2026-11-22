@@ -505,7 +505,7 @@ struct Type {
     // until generics are checked, so no resolved type carries them.
     std::shared_ptr<const std::vector<TypeArgument>> args;
     // R4c c5 slice 5: the parser's `Self` substitution in an impl method (written `Self`, not
-    // the target's name): only these become the parametric `Box<T>` of a generic target.
+    // the target's name): only these become the parametric `Holder<T>` of a generic target.
     bool self_spelled = false;
     Type() = default;
     explicit Type(TypeName name) : name(std::move(name)) {}
@@ -796,7 +796,7 @@ struct Expr {
     // 11 expression rule, D560); refused by the checker (E0901) until generics are checked.
     std::shared_ptr<const TypeArguments> type_args;
     // The args were written before a later `.member` (`Pair<u8>.make()`): they belong to the
-    // type, not to a generic method (`Box.pick<i32>()`, D468).
+    // type, not to a generic method (`Holder.pick<i32>()`, D468).
     bool type_args_on_type = false;
     std::shared_ptr<const InstanceCall> instance_call; // R4c c4: set on a generic fn's call
     std::string link_name;
@@ -984,7 +984,7 @@ struct Structure {
     std::vector<Type> written_fields = {};
     const Structure* instance_of = nullptr;
     std::vector<Type> instance_args = {};
-    size_t instance_depth = 0; // D481: instance nesting through args (`Box<Box<u8>>` = 2)
+    size_t instance_depth = 0; // D481: instance nesting through args (`Holder<Holder<u8>>` = 2)
     std::vector<TargetPredicate> target_conditions = {};
     bool poisoned = false;    // failed to check; uses abort silently (D201)
     bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)
