@@ -1213,6 +1213,17 @@ budget = merge gate (user 2026-11-22, doc §4.2).
 - [ ] Rhift need R9-2: awaitable leaf futures without executor dependency (leaf-operation interface + waker + native-handle reactor hook) (rhift-design.md §7)
 - [ ] Rhift need R9-3: safe cancel on drop of a pending leaf operation (synchronous destructor, no async drop) (rhift-design.md §7)
 
+## N Rename Crux -> Corax (backlog, user 2026-11-22: name 'Crux' is taken; not urgent)
+
+Precedent: `scripts/rename_to_crux.py` (cairn / coval -> crux) + `rename-crux:keep` markers. Do one atomic rename
+step at a quiet point (no lanes mid-step), before any public release / package registry / VS Code marketplace entry.
+- [ ] N0 Inventory + calls: language name, compiler binary (`cruxc` -> `coraxc`?), CLI (`crux` -> `corax`?), file
+      extension (`.cx` keep or change), std / tool names, env vars (`CRUX_*`), cache dirs (`.crux/`), editor
+      extension ids (VS Code, Zed, tree-sitter grammar name), GitHub repo name, docs + spec title. [L] calls -> user
+- [ ] N1 Rename script (extend rename_to_crux.py -> rename_to_corax.py) + one commit; gates G1-G8 + G3; editor
+      grammars + Zed pin re-check; old names -> clear error / alias only if user wants (default: no compat, early stage)
+
+
 ## Open design questions (do not invent; ask user / amend spec)
 
 - None open. Resolved 2026-11-16 -> `docs/archive/spec/Crux_Arrays_Text_Amendment.md`.
