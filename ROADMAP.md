@@ -1057,6 +1057,9 @@ user review.
       `readonly` through it; IR scan test) pulled forward from H4.1, and `Cell<T>` = std copy-in / copy-out wrapper
       built on it (no flag, no second primitive); manual explains both on one page. H4.1 keeps `Share` / `Transfer`
       inference. Check adds: double_buffer + pairwise_collision natural.cx flip to pass
+      Slice a done `ge-1a-split`: `memory::swap<T>`, `slice::swap<T: Copy>(view, i, j)`, double_buffer natural
+      (D-C123; game-ergonomics.md `## Implementation notes (GE.1a)`). Slice a2 BLOCKED (D-C124): `get_two_mut` /
+      `split_at_mut` / pair + chunk iteration need `ref struct` (R4b b6-b7) + compiler-known disjoint view split
 - [ ] GE.2 [L] Field-scoped method receivers (D-C118, user 2026-11-22, revised same day to one rule): callers in the
       method's own module see the fields `self` borrows inferred from the body (pub or not, no syntax); callers in
       other modules see only the signature: `self: &mut World` = whole value, or an optional written view
