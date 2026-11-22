@@ -92,6 +92,52 @@ const BuiltinDoc* byte_operation_doc(std::string_view name) {
     }
     return nullptr;
 }
+// `Plain` at `index` sits in a generic bound slot: `<T: A + Plain>` / `<U, T: Plain>` (the
+// bound list back to a `:` after a parameter name whose enclosing bracket is `<`).
+bool plain_bound_slot(const std::vector<Token>& tokens, size_t index) {
+    int depth = 0;
+    size_t colon = 0;
+    bool found = false;
+    for (size_t i = index; i-- > 0;) {
+        const auto& text = tokens[i].text;
+        if (text == ">" || text == ">>") {
+            depth += text == ">" ? 1 : 2;
+        } else if (text == "<") {
+            if (depth == 0) {
+                return false;
+            }
+            --depth;
+        } else if (depth == 0 && text == ":") {
+            colon = i;
+            found = true;
+            break;
+        } else if (depth == 0 &&
+                   (text == "," || text == "(" || text == ")" || text == "{" || text == "}" ||
+                    text == ";" || text == "[" || text == "]" || text == "=")) {
+            return false;
+        }
+    }
+    if (!found || colon < 2 || tokens[colon - 1].kind != Token::Word) {
+        return false;
+    }
+    depth = 0;
+    for (size_t i = colon - 1; i-- > 0;) {
+        const auto& text = tokens[i].text;
+        if (text == ">" || text == ")" || text == "]" || text == "}") {
+            ++depth;
+        } else if (text == ">>") {
+            depth += 2;
+        } else if (text == "<" || text == "(" || text == "[" || text == "{") {
+            if (depth == 0) {
+                return text == "<";
+            }
+            --depth;
+        } else if (depth == 0 && text == ";") {
+            return false;
+        }
+    }
+    return false;
+}
 const BuiltinDoc* builtin_doc(std::string_view name) {
     for (const auto& doc : builtin_docs) {
         if (doc.name == name) {
@@ -213,10 +259,18 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
         colons && colons->text == "::" && colons != &tokens.front()) {
         const auto* module = colons - 1;
         const auto bound = analysis.import_aliases.find(module->text);
-        const bool std_memory = module->kind == Token::Word &&
-                                bound != analysis.import_aliases.end() &&
-                                bound->second == "std.memory" &&
-                                (module == &tokens.front() || (module - 1)->text != "::");
+        const bool bare = module == &tokens.front() || (module - 1)->text != "::";
+        // The full path `std::memory::name` (legal once std::memory is imported, any alias).
+        const bool full =
+            !bare && module->text == "memory" && module - 1 != &tokens.front() &&
+            (module - 2)->kind == Token::Word && (module - 2)->text == "std" &&
+            (module - 2 == &tokens.front() || (module - 3)->text != "::") &&
+            std::any_of(analysis.import_aliases.begin(), analysis.import_aliases.end(),
+                        [](const auto& alias) { return alias.second == "std.memory"; });
+        const bool std_memory =
+            module->kind == Token::Word &&
+            ((bare && bound != analysis.import_aliases.end() && bound->second == "std.memory") ||
+             full);
         if (const auto* op = byte_operation_doc(at->text); op && std_memory) {
             return answer(std::string(op->code), op->doc, op->chapter);
         }
@@ -226,9 +280,10 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
         return std::nullopt;
     }
     if (doc->name == "Plain") {
-        // A bound (`T: Plain`, `T: Copy + Plain`); a user item named `Plain` resolves first.
-        const auto* before = previous(at);
-        if (!before || (before->text != ":" && before->text != "+")) {
+        // A bound slot only: `<T: Plain>`, `<T: Copy + Plain>`: walk back over the `+` list to
+        // the `:` after a type parameter whose enclosing bracket is `<` (a field / parameter
+        // `x: Plain` sits in `{` / `(`). A user item named `Plain` resolves first.
+        if (!plain_bound_slot(tokens, static_cast<size_t>(at - tokens.begin()))) {
             return std::nullopt;
         }
     }

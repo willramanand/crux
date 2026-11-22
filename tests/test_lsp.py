@@ -5103,6 +5103,31 @@ class LspTests(unittest.TestCase):
         self.assertIn('Unsafe',value('assume_init()'))
         self.assertEqual(client.stop(),0)
 
+    def test_full_memory_path_and_plain_bound_slot(self):
+        # c-raw-mem-ed review nits: `std::memory::bitcast` hovers the byte-op doc like
+        # `memory::bitcast` (old: none); `Plain` hovers the builtin rule only in a generic bound
+        # slot (`<U, T: Copy + Plain>`), a user `struct Plain` in `x: Plain` keeps its own hover.
+        text=('module main;\nimport std::memory;\n\n'
+              'fn pick<U, T: Copy + Plain>(u: U, t: T): T { return t; }\n'
+              'fn main(): i32 {\n    let w = std::memory::bitcast<u32>(1.0 as f32);\n'
+              '    return pick(1, w) as i32;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        value=lambda needle:(self.hover_at(client,main,text,needle) or {}).get('contents',{}).get('value','')
+        self.assertIn('E0832',value('bitcast<u32>'))
+        self.assertIn('padding',value('Plain>'))
+        text=('module main;\n\n/// Own plain.\nstruct Plain { n: i32; }\n\n'
+              'fn read(a: i32, x: Plain): i32 { return a + x.n; }\n'
+              'fn main(): i32 {\n    return read(1, Plain { n: 2 });\n}\n')
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        user=value('Plain): i32')
+        self.assertIn('Own plain',user)
+        self.assertNotIn('E0832',user)
+        self.assertEqual(client.stop(),0)
+
     def test_requirement_definition_lists_every_impl(self):
         # c-raw-mem-ed (ed4 nit): requirements take no default body (`fn f(..);` only, E0003 on
         # `{`), so every impl overrides and go-to-def lists the requirement + each impl method.
