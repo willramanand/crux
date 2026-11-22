@@ -5356,6 +5356,47 @@ fn main():i32{
             with self.subTest(body=body):
                 self.reject("module tests::gbad;\n" + body, "E0901", "unsupported")
 
+    def test_generic_aliases(self):
+        # c5 slice 2 (D474): `type Twin<T> = Pair<T, T>;` checks its target once with T opaque and
+        # expands per use with the args bound: `Twin<u8>` is the instance `Pair<u8, u8>` (same
+        # type as the spelled instance), aliases of aliases, a bare-parameter target, a generic fn
+        # over `&Flip<T, u8>` (parametric shape), O0 + O2.
+        text = ("module tests::galias;\n"
+                "struct Pair<A, B> { a: A; b: B; }\n"
+                "enum Opt<T> { some { v: T }, none }\n"
+                "type Twin<T> = Pair<T, T>;\n"
+                "type Flip<A, B> = Pair<B, A>;\n"
+                "type Maybe<T> = Opt<T>;\n"
+                "type Id<T> = T;\n"
+                "type TwinOf<T> = Twin<Id<T>>;\n"
+                "fn sum(p: Twin<u8>): i32 { return (p.a as i32) + (p.b as i32); }\n"
+                "fn front<T>(p: &Flip<T, u8>): u8 { return p.a; }\n"
+                "fn get(o: Maybe<u8>): i32 { match (o) { .some { v } => { return v as i32; } .none => { return 0; } } }\n"
+                "fn main(): i32 {\n"
+                " let t: Twin<u8> = { a: 1, b: 2 };\n"
+                " let same: Pair<u8, u8> = t;\n"
+                " let f: Flip<bool, u8> = Pair<u8, bool> { a: 5, b: true };\n"
+                " let m: Maybe<u8> = .some { v: 7 };\n"
+                " let i: Id<i32> = 10;\n"
+                " let w: TwinOf<u16> = Pair<u16, u16> { a: 30, b: 33 };\n"
+                " if (!f.b) { return 1; }\n"
+                " return sum(same) + (front(&f) as i32) + get(m) + i + (w.a as i32) + (w.b as i32);\n}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(text, exit_code=88, mode=mode)
+        prelude = "module tests::galiasbad; struct Pair<A, B> { a: A; b: B; } type Twin<T> = Pair<T, T>;\n"
+        cases = {
+            "arity": ("fn f(p: Twin<u8, u8>) {} fn main() {}", "E0102"),
+            "bare": ("fn f(p: Twin) {} fn main() {}", "E0102"),
+            "unknown in target": ("type Bad<T> = Pair<T, Nope>; fn main() {}", "E0100"),
+            "cycle": ("type C<T> = own C<T>?; fn main() {}", "E0102"),
+            "field per use": ("fn main() { let t: Twin<bool> = { a: 1, b: true }; }", "E0102"),
+            "param leak": ("type V<T> = own W?; type W = T; fn take(w: W): i32 { return 0; } fn main(): i32 { return 0; }", "E0100"),
+        }
+        for name, (body, code) in cases.items():
+            with self.subTest(case=name):
+                self.reject(prelude + body, code)
+
     def test_generic_types_first_made_in_body(self):
         # c5 fix: self-referential instances (`own L<T>?`, a tree enum) first made inside a body,
         # after the traits fixpoint, build and run at O0 + O2 (their layout waits for the whole
@@ -5406,6 +5447,29 @@ fn main():i32{
         counters = build()
         self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (2, 0))
         self.assertEqual(subprocess.run([str(executable)]).returncode, 2)
+
+    def test_generic_alias_cache(self):
+        # c5 slice 2 (D474): `pub type Flip<A, B> = Pair<B, A>` -> `Flip<B, A>` resolves to the
+        # same parametric `Pair<B, A>` but expands the other way: the interface text spells the
+        # alias's params, so the user's CGU rebuilds and sees the swapped instance (RED without
+        # `generic_names` in interface_text: main's CGU is reused and still exits 300).
+        # `p.a * 100` is 300 with `a: i32` and overflows (panics) with `a: u8`.
+        source = self.module_fixture({
+            "main.cx": "module app; import dep; fn main(): i32 { let p: dep::Flip<u8, i32> = { a: 3, b: 2 }; return (p.a * 100) as i32; }",
+            "dep.cx": "module dep; pub struct Pair<A, B> { pub a: A; pub b: B; } pub type Flip<A, B> = Pair<B, A>;"})
+        dep = source.parent / "dep.cx"; executable = source.parent / "gal.exe"; timing = source.parent / "t.json"
+        def build():
+            result = self.invoke("build", source, "-o", executable, "--timings", timing, "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(timing.read_text())["counters"]
+        build()
+        self.assertEqual(subprocess.run([str(executable)], capture_output=True).returncode, 300)
+        dep.write_text(dep.read_text().replace("Flip<A, B>", "Flip<B, A>"))
+        counters = build()
+        self.assertEqual(counters["cgus_reused"], 0, counters)
+        run = subprocess.run([str(executable)], capture_output=True, text=True)
+        self.assertNotIn(run.returncode, (0, 300), run.stderr)
+        self.assertIn("overflow", run.stderr)
 
     def test_generic_expression_rule(self):
         # Spec section 11 (D560): after a name, `<` starts type arguments when the list parses and

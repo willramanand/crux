@@ -469,6 +469,22 @@ void finish_alias(Program& program, Unit& owner, TypeAlias& alias, size_t outer_
     };
     auto resolved = [&] {
         Resolving resolving{program.alias_targets_resolving};
+        // A generic alias's template target checks once with its parameters opaque
+        // (D474); uses expand it per argument set (expand_generic_alias).
+        const auto* outer = program.type_parameters;
+        // A module-level alias never sees outer fn / alias parameters, so a non-generic alias
+        // resolved on demand from a generic alias's check clears them.
+        program.type_parameters = alias.generics.empty() ? nullptr : &alias.generics;
+        struct Restore {
+            Program& program;
+            const std::vector<GenericParam>* outer;
+            Restore(Program& p, const std::vector<GenericParam>* o) : program(p), outer(o) {}
+            Restore(const Restore&) = delete;
+            Restore& operator=(const Restore&) = delete;
+            ~Restore() {
+                program.type_parameters = outer;
+            }
+        } restore{program, outer};
         return resolve_type(program, owner, alias.target, alias.span);
     }();
     alias.level = program.alias_level + 1;
@@ -537,6 +553,10 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
 // Lays out / storage-checks the instances queued in Program::unsettled_instances (checker.cpp,
 // after validate_array_storage); poisons the group when one fails.
 void settle_pending_instances(Program& program);
+Type expand_generic_alias(Program& program, Unit& owner, const TypeAlias& alias,
+                          std::vector<Type> args, const Type& use);
+TypeAlias* find_generic_alias(Program& program, Unit& unit, const std::string& name,
+                              Module** owner);
 // Poisons the queued instances without laying them out (their group failed to resolve).
 void discard_pending_instances(Program& program) {
     for (const auto& name : program.unsettled_instances) {
@@ -568,20 +588,40 @@ Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
     const auto& written = *type.args;
     Module* target = nullptr;
     auto [structure, enumeration] = find_template(program, unit, type.name.str(), &target);
-    if (!structure && !enumeration) {
+    TypeAlias* alias = structure || enumeration
+                           ? nullptr
+                           : find_generic_alias(program, unit, type.name.str(), &target);
+    if (!structure && !enumeration && !alias) {
         // R4c c1 (D114): `Name<..>` on a non-generic type stays refused.
         unit.source->fail("E0901", "generic type arguments are parsed but not checked yet",
                           written.empty() ? span : written.front().span);
     }
-    const bool is_public = structure ? structure->public_symbol : enumeration->public_symbol;
+    const bool is_public = structure     ? structure->public_symbol
+                           : enumeration ? enumeration->public_symbol
+                                         : alias->public_symbol;
     if (target != &unit.module && !is_public) {
-        unit.source->fail("E0111", "type '" + type.name + "' is private to module " + target->name,
+        unit.source->fail("E0111",
+                          std::string(alias ? "type alias '" : "type '") + type.name.str() +
+                              "' is private to module " + target->name,
                           span);
     }
-    if ((structure ? structure->poisoned : enumeration->poisoned) && !program.navigating) {
+    const bool poisoned = structure     ? structure->poisoned
+                          : enumeration ? enumeration->poisoned
+                                        : alias->poisoned;
+    if (poisoned && !program.navigating) {
         throw Poisoned{};
     }
-    const auto& generics = structure ? structure->generics : enumeration->generics;
+    if (alias && !alias->resolved) {
+        // The template check (cycles, unknown names) runs once, before any expansion;
+        // navigation never resolves (see resolve_type's alias path).
+        if (program.navigating) {
+            throw Poisoned{};
+        }
+        resolve_alias(program, owner_unit(program, *target), *alias);
+    }
+    const auto& generics = structure     ? structure->generics
+                           : enumeration ? enumeration->generics
+                                         : alias->generics;
     if (written.size() != generics.size()) {
         unit.source->fail("E0102",
                           "type '" + type.name + "' takes " + std::to_string(generics.size()) +
@@ -604,7 +644,57 @@ Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
         }
         args.push_back(std::move(arg));
     }
+    if (alias) {
+        return expand_generic_alias(program, owner_unit(program, *target), *alias, std::move(args),
+                                    type);
+    }
     return make_instance(program, structure, enumeration, std::move(args), &unit, span);
+}
+// R4c c5 slice 2 (D474): `V<u8>` with `type V<T> = Pair<T, T>;` re-resolves the alias's
+// written target in its own unit with each parameter bound to its argument, so every use is
+// the type it spells (`Pair<u8, u8>`, an ordinary instance) and spends nesting / name / result
+// budgets like that spelling. The template check (resolve_alias) already ran.
+Type expand_generic_alias(Program& program, Unit& owner, const TypeAlias& alias,
+                          std::vector<Type> args, const Type& use) {
+    std::vector<GenericParam> bound = alias.generics;
+    for (size_t i = 0; i < bound.size(); ++i) {
+        bound[i].type = std::move(args[i]);
+    }
+    struct Scope {
+        Program& program;
+        const std::vector<GenericParam>* outer;
+        Scope(Program& p, const std::vector<GenericParam>* inner)
+            : program(p), outer(p.type_parameters) {
+            program.type_parameters = inner;
+        }
+        Scope(const Scope&) = delete;
+        Scope& operator=(const Scope&) = delete;
+        ~Scope() {
+            program.type_parameters = outer;
+        }
+    } scope(program, &bound);
+    program.alias_level = std::max(program.alias_level, alias.level);
+    auto expanded = resolve_type(program, owner, alias.target, alias.span);
+    expanded.spelling = use.name;
+    return expanded;
+}
+// The generic alias a type path names (no reports; null when it names something else).
+TypeAlias* find_generic_alias(Program& program, Unit& unit, const std::string& name,
+                              Module** owner) {
+    Module* target = &unit.module;
+    std::string member = name;
+    if (auto selected = module_member(program, unit, member)) {
+        target = selected->first;
+        member = selected->second;
+    } else if (member.find('.') != std::string::npos) {
+        return nullptr;
+    }
+    auto* found = find_alias(*target, member);
+    if (!found || found->generics.empty()) {
+        return nullptr;
+    }
+    *owner = target;
+    return found;
 }
 // The instance of a template for resolved arguments: found by name, else made (fields
 // re-resolved from the template's written types with the parameters bound).
@@ -922,6 +1012,15 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         // Poison gates checking only: an editor lookup still reaches a resolved target (D224).
         if (alias.poisoned && !(program.navigating && alias.resolved)) {
             throw Poisoned{};
+        }
+        if (!alias.generics.empty()) {
+            // A generic alias expands per use (instantiate_type); its parametric template
+            // target is no type of its own.
+            if (program.navigating) {
+                throw Poisoned{};
+            }
+            unit.source->fail(
+                "E0102", "generic type alias '" + type.name.str() + "' needs type arguments", span);
         }
         if (target != &unit.module && !alias.public_symbol) {
             unit.source->fail("E0111",
@@ -5581,7 +5680,7 @@ class Phases {
                     declare(module.aliases[i].name, module.aliases[i].span,
                             module.aliases[i].placeholder);
                     (*module.alias_index)[module.aliases[i].name] = i;
-                    refuse_generics(source, module.aliases[i].generics);
+                    declare_type_generics(source, module.aliases[i].generics);
                 });
             }
             for (auto& interface : unit->module.interfaces) {
@@ -6959,7 +7058,10 @@ std::string interface_text(const Module& module) {
     }
     for (const auto& alias : module.aliases) {
         if (alias.public_symbol && alias.resolved) {
-            out << "type " << alias.name << '=' << alias.resolved->name << '\n';
+            // A generic alias spells its parameters: `type V<A,B>=Pair<A, B>` and
+            // `type V<B,A>=Pair<A, B>` expand differently (D474).
+            out << "type " << alias.name << generic_names(alias.generics) << '='
+                << alias.resolved->name << '\n';
         }
     }
     // R4c c2: an impl elsewhere checks against these (unresolved spellings, Self kept); a
