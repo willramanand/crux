@@ -897,7 +897,7 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [ ] L2 tuples + multiple returns + destructuring `let (a, b) = f();` / `let { x, y } = p;`; tuple Plain rule = raw-memory.md D691
 - [x] L3 `test "name" { }` declarations + `assert` + runner (restart after panic, filters, json)
 - [x] L4 `@embed("file")` / `@embed_text` (package-root bound, cache-key input; security review) -> `@build::embed` / `embed_text` (D-C231); `align = N` = slice 2 (hardening-debt.md L4)
-- [ ] L5 labeled `break` / `continue`
+- [x] L5 labeled `break` / `continue` (`outer: while`, E0910-E0913, D-C232)
 - [x] L6 CUT (user 2026-11-22, simplicity-review.md D-C200): no default params / named args; options struct +
       field defaults + contextual initializer `draw(&s, { scale: 2.0 })` is the one way. SR4 rewrites core-ergonomics.md §6
 - [ ] L7 interface default method bodies

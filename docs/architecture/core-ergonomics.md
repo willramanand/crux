@@ -226,3 +226,34 @@ Calls:
   Windows device names refused on every host (a package means the same everywhere); in-package symlinks allowed.
   Fix round 1 revised the first cut (`..` refused anywhere). Codes E0890-E0894 (E0893 unused; the first cut
   took E084x, which belongs to layout: E0841 gpu, E0842 bits, E0843 over-aligned `new`).
+
+### L5 (`l5-labels`)
+
+- Parser (`Parser::stmt`): a non-reserved word + `:` at statement start is a label (`Stmt::label`); anything but
+  `while` / `for` after it -> E0913. `break` / `continue` take an optional identifier before `;`.
+- Checker: `loop_breaks` = `LoopFrame` {broke, label_used, label}. Loop entry: label equal to any enclosing
+  frame's -> E0911; loop exit: label never named -> E0912. Labeled jump: innermost frame with that label, else
+  E0910; marks that frame used (and broke for `break`), stores its stack index in `Stmt::loop_depth` (-1 =
+  innermost, plain jump). So `outer: while (true)` left by `break outer` from an inner loop is not divergent, and
+  an inner `while (true)` left only by `continue outer` stays divergent. Outside any loop -> E0105 as before.
+- Borrow CFG (both builders, `target_loop`) and lowering (`Stmt::Break` / `Continue`) index their own per-body loop
+  stacks with `loop_depth`; lowering runs `cleanup_from(loop_scopes[target])`, so every scope inside the target
+  loop's body is cleaned up innermost first (destructor order D, C, B in the test). Generic instance clone copies
+  `label` + `loop_depth`.
+- Formatter: no change (token layout); `outer: while (true) {` round-trips (tests/formatter/labels.*).
+- Editors: tree-sitter `_loop_label` on `while_statement` / `for_statement`, optional `label` field on
+  `break_statement` / `continue_statement` (node `label`, `@label` in both highlights); conflict
+  `[_loop_label, _field_identifier]` for `{ x:`. VS Code TextMate scopes label + colon. Zed pinned to 083f9e3b
+  (lead re-pins after merge if rewritten).
+- Tests: test_compiler.py `test_labeled_break_continue` (3-deep nested loops with destructors, drop trace debug +
+  release; labeled continue / break results; one reject per E0910-E0913 + E0105), formatter pair, tree-sitter
+  corpus "Labeled loops", manual tour run + E0912 doctests.
+- Not done: no closures yet (R4d) -> a closure body must start a fresh label stack (debt row); LSP has no label
+  semantic token / go-to-label (debt row).
+
+Calls:
+
+- **D-C232:** loop-label diagnostics take the free block E091x (E0910 unknown, E0911 shadowing, E0912 unused,
+  E0913 label on a non-loop): E085x is the spec's SIMD block, E084x layout, E088x tests, E089x embed. Labels
+  live in their own namespace (a label may equal a local's name). An unused label is an error, not a warning,
+  as §5 says.
