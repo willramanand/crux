@@ -889,7 +889,17 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
         receiver_tail(src, p);
     }
     signature(src, p);
-    block_stmt(src, p);
+    if (eat(src, p, "=>".bytes())) {
+        // R4b b2 (C++ `Parser::expression_body`): `=> e;`; `=> {` is E0003.
+        if (at(src, p, "{".bytes())) {
+            fail(p);
+            return;
+        }
+        expression(src, p, 1, true, false);
+        need(src, p, ";".bytes());
+    } else {
+        block_stmt(src, p);
+    }
     p.params_end = 0;
 }
 
