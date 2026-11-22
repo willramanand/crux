@@ -2013,12 +2013,12 @@ class Parser {
                         head.end = take().span.end;
                     }
                     if (eat("{")) {
-                        size_t depth = 1;
-                        while (depth > 0 && peek().kind != Token::End) {
+                        size_t nesting = 1;
+                        while (nesting > 0 && peek().kind != Token::End) {
                             if (at("{")) {
-                                ++depth;
+                                ++nesting;
                             } else if (at("}")) {
-                                --depth;
+                                --nesting;
                             }
                             take();
                         }

@@ -7436,22 +7436,30 @@ class Phases {
                 for (const auto& i : interfaces) {
                     options += (options.empty() ? "" : ", ") + i;
                 }
+                std::string message = "'Self.";
+                message += name;
+                message += "' is ambiguous for ";
+                message += owner;
+                message += " (defined for ";
+                message += options;
                 if (f.conformance_qualifier) {
                     // is1-a6c review nit: a qualified member is already the suggested form;
                     // what it lacks is its own `type T.I<A>.Name`.
-                    source->fail("E0416",
-                                 "'Self." + name + "' is ambiguous for " + owner +
-                                     " (defined for " + options + "); define 'type " + owner + "." +
-                                     qualifier + "." + name + " = ..;' or write the type",
-                                 f.span);
+                    message += "); define 'type ";
+                    message += owner;
+                    message += '.';
+                    message += qualifier;
+                    message += '.';
+                    message += name;
+                    message += " = ..;' or write the type";
+                } else {
+                    message += "); write the type, or define the method as a qualified member 'fn ";
+                    message += owner;
+                    message += ".I<A>.";
+                    message += f.name.substr(f.name.rfind('.') + 1);
+                    message += '\'';
                 }
-                source->fail("E0416",
-                             "'Self." + name + "' is ambiguous for " + owner + " (defined for " +
-                                 options +
-                                 "); write the type, or define the method as a qualified "
-                                 "member 'fn " +
-                                 owner + ".I<A>." + f.name.substr(f.name.rfind('.') + 1) + "'",
-                             f.span);
+                source->fail("E0416", message, f.span);
             }
         }
         const SelfAssociated scope_associated(associated);
