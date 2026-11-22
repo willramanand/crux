@@ -5752,19 +5752,68 @@ fn main():i32{
             self.assertEqual(subprocess.run([str(shared)],timeout=10 * SCALE).returncode,2,f"round {round}: root rb")
 
     def test_staged_output_names_are_unique(self):
-        """A foreign entry at a predictable staging name must not break the build."""
-        source=self.fixture("module staged; fn main():i32{return 7;}","staged names")
+        """D507: the fixed staging name (exe or PDB) held by a foreign entry falls back to a
+        per-process name and leaves the entry alone; a stale regular file there is removed."""
         suffix=".exe" if os.name=="nt" else ""
-        output=source.parent/("program"+suffix)
-        # The pre-fix fixed staging name, occupied by a non-empty directory (a stale or hostile
-        # entry, or another writer's link in progress).
-        blocker=source.parent/(".program.crux-staged"+suffix)
-        blocker.mkdir()
-        (blocker/"keep").write_text("x")
-        self.envelope(self.invoke("build",source,"-o",output,"--cache-root",source.parent/"cache","--format","json"))
-        self.assertEqual(subprocess.run([str(output)],timeout=10 * SCALE).returncode,7)
-        self.assertTrue((blocker/"keep").is_file())
-        self.assertEqual(sorted(p.name for p in source.parent.glob(".program.crux-staged*")),[blocker.name])
+        prefix=".program"+suffix+".crux-staged"
+        def build(name):
+            source=self.fixture("module staged; fn main():i32{return 7;}",name)
+            return source,source.parent/("program"+suffix)
+        def run(source,output):
+            result=self.invoke("build",source,"-o",output,"--cache-root",source.parent/"cache","--format","json")
+            self.envelope(result)
+            self.assertEqual(subprocess.run([str(output)],timeout=10 * SCALE).returncode,7)
+            return result
+        # A non-empty directory at the staged exe name, then at the staged PDB name (a hostile
+        # entry, or another tool's): kept, the build links elsewhere and says why.
+        for label,staged in (("exe",prefix+"-link"+suffix),("pdb",prefix+"-link.pdb")):
+            with self.subTest(blocker=label):
+                source,output=build(f"staged names {label}")
+                blocker=source.parent/staged
+                blocker.mkdir()
+                (blocker/"keep").write_text("x")
+                result=run(source,output)
+                self.assertTrue((blocker/"keep").is_file())
+                self.assertIn("not reproducible",result.stderr)
+                self.assertEqual(sorted(p.name for p in source.parent.glob(prefix+"*")),[blocker.name])
+        # A link at the staged exe name: neither it nor its target is touched.
+        with self.subTest(blocker="symlink"):
+            source,output=build("staged names link")
+            target=source.parent/"target.txt"
+            target.write_text("keep")
+            link=source.parent/(prefix+"-link"+suffix)
+            try:
+                os.symlink(target,link)
+            except (OSError,NotImplementedError) as error:
+                self.skipTest(f"cannot create a symlink here ({error})")
+            result=run(source,output)
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(target.read_text(),"keep")
+            self.assertIn("not reproducible",result.stderr)
+            self.assertEqual(sorted(p.name for p in source.parent.glob(prefix+"*")),[link.name])
+        # Stale regular files at both fixed names (a killed build's): removed, fixed name used.
+        with self.subTest(blocker="stale"):
+            source,output=build("staged names stale")
+            for staged in (prefix+"-link"+suffix,prefix+"-link.pdb"):
+                (source.parent/staged).write_text("stale")
+            result=run(source,output)
+            self.assertNotIn("not reproducible",result.stderr)
+            self.assertEqual(sorted(p.name for p in source.parent.glob(prefix+"*")),[])
+
+    def test_staged_pdb_never_names_a_neighbour(self):
+        """The staged PDB name is the staged prefix + `.pdb`: an output without an extension
+        must not stage (and so delete) `.<stem>.pdb`, a file the build does not own."""
+        for name in ("prog","prog.exe"):
+            with self.subTest(output=name):
+                source=self.fixture("module neighbour; fn main():i32{return 4;}",f"pdb neighbour {name}")
+                sentinels=[source.parent/n for n in (".prog.pdb",".prog.exe.pdb")]
+                for sentinel in sentinels:
+                    sentinel.write_text("user")
+                self.envelope(self.invoke("build",source,"-o",source.parent/name,"--cache-root",
+                                          source.parent/"cache","--debug=full","--format","json"))
+                for sentinel in sentinels:
+                    self.assertTrue(sentinel.is_file(),f"{sentinel.name} deleted by -o {name}")
+                    self.assertEqual(sentinel.read_text(),"user")
 
     @unittest.skipUnless(os.name=="nt","the PDB + /Brepro GUID are Windows-only (ELF: H1.3a test)")
     def test_windows_debug_build_is_reproducible(self):

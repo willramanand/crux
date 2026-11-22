@@ -233,11 +233,16 @@ struct RemoveOnExit {
 // (keyed by the output's file name, which this name embeds), so a fixed name has no other cruxc
 // writer: a regular file there is our own leftover and is removed. Anything else there (a
 // directory, a link, a file that cannot be removed) falls back to a name unique to this process.
-fs::path staged_link_output(const fs::path& output) {
+// The PDB name is appended to the staged prefix, never derived with replace_extension: for an
+// output without an extension that would name `.<stem>.pdb`, a file this build does not own.
+struct StagedLink {
+    fs::path executable, pdb;
+};
+StagedLink staged_link_output(const fs::path& output) {
     const auto parent = output.parent_path();
     const auto ext = output.extension().string();
     const auto stem = "." + output.filename().string() + ".crux-staged-";
-    const auto fixed = parent / (stem + "link" + ext);
+    const StagedLink fixed{parent / (stem + "link" + ext), parent / (stem + "link.pdb")};
     const auto clear = [](const fs::path& path) {
         std::error_code error;
         const auto status = fs::symlink_status(path, error);
@@ -247,10 +252,15 @@ fs::path staged_link_output(const fs::path& output) {
         return !error && status.type() == fs::file_type::regular &&
                fs::remove(path, error) && !error;
     };
-    if (clear(fixed) && clear(fs::path(fixed).replace_extension(".pdb"))) {
+    if (clear(fixed.executable) && clear(fixed.pdb)) {
         return fixed;
     }
-    return parent / (stem + unique_suffix() + ext);
+    std::fprintf(stderr,
+                 "cruxc: note: %s is occupied; linking under a per-process name, so this build "
+                 "is not reproducible\n",
+                 fixed.executable.filename().string().c_str());
+    const auto unique = stem + unique_suffix();
+    return {parent / (unique + ext), parent / (unique + ".pdb")};
 }
 // One LLVM context and the module built in it (in-process codegen, P1b 11a): the module is
 // disposed before its context, on every path.
@@ -1035,11 +1045,12 @@ static int run_compiler(int argc, char** argv) {
             }
             // Linked beside the output so the final rename stays on one volume, at a fixed name
             // (reproducible debug PDB + exe, D507) unless a foreign entry holds it.
-            const RemoveOnExit staged_output(staged_link_output(output));
+            const auto staged_link = staged_link_output(output);
+            const RemoveOnExit staged_output(staged_link.executable);
             // H1.2a: a Windows debug link writes its PDB beside the staged executable and both
             // are published together, so a failed link leaves no partial PDB and the published
             // executable never names a stale one.
-            const RemoveOnExit staged_pdb(fs::path(staged_output.path).replace_extension(".pdb"));
+            const RemoveOnExit staged_pdb(staged_link.pdb);
             const LoweringOptions lowering_options{
                 trace_resources,
                 fault == IrFault::Type,
