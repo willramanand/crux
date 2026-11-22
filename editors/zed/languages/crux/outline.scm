@@ -4,7 +4,8 @@
 
 (function_declaration
   "fn" @context
-  receiver: (type_identifier)? @context
+  receiver: (_)? @context
+  interface: (_)? @context
   name: (identifier) @name) @item
 
 (destructor_declaration
@@ -33,6 +34,17 @@
 (impl_declaration
   "impl" @context
   interface: (_) @name) @item
+
+; IS1: `q::Sq impl Shape;` (named by its target) and `type Vec3.Mul<f32>.Output = Vec3;`.
+(conformance_statement
+  type: (_) @name
+  interfaces: (conformance_list "impl" @context)) @item
+
+(associated_type_definition
+  "type" @context
+  receiver: (_) @context
+  interface: (_)? @context
+  name: (type_identifier) @name) @item
 
 (distinct_declaration
   "distinct" @context
