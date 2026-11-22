@@ -7436,6 +7436,15 @@ class Phases {
                 for (const auto& i : interfaces) {
                     options += (options.empty() ? "" : ", ") + i;
                 }
+                if (f.conformance_qualifier) {
+                    // is1-a6c review nit: a qualified member is already the suggested form;
+                    // what it lacks is its own `type T.I<A>.Name`.
+                    source->fail("E0416",
+                                 "'Self." + name + "' is ambiguous for " + owner +
+                                     " (defined for " + options + "); define 'type " + owner + "." +
+                                     qualifier + "." + name + " = ..;' or write the type",
+                                 f.span);
+                }
                 source->fail("E0416",
                              "'Self." + name + "' is ambiguous for " + owner + " (defined for " +
                                  options +
@@ -8617,7 +8626,11 @@ class Phases {
             methods[key] = {&f, &unit.module};
             return found;
         }
-        bool clash = structure.interface_methods->contains(method);
+        // is1-a6c review SHOULD: a sole qualified member's plain-name alias never clashes; the
+        // plain method takes the name (same result whichever is declared first).
+        const auto alias = structure.interface_methods->find(method);
+        bool clash = alias != structure.interface_methods->end() &&
+                     !(alias->second.first && alias->second.first->conformance_qualifier);
         for (const auto& other : program.units) {
             if (other->module.name != structure.module_name) {
                 continue;

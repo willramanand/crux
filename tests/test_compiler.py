@@ -5251,6 +5251,30 @@ fn main():i32{
         data = self.reject(head + "fn Vec3.other(self: Vec3): Self.Output { return self.x; }\nfn main() {}\n", "E0416")
         self.assertIn("'Self.Output' is ambiguous", data["diagnostics"][0]["message"])
 
+    def test_interface_is1_a6c_review_fixes(self):
+        # is1-a6c review SHOULD: a foreign struct's qualified member declared before the plain
+        # `fn q::Sq.mul` (old: E0416 'already defined' + E0102; swapped order built) -> both
+        # orders build, O0 + O2.
+        qualified = "fn q::Sq.Mul<f32>.mul(self: &q::Sq, rhs: f32): i32 { return 10; }\n"
+        plain = "fn q::Sq.mul(self: &q::Sq, rhs: u8): i32 { return 32; }\n"
+        for first, second in ((qualified, plain), (plain, qualified)):
+            with self.subTest(qualified_first=first is qualified):
+                self.import_program({
+                    "main.cx": "module app; import sq as q;\ninterface Mul<R> { fn mul(self: &Self, rhs: R): i32; }\n"
+                               "q::Sq impl Mul<f32>;\nq::Sq impl Mul<u8>;\n" + first + second +
+                               "fn main(): i32 { let s = q::Sq { v: 1 };\n"
+                               "  return q::Sq.Mul<f32>.mul(&s, 1.0) + s.mul(2 as u8); }\n",
+                    "sq.cx": "module sq; pub struct Sq { pub v: i32; }\n"}, exit_code=42)
+        # is1-a6c review nit: a qualified member without its own `type T.I<A>.Name` is told to
+        # define that, not to become a qualified member.
+        head = ("module tests::is1;\n"
+                "interface Mul<R> { type Output; fn mul(self: Self, rhs: R): Self.Output; }\n"
+                "struct W impl Mul<f32>, Mul<u8>, Mul<i32> { x: f32; }\n"
+                "type W.Mul<u8>.Output = f32;\ntype W.Mul<f32>.Output = f32;\n"
+                "fn W.Mul<i32>.mul(self: W, rhs: f32): Self.Output { return self.x; }\nfn main() {}\n")
+        data = self.reject(head, "E0416")
+        self.assertIn("define 'type W.Mul<i32>.Output = ..;'", data["diagnostics"][0]["message"])
+
     def test_interface_is1_later_words_keep_e0901(self):
         # is1-a1 review SHOULD: the statement branch needs `T [args] impl`, so a `later`
         # declaration word (non-reserved `c` included) keeps its E0901, not E0003.
