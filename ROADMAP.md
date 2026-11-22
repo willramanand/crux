@@ -641,24 +641,29 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
 
 ## H2 Raw memory + unsafe (right after R4) — design: `docs/architecture/raw-memory.md`, spec: amendment §0 + §3
 
-- [ ] H2.0 [O] Design doc: provenance lowering (`with_addr` -> GEP, expose -> ptrtoint), attribute audit vs
-      IMPLEMENTATION.md:96, unsafe-checks list, adversarial catalogue (Rust UCG / Miri cases). Check: doc reviewed
+- [x] H2.0 [O] Design doc: provenance lowering (`with_addr` -> GEP, expose -> ptrtoint), attribute audit vs
+      IMPLEMENTATION.md:100 (decision 3), unsafe-checks list, adversarial catalogue A1-A26, Rhift H2-1..H2-5
+      answered (D572-D587). Check: doc reviewed (user review of [L] Calls pending)
 - [ ] H2.1 [O] General `unsafe fn` / `unsafe {}`, `T*` / `const T*` / `T*?`, `&raw [mut]`, `*p` places, `never`
-      (E0815), E0830 / E0836. Check: rejection test per op outside `unsafe`; never-reachability tests
+      (E0815), E0830 / E0836. Slices (raw-memory.md Steps): a types, b `&raw` + captures audit, c `*p` + general
+      unsafe, d `never`. Check: rejection test per op outside `unsafe`; never-reachability tests
 - [ ] H2.2 [O] Pointer methods (add / offset / wrapping / diff / addr / with_addr / expose, read / write, unaligned,
-      volatile, copy, set_bytes, drop_in_place). Check: IR shape (`inbounds` only on add / offset, `volatile`,
+      volatile, copy, set_bytes, drop_in_place) + raw views (D573-D574). Slices: a arithmetic + provenance, b access,
+      c `from_raw_parts` + pNext fake. Check: IR shape (`inbounds` only on add / sub / offset, `volatile`,
       `align 1`); O0 + O2 vs C twin; objdump: volatile accesses not merged
-- [ ] H2.3 [O] `size_of` / `align_of` / `offset_of`, `static_assert` (E0835), `Plain`, `bitcast` / `transmute` /
-      `bytes_of` / `zeroed` / `read_from`, `Uninit<T>`. Check: values = clang `sizeof` / `offsetof` twins on all 6
-      profiles (analysis) + Win / Linux runs; E0831-E0834 tests
-- [ ] H2.4 [O] Unsafe checks (P0008): alignment, address overflow, overlap, zero address; dev on, release opt-in.
-      Check: each check fires O0 + O2; release IR has none; fail-on-old shown
+- [ ] H2.3 [O] `size_of` / `align_of` / `offset_of`, `static_assert` (E0835), `Plain` (+ `T: Plain` bound D575),
+      `bitcast` / `transmute` / `bytes_of` / `zeroed` / `read_from`, `Uninit<T>`. Slices: a layout queries, b Plain +
+      byte ops, c Uninit. Check: values = clang `sizeof` / `offsetof` twins on all 6 profiles (analysis) + Win /
+      Linux runs; E0831-E0834 tests
+- [ ] H2.4 [O] Unsafe checks (P0008): alignment, address overflow, overlap, zero address (+ D587); dev on, release
+      opt-in. Slices: a flag + alignment + zero, b overflow + overlap + slice length. Check: each check fires O0 +
+      O2; release IR has none; fail-on-old shown
 - [ ] H2.5 [S] R2 retype primitive moved onto general unsafe; formatter + grammars; manual chapter "Unsafe and raw
       memory" (doc-tested). Check: manual-doctest + R2 utf8 tests green
 - [ ] H2.6 [O] Phase end: security review (unsafe boundary) + reviewer high + gates
-- [ ] Rhift need H2-4: slice from raw parts (`unsafe Slice.from_raw(ptr, len)` / `SliceMut`, alignment + bounds obligations) (rhift-design.md §7) **G1 gate**
-- [ ] Rhift need H2-5: provenance of foreign pointers returned by `extern C` (mapped memory, proc addresses) (rhift-design.md §7) **G1 gate**
-- Rhift G1 gate needs (P, already planned): H2-1, H2-2, H2-3 (rhift-design.md §7)
+- [ ] Rhift need H2-4: slice from raw parts (`unsafe Slice.from_raw(ptr, len)` / `SliceMut`, alignment + bounds obligations) (rhift-design.md §7) **G1 gate** — raw-memory.md D573 / D574 (anchor-scoped view), slice H2.2c, checks H2.4b
+- [ ] Rhift need H2-5: provenance of foreign pointers returned by `extern C` (mapped memory, proc addresses) (rhift-design.md §7) **G1 gate** — raw-memory.md D572 (foreign provenance, no expose needed); C-twin test in R6a M3 (D578)
+- Rhift G1 gate needs (P, already planned): H2-1, H2-2, H2-3 (rhift-design.md §7) — raw-memory.md D576 (H2.2c), D577 (H2.3c), H2.3b + `T: Plain` bound D575 (R4-10)
 
 ## H3 Layout control (after H2) — design: `docs/architecture/layout-control.md`, spec: amendment §0 annotations + §6
 
