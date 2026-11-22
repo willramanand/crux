@@ -3239,6 +3239,13 @@ class LspTests(unittest.TestCase):
                 text=bare.replace('import shared::answer;',above+'import shared::answer;')
                 self.assertEqual(self.recheck(client,helper,text,version),[]); version+=1
                 self.refused(self.rename(client,helper,text,'twice','answer'),"'answer' already names")
+        # c-debt-batch2 (C batch 18 row): a block comment between path segments still reads as
+        # the symbol import. Old: `import shared /*x*/ ::answer;` counted as qualified -> applied.
+        for spelled in ('import shared /*x*/ ::answer;','import shared:: /* y */ answer;'):
+            with self.subTest(spelled=spelled):
+                text=bare.replace('import shared::answer;',spelled)
+                self.assertEqual(self.recheck(client,helper,text,version),[]); version+=1
+                self.refused(self.rename(client,helper,text,'twice','answer'),"'answer' already names")
         # Batch 18 review: a comment ending in the word `import` right before a qualified path
         # (`// see import\nshared::answer()`) is no symbol import -> the rename still applies.
         self.assertEqual(self.recheck(client,helper,files[helper],version),[])

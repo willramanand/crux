@@ -60,10 +60,25 @@ bool in_comment(const std::string& text, size_t at) {
 // A symbol import (`import m::name;`) binds `name` in the module, so it stays a collision
 // unless an alias (`as other`) binds another name.
 bool qualified(const std::string& text, Span span) {
+    // Blanks and `/* */` comments before `at` (c-debt-batch2: `import a /*x*/ ::b`), stepping
+    // to the comment's `/*` (block comments do not nest). Line comments are not stepped over.
+    const auto skip_back = [&](size_t& at) {
+        while (true) {
+            while (at > 0 && blank(text[at - 1])) {
+                --at;
+            }
+            if (at < 4 || text.compare(at - 2, 2, "*/") != 0) {
+                return;
+            }
+            const auto open = text.rfind("/*", at - 4);
+            if (open == std::string::npos) {
+                return;
+            }
+            at = open;
+        }
+    };
     auto at = std::min(span.start, text.size());
-    while (at > 0 && blank(text[at - 1])) {
-        --at;
-    }
+    skip_back(at);
     if (at < 2 || text[at - 1] != ':' || text[at - 2] != ':') {
         return false;
     }
@@ -73,9 +88,7 @@ bool qualified(const std::string& text, Span span) {
     auto from = at;
     while (true) {
         from -= 2; // the `::`
-        while (from > 0 && blank(text[from - 1])) {
-            --from;
-        }
+        skip_back(from);
         const auto end = from;
         while (from > 0 && word(text[from - 1])) {
             --from;
@@ -83,9 +96,7 @@ bool qualified(const std::string& text, Span span) {
         if (from == end) {
             return true; // `::` without a segment before it
         }
-        while (from > 0 && blank(text[from - 1])) {
-            --from;
-        }
+        skip_back(from);
         if (from < 2 || text[from - 1] != ':' || text[from - 2] != ':') {
             break;
         }
