@@ -648,7 +648,7 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       (E0815), E0830 / E0836. Slices (raw-memory.md Steps): a types (done `h2-1a-ptr`, D588-D592), b `&raw` + captures audit (done `h2-1b-raw`, D595-D596), c `*p` + general
       unsafe (done `h2-1c-deref`, D597), d `never` (done `h2-1d-never`, D598-D599). Check: rejection test per op outside `unsafe`; never-reachability tests
 - [ ] H2.2 [O] Pointer methods (add / offset / wrapping / diff / addr / with_addr / expose, read / write, unaligned,
-      volatile, copy, set_bytes, drop_in_place) + raw views (D573-D574). Slices: a arithmetic + provenance, b access,
+      volatile, copy, set_bytes, drop_in_place) + raw views (D573-D574). Slices: a arithmetic + provenance ([x] slice 1 `h2-2a-arith` pointer methods, D653-D654; [ ] slice 2 `memory::with_exposed_provenance` / `without_provenance`), b access,
       c `from_raw_parts` + pNext fake. Check: IR shape (`inbounds` only on add / sub / offset, `volatile`,
       `align 1`); O0 + O2 vs C twin; objdump: volatile accesses not merged
 - [ ] H2.3 [O] `size_of` / `align_of` / `offset_of`, `static_assert` (E0835), `Plain` (+ `T: Plain` bound D575),

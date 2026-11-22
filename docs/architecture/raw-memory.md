@@ -303,6 +303,13 @@ defined neighbour.
      now `never` calls). The borrow CFGs end the path at the call (liveness: edge to exit; forward: next block
      has no predecessors, so no return-time drop / obligation checks run).
 
+653. D653 Pointer arithmetic (`add` / `sub` / `offset` / `wrapping_*` / `diff`) on a `void*` / `const void*`
+     pointee = E0102 "cast<u8>() first" (no element size; C's GNU `void*` arithmetic is an extension).
+     `addr` / `with_addr` / `expose_provenance` / `cast*` work on any pointee.
+654. D654 The D588 None test of a `wrapping_*` result is `ptrtoaddr(result) != 0` (no expose, no null
+     constant in the builder); `with_addr(a)` tests `a != 0` directly. `cast_mut` only on `const T*` and
+     `cast_const` only on `T*` (Rust shape; the other direction = E0102 naming the form it already has).
+
 ## Implementation notes
 ### H2.1a (branch `h2-1a-ptr`, D588-D592)
 - Parser `type_head`: one suffix loop for `[N]` and `*` (left to right: `T[4]*`, `T*[4]`); a leading `const`
@@ -368,3 +375,26 @@ defined neighbour.
   join = no maybe-moved, `pick` with no return after `die(0)`; P0002 abort O0 + O2; IR `noreturn` attribute +
   `call void ..die(i32 0)` then `unreachable`; E0815 x4, E0102 x4, accept; fails on old: `never` = E0101),
   manual ch. 1 run + E0815 fences, ch. 13 index row.
+
+### H2.2a (branch `h2-2a-arith`, D653-D654; slice 1 = pointer methods)
+- Checker `pointer_method_info` table (unsafe bit, arithmetic bit, operand kind) + `pointer_method_type`
+  (shared with `hint()`; `hint` also answers `&raw` now). A MethodCall whose receiver hint is a pointer and
+  whose name is in the table becomes `Expr::PointerMethod` (text = method, args = {receiver, operand?}).
+  Operands: `usize` (add / sub / wrapping_add / wrapping_sub / with_addr), `isize` (offset /
+  wrapping_offset), `const T*` same pointee (diff; `T*` widens). E0830 for add / sub / offset / diff outside
+  `unsafe` (message names the `wrapping_*` safe form).
+- Borrow engine: default case (operands as values, result carries no reference). No change.
+- Lowering `Backend::pointer_method`: `FunctionBuilder::pointer_offset` (`getelementptr [inbounds] T, ptr,
+  i64 n`; sub = `0 - n`), `CastOp::{PtrToAddr, PtrToInt, IntToPtr}`, `BinOp::ExactSDiv`
+  (`LLVMBuildExactSDiv`, appended to `llvm_api.def`). `T*?` results via `construct` (`{i1, ptr}`, D592).
+- D580 verified: the pinned LLVM 23.1.1 C API takes opcode `LLVMPtrToAddr` (69) in `LLVMBuildCast`; O0 + O2
+  build + run, `CRUX_INTERNAL_SINK_CHECK=1` agrees (text sink prints `ptrtoaddr ptr %v to i64`).
+- A4 (cross-allocation `==`) stays a doc note: no test asserts the value. A2 overflow check (`offset(isize::MIN)`)
+  = H2.4b. `inttoptr` has no producer yet (slice 2: `memory::with_exposed_provenance`).
+- Tests: `test_raw_pointer_arithmetic` (O0 + O2 run: array walk via `&raw mut a[0]` + add, sub / offset,
+  A22 diff both signs, A2 wrapping out + back, A5 with_addr round trip, with_addr(0) = None, expose == addr,
+  cast<u8>, A7 cast_mut, A20 ZST add / diff; IR per op: inbounds only on add / sub / offset, ptrtoaddr in
+  addr / wrapping / with_addr, ptrtoint only in expose, no inttoptr, `sdiv exact i64 .., 4`, ZST diff
+  `ret i64 0`; E0830 x5, E0102 x9; old compilers: E0100 for every method), manual ch. 4 run + E0830 fences.
+- Slice 2 left: `memory::with_exposed_provenance<T>(a)` / `without_provenance<T>(a)` (needs `std::memory`
+  module + generic intrinsic call resolution); carries `&*p` / `&raw (*p).f` not taken (debt rows `H2.2a`).
