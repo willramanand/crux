@@ -293,6 +293,15 @@ defined neighbour.
      requirement needs `unsafe { }`. Spec `unsafe impl Share for T` (E0863) is the threading marker, not H2.
      `&*p` (safe reference from a pointer) stays E0902 until a lifetime story exists (debt); `&raw (*p).f` is
      not writable today (D595 parenthesized operand = call), so field addresses wait for `p.field` sugar or H2.2.
+598. D598 `never` is a result marker, not a type (spec T7 "smallest form"): `Function::never_result`, `result`
+     becomes `void`, a call has type `void` (so `let x = g();` = E0102 like any void value). Only a call
+     statement `g();` ends the path; `_ = g();`, `defer g();` and a call nested in an expression do not.
+     `never` anywhere else (parameter, field, local, `never?`, interface requirement) = E0102 "valid only as a
+     function result type". `fn main(): never` stays E0107 (entry points: spec use, later).
+599. D599 E0815 sits on the `return` statement, or on the function for a reachable end; reachability = the
+     checker's existing `returns` walk (literal `while (true)` without break, `return`, exhaustive if / match,
+     now `never` calls). The borrow CFGs end the path at the call (liveness: edge to exit; forward: next block
+     has no predecessors, so no return-time drop / obligation checks run).
 
 ## Implementation notes
 ### H2.1a (branch `h2-1a-ptr`, D588-D592)
@@ -344,3 +353,18 @@ defined neighbour.
 - Tests: `test_raw_pointer_deref` (O0 + O2 run with A6, A12, `bump`, struct field write `(*pp).a`, array
   `(*pa)[1]`, `&raw *pp`, unsafe interface method direct + bound; IR plain load / store; E0830 x9 for rows 1-2,
   E0413 x2, E0104 const write; fails on old (`unsafe` member E0003, `*p` E0102)), manual ch. 4 run + E0830 fences.
+
+### H2.1d (branch `h2-1d-never`, D598-D599)
+- Checker: signature phase turns a plain `never` result into `never_result` + `void` (instances copy the flag);
+  `resolve_type_shape` refuses `never` elsewhere (E0102). Call sets `Expr::terminates` from the callee; a
+  `Stmt::Expression` call returns it as "path ends". `body`: `never_result && !returns` = E0815; `Return` in a
+  never fn = E0815 (before the value check). E0108 after a never call is gone (same `returns` bit).
+- Borrow CFG (`borrow_cfg.cpp`): both builders end the path after a never call statement (D599).
+- Lowering: `Attribute::NoReturn` on the definition (`abi.cpp`), `unreachable` + ended after the call (no
+  temporaries / scope cleanup / defers), fallthrough end of a never fn = `unreachable` not `ret void`.
+- Std: no panic / abort / exit fns exist yet (no extern C), so nothing to switch; abort-like test = a never fn
+  that divides by zero (P0002) then loops.
+- Tests: `test_never_result` (O0 + O2 run: never call in an `if` after `take(move i)` with `i` used after the
+  join = no maybe-moved, `pick` with no return after `die(0)`; P0002 abort O0 + O2; IR `noreturn` attribute +
+  `call void ..die(i32 0)` then `unreachable`; E0815 x4, E0102 x4, accept; fails on old: `never` = E0101),
+  manual ch. 1 run + E0815 fences, ch. 13 index row.
