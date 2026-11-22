@@ -678,6 +678,11 @@ struct GenericParam {
     bool copy_bound = false, linear_bound = false;
     // H2.3b (D575): the builtin marker bound `Plain` (spec section 15 Raw memory rule 7).
     bool plain_bound = false;
+    // c7 slice 5 (D737): a bound's written interface args (`T: ops::Mul<f32>`), parallel to
+    // `bounds` (null = none written); the checker's resolved ones parallel `interfaces`
+    // (leading written args only; the rest take the interface defaults, `Self` = the type).
+    std::vector<std::shared_ptr<const TypeArguments>> bound_args = {};
+    std::vector<std::vector<Type>> interface_args = {};
 };
 // Bytes of distinct composite type names this thread has spelled (the interning cache's text).
 size_t interned_type_name_bytes();
@@ -837,6 +842,8 @@ struct Expr {
     std::string link_name;
     // IS1 A6 slice 2: a bound call's interface (Function::bound_interface), else nullptr.
     const Interface* bound_interface = nullptr;
+    // c7 slice 5 (D737): the bound's written interface args (Function::bound_arguments).
+    std::shared_ptr<const std::vector<Type>> bound_arguments;
     std::optional<size_t> borrow_source;
     bool is_place = false, mutable_place = false;
     bool union_member = false; // H3.1b3: Member of a `c union` (a borrow takes the whole union)
@@ -983,6 +990,8 @@ struct Function {
     // IS1 A6 slice 2: a bound method (`x.m()` on `T: I`) names its bound interface, so an
     // instance dispatches through Program::conformance_methods (qualified members too).
     const Interface* bound_interface = nullptr;
+    // c7 slice 5 (D737): that bound's written interface args (`T: ops::Mul<f32>`), else null.
+    std::shared_ptr<const std::vector<Type>> bound_arguments;
     Type result;
     std::vector<Parameter> parameters;
     std::vector<bool> replaces_parameters;
@@ -1773,6 +1782,10 @@ struct ResolutionIndex {
 };
 std::string display_type(const Type& type);
 std::string display_function(const Function& function);
+// c7 slice 5 (D737): the Program::conformance_homes / conformance_methods args text of interface
+// `interface` for `self`: the written args, then each omitted one's default (`Self` = self).
+std::string bound_arguments_text(const Interface& interface, const std::vector<Type>& written,
+                                 const Type& self);
 // Identifier spans of a '::'/'.'-joined path starting at `start` (a leading '.' is skipped).
 std::vector<Span> path_spans(const std::string& text, size_t start, size_t end);
 // Identifier path following `keyword` inside `within`, skipping comments and text literals.

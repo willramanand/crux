@@ -1216,6 +1216,8 @@ class Parser {
             } else if (eat(":")) {
                 do {
                     param.bounds.push_back(path());
+                    // c7 slice 5 (D737): `T: ops::Mul<f32>` writes interface args.
+                    param.bound_args.push_back(at("<") ? type_arguments() : nullptr);
                 } while (eat("+"));
             }
             // R4c c7: `Rhs = Self` default (spec grammar generic_param); interfaces only.

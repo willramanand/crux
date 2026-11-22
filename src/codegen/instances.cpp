@@ -369,7 +369,17 @@ class Instantiator {
                        en != program.enumerations->end() && en->second->instance_of) {
                 key = en->second->instance_of->type.name.str();
             }
-            const auto met = program.conformance_methods.find({e.bound_interface, key, "", e.text});
+            auto met = program.conformance_methods.find({e.bound_interface, key, "", e.text});
+            // c7 slice 5 (D737): a bound with interface args (`T: ops::Mul<f32>`) reaches the
+            // conformance with exactly those args (a qualified `fn V.ops::Mul<f32>.mul`).
+            if (met == program.conformance_methods.end() && !e.bound_interface->generics.empty()) {
+                static const std::vector<Type> none;
+                met = program.conformance_methods.find(
+                    {e.bound_interface, key,
+                     bound_arguments_text(*e.bound_interface,
+                                          e.bound_arguments ? *e.bound_arguments : none, type),
+                     e.text});
+            }
             if (met != program.conformance_methods.end() && met->second.first &&
                 result.functions.contains(met->second.first->link_name)) {
                 return met->second.first->link_name;
@@ -465,6 +475,18 @@ class Instantiator {
         }
         return type.form == Type::Named && (type.numeric() || type.name == "bool");
     }
+    // c7 slice 5 review: a scalar T under a bound with args naming another type (`T: ops::Mul<V>`
+    // met by `f32 impl ops::Mul<V>;`) calls that conformance's method, not the built-in operator.
+    static bool statement_conformance(const Expr& e, const Expr& c) {
+        if (!e.bound_arguments) {
+            return false;
+        }
+        Type self = c.args[0]->type;
+        while (self.reference()) {
+            self = *self.element;
+        }
+        return std::ranges::any_of(*e.bound_arguments, [&](const Type& a) { return a != self; });
+    }
     // The operand value of a by-reference operator argument (`&a` / a borrowed temporary).
     static E operand_value(E e) {
         if (e->kind == Expr::Borrow) {
@@ -523,7 +545,7 @@ class Instantiator {
         for (const auto& a : e.args) {
             c->args.push_back(clone(*a));
         }
-        if (std_ops_call(e) && scalar_receiver(*c)) {
+        if (std_ops_call(e) && scalar_receiver(*c) && !statement_conformance(e, *c)) {
             static const std::map<std::string, std::string, std::less<>> operators = {
                 {"add", "+"},    {"sub", "-"},   {"mul", "*"},    {"div", "/"},  {"rem", "%"},
                 {"bitand", "&"}, {"bitor", "|"}, {"bitxor", "^"}, {"shl", "<<"}, {"shr", ">>"},
@@ -599,6 +621,7 @@ class Instantiator {
         c->type_args_on_type = e.type_args_on_type;
         c->link_name = e.link_name;
         c->bound_interface = e.bound_interface;
+        c->bound_arguments = e.bound_arguments;
         c->borrow_source = e.borrow_source;
         c->is_place = e.is_place;
         c->mutable_place = e.mutable_place;

@@ -1550,6 +1550,75 @@ bool satisfies_interface(const Program& program, const Type& type, const Interfa
     return program.conformances.contains({interface, type.name}) ||
            program.conformances.contains({interface, conformance_key(program, type)});
 }
+// c7 slice 5 (D737): a bound with interface args (`T: ops::Mul<f32>`; omitted ones take their
+// defaults, `Self` = the type) is met by the conformance with exactly those args (a
+// Program::conformance_homes key), so `Mul<i32>` alone no longer meets `T: ops::Mul<f32>` nor
+// `T: ops::Mul` (= `Mul<T>`). A builtin scalar meets it through its operator when every arg is
+// the scalar itself; a type parameter through its own bound with the same args.
+bool satisfies_bound(const Program& program, const Type& type, const Interface* interface,
+                     const std::vector<Type>& written) {
+    if (!interface || interface->generics.empty()) {
+        return satisfies_interface(program, type, interface);
+    }
+    if (type.form == Type::Parameter) {
+        const auto* scope = program.type_parameters;
+        for (size_t i = 0; scope && i < scope->size(); ++i) {
+            const auto& p = (*scope)[i];
+            if (p.name != type.name) {
+                continue;
+            }
+            for (size_t j = 0; j < p.interfaces.size(); ++j) {
+                if (p.interfaces[j].second == interface &&
+                    (j < p.interface_args.size() ? p.interface_args[j] : std::vector<Type>{}) ==
+                        written) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    if (builtin_operator_conformance(type, interface) &&
+        std::ranges::all_of(written, [&](const Type& a) { return a == type; })) {
+        return true; // otherwise a statement conformance (`f32 impl ops::Mul<V>;`) may claim it
+    }
+    // A generic instance's conformance is keyed by its template (args may name its params).
+    if (auto s = program.structures->find(type.name);
+        s != program.structures->end() && s->second->instance_of) {
+        return satisfies_interface(program, type, interface);
+    }
+    if (auto e = program.enumerations->find(type.name);
+        e != program.enumerations->end() && e->second->instance_of) {
+        return satisfies_interface(program, type, interface);
+    }
+    return program.conformance_homes.contains({interface, conformance_key(program, type),
+                                               bound_arguments_text(*interface, written, type)});
+}
+} // namespace
+std::string bound_arguments_text(const Interface& interface, const std::vector<Type>& written,
+                                 const Type& self) {
+    std::string text;
+    for (size_t i = 0; i < interface.generics.size(); ++i) {
+        if (i < written.size()) {
+            text += display_type(written[i]);
+        } else if (const auto& d = interface.generics[i].default_type;
+                   d && d->form == Type::Named && d->name == "Self" && !d->args) {
+            text += display_type(self);
+        } else if (d) {
+            text += display_type(*d);
+        }
+        text += ',';
+    }
+    return text;
+}
+namespace {
+// A bound's display name with its written args (`Mul<f32>`).
+std::string bound_display(const Interface* interface, const std::vector<Type>& written) {
+    std::string out = interface->name;
+    for (size_t i = 0; i < written.size(); ++i) {
+        out += (i ? ", " : "<") + display_type(written[i]);
+    }
+    return written.empty() ? out : out + '>';
+}
 // R4c c5 slice 3 (D478): an instance's args meet its template's bounds. A parameter arg
 // (`S<T>` in generic code) needs the same bound on its own declaration; a concrete one needs
 // Copy / a conformance (checked once every impl is known: Program::instance_bound_checks).
@@ -1588,9 +1657,12 @@ void check_instance_bounds(Program& program, const std::vector<GenericParam>& ge
         if (p.plain_bound && !(declared ? declared->plain_bound : plain_type(program, argument))) {
             unmet("Plain", "E0832");
         }
-        for (const auto& [_, interface] : p.interfaces) {
-            if (!satisfies_interface(program, argument, interface)) {
-                unmet(interface->name, "E0414");
+        for (size_t j = 0; j < p.interfaces.size(); ++j) {
+            const auto* interface = p.interfaces[j].second;
+            const auto& written =
+                j < p.interface_args.size() ? p.interface_args[j] : std::vector<Type>{};
+            if (!satisfies_bound(program, argument, interface, written)) {
+                unmet(bound_display(interface, written), "E0414");
             }
         }
     }
@@ -2332,8 +2404,14 @@ Type project_associated(const Program& program, const GenericParam& parameter, c
         return projection_type(argument, parts->second);
     }
     // c7 slice 3 (D735): a builtin scalar's operator Output is the scalar itself.
-    for (const auto& [_, interface] : parameter.interfaces) {
-        if (parts->second == "Output" && builtin_operator_conformance(argument, interface)) {
+    // With bound args naming another type (`f32 impl ops::Mul<V>;`, bound `Mul<V>`) the
+    // statement conformance's own Output is looked up below instead.
+    for (size_t j = 0; j < parameter.interfaces.size(); ++j) {
+        const auto* interface = parameter.interfaces[j].second;
+        const auto written = j < parameter.interface_args.size() ? parameter.interface_args[j]
+                                                                  : std::vector<Type>{};
+        if (parts->second == "Output" && builtin_operator_conformance(argument, interface) &&
+            std::ranges::all_of(written, [&](const Type& a) { return a == argument; })) {
             return argument;
         }
     }
@@ -2353,8 +2431,22 @@ Type project_associated(const Program& program, const GenericParam& parameter, c
         instance_args = &e->second->instance_args;
         template_key = e->second->instance_of->type.name.str();
     }
-    for (const auto& [_, interface] : parameter.interfaces) {
-        auto found = program.associated_types.find({interface, argument.name.str()});
+    for (size_t j = 0; j < parameter.interfaces.size(); ++j) {
+        const auto* interface = parameter.interfaces[j].second;
+        auto found = program.associated_types.end();
+        // c7 slice 5 (D737): the conformance with the bound's args first (`T: ops::Mul<f32>`
+        // with V's `Mul<f32>` and `Mul<V>` projects `Mul<f32>.Output`).
+        if (!interface->generics.empty() && template_key.empty()) {
+            static const std::vector<Type> none;
+            const auto& written =
+                j < parameter.interface_args.size() ? parameter.interface_args[j] : none;
+            found = program.associated_types.find(
+                {interface,
+                 argument.name.str() + '|' + bound_arguments_text(*interface, written, argument)});
+        }
+        if (found == program.associated_types.end()) {
+            found = program.associated_types.find({interface, argument.name.str()});
+        }
         if (found == program.associated_types.end() && !template_key.empty()) {
             found = program.associated_types.find({interface, template_key});
         }
@@ -4058,7 +4150,9 @@ class Checker {
         const Function* requirement = nullptr;
         const Interface* bound = nullptr;
         Unit* owner = nullptr;
-        for (const auto& [unit_of, interface] : param->interfaces) {
+        const std::vector<Type>* written = nullptr; // D737: the bound's interface args
+        for (size_t j = 0; j < param->interfaces.size(); ++j) {
+            const auto& [unit_of, interface] = param->interfaces[j];
             for (const auto& r : interface->requirements) {
                 if (r.name != name) {
                     continue;
@@ -4073,6 +4167,7 @@ class Checker {
                 requirement = &r;
                 bound = interface;
                 owner = unit_of;
+                written = j < param->interface_args.size() ? &param->interface_args[j] : nullptr;
             }
         }
         if (!requirement) {
@@ -4085,6 +4180,9 @@ class Checker {
         f->name = param->name + '.' + name;
         f->link_name = "crux_bound$" + module.name + '$' + param->name + '$' + name;
         f->bound_interface = bound;
+        if (written && !written->empty()) {
+            f->bound_arguments = std::make_shared<const std::vector<Type>>(*written);
+        }
         f->span = requirement->span;
         f->receiver = !requirement->parameters.empty() && requirement->parameters[0].name == "self";
         f->unsafe_function = requirement->unsafe_function;
@@ -4100,18 +4198,26 @@ class Checker {
                     program.type_parameters = scope;
                 }
             } restore{program, scope};
-            // c7 slice 3: a bound's interface args are its defaults (`Rhs = Self`).
+            // c7 slice 3: a bound's omitted interface args are its defaults (`Rhs = Self`);
+            // c7 slice 5 (D737): a written one (`Mul<f32>`) is already resolved here.
             std::function<Type(const Type&)> defaults = [&](const Type& t) -> Type {
                 if (t.form == Type::Named) {
-                    for (const auto& g : bound->generics) {
-                        if (t.name == g.name && g.default_type) {
-                            return *g.default_type;
+                    for (size_t i = 0; i < bound->generics.size(); ++i) {
+                        const auto& g = bound->generics[i];
+                        if (t.name != g.name) {
+                            continue;
+                        }
+                        if (written && i < written->size()) {
+                            return (*written)[i];
+                        }
+                        if (g.default_type) {
+                            return bound_signature_type(*g.default_type, param->type, *owner, span);
                         }
                     }
-                    return t;
+                    return bound_signature_type(t, param->type, *owner, span);
                 }
                 if (!t.element) {
-                    return t;
+                    return bound_signature_type(t, param->type, *owner, span);
                 }
                 auto element = defaults(*t.element);
                 if (t.form == Type::Result) {
@@ -4124,7 +4230,7 @@ class Checker {
             };
             for (const auto& p : requirement->parameters) {
                 auto copy = p;
-                copy.type = bound_signature_type(defaults(p.type), param->type, *owner, span);
+                copy.type = defaults(p.type);
                 f->parameters.push_back(std::move(copy));
             }
             f->result = bound_signature_type(requirement->result, param->type, *owner, span);
@@ -4407,9 +4513,12 @@ class Checker {
             if (p.plain_bound && !plain_type(program, argument)) {
                 unmet("Plain", "E0832");
             }
-            for (const auto& [_, interface] : p.interfaces) {
-                if (!satisfies(argument, interface)) {
-                    unmet(interface->name, "E0414");
+            for (size_t j = 0; j < p.interfaces.size(); ++j) {
+                const auto* interface = p.interfaces[j].second;
+                const auto& written =
+                    j < p.interface_args.size() ? p.interface_args[j] : std::vector<Type>{};
+                if (!satisfies_bound(program, argument, interface, written)) {
+                    unmet(bound_display(interface, written), "E0414");
                 }
             }
         }
@@ -4939,6 +5048,39 @@ class Checker {
             previous_digit = true;
         }
         return negative ? -value : value;
+    }
+    // An untyped number literal anywhere under `e` (a cast is not looked into: it types its
+    // operand; a match is treated as holding one).
+    bool has_untyped_number(const E& e) {
+        if (e->kind == Expr::Float ||
+            (e->kind == Expr::Integer && e->literal == Expr::Literal::Number) ||
+            e->kind == Expr::Match) {
+            return true;
+        }
+        if (e->kind == Expr::Cast) {
+            return false;
+        }
+        return std::ranges::any_of(e->args, [&](const E& a) { return has_untyped_number(a); });
+    }
+    // c7 slice 5 (D738): may `e` be checked before its sibling literal, with no expected type?
+    // Yes when it holds no untyped number literal, or when it is (a member of) a call to a
+    // generic fn whose result is a projection `T.Output` (its type comes from a conformance,
+    // never from literal defaulting; `scale(v, 3.0).x != 6.0`).
+    bool checkable_first(const E& e) {
+        if (!has_untyped_number(e)) {
+            return true;
+        }
+        const Expr* base = e.get();
+        while ((base->kind == Expr::Member || base->kind == Expr::Dereference ||
+                base->kind == Expr::Borrow || base->kind == Expr::Move) &&
+               !base->args.empty()) {
+            base = base->args[0].get();
+        }
+        if (base->kind != Expr::Call || local_root(base->text)) {
+            return false;
+        }
+        const auto* f = find_function(base->text, base->span);
+        return f && !f->generics.empty() && projection_parts(f->result).has_value();
     }
     bool floating_literal(const E& e) {
         return e->kind == Expr::Float || (e->kind == Expr::Unary && floating_literal(e->args[0]));
@@ -6459,6 +6601,7 @@ class Checker {
         call.operands_first = true;
         call.link_name = write->link_name;
         call.bound_interface = write->bound_interface;
+        call.bound_arguments = write->bound_arguments;
         call.borrow_source = write->borrow_source;
         call.type = Type::compose(Type::MutableReference, *call.type.element);
         operator_methods[&call] = write;
@@ -6672,7 +6815,14 @@ class Checker {
                                                      : std::optional<Type>{};
         }
         if (e->kind == Expr::Unary) {
-            return e->text == "!" ? std::optional<Type>{Type{"bool"}} : hint(e->args[0]);
+            if (e->text == "!") {
+                return Type{"bool"};
+            }
+            auto operand = hint(e->args[0]);
+            if (auto output = operator_hint(e->text, operand, std::nullopt, nullptr)) {
+                return output;
+            }
+            return operand;
         }
         if (e->kind == Expr::Binary) {
             auto op = e->text;
@@ -6686,12 +6836,78 @@ class Checker {
                 return Type{"bool"};
             }
             auto a = hint(e->args[0]), b = hint(e->args[1]);
+            if (auto output = operator_hint(op, a, b, &e->args[1])) {
+                return output;
+            }
             if (a && b && a->integer() && b->integer() && a->signed_int() == b->signed_int()) {
                 return a->bits() > b->bits() ? a : b;
             }
             return a ? a : b;
         }
         return {};
+    }
+    // c7 slice 5 (D738): the hint of an operator on a user type is its std::ops method's result
+    // (the conformance's Output, `v * 2.0` with `Mul<f32>.Output = W` -> W), not the left type.
+    // The same choice as operator_call (left type's conformances, right operand picks among
+    // several), without its diagnostics: no / several fits -> no hint. A scalar left with a
+    // user right (`k * v`) takes the statement method's result.
+    std::optional<Type> operator_hint(std::string_view op, std::optional<Type> left,
+                                      std::optional<Type> right, const E* rhs) {
+        static const std::map<std::string, std::pair<std::string_view, std::string_view>,
+                              std::less<>>
+            binary = {{"+", {"Add", "add"}},     {"-", {"Sub", "sub"}},
+                      {"*", {"Mul", "mul"}},     {"/", {"Div", "div"}},
+                      {"%", {"Rem", "rem"}},     {"&", {"BitAnd", "bitand"}},
+                      {"|", {"BitOr", "bitor"}}, {"^", {"BitXor", "bitxor"}},
+                      {"<<", {"Shl", "shl"}},    {">>", {"Shr", "shr"}}},
+            unary = {{"-", {"Neg", "neg"}}, {"~", {"BitNot", "bitnot"}}};
+        const auto strip = [](std::optional<Type>& t) {
+            while (t && t->reference()) {
+                t = *t->element;
+            }
+        };
+        strip(left);
+        strip(right);
+        const auto& table = rhs ? binary : unary;
+        const auto entry = table.find(op);
+        if (entry == table.end() || !left || distinct_structure(program, *left)) {
+            return {};
+        }
+        const auto [interface_name, method] = entry->second;
+        if (rhs && right && user_operand(*right) && !distinct_structure(program, *right) &&
+            left->form == Type::Named && (left->numeric() || left->name == "bool")) {
+            auto found =
+                statement_operator_methods(*left, interface_name, method, *rhs, (*rhs)->span);
+            return found.size() == 1 ? std::optional<Type>{found[0]->result} : std::nullopt;
+        }
+        const Interface* interface = ops_interface(interface_name);
+        if (!interface || !user_operand(*left)) {
+            return {};
+        }
+        const auto key = conformance_key(program, *left);
+        std::vector<Function*> candidates;
+        for (auto it = program.conformance_methods.lower_bound({interface, key, "", ""});
+             it != program.conformance_methods.end() && std::get<0>(it->first) == interface &&
+             std::get<1>(it->first) == key;
+             ++it) {
+            if (std::get<3>(it->first) == method) {
+                candidates.push_back(it->second.first);
+            }
+        }
+        if (candidates.size() > 1 && rhs) {
+            const bool floating = floating_literal(*rhs);
+            const bool integral = !floating && (*rhs)->kind == Expr::Integer &&
+                                  (*rhs)->literal == Expr::Literal::Number;
+            std::erase_if(candidates, [&](Function* f) {
+                const Type& param = f->parameters[1].type;
+                const Type& want = param.reference() ? *param.element : param;
+                return !(right      ? *right == want
+                         : floating ? want.floating()
+                         : integral ? want.integer()
+                                    : false);
+            });
+        }
+        return candidates.size() == 1 ? std::optional<Type>{candidates[0]->result} : std::nullopt;
     }
     Wide fold(const std::string& op, Wide a, Wide b, Type t, Span span) {
         Wide v = 0, low = minimum(t), high = maximum(t);
@@ -7538,6 +7754,7 @@ class Checker {
             }
             e->link_name = f.link_name;
             e->bound_interface = f.bound_interface;
+            e->bound_arguments = f.bound_arguments;
             e->borrow_source = f.borrow_source;
             if (e->args.size() != f.parameters.size()) {
                 probe_arguments(e, instance);
@@ -7803,6 +8020,29 @@ class Checker {
             }
             Type fallback{floating_literal(e->args[0]) || floating_literal(e->args[1]) ? "f64"
                                                                                        : "i32"};
+            // c7 slice 5 (D738): an operand with no hint (a generic call `sum(f, f)`, result
+            // `T.Output`) beside an untyped number literal is checked first and types the
+            // literal (`sum(f, f) != 4.0` with f: f32 compares f32), instead of the f64 / i32
+            // literal fallback.
+            std::array<bool, 2> checked{};
+            if (!logical && !a && !b && !(!compare && expected && expected->numeric())) {
+                const auto number = [&](const E& x) {
+                    return floating_literal(x) ||
+                           (x->kind == Expr::Integer && x->literal == Expr::Literal::Number);
+                };
+                const bool first = number(e->args[0]), second = number(e->args[1]);
+                // `1 + 2 == 3.0` and `id(2) == 2.0` have no hint only because their literals
+                // default later; a pre-check would default them to i32 before the float literal
+                // is seen (checkable_first).
+                if (first != second && checkable_first(e->args[first ? 1 : 0])) {
+                    const size_t other = first ? 1 : 0;
+                    expression(e->args[other]);
+                    checked[other] = true;
+                    if (e->args[other]->type.numeric()) {
+                        (other == 0 ? a : b) = e->args[other]->type;
+                    }
+                }
+            }
             Type target = logical ? Type{"bool"}
                           : (!compare && expected && expected->numeric())
                               ? *expected
@@ -7811,8 +8051,12 @@ class Checker {
                 a->signed_int() == b->signed_int() && b->bits() > target.bits()) {
                 target = *b;
             }
-            expression(e->args[0], target);
-            expression(e->args[1], shift ? std::optional<Type>{} : std::optional<Type>{target});
+            if (!checked[0]) {
+                expression(e->args[0], target);
+            }
+            if (!checked[1]) {
+                expression(e->args[1], shift ? std::optional<Type>{} : std::optional<Type>{target});
+            }
             if (e->args[0]->type.pointer() || e->args[1]->type.pointer()) {
                 // Pointer compare = address compare (icmp on ptr, unsigned order; raw-memory.md
                 // Provenance lowering). Both sides were checked against one pointer type.
@@ -8990,6 +9234,7 @@ class Phases {
             copy.name = p.name;
             copy.span = p.span;
             copy.bounds = p.bounds;
+            copy.bound_args = p.bound_args;
             copy.const_type = p.const_type;
             generics.push_back(std::move(copy));
             self->push_back(TypeArgument{Type{p.name}, nullptr, p.span});
@@ -9903,6 +10148,7 @@ class Phases {
         auto& source = *unit.source;
         for (auto& p : generics) {
             p.interfaces.clear();
+            p.interface_args.clear();
             p.copy_bound = p.plain_bound = false;
             p.linear_bound = p.linear; // D-C216: `<linear T>` prefix
             p.type.traits = nullptr;
@@ -9912,7 +10158,10 @@ class Phases {
                                 "' cannot have a default (defaults are for interface parameters)",
                             p.span);
             }
-            for (const auto& path : p.bounds) {
+            for (size_t bound_index = 0; bound_index < p.bounds.size(); ++bound_index) {
+                const auto& path = p.bounds[bound_index];
+                const TypeArguments* written_args =
+                    bound_index < p.bound_args.size() ? p.bound_args[bound_index].get() : nullptr;
                 // D-C130: the old bound spelling is an error whose fix is the prefix.
                 if (path == "Linear") {
                     source.fail("E0102",
@@ -9985,11 +10234,39 @@ class Phases {
                                     home->name,
                                 p.span);
                 }
-                // c7 slice 3: a bound writes no interface args, so every parameter takes its
-                // default (`T: ops::Add` = `ops::Add<T>`); `T: Mul<f32>` waits (E0901).
-                for (const auto& g : interface->generics) {
-                    if (!g.default_type) {
-                        source.fail("E0901", "generic interfaces are not implemented", p.span);
+                // c7 slice 3: an omitted interface arg takes its default (`T: ops::Add` =
+                // `ops::Add<T>`). c7 slice 5 (D737): written args (`T: ops::Mul<f32>`) are
+                // concrete types; one naming a type parameter waits (E0901).
+                std::vector<Type> arguments;
+                const size_t given = written_args ? written_args->size() : 0;
+                if (given > interface->generics.size()) {
+                    source.fail("E0102",
+                                "interface " + display_name(path) + " takes " +
+                                    std::to_string(interface->generics.size()) +
+                                    " type argument(s), " + std::to_string(given) + " given",
+                                p.span);
+                }
+                for (size_t i = 0; i < given; ++i) {
+                    const auto& argument = (*written_args)[i];
+                    if (argument.value) {
+                        source.fail("E0102", "interface type arguments are types", argument.span);
+                    }
+                    auto resolved = resolve_type(program, unit, argument.type, argument.span);
+                    if (type_mentions_parameter(resolved)) {
+                        source.fail("E0901",
+                                    "a bound argument naming a type parameter is not "
+                                    "implemented; write a concrete type",
+                                    argument.span);
+                    }
+                    arguments.push_back(std::move(resolved));
+                }
+                for (size_t i = given; i < interface->generics.size(); ++i) {
+                    if (!interface->generics[i].default_type) {
+                        source.fail("E0102",
+                                    "bound " + display_name(path) +
+                                        " needs its type argument(s): " + "write `" + p.name +
+                                        ": " + display_name(path) + "<..>`",
+                                    p.span);
                     }
                 }
                 Unit* owner = nullptr;
@@ -10005,6 +10282,7 @@ class Phases {
                     }
                 }
                 p.interfaces.emplace_back(owner, interface);
+                p.interface_args.push_back(std::move(arguments));
             }
         }
     }
@@ -10941,6 +11219,14 @@ class Phases {
                     program.root_associated_types.emplace(interface, target.name.str());
                 }
                 program.associated_types[{interface, target.name.str()}] = c.types;
+                if (!interface->generics.empty()) { // D737: also keyed with the args
+                    const std::string with_args = target.name.str() + '|' + arguments_text;
+                    if (&unit == program.units[0].get() &&
+                        !program.associated_types.contains({interface, with_args})) {
+                        program.root_associated_types.emplace(interface, with_args);
+                    }
+                    program.associated_types[{interface, with_args}] = c.types;
+                }
                 const bool exposed = interface->public_symbol && type_public;
                 std::set<std::string> implemented;
                 for (auto& f : module.functions) {
@@ -10965,6 +11251,7 @@ class Phases {
                         message += path;
                         source.fail("E0413", std::move(message), f.span);
                     }
+                    operator_method_fails(source, *interface, f);
                     bool same = signature_matches(*r, f, c);
                     if (!same) {
                         std::string message = "'" + method;
@@ -10994,6 +11281,19 @@ class Phases {
                     }
                 }
             });
+        }
+    }
+    // c7 slice 5 (spec 11 Operators, D737): an operator method cannot declare `fails` (it may
+    // trap like built-in arithmetic); E0413 with that reason instead of the bare signature
+    // mismatch. `async` fns are not parsed yet (E0901 at the declaration).
+    static void operator_method_fails(Source& source, const Interface& interface,
+                                      const Function& f) {
+        if (interface.module_name == "std.ops" && f.result.form == Type::Result) {
+            source.fail("E0413",
+                        "operator method '" + f.name.substr(f.name.rfind('.') + 1) +
+                            "' cannot declare `fails` (spec 11 Operators: operator methods "
+                            "may trap like built-in arithmetic, not fail)",
+                        f.span);
         }
     }
     // IS1 A2 (spec 11): list conformances `struct T impl I, J` / `enum E impl I` (T's module by
@@ -11257,6 +11557,16 @@ class Phases {
                     program.root_associated_types.emplace(&interface, entry.key);
                 }
                 program.associated_types[{&interface, entry.key}] = entry.c.types;
+                // c7 slice 5 (D737): also keyed with the args, so a bound with args
+                // (`T: ops::Mul<f32>`) projects its own conformance's `T.Output`.
+                if (!interface.generics.empty()) {
+                    const std::string with_args = entry.key + '|' + entry.arguments;
+                    if (&unit == program.units[0].get() &&
+                        !program.associated_types.contains({&interface, with_args})) {
+                        program.root_associated_types.emplace(&interface, with_args);
+                    }
+                    program.associated_types[{&interface, with_args}] = entry.c.types;
+                }
                 bool type_public = true;
                 if (auto s = program.structures->find(target.name);
                     s != program.structures->end()) {
@@ -11291,6 +11601,7 @@ class Phases {
                     if (f->poisoned) {
                         throw Poisoned{}; // its own error is reported
                     }
+                    operator_method_fails(source, interface, *f);
                     if (!signature_matches(r, *f, entry.c)) {
                         // Another conformance of T requiring the same name: one method can
                         // not meet both (spec 11, E0416).
