@@ -444,6 +444,10 @@ defined neighbour.
      `count * size_of<T>() > isize::MAX` -> P0008 `address overflow` (no region of that size fits
      one allocation; Rust's `copy_nonoverlapping` check alike). Checked after alignment, before
      overlap: the wrapped byte count used to defeat the overlap test and copy a small prefix.
+689. D689 (H2.6d) Module-wide function attributes (`sanitize_address` under `--sanitize=address`)
+     come from lowering (`ModuleBuilder::every_function`), appended after a definition's own and
+     passed to both entry-point shims; no post-lowering pass on the LLVM module. Both sinks print /
+     build the same headers, so the sink check holds for sanitizer builds.
 
 ## Implementation notes
 ### H2.1a (branch `h2-1a-ptr`, D588-D592)
@@ -809,3 +813,13 @@ defined neighbour.
   `Candidate` missing-field-initializers + concat. All 107 C++ sources tidy clean on the tip.
 - G3 red on the tip (not tidy, other lanes): ir-sink-equivalence sanitize_address on generic
   drop glue -> debt row `h2-6c G3`, push blocker.
+### H2.6d (branch `h2-6d-g3`, D689; push blocker)
+- G3 red `h2-6c G3`: `lower_to_llvm` added `sanitize_address` to every defined function of the
+  built module after lowering; TextSink never printed it -> sink check E9000 on every sanitizer
+  build (first sorted entity = generic drop glue `@"crux_drop$...`). Fix D689: new
+  `Attribute::SanitizeAddress`, `ModuleBuilder::every_function` set by Backend, merged in
+  `FunctionBuilder::define` (all glue + instances + crux.fault) and passed to
+  `Sink::entry_point` / `fuzz_entry_point`. Only per-function attr site found (grep
+  `LLVMAddAttributeAtIndex`). Test `test_sanitize_address_sinks_agree_on_glue` (Holder<T> of
+  owners + Pair aggregate): E9000 on old, green on new.
+- NOLINT nit: Conformance + Program -> inline `NOLINTNEXTLINE(check): reason`.

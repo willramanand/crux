@@ -723,6 +723,8 @@ Lane C (tooling):
       `### H2.6`)
 - [x] H2.6c G8 sweep across lanes (push blocker) + `check_cpp.py` lists every failing file (done `h2-6c-g8`;
       raw-memory.md `### H2.6c`)
+- [x] H2.6d G3 red: sanitize_address on generic drop glue (TextSink vs LLVM sink) + NOLINT nit + phase-end
+      gates on tip (done `h2-6d-g3`, D689; raw-memory.md `### H2.6d`)
 - [ ] Sign-off (H2): automated (Windows) `pwsh -NoProfile -File scripts/gates.ps1 -Gates G1,G8,G2,G7,G3` and
       `python tests/test_compiler.py build/cruxc.exe build/test-work -k unsafe -k raw_memory -k supplied_seed
       -k plain -k uninit -k layout` green; Linux (WSL) `scripts/build-linux.sh` green (debt row: not run at H2.6).
