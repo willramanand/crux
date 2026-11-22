@@ -1,6 +1,6 @@
 #include "crux.hpp"
 #include "hash.hpp"
-#include "lowering/builder.hpp"
+#include "lowering/layout.hpp"
 #include "stack.hpp"
 
 #include <cctype>
@@ -3807,102 +3807,29 @@ class Checker {
         }
         return false;
     }
-    // H2.3a (D666): the IR shape lowering gives `t` (lowering/types.cpp ir_type + define_named,
-    // named structs / enums expanded to their literal bodies), so IrTypes answers LLVM's alloc
-    // size and ABI alignment (one datalayout family, tests/layout_probe.cpp). Empty when the
-    // type is not laid out yet: a generic parameter (lowering answers per instance), void, an
-    // unsized array or an unknown name.
+    // H2.3a (D666, D668): the IR shape lowering gives `t`, from the walker lowering itself uses
+    // (lowering/layout.hpp ir_shape + named_body), named structs / enums expanded to their
+    // literal bodies, so IrTypes answers LLVM's alloc size and ABI alignment (one datalayout
+    // family, tests/layout_probe.cpp). Empty when the type is not laid out yet: a generic
+    // parameter (lowering answers per instance), void, an unsized array or an unknown name.
     lowering::IrTypes layout_types;
     std::optional<lowering::IrType> layout_type(const Type& t, std::set<std::string>& open) {
-        auto& types = layout_types;
-        auto part = [&](const Type& inner) { return layout_type(inner, open); };
-        if (t.form == Type::Result) {
-            std::vector<lowering::IrType> ok;
-            if (t.element->name != "void") {
-                auto value = part(*t.element);
-                if (!value) {
-                    return std::nullopt;
-                }
-                ok.push_back(*value);
-            }
-            auto error = part(*t.error);
-            if (!error) {
+        const lowering::NamedShape named =
+            [&](const Type& user) -> std::optional<lowering::IrType> {
+            if (user.name == "void") {
                 return std::nullopt;
             }
-            return types.literal(
-                {types.i32(), types.literal(ok, false), types.literal({*error}, false)}, true);
-        }
-        if (t.slice() || t.string_view()) {
-            return types.literal({types.ptr(), types.i64()}, true);
-        }
-        if (t.reference() || t.form == Type::Owner || t.pointer()) {
-            return types.ptr();
-        }
-        if (t.form == Type::Array || t.form == Type::Optional) {
-            if (t.form == Type::Array && t.length == Type::unsized) {
-                return std::nullopt;
+            const std::string name = user.name.str();
+            if (!open.insert(name).second) {
+                return std::nullopt; // a by-value cycle is refused where the type is declared
             }
-            auto element = part(*t.element);
-            if (!element) {
-                return std::nullopt;
-            }
-            return t.form == Type::Array ? types.array(t.length, *element)
-                                         : types.literal({types.i1(), *element}, true);
-        }
-        if (t.form != Type::Named || t.name == "void") {
-            return std::nullopt;
-        }
-        if (t.name == "f32") {
-            return types.f32();
-        }
-        if (t.name == "f64") {
-            return types.f64();
-        }
-        if (const int bits = t.bits()) {
-            return types.integer(static_cast<unsigned>(bits));
-        }
-        const std::string name = t.name.str();
-        if (!open.insert(name).second) {
-            return std::nullopt; // a by-value cycle is refused where the type is declared
-        }
-        std::optional<lowering::IrType> laid;
-        std::vector<lowering::IrType> fields;
-        auto fields_of = [&](const auto& list) {
-            for (const auto& field : list) {
-                auto value = part(field.type);
-                if (!value) {
-                    return false;
-                }
-                fields.push_back(*value);
-            }
-            return true;
+            auto body = lowering::named_body(layout_types, program, name, [&](const Type& field) {
+                return layout_type(field, open);
+            });
+            open.erase(name);
+            return body;
         };
-        if (auto enumeration = program.enumerations->find(t.name);
-            enumeration != program.enumerations->end()) {
-            fields.push_back(types.i32());
-            bool complete = true;
-            for (const auto& variant : enumeration->second->variants) {
-                const size_t at = fields.size();
-                if (!fields_of(variant.fields)) {
-                    complete = false;
-                    break;
-                }
-                std::vector<lowering::IrType> payload(fields.begin() + static_cast<ptrdiff_t>(at),
-                                                      fields.end());
-                fields.resize(at);
-                fields.push_back(types.literal(payload, false));
-            }
-            if (complete) {
-                laid = types.literal(fields, true);
-            }
-        } else if (auto structure = program.structures->find(t.name);
-                   structure != program.structures->end()) {
-            if (fields_of(structure->second->fields)) {
-                laid = types.literal(fields, false);
-            }
-        }
-        open.erase(name);
-        return laid;
+        return lowering::ir_shape(layout_types, t, named, true);
     }
     // `memory::size_of<T>()` / `memory::align_of<T>()` (spec section 13 Static assertions and
     // layout queries): a usize constant when `T` is laid out here, else (a generic `T`) the

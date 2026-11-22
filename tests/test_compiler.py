@@ -6411,13 +6411,16 @@ fn main():i32{
                    "struct N{x:u8;s:S;y:u32[3];} struct P<T>{x:u8;v:T;}"
                    "enum E{one{a:u8},two{b:u32,c:u8}}"
                    "fn sz<T>():usize{return memory::size_of<T>();}"
-                   "fn al<T>():usize{return memory::align_of<T>();}")
+                   "fn al<T>():usize{return memory::align_of<T>();}"
+                   "fn st<T>():usize{unsafe{let z=memory::without_provenance<T>(4096);"
+                   "let w=z.wrapping_add(1)??z;return w.addr()-4096;}}")
 
     def test_layout_queries_vs_clang(self):
         # H2.3a (D666): memory::size_of / align_of fold to the sizes lowering gives each type,
         # pinned to clang's sizeof / _Alignof of a C twin under every target triple (6 layout
         # profiles), as module and block static_asserts; the generic sz<T>() / al<T>() path
-        # (folded per instance in lowering) returns the same at run time, O0 + O2. Old
+        # (folded per instance in lowering) returns the same at run time, O0 + O2. st<T>() (D668)
+        # = the GEP stride LLVM's own DataLayout gives ir(T), so fold == clang == LLVM. Old
         # compilers: E0100 / E0110 (no memory::size_of).
         sys.path.insert(0, str(ROOT / "scripts"))
         import benchmark_compile
@@ -6452,7 +6455,8 @@ fn main():i32{
                                f'static_assert(memory::align_of<{crux}>() == {align}, "a{i}");')
             block_asserts += f'static_assert(memory::size_of<{crux}>() == {size}, "b{i}");'
             runtime += (f"if(sz<{crux}>()!={size}||al<{crux}>()!={align}){{return {i + 1};}}"
-                        f"if(memory::size_of<{crux}>()!={size}){{return {i + 50};}}")
+                        f"if(memory::size_of<{crux}>()!={size}){{return {i + 50};}}"
+                        f"if(st<{crux}>()!={size}){{return {i + 100};}}")
         program = (self.LAYOUT_CRUX + module_asserts + "fn main():i32{" + block_asserts +
                    runtime + "return 42;}")
         for mode in ("debug", "release"):

@@ -1,15 +1,25 @@
 #include "lowering/backend.hpp"
+#include "lowering/layout.hpp"
 
 namespace crux::lowering {
-IrType ir_type(IrTypes& types, const Type& t) {
+std::optional<IrType> ir_shape(IrTypes& types, const Type& t, const NamedShape& named,
+                               bool sized_only) {
+    auto part = [&](const Type& inner) { return ir_shape(types, inner, named, sized_only); };
     if (t.form == Type::Result) {
         std::vector<IrType> value;
         if (t.element->name != "void") {
-            value.push_back(ir_type(types, *t.element));
+            auto ok = part(*t.element);
+            if (!ok) {
+                return std::nullopt;
+            }
+            value.push_back(*ok);
         }
-        auto ok = types.literal(value, false);
-        auto error = types.literal({ir_type(types, *t.error)}, false);
-        return types.literal({types.i32(), ok, error}, true);
+        auto error = part(*t.error);
+        if (!error) {
+            return std::nullopt;
+        }
+        return types.literal(
+            {types.i32(), types.literal(value, false), types.literal({*error}, false)}, true);
     }
     if (t.slice() || t.string_view()) {
         return types.literal({types.ptr(), types.i64()}, true);
@@ -17,14 +27,19 @@ IrType ir_type(IrTypes& types, const Type& t) {
     if (t.reference() || t.form == Type::Owner || t.pointer()) {
         return types.ptr();
     }
-    if (t.form == Type::Array) {
-        return types.array(t.length, ir_type(types, *t.element));
-    }
-    if (t.form == Type::Optional) {
-        return types.literal({types.i1(), ir_type(types, *t.element)}, true);
+    if (t.form == Type::Array || t.form == Type::Optional) {
+        if (t.form == Type::Array && sized_only && t.length == Type::unsized) {
+            return std::nullopt;
+        }
+        auto element = part(*t.element);
+        if (!element) {
+            return std::nullopt;
+        }
+        return t.form == Type::Array ? types.array(t.length, *element)
+                                     : types.literal({types.i1(), *element}, true);
     }
     if (t.form != Type::Named) {
-        throw std::logic_error("internal error: unsupported type reached LLVM lowering");
+        return std::nullopt;
     }
     // f32 / f64 report bits() too, so the floats go first; bits() runs once.
     if (t.name == "f32") {
@@ -36,7 +51,75 @@ IrType ir_type(IrTypes& types, const Type& t) {
     if (const int bits = t.bits()) {
         return types.integer(static_cast<unsigned>(bits));
     }
-    return t.name == "void" ? types.void_type() : types.named("crux_user_" + t.name);
+    return named(t);
+}
+std::optional<IrType> named_body(IrTypes& types, const Program& program, std::string_view name,
+                                 const NamedShape& field) {
+    const std::string key(name);
+    auto fields_of = [&](const auto& list, std::vector<IrType>& out) {
+        out.reserve(out.size() + list.size());
+        for (const auto& member : list) {
+            auto value = field(member.type);
+            if (!value) {
+                return false;
+            }
+            out.push_back(*value);
+        }
+        return true;
+    };
+    if (program.enumerations) {
+        if (auto found = program.enumerations->find(key); found != program.enumerations->end()) {
+            std::vector<IrType> fields{types.i32()};
+            for (const auto& variant : found->second->variants) {
+                std::vector<IrType> payload;
+                if (!fields_of(variant.fields, payload)) {
+                    return std::nullopt;
+                }
+                fields.push_back(types.literal(payload, false));
+            }
+            return types.literal(fields, true);
+        }
+    }
+    if (program.structures) {
+        if (auto found = program.structures->find(key); found != program.structures->end()) {
+            std::vector<IrType> fields;
+            if (!fields_of(found->second->fields, fields)) {
+                return std::nullopt;
+            }
+            return types.literal(fields, false);
+        }
+    }
+    return std::nullopt;
+}
+uint64_t field_offset(IrTypes& types, IrType shape, const std::vector<size_t>& indices) {
+    uint64_t offset = 0;
+    for (const size_t index : indices) {
+        const auto* body = types.fields(shape);
+        if (!body || index >= body->size()) {
+            throw std::logic_error("internal error: IR type mismatch: no field " +
+                                   std::to_string(index) + " in " + shape.text());
+        }
+        uint64_t at = 0;
+        for (size_t i = 0; i <= index; ++i) {
+            const uint64_t align = types.alignment((*body)[i]);
+            at = (at + align - 1) / align * align;
+            if (i < index) {
+                at += types.alloc_size((*body)[i]);
+            }
+        }
+        offset += at;
+        shape = (*body)[index];
+    }
+    return offset;
+}
+IrType ir_type(IrTypes& types, const Type& t) {
+    auto shape = ir_shape(types, t, [&](const Type& named) -> std::optional<IrType> {
+        return named.name == "void" ? types.void_type() : types.named("crux_user_" + named.name);
+    });
+    if (!shape) {
+        throw std::logic_error("internal error: unsupported type reached LLVM lowering");
+    }
+    return *shape;
 }
 IrType Backend::ir(const Type& t) {
     return ir_type(types, t);
@@ -91,33 +174,12 @@ void Backend::define_named(IrType named) {
         throw std::logic_error("internal error: IR type mismatch: unknown named type " + spelling);
     }
     const auto name = spelling.substr(prefix.size());
-    if (program.enumerations) {
-        if (auto found = program.enumerations->find(name); found != program.enumerations->end()) {
-            std::vector<IrType> fields{types.i32()};
-            for (const auto& variant : found->second->variants) {
-                std::vector<IrType> payload;
-                payload.reserve(variant.fields.size());
-                for (const auto& field : variant.fields) {
-                    payload.push_back(ir(field.type));
-                }
-                fields.push_back(types.literal(payload, false));
-            }
-            module.define_type(named, types.literal(fields, true));
-            return;
-        }
+    auto body = named_body(types, program, name,
+                           [&](const Type& field) -> std::optional<IrType> { return ir(field); });
+    if (!body) {
+        throw std::logic_error("internal error: IR type mismatch: no struct or enum " + name);
     }
-    if (program.structures) {
-        if (auto found = program.structures->find(name); found != program.structures->end()) {
-            std::vector<IrType> fields;
-            fields.reserve(found->second->fields.size());
-            for (const auto& field : found->second->fields) {
-                fields.push_back(ir(field.type));
-            }
-            module.define_type(named, types.literal(fields, false));
-            return;
-        }
-    }
-    throw std::logic_error("internal error: IR type mismatch: no struct or enum " + name);
+    module.define_type(named, *body);
 }
 namespace {
 Init constant_value(const Constant& c) {
