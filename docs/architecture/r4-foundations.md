@@ -783,9 +783,11 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   after `traits_final` settle traits at once, their layout (shared `measure_layout`: by-value cycle E0102,
   limits E0002) + the storage checks of their field types wait until the outermost instance has all
   its fields (`Program::instance_nesting`, `unsettled_instances`, `deferred_storage`); a failure poisons
-  the group (D201). Polymorphic recursion: instance names spend the type-name budget (E0002). Literals / variant paths with args or an expected instance (D472);
-  generic fns over instances via parametric shapes (D473, codegen/instances.cpp substitute). `$g` ABI
-  unchanged; provider fold + interface text carry the template (no crux-cgu bump).
+  the group (D201). Polymorphic recursion: instance names spend the type-name budget (E0002).
+  Literals / variant paths take args or an expected instance (D472). Generic fns over instances go
+  through parametric shapes (D473, codegen/instances.cpp substitute). `$g` ABI unchanged; provider fold +
+  interface text carry the template (no crux-cgu bump). Navigation never makes an instance (a miss is
+  blank, like an unresolved alias; slice 2 commit 1).
 - Tests: `test_generic_types` (O0 + O2 exit 88; IR literal types for `Pair<u8, u64>`, nested
   `Pair<Opt<u8>, u32>`, `Opt<u8>`, clone GEP into `Pair<i32, u8>`), `test_generic_types_cleanup` (frees
   [4, 5, 3, 2, 1] O0 + O2), `test_generic_types_rejected` (E0102 arity / bare / field, E0205, E0204,

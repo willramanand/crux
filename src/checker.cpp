@@ -633,6 +633,12 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         }
         return e->second->type;
     }
+    // Navigation reads checker state only (like an unresolved alias): making an instance here
+    // would pay layout work and add program state outside checking. Every instance a source
+    // spells was made by checking, so a lookup that misses has nothing to describe.
+    if (program.navigating) {
+        throw Poisoned{};
+    }
     // Polymorphic recursion (`struct S<T> { next: own S<Pair<T, T>>?; }`) makes each instance
     // from a bigger one, and the names of the interned composites do not count it: the instance
     // names spend the same per-source-byte budget, so the growth ends in E0002 (a linear growth
