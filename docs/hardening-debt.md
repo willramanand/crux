@@ -1025,3 +1025,6 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] layout | H3.2a: native packed / packed(N) offsets pinned by `--emit-layout` values only; no `_Static_assert` clang twins on 6 profiles yet | tests/test_compiler.py test_layout_packed_records | H3.2b
 - [ ] layout | H3.2a: generic packed struct: cleanup-free check runs on declarations only, not on instances (`@layout::packed struct G<T>{v:T;}` with `T = own u32`) | src/checker.cpp traits() packed loop | HX
 - [ ] layout | H3.2a: E0833 audited at `&` / `&mut` / method receivers only; other implicit references to a packed place (match by-ref bindings, format args, compound ops through refs) not audited | src/checker.cpp refuse_packed_borrow | HX
+- [ ] tests | c7 slice 2: Order-without-Eq checked only at a comparison use (D732), no declaration-site E0102 | src/checker.cpp operator_call | HX
+- [ ] lsp | c7 slice 2: go-to-def / hover on an interface symbol import (`import std::ops::Add;`) not described (resolution.cpp import targets skip interfaces) | src/resolution.cpp:371 | HX
+- [ ] editors | c7 slice 2: tree-sitter `type_parameter` parses neither `<linear T>` nor `<Rhs = Self>`; needs generate + corpus + Zed re-pin | editors/tree-sitter-crux/grammar.js:224 | lane C

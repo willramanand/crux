@@ -423,6 +423,14 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 731. D731 (c7): user code names the interfaces module-qualified (`import std::ops;` + `impl ops::Add`,
      `fn V.ops::Mul<f32>.mul`, `type V.ops::Add.Output`): symbol imports (`import std::ops::Add;`) cover structs /
      enums / fns / constants / aliases, not interfaces (modules.cpp `symbol`). Alt: extend symbol imports (slice 2).
+732. D732 (c7 slice 2): spec 11 "Order requires Eq" is checked at each ordering operator on the type (E0102
+     "Order requires Eq"), not at the conformance declaration (no interface inheritance, D-spec 11). Alt: E0102 at
+     the `impl ops::Order` / statement once all conformances are known.
+733. D733 (c7 slice 2): symbol imports cover interfaces (`import std::ops::Add;`, `as` aliases); an interface the
+     importing module declares itself wins over an imported one of the same name. Replaces D731's "not interfaces".
+734. D734 [L] (c7 slice 2): `std::ops::Ordering` = `enum { less, equal, greater }` with `Eq` and the tests
+     `is_lt` / `is_le` / `is_gt` / `is_ge` / `is_eq`; `a < b` lowers to `a.compare(&b).is_lt()`. Alt: a
+     `c enum Ordering: i8 { less = -1, .. }` compared by value (cheaper at O0, exposes the representation).
 
 ## Steps
 ### R4a borrow engine + M2
@@ -1108,3 +1116,30 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   enforced; manual chapter + grammars (lane C).
 - Note (fix-distinct-eq): `operator_call` skips `distinct D: T` operands -> built-in `distinct_compare` keeps
   `==` / `!=` iff T has them, every other operator refused (D706); distinct never dispatches to std::ops.
+
+### c7 slice 2 (branch `r4c-c7b-ops`; D732-D734)
+
+- `stdlib/std/ops.cx`: `pub enum Ordering impl Eq { less, equal, greater }` + `fn Ordering.eq` and
+  `is_lt` / `is_le` / `is_gt` / `is_ge` / `is_eq` (match bodies); `pub interface Order { fn compare(self: &Self,
+  other: &Self): Ordering; }` (spec 11 table; Q5 = `compare(&x)`).
+- Dispatch: `operator_call` table maps `< <= > >=` to (`Order`, `compare`); the node becomes the MethodCall
+  `is_lt(compare(a, b))` (inner one recorded in `operator_methods`, outer resolved normally on Ordering).
+  The old E0901 "waits for ops::Order" is gone; a user type without Order = E0102 "to implement ops::Order".
+  Order without Eq = E0102 at the comparison (D732).
+- Interface symbol imports (D733): `Unit::ImportedSymbol::Interface`, modules.cpp `symbol` finds
+  `target.interfaces`; checker `imported_interface` resolves an unqualified name the module does not declare
+  through the import (in `resolve_interface`, `written_interface` and bound resolution), `as` aliases work.
+- Manual ch 16 `16-operators.md` (run doctests), error index E0102 row links it.
+- Tests: `test_operator_order_run` (O0 + O2: all four, borrowed operands, `!=` on Ordering),
+  `test_operator_interface_symbol_imports` (unqualified Add / Eq / `Mul as Times` in impl list, qualified method,
+  `type`, bound; E0110 for a missing symbol), `test_operator_interfaces_rejected` gains "order" (E0102) +
+  "order needs eq".
+- Grammar `linear` prefix highlight: not trivial (tree-sitter `type_parameter` parses neither `linear` nor
+  `= default`; needs `tree-sitter generate` + corpus + Zed re-pin) -> left for lane C.
+- Left (slice 3): builtin conformances under bounds (`satisfies_interface` for primitives: ints Eq + Order +
+  arith + bit, floats Eq + arith, never Order, D127) + operators on a type parameter in generic bodies (template
+  rewrites to a bound MethodCall; `src/codegen/instances.cpp` clone at the `crux_bound$` branch turns a
+  primitive receiver back into the built-in Binary / Unary, incl. `is_lt(compare)` -> `<` and `eq(&b)` deref);
+  `f32 * V` via the statement `f32 impl Mul<V>;` (statement methods are not in `conformance_methods`).
+  Slice 4: `Index` / `IndexMut` for `a[i]` (read, write, compound) on user types. Still open from slice 1:
+  `hint` of a user-type Binary assumes Output = left type; operator methods' `fails` / `async` ban.
