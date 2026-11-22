@@ -198,7 +198,8 @@ std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, s
     // Generic parameter names (D559): parsed only, so no checker references; `const N` reads as
     // a readonly type parameter.
     if (analysis->program && !analysis->program->units.empty()) {
-        for (const auto& site : generic_sites(analysis->program->units[0]->module)) {
+        for (const auto& site :
+             generic_sites(analysis->program->units[0]->module, analysis->layout.tokens)) {
             const auto& span = site.param->span;
             if (span.end <= span.start || span.end > text.size()) {
                 continue;

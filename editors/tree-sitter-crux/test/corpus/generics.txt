@@ -335,3 +335,133 @@ fn f(p: Pair<u8, u64>, o: &Opt<Pair<u8, u32>>): Opt<i32> {
       (return_statement
         (variant_expression
           (identifier))))))
+
+================================================================================
+Generic aliases and associated types T.Name (R4c c5 slice 2)
+================================================================================
+
+module main;
+
+interface Seq {
+    type Item;
+    fn get(self: &Self): Self.Item;
+}
+
+struct Pair<A, B> { a: A; b: B; }
+type Twin<T> = Pair<T, T>;
+pub type Grid<T> = Pair<T*, (const T*)?>;
+
+fn first<S: Seq>(s: &S): S.Item {
+    let t: Twin<u8> = Pair<u8, u8> { a: 1, b: 2 };
+    let x: S.Item = s.get();
+    return x;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (module_path
+      (identifier)))
+  (interface_declaration
+    (type_identifier)
+    (declaration_list
+      (associated_type_declaration
+        (type_identifier))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (reference_type
+              (type_identifier))))
+        (associated_type_path
+          (type_identifier)
+          (type_identifier)))))
+  (struct_declaration
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier))
+      (type_parameter
+        (type_identifier)))
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (type_identifier))
+      (field_declaration
+        (field_identifier)
+        (type_identifier))))
+  (type_alias_declaration
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)))
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier)
+        (type_identifier))))
+  (type_alias_declaration
+    (visibility_modifier)
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)))
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (pointer_type
+          (type_identifier))
+        (optional_type
+          (parenthesized_type
+            (pointer_type
+              (const_pointee
+                (type_identifier))))))))
+  (function_declaration
+    (identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (type_bounds
+          (type_identifier))))
+    (parameter_list
+      (parameter
+        (identifier)
+        (reference_type
+          (type_identifier))))
+    (associated_type_path
+      (type_identifier)
+      (type_identifier))
+    (block
+      (let_declaration
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)))
+        (struct_expression
+          (generic_expression
+            (identifier)
+            (type_arguments
+              (type_identifier)
+              (type_identifier)))
+          (initializer_list
+            (field_initializer
+              (field_identifier)
+              (integer_literal))
+            (field_initializer
+              (field_identifier)
+              (integer_literal)))))
+      (let_declaration
+        (identifier)
+        (associated_type_path
+          (type_identifier)
+          (type_identifier))
+        (call_expression
+          (member_expression
+            (identifier)
+            (field_identifier))
+          (arguments)))
+      (return_statement
+        (identifier)))))

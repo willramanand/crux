@@ -78,7 +78,7 @@ module.exports = grammar({
     [$._scrutinee, $.generic_expression],
     // `x as T.name` is a cast then a member access; `Self.Unit` in a type slot is an associated type.
     [$._atom_type, $.associated_type_path],
-    // `&raw;` / `&raw.f` / `&raw(x)` borrow a name `raw`; `&raw x` / `&raw *p` take a raw
+    // `&raw;` / `&raw.f` / `&raw - 1` borrow a name `raw`; `&raw x` / `&raw *p` / `&raw(x)` take a raw
     // address (D595): GLR keeps both, dynamic precedence picks (raw_address_expression).
     [$._scrutinee, $.raw_address_expression],
   ],
@@ -584,22 +584,24 @@ module.exports = grammar({
       field('type_arguments', $.type_arguments),
     )),
 
-    // prec.dynamic(-2): see raw_address_expression.
-    parenthesized_expression: $ => prec.dynamic(-2, seq('(', $._expression, ')')),
+    parenthesized_expression: $ => seq('(', $._expression, ')'),
 
-    array_expression: $ => seq('[', commaSep($._expression), ']'),
+    // prec.dynamic(-2): see raw_address_expression.
+    array_expression: $ => prec.dynamic(-2, seq('[', commaSep($._expression), ']')),
 
     // `[value; count]` (R1c): `count` is a constant expression the compiler folds.
-    array_repeat_expression: $ => seq(
+    // prec.dynamic(-2): see raw_address_expression.
+    array_repeat_expression: $ => prec.dynamic(-2, seq(
       '[',
       field('value', $._expression),
       ';',
       field('count', $._expression),
       ']',
-    ),
+    )),
 
     // Unnamed `{ field: value }` initializer (needs an expected type).
-    initializer_list: $ => seq('{', commaSep($.field_initializer), '}'),
+    // prec.dynamic(-2): see raw_address_expression.
+    initializer_list: $ => prec.dynamic(-2, seq('{', commaSep($.field_initializer), '}')),
 
     field_initializer: $ => seq(
       field('name', $._field_identifier),
@@ -652,23 +654,30 @@ module.exports = grammar({
       ']',
     )),
 
-    unary_expression: $ => prec(PREC.unary, seq(
+    // prec.dynamic(-2): see raw_address_expression.
+    unary_expression: $ => prec.dynamic(-2, prec(PREC.unary, seq(
       field('operator', choice('-', '-%', '+', '!', '~')),
       field('operand', $._expression),
-    )),
+    ))),
 
     reference_expression: $ => prec(PREC.unary, seq(
       '&',
       optional($.mutable_specifier),
-      // `&raw;` / `&raw.f` / `&raw(x)` / `&raw as T` borrow a name `raw` (D595).
+      // `&raw;` / `&raw.f` / `&raw - 1` / `&raw as T` borrow a name `raw` (D595).
       field('value', $._expression),
     )),
 
-    // `&raw x` / `&raw mut x` / `&raw *p` (H2.1b, D595: `raw` is contextual right after `&`; the
-    // compiler reads it as the raw form only before a word or `*`). GLR keeps both readings of
-    // `&raw *p` / `&raw.f` / `&raw(x)`: this rule's +1 picks the raw form before `*`; the -2 on
-    // `variant_expression` / `parenthesized_expression` hands `&raw.f` / `&raw(x)` back to the
-    // borrow of a name `raw` (`&raw (a).b` still reads raw: debt row).
+    // `&raw x` / `&raw mut x` / `&raw *p` / `&raw (*p).f` (H2.1b, D595, D661: `raw` is contextual
+    // right after `&`).
+    // Mirrors src/parser.cpp raw_address_follows: the raw form iff the next token is `mut`, a
+    // non-keyword word, an operand keyword (`true` `false` `null` `move` `new` `match` `try`
+    // `await`), a number / char / text literal, `*` or `(` (D661: `&raw (*p).f`, `&raw(x)`);
+    // anything else borrows a name `raw`. GLR keeps both readings: this rule's +1 picks the raw
+    // form; the -2 on the operand forms that start with another token (`variant_expression` `.`,
+    // `unary_expression` `-` `!` `~` `+`, `array_expression` / `array_repeat_expression` `[`,
+    // `initializer_list` `{`) hands those back to the borrow (`&raw - 1` = `&raw` minus 1,
+    // `&raw [0]` = index, `&raw { .. }` = initializer of `raw`). `spawn` / `fn` / `!` have no
+    // borrow reading (error either way). `&raw &x` stays raw (both readings hold one `&` node).
     raw_address_expression: $ => prec.dynamic(1, prec(PREC.unary, seq(
       '&',
       $.raw_specifier,

@@ -352,29 +352,60 @@ std::optional<std::pair<Span, std::string>> Server::literal_site(Analysis& analy
     }
     return std::make_pair(at->span, "```crux\n" + code + "\n```\n\n" + note);
 }
-std::vector<GenericSite> generic_sites(const Module& module) {
+namespace {
+// End of the declaration whose generic parameters start at `from`: the `}` closing its first
+// `{` (struct / enum, `braced`) or its first `;` outside brackets (alias). 0 = not found
+// (recovered source): the parameters then stay unchecked for hover / tokens.
+size_t declaration_end(const std::vector<Token>& tokens, size_t from, bool braced) {
+    auto at = std::lower_bound(tokens.begin(), tokens.end(), from,
+                               [](const Token& t, size_t offset) { return t.span.start < offset; });
+    int depth = 0;
+    for (; at != tokens.end() && at->kind != Token::End; ++at) {
+        if (at->kind != Token::Symbol) {
+            continue;
+        }
+        const auto& s = at->text;
+        if (s == "{" || s == "(" || s == "[") {
+            ++depth;
+        } else if (s == "}" || s == ")" || s == "]") {
+            if (--depth <= 0 && braced && s == "}") {
+                return at->span.end;
+            }
+        } else if (!braced && s == ";" && depth == 0) {
+            return at->span.end;
+        }
+    }
+    return 0;
+}
+} // namespace
+std::vector<GenericSite> generic_sites(const Module& module, const std::vector<Token>& tokens) {
     std::vector<GenericSite> sites;
     const auto add = [&](const std::vector<GenericParam>& params, std::string_view owner,
-                         size_t scope_end = 0) {
+                         size_t scope_end) {
         for (const auto& param : params) {
             sites.push_back({&param, owner, scope_end});
         }
+    };
+    // The real end, found once per declaration, so hovers past it prune the site (no rescan).
+    const auto end_of = [&](const std::vector<GenericParam>& params, bool braced) {
+        return params.empty() ? 0 : declaration_end(tokens, params.back().span.end, braced);
     };
     for (const auto& function : module.functions) {
         add(function.generics, function.name, function.body ? function.body->span.end : 0);
     }
     for (const auto& structure : module.structures) {
         if (!structure.instance_of) {
-            add(structure.generics, structure.name, GenericSite::braced);
+            add(structure.generics, structure.name, end_of(structure.generics, true));
         }
     }
     for (const auto& enumeration : module.enumerations) {
         if (!enumeration.instance_of) {
-            add(enumeration.generics, enumeration.name, GenericSite::braced);
+            add(enumeration.generics, enumeration.name, end_of(enumeration.generics, true));
         }
     }
+    // Generic aliases are checked (c5 slice 2, D474): the uses run to the alias's `;`.
     for (const auto& alias : module.aliases) {
-        add(alias.generics, alias.name);
+        add(alias.generics, alias.name, end_of(alias.generics, false));
     }
     return sites;
 }
@@ -390,15 +421,7 @@ std::vector<Span> generic_uses(const std::vector<Token>& tokens, const GenericSi
     }
     auto at = std::lower_bound(tokens.begin(), tokens.end(), param.span.end,
                                [](const Token& t, size_t offset) { return t.span.start < offset; });
-    int depth = 0; // braced: stop after the `}` that closes the declaration's first `{`
     for (; at != tokens.end() && at->span.end <= site.scope_end; ++at) {
-        if (site.scope_end == GenericSite::braced && at->kind == Token::Symbol) {
-            if (at->text == "{") {
-                ++depth;
-            } else if (at->text == "}" && --depth <= 0) {
-                break;
-            }
-        }
         if (at->kind == Token::Word && at->text == param.name &&
             (at == tokens.begin() || std::prev(at)->text != ".")) {
             uses.push_back(at->span);
@@ -502,7 +525,8 @@ std::optional<std::pair<Span, std::string>> Server::generic_site(Analysis& analy
     if (!analysis.program || analysis.program->units.empty()) {
         return std::nullopt;
     }
-    for (const auto& site : generic_sites(analysis.program->units[0]->module)) {
+    for (const auto& site :
+         generic_sites(analysis.program->units[0]->module, analysis.layout.tokens)) {
         const auto& param = *site.param;
         const auto inside = [&](Span span) { return span.start <= offset && offset < span.end; };
         Span at = param.span;

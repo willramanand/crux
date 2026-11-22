@@ -4770,6 +4770,34 @@ class LspTests(unittest.TestCase):
                                  (3,'T',['declaration']),(3,'T',[])])
         self.assertEqual(client.stop(),0)
 
+    def test_generic_alias_params_and_array_instance(self):
+        # c-fmt-generics: a generic alias's parameters are checked (c5 slice 2, D474): hover says
+        # so and uses up to its `;` get typeParameter tokens; an array arg `u8[4]` (no `;` in type
+        # syntax) finds its instance; a struct's params stop at its closing `}` (real scope end).
+        text=('module main;\n\nstruct Pair<A, B> { a: A; b: B; }\n'
+              'type Twin<T> = Pair<T, T>;\n'
+              'fn first(p: Pair<u8[4], u32>): u8 { return p.a[0]; }\n'
+              'fn main(): i32 { let t: Twin<u8> = Pair<u8, u8> { a: 1, b: 2 };'
+              ' let p = Pair<u8[4], u32> { a: [1, 2, 3, 4], b: 5 }; return first(p) as i32; }\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        value=lambda *args,**kw: (self.hover_at(client,main,text,*args,**kw) or {}).get('contents',{}).get('value','')
+        decl=value('T> =',inside=0)
+        self.assertIn('Type parameter of `Twin`.',decl)
+        self.assertNotIn('E0901',decl)
+        self.assertIn('Type parameter of `Twin`.',value('T, T>',inside=0))
+        array=value('Pair<u8[4], u32>)',inside=1)
+        self.assertIn('struct Pair<u8[4], u32>',array)
+        self.assertIn('Instance `Pair<u8[4], u32>`: size 8, align 4',array)
+        full=client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(main)}})
+        params=[(line,word,mods) for line,_,word,kind,mods in self.decoded(client,text,full['data'])
+                if kind=='typeParameter']
+        self.assertEqual(params,[(2,'A',['declaration']),(2,'B',['declaration']),(2,'A',[]),(2,'B',[]),
+                                 (3,'T',['declaration']),(3,'T',[]),(3,'T',[])])
+        self.assertEqual(client.stop(),0)
+
     def test_hover_long_text_literal_cut_before_escape(self):
         # The 77-byte cut of a long literal must not split `\u{1F600}` (would show `\u{1F6...`).
         literal='"'+'a'*72+'\\u{1F600}'+'b'*20+'"'

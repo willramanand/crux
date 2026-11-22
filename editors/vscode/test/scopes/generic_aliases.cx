@@ -1,0 +1,37 @@
+// SYNTAX TEST "source.crux" "generic aliases, associated types T.Name (R4c c5 slice 2), &raw token set (D595, D661)"
+type Twin<T> = Pair<T, T>;
+//   ^^^^ entity.name.type.crux
+//        ^ entity.name.type.crux
+//             ^^^^ entity.name.type.crux
+//                  ^ entity.name.type.crux
+pub type Ptrs<T> = Pair<T*, (const T*)?>;
+//       ^^^^ entity.name.type.crux
+//                      ^ entity.name.type.crux
+//                       ^ keyword.operator.crux
+//                           ^^^^^ storage.modifier.const.crux
+fn first<S: Seq>(s: &S): S.Item {
+//                       ^ entity.name.type.crux
+//                         ^^^^ entity.name.type.crux
+    let x: S.Item = s.get();
+//         ^ entity.name.type.crux
+//           ^^^^ entity.name.type.crux
+    let a = &raw x;
+//           ^^^ storage.modifier.raw.crux
+    let b = &raw - 1;
+//           ^^^ variable.other.crux
+    let c = &raw [0];
+//           ^^^ variable.other.crux
+    let d = &raw if;
+//           ^^^ variable.other.crux
+    let e = &raw "s";
+//           ^^^ storage.modifier.raw.crux
+    let g = &raw true;
+//           ^^^ storage.modifier.raw.crux
+    let h = &raw 1;
+//           ^^^ storage.modifier.raw.crux
+    let i = &raw.f;
+//           ^^^ variable.other.crux
+    let j = &raw (*p).f;
+//           ^^^ storage.modifier.raw.crux
+    return x;
+}

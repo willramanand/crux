@@ -322,6 +322,19 @@ LAYOUT_SNIPPETS = {
     "reject-indirect-index": b"module m;\nfn f() { a[0](1); }\n",
     "reject-indirect-call": b"module m;\nfn f() { f()(x); }\n",
     "reject-indirect-variant": b"module m;\nfn f() { let a = .v(1); }\n",
+    # c-fmt-generics: `&raw` token set = C++ raw_address_follows (D595); `T.Name` only for a type
+    # parameter of the current fn (C++ `type_parameter_names`, D475), cleared after its body.
+    "raw-address-tokens": (b"module m;\nfn f() {\n    let a = &raw x; let b = &raw mut x; let c = &raw *p;\n"
+                           b"    let d = &raw 1; let e = &raw 'c'; let g = &raw \"s\"; let h = &raw true;\n"
+                           b"    let i = &raw move x; let j = &raw - 1; let k = &raw[0]; let l = &raw.f;\n"
+                           b"    let m = &raw (*p).f; let q = &raw(x); let n = &raw as u8; let o = &raw;\n}\n"),
+    "associated-types": (b"module m;\nfn f<const N: usize, S: Seq>(s: &S): S.Item { let x: S.Item = s.get(); }\n"
+                         b"impl Seq for P { type Item = u8; fn get<T>(self: &Self): T.Out { } }\n"),
+    "reject-raw-float": b"module m;\nfn f() { let a = &raw 1.5; }\n",
+    "reject-raw-keyword": b"module m;\nfn f() { let a = &raw if; }\n",
+    "reject-bound-dot": b"module m;\nfn f<S: Seq>(s: &S): Seq.Item { }\n",
+    "reject-param-dot-after-body": b"module m;\nfn f<T>() { }\nstruct S { a: T.Item; }\n",
+    "reject-alias-param-dot": b"module m;\ntype A<T> = T.Item;\n",
 }
 
 # Layout-only load cases (over `writer::max_items`, so not rendered): 5000 D560 `<` scans in one

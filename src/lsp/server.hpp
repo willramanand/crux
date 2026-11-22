@@ -287,15 +287,14 @@ std::optional<CalleeTarget> function_at(const Program& program, const SymbolRefe
 // R4c c1 (D559): the generic parameters a module declares (fn / struct / enum / alias), each
 // with its owner's name. A fn's parameters are checked (c3, D468): `scope_end` = its body's end,
 // and `generic_uses` finds the parameter's uses in its signature and body by token. A generic
-// struct / enum's parameters are checked too (c5, D471): `scope_end` = `braced`, the uses run
-// to the declaration's closing `}` (found by token).
+// struct / enum's parameters are checked too (c5, D471): `scope_end` = the declaration's closing
+// `}` (found by token); a generic alias's (c5 slice 2, D474) = its `;`.
 struct GenericSite {
-    static constexpr size_t braced = static_cast<size_t>(-1);
     const GenericParam* param;
     std::string_view owner;
     size_t scope_end = 0;
 };
-std::vector<GenericSite> generic_sites(const Module& module);
+std::vector<GenericSite> generic_sites(const Module& module, const std::vector<Token>& tokens);
 std::vector<Span> generic_uses(const std::vector<Token>& tokens, const GenericSite& site);
 // Where an added `import` line goes (code actions, auto-import completion; D253): after the last
 // import line, else after the `module` line, else at the very top.

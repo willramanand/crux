@@ -274,6 +274,15 @@
             "3": { "name": "entity.name.type.crux" }
           }
         },
+        {
+          "comment": "`T.Item`: an associated type of a type parameter (R4c c5 slice 2, D475). Capitalised member of a capitalised name, not called (`Pair.make()` is a method).",
+          "match": "\\b([A-Z][A-Za-z0-9_]*)\\s*(\\.)\\s*([A-Z][A-Za-z0-9_]*)\\b(?!\\s*[(<])",
+          "captures": {
+            "1": { "name": "entity.name.type.crux" },
+            "2": { "name": "punctuation.accessor.crux" },
+            "3": { "name": "entity.name.type.crux" }
+          }
+        },
         { "name": "storage.type.self.crux", "match": "\\bSelf\\b" },
         {
           "comment": "`ok(value)`, `err(.invalid)` - builtins only when called",
@@ -393,8 +402,8 @@
           "captures": { "1": { "name": "storage.modifier.const.crux" } }
         },
         {
-          "comment": "`&raw x` / `&raw mut x` (D595: `raw` is contextual right after `&` when an operand follows; `&raw as T` / `&raw else` borrow a name `raw`).",
-          "match": "(?<=&)\\s*(raw)\\b(?=\\s+(?!(?:as|else)\\b)[A-Za-z_0-9\"']|\\s*\\*)",
+          "comment": "`&raw x` / `&raw mut x` (D595): mirrors src/parser.cpp raw_address_follows: raw iff the next token is a word other than a keyword (`mut` `true` `false` `null` `move` `new` `match` `try` `await` count as operands), a number / char / text literal, `*` or `(` (D661); else (`&raw as T`, `&raw - 1`, `&raw [0]`, `&raw.f`) a borrow of a name `raw`.",
+          "match": "(?<=&)\\s*(raw)\\b(?=\\s+(?!(?:fn|pub|public|module|import|let|var|const|type|if|else|while|for|return|break|continue|as|own|struct|enum|fails|defer|drop|unsafe|extern|export|async|spawn|tasks|interface|impl|distinct|discard|reflect|inline|noinline)\\b)[A-Za-z_0-9]|\\s*[\"'*(]|\\s*\\$\")",
           "captures": { "1": { "name": "storage.modifier.raw.crux" } }
         }
       ]

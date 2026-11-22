@@ -72,6 +72,10 @@ pub struct Layout {
     pub depth: usize;
     pub in_cast: bool;
     pub const_pointer: bool;
+    /// Byte range of the current fn's `<..>` generic parameter list (C++ `type_parameter_names`:
+    /// set by each signature, cleared after a fn / impl method body); empty = none.
+    pub params_start: usize;
+    pub params_end: usize;
 }
 
 /// Empty tables, ready for `parse`.
@@ -92,6 +96,8 @@ pub fn empty(): Layout {
         depth: 0,
         in_cast: false,
         const_pointer: false,
+        params_start: 0,
+        params_end: 0,
     };
 }
 
@@ -368,13 +374,15 @@ fn type_atom(src: Slice<u8>, p: &mut Layout) {
         return;
     }
     let self_type = at(src, p, "Self".bytes());
+    let name = p.tok;
     identifier(src, p);
     let single = at(src, p, "::".bytes()) == false;
     while (p.failed == 0 && eat(src, p, "::".bytes())) {
         identifier(src, p);
     }
-    // `Self.Name` only for the one-segment path `Self` (C++ `name == "Self"`).
-    if (self_type && single && eat(src, p, ".".bytes())) {
+    // `Self.Name` only for the one-segment path `Self` (C++ `name == "Self"`); `T.Name` for a
+    // type parameter `T` of the current fn (C++ `type_parameter_names`, c5 slice 2 D475).
+    if (single && (self_type || type_parameter(src, p, name)) && eat(src, p, ".".bytes())) {
         identifier(src, p);
     }
     if (at(src, p, ".".bytes())) {
@@ -394,6 +402,32 @@ fn type_atom(src: Slice<u8>, p: &mut Layout) {
     if (at(src, p, "<".bytes())) {
         type_arguments(src, p);
     }
+}
+
+// True when word `name` is one of the current fn's generic parameter names: a word right after
+// `<`, `,` or `const` in `params_start..params_end` (bounds and const types never match).
+fn type_parameter(src: Slice<u8>, p: &mut Layout, name: lex::Token): bool {
+    var at_byte = p.params_start;
+    var param_slot = false;
+    while (at_byte < p.params_end) {
+        let t = lex::next(src, at_byte);
+        if (lex::code(t.kind) == 4 || t.end <= at_byte) {
+            return false;
+        }
+        at_byte = t.end;
+        if (param_slot && lex::code(t.kind) == 0 && t.end - t.start == name.end - name.start) {
+            var i: usize = 0;
+            while (i < t.end - t.start && src[t.start + i] == src[name.start + i]) {
+                i += 1;
+            }
+            if (i == t.end - t.start) {
+                return true;
+            }
+        }
+        param_slot = is(src, t, "<".bytes()) || is(src, t, ",".bytes()) ||
+                     is(src, t, "const".bytes());
+    }
+    return false;
 }
 
 // One nesting level of a type: `type_level` with the depth cap around it.
@@ -512,7 +546,15 @@ fn annotations(src: Slice<u8>, p: &mut Layout) {
 }
 
 fn signature(src: Slice<u8>, p: &mut Layout) {
+    let from = p.tok.start;
+    let generic = at(src, p, "<".bytes());
     generic_params(src, p);
+    p.params_start = 0;
+    p.params_end = 0;
+    if (generic) {
+        p.params_start = from;
+        p.params_end = p.last_end;
+    }
     mark_need(src, p, "(".bytes(), list);
     if (at(src, p, ")".bytes()) == false) {
         while (p.failed == 0) {
@@ -620,6 +662,7 @@ fn impl_declaration(src: Slice<u8>, p: &mut Layout) {
             identifier(src, p);
             signature(src, p);
             block_stmt(src, p);
+            p.params_end = 0;
         }
     }
     need(src, p, "}".bytes());
@@ -683,6 +726,7 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
     }
     signature(src, p);
     block_stmt(src, p);
+    p.params_end = 0;
 }
 
 /// Parses a whole module into `p` (C++ `Parser::module`). `p.failed` != 0 on a parse error or a
@@ -890,6 +934,33 @@ fn array_literal(src: Slice<u8>, p: &mut Layout) {
 }
 
 // The primary (prefix) part of `expr`; returns its shape.
+// C++ `raw_address_follows` (D595): after `&`, `raw` starts a raw address when an operand follows
+// it: `mut`, a non-keyword word, an operand keyword, a number / char / text literal, `*` or `(`
+// (H2.2c D661: `&raw (*p).f`).
+fn raw_address_follows(src: Slice<u8>, p: &mut Layout): bool {
+    if (is(src, p.tok, "raw".bytes()) == false) {
+        return false;
+    }
+    let next = following(src, p);
+    let kind = lex::code(next.kind);
+    if (kind == 1 || kind == 5 || kind == 6 || is(src, next, "*".bytes()) ||
+        is(src, next, "(".bytes())) {
+        return true;
+    }
+    if (kind != 0) {
+        return false;
+    }
+    let saved = p.tok;
+    p.tok = next;
+    let keyword = reserved(src, p);
+    p.tok = saved;
+    return keyword == false || is(src, next, "mut".bytes()) || is(src, next, "true".bytes()) ||
+           is(src, next, "false".bytes()) || is(src, next, "null".bytes()) ||
+           is(src, next, "move".bytes()) || is(src, next, "new".bytes()) ||
+           is(src, next, "match".bytes()) || is(src, next, "try".bytes()) ||
+           is(src, next, "await".bytes());
+}
+
 fn primary(src: Slice<u8>, p: &mut Layout, named: bool, statement_match: bool): u32 {
     let kind = lex::code(p.tok.kind);
     if (at(src, p, "fn".bytes()) || at(src, p, "@".bytes())) {
@@ -935,6 +1006,9 @@ fn primary(src: Slice<u8>, p: &mut Layout, named: bool, statement_match: bool): 
         let borrow = at(src, p, "&".bytes());
         mark_here(p, prefix);
         take(src, p);
+        if (borrow && raw_address_follows(src, p)) {
+            take(src, p);
+        }
         if (borrow) {
             eat(src, p, "mut".bytes());
         }

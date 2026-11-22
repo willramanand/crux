@@ -214,6 +214,8 @@ D-C90 (c-lsp-interp): `$"` / `$"""` hover keeps the type `StringView` (the plan 
 D-C91 (c-generic-editors): a builtin type under a diagnostic (e.g. `i32` in a runtime `$"` hole, E0901)
      hovers its doc first and the explain text after it (like a generic parameter), not the explain text
      alone. User review.
+D-C92 (c-fmt-generics): VS Code scopes `T.Name` (associated type) by shape: a capitalised member of a
+     capitalised name not followed by `(` / `<` is a type (TextMate cannot see type parameters). User review.
 
 ## Notes (filled per step)
 ### R3d.1 slice 1 latency (D259, D270, D271)
@@ -324,3 +326,16 @@ Verification: test_lsp `test_hints_last_good_per_declaration` (break fn A's body
   `test_generic_type_parameters_and_instances`, `&raw as` / `&raw else` cases in `test_builtin_type_and_keyword_hover`;
   corpus `Borrow of a name raw vs raw address (D595)`, `Generic type instances ... (R4c c5)`.
 - Left (time box): tools/fmt-cx roles (debt H2.1a), go-to-def on struct generic param uses, nominal-arg instances.
+
+### c-fmt-generics (`&raw` token set, aliases / `T.Name`, fmt-cx roles, D-C92)
+- `&raw` = compiler raw_address_follows everywhere: tree-sitter -2 dynamic prec on operand forms starting with
+  another token (unary, array, array repeat, initializer list; variant / parenthesized had it); VS Code lookahead
+  excludes every keyword but the operand ones; fmt-cx `raw_address_follows`; `(` = raw everywhere (D661, rebased
+  onto H2.2c: parenthesized -2 dropped). Zed `rev` re-pinned (merge commit).
+- LSP: struct / enum generic sites get the real scope end (`declaration_end`, closing `}`), aliases theirs (`;`),
+  so alias params hover as checked + get typeParameter tokens. The `[u8; 4]` nit was invalid (`u8[4]`).
+- fmt-cx: `T.Name` in types for the current fn's params (byte range of its `<..>`, cleared after the body).
+- Tests: `test_generic_alias_params_and_array_instance`; corpus `Raw address token set ...`, `Generic aliases and
+  associated types ...`; scope `generic_aliases.cx`; formatter fixture `generic_types`; fmt-cx snippets
+  `raw-address-tokens`, `associated-types`, 5 `reject-*`.
+- Left (slice 2): `T.Name` hover with resolved type per instance, alias-param go-to-def, debt rows c-fmt-generics.
