@@ -36,6 +36,10 @@
         "named": true
       },
       {
+        "type": "static_assertion",
+        "named": true
+      },
+      {
         "type": "struct_declaration",
         "named": true
       },
@@ -291,6 +295,10 @@
       },
       {
         "type": "return_statement",
+        "named": true
+      },
+      {
+        "type": "static_assertion",
         "named": true
       },
       {
@@ -3318,6 +3326,46 @@
     }
   },
   {
+    "type": "static_assertion",
+    "named": true,
+    "fields": {
+      "condition": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      },
+      "message": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "raw_string_literal",
+            "named": true
+          },
+          {
+            "type": "string_literal",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "annotations",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "string_literal",
     "named": true,
     "fields": {},
@@ -4214,6 +4262,10 @@
   },
   {
     "type": "spawn",
+    "named": false
+  },
+  {
+    "type": "static_assert",
     "named": false
   },
   {
