@@ -322,3 +322,9 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
 - `type_parameter` counts only depth-1 words (C++ matches `g.name`; nested words unreachable today). Interface
   requirements clear `params_end` after their signature, as `src/parser.cpp` now clears `type_parameter_names`
   (snippet `reject-requirement-param-dot`, failed on old: C++ accepted). Byte-equal render kept.
+
+### c-static-assert-ed2
+- `parse` takes a module-level `static_assert(c, "m");` as an expression + `;` (C++ `Parser::module`; fixture
+  `static-assert-offset-of` failed on old: exit 6 = Crux refused). `offset_of<T>(.s.b)` needed no change (leading-dot
+  + member, as C++). Fixtures `static-assert-offset-of`, `generic-impl-bound` byte-equal; annotated static_assert
+  differs (debt row).
