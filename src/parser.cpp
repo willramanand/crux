@@ -390,6 +390,10 @@ class Parser {
     Source& s;
     const std::vector<Token>& ts;
     SyntaxLayout* layout;
+    // While an impl method body parses: the impl's target and associated types, so `Self` /
+    // `Self.Name` in the body name them (R4c c2 slice 2). Null elsewhere.
+    const Type* self_target = nullptr;
+    const std::vector<AssociatedType>* self_types = nullptr;
     void mark(const Token& token, SyntaxLayout::Role role) {
         if (layout) {
             layout->mark(token.span.start, role);
@@ -835,6 +839,10 @@ class Parser {
         if (at("<")) {
             result.args = type_arguments();
         }
+        if (self_target && !result.args && (name == "Self" || name.starts_with("Self."))) {
+            // R4c c2 slice 2: `Self` / `Self.Name` in an impl method body.
+            return replace_self(result, *self_target, *self_types);
+        }
         return result;
     }
     Type type() {
@@ -1250,6 +1258,12 @@ class Parser {
             } else if (t.kind == Token::Word) {
                 validate_identifier(t);
                 left->kind = Expr::Name;
+                if (self_target && t.text == "Self" && !at("::")) {
+                    // R4c c2 slice 2: `Self { .. }` / `Self.f()` in an impl method body.
+                    left->text = self_target->name;
+                    left->module_segments = static_cast<decltype(left->module_segments)>(
+                        std::count(left->text.begin(), left->text.end(), '.'));
+                }
                 while (eat("::")) {
                     left->text += '.' + identifier().text;
                     ++left->module_segments;
@@ -1732,6 +1746,14 @@ class Parser {
                         method.implementation = index;
                         method.target_conditions = f.target_conditions;
                         signature(method);
+                        struct SelfScope {
+                            Parser& p;
+                            ~SelfScope() {
+                                p.self_target = nullptr;
+                            }
+                        } scope{*this};
+                        self_target = &implementation.target;
+                        self_types = &implementation.types;
                         method.body = block();
                         method.span.end = method.body->span.end;
                         m.functions.push_back(std::move(method));

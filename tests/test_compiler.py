@@ -4749,6 +4749,20 @@ fn main():i32{
             "fn main(): i32 { let s = Square { side: 3 }; let t = s.scaled(2); return s.area() + t.area(); }\n",
             exit_code=45)
 
+    def test_interface_self_in_impl_body(self):
+        # c2 slice 2: `Self` in an impl method body names the target (literal, static call, type).
+        self.native(
+            "module tests::iface;\n"
+            "interface Make { type Unit; fn make(k: i32): Self; fn unit(self: &Self): Self.Unit; }\n"
+            "struct Sq { side: i32; }\n"
+            "impl Make for Sq {\n"
+            "    type Unit = i32;\n"
+            "    fn make(k: i32): Self { let s: Self = Self { side: k }; return s; }\n"
+            "    fn unit(self: &Self): Self.Unit { let t = Self.make(self.side + 1); let u: Self.Unit = t.side; return u; }\n"
+            "}\n"
+            "fn main(): i32 { let s = Sq.make(41); return s.unit(); }\n",
+            exit_code=42)
+
     def test_interface_impl_rules(self):
         head = "module tests::iface;\ninterface Shape { type Unit; fn area(self: &Self): i32; }\nstruct Sq { side: i32; }\n"
         ok = "type Unit = i32; fn area(self: &Sq): i32 { return 1; }"
