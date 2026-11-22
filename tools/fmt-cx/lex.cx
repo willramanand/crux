@@ -1,0 +1,338 @@
+/// Token stream for the Crux formatter (S1 slice 1, docs/architecture/crux-fmt-s1.md).
+///
+/// Mirrors the C++ lexer (`src/parser.cpp` `lex_range`): same token kinds, same byte spans,
+/// trivia (whitespace, comments, byte order mark) skipped. Allocation-free: a token is a kind
+/// plus a byte span into the caller's source view; `next` is a pure function of (src, at).
+module lex;
+
+/// Token kinds, numbered as the C++ `Token::Kind` (0..6); `invalid` = lex error (C++ fails).
+pub enum Kind {
+    word,
+    number,
+    float_number,
+    symbol,
+    end,
+    text,
+    char_literal,
+    invalid,
+}
+
+/// One token: its kind and byte span [start, end) in the source.
+pub struct Token {
+    pub kind: Kind;
+    pub start: usize;
+    pub end: usize;
+}
+
+/// The C++ `Token::Kind` number of `kind` (7 for `invalid`).
+pub fn code(kind: Kind): u32 {
+    return match kind {
+        .word => 0,
+        .number => 1,
+        .float_number => 2,
+        .symbol => 3,
+        .end => 4,
+        .text => 5,
+        .char_literal => 6,
+        .invalid => 7,
+    };
+}
+
+fn alpha(c: u8): bool {
+    return (c >= 0x61 && c <= 0x7A) || (c >= 0x41 && c <= 0x5A) || c == 0x5F;
+}
+
+fn digit(c: u8): bool {
+    return c >= 0x30 && c <= 0x39;
+}
+
+fn space(c: u8): bool {
+    return c == 0x20 || c == 0x09 || c == 0x0D || c == 0x0A;
+}
+
+// True when src[at..] starts with the bytes of `word`.
+fn starts(src: Slice<u8>, at: usize, word: Slice<u8>): bool {
+    if (at + word.len() > src.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < word.len()) {
+        if (src[at + i] != word[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn byte(src: Slice<u8>, at: usize): u8 {
+    if (at < src.len()) {
+        return src[at];
+    }
+    return 0;
+}
+
+fn make(kind: Kind, start: usize, end: usize): Token {
+    return Token { kind: kind, start: start, end: end };
+}
+
+/// Where lexing starts: after a UTF-8 byte order mark, else 0.
+pub fn first(src: Slice<u8>): usize {
+    if (starts(src, 0, "\u{FEFF}".bytes())) {
+        return 3;
+    }
+    return 0;
+}
+
+// End of the trivia run starting at `at` (whitespace and comments); `src.len() + 1` when a block
+// comment is unterminated.
+fn skip_trivia(src: Slice<u8>, at: usize): usize {
+    var i = at;
+    while (i < src.len()) {
+        let c = src[i];
+        if (space(c)) {
+            i += 1;
+        } else if (c == 0x2F && byte(src, i + 1) == 0x2F) {
+            while (i < src.len() && src[i] != 0x0A) {
+                i += 1;
+            }
+        } else if (c == 0x2F && byte(src, i + 1) == 0x2A) {
+            i += 2;
+            while (true) {
+                if (i + 1 >= src.len()) {
+                    return src.len() + 1;
+                }
+                if (src[i] == 0x2A && src[i + 1] == 0x2F) {
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+        } else {
+            return i;
+        }
+    }
+    return i;
+}
+
+// `"""...."""` with N >= 3 opening quotes closes at exactly N quotes; 0 on error.
+fn raw_text(src: Slice<u8>, start: usize): usize {
+    var i = start;
+    var quotes: usize = 0;
+    while (i < src.len() && src[i] == 0x22) {
+        i += 1;
+        quotes += 1;
+    }
+    while (true) {
+        if (i >= src.len()) {
+            return 0;
+        }
+        if (src[i] != 0x22) {
+            i += 1;
+        } else {
+            var run: usize = 0;
+            while (i < src.len() && src[i] == 0x22) {
+                i += 1;
+                run += 1;
+            }
+            if (run > quotes) {
+                return 0;
+            }
+            if (run == quotes) {
+                return i;
+            }
+        }
+    }
+    return 0;
+}
+
+// One-line `"..."` (or the `'...'` char form with `quote` 0x27) from `open`; 0 on error.
+fn quoted(src: Slice<u8>, open: usize, quote: u8): usize {
+    var i = open + 1;
+    while (i < src.len() && src[i] != quote) {
+        if (src[i] == 0x0D || src[i] == 0x0A) {
+            return 0;
+        }
+        if (src[i] == 0x5C) {
+            i += 1;
+            if (i >= src.len() || src[i] == 0x0D || src[i] == 0x0A) {
+                return 0;
+            }
+        }
+        i += 1;
+    }
+    if (i >= src.len()) {
+        return 0;
+    }
+    return i + 1;
+}
+
+// `$"..."` / `$"""..."""` from the `$`. Slice 1: holes are skipped by brace depth; a text
+// literal nested inside a hole is not scanned (crux-fmt-s1.md slice 2).
+fn interpolated(src: Slice<u8>, start: usize): usize {
+    if (starts(src, start + 1, "\"\"\"".bytes())) {
+        return raw_text(src, start + 1);
+    }
+    var i = start + 2;
+    var depth: usize = 0;
+    while (i < src.len()) {
+        let c = src[i];
+        if (depth == 0 && c == 0x22) {
+            return i + 1;
+        }
+        if (c == 0x0D || c == 0x0A) {
+            return 0;
+        }
+        if (c == 0x5C && depth == 0) {
+            i += 1;
+        } else if (c == 0x7B) {
+            if (depth == 0 && byte(src, i + 1) == 0x7B) {
+                i += 1;
+            } else {
+                depth += 1;
+            }
+        } else if (c == 0x7D) {
+            if (depth > 0) {
+                depth -= 1;
+            } else if (byte(src, i + 1) == 0x7D) {
+                i += 1;
+            }
+        }
+        i += 1;
+    }
+    return 0;
+}
+
+fn number(src: Slice<u8>, start: usize): Token {
+    var i = start;
+    var kind: Kind = .number;
+    if (src[i] == 0x30 && (byte(src, i + 1) == 0x78 || byte(src, i + 1) == 0x62)) {
+        while (i < src.len() && (alpha(src[i]) || digit(src[i]))) {
+            i += 1;
+        }
+        return make(kind, start, i);
+    }
+    while (i < src.len() && (digit(src[i]) || src[i] == 0x5F)) {
+        i += 1;
+    }
+    // `0..=9`: a `.` followed by `.` starts a range operator, not a fraction.
+    if (byte(src, i) == 0x2E && byte(src, i + 1) != 0x2E) {
+        kind = .float_number;
+        i += 1;
+        while (i < src.len() && (digit(src[i]) || src[i] == 0x5F)) {
+            i += 1;
+        }
+    }
+    if (byte(src, i) == 0x65 || byte(src, i) == 0x45) {
+        kind = .float_number;
+        i += 1;
+        if (byte(src, i) == 0x2B || byte(src, i) == 0x2D) {
+            i += 1;
+        }
+        while (i < src.len() && (digit(src[i]) || src[i] == 0x5F)) {
+            i += 1;
+        }
+    }
+    while (i < src.len() && (alpha(src[i]) || digit(src[i]))) {
+        i += 1;
+    }
+    return make(kind, start, i);
+}
+
+// Operator length at `at`: the C++ pair table in the same order (longest first where it
+// matters), else 1 for a single symbol byte, 0 for a byte no token starts with.
+fn operator(src: Slice<u8>, at: usize): usize {
+    if (starts(src, at, "<<=".bytes()) || starts(src, at, ">>=".bytes()) ||
+        starts(src, at, "+%=".bytes()) || starts(src, at, "-%=".bytes()) ||
+        starts(src, at, "*%=".bytes())) {
+        return 3;
+    }
+    if (starts(src, at, "::".bytes()) || starts(src, at, "==".bytes()) ||
+        starts(src, at, "!=".bytes()) || starts(src, at, "<=".bytes()) ||
+        starts(src, at, ">=".bytes()) || starts(src, at, "&&".bytes()) ||
+        starts(src, at, "||".bytes()) || starts(src, at, "<<".bytes()) ||
+        starts(src, at, ">>".bytes()) || starts(src, at, "+%".bytes()) ||
+        starts(src, at, "-%".bytes()) || starts(src, at, "*%".bytes()) ||
+        starts(src, at, "+=".bytes()) || starts(src, at, "-=".bytes()) ||
+        starts(src, at, "*=".bytes()) || starts(src, at, "/=".bytes()) ||
+        starts(src, at, "%=".bytes()) || starts(src, at, "&=".bytes()) ||
+        starts(src, at, "|=".bytes()) || starts(src, at, "^=".bytes()) ||
+        starts(src, at, "??".bytes()) || starts(src, at, "=>".bytes())) {
+        return 2;
+    }
+    if (starts(src, at, "..=".bytes())) {
+        return 3;
+    }
+    if (starts(src, at, "..".bytes())) {
+        return 2;
+    }
+    let symbols = "{}();,:.+-*/%<>=!~&|^?[]@".bytes();
+    var i: usize = 0;
+    while (i < symbols.len()) {
+        if (symbols[i] == src[at]) {
+            return 1;
+        }
+        i += 1;
+    }
+    return 0;
+}
+
+/// The token after trivia from byte `at`; `.end` (empty span at the source end) when none is
+/// left, `.invalid` (span = offending bytes) where the C++ lexer reports an error.
+pub fn next(src: Slice<u8>, at: usize): Token {
+    let start = skip_trivia(src, at);
+    if (start > src.len()) {
+        return make(.invalid, at, src.len());
+    }
+    if (start == src.len()) {
+        return make(.end, start, start);
+    }
+    let c = src[start];
+    if (c == 0x24 && byte(src, start + 1) == 0x22) {
+        let end = interpolated(src, start);
+        if (end == 0) {
+            return make(.invalid, start, src.len());
+        }
+        return make(.text, start, end);
+    }
+    if (starts(src, start, "\"\"\"".bytes())) {
+        let end = raw_text(src, start);
+        if (end == 0) {
+            return make(.invalid, start, src.len());
+        }
+        return make(.text, start, end);
+    }
+    if (c == 0x22) {
+        let end = quoted(src, start, 0x22);
+        if (end == 0) {
+            return make(.invalid, start, src.len());
+        }
+        return make(.text, start, end);
+    }
+    if (c == 0x27 || (c == 0x62 && byte(src, start + 1) == 0x27)) {
+        var open = start;
+        if (c == 0x62) {
+            open += 1;
+        }
+        let end = quoted(src, open, 0x27);
+        if (end == 0) {
+            return make(.invalid, start, src.len());
+        }
+        return make(.char_literal, start, end);
+    }
+    if (alpha(c)) {
+        var i = start;
+        while (i < src.len() && (alpha(src[i]) || digit(src[i]))) {
+            i += 1;
+        }
+        return make(.word, start, i);
+    }
+    if (digit(c)) {
+        return number(src, start);
+    }
+    let length = operator(src, start);
+    if (length == 0) {
+        return make(.invalid, start, start + 1);
+    }
+    return make(.symbol, start, start + length);
+}
