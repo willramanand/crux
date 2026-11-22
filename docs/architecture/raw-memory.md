@@ -805,4 +805,7 @@ defined neighbour.
 - Rest local: shadow renames (parser `depth` x3, checker `resolved`, lsp `params` / `pending` /
   `from`), parser `Self.Name` / `T.Name` branch merge, `std::move(first)`, lex_probe strtol +
   catching main. Rebase onto lane A's IS1 A3 brought one more: E0415 statement message string
-  concat -> `+=`. All C++ files tidy clean on the rebased tip.
+  concat -> `+=`; next rebase (IS1 A4 / C3): E0416 message concat, conformance completion
+  `Candidate` missing-field-initializers + concat. All 107 C++ sources tidy clean on the tip.
+- G3 red on the tip (not tidy, other lanes): ir-sink-equivalence sanitize_address on generic
+  drop glue -> debt row `h2-6c G3`, push blocker.
