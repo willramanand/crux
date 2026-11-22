@@ -5034,6 +5034,30 @@ class LspTests(unittest.TestCase):
         self.assertIn('fn score',hover)
         self.assertEqual(client.stop(),0)
 
+    def test_memory_byte_operation_hovers(self):
+        # c-static-assert-ed4: H2.3b `memory::bitcast` / `transmute` / `bytes_of` / `bytes_of_mut` /
+        # `zeroed` / `read_from` hover their signature + rule (none before: no symbol there).
+        text=('module main;\nimport std::memory;\n\n'
+              'fn main(): i32 {\n    var w: u32 = memory::bitcast<u32>(1.0 as f32);\n'
+              '    var f: f32 = 0.0;\n    unsafe {\n        f = memory::transmute<f32>(w);\n    }\n'
+              '    let z = memory::zeroed<u64>();\n'
+              '    let b = memory::bytes_of(&z);\n'
+              '    let r = memory::read_from<u16>(b, 1);\n'
+              '    let m = memory::bytes_of_mut(&mut w);\n'
+              '    return r as i32;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        value=lambda needle:(self.hover_at(client,main,text,needle) or {}).get('contents',{}).get('value','')
+        self.assertIn('memory::bitcast<U>(v: T): U',value('bitcast<'))
+        self.assertIn('E0830',value('transmute<'))
+        self.assertIn('all-zero',value('zeroed<'))
+        self.assertIn('Slice<u8>',value('bytes_of(&z'))
+        self.assertIn('SliceMut<u8>',value('bytes_of_mut('))
+        self.assertIn('P0006',value('read_from<'))
+        self.assertEqual(client.stop(),0)
+
     def test_static_assert_hover_cut_failing_and_focused_probe(self):
         # c-static-assert-ed4 (ed3 review nits): the snippet cut never splits a UTF-8 scalar; a
         # failing / non-constant assertion hovers its E0835 only (no "holds"); a focused probe

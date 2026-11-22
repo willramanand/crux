@@ -54,6 +54,35 @@ constexpr std::array<BuiltinDoc, 20> builtin_docs = {{
      "safe, using it needs `unsafe`.",
      unsafe_chapter},
 }};
+constexpr std::string_view plain_chapter = "04-structs-methods.md#plain-types-and-byte-operations";
+// H2.3b (spec section 15 Raw memory rules 3 / 4 / 7): `std::memory` byte operations.
+constexpr std::array<BuiltinDoc, 6> byte_operation_docs = {{
+    {"bitcast", "memory::bitcast<U>(v: T): U",
+     "Rereads `v`'s bytes as `U`. Safe: both types Plain (E0832) and the same size (E0831).",
+     plain_chapter},
+    {"transmute", "memory::transmute<U>(v: T): U",
+     "Rereads `v`'s bytes as `U` for any equal-sized types (E0831); needs `unsafe { }` (E0830): "
+     "the bytes must be a valid `U`. Prefer `bitcast` for Plain types.",
+     plain_chapter},
+    {"bytes_of", "memory::bytes_of(v: &T): Slice<u8>",
+     "Views a Plain `v` (E0832) as its bytes; the view borrows `v`.", plain_chapter},
+    {"bytes_of_mut", "memory::bytes_of_mut(v: &mut T): SliceMut<u8>",
+     "Views a Plain `v` (E0832) as mutable bytes; the view borrows `v` mutably.", plain_chapter},
+    {"zeroed", "memory::zeroed<T>(): T", "An all-zero `T`; `T` must be Plain (E0832).",
+     plain_chapter},
+    {"read_from", "memory::read_from<T>(bytes: Slice<u8>, offset: usize): T",
+     "Copies a Plain `T` (E0832) out of `bytes` at any `offset` (unaligned is fine); "
+     "bounds-checked, past the end panics P0006.",
+     plain_chapter},
+}};
+const BuiltinDoc* byte_operation_doc(std::string_view name) {
+    for (const auto& doc : byte_operation_docs) {
+        if (doc.name == name) {
+            return &doc;
+        }
+    }
+    return nullptr;
+}
 const BuiltinDoc* builtin_doc(std::string_view name) {
     for (const auto& doc : builtin_docs) {
         if (doc.name == name) {
@@ -168,6 +197,14 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
     }
     if (at->kind != Token::Word) {
         return std::nullopt;
+    }
+    // H2.3b byte operations, only as `memory::name` (c-static-assert-ed4).
+    if (const auto* colons = previous(at);
+        colons && colons->text == "::" && colons != &tokens.front()) {
+        const auto* module = colons - 1;
+        if (const auto* op = byte_operation_doc(at->text); op && module->text == "memory") {
+            return answer(std::string(op->code), op->doc, op->chapter);
+        }
     }
     const auto* doc = builtin_doc(at->text);
     if (!doc) {
