@@ -243,7 +243,7 @@ Calls:
 - Formatter: no change (token layout); `outer: while (true) {` round-trips (tests/formatter/labels.*).
 - Editors: tree-sitter `_loop_label` on `while_statement` / `for_statement`, optional `label` field on
   `break_statement` / `continue_statement` (node `label`, `@label` in both highlights); conflict
-  `[_loop_label, _field_identifier]` for `{ x:`. VS Code TextMate scopes label + colon. Zed pinned to 083f9e3b
+  `[_loop_label, _field_identifier]` for `{ x:`. VS Code TextMate scopes label + colon. Zed pinned to 6a11636b
   (lead re-pins after merge if rewritten).
 - Tests: test_compiler.py `test_labeled_break_continue` (3-deep nested loops with destructors, drop trace debug +
   release; labeled continue / break results; one reject per E0910-E0913 + E0105), formatter pair, tree-sitter
