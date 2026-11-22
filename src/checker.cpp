@@ -1724,7 +1724,7 @@ class Checker {
                     continue;
                 }
                 if (requirement) {
-                    // D118 names E0405; indexed E0101 until the E04xx block lands (D568, D454).
+                    // D118's code is unindexed: E0101 until the generics block lands (D568, D455).
                     s.fail("E0101",
                            "bounds of '" + param->name + "' give method '" + name +
                                "' more than once; rename one (no qualified calls yet)",
