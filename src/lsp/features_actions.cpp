@@ -669,8 +669,43 @@ Json Server::code_actions(Document& document, const Json& params) {
                 while (at > 0 && unit_text[at - 1] != '\n') {
                     --at;
                 }
-                while (at < unit_text.size() && (unit_text[at] == ' ' || unit_text[at] == '\t')) {
+                const auto blanks = [&] {
+                    while (at < unit_text.size() &&
+                           std::isspace(static_cast<unsigned char>(unit_text[at]))) {
+                        ++at;
+                    }
+                };
+                blanks();
+                // `pub` goes after leading annotations (`@target::os("linux") fn f`), never
+                // before the `@` (c-debt-batch2).
+                // The declaration span starts at its first annotation.
+                while (at < std::min(declaration->end, unit_text.size()) && unit_text[at] == '@') {
                     ++at;
+                    while (at < unit_text.size() &&
+                           (identifier_char(unit_text[at]) || unit_text[at] == ':')) {
+                        ++at;
+                    }
+                    if (at < unit_text.size() && unit_text[at] == '(') {
+                        size_t depth = 0;
+                        for (bool quoted = false; at < unit_text.size(); ++at) {
+                            const char c = unit_text[at];
+                            if (quoted) {
+                                if (c == '\\') {
+                                    ++at;
+                                } else if (c == '"') {
+                                    quoted = false;
+                                }
+                            } else if (c == '"') {
+                                quoted = true;
+                            } else if (c == '(') {
+                                ++depth;
+                            } else if (c == ')' && --depth == 0) {
+                                ++at;
+                                break;
+                            }
+                        }
+                    }
+                    blanks();
                 }
                 action("Make '" + *name + "' public", unit->source->path, unit_text,
                        {{Span{at, at}, "pub "}}, true);

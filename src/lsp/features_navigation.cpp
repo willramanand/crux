@@ -419,13 +419,16 @@ std::optional<std::pair<Span, std::string>> Server::literal_site(Analysis& analy
                     : decode_text(scratch, Token{at->text, {0, at->text.size()}, Token::Text});
             // Long literals are cut (on a UTF-8 boundary, never inside an escape such as
             // `\u{1F600}`) so the hover stays one short line.
+            // Raw `"""` text (D561) has no escapes: a `\` there is one plain byte
+            // (c-debt-batch2).
+            const bool raw = at->text.compare(prefix, 3, "\"\"\"") == 0;
             size_t cut = at->text.size();
             if (cut > 80) {
                 cut = 77;
                 while (cut > 0 && (static_cast<unsigned char>(at->text[cut]) & 0xc0) == 0x80) {
                     --cut;
                 }
-                for (size_t i = 0; i < cut; ++i) {
+                for (size_t i = 0; i < cut && !raw; ++i) {
                     if (at->text[i] != '\\') {
                         continue;
                     }
@@ -443,7 +446,6 @@ std::optional<std::pair<Span, std::string>> Server::literal_site(Analysis& analy
             }
             // Raw `"""` text (D561): its opening run + first line, so a multi-line literal
             // stays one short line too.
-            const bool raw = at->text.compare(prefix, 3, "\"\"\"") == 0;
             if (raw) {
                 const auto run = std::min(at->text.find_first_not_of('"', prefix) - prefix,
                                           (at->text.size() - prefix) / 2);
@@ -1149,8 +1151,19 @@ Json Server::hover(Document& document, const Json& params) {
         const auto& text = analysis->source->text;
         if (found->target == analysis->source->path && found->declaration.end < text.size() &&
             text[found->declaration.end] == '<') {
-            const auto close = text.find('>', found->declaration.end);
-            if (close != std::string::npos && close - found->declaration.end <= 200) {
+            // The `>` matching the list's `<`: a nested bound (`<T: Show<u8>>`) keeps its
+            // own `>` (c-debt-batch2).
+            auto close = std::string::npos;
+            const auto limit = std::min(text.size(), found->declaration.end + 201);
+            for (size_t at = found->declaration.end, depth = 0; at < limit; ++at) {
+                if (text[at] == '<') {
+                    ++depth;
+                } else if (text[at] == '>' && --depth == 0) {
+                    close = at;
+                    break;
+                }
+            }
+            if (close != std::string::npos) {
                 params = text.substr(found->declaration.end, close + 1 - found->declaration.end);
             }
         }

@@ -4415,6 +4415,17 @@ class LspTests(unittest.TestCase):
         client.notify('textDocument/didChange',{'textDocument':{'uri':uri(inner),'version':4},
                                                 'contentChanges':[{'text':made}]})
         self.assertEqual(self.recheck(client,main,text,2),[])
+        # c-debt-batch2 (R3c.6 row): `pub` lands after a leading annotation, not before `@`.
+        # Old: `pub @target::any(..) fn tagged`.
+        tagged_inner=made+('\n@target::arch("x86_64") fn tagged(): i32 {\n'
+                           '    return 3;\n}\n')
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(inner),'version':5},
+                                                'contentChanges':[{'text':tagged_inner}]})
+        tagged=text.replace('b::visible()','b::tagged()')
+        self.assertEqual([d['code'] for d in self.recheck(client,main,tagged,3)],['E0111'])
+        got=self.actions(client,main,tagged)
+        fixed=self.applied(tagged_inner,got["Make 'tagged' public"][0])
+        self.assertIn('\n@target::arch("x86_64") pub fn tagged(): i32 {',fixed)
         self.assertEqual(client.stop(),0)
 
     def test_code_action_return_stub(self):
@@ -4606,6 +4617,15 @@ class LspTests(unittest.TestCase):
                  if kind=='string']
         self.assertEqual(strings,[(3,'"""a "q" \\n"""'),(4,'"""'),(5,'        one'),
                                   (6,'        two'),(7,'        """')])
+        # c-debt-batch2: a raw `\` is a plain byte, so the 77-byte cut does not stop at it.
+        # Old: the `\` at byte 76 read as an escape, so the cut dropped it.
+        long='"""'+'a'*73+'\\'+'b'*20+'"""'
+        other=f'module main;\n\nfn main(): i32 {{\n    let w = {long};\n    return 0;\n}}\n'
+        second=self.write('other.cx',other)
+        client.open(second,other)
+        client.diagnostics(second)
+        got=self.hover_at(client,second,other,'"""a',inside=1)['contents']['value']
+        self.assertIn('"""'+'a'*73+'\\..."""',got)
         self.assertEqual(client.stop(),0)
 
     def test_interpolated_text_hover_and_tokens(self):
@@ -4907,6 +4927,19 @@ class LspTests(unittest.TestCase):
         self.assertEqual(got['range']['start'],position(text,text.index('Item;'),False))
         self.assertIsNone(client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},
             'position':position(text,text.index('Itme {'),False)}))
+        self.assertEqual(client.stop(),0)
+
+    def test_generic_dtor_note_keeps_nested_bound(self):
+        # c-debt-batch2 (c-raw-mem-ed4 row): the owner note's parameter list ends at the `>`
+        # matching its `<`, not at a nested bound's `>`. Old: `Wrap<T: Show<u8>`.
+        text=('module main;\n\ninterface Show { }\nstruct Wrap<T: Show<u8>> { item: T; }\n'
+              'drop fn Wrap(self: &mut Self) { }\n\nfn main(): i32 {\n    return 0;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        client.diagnostics(main)
+        got=(self.hover_at(client,main,text,'Wrap(self') or {}).get('contents',{}).get('value','')
+        self.assertIn('Destructor of generic `Wrap<T: Show<u8>>`',got)
         self.assertEqual(client.stop(),0)
 
     def test_generic_dtor_self_and_alias_call_navigation(self):
