@@ -22,5 +22,8 @@ StorageLayout aligned(StorageLayout natural, std::uint64_t alignment);
 // H3.1b2: a field's `@layout::align(N)` (`record_alignment` of the field's directives) like C
 // `_Alignas` on a member: align = max, size unchanged (the next field follows the value).
 StorageLayout field_aligned(StorageLayout natural, std::uint64_t alignment);
+// H3.1b3 (D701): a `c union` of `members` (each already field_aligned): every member at offset
+// 0, align = max, size = max rounded up to the align (C11 6.7.2.1).
+StorageLayout union_of(const std::vector<StorageLayout>& members);
 
 } // namespace crux::layout

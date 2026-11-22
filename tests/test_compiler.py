@@ -7537,6 +7537,14 @@ fn main():i32{
         ("Cn", "struct Cn"),
         ("Ca", "struct Ca"),
         ("Cm[2]", "struct Cm[2]"),
+        # H3.1b3 (D701): `c union` = the target C union (max size rounded to max align),
+        # struct in union, union in struct, record + member align directives.
+        ("Un", "union Un"),
+        ("Um", "union Um"),
+        ("Uo", "struct Uo"),
+        ("Ua", "union Ua"),
+        ("Ub", "union Ub"),
+        ("Uo[2]", "struct Uo[2]"),
     ]
     # D669: offset_of twins (Crux type, path, C type, C member designator).
     OFFSET_TWINS = [
@@ -7567,6 +7575,11 @@ fn main():i32{
         ("Cn", ".m.c", "struct Cn", "m.c"),
         ("Cn", ".y", "struct Cn", "y"),
         ("Cn", ".z", "struct Cn", "z"),
+        ("Uo", ".m", "struct Uo", "m"),
+        ("Uo", ".m.w", "struct Uo", "m.w"),
+        ("Uo", ".m.p.count", "struct Uo", "m.p.count"),
+        ("Uo", ".z", "struct Uo", "z"),
+        ("Um", ".b", "union Um", "b"),
     ]
     LAYOUT_C = ("struct S{unsigned char a;unsigned long long b;unsigned short c;};"
                 "struct N{unsigned char x;struct S s;unsigned y[3];};"
@@ -7591,7 +7604,12 @@ fn main():i32{
                 "struct Cm{unsigned char a;double b;unsigned short c;unsigned char*p;"
                 "unsigned short arr[3];const long long*q;float f;};"
                 "struct Ca{_Alignas(32) unsigned char a;};"
-                "struct Cn{signed char x;struct Cm m;_Alignas(16) unsigned y;struct Ca z;};")
+                "struct Cn{signed char x;struct Cm m;_Alignas(16) unsigned y;struct Ca z;};"
+                "union Un{unsigned integer;float real;};"
+                "union Um{struct Ch p;unsigned long long w;unsigned char b[3];};"
+                "struct Uo{unsigned char tag;union Um m;unsigned short z;};"
+                "union Ua{_Alignas(32) unsigned char a;_Alignas(16) unsigned short b;};"
+                "union Ub{unsigned char a[5];unsigned short b;};")
     LAYOUT_CRUX = ("module main; import std::memory; struct S{a:u8;b:u64;c:u16;}"
                    "struct N{x:u8;s:S;y:u32[3];} struct P<T>{x:u8;v:T;}"
                    "@layout::align(16) struct Ab{x:u8;} @layout::align(1) struct Aw{a:u8;b:u64;}"
@@ -7606,6 +7624,11 @@ fn main():i32{
                    "pub c struct Cm{a:u8;b:f64;pub c:u16;p:u8*;arr:u16[3];q:const i64*;f:f32;}"
                    "@layout::align(32) c struct Ca{a:u8;}"
                    "c struct Cn{x:i8;m:Cm; @layout::align(16) y:u32;z:Ca;}"
+                   "c union Un{integer:u32;real:f32;}"
+                   "c union Um{p:Ch;w:u64;b:u8[3];}"
+                   "c struct Uo{tag:u8;m:Um;z:u16;}"
+                   "@layout::align(32) c union Ua{a:u8; @layout::align(16) b:u16;}"
+                   "c union Ub{a:u8[5];b:u16;}"
                    "enum E{one{a:u8},two{b:u32,c:u8}}"
                    "fn sz<T>():usize{return memory::size_of<T>();}"
                    "fn al<T>():usize{return memory::align_of<T>();}"
@@ -10500,11 +10523,54 @@ fn main():i32{
                  ('c struct S{v:u8;} drop fn S(self:&mut S){}','E0609','no custom destructor'),
                  ('@layout::packed c struct S{v:u8;}','E0901','(H3.2)'),
                  ('@layout::gpu("std140") c struct S{v:u8;}','E0901','(H3.4)'),
-                 ('c union U{a:u32;b:f32;}','E0901',"'c'")]
+                 ('c enum E{a}','E0901',"'c'")]
         for text,code,needle in rejects:
             with self.subTest(text=text):
                 data=self.reject('module bad; '+text+' fn main(){}',code,
                                  'unsupported' if code=='E0901' else 'error')
+                self.assertEqual(data['diagnostics'][0]['code'],code,data)
+                self.assertIn(needle,data['diagnostics'][0]['message'],data)
+
+    def test_c_union_decls(self):
+        # H3.1b3 (spec section 15 C unions, D701): `c union` decl, every member at offset 0
+        # (bytes pinned against clang in test_layout_queries_vs_clang Un .. Uo), one-member
+        # initializer, member read / write / borrow only in `unsafe` (E0612), by-value copies
+        # keep every byte. Old compilers: E0901 "declaration feature 'c'".
+        program=('module main; c union NumberBits{pub integer:u32; pub real:f32;}'
+                 'c struct Pt{x:u8;y:u32;} c union Mix{p:Pt;w:u64;b:u8[3];}'
+                 'c struct Outer{tag:u8;m:Mix;z:u16;}'
+                 'fn pass(m:Mix):Mix{ return m; }'
+                 'fn main():i32{ var n=NumberBits{real:1.0}; var bits:u32=0;'
+                 ' unsafe{ bits=n.integer; } if(bits!=0x3f800000){return 1;}'
+                 ' unsafe{ n.integer=0x40000000; } var r:f32=0.0; unsafe{ r=n.real; }'
+                 ' if(r!=2.0){return 2;}'
+                 ' var o=Outer{tag:1,m:Mix{w:0x1122334455667788},z:9}; let c=pass(o.m);'
+                 ' var y:u32=0; var lo:u8=0; unsafe{ y=c.p.y; lo=o.m.b[0]; let q=&mut o.m.w; *q=7; }'
+                 ' if(y!=0x11223344||lo!=0x88||o.z!=9){return 3;}'
+                 ' unsafe{ if(o.m.p.x!=7){return 4;} } return 42; }')
+        for mode in ('debug','release'):
+            with self.subTest(mode=mode):
+                self.native(program,42,mode=mode)
+        u='c union U{a:u32;b:f32;} '
+        rejects=[(u+'fn main(){ let v=U{a:1}; let x=v.a; }','E0612',"member 'a'"),
+                 (u+'fn main(){ var v=U{a:1}; v.b=2.0; }','E0612',"member 'b'"),
+                 (u+'fn main(){ var v=U{a:1}; let p=&v.a; }','E0612',"member 'a'"),
+                 (u+'unsafe fn f(v:U):u32{ return v.a; } fn main(){}','E0612',"member 'a'"),
+                 (u+'fn main(){ let v=U{a:1,b:2.0}; }','E0103','exactly one member, got 2'),
+                 (u+'fn main(){ let v=U{}; }','E0103','exactly one member, got 0'),
+                 ('c union U{} fn main(){}','E0609','at least one member'),
+                 ('c union U{a:bool;} fn main(){}','E0609','has no C layout'),
+                 ('c union U<T>{a:T;} fn main(){}','E0609','cannot be generic'),
+                 ('c union U{a:u8;} drop fn U(self:&mut U){} fn main(){}','E0609',
+                  'c union has no custom destructor'),
+                 ('import std::memory; '+u+'fn main(){ let w=memory::bitcast<u32>(U{a:1}); }',
+                  'E0832','c union'),
+                 (u+'fn main(){ var v=U{a:1}; unsafe{ let p=&mut v.a; let q=&v.b; *p=3; } }',
+                  'E0202','conflicts'),
+                 ('@layout::packed c union U{a:u8;} fn main(){}','E0801','struct, c struct')]
+        for text,code,needle in rejects:
+            with self.subTest(text=text):
+                data=self.reject('module bad; '+text,code,'error')
                 self.assertEqual(data['diagnostics'][0]['code'],code,data)
                 self.assertIn(needle,data['diagnostics'][0]['message'],data)
 

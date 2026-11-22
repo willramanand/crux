@@ -2201,16 +2201,21 @@ class Parser {
                     m.enumerations.push_back(std::move(enumeration));
                     continue;
                 }
-                // H3.1b2 (D-C57): `c struct` = a struct with target C layout; `c union` lands
-                // in H3.1b3 (E0901 below, with `c enum`).
+                // H3.1b2 (D-C57): `c struct` = a struct with target C layout; H3.1b3: `c union`
+                // = the same record with every member at offset 0 (`c enum` stays E0901 below).
                 const bool c_struct =
                     at("c") && pos + 1 < ts.size() && ts[pos + 1].text == "struct";
-                if (c_struct) {
+                const bool c_union = at("c") && pos + 1 < ts.size() && ts[pos + 1].text == "union";
+                if (c_struct || c_union) {
                     take();
                 }
-                if (eat("struct")) {
+                if (c_union) {
+                    take(); // `union` is a plain word outside `c union`
+                }
+                if (c_union || eat("struct")) {
                     Structure structure;
-                    structure.c_layout = c_struct;
+                    structure.c_layout = c_struct || c_union;
+                    structure.c_union = c_union;
                     structure.span.start = f.span.start;
                     const auto structure_name = identifier();
                     structure.name = structure_name.text;
@@ -2218,8 +2223,9 @@ class Parser {
                     structure.module_name = m.name;
                     structure.public_symbol = f.public_symbol;
                     structure.target_conditions = std::move(f.target_conditions);
-                    attach_builtins(structure.annotations,
-                                    c_struct ? annotations::CStruct : annotations::Struct);
+                    attach_builtins(structure.annotations, c_union    ? annotations::CUnion
+                                                           : c_struct ? annotations::CStruct
+                                                                      : annotations::Struct);
                     structure.generics = generic_params();
                     if (at(":")) {
                         // IS1 A2 (D706, D712): the legacy-list code is retired; `:` after a

@@ -31,4 +31,13 @@ StorageLayout field_aligned(StorageLayout natural, std::uint64_t alignment) {
     return natural;
 }
 
+StorageLayout union_of(const std::vector<StorageLayout>& members) {
+    StorageLayout out{0, 1};
+    for (const auto& member : members) {
+        out.size = std::max(out.size, member.size);
+        out.align = std::max(out.align, member.align);
+    }
+    return aligned({out.size, 1}, out.align);
+}
+
 } // namespace crux::layout

@@ -337,6 +337,17 @@ void IrTypes::set_body(IrType named_type, const std::vector<IrType>& fields) {
     node.has_body = true;
     node.field_markers = field_markers(fields);
 }
+void IrTypes::set_union(IrType named_type, std::vector<IrType> members) {
+    auto& node = *nodes.at(named_type.text());
+    if (!node.named || !node.has_body) {
+        throw std::logic_error("internal error: IR type mismatch: union members for " +
+                               node.spelling);
+    }
+    node.union_members = std::move(members);
+}
+const std::vector<IrType>* IrTypes::union_members(IrType type) {
+    return type->union_members.empty() ? nullptr : &type->union_members;
+}
 const std::vector<IrType>* IrTypes::fields(IrType type) const {
     if (type->kind != IrTypeNode::Struct || (type->named && !type->has_body)) {
         return nullptr;
@@ -764,6 +775,13 @@ std::string field_count(size_t index) {
 }
 } // namespace
 Addr FunctionBuilder::field(const Addr& base, size_t logical, std::optional<size_t> inner) {
+    if (const auto* members = IrTypes::union_members(base.pointee)) {
+        // H3.1b3: a `c union` member starts at the union's address (no GEP).
+        if (logical >= members->size() || inner) {
+            mismatch("union member " + std::to_string(logical), "a c union member", base.pointee);
+        }
+        return {base.ptr, (*members)[logical], base.root};
+    }
     const auto* outer = types.fields(base.pointee);
     if (!outer) {
         mismatch("field", "a struct with a body", base.pointee);

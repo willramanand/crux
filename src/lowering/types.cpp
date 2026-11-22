@@ -54,8 +54,46 @@ std::optional<IrType> ir_shape(IrTypes& types, const Type& t, const NamedShape& 
     }
     return named(t);
 }
+namespace {
+// H3.1b3 (D701): `c union` body (layout.hpp named_body). The integer head carries the alignment
+// (i8 .. i128 align 1 .. 16 on every target.cpp datalayout) and covers every byte with the tail,
+// so a by-value copy (leaves) moves all bytes whichever member was written.
+std::optional<IrType> union_body(IrTypes& types, const Structure& structure,
+                                 const NamedShape& field, std::vector<IrType>* union_members) {
+    std::vector<IrType> members;
+    std::vector<StorageLayout> sizes;
+    members.reserve(structure.fields.size());
+    sizes.reserve(structure.fields.size());
+    for (const auto& member : structure.fields) {
+        auto value = field(member.type);
+        if (!value) {
+            return std::nullopt;
+        }
+        members.push_back(*value);
+        sizes.push_back(layout::field_aligned({types.alloc_size(*value), types.alignment(*value)},
+                                              layout::record_alignment(member.annotations)));
+    }
+    const auto whole =
+        layout::aligned(layout::union_of(sizes), layout::record_alignment(structure.annotations));
+    std::vector<IrType> fields;
+    if (whole.size > 0) {
+        const uint64_t head = std::min<uint64_t>(whole.align, 16);
+        fields.push_back(types.integer(static_cast<unsigned>(head * 8)));
+        if (whole.size > head) {
+            fields.push_back(types.array(whole.size - head, types.i8()));
+        }
+    }
+    if (whole.align > (fields.empty() ? 1 : 16)) {
+        fields.push_back(types.align_marker(whole.align));
+    }
+    if (union_members) {
+        *union_members = std::move(members);
+    }
+    return types.literal(fields, false);
+}
+} // namespace
 std::optional<IrType> named_body(IrTypes& types, const Program& program, std::string_view name,
-                                 const NamedShape& field) {
+                                 const NamedShape& field, std::vector<IrType>* union_members) {
     const std::string key(name);
     auto fields_of = [&](const auto& list, std::vector<IrType>& out) {
         out.reserve(out.size() + list.size());
@@ -83,6 +121,9 @@ std::optional<IrType> named_body(IrTypes& types, const Program& program, std::st
     }
     if (program.structures) {
         if (auto found = program.structures->find(key); found != program.structures->end()) {
+            if (found->second->c_union) {
+                return union_body(types, *found->second, field, union_members);
+            }
             std::vector<IrType> fields;
             fields.reserve(found->second->fields.size());
             for (const auto& member : found->second->fields) {
@@ -202,12 +243,17 @@ void Backend::define_named(IrType named) {
     } else {
         throw std::logic_error("internal error: IR type mismatch: unknown named type " + spelling);
     }
-    auto body = named_body(types, program, name,
-                           [&](const Type& field) -> std::optional<IrType> { return ir(field); });
+    std::vector<IrType> union_members;
+    auto body = named_body(
+        types, program, name, [&](const Type& field) -> std::optional<IrType> { return ir(field); },
+        &union_members);
     if (!body) {
         throw std::logic_error("internal error: IR type mismatch: no struct or enum " + name);
     }
     module.define_type(named, *body);
+    if (!union_members.empty()) {
+        types.set_union(named, std::move(union_members));
+    }
 }
 namespace {
 Init constant_value(const Constant& c) {

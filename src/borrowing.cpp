@@ -3808,6 +3808,9 @@ class BorrowChecker {
             return {{{local_root(e.symbol), {}}, {}, e.mutable_place, true}};
         case Expr::Member: {
             auto result = place_paths(*e.args[0], state);
+            if (e.union_member) {
+                return result; // H3.1b3: c union members overlap -> the place is the union
+            }
             for (auto& path : result) {
                 path.path.fields.push_back(e.field_indices[0]);
             }

@@ -11,8 +11,8 @@
 
 namespace crux::annotations {
 
-// What a directive attaches to (bit set). `c struct` landed in H3.1b2 (D-C57); `CUnion` rows
-// exist before `c union` lands (H3.1b3), so those directives are refused until then.
+// What a directive attaches to (bit set). `c struct` landed in H3.1b2 (D-C57), `c union` in
+// H3.1b3.
 enum Target : unsigned {
     Declaration = 1U << 0, // any top-level declaration or import (`@target`)
     Struct = 1U << 1,

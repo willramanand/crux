@@ -232,6 +232,14 @@ std::optional<lowering::IrType> laid_out(lowering::IrTypes& types, const Program
 // pointers, sized arrays of those, other `c struct`s. Native bool / char / enums, views, owners,
 // references, results and native structs need a C-facing wrapper (E0609). `T*?` too for now:
 // it is still laid out {flag, pointer} (16 bytes), not the null pointer C expects.
+// H3.1b3: whether `t` names a `c union` (member access unsafe, E0612).
+bool c_union_type(const Program& program, const Type& t) {
+    if (t.form != Type::Named || !program.structures) {
+        return false;
+    }
+    const auto found = program.structures->find(t.name.str());
+    return found != program.structures->end() && found->second->c_union;
+}
 bool c_compatible(const Program& program, const Type& t) {
     switch (t.form) {
     case Type::Pointer:
@@ -345,6 +353,10 @@ bool plain_rule(const Program& program, const Type& t, std::set<std::string>& op
     const auto& structure = *program.structures->find(name)->second;
     if (structure.destructor) {
         return fail([&] { return shown() + " has a destructor"; });
+    }
+    if (structure.c_union) {
+        // H3.1b3: bytes past the written member are undefined (no padding-free proof).
+        return fail([&] { return shown() + " is a c union (members overlap)"; });
     }
     if (!open.insert(name).second) {
         return fail([&] { return shown() + " contains itself by value"; });
@@ -464,6 +476,7 @@ uint64_t offset_path(const Program& program, const Unit& unit, const Type& root,
     std::reverse(path.begin(), path.end());
     Type at = root;
     std::vector<size_t> indices;
+    std::vector<Type> parents; // the record type each path step indexes
     for (const auto& [name, span] : path) {
         const auto found =
             at.form == Type::Named ? program.structures->find(at.name) : program.structures->end();
@@ -489,6 +502,7 @@ uint64_t offset_path(const Program& program, const Unit& unit, const Type& root,
                         "field '" + name + "' is private to module " + structure.module_name, span);
         }
         indices.push_back(static_cast<size_t>(field - fields.begin()));
+        parents.push_back(at);
         at = field->type;
     }
     lowering::IrTypes types;
@@ -501,7 +515,21 @@ uint64_t offset_path(const Program& program, const Unit& unit, const Type& root,
                         "size_of / align_of)",
                     call.span);
     }
-    return lowering::field_offset(types, *laid, indices);
+    if (std::none_of(parents.begin(), parents.end(),
+                     [&](const Type& t) { return c_union_type(program, t); })) {
+        return lowering::field_offset(types, *laid, indices);
+    }
+    // H3.1b3: a `c union` member sits at offset 0; the other steps add their struct offset.
+    uint64_t offset = 0;
+    for (size_t i = 0; i < parents.size(); ++i) {
+        if (c_union_type(program, parents[i])) {
+            continue;
+        }
+        std::set<std::string> step_open;
+        const auto step = laid_out(types, program, parents[i], step_open);
+        offset += lowering::field_offset(types, *step, {indices[i]});
+    }
+    return offset;
 }
 // c5 slice 7 (D484): a const argument of a generic type's instance (`Buf<u8, 4>`) is kept in
 // the instance's args as a Named type spelled by its decimal value (no type name starts with
@@ -2231,9 +2259,24 @@ Measured measure_layout(Program& program, std::set<std::string>& active, const T
         result = finish_record(result);
     } else {
         const auto& structure = *program.structures->at(type.name);
+        StorageLayout natural;
+        if (structure.c_union) {
+            // H3.1b3: every member at offset 0 (src/layout.cpp union_of).
+            std::vector<StorageLayout> members;
+            members.reserve(structure.fields.size());
+            for (const auto& field : structure.fields) {
+                auto [inner, field_depth] =
+                    check(measure_layout(program, active, field.type, source, span));
+                members.push_back(
+                    layout::field_aligned(inner, layout::record_alignment(field.annotations)));
+                depth = std::max(depth, field_depth + 1);
+            }
+            natural = layout::union_of(members);
+        } else {
+            natural = record(structure.fields);
+        }
         // H3.1b: `@layout::align(N)` raises the record (one engine rule, src/layout.cpp).
-        result = layout::aligned(record(structure.fields),
-                                 layout::record_alignment(structure.annotations));
+        result = layout::aligned(natural, layout::record_alignment(structure.annotations));
     }
     check({result, depth});
     active.erase(type.name);
@@ -6177,6 +6220,16 @@ class Checker {
                     expression(e->args[i], f->type);
                 }
             }
+            if (structure.c_union) {
+                // Spec section 15: a `c union` initializer names exactly one member (safe).
+                if (e->args.size() != 1) {
+                    s.fail("E0103",
+                           "c union initializer must name exactly one member, got " +
+                               std::to_string(e->args.size()),
+                           e->span);
+                }
+                break;
+            }
             for (size_t i = 0; i < structure.fields.size(); ++i) {
                 if (!seen.contains(i)) {
                     s.fail("E0103",
@@ -6194,6 +6247,18 @@ class Checker {
             dereference(e->args[0]);
             auto [f, index] = field(e->args[0]->type, e->text, e->span);
             index_member(*e, *f);
+            // H3.1b3 (spec section 15 C unions): a member read / write / borrow is unsafe;
+            // nothing tracks the active member.
+            if (c_union_type(program, e->args[0]->type)) {
+                if (unsafe_depth == 0) {
+                    s.fail("E0612",
+                           "c union member '" + e->text +
+                               "' access requires an `unsafe { }` block (no active member is "
+                               "tracked)",
+                           e->span);
+                }
+                e->union_member = true;
+            }
             e->type = f->type;
             e->field_indices.push_back(index);
             e->is_place = e->args[0]->is_place;
@@ -8307,8 +8372,14 @@ class Phases {
             for (auto& structure : unit->module.structures) {
                 each(*unit->source, structure, [&] {
                     TemplateFields scope(program, structure.generics);
+                    const std::string c_kind = structure.c_union ? "c union" : "c struct";
                     if (structure.c_layout && !structure.generics.empty()) {
-                        unit->source->fail("E0609", "a c struct cannot be generic", structure.span);
+                        unit->source->fail("E0609", "a " + c_kind + " cannot be generic",
+                                           structure.span);
+                    }
+                    if (structure.c_union && structure.fields.empty()) {
+                        unit->source->fail("E0609", "a c union needs at least one member (C)",
+                                           structure.span);
                     }
                     std::set<std::string> fields;
                     for (auto& field : structure.fields) {
@@ -8329,10 +8400,10 @@ class Phases {
                         if (structure.c_layout && !c_compatible(program, field.type)) {
                             unit->source->fail(
                                 "E0609",
-                                "c struct field '" + field.name + "' has type " +
+                                c_kind + " field '" + field.name + "' has type " +
                                     display_type(field.type) +
                                     ", which has no C layout (use fixed-width numbers, raw "
-                                    "pointers, fixed arrays or another c struct)",
+                                    "pointers, fixed arrays or a c struct / c union)",
                                 field.span);
                         }
                     }
@@ -8480,8 +8551,11 @@ class Phases {
                         } else {
                             if (found->second->c_layout) {
                                 unit->source->fail("E0609",
-                                                   "a c struct has no custom destructor (C "
-                                                   "frees it as plain bytes)",
+                                                   std::string(found->second->c_union
+                                                                   ? "a c union"
+                                                                   : "a c struct") +
+                                                       " has no custom destructor (C "
+                                                       "frees it as plain bytes)",
                                                    f.span);
                             }
                             found->second->destructor = &f;
@@ -10630,7 +10704,8 @@ std::string interface_text(const Module& module) {
             << " cleanup=" << structure.type.needs_cleanup()
             << " results=" << structure.type.contains_result()
             << " destructor=" << (structure.destructor != nullptr)
-            << " c=" << structure.c_layout; // H3.1b2: C layout is part of the ABI
+            << " c=" << structure.c_layout // H3.1b2: C layout is part of the ABI
+            << " u=" << structure.c_union;
         // H3.1b (D693, L30): built-in directives change layout, private fields included.
         const auto directives = [&](const std::vector<BuiltinAnnotation>& list) {
             for (const auto& a : list) {

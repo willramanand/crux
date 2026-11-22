@@ -211,6 +211,11 @@ std::shared_ptr<const DebugType> Backend::debug_type(const Type& type) {
         const auto& structure = *program.structures->at(type.name.str());
         debug_types_open.emplace(key, made.get());
         record(*made, structure.fields);
+        if (structure.c_union) {
+            for (auto& member : made->members) {
+                member.offset_bits = 0; // H3.1b3: overlapping members (DWARF union kind: debt)
+            }
+        }
         made->size_bits = layout.size * 8;
         made->align_bits = static_cast<uint32_t>(layout.align * 8);
         debug_types_open.erase(key);

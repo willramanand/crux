@@ -827,6 +827,7 @@ struct Expr {
     const Interface* bound_interface = nullptr;
     std::optional<size_t> borrow_source;
     bool is_place = false, mutable_place = false;
+    bool union_member = false; // H3.1b3: Member of a `c union` (a borrow takes the whole union)
     bool terminates = false;
     bool statement_match = false;
     // Binary `+` built from `$"..."` (string-format.md F0): folded or refused per D600 / D607.
@@ -1039,6 +1040,9 @@ struct Structure {
     // H3.1b2 (D-C57): `c struct`: target C layout (natural C = native order + natural
     // alignment until packed / bits land), C-compatible fields only, no destructor (E0609).
     bool c_layout = false;
+    // H3.1b3 (D701): `c union` (c_layout too): every member at offset 0, size = max rounded to
+    // max align, member access unsafe (E0612), an initializer names exactly one member.
+    bool c_union = false;
 };
 struct Variant {
     std::string name;
