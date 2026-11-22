@@ -173,6 +173,13 @@ E0111, private methods via D569).
   parse ERROR in Zed. Alt: keep both until A4 migrates fixtures.
 - D-C105 (C2 default): a conformance list stays on its head line (no width wrap: `struct S impl A, B, .. {`),
   like a generic parameter list; both formatters agree. Alt: wrap long lists one per line.
+- D711 (A2 default): E0411 gone -> temporary gates: statement / `fn T.I<A>.m` / `unsafe Share` = E0901 (A3 / A6 /
+  atomics); `fn m::T.f` = pre-IS1 E0003 "define functions inside their module" (D707; fixes A1's E0411 there).
+- D712 (A2 default): legacy `struct T: I` -> E0003 "write `struct T impl I`" (syntax error, `:` = c enum repr only).
+- D713 (A2 default): syntax case `legacy_conformance_list_rejected` keeps its id (capabilities list), now the new form
+  `struct Player impl Scored` -> run_success exit 7; renamed at A4 with the other cases.
+- D714 (A2 default): `conformance_methods` key = (Interface*, target key, resolved interface args as display text,
+  requirement name) -> (Function*, conformance module). One error per conformance (first failing requirement).
 
 ## Implementation notes
 
@@ -234,3 +241,25 @@ E0111, private methods via D569).
   (non-reserved word, not after `inline`), dotted `type`; writer.cx `conformance_head`.
 - Tests: tests/formatter/interfaces.* (every form, golden = idempotent via `stable`), fmt-cx snippet
   `is1-conformance` (layout roles + render bytes equal C++). Parse path only (checker E0411 until A2).
+### A2 (branch `is1-a2-checker`)
+- First commit: is1-a1 SHOULD + nit: `conformance_statement_start` = linear lookahead `Word {:: Word} [<..>] impl`,
+  shared by the statement branch and recovery -> `c fn` keeps E0901, `Vec<i32> impl I;` / `m::T impl I;` resync.
+- Checker (checker.cpp): `resolve_interface` (lifted from check_implementations), `conformance_target` (lifted
+  implementation_target), `signature_matches` (lifted compare + borrow `from`), member `declared` (E0418 map shared by
+  impls + lists per unit). `check_conformances(Unit&)` right after check_implementations at the seam (before
+  `instance_bounds_ready`): per-unit owner -> methods index; phase 1 lists (unsafe marker D703, interface, target,
+  E0418, `program.conformances`); phase 2 `type T.Name` / `type T.I<A>.Name` (short form -> the one conformance whose
+  interface declares Name, else E0413 / E0416); phase 3 per requirement: E0412 (related span = requirement), E0413,
+  E0416 (another conformance of T requires the same name), E0417, then `Program::conformance_methods` (D714).
+- `Self` in every `fn T.m`: adopt_owner_generics also rewrites non-generic local owners; `Self.Name` -> the owner's
+  short-form `type T.Name` (thread-local `SelfAssociated` scope; ambiguous / unknown stay `Self.Name` -> E0100).
+- LSP: forget_root_checking drops conformances / associated_types / conformance_methods naming a root interface or
+  root target, or made by the root module (debt :555). interface_text gains `conform` (interface + target WITH args,
+  unsafe, stmt) and `assoc` lines; prefix `crux-deep-4`.
+- E0411 retired (D706): manual ch13 section + index row gone, .inc regenerated; legacy `struct T: I` -> E0003 (D712);
+  temporary gates -> E0901 / E0003 (D711); syntax case re-pinned (D713).
+- Tests: `test_interface_is1_list_conformance_runs` (Self / Self.Name, enum list, `Holder<T: Score> impl Score`, bound
+  via list, one method / two interfaces; native O0 + O2), `test_interface_is1_list_conformance_rules` (E0412-E0418 +
+  unsafe marker + related span), `test_interface_is1_later_words_keep_e0901`; `test_generic_self_in_bodies`
+  non-generic owner -> accept; lsp-incremental "list removed" -> E0414; `CRUX_INTERNAL_RECHECK_INSTANCES=1` is1 +
+  generic tests pass. New accepts fail on the A1 binary.
