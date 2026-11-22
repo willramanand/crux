@@ -5785,6 +5785,27 @@ class LspTests(unittest.TestCase):
         self.assertNotIn('E0412',[d.get('code') for d in self.recheck(client,main,fixed,2)])
         self.assertEqual(client.stop(),0)
 
+    def test_is1_missing_requirement_stub_skips_compound_statement_targets(self):
+        # c-debt-batch7 (is1-c4b nit): the statement stub's owner was the target text verbatim,
+        # so `[4]u8 impl Hash;` (parser recovers to a `u8` statement after E0003) offered
+        # `fn u8.hash`. Only a plain or `::` path target that starts its line gets a stub.
+        for target,stub in (('[4]u8',None),('?u8',None),('&u8',None),('Holder<u8>',None),
+                            ('u32','Add `fn u32.hash` stub')):
+            with self.subTest(target=target):
+                text=('module main;\n\n'
+                      'struct Holder<T> { v: T; }\n'
+                      'interface Hash { fn hash(self: &Self): u64; }\n'
+                      +target+' impl Hash;\n'
+                      'fn main(): i32 { return 0; }\n')
+                main=self.write('main.cx',text)
+                client=self.client()
+                client.open(main,text)
+                codes=[d.get('code') for d in errors(client.diagnostics(main))]
+                got=self.actions(client,main,text)
+                stubs=[t for t in got if t.startswith('Add `fn ') and t.endswith(' stub')]
+                self.assertEqual(stubs,[stub] if stub else [],codes)
+                self.assertEqual(client.stop(),0)
+
     def test_is1_c3_review_type_args_in_conformance_lists(self):
         # is1-c3 review: `T` in `struct Wrap<T> impl Into<T>` hovers / goes to Wrap's `T` (the
         # interface site covers the path only); the E0412 stub for a requirement named `f`

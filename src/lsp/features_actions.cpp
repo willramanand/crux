@@ -646,12 +646,35 @@ Json Server::code_actions(Document& document, const Json& params) {
             } else {
                 // c-debt-batch6: a statement's message (`u32 impl Hash is missing method 'h'`)
                 // names no `fn` hint; the owner is the statement's target as spelled.
+                // c-debt-batch7: only a plain or `a::B` path target has a `fn Owner.m` form;
+                // a compound (`[4]u8`, `&T`) or generic instance (`Holder<u8>`) target gets no
+                // stub, and blanks in a path spelling are dropped. Code before the target on
+                // its line means the parser recovered (`[4]u8 impl Hash;` -> E0003 + a `u8`
+                // statement): no stub for the recovered tail either.
                 for (const auto& c : root->module.conformances) {
                     if (c.statement && c.span.start <= span.start && span.start < c.span.end &&
                         c.target_span.start < c.target_span.end &&
                         c.target_span.end <= text.size()) {
-                        owner = text.substr(c.target_span.start,
-                                            c.target_span.end - c.target_span.start);
+                        owner.clear();
+                        auto line_start = c.target_span.start;
+                        while (line_start > 0 &&
+                               (text[line_start - 1] == ' ' || text[line_start - 1] == '\t')) {
+                            --line_start;
+                        }
+                        if ((line_start > 0 && text[line_start - 1] != '\n') ||
+                            c.target.form != Type::Named ||
+                            (c.target.args && !c.target.args->empty())) {
+                            continue;
+                        }
+                        for (const char ch : std::string_view(text).substr(
+                                 c.target_span.start, c.target_span.end - c.target_span.start)) {
+                            if (identifier_char(ch) || ch == ':') {
+                                owner += ch;
+                            } else if (!std::isspace(static_cast<unsigned char>(ch))) {
+                                owner.clear();
+                                break;
+                            }
+                        }
                     }
                 }
                 if (owner.empty()) {
