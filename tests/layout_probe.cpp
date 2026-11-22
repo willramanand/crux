@@ -34,6 +34,18 @@ int main() {
                     t.literal({t.i32(), t.literal({a}, false), t.literal({b}, false)}, true));
             }
         }
+        // R4c c5: generic struct / enum instances lower to these literals (lowering/types.cpp
+        // define_named; test_generic_types pins the IR): Pair<u8, u64>, Pair<u64, u8>,
+        // Opt<u8> (tag + one record per variant), Opt<Pair<u8, u64>>, Pair<Opt<u8>, u32>.
+        const auto pair_u8_u64 = t.literal({t.i8(), t.i64()}, false);
+        const auto opt_u8 =
+            t.literal({t.i32(), t.literal({t.i8()}, false), t.literal({}, false)}, true);
+        corpus.push_back(pair_u8_u64);
+        corpus.push_back(t.literal({t.i64(), t.i8()}, false));
+        corpus.push_back(opt_u8);
+        corpus.push_back(
+            t.literal({t.i32(), t.literal({pair_u8_u64}, false), t.literal({}, false)}, true));
+        corpus.push_back(t.literal({opt_u8, t.i32()}, false));
         corpus.push_back(t.literal({}, false));
         corpus.push_back(t.literal({t.i8(), t.literal({}, false), t.i64()}, false));
         corpus.push_back(t.array(0, t.i64()));

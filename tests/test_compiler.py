@@ -4963,11 +4963,10 @@ fn main():i32{
         # R4c c1 (D114): generic declarations and type arguments parse; the checker refuses each
         # use with E0901 (never a crash) until generics are checked. c3 slice 1 checks free generic
         # fns (test_generic_fn_checked_once); const params, impl methods with type params stay E0901 (D468).
+        # c5 slice 1 checks generic structs / enums (test_generic_types); args on a non-generic type stay E0901.
         refused = [
             "fn id<const N: usize>(x: i32): i32 { return x; } fn main() {}",
             "interface I { fn get(self: &Self): i32; } struct S { a: i32; } impl I for S { fn get<T>(self: &S): i32 { return self.a; } } fn main() {}",
-            "struct Pair<A, B> { a: A; b: B; } fn main() {}",
-            "enum Maybe<T> { Some { v: T }, None } fn main() {}",
             "type Bytes<const N: usize> = u8[N]; fn main() {}",
             "struct Box { x: i32; } fn f(b: &Map<u8, Box>) {} fn main() {}",
             "fn f(m: Mat<3, -4>) {} fn main() {}",
@@ -5272,6 +5271,138 @@ fn main():i32{
         build()
         self.assertEqual(subprocess.run([str(executable)]).returncode, 1)
         dep.write_text(dep.read_text().replace("return a; } return b;", "return b; } return a;"))
+        counters = build()
+        self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (2, 0))
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 2)
+
+    def test_generic_types(self):
+        # R4c c5 slice 1 (D471-D473): generic structs / enums check once with opaque fields;
+        # each `Pair<u8, u64>` is its own nominal instance (fields re-resolved with the args):
+        # literals with args or an expected instance, variant paths with args, contextual
+        # variants, match on payloads, nested instances, generic fns over instances (inferred
+        # through `&Pair<T, u8>`, instances made per substituted args), O0 + O2.
+        text = ("module tests::gtypes;\n"
+                "struct Pair<A, B> { a: A; b: B; }\n"
+                "enum Opt<T> { some { v: T }, none }\n"
+                "struct Wrap<T> { inner: Opt<T>; n: u32; }\n"
+                "fn get(o: Opt<u8>): i32 { match (o) { .some { v } => { return v as i32; } .none => { return 0; } } }\n"
+                "fn second<T>(p: &Pair<T, u8>): u8 { return p.b; }\n"
+                "fn wrap<T>(x: T): Opt<T> { return .some { v: move x }; }\n"
+                "fn unwrap_or<T>(o: Opt<T>, d: T): T { match (move o) { .some { v } => { return move v; } .none => { return move d; } } }\n"
+                "fn main(): i32 {\n"
+                " let p = Pair<u8, u64> { a: 3, b: 40 };\n"
+                " let q: Pair<i32, bool> = { a: 5, b: true };\n"
+                " let r: Pair<i32, bool> = Pair { a: 1, b: false };\n"
+                " let o = Opt<u8>.some { v: 7 };\n"
+                " let n: Opt<u8> = Opt.none;\n"
+                " let w = Wrap<u8> { inner: Opt<u8>.some { v: 2 }, n: 1 };\n"
+                " let nested = Pair<Opt<u8>, u32> { a: .some { v: 9 }, b: 10 };\n"
+                " let s = Pair<i32, u8> { a: 0, b: 6 };\n"
+                " if (!q.b) { return 1; }\n if (r.b) { return 2; }\n"
+                " let g = unwrap_or(wrap(4), 0) + (second(&s) as i32);\n"
+                " return (p.a as i32) + (p.b as i32) + q.a + r.a + get(o) + get(n) + get(w.inner)"
+                " + (w.n as i32) + get(nested.a) + (nested.b as i32) + g;\n}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(text, exit_code=88, mode=mode)
+        # Lowered instance types are the literals tests/layout_probe.cpp pins to clang.
+        source = self.fixture(text)
+        executable = source.parent / "ir.exe"
+        ir = self.invoke("build", source, "-o", executable, "--emit-llvm", "--format", "json")
+        self.assertEqual(ir.returncode, 0, ir.stderr)
+        slots = [path.parent for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                 if json.loads(path.read_text())["output"] == str(executable)]
+        text_ir = "".join(p.read_text() for slot in slots for p in (slot / "ir").glob("*.ll"))
+        self.assertIn("%crux_user_tests.gtypes.Pair<u8, u64> = type {i8, i64}\n", text_ir)
+        self.assertIn("%crux_user_tests.gtypes.Pair<tests.gtypes.Opt<u8>, u32> = type "
+                      "{%crux_user_tests.gtypes.Opt<u8>, i32}\n", text_ir)
+        self.assertIn("%crux_user_tests.gtypes.Opt<u8> = type { i32, {i8}, {} }\n", text_ir)
+        # An instance's fn clone uses the instance made for its substituted args.
+        self.assertIn("getelementptr %crux_user_tests.gtypes.Pair<i32, u8>, ptr %v0, i32 0, i32 1", text_ir)
+
+    def test_generic_types_cleanup(self):
+        # c5 (D471): instances get copy / cleanup traits per arguments: `Pair<own Item, own Item>`
+        # and `Opt<own Item>` drop their payloads once, in order (drop glue per instance), and
+        # a generic fn moving an `Opt<T>` instance frees what it consumed; O0 + O2.
+        body = ("struct Item{value:i32;} struct Pair<A,B>{a:A;b:B;} enum Opt<T>{some{v:T},none}"
+                "fn take<T>(o:Opt<T>,d:T):T{match(move o){.some{v}=>{return move v;}.none=>{return move d;}}}"
+                "fn main():i32{let p=Pair<own Item, own Item>{a:new Item{value:1},b:new Item{value:2}};"
+                "let o=Opt<own Item>.some{v:new Item{value:30}};"
+                "let n:Opt<own Item>=Opt.none;"
+                "let x=take(move o,new Item{value:3});let y=take(move n,new Item{value:6});"
+                "return p.a.value+p.b.value+x.value+y.value+3;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.resources(body, frees=[4, 5, 3, 2, 1], mode=mode)
+
+    def test_generic_types_rejected(self):
+        # c5 slice 1: one rejection per rule (arity, bare template, uninferable variant, copy
+        # trait per instance, field type per instance); bounds / const params on types wait.
+        prelude = "module tests::gbad; struct Pair<A, B> { a: A; b: B; } enum Opt<T> { some { v: T }, none } struct Item { v: i32; }\n"
+        cases = {
+            "arity": ("fn main() { let p = Pair<u8> { a: 1, b: 2 }; }", "E0102"),
+            "bare type": ("fn f(p: Pair) {} fn main() {}", "E0102"),
+            "bare variant": ("fn main() { let o = Opt.none; }", "E0102"),
+            "field type": ("fn main() { let p = Pair<u8, bool> { a: 1, b: 2 }; }", "E0102"),
+            "instance not copy": ("fn main() { let p = Pair<own Item, u8> { a: new Item { v: 1 }, b: 2 }; let q = p; let r = p; }", "E0205"),
+            "borrowed arg": ("fn main() { let x = 1; let p = Pair<&i32, u8> { a: &x, b: 2 }; }", "E0204"),
+        }
+        for name, (body, code) in cases.items():
+            with self.subTest(case=name):
+                self.reject(prelude + body, code)
+        for body in ("struct S<T: Copy> { a: T; } fn main() {}",
+                     "struct S<const N: usize> { a: u8; } fn main() {}",
+                     "struct Box { a: u8; } fn main() { let b = new Box<u8> { a: 1 }; }"):
+            with self.subTest(body=body):
+                self.reject("module tests::gbad;\n" + body, "E0901", "unsupported")
+
+    def test_generic_types_first_made_in_body(self):
+        # c5 fix: self-referential instances (`own L<T>?`, a tree enum) first made inside a body,
+        # after the traits fixpoint, build and run at O0 + O2 (their layout waits for the whole
+        # group; the old path looked an unlaid-out instance up and died with E9000).
+        text = ("module tests::gbody;\n"
+                "struct L<T> { v: T; next: own L<T>?; }\n"
+                "enum Tree<T> { leaf, node { v: T, left: own Tree<T>?, right: own Tree<T>? } }\n"
+                "fn main(): i32 {\n"
+                " let l = L<u8> { v: 3, next: new L<u8> { v: 4, next: null } };\n"
+                " let t = Tree<u8>.node { v: 9, left: null, right: null };\n"
+                " var n = 0;\n"
+                " match (move t) { .leaf => { n = 1; } .node { v } => { n = v as i32; } }\n"
+                " return (l.v as i32) + n;\n}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(text, exit_code=12, mode=mode)
+
+    def test_generic_types_body_made_refusals(self):
+        # c5 fix: instances made in a body get the same diagnostics as the layouts pass: a by-value
+        # cycle is E0102 (not an internal error), polymorphic recursion ends in E0002 (a doubling
+        # argument at the instance name budget, a linear one at the type nesting limit) and does
+        # not hang, and a later use of the failed instance stays silent (D201).
+        prelude = "module tests::gbodybad;\nstruct Pair<A, B> { a: A; b: B; }\nstruct Box<A> { a: A; }\n"
+        self.reject(prelude + "struct S<T> { v: T; inner: S<T>; }\n"
+                    "fn main(): i32 { let s: S<u8>? = null; let t: S<u8>? = null; return 0; }", "E0102")
+        for name, field in (("doubling", "Pair<T, T>"), ("linear", "Box<T>")):
+            with self.subTest(growth=name):
+                data = self.reject(prelude + "struct S<T> { v: T; next: own S<" + field + ">?; }\n"
+                                   "fn main(): i32 { let s = S<u8> { v: 1, next: null }; return 0; }", "E0002")
+                self.assertEqual([d["code"] for d in data["diagnostics"]].count("E9000"), 0, data)
+
+    def test_generic_type_cache(self):
+        # c5 (D471): an instance's layout comes from its template's module: editing the
+        # template's field order in the provider rebuilds the user's CGU (interface text
+        # carries the template), and the program sees the new layout.
+        source = self.module_fixture({
+            "main.cx": "module app; import dep; fn main(): i32 { let p = dep::Pair<u8, i32> { a: 1, b: 2 }; return dep::pick(&p); }",
+            "dep.cx": "module dep; pub struct Pair<A, B> { pub a: A; pub b: B; }"
+                      " pub fn pick(p: &Pair<u8, i32>): i32 { return p.a as i32; }"})
+        dep = source.parent / "dep.cx"; executable = source.parent / "gen.exe"; timing = source.parent / "t.json"
+        def build():
+            result = self.invoke("build", source, "-o", executable, "--timings", timing, "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(timing.read_text())["counters"]
+        build()
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 1)
+        dep.write_text(dep.read_text().replace("pub a: A; pub b: B;", "pub b: B; pub a: A;").replace("p.a as i32", "p.b"))
         counters = build()
         self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (2, 0))
         self.assertEqual(subprocess.run([str(executable)]).returncode, 2)
