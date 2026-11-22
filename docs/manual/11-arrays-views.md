@@ -140,6 +140,49 @@ fn main(): i32 {
 }
 ```
 
+## Embedding files
+
+`@build::embed("path")` puts a file's bytes into the program at compile time as a static, read-only
+`Slice<u8>` (no allocation, no file read at run time; Zig `@embedFile`, Rust `include_bytes!`, C23
+`#embed`). `@build::embed_text("path")` gives a `StringView` instead and fails the build when the file is
+not valid UTF-8 (`E0844`). The path is relative to the source file.
+
+```crux file=greeting.txt
+hello
+```
+
+```crux run expect-exit=6 file=main.cx
+module arrays::embedded;
+
+fn main(): i32 {
+    let bytes = @build::embed("greeting.txt");
+    let text = @build::embed_text("greeting.txt");
+    if (bytes[0] != b'h') {
+        return 1;
+    }
+    return text.byte_len() as i32;
+}
+```
+
+Build inputs are trusted only inside the package, so the path must stay in it: no absolute path, `/`
+separators only, no device names (`NUL`, `COM1`) or `:` streams, and the file it resolves to, after every `..`,
+symlink or junction, must lie inside the package root (`E0840`). A file in `src/` can embed
+`"../assets/logo.png"` from the package root; `"../../secret.txt"` past the root is refused. A missing file or a directory is
+`E0841`; a file over 4 GiB - 1 bytes is `E0842`. Editing an embedded file rebuilds what uses it, like editing
+source.
+
+```crux expect-error=E0840
+module arrays::escape;
+
+fn main(): i32 {
+    let secret = @build::embed("../../secret.txt");
+    return secret.len() as i32;
+}
+```
+
+Not yet: `align = N` (aligned GPU / SIMD data, L4 slice 2), and returning an embed from a function
+without a borrowed parameter (`E0204`: a signature cannot name the static lifetime yet).
+
 Not yet: `get_two_mut(i, j)` and `split_at_mut(mid)` (two live `&mut` into one array; they need
 `ref struct`, ROADMAP GE.1 slice 2). Growable arrays and owned buffers (std collections, ROADMAP R5),
 range `for` loops over views (spec open question; use the C `for` above), and text views (ROADMAP R2).

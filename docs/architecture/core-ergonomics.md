@@ -184,3 +184,44 @@ Calls:
   failure -> PKG0010 and exit 1.
 - **D-C230:** `crux test FILTER` = substring of `module::name` (module spelled with `::`, package prefix
   stripped); no glob / regex yet.
+
+### L4 (`l4-embed`, slice 1: embed + embed_text; `align = N` = slice 2)
+
+- Parser (`Parser::embedding`): `@build::embed("p")` / `@build::embed_text("p")` in expression position (D-C217)
+  -> `Expr::Integer` with `Literal::Bytes` / `Literal::Text`, `embed_pending`, `text` = written path; one string
+  literal only (E0802), unknown `@build::x` E0801, `, align = N` E0901 (slice 2). Sites go to `Module::embeds`
+  (node + first byte): parser recovery and `select_target` drop the sites of nodes they free. In declaration
+  position the table rows (`Expression` target, `EmbedPath` argument, listed by `capabilities`) give E0801.
+- Loader (`Loader::embed_file`, src/modules.cpp; trust boundary): lexical refusals first (empty, control char,
+  `\`, `:`, leading `/`, empty component, trailing `.` / space, Windows device names incl.
+  `COM¹` / `CONIN$`; `..` is allowed) -> E0840; then `canonical(source dir / path)` (`..`, symlinks, junctions,
+  reparse points resolved; a missing target is checked with `weakly_canonical` first, so an escape is E0840 not
+  E0841) must lie inside canonical `embed_root` (package root in a project build, module root single-file,
+  std root for std) -> E0840; regular file -> E0841; `read_bounded(embed_size_limit())` -> E0842; text: UTF-8
+  -> E0844. Records the canonical-path and regular-file probes and `Unit::embedded` {canonical path, bytes}.
+- Checker: `Bytes` -> `Slice<u8>`; pending literal outside a load -> E0841. Borrowing: a shared loan on the
+  static-text root (like `text.bytes()` of a literal). Lowering: `text_view` (same `{ptr, len}` constant).
+- Cache: unit CGU key adds `embeds=N` + (path, BLAKE3 of bytes) per file only when the unit embeds (other keys
+  unchanged); the input manifest lists the embedded bytes the build used (no re-read, so no race between build
+  and record). LSP root recheck refuses when the root embeds (full load reads + checks the files).
+- Tests: tests/test_embed.py (ctest `embed`, fast): accepts (bytes, text, nested dir, imported module, empty,
+  in-package symlink, in-package `..` such as `../data/x` from a subdirectory), one refusal per guard asserting
+  its own message (all 18 fail with the guards muted, RED run in this step), `..` escape (existing and missing
+  target), junction escape (Windows), symlink escape (skips with reason when symlinks are not permitted),
+  inactive `@target` declaration never reads, edit rebuilds (no-op miss + 0 CGUs reused), same-size edit with
+  mtime restored rebuilds, unchanged build is a no-op. Project mode (`crux run`, takes the `crux` binary):
+  `../assets/x` from `src/` accepted, edit rebuilds, `..` past the package root refused; a path dependency is
+  bound to its own root (`..` or a symlink into the root package refused E0840). Manual: 11-arrays-views.md
+  "Embedding files" (run + E0840 doctests), E0840-E0844 rows.
+- Not done (docs/hardening-debt.md L4 rows): `align = N` (slice 2), returning an embed from a fn without a
+  borrowed parameter (E0204: no static lifetime in signatures), TOCTOU between canonical check and read, hard
+  links, bytes held twice in memory, tree-sitter expression rule (slice 2; Zed re-pin = lead).
+
+Calls:
+
+- **D-C231:** embed bound = 4 GiB - 1 bytes (representation: one in-memory constant), no lower policy cap
+  (no-arbitrary-limits); `CRUX_INTERNAL_EMBED_LIMIT` lowers it for tests and joins the no-op context. Paths:
+  `..` allowed (the standard `crux.toml` + `src/` layout embeds `../assets/x`; the canonical package-root check
+  catches every escape, a lexical ban would only narrow the bound to the source directory), `/` only, `:` and
+  Windows device names refused on every host (a package means the same everywhere); in-package symlinks allowed.
+  Fix round 1 revised the first cut (`..` refused anywhere).
