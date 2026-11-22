@@ -14,8 +14,12 @@ Adversarial refusals (tests/borrow_shapes.py budget_cases at the default budget)
 at refusal, CPU seconds (user + kernel, minimum over --repeat). D87: every refusal <= 10 s Debug CPU. CPU is
 only meaningful on a quiet host (memory `shared-bench-host`: check Windows CPU first, compare paired runs).
 
---floor / --per-byte only change the printed budget columns (the compiler's constants live in
-src/borrowing.cpp `borrow_work_floor` / `borrow_work_per_byte`).
+Large adversarial bodies (--large, byte sizes): live borrowers scaled to each size, so the refusal works through
+the whole per-byte budget (D449: the ceiling bounds it). Same columns as the refusals.
+
+--floor / --per-byte only change the printed budget columns; they default to the compiler's constants, read from
+src/borrowing.cpp `borrow_work_floor` / `borrow_work_per_byte` (D449 `borrow_work_ceiling` caps the column).
+Legit rows that errored are counted at the end and make the exit code 1.
 """
 
 from __future__ import annotations
@@ -39,6 +43,16 @@ from borrow_bench import cpu_seconds  # noqa: E402
 
 TIMEOUT_S = 1800
 D87_CPU_S = 10.0
+
+
+def compiler_constant(name):
+    """-> the integer value of `constexpr uint64_t <name> = <v>;` in src/borrowing.cpp (fails loudly)."""
+    import re
+    text = (ROOT / "src" / "borrowing.cpp").read_text(encoding="utf-8")
+    match = re.search(r"constexpr uint64_t " + name + r" = ([0-9']+);", text)
+    if not match:
+        raise SystemExit(f"borrow_calibrate: {name} not found in src/borrowing.cpp")
+    return int(match.group(1).replace("'", ""))
 
 
 def clean_env(log=None):
@@ -121,9 +135,21 @@ def legit_corpus(cruxc, work, gens, mixes):
     return rows
 
 
-def refusals(cruxc, work, repeat):
+def large_cases(sizes):
+    """-> {name: (function, text)}: live borrowers grown until its body reaches each byte size."""
+    cases = {}
+    for size in sizes:
+        n = 100
+        while len(borrow_shapes.live_borrowers(n)) < size:
+            n = n * 5 // 4
+        cases[f"live borrowers {size} B"] = ("g", borrow_shapes.live_borrowers(n))
+    return cases
+
+
+def refusals(cruxc, work, repeat, cases=None):
     rows = []
-    for name, (function, text) in borrow_shapes.budget_cases().items():
+    cases = borrow_shapes.budget_cases() if cases is None else cases
+    for name, (function, text) in cases.items():
         folder = work / "refuse" / name.replace(" ", "_")
         folder.mkdir(parents=True, exist_ok=True)
         source = folder / "main.cx"
@@ -142,7 +168,7 @@ def refusals(cruxc, work, repeat):
     return rows
 
 
-def report(legit, refused, floor, per_byte):
+def report(legit, refused, floor, per_byte, ceiling):
     out = ["| legit | bytes | units | u/B | bodies | max body units | F / max body | budget(file) / units |",
            "|---|---|---|---|---|---|---|---|"]
     worst = 0.0
@@ -152,19 +178,19 @@ def report(legit, refused, floor, per_byte):
             continue
         ub = row["units"] / row["bytes"]
         worst = max(worst, ub)
-        budget = max(floor, per_byte * row["bytes"])
+        budget = min(ceiling, max(floor, per_byte * row["bytes"]))
         out.append(f"| {row['name']} | {row['bytes']} | {row['units']} | {ub:.3f} | {row['bodies']} | "
                    f"{row['max_body']} ({row['max_body_fn']}) | {floor / max(1, row['max_body']):.1f} | "
                    f"{budget / max(1, row['units']):.2f} |")
     out.append("")
     out.append(f"max legit u/B {worst:.3f} -> D52 k = 16 x {worst:.3f} = {16 * worst:.2f} "
-               f"(ceil {math.ceil(16 * worst)}); printed with F = {floor}, k = {per_byte}")
+               f"(ceil {math.ceil(16 * worst)}); printed with F = {floor}, k = {per_byte}, ceiling = {ceiling}")
     if refused:
-        out += ["", "| refusal | bytes | verdict | units | k x bytes | CPU s (D87 <= 10) |", "|---|---|---|---|---|---|"]
+        out += ["", "| refusal | bytes | verdict | units | budget | CPU s (D87 <= 10) |", "|---|---|---|---|---|---|"]
         for row in refused:
             flag = "" if row["cpu"] <= D87_CPU_S else " OVER"
             out.append(f"| {row['name']} | {row['bytes']} | {row['verdict']} | {row['units']} | "
-                       f"{per_byte * row['bytes']} | {row['cpu']:.2f}{flag} |")
+                       f"{min(ceiling, max(floor, per_byte * row['bytes']))} | {row['cpu']:.2f}{flag} |")
     return "\n".join(out)
 
 
@@ -176,19 +202,29 @@ def main(argv=None):
     ap.add_argument("--mix", default="100000,1000000", help="lowering_mix byte sizes ('' = none)")
     ap.add_argument("--no-refusals", action="store_true")
     ap.add_argument("--repeat", type=int, default=1, help="refusal runs; CPU = the minimum")
-    ap.add_argument("--floor", type=int, default=5_200_000, help="F for the printed budget columns")
-    ap.add_argument("--per-byte", type=int, default=7, help="k for the printed budget columns")
+    ap.add_argument("--floor", type=int, default=None, help="F for the printed budget columns (default: compiler)")
+    ap.add_argument("--per-byte", type=int, default=None, help="k for the printed budget columns (default: compiler)")
+    ap.add_argument("--large", default="", help="large adversarial body byte sizes, comma-separated ('' = none)")
     ap.add_argument("--json", type=Path)
     args = ap.parse_args(argv)
+    floor = compiler_constant("borrow_work_floor") if args.floor is None else args.floor
+    per_byte = compiler_constant("borrow_work_per_byte") if args.per_byte is None else args.per_byte
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     gens = [s for s in args.gen.split(",") if s]
     mixes = [int(s) for s in args.mix.split(",") if s]
+    large = [int(s) for s in args.large.split(",") if s]
     legit = legit_corpus(args.cruxc.resolve(), work, gens, mixes)
     refused = [] if args.no_refusals else refusals(args.cruxc.resolve(), work, args.repeat)
-    print(report(legit, refused, args.floor, args.per_byte))
+    if large:
+        refused += refusals(args.cruxc.resolve(), work, args.repeat, large_cases(large))
+    print(report(legit, refused, floor, per_byte, compiler_constant("borrow_work_ceiling")))
     if args.json:
         args.json.write_text(json.dumps({"legit": legit, "refusals": refused}, indent=1), encoding="utf-8")
+    errored = [row["name"] for row in legit if "error" in row]
+    if errored:
+        print(f"{len(errored)} legit row(s) errored: {', '.join(errored)}")
+        return 1
     return 0
 
 
