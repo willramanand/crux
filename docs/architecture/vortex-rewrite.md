@@ -302,7 +302,7 @@ client prediction of edits; scale to 1024 tall + far vistas; deterministic serve
 
 ### 4.4 Ordering
 1. Design + world prototype (headless): X1-X6 in Crux, mesh dumps to OBJ, no GPU. Needs R5 (collections), L; better
-   numbers after H7. Can start before G4 and before G1.
+   numbers after H7. Could start before G4 / G1; user chose after G4 (D-V6).
 2. Engine vertical slice: window + input + clock + Rhift device + camera + glTF scene (`samples/orbit`). Needs R6a,
    H9 (Win32 / COM), G2 (Rhift core as a Crux package; G4's C ABI is for C hosts and not needed by kiln).
 3. Engine breadth: jobs (R8), physics + motor, net (R9 + QUIC wrap), audio, UI (Ptah or kiln_ui), assets / VFS.
@@ -329,7 +329,7 @@ client prediction of edits; scale to 1024 tall + far vistas; deterministic serve
 - [ ] V1 Repo skeleton (after user calls D-V1 / D-V2 / D-V3): packages `kiln_core`, `kiln_math`, `strata`,
       `vortex`, `samples/orbit` as empty path packages; `layer_check` + CI edge allowlist. Check: forbidden edge
       (kiln -> strata import) fails `crux check`; layer_check red on a planted edge.
-- [ ] V2 Field core (headless, after R5): section type, i8 density, palettes, brushes (add / carve cube, ramp),
+- [ ] V2 Field core (headless, after G4 per D-V6): section type, i8 density, palettes, brushes (add / carve cube, ramp),
       op apply + inverse. Check: example tests: carve then undo = identical section digest.
 - [ ] V3 X1 + X2 meshing bake-off: surface nets + 1/8 m snap, DC variant, OBJ dump; C++ sites exported once by a
       read-only harness run the user approves (or from saved C++ worldgen goldens). Check: table of us / tris per
@@ -386,7 +386,7 @@ client prediction of edits; scale to 1024 tall + far vistas; deterministic serve
 ### 6.4 Risks
 - Scope: ~880k lines of C++ behavior; mitigated by vertical slices, content-as-data reuse, game systems re-designed
   only where principles changed.
-- Moving baseline: C++ dev continuing changes the target (D-V5).
+- Moving baseline: resolved, C++ frozen (D-V5, user 2026-11-22).
 - Crux readiness: engine slice waits on R6a + H9 + G2; prototype only on R5. Wrong order -> idle lane.
 - Look risk: surface nets may read blobby; X1 / X2 decide before V6; fallback A (C++ model) stays possible.
 - Determinism across Win / Linux for field collision (X3) and float animation (later).
@@ -413,24 +413,24 @@ golden / differential checks show 0 diffs; swap behind a build flag; perf vs C++
 
 ## 9. Calls (user review; [L] = needs your decision, default = recommendation)
 
-- **D-V1 [L] Repo layout.** Default: one new repository (working path `C:/repos/vortex-crux`) holding the engine
+- **D-V1 [L] Repo layout.** **User 2026-11-22: default accepted.** Default: one new repository (working path `C:/repos/vortex-crux`) holding the engine
   packages, the world package, the game and the samples as separate Crux path packages, with the boundary enforced by
   manifests and a CI edge check. Rhift stays in its own repository. The engine moves to its own repository later,
   when a second game or Git dependencies exist. Alternatives: three repositories now (strongest boundary, costly
   lockstep changes, needs Git dependencies), or engine inside the Rhift repository (not recommended).
 - **D-V2 [L] Engine name.** Default working name `kiln` (fits cairn / crux / rhift; no voxel meaning). Any name
   works; it only has to say nothing about voxels or Vortex.
-- **D-V3 [L] Where the voxel world lives.** Default: its own reusable package (`strata`) between engine and game,
+- **D-V3 [L] Where the voxel world lives.** **User 2026-11-22: default accepted** (`strata` package). Default: its own reusable package (`strata`) between engine and game,
   with a building sandbox sample that uses no RPG code. Alternative: inside the game (simpler, but then the world tech
   cannot serve another project and the game/world line blurs again).
-- **D-V4 [L] World representation.** Default: hybrid (§3.2) - natural terrain as a density field meshed with
+- **D-V4 [L] World representation.** **User 2026-11-22: hybrid accepted** (still confirmed by X1-X6 + look review). Default: hybrid (§3.2) - natural terrain as a density field meshed with
   surface nets snapped to 1/8 m facets, built matter as today's cell pieces and face parts; 1 m cells stay the unit of
   aim, place and break. Confirmed or changed after experiments X1-X6 (steps V3-V5), with a look review by you.
-- **D-V5 [L] C++ Vortex during the rewrite.** Default: keep developing C++ Vortex for content and gameplay (it stays
+- **D-V5 [L] C++ Vortex during the rewrite.** **User 2026-11-22: freeze C++ fully** (stable parity baseline; no C++ phases during the rewrite). Default was: keep developing C++ Vortex for content and gameplay (it stays
   the playable baseline and the parity target), but pause its world-representation phases (68.54 mesher emitters,
   68.57 slope coverage, 68.6 faceted world, the world-streaming rewrite) so that work is not done twice.
   Alternatives: freeze C++ entirely (stable baseline, no playable progress), or continue everything (moving target).
-- **D-V6 [L] Start point.** Default: design now (this doc); headless world prototype (V2-V6) as soon as R5
+- **D-V6 [L] Start point.** **User 2026-11-22: after G4 as before** (all of V2+ waits for G4 full Rhift; design doc now). Default was: design now (this doc); headless world prototype (V2-V6) as soon as R5
   collections land, before G1 / G4; engine slice (V7+) after R6a + H9 + G2. This moves V ahead of the old "after G4"
   slot (proposal in ROADMAP Order, pending your call).
 - **D-V7 [L] ECS.** Default: an optional engine ECS package designed from VortexECS's lessons (stable addresses,

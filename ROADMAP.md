@@ -81,7 +81,6 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
   at once. Cycle (user 2026-11-20): fast features -> hardening phase (clear `docs/hardening-debt.md` + full
   tests) -> milestone prototype -> next features. HX1 before S1 fmt (all lanes join), HX2 before G1 Rhift triangle.
 - Later: H5, H6, P2, R6b, H8, R7-R9. Lane B items that touch lowering rebase on lane A per step.
-- Proposal (pending user call D-V6, `docs/architecture/vortex-rewrite.md` §9): V redesign moves ahead of the old "after G4" slot: V2-V6 headless world prototype once R5 collections land (any lane with room), V7+ engine slice after R6a + H9 + G2.
 - R6a = minimum for fmt + compiler: files, dirs, args, env, process spawn / exit codes, C interop M3a-c. R6b = rest.
 - Dogfood: from R4 generics, new std code (R5, R6a wrappers) is written in Crux, not C++; pain -> `docs/friction-log.md`.
 - Review weight: language / feature steps reviewer medium; high + verifier only for cache / security / net / file
@@ -1165,11 +1164,11 @@ baseline for behavior / perf / visuals, never linked or transliterated. Layers: 
 no voxel / building / world-format assumptions) <- voxel world package (`strata`: field, meshing, edits, streaming)
 <- Vortex game; edges enforced by package manifests + CI edge check + non-voxel engine samples. World rethink:
 hybrid density-field terrain (surface nets, 1/8 m facets) + cell pieces / face parts for building (decided by
-experiments X1-X6). Old module-port plan: doc Appendix A. Position (pending user call D-V6): V2-V6 headless prototype
-after R5 collections (before G1 / G4); V7+ engine slice after R6a + H9 + G2.
+experiments X1-X6). Old module-port plan: doc Appendix A. Position (user 2026-11-22, D-V6): after G4 as before (V2+ start once G4 full Rhift lands). C++ Vortex frozen
+fully during the rewrite (D-V5). Hybrid world (D-V4) + monorepo with `strata` package (D-V1 / D-V3) accepted.
 - [x] V0 Design doc `vortex-rewrite.md` (evidence, layers, world options, strategy, steps, Calls D-V1-D-V12)
 - [ ] V1 Repo skeleton + layer check (after D-V1 / D-V2 / D-V3 calls); doc §5
-- [ ] V2 Field core headless (after R5): sections, density, palettes, brushes, op + inverse; doc §5
+- [ ] V2 Field core headless (after G4, D-V6): sections, density, palettes, brushes, op + inverse; doc §5
 - [ ] V3 Meshing bake-off X1 + X2 (surface nets / DC / C++ greedy), OBJ dumps, user look call; doc §3.4
 - [ ] V4 Collision X3: `ShapeSource` field + pieces, capsule motor subset, Win / Linux digests; doc §3.4
 - [ ] V5 X4-X6: edit latency, bytes, LOD seams -> confirm D-V4; doc §3.4
