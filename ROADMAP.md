@@ -15,9 +15,18 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
 
 **Order (user 2026-11-19, critical path to self-hosting + Rhift; supersedes older order notes):**
 - Lane A: stopgap S1 -> T1 -> stopgap S2 -> R4 (R4a -> R4a+ -> R4b ..) -> **L** core ergonomics -> R5 -> R6a -> **HX1** ->
-  H2 -> H3 -> H9 Win/Linux part (H9.0-H9.3 + H9.6) -> **HX2** (light: soundness + net / save / untrusted-input lines
+  H9 Win/Linux part (H9.0-H9.3 + H9.6; H2 + H3 done by lane B meanwhile, see Split 2) -> **HX2** (light: soundness + net / save / untrusted-input lines
   only; rest of debt -> HX3 after G2) -> G1 Rhift rewrite (direct Vulkan / D3D12 triangle) -> G2 -> G3 -> G4 full Rhift
   (user 2026-11-21: milestone = full Rhift, not the triangle) -> S2.. -> rest. G0 design doc moved to lane C now (below).
+- **Split 2 (user 2026-11-21, "do 1-3"):** shrink lane A's serial path further.
+  (1) Lane B after R4c c2: H2 raw memory -> H3 layout (built-in pointer / layout types, no user generics; rebase on
+  lane A each step since H2 touches borrow). (2) Lane B also takes R5 allocator core (Allocator interface, arena,
+  page allocator; needs only c2 interfaces); lane A keeps R5 collections + owned text after generics.
+  Lane B priority: anything gating HX1 first (R6a C interop M3 once lane A nears R6a), then H2 / H3 / R5 core, then
+  the rest of its Rebalance list. (3) Lane C after vendored step 7: G0 Rhift doc (user review gate) -> S1 `crux fmt`
+  design doc -> Crux formatter skeleton on today's features (lexer, token stream, arrays / slices), grown as each
+  feature lands (dogfood: every new feature used at once, friction -> `docs/friction-log.md`) -> design docs ahead
+  of builders: H2, H3, H9.0. Formatter = tooling, not compiler core (lane C rule holds).
 - **G1 pull-forward (user 2026-11-21):** triangle needs only C interop (R6a), H2, H3, H9 COM / dylib / varargs +
   generics / closures / owned text. Off lane A's path, run in parallel (lane B after its list, lane C for docs):
   S1 `crux fmt`, H4 atomics, H7 SIMD (+ math lib), H5 / H6 / H8, H9.4-H9.5 (macOS). Hard rule: H4 + H7 land before
