@@ -1,0 +1,9 @@
+module seeds;
+fn main() {
+    let a = '\u{D800}';
+    let b = '\u{110000}';
+    let c = '\u{1234567}';
+    let d = b'é';
+    let e = '';
+    let f = 'ab';
+}

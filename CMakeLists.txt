@@ -356,7 +356,8 @@ if(BUILD_TESTING OR CRUX_FUZZ)
       target_link_options(crux-fuzz-${stage} PRIVATE -fsanitize=fuzzer)
     elseif(BUILD_TESTING)
       add_test(NAME fuzz-replay-${stage} COMMAND crux-fuzz-${stage} "${CMAKE_CURRENT_SOURCE_DIR}/examples"
-               "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/regressions")
+               "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/regressions"
+               "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/text")
       set_tests_properties(fuzz-replay-${stage} PROPERTIES LABELS fast)
     endif()
     math(EXPR CRUX_FUZZ_STAGE_INDEX "${CRUX_FUZZ_STAGE_INDEX} + 1")
@@ -379,6 +380,19 @@ if(BUILD_TESTING OR CRUX_FUZZ)
     add_test(NAME fuzz-replay-manifest COMMAND crux-fuzz-manifest
              "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/manifest")
     set_tests_properties(fuzz-replay-manifest PROPERTIES LABELS fast)
+  endif()
+  # UTF-8 scalar operations (R2 phase end): src/utf8.h vs an independent Table 3-7 walk; every
+  # source file and char literal goes through it.
+  add_executable(crux-fuzz-utf8 tests/fuzz/fuzz_utf8.cpp)
+  target_link_libraries(crux-fuzz-utf8 PRIVATE crux_frontend)
+  target_compile_options(crux-fuzz-utf8 PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+  if(CRUX_FUZZ)
+    target_compile_definitions(crux-fuzz-utf8 PRIVATE CRUX_LIBFUZZER)
+    target_link_options(crux-fuzz-utf8 PRIVATE -fsanitize=fuzzer)
+  elseif(BUILD_TESTING)
+    add_test(NAME fuzz-replay-utf8 COMMAND crux-fuzz-utf8
+             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/utf8")
+    set_tests_properties(fuzz-replay-utf8 PROPERTIES LABELS fast)
   endif()
   # Panic-trace log parser (H1.6b): logs, images and symbolizer output fed to `crux symbolize`.
   add_executable(crux-fuzz-symbolize tests/fuzz/fuzz_symbolize.cpp src/project_symbolize.cpp)

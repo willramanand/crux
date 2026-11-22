@@ -1,0 +1,6 @@
+module seeds;
+fn main() {
+    let a = $"{}";
+    let b = $"a}b";
+    let c = $"{"a":X4}";
+    let d = $"{("a";

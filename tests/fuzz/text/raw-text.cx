@@ -1,0 +1,11 @@
+module seeds;
+fn main() {
+    let a = """one "" line""";
+    let b = """
+        two
+          lines
+        """;
+    let c = """"
+        has """ inside
+        """";
+}

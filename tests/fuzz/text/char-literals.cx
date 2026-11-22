@@ -1,0 +1,10 @@
+module seeds;
+fn main(): i32 {
+    let a = 'a';
+    let b = '\n';
+    let c = '\u{1F600}';
+    let d = b'z';
+    let e = 'é';
+    let f = '\u{10FFFF}';
+    return 0;
+}
