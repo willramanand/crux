@@ -49,10 +49,25 @@ Json Server::document_symbols(Document& document) const {
         structures.emplace(structure.name, std::move(item));
     }
     for (const auto& function : module.functions) {
+        const auto names = keyword_path(text, function.span, "fn");
         if (!function.destructor_target.empty()) {
+            // c-raw-mem-ed4: `drop fn Holder(..)` nests under its struct as `drop` (D480: a
+            // generic struct's destructor runs per instance).
+            auto owner = structures.find(function.destructor_target);
+            if (owner == structures.end()) {
+                continue;
+            }
+            auto rebuilt = Json::array();
+            if (const auto* existing = owner->second.get("children")) {
+                for (const auto& child : existing->items()) {
+                    rebuilt.push(child);
+                }
+            }
+            rebuilt.push(symbol("drop", 6, "drop fn " + function.destructor_target, lines,
+                                function.span, names.empty() ? Span{} : names.back(), utf8));
+            owner->second.set("children", std::move(rebuilt));
             continue;
         }
-        const auto names = keyword_path(text, function.span, "fn");
         const auto dot = function.name.find('.');
         // A placeholder's signature did not parse (D227): no detail to show.
         auto detail = function.placeholder ? std::string() : display_function(function);

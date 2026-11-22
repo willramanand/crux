@@ -26,6 +26,16 @@ void Server::index_positions(Analysis& analysis) {
     analysis.type_path_spans.emplace(std::move(type_paths));
     ++stats.position_indexes;
 }
+namespace {
+// c-raw-mem-ed4: a `Self` / `drop fn` target word and the struct / enum it names.
+struct OwnerWord {
+    Span span;
+    std::string owner;
+    bool self = false;
+};
+std::optional<OwnerWord> owner_word(const Analysis& analysis, size_t offset);
+std::string owner_word_note(const OwnerWord& word, const std::string& params);
+} // namespace
 // The checker-recorded link under `offset` (the innermost; ties -> the first recorded), else a
 // type path resolved by the checker.
 std::optional<SymbolReference> Server::resolve_at(Analysis& analysis, size_t offset) {
@@ -65,12 +75,69 @@ std::optional<SymbolReference> Server::resolve_at(Analysis& analysis, size_t off
             if (found) {
                 found->file = analysis.source->path;
                 found->span = segments[i];
+            } else if (name == "Self") {
+                break; // the method's owner, below
             }
             return found;
         }
     }
-    return {};
+    const auto word = owner_word(analysis, offset);
+    if (!word) {
+        return {};
+    }
+    auto found = resolve_type_reference(*analysis.program, 0, word->owner);
+    if (found) {
+        found->file = analysis.source->path;
+        found->span = word->span;
+    }
+    return found;
 }
+namespace {
+// c-raw-mem-ed4: `Self` inside a method (D482) and the target of `drop fn Holder(..)` (D480)
+// name the owning struct / enum; the checker records no link for either spelling.
+std::optional<OwnerWord> owner_word(const Analysis& analysis, size_t offset) {
+    if (!analysis.program || analysis.program->units.empty()) {
+        return std::nullopt;
+    }
+    const auto& tokens = analysis.layout.tokens;
+    const auto at = std::partition_point(
+        tokens.begin(), tokens.end(), [&](const Token& token) { return token.span.end < offset; });
+    if (at == tokens.end() || at->span.start > offset || at->kind != Token::Word) {
+        return std::nullopt;
+    }
+    OwnerWord word{at->span, "", at->text == "Self"};
+    if (word.self) {
+        for (const auto& function : analysis.program->units[0]->module.functions) {
+            if (function.span.start <= offset && offset < function.span.end) {
+                const auto dot = function.name.find('.');
+                word.owner = !function.destructor_target.empty() ? function.destructor_target
+                             : dot != std::string::npos          ? function.name.substr(0, dot)
+                                                                 : std::string();
+                break;
+            }
+        }
+    } else if (at - tokens.begin() >= 2 && at[-1].text == "fn" && at[-2].text == "drop") {
+        word.owner = at->text;
+    }
+    if (word.owner.empty()) {
+        return std::nullopt;
+    }
+    return word;
+}
+// The note for an OwnerWord hover: what `Self` stands for / that the destructor runs per
+// instance of a generic struct. `params` = the owner's written `<A, B>` (empty: not generic).
+std::string owner_word_note(const OwnerWord& word, const std::string& params) {
+    const auto shown = "`" + word.owner + params + "`";
+    if (word.self) {
+        return "`Self` here is " + shown +
+               (params.empty() ? "." : " (the parametric instance of this method).");
+    }
+    return params.empty()
+               ? "Destructor of " + shown + "."
+               : "Destructor of generic " + shown + ": runs per instance (each concrete `" +
+                     word.owner + "<..>` drops through its own copy).";
+}
+} // namespace
 // D262: `new T`: the cursor on the `new` keyword answers with what the allocation owns.
 std::optional<std::pair<Span, std::string>> Server::new_site(Analysis& analysis, size_t offset) {
     // Parser tokens, not a text scan: `new` inside a comment or string is no allocation.
@@ -1072,6 +1139,23 @@ Json Server::hover(Document& document, const Json& params) {
         if (!instance->facts.empty()) {
             documentation = instance->facts + (documentation.empty() ? "" : "\n\n" + documentation);
         }
+    }
+    // c-raw-mem-ed4: `Self` (D482) / `drop fn Holder` (D480): what the owner word stands for.
+    if (const auto word = owner_word(*analysis, *offset);
+        word && found->span.start == word->span.start &&
+        (found->kind == SymbolReference::Structure ||
+         found->kind == SymbolReference::Enumeration)) {
+        std::string params;
+        const auto& text = analysis->source->text;
+        if (found->target == analysis->source->path && found->declaration.end < text.size() &&
+            text[found->declaration.end] == '<') {
+            const auto close = text.find('>', found->declaration.end);
+            if (close != std::string::npos && close - found->declaration.end <= 200) {
+                params = text.substr(found->declaration.end, close + 1 - found->declaration.end);
+            }
+        }
+        const auto note = owner_word_note(*word, params);
+        documentation = note + (documentation.empty() ? "" : "\n\n" + documentation);
     }
     if (instance_call) {
         documentation = *instance_call + (documentation.empty() ? "" : "\n\n" + documentation);

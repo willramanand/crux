@@ -4872,6 +4872,43 @@ class LspTests(unittest.TestCase):
             'position':position(text,text.index('Itme {'),False)}))
         self.assertEqual(client.stop(),0)
 
+    def test_generic_dtor_self_and_alias_call_navigation(self):
+        # c-raw-mem-ed4 (D480, D482, D483): `drop fn Holder(..)` hovers its per-instance note,
+        # goes to the struct and nests under it as `drop`; `Self` in a method hovers the
+        # parametric instance and goes to the owner (`Self.make` to the method too);
+        # `Twin<u8>.make()` goes to the alias and the target's method. Old: no hover / link.
+        text=('module main;\n\nstruct Holder<T> { item: T; n: i32; }\n'
+              'drop fn Holder(self: &mut Self) { }\n'
+              'struct Pair<A, B> { a: A; b: B; n: i32; }\ntype Twin<T> = Pair<T, T>;\n'
+              'fn Pair.make(a: A, b: B): Self { let p: Self = Self { a: move a, b: move b, n: 1 }; return move p; }\n'
+              'fn Pair.twice(a: A, b: B): i32 { let p = Self.make(move a, move b); return p.n * 2; }\n'
+              'fn main(): i32 { let h = Holder<u8> { item: 1, n: 2 }; let t = Twin<u8>.make(3, 4);'
+              ' return h.n + (t.b as i32); }\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        value=lambda *args,**kw: (self.hover_at(client,main,text,*args,**kw) or {}).get('contents',{}).get('value','')
+        def definition(needle,declared):
+            got=client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},
+                'position':position(text,text.index(needle)+1,False)})
+            self.assertIsNotNone(got,needle)
+            self.assertEqual(got['range']['start']['line'],position(text,text.index(declared),False)['line'],needle)
+        self.assertIn('Destructor of generic `Holder<T>`: runs per instance',value('Holder(self'))
+        definition('Holder(self','struct Holder')
+        self.assertIn('`Self` here is `Holder<T>`',value('Self) {'))
+        self.assertIn('`Self` here is `Pair<A, B>`',value('Self = Self'))
+        self.assertIn('`Self` here is `Pair<A, B>`',value('Self.make'))
+        definition('Self {','struct Pair')
+        definition('Self.make','struct Pair')
+        definition('make(move','fn Pair.make')
+        definition('Twin<u8>.make','type Twin')
+        definition('make(3','fn Pair.make')
+        symbols=client.result('textDocument/documentSymbol',{'textDocument':{'uri':uri(main)}})
+        tree={s['name']:[c['name'] for c in s.get('children',[])] for s in symbols[0]['children']}
+        self.assertEqual(tree.get('Holder'),['item','n','drop'],tree)
+        self.assertEqual(client.stop(),0)
+
     def test_generic_type_methods_navigation(self):
         # c-generic-methods (c5 slice 3, D476): methods on generic types hover with the instance's
         # args at the call site, go to `fn Pair.m`, complete after `p.` and nest under `Pair`.

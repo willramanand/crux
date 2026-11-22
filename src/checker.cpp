@@ -6456,8 +6456,12 @@ class Checker {
         }
         for (size_t i = 0; i < parts.size(); ++i) {
             const auto& segment = segments[i];
-            if (segment.end - segment.start != parts[i].size() ||
-                s.text.compare(segment.start, segment.end - segment.start, parts[i]) != 0) {
+            // c-raw-mem-ed4: `Self.make(..)` / `Self { .. }` in a method were rewritten to the
+            // owner (D482); the `Self` segment links to it.
+            if ((segment.end - segment.start != parts[i].size() ||
+                 s.text.compare(segment.start, segment.end - segment.start, parts[i]) != 0) &&
+                (i + 1 == parts.size() ||
+                 s.text.compare(segment.start, segment.end - segment.start, "Self") != 0)) {
                 return {};
             }
         }
@@ -6602,15 +6606,18 @@ class Checker {
             return;
         }
         std::string prefix;
+        std::vector<std::string> names;
         for (size_t i = 0; i < segments.size(); ++i) {
             const auto& segment = segments[i];
-            if (segment.end - segment.start != parts[i].size() ||
-                s.text.compare(segment.start, segment.end - segment.start, parts[i]) != 0) {
+            names.push_back(s.text.substr(segment.start, segment.end - segment.start));
+            // c-raw-mem-ed4: `Twin<u8>.make()` was rewritten to the alias target (D483); the
+            // type segment keeps its spelling, so it links to the alias.
+            if (names.back() != parts[i] && i + 1 != segments.size()) {
                 return;
             }
         }
         for (size_t i = 0; i < segments.size(); ++i) {
-            prefix += (i ? "." : "") + parts[i];
+            prefix += (i ? "." : "") + names[i];
             if (local_root(prefix)) {
                 return;
             }
