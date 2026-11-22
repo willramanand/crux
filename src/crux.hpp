@@ -1299,6 +1299,9 @@ struct Program {
     std::unique_ptr<std::map<std::string, bool>> nominal_contains_array;
     // Aggregate nesting depth per entry of nominal_layouts (the layout pass's memo).
     std::unique_ptr<std::map<std::string, size_t>> nominal_depths;
+    // The unit a check phase is visiting (null outside the phase loops): an instance made
+    // while it is units[0] is the root's, even through another unit's alias (root_made).
+    const Unit* checking_unit = nullptr;
     // Editor root recheck (editor-tooling-r3.md D241): every check phase ran over every unit /
     // the borrow pass ran over every unit's functions (their parameter replacement bits are
     // final). `checking_phase`: the phase resolving types now (D242: constants run root last,
@@ -1326,9 +1329,6 @@ struct Program {
     // its parameters, `next: Opt<T>`, are check-only shapes there).
     int template_fields = 0;
     bool root_rechecking = false;
-    // The unit a check phase is visiting (null outside the phase loops): an instance made
-    // while it is units[0] is the root's, even through another unit's alias (root_made).
-    const Unit* checking_unit = nullptr;
     bool reclaim_failed = false;
     // R4c c5: forget_root_checking dropped instances, so the root recheck asks for a full check.
     bool instances_forgotten = false;
