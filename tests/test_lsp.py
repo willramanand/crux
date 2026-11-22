@@ -5148,6 +5148,10 @@ class LspTests(unittest.TestCase):
               # c-fmt-newline nit: a block comment closing on the block's own line counts
               # (old: the prefix scan stopped at line start, left it open -> "No SAFETY").
               '    /* SAFETY: closes on\n     */ unsafe {\n    }\n'
+              # is1-c4 review nit: a one-line `/* SAFETY: .. */ unsafe {` starting its line
+              # counts (old scan stopped at line start, missed it); code before it does not.
+              '    /* SAFETY: one line */ unsafe {\n    }\n'
+              '    a = 2; /* SAFETY: after code */ unsafe {\n    }\n'
               '    return v + w;\n}\n')
         main=self.write('main.cx',text)
         client=self.client()
@@ -5160,6 +5164,8 @@ class LspTests(unittest.TestCase):
         self.assertIn('Its `// SAFETY:` comment says why they hold.',hover('unsafe {',occurrence=3,inside=0))
         self.assertIn('No `// SAFETY:` comment above it',hover('unsafe {',occurrence=4,inside=0))
         self.assertIn('Its `// SAFETY:` comment says why they hold.',hover('unsafe {',occurrence=5,inside=0))
+        self.assertIn('Its `// SAFETY:` comment says why they hold.',hover('unsafe {',occurrence=6,inside=0))
+        self.assertIn('No `// SAFETY:` comment above it',hover('unsafe {',occurrence=7,inside=0))
         self.assertEqual(client.stop(),0)
 
     def test_unsafe_block_safety_hint_and_from_utf8_unchecked_hover(self):
