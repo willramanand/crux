@@ -207,6 +207,10 @@ R3c editor = correct + complete (diagnostics, nav, refs, rename, tokens, hints, 
      like the VS Code lens. VS Code `findMain` also skips same-line `@...` annotations and the modifiers
      `pub export inline noinline unsafe async` before `fn`; the lens refreshes on `crux.toml` create /
      delete. Dev `npm test` needs node >= 23.6 (type stripping), documented; bundle stays node 20. User review.
+D-C90 (c-lsp-interp): `$"` / `$"""` hover keeps the type `StringView` (the plan said `string`; Crux has no
+     `string` type, a text literal is a `StringView`) and adds the folded value + byte_len only when the
+     checker folded the literal (D607); builtin hover sizes are the 64-bit layouts (every target today), no
+     `string` row. User review.
 
 ## Notes (filled per step)
 ### R3d.1 slice 1 latency (D259, D270, D271)
@@ -292,3 +296,9 @@ Approach (features_hints.cpp `inlay_hints`, Document::hint_memo):
 Verification: test_lsp `test_hints_last_good_per_declaration` (break fn A's body -> fn B's `moved` and
 `from` hints kept at shifted positions; A's own moved hint dropped; fix -> fresh hints),
 `test_hints_last_good_keeps_fresh_parameter_labels`, `test_hints_last_good_same_name_methods`.
+### c-lsp-interp (`$"` holes, builtin hover, D-C90)
+- Parser exports `interpolation_holes(Source&, start)` + `lex_interpolation_hole(Source&, from, to)` (crux.hpp; `InterpolationHole` moved there). LSP calls them on a scratch Source copy (scans report into the Source they read: never the analysis one), nested `$"` read by span (opener-only token text, r2-7-end).
+- Tokens (`features_tokens.cpp`): `$"` literal parts = `string` per line (`{{` stays text), hole code = checker references, text literals in holes = strings, nested `$"` via a work list (no recursion: nesting bound = parser stack limit).
+- Hover (`literal_site`): descends into the hole under the cursor to its literal; `folded_text` walks the root module (functions + constants) for the outermost node with the literal span: folded Text -> value (quoted, cut ~77 bytes, in a code block) + byte_len; unfolded join (runtime hole, E0901) -> type only. Names in holes already had checker references (hover / definition worked; now tested).
+- `features_builtins.cpp`: one table (ints, floats, bool, char, void, never, `unsafe`, `raw`), `*` after a resolved type path = raw pointer doc (`const` read-only), `&raw` contextual like the VS Code rule. Manual link via `manual_uri` (none outside a repo with docs/manual).
+- Tests: `test_interpolated_text_hover_and_tokens` (expectations changed: old whole-line `a{"b"}` token), `test_interpolated_hole_names_hover_definition_tokens`, `test_builtin_type_and_keyword_hover`, `test_signature_help_ranges_unsafe_and_never_fn`; scope cases `&raw as` / `&raw else` (raw_memory.cx, failed on old grammar).

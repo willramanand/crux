@@ -408,6 +408,8 @@ Design doc: `docs/architecture/r2-text.md` (steps 1-7, lane split, D534-D543).
 - [x] Lane C syntax tools (H2.1 / R4c c3 syntax): tree-sitter + Zed + VS Code for `const T*` / `T*?`, `&raw [mut]`,
       `never`, `unsafe fn` members, `v.m<T>(..)`; LSP hover `unsafe fn` / `: never`, manual ch 4 E0104 + unsafe
       member examples (done `c-syntax-tools`; H2.5 grammars part; fmt-cx roles + generic structs left)
+- [x] Lane C LSP `$"` + builtin hover: hole semantic tokens / hover / definition, folded `$"` value + byte_len,
+      builtin type + `unsafe` / `&raw` / `never` hover table, c-syntax-tools nits (done `c-lsp-interp`, D-C90)
 - [ ] F0 text syntax (`docs/architecture/string-format.md` F0): `$"..."` / raw `"""` / `$"""` lexing (`$$` deferred, D626) +
       AST, const `+` + const interpolation folding (D601, D607), runtime holes = error until R5 (D600),
       formatter + grammars + LSP inside holes. Check: string-format.md verification (lexer tables, fold IR)
