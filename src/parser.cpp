@@ -573,11 +573,28 @@ class Parser {
         }
         if (i < ts.size() && ts[i].text == "<") {
             long long depth = 0;
+            // Balanced `(..)` / `[..]` inside the args (`Vec<(A, B)>`, `Holder<[u8; 4]>`);
+            // `;` only inside brackets.
+            std::vector<char> nested;
             for (; i < ts.size(); ++i) {
                 const auto& x = ts[i].text;
-                if (ts[i].kind == Token::End || x == "(" || x == ")" || x == "{" || x == "}" ||
-                    x == ";" || x == "=") {
+                if (ts[i].kind == Token::End || x == "{" || x == "}" || x == "=" ||
+                    (x == ";" && (nested.empty() || nested.back() != ']'))) {
                     return false;
+                }
+                if (x == "(" || x == "[") {
+                    nested.push_back(x == "(" ? ')' : ']');
+                    continue;
+                }
+                if (x == ")" || x == "]") {
+                    if (nested.empty() || nested.back() != x.front()) {
+                        return false;
+                    }
+                    nested.pop_back();
+                    continue;
+                }
+                if (!nested.empty()) {
+                    continue;
                 }
                 if (x == "<") {
                     ++depth;

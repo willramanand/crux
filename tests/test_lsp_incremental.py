@@ -440,6 +440,21 @@ def run_shapes(crux, work, sequences, rng, checker):
             if ("E0414" in json.dumps(session.dump(main))) != code:
                 checker.failures += 1
                 print(f"FAIL shapes root {label}: E0414 expected={code}")
+        # IS1 A3: root statements (foreign struct + primitive, root = I's module) meet a bound;
+        # removing them brings E0414 back on the root recheck (statement homes are pruned).
+        rank = ("interface Rank { fn rank(self: &Self): u64; }\n"
+                "fn need_rank<T: Rank>(x: &T): u64 { return x.rank(); }\n"
+                "fn lib::Held.rank(self: &lib::Held): u64 { return 1; }\n"
+                "fn u64.rank(self: &u64): u64 { return 3; }\n"
+                "fn r(h: lib::Held): u64 { let n: u64 = 2; return need_rank(&h) + need_rank(&n); }\n")
+        stated = "lib::Held impl Rank;\nu64 impl Rank;\n"
+        for label, text, code in (("statements", stated + rank, False), ("statements removed", rank, True),
+                                  ("statements back", stated + rank, False)):
+            session.change(main, MAIN + "\n" + text)
+            checker.check(session, main, f"shapes root {label}", root_only=True, allowed=("shape",))
+            if ("E0414" in json.dumps(session.dump(main))) != code:
+                checker.failures += 1
+                print(f"FAIL shapes root {label}: E0414 expected={code}")
         for sequence in range(sequences):
             inserted = []
             session.change(main, MAIN)

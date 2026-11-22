@@ -4761,8 +4761,8 @@ fn main():i32{
     def test_interface_is1_forms_parse(self):
         # IS1 A1: every new conformance form parses. A2 checks lists + `type T.Name` (here:
         # missing methods E0412, no such associated type E0413, unknown interface E0102); the
-        # temporary gate refuses statements / qualified receivers / `unsafe Share` with E0901,
-        # each at its own span (A3 / A6).
+        # A3 checks statements (u32 impl Score: missing method E0412); the gate refuses qualified
+        # receivers / `unsafe Share` with E0901, each at its own span (A6 / atomics).
         spans = self._is1_spans(
             "module tests::is1;\n"
             "interface Score { fn score(self: &Self): i32; }\n"
@@ -4776,7 +4776,7 @@ fn main():i32{
             "fn main() {}\n")
         self.assertEqual(sorted(spans, key=lambda s: (s[1], s[2])),
                          [("E0412", 3, 30), ("E0901", 3, 37), ("E0412", 4, 17),
-                          ("E0901", 5, 10), ("E0413", 6, 1), ("E0102", 7, 1),
+                          ("E0412", 5, 10), ("E0413", 6, 1), ("E0102", 7, 1),
                           ("E0901", 8, 1), ("E0003", 9, 1)])
         # A method's own generics stay generics (`<C>` is followed by `(`, not `.`).
         self.accept("module tests::is1; struct Pair { a: i32; }\n"
@@ -4805,7 +4805,7 @@ fn main():i32{
             "fn main() {}\n")
         self.assertIn(("E0003", 3, 15), spans)
         self.assertIn(("E0412", 4, 15), spans)   # struct B after the broken list
-        self.assertIn(("E0901", 10, 10), spans)  # statement after the broken struct C
+        self.assertIn(("E0412", 10, 10), spans)  # statement after the broken struct C (A3: checked)
         # Hostile nesting goes through type()'s depth bound (no new count caps).
         n = 100000
         self.reject("module tests::is1;\nu8 impl " + "I<" * n + "u8" + ">" * n + ";\nfn main() {}\n",
@@ -4820,8 +4820,9 @@ fn main():i32{
             "struct B impl , {}\n"
             "m::T impl J;\n"
             "fn main() {}\n")
-        self.assertIn(("E0901", 3, 15), spans)
-        self.assertIn(("E0901", 5, 11), spans)
+        # A3: both reach the checker (generic instance target E0901, unknown module E0110).
+        self.assertIn(("E0901", 3, 1), spans)
+        self.assertIn(("E0110", 5, 1), spans)
 
     def test_interface_is1_list_conformance_runs(self):
         # IS1 A2: `struct T impl I` + inherent `fn T.m` meet the requirements; `Self` /
@@ -4937,6 +4938,83 @@ fn main():i32{
             with self.subTest(name=name):
                 data = self.reject(head + body + "fn main() {}\n", code)
                 self.assertEqual(len(data["diagnostics"]), 1, data["diagnostics"])
+
+    IS1_STATEMENT_FILES = {
+        "main.cx": "module app; import squares as q; import shapes as s; import vec as v;\n"
+                   "fn big(x: f32): i32 { if (x > 5.0) { return 6; } return 0; }\n"
+                   "fn main(): i32 { let sq = q::make(); let k: f32 = 2.0; let w = k.mul(v::Vec3 { x: 3.0 });\n"
+                   "let n: u32 = 7; let c = q::Coin.heads;\n"
+                   "return sq.area() + s::twice(&sq) + n.area() + c.area() + big(w.x) + s::total(&n); }\n",
+        "shapes.cx": "module shapes; import squares as q;\n"
+                     "pub interface Shape { fn area(self: &Self): i32; }\n"
+                     "q::Sq impl Shape;\nu32 impl Shape;\nq::Coin impl Shape;\n"
+                     "pub fn q::Sq.area(self: &Self): i32 { return self.side + 10; }\n"
+                     "pub fn u32.area(self: &Self): i32 { return 1; }\n"
+                     "pub fn q::Coin.area(self: &q::Coin): i32 { return 3; }\n"
+                     "pub fn twice(v: &q::Sq): i32 { return v.area() * 2; }\n"
+                     "pub fn total<T: Shape>(x: &T): i32 { return x.area(); }\n",
+        "squares.cx": "module squares; pub struct Sq { pub side: i32; } pub enum Coin { heads, tails }\n"
+                      "pub fn make(): Sq { return Sq { side: 4 }; }\n",
+        "ops.cx": "module ops; pub interface Mul<R> { type Output; fn mul(self: Self, rhs: R): Self.Output; }\n",
+        "vec.cx": "module vec; import ops as o; pub struct Vec3 { pub x: f32; }\n"
+                  "f32 impl o::Mul<Vec3>;\ntype f32.Output = Vec3;\n"
+                  "pub fn f32.mul(self: Self, rhs: Vec3): Self.Output { return Vec3 { x: self * rhs.x }; }\n",
+    }
+
+    def test_interface_is1_statements_run(self):
+        # IS1 A3 (D700): statements in I's module (foreign struct / enum / primitive receivers
+        # `fn q::Sq.m`, `fn u32.m`) and in an argument type's module (`f32 impl Mul<Vec3>;`);
+        # a bound met by a statement; native O0 + O2. 14 + 28 + 1 + 3 + 6 + 1 = 53.
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                source = self.module_fixture(self.IS1_STATEMENT_FILES)
+                executable = source.parent / ("is1s.exe" if os.name == "nt" else "is1s")
+                args = ["build", source, "-o", executable, "--format", "json"] + (["--release"] if mode == "release" else [])
+                result = self.invoke(*args)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                self.assertEqual(subprocess.run([str(executable)]).returncode, 53)
+
+    def test_interface_is1_statement_rules(self):
+        # IS1 A3: placement (D700 / D702), duplicates (E0418), visibility, import (D569).
+        files = self.IS1_STATEMENT_FILES
+        def codes(variant):
+            data = self.envelope(self.invoke("check", self.module_fixture(variant), "--format", "json"))
+            return [(d["code"], d["message"]) for d in data["diagnostics"]]
+        third = dict(files, **{"main.cx": "module app; import squares as q; import shapes as s;\n"
+                                          "q::Sq impl s::Shape;\npub fn q::Sq.area(self: &q::Sq): i32 { return 1; }\n"
+                                          "fn main() {}\n"})
+        own = dict(files, **{"squares.cx": files["squares.cx"] + "interface Local { fn l(self: &Self); }\n"
+                                                                 "Sq impl Local;\nfn Sq.l(self: &Sq) {}\n"})
+        twice = dict(files, **{"shapes.cx": files["shapes.cx"] + "u32 impl Shape;\n"})
+        with_impl = dict(files, **{"shapes.cx": files["shapes.cx"] +
+                                   "interface Two { fn two(self: &Self): i32; }\nu32 impl Two;\npub fn u32.two(self: &u32): i32 { return 2; }\n"
+                                   "impl Two for u32 { fn two(self: &u32): i32 { return 2; } }\n"})
+        missing = dict(files, **{"shapes.cx": files["shapes.cx"].replace("pub fn u32.area(self: &Self): i32 { return 1; }\n", "")})
+        private = dict(files, **{"shapes.cx": files["shapes.cx"].replace("pub fn q::Sq.area", "fn q::Sq.area")})
+        unimported = dict(files, **{"main.cx": "module app; import squares as q; import shapes as s; import other as o; fn main(): i32 { return 0; }",
+                                    "other.cx": "module other; import squares as q; pub fn f(v: &q::Sq): i32 { return v.area(); }"})
+        no_statement = dict(files, **{"shapes.cx": files["shapes.cx"] + "pub fn q::Sq.extra(self: &q::Sq) {}\n"})
+        cases = {
+            "third module": (third, "E0415", "one of its parts"),
+            "own module": (own, "E0415", "list it on the declaration"),
+            "twice": (twice, "E0418", "already"),
+            "statement + impl": (with_impl, "E0418", "already"),
+            "missing": (missing, "E0412", "missing method 'area'"),
+            "private": (private, "E0417", "must be 'pub'"),
+            "unimported": (unimported, "E0102", "import shapes"),
+            "no statement names it": (no_statement, "E0413", "not a requirement"),
+        }
+        for name, (variant, code, message) in cases.items():
+            with self.subTest(name=name):
+                found = codes(variant)
+                self.assertTrue(any(c == code and message in m for c, m in found), (name, found))
+        # is1-a2 review nit: balanced `(..)` / `[..]` in the target's args reach the statement
+        # path (generic instance targets stay E0901 for now, not E0003).
+        for target in ("Holder<u8[4]>", "Holder<Holder<u8[2]>>"):
+            with self.subTest(target=target):
+                data = self.reject("module tests::is1; interface I {} struct Holder<T> { a: T; }\n" +
+                                   target + " impl I;\nfn main() {}\n", "E0901", status="unsupported")
+                self.assertIn("generic instance", data["diagnostics"][0]["message"])
 
     def test_interface_is1_later_words_keep_e0901(self):
         # is1-a1 review SHOULD: the statement branch needs `T [args] impl`, so a `later`

@@ -920,7 +920,8 @@ struct Function {
     std::optional<size_t> implementation;
     // IS1 A1 (spec 20 `receiver`): `fn q::Sq.m` keeps the module-qualified receiver path
     // (`q.Sq`); `fn Vec3.Mul<f32>.mul` keeps the interface qualifier. Plain `fn T.m` sets
-    // neither. Parsed only; the checker rejects both forms (E0901) until A3 / A6.
+    // neither. A3: `fn q::Sq.m` meets a statement's requirement (else E0003, D707); the
+    // qualifier stays E0901 until A6.
     std::optional<Type> receiver_path;
     std::optional<Type> conformance_qualifier;
     Type result;
@@ -1091,11 +1092,13 @@ struct Implementation {
     bool placeholder = false;
     // A member failed before its name parsed: no "missing method / type" report (D227).
     bool unnamed_failure = false;
+    // IS1 A3: made by the checker from a statement `T impl I;` (desugar_statements).
+    bool statement = false;
 };
 // IS1 A1 (spec 11 / 20 `conf_list`, `conformance_stmt`): one `impl [unsafe] I<..>` item of a
 // struct / enum head (`struct T impl I, J { .. }`) or of a module-scope statement
-// (`u32 impl Hash;`, statement = true). A2 checks list items (check_conformances); a
-// statement stays E0901 until A3.
+// (`u32 impl Hash;`, statement = true). A2 checks list items (check_conformances); A3 checks
+// a statement as an Implementation (desugar_statements, D700 placement).
 struct ConformanceDecl {
     Type interface_type, target;
     Span span, interface_span, target_span;
@@ -1103,6 +1106,8 @@ struct ConformanceDecl {
     bool statement = false;
     std::vector<TargetPredicate> target_conditions = {};
     std::optional<Type> resolved_target = {}; // checker (A2)
+    // IS1 A3: a statement's Module::implementations index (checker, once per parse).
+    std::optional<size_t> implementation = {};
     bool poisoned = false;
 };
 // IS1 A1 (spec 20 `assoc_def`): `type T.Name = X;` / `type T.I<A>.Name = X;` at module scope.
@@ -1115,6 +1120,8 @@ struct AssociatedDefinition {
     Span span;
     std::vector<TargetPredicate> target_conditions = {};
     std::optional<Type> resolved = {}; // checker (A2)
+    // IS1 A3: copied into a statement's Implementation::types (checked there).
+    bool statement = false;
     bool poisoned = false;
 };
 // `[pub] type Name = Target;`: a transparent name for Target, resolved on first use in the
@@ -1354,6 +1361,10 @@ struct Program {
     std::map<std::tuple<const Interface*, std::string, std::string, std::string>,
              std::pair<Function*, const Module*>>
         conformance_methods;
+    // IS1 A3 (E0418 across modules): the module declaring each (interface, target key,
+    // interface args text) conformance, list or statement; pruned for the root on recheck.
+    std::map<std::tuple<const Interface*, std::string, std::string>, const Module*>
+        conformance_homes;
     bool executable_build = false;
     // Bounds for untrusted source (see resolve_type): resolve_type frames in progress, and the
     // deepest alias chain referenced by the alias being resolved.
