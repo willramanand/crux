@@ -555,10 +555,46 @@ class Parser {
             }
         }
     }
-    // IS1 A1: `u32 impl Hash;` resyncs at its target, not at `impl` (the legacy block keyword).
+    // IS1 A1: true at `Word {:: Word} [<..>] impl` (spec 20 `conformance_stmt` head). The
+    // statement branch and recovery both use it, so `u32 impl Hash;`, `Vec<i32> impl I;` and
+    // `m::T impl I;` resync at their target (not at `impl`, the legacy block keyword), and a
+    // `later` word such as `c fn` keeps its E0901. Linear token scan, no recursion.
     bool conformance_statement_start() const {
-        return peek().kind == Token::Word && !reserved_word(peek().text) && pos + 1 < ts.size() &&
-               ts[pos + 1].text == "impl";
+        size_t i = pos;
+        auto word = [&](size_t k) {
+            return k < ts.size() && ts[k].kind == Token::Word && !reserved_word(ts[k].text);
+        };
+        if (!word(i)) {
+            return false;
+        }
+        ++i;
+        while (i + 1 < ts.size() && ts[i].text == "::" && word(i + 1)) {
+            i += 2;
+        }
+        if (i < ts.size() && ts[i].text == "<") {
+            long long depth = 0;
+            for (; i < ts.size(); ++i) {
+                const auto& x = ts[i].text;
+                if (ts[i].kind == Token::End || x == "(" || x == ")" || x == "{" || x == "}" ||
+                    x == ";" || x == "=") {
+                    return false;
+                }
+                if (x == "<") {
+                    ++depth;
+                } else if (!x.empty() && x.front() == '>' &&
+                           x.find_first_not_of('>') == std::string::npos) {
+                    depth -= static_cast<long long>(x.size());
+                    if (depth < 0) {
+                        return false;
+                    }
+                    if (depth == 0) {
+                        ++i;
+                        break;
+                    }
+                }
+            }
+        }
+        return i < ts.size() && ts[i].text == "impl";
     }
     void recover(size_t origin, bool declaration) {
         const auto& code = s.diagnostics.back().code;
@@ -2075,8 +2111,8 @@ class Parser {
                         f.destructor_target = "<pending>";
                     }
                 }
-                if (peek().kind == Token::Word && !reserved_word(peek().text) &&
-                    f.destructor_target.empty() && f.inline_hint.empty()) {
+                if (conformance_statement_start() && f.destructor_target.empty() &&
+                    f.inline_hint.empty()) {
                     // IS1 A1 (spec 20 `conformance_stmt`): `T impl I<..>;` at module scope.
                     // An item that starts with a type name: a type, then keyword `impl`.
                     const Span start = peek().span;

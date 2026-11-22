@@ -4805,6 +4805,28 @@ fn main():i32{
                     "E0002")
         self.reject("module tests::is1;\nfn V." + "I<" * n + "u8" + ">" * n + ".m() {}\n"
                     "fn main() {}\n", "E0002")
+        # is1-a1 review nit: generic / qualified statement targets are resync anchors too.
+        spans = self._is1_spans(
+            "module tests::is1;\n"
+            "struct A impl , {}\n"
+            "Vec<i32> impl I;\n"
+            "struct B impl , {}\n"
+            "m::T impl J;\n"
+            "fn main() {}\n")
+        self.assertIn(("E0411", 3, 15), spans)
+        self.assertIn(("E0411", 5, 11), spans)
+
+    def test_interface_is1_later_words_keep_e0901(self):
+        # is1-a1 review SHOULD: the statement branch needs `T [args] impl`, so a `later`
+        # declaration word (non-reserved `c` included) keeps its E0901, not E0003.
+        for word in ("c", "distinct", "extern", "export", "async", "reflect"):
+            with self.subTest(word=word):
+                data = self.reject("module tests::is1;\n" + word + " fn f() {}\nfn main() {}\n",
+                                   "E0901", status="unsupported")
+                self.assertIn("declaration feature '" + word + "'",
+                              data["diagnostics"][0]["message"])
+        data = self.reject("module tests::is1;\nfoo bar;\nfn main() {}\n", "E0003")
+        self.assertIn("expected function or constant declaration", data["diagnostics"][0]["message"])
 
     def test_interface_impl_concrete(self):
         # R4c c2 slice 1: interface + impl on a concrete struct; methods resolve through the
