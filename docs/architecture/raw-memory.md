@@ -737,3 +737,45 @@ defined neighbour.
   (`src/lsp/features_builtins.cpp`) and `src/diagnostic_index.inc` (regen) point at ch. 14.
 - Left: formatter / grammars = lane C (editors/ untouched); project manifest `unsafe_checks`
   setting -> debt row retargeted HX.
+
+### H2.6 (branch `h2-6-phase-end`, D688; phase end)
+- First commit (main red): v0 seed `raw_pointer_dereference_requires_unsafe` expected E0401; the
+  live spec numbers a raw op outside `unsafe` E0830. `conformance_cases.json` is hash-pinned ->
+  approved amendment in `design_extensions_manifest.json` (code renumber only, original bytes in
+  `archive/original`), case + `generic_cannot_hide_borrowed_storage` (already E0204) join
+  `supported_seed_cases` (`src/main.cpp`).
+- Security review (untrusted input = source text; ~160 hostile programs, `cruxc check` / build +
+  run O0): results below. One finding fixed (D688), one debt row.
+  - Gating: every spec list-item-3 op (`*p` read / write / compound / `&*p`, add / sub / offset /
+    diff, read / write + unaligned / volatile, drop_in_place, copy / copy_nonoverlapping /
+    set_bytes, with_exposed / without_provenance, transmute, assume_init, from_raw_parts[_mut],
+    unsafe fn / method / static / interface calls, `try` of one) -> E0830 outside `unsafe { }`,
+    also reached through an `unsafe fn` body (not an unsafe context, spec section 15), defer,
+    generic / method / destructor bodies, conditions, after a closed block. `p + n` / `p[i]` E0830.
+    Const / static_assert / array-length positions refuse raw ops (E0830 / E0901). Safe ops
+    (wrapping_*, cast, addr, expose, `&raw`) stay safe; `&raw mut` of an immutable place E0104.
+  - Plain / size: bitcast / zeroed / bytes_of[_mut] / read_from on bool, enum, pointer, reference,
+    optional, view, padded struct (also nested / generic instance), dtor struct -> E0832;
+    `T: Plain` bound with bool (explicit + inferred + generic struct) E0832; size mismatch E0831
+    (bitcast + transmute); generic bitcast / transmute E0831 (sizes unknown); unbounded generic
+    zeroed refused.
+  - Uninit: field private, literal refused, `as_ptr().read()` unsafe, `write` of Linear unsafe
+    (D589, existing test).
+  - Views: raw-part view / `&*p` escape E0204; `from_utf8_unchecked` bind E0902 (H2.5 test).
+  - Checks (P0008, O0 default; O2 + `--unsafe-checks=on` in tests): alignment on read, volatile,
+    drop_in_place, set_bytes, from_raw_parts, field of `*p`, `&*p` use; zero address on
+    with_exposed / without / transmute / null view; overflow on add / offset; overlap; slice
+    length both views; read_from P0006 (incl. wrapping offset).
+  - Finding (fixed, D688): `copy*` / `set_bytes` byte count `count * size` wrapped silently: a huge
+    count copied / filled a short prefix and passed the overlap test. Now P0008 address overflow
+    (`Backend::count_checked`, `src/lowering/ir.cpp`); 3 rows in `test_unsafe_checks_overflow`
+    (old: exit 7, shown failing).
+  - Hostile shapes: 2000-deep `*` types, 5000 derefs, 3000 `&raw`, 3000 nested `unsafe`, 3000-deep
+    `offset_of` paths, huge array `size_of`, recursive struct -> E0002 / clean diagnostics, no crash.
+  - Std trusted items: `Uninit.write` / `assume_init` (`std/memory.cx`) and `utf8::view`
+    (`std/string/utf8.cx`, SAFETY comment) are the only std `unsafe` blocks; each sound under its
+    stated contract.
+  - Debt (not unsafe-boundary; Linear inert): a `T: Linear` value passes an unbounded `U` (`sink<T>`
+    / `Uninit<U>.write`), so a Linear value can be dropped through a generic. Waits on linear types
+    (spec 9 / section 11, lane A).
+  - Test `test_unsafe_boundary_review` pins the gating shapes (14 bodies).

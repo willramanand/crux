@@ -716,7 +716,17 @@ Lane C (tooling):
 - [x] H2.5 [S] R2 retype primitive moved onto general unsafe; formatter + grammars; manual chapter "Unsafe and raw
       memory" (doc-tested). Check: manual-doctest + R2 utf8 tests green (done `h2-5-unsafe-doc`, D687: retype +
       ch. 14; formatter / grammars = lane C)
-- [ ] H2.6 [O] Phase end: security review (unsafe boundary) + reviewer high + gates
+- [x] H2.6 [O] Phase end: security review (unsafe boundary) + reviewer high + gates (done `h2-6-phase-end`, D688:
+      seed E0401 -> E0830 amendment, copy / fill byte-count check, `test_unsafe_boundary_review`; raw-memory.md
+      `### H2.6`)
+- [ ] Sign-off (H2): automated (Windows) `pwsh -NoProfile -File scripts/gates.ps1 -Gates G1,G8,G2,G7,G3` and
+      `python tests/test_compiler.py build/cruxc.exe build/test-work -k unsafe -k raw_memory -k supplied_seed
+      -k plain -k uninit -k layout` green; Linux (WSL) `scripts/build-linux.sh` green (debt row: not run at H2.6).
+      Manual: read manual ch. 14 (`docs/manual/14-unsafe-raw-memory.md`); write a program that reads / writes
+      through `&raw mut`, walks an array with `p.add(i)`, views it with `Slice.from_raw_parts`, `bitcast`s a
+      `u32` to a 4-byte Plain struct and fills an `Uninit<u32[4]>`; `crux run` it O0 + `--release`. Then: a `*p`
+      outside `unsafe` -> E0830; a `u32` read at an odd address (`memory::with_exposed_provenance<u32>(p.expose_provenance() + 1)`) O0 -> P0008 alignment, `--release`
+      -> no check, `--release --unsafe-checks=on` -> P0008; `bitcast<bool>` -> E0832
 - [ ] Rhift need H2-4: slice from raw parts (`unsafe Slice.from_raw(ptr, len)` / `SliceMut`, alignment + bounds obligations) (rhift-design.md §7) **G1 gate** — raw-memory.md D573 / D574 (anchor-scoped view), slice H2.2c, checks H2.4b
 - [ ] Rhift need H2-5: provenance of foreign pointers returned by `extern C` (mapped memory, proc addresses) (rhift-design.md §7) **G1 gate** — raw-memory.md D572 (foreign provenance, no expose needed); C-twin test in R6a M3 (D578)
 - Rhift G1 gate needs (P, already planned): H2-1, H2-2, H2-3 (rhift-design.md §7) — raw-memory.md D576 (H2.2c), D577 (H2.3c), H2.3b + `T: Plain` bound D575 (R4-10)
