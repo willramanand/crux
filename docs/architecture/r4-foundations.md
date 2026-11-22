@@ -583,6 +583,20 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 - Slice 3 (next): impls for enums / primitives, interface generics, requirement types validated without an impl, implicit
   `from` compare, `syntax_adjustment_cases.json` fixtures to `impl` form + E07xx (D390/D391), parser placeholders for
   interface / impl recovery, formatter golden; lane C: grammars, manual rows E0411-E0418 (then lane B swaps codes).
+
+### c2 slice 3 (branch `r4c-c2c`)
+- Review carry: `names_struct` makes a foreign impl target the struct's own `module::Struct` path; a local alias
+  (`type Al = q::Sq`) or a qualified one (`q::Al`) = E0111 "through an alias" in `check_implementations`, and
+  `implementation_structure` poisons quietly (no `interface_methods` entry). SelfScope resets `self_types` too.
+- Requirement types resolve in the signature pass for every interface (`requirement_type`): non-Self parts via
+  `resolve_type` (unknown = E0100), `Self.Name` must name an interface associated type (E0102), arrays of Self E0901.
+- Returned-borrow source compare: both sides use explicit `from` or the implicit rule (receiver, else first
+  borrowed input) on written types, so impl `from self` matches an implicit requirement.
+- Formatter golden `tests/formatter/interfaces.*.cx` (no formatter change needed: SyntaxLayout members).
+- Slice 4 (next): impls for enums / primitives (needs `find_method` / method registration for non-struct types;
+  spec 11 operator impls on `f32`), interface generics (`interface I<T>`, impl side only; lane A owns generic
+  calls), `syntax_adjustment_cases.json` fixtures to `impl` form + E07xx swap (waits lane C manual rows
+  E0411-E0418, D568), parser placeholders for interface / impl recovery.
 ### c3 (branch `r4c-c3`; D454-D457)
 - Slice 1 done: free generic fns check once (D115). `declare_generics` (declare pass) gives each parameter its
   opaque `Type::Parameter` (D454); `resolve_bounds` (signature pass) binds bounds to interfaces;
