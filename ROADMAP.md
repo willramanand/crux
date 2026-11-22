@@ -14,9 +14,14 @@ Systems/hardware rules: folded into `docs/Crux_Language_Spec.md` (phases H1-H9; 
 Debug-info rule (from H1): every new lowering feature emits debug info + a scripted debugger test.
 
 **Order (user 2026-11-19, critical path to self-hosting + Rhift; supersedes older order notes):**
-- Lane A: stopgap S1 -> T1 -> stopgap S2 -> R4 (R4a -> R4a+ -> R4b ..) -> **L** core ergonomics -> R5 -> R6a -> **HX1** -> S1 `crux fmt` in Crux ->
-  H2 -> H3 -> H4 -> H7 -> H9 -> **HX2** -> G1 Rhift rewrite (direct Vulkan / D3D12 triangle) -> G2 -> G3 -> G4 full Rhift
+- Lane A: stopgap S1 -> T1 -> stopgap S2 -> R4 (R4a -> R4a+ -> R4b ..) -> **L** core ergonomics -> R5 -> R6a -> **HX1** ->
+  H2 -> H3 -> H9 Win/Linux part (H9.0-H9.3 + H9.6) -> **HX2** (light: soundness + net / save / untrusted-input lines
+  only; rest of debt -> HX3 after G2) -> G1 Rhift rewrite (direct Vulkan / D3D12 triangle) -> G2 -> G3 -> G4 full Rhift
   (user 2026-11-21: milestone = full Rhift, not the triangle) -> S2.. -> rest. G0 design doc moved to lane C now (below).
+- **G1 pull-forward (user 2026-11-21):** triangle needs only C interop (R6a), H2, H3, H9 COM / dylib / varargs +
+  generics / closures / owned text. Off lane A's path, run in parallel (lane B after its list, lane C for docs):
+  S1 `crux fmt`, H4 atomics, H7 SIMD (+ math lib), H5 / H6 / H8, H9.4-H9.5 (macOS). Hard rule: H4 + H7 land before
+  G2 (threading / math first appear there); Rhift friction from G1 feeds H4 / H7 design docs before they build.
 - R4a+ sparse borrow engine (lead D142, right after R4a): sparse def-use propagation + loan interning per place +
   loop-forest liveness; goal: all D106 shapes linear (nloops2 / nloops3 / chain / depth; data `r4-foundations.md`
   Notes `### a4`). Design + steps sp1-sp8: `docs/architecture/borrow-sparse.md` (D171-D180).
@@ -867,7 +872,7 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [ ] H9.6 [O] Phase end: security review (dylib search, binding inputs) + reviewer high + gates
 
 ## HX Hardening passes (user 2026-11-20: one before each milestone prototype)
-- HX1: after R6a (+ lane B / C work merged so far), before S1 `crux fmt`. HX2: after H9, before G0 / G1 Rhift.
+- HX1: after R6a (+ lane B / C work merged so far), before S1 `crux fmt`. HX2: after H9 Win/Linux part, before G1 Rhift (light, see Order). HX3: after G2.
 - [ ] HX1 / [ ] HX2: work `docs/hardening-debt.md` top to bottom: skipped gates (full G3 / G4 / G10 / fuzz on tip), review
   carries, RED proofs for soundness guards, test matrices for features built in fast mode. Planner splits into
   5-8 steps from the list. Exit: every line ticked or moved to a named later phase.
@@ -891,7 +896,7 @@ proposed language/std change); reviewed per phase end -> spec amendments or std 
 Rhift (`C:/repos/rhift`, C3 GPU layer D3D12 + Vulkan, C ABI, hosts Ptah + ProjectVortex): rewritten in Crux (below).
 Ships as standalone first-party Crux package, not in std.
 Paused (user 2026-11-18): Rhift + Ptah (UI toolkit, GPUI fork, future bundled first-party package on Rhift)
-development frozen until Crux is ready: R4 generics, H2 unsafe, H4 atomics, H7 SIMD, R5 allocators, R6 C interop, H9 COM, R8 concurrency, closures.
+development frozen until Crux is ready: R4 generics, H2 unsafe, H4 atomics, H7 SIMD, R5 allocators, R6 C interop, H9 COM, R8 concurrency, closures. G1 needs only the Order block's G1 subset (user 2026-11-21); H4 / H7 before G2.
 Decided: native Crux rewrite, C3 code = reference only, use Crux features to improve the libraries.
 Readiness check at every milestone end -> tell user when met:
 - Rhift: R4 generics + H2 `unsafe`/raw ptrs, R6 C interop + header import (D3D12/Vulkan), H9 COM, H7 SIMD + H4 atomics, H3 `hlsl_cbuffer`/std430 checks, R5 allocators.
