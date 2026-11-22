@@ -44,8 +44,9 @@ struct Candidate {
 constexpr std::array<std::string_view, 20> body_keywords = {
     "let",  "var",   "if",  "else", "while", "return", "break",   "continue", "true", "false",
     "null", "match", "try", "move", "new",   "defer",  "discard", "drop",     "as",   "unsafe"};
-constexpr std::array<std::string_view, 7> item_keywords = {"fn",     "pub",  "const", "type",
-                                                           "struct", "enum", "import"};
+// `unsafe` starts an `unsafe fn` item (D556) as well as a body block.
+constexpr std::array<std::string_view, 8> item_keywords = {"fn",     "pub",  "const",  "type",
+                                                           "struct", "enum", "import", "unsafe"};
 constexpr std::array<std::string_view, 15> builtin_types = {
     "void", "bool", "i8",  "i16", "i32",   "i64",   "u8",  "u16",
     "u32",  "u64",  "f32", "f64", "isize", "usize", "char"};

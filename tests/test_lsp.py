@@ -1410,7 +1410,7 @@ class LspTests(unittest.TestCase):
                                                             'position':position(self.COMPLETION_MAIN,offset,False)})
         before=client.result('crux/stats',{})
         got=sorted(i['label'] for i in at(len('module ma'))['items'])
-        self.assertEqual(got,sorted(['fn','pub','const','type','struct','enum','import']))
+        self.assertEqual(got,sorted(['fn','pub','const','type','struct','enum','import','unsafe']))
         stats=client.result('crux/stats',{})
         self.assertEqual(stats['probe_analyses'],before['probe_analyses'])
         self.complete(client,path,'    let r = |;')
@@ -1449,7 +1449,7 @@ class LspTests(unittest.TestCase):
         got=client.result('textDocument/completion',{'textDocument':{'uri':uri(path)},
                                                      'position':position(text,text.index('module ma')+9,False)})
         self.assertEqual(sorted(i['label'] for i in got['items']),
-                         sorted(['fn','pub','const','type','struct','enum','import']))
+                         sorted(['fn','pub','const','type','struct','enum','import','unsafe']))
         self.assertEqual(client.result('crux/stats',{})['probe_analyses'],before['probe_analyses'])
         self.assertEqual(client.stop(),0)
 
@@ -2064,6 +2064,33 @@ class LspTests(unittest.TestCase):
         self.assertGreater(stats['probe_hits'],before['probe_hits'])
         self.assertLessEqual(stats['probe_hits'],stats['probe_analyses'])
         self.assertGreater(stats['probe_rechecks'],before['probe_rechecks'],'D256: chained probes recheck')
+        self.assertEqual(client.stop(),0)
+
+    def test_signature_help_ranges_unsafe_and_never_fn(self):
+        # The parameter ranges are found from '(' in display_function's label: an `unsafe fn`
+        # prefix and a `: never` suffix must not shift them (c-syntax-tools nit).
+        text=('module main;\n\nunsafe fn poke(p: u8*, v: u8) {\n    unsafe { *p = v; }\n}\n\n'
+              'fn stop(code: i32, why: bool): never {\n    while (true) {\n    }\n}\n\n'
+              'fn main(): i32 {\n    //BODY\n    return 0;\n}\n')
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        client.version=1
+        for fragment,label,params,active in (
+                ('unsafe { poke(null, |); }',
+                 'unsafe fn poke(p: u8*, v: u8)',['p: u8*','v: u8'],1),
+                ('stop(1, |','fn stop(code: i32, why: bool): never',['code: i32','why: bool'],1)):
+            with self.subTest(fragment=fragment):
+                body=text.replace('//BODY',fragment.replace('|',''))
+                client.version+=1
+                client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':client.version},
+                                                        'contentChanges':[{'text':body}]})
+                offset=text.index('//BODY')+fragment.index('|')
+                result=client.result('textDocument/signatureHelp',{'textDocument':{'uri':uri(path)},
+                                                                  'position':position(body,offset,False)})
+                self.assertEqual(result['signatures'][0]['label'],label)
+                self.assertEqual(self.parameters(result),params)
+                self.assertEqual(result['activeParameter'],active)
         self.assertEqual(client.stop(),0)
 
     def test_signature_help_uses_the_documents_own_analysis_for_a_complete_call(self):

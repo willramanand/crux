@@ -393,8 +393,8 @@
           "captures": { "1": { "name": "storage.modifier.const.crux" } }
         },
         {
-          "comment": "`&raw x` / `&raw mut x` (D595: `raw` is contextual right after `&` when an operand follows).",
-          "match": "(?<=&)\\s*(raw)\\b(?=\\s+[A-Za-z_0-9\"']|\\s*\\*)",
+          "comment": "`&raw x` / `&raw mut x` (D595: `raw` is contextual right after `&` when an operand follows; `&raw as T` / `&raw else` borrow a name `raw`).",
+          "match": "(?<=&)\\s*(raw)\\b(?=\\s+(?!(?:as|else)\\b)[A-Za-z_0-9\"']|\\s*\\*)",
           "captures": { "1": { "name": "storage.modifier.raw.crux" } }
         }
       ]

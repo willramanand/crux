@@ -21,6 +21,10 @@ fn f(a: const u8*, b: i32*?) {
 //                       ^^^ storage.modifier.raw.crux
     let r = &raw;
 //           ^^^ - storage.modifier.raw.crux
+    let s = &raw as &i32;
+//           ^^^ - storage.modifier.raw.crux
+    let Some(t) = &raw else { return; };
+//                 ^^^ - storage.modifier.raw.crux
     unsafe { *p = *q + 1; }
 //  ^^^^^^ storage.modifier.crux
     let y = S.pick<i32>(3);
