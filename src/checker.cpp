@@ -787,7 +787,7 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
     const Wide limit = (Wide{1} << 64) - 1;
     switch (e.kind) {
     case Expr::Integer: {
-        if (e.literal == Expr::Literal::Text) {
+        if (e.literal == Expr::Literal::Text || e.literal == Expr::Literal::Bytes) {
             source.fail("E0102", "an array length must be an integer, not a string literal",
                         e.span);
         }
@@ -1083,6 +1083,10 @@ std::string crux::instance_link_name(const std::string& base, const std::vector<
 }
 namespace crux {
 namespace {
+// L4: the type of `@build::embed(...)`: a shared view of static bytes.
+Type embed_bytes_type() {
+    return Type::compose(Type::SharedReference, Type::array(Type{"u8"}, Type::unsized));
+}
 Unit& owner_unit(Program& program, const Module& module) {
     for (auto& unit : program.units) {
         if (&unit->module == &module) {
@@ -6543,6 +6547,9 @@ class Checker {
         if (e->kind == Expr::Integer && e->literal == Expr::Literal::Text) {
             return canonical_type(Type::string_view_name);
         }
+        if (e->kind == Expr::Integer && e->literal == Expr::Literal::Bytes) {
+            return embed_bytes_type();
+        }
         if (e->kind == Expr::Integer && e->literal != Expr::Literal::Number) {
             return Type{e->literal == Expr::Literal::Char ? "char" : "u8"};
         }
@@ -7174,7 +7181,14 @@ class Checker {
         case Expr::PointerMethod: // made from a checked Call / MethodCall, never re-checked
             throw std::logic_error("internal error: expression checked twice");
         case Expr::Integer:
-            if (e->literal == Expr::Literal::Text) {
+            if (e->embed_pending) {
+                // Only load_program reads embed files; a bare parse + check never does.
+                s.fail("E0841", "@build::embed file not read here (no package load)", e->span);
+            }
+            if (e->literal == Expr::Literal::Bytes) {
+                // L4: `@build::embed` bytes are a static read-only `Slice<u8>` view.
+                e->type = embed_bytes_type();
+            } else if (e->literal == Expr::Literal::Text) {
                 // A string literal is a static view: typed without importing StringView.
                 e->type = canonical_type(Type::string_view_name);
             } else if (e->literal != Expr::Literal::Number) {

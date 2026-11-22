@@ -188,7 +188,7 @@ std::vector<std::string> noop_context_fields(const NoopRequest& request) {
                                     output.empty() ? fs::current_path().string() : std::string(),
                                     fs::absolute(request.cache_root).lexically_normal().string()};
     for (const auto* name :
-         {"CRUX_INTERNAL_SOURCE_LIMIT", "CRUX_INTERNAL_METADATA_LIMIT",
+         {"CRUX_INTERNAL_SOURCE_LIMIT", "CRUX_INTERNAL_METADATA_LIMIT", "CRUX_INTERNAL_EMBED_LIMIT",
           "CRUX_INTERNAL_LINK_RSP_THRESHOLD", "CRUX_INTERNAL_MANIFEST_ENTRY_LIMIT",
           // The frontend stack (stack.hpp): a smaller one may fail a build that passed.
           "CRUX_INTERNAL_STACK_SIZE", "CRUX_INTERNAL_STACK_THREAD"}) {

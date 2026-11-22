@@ -483,6 +483,9 @@ if(BUILD_TESTING)
   # S1 slice 5: Crux formatter output bytes (tools/fmt-cx/writer.cx) vs `crux fmt`.
   add_test(NAME fmt-cx-render COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fmt_cx.py" --render "$<TARGET_FILE:cruxc>" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-fmt-cx-render-work")
   set_tests_properties(fmt-cx-render PROPERTIES LABELS fast)
+  # L4: @build::embed accepts, package-escape refusals, cache invalidation (core-ergonomics.md section 4).
+  add_test(NAME embed COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_embed.py" "$<TARGET_FILE:cruxc>" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-embed-work")
+  set_tests_properties(embed PROPERTIES LABELS fast)
   add_executable(crux-target-tests tests/target_model.cpp)
   target_link_libraries(crux-target-tests PRIVATE crux_frontend)
   target_compile_options(crux-target-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)

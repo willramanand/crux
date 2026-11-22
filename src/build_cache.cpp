@@ -131,6 +131,18 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
             field(hasher, unit.runtime_path);
             field(hasher, unit.module.name);
             field(hasher, hash_bytes(text));
+            // L4 (D642): each embedded file's path and bytes, so an edit rebuilds the unit. Only
+            // units that embed add fields, so every other key stays as before.
+            if (!unit.embedded.empty()) {
+                field(hasher, "embeds=" + std::to_string(unit.embedded.size()));
+                for (const auto& file : unit.embedded) {
+                    if (source_bytes_hashed) {
+                        *source_bytes_hashed += file.bytes.size();
+                    }
+                    field(hasher, file.path);
+                    field(hasher, hash_bytes(file.bytes));
+                }
+            }
             const auto imports = deep_import_order(program, index);
             field(hasher, std::to_string(imports.size()));
             for (auto import : imports) {

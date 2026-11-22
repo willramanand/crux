@@ -113,12 +113,14 @@ void select_target(Source& source, Module& module, const TargetDescription& targ
                                return target.family(condition.value);
                            });
     };
+    std::vector<Span> removed;
     auto filter = [&](auto& declarations) {
         std::erase_if(declarations, [&](const auto& declaration) {
             if (matches(declaration)) {
                 return false;
             }
             inactive_spans.push_back(declaration.span);
+            removed.push_back(declaration.span);
             return true;
         });
     };
@@ -130,6 +132,15 @@ void select_target(Source& source, Module& module, const TargetDescription& targ
     filter(module.globals);
     filter(module.aliases);
     filter(module.static_asserts);
+    // L4: an inactive declaration's `@build::embed` is freed with it and never read (a file
+    // for another target need not exist here).
+    if (!removed.empty()) {
+        std::erase_if(module.embeds, [&](const Module::EmbedSite& site) {
+            return std::any_of(removed.begin(), removed.end(), [&](Span span) {
+                return site.start >= span.start && site.start < span.end;
+            });
+        });
+    }
     struct Definition {
         Span span;
         bool conditional;

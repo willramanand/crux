@@ -1748,6 +1748,13 @@ static int run_compiler(int argc, char** argv) {
                     timings.counters.bytes_hashed += text_now.size();
                     record.files.push_back(
                         {unit->source->path, text_now.size(), product_digest(secret, text_now)});
+                    // L4 (D642): the bytes this build embedded (not a re-read), so an edit to an
+                    // embedded file is never a no-op hit.
+                    for (const auto& file : unit->embedded) {
+                        timings.counters.bytes_hashed += file.bytes.size();
+                        record.files.push_back(
+                            {file.path, file.bytes.size(), product_digest(secret, file.bytes)});
+                    }
                 }
                 record.files.insert(record.files.end(), vendor_files.begin(), vendor_files.end());
                 // The loader asks the same question many times (every importer probes its

@@ -342,6 +342,10 @@ Recheck recheck(Analysis& result, Analysis& base, Module& module, const ProjectC
     if (base.target != target.name || program.target != &target) {
         return refuse("target");
     }
+    // L4: only the loader reads `@build::embed` files (package-root check, input record).
+    if (!module.embeds.empty()) {
+        return refuse("embed");
+    }
     if (base.project != result.project) {
         return refuse("project");
     }

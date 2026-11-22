@@ -10906,11 +10906,12 @@ fn main():i32{
         caps=json.loads(self.invoke('capabilities','--format','json').stdout)
         rows={row['name']:row for row in caps['builtin_annotations']}
         self.assertEqual(set(rows),{'target::os','target::arch','target::family','layout::align','layout::packed',
-                                    'layout::bits','layout::gpu','layout::vec','layout::cb_element'})
+                                    'layout::bits','layout::gpu','layout::vec','layout::cb_element',
+                                    'build::embed','build::embed_text'})  # L4: expression directives
         self.assertEqual(rows['layout::gpu']['choices'],['std140','std430','scalar','hlsl_cbuffer'])
         self.assertEqual({name for name,row in rows.items() if row['effective']},
                          {'target::os','target::arch','target::family','layout::align',
-                          'layout::packed','layout::bits'})  # bits: c struct since H3.3a
+                          'layout::packed','layout::bits','build::embed','build::embed_text'})  # bits: c struct since H3.3a
 
     def test_layout_align_records(self):
         # H3.1b (layout-control.md L5, L6, L30): the size / offset bytes are pinned against

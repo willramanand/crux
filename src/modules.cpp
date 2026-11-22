@@ -1,7 +1,9 @@
 #include "codegen/link.hpp"
 #include "config.hpp"
 #include "crux.hpp"
+#include "utf8.h"
 
+#include <algorithm>
 #include <array>
 #include <utility>
 
@@ -43,6 +45,155 @@ class Loader {
             }
         }
         return true;
+    }
+    // L4 (D642, D-C231): the root a unit's `@build::embed` paths must stay inside: its
+    // package's root in a project build, the shipped std root for std, else the module root.
+    fs::path embed_root(const Unit& unit) const {
+        if (unit.shipped_std && !std_root().empty()) {
+            return std_root();
+        }
+        if (source_plan && !unit.package_id.empty()) {
+            return source_plan->packages.at(unit.package_id).root;
+        }
+        return root;
+    }
+    // A Windows device name (`CON`, `nul.txt`, `COM1`, `LPT¹`, `CONIN$`): opens the device, not
+    // a file, in any directory. Refused on every host so a package means the same everywhere.
+    static bool device_name(std::string_view component) {
+        auto stem = component.substr(0, component.find('.'));
+        while (!stem.empty() && stem.back() == ' ') {
+            stem.remove_suffix(1);
+        }
+        std::string upper;
+        for (char c : stem) {
+            upper += c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+        }
+        static constexpr std::array<std::string_view, 6> fixed = {"CON", "PRN",    "AUX",
+                                                                  "NUL", "CONIN$", "CONOUT$"};
+        if (std::find(fixed.begin(), fixed.end(), upper) != fixed.end()) {
+            return true;
+        }
+        if (upper.size() < 4 || (!upper.starts_with("COM") && !upper.starts_with("LPT"))) {
+            return false;
+        }
+        const auto digit = std::string_view(upper).substr(3);
+        return (digit.size() == 1 && digit[0] >= '0' && digit[0] <= '9') || digit == "\xC2\xB9" ||
+               digit == "\xC2\xB2" || digit == "\xC2\xB3";
+    }
+    // L4: reads every `@build::embed` file of `unit` into its literal (each failure is its own
+    // diagnostic). Trust boundary: the written path is untrusted package input. It must be a
+    // relative `/` path of plain components (no root, drive, stream or device name); `..` is
+    // allowed (`../assets/x` from src/) because the canonical form (every `..`, symlink,
+    // junction and reparse point resolved) must lie inside embed_root, which catches every
+    // escape; it must be a regular file within embed_size_limit; embed_text checks UTF-8.
+    void resolve_embeds(Unit& unit) {
+        auto& source = *unit.source;
+        for (const auto& site : unit.module.embeds) {
+            auto& e = *site.node;
+            if (!e.embed_pending) {
+                continue;
+            }
+            const bool resolved = recover(source, [&] { embed_file(unit, e); });
+            if (!resolved) {
+                e.embed_pending = false; // reported; checked on as empty content
+                e.text.clear();
+            }
+        }
+    }
+    void embed_file(Unit& unit, Expr& e) {
+        auto& source = *unit.source;
+        const std::string written = e.text;
+        const std::string spelled =
+            e.literal == Expr::Literal::Bytes ? "@build::embed" : "@build::embed_text";
+        const auto refuse = [&](const std::string& why) {
+            source.fail("E0840", spelled + " path '" + written + "' refused: " + why, e.span);
+        };
+        if (written.empty()) {
+            refuse("the path is empty");
+        }
+        for (const char c : written) {
+            const auto byte = static_cast<unsigned char>(c);
+            if (byte < 0x20 || byte == 0x7f) {
+                refuse("control character in the path");
+            }
+            if (c == '\\') {
+                refuse("use '/' separators ('\\' is not portable)");
+            }
+            if (c == ':') {
+                refuse("':' (drive, stream or device syntax) is not allowed");
+            }
+        }
+        if (written.front() == '/') {
+            refuse("absolute path; embed paths are relative to the source file");
+        }
+        size_t at = 0;
+        while (at <= written.size()) {
+            const size_t end = std::min(written.find('/', at), written.size());
+            const auto component = std::string_view(written).substr(at, end - at);
+            if (component.empty()) {
+                refuse("empty path component");
+            }
+            if (component != "." && component != ".." && (component.back() == '.' || component.back() == ' ')) {
+                refuse("a component ends with '.' or a space");
+            }
+            if (device_name(component)) {
+                refuse("'" + std::string(component) + "' is a reserved device name");
+            }
+            at = end + 1;
+        }
+        std::error_code error;
+        const auto allowed = fs::canonical(embed_root(unit), error);
+        if (error) {
+            source.fail("E0841", "cannot resolve the package root for " + spelled, e.span);
+        }
+        const auto joined = fs::path(source.path).parent_path() /
+                            fs::path(std::u8string(reinterpret_cast<const char8_t*>(written.data()),
+                                                   written.size()));
+        const auto path = fs::canonical(joined, error);
+        if (error) {
+            // A missing target outside the root is an escape, not "not found": the package root
+            // bound holds before existence, so a path cannot probe files outside it.
+            std::error_code lexical;
+            const auto weak = fs::weakly_canonical(joined, lexical);
+            if (!lexical && !within_root(weak, allowed)) {
+                refuse("it resolves outside the package root");
+            }
+            source.fail("E0841", "cannot find file '" + written + "' for " + spelled, e.span);
+        }
+        note(InputProbe::Canonical, joined, probe_path_bytes(path));
+        if (!within_root(path, allowed)) {
+            refuse("it resolves outside the package root (symlink or junction escape)");
+        }
+        const bool regular = fs::is_regular_file(path, error);
+        note(InputProbe::Regular, path, regular && !error);
+        if (error || !regular) {
+            source.fail("E0841", "'" + written + "' is not a regular file (" + spelled + ")",
+                        e.span);
+        }
+        auto read = read_bounded(path, embed_size_limit());
+        if (read.status == BoundedRead::TooLarge) {
+            source.fail("E0842",
+                        "'" + written + "' exceeds the embed limit of " +
+                            std::to_string(embed_size_limit()) + " bytes (" + spelled + ")",
+                        e.span);
+        }
+        if (read.status != BoundedRead::Ok) {
+            source.fail("E0841", "cannot read '" + written + "' (" + spelled + ")", e.span);
+        }
+        if (e.literal == Expr::Literal::Text) {
+            const auto validation = crux_utf8_validate(
+                reinterpret_cast<const unsigned char*>(read.text.data()), read.text.size());
+            if (!validation.valid) {
+                source.fail("E0844",
+                            "'" + written + "' is not valid UTF-8 (byte " +
+                                std::to_string(validation.error_offset) +
+                                "); use @build::embed for bytes",
+                            e.span);
+            }
+        }
+        unit.embedded.push_back({path.string(), read.text});
+        e.text = std::move(read.text);
+        e.embed_pending = false;
     }
     struct Request {
         std::string package_id, logical_name, key;
@@ -479,6 +630,7 @@ class Loader {
             auto& frame = stack.back();
             auto& unit = *program.units[frame.index];
             if (frame.next == unit.module.imports.size()) {
+                resolve_embeds(unit);
                 active.erase(frame.index);
                 complete.insert(frame.index);
                 program.order.push_back(frame.index);

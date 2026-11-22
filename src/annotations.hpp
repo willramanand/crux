@@ -21,6 +21,9 @@ enum Target : unsigned {
     Field = 1U << 4,    // field of a struct / c struct / c union
     GpuField = 1U << 5, // field of a `@layout::gpu` c struct
     Static = 1U << 6,   // module-level `let` / `var`
+    // L4 (D-C217): an expression; only `@build::embed` / `@build::embed_text`, which the parser
+    // reads in expression position (Parser::embedding), never through a declaration stack.
+    Expression = 1U << 7,
 };
 
 enum class Argument {
@@ -30,6 +33,7 @@ enum class Argument {
     OptionalPowerOfTwo, // `@layout::packed` / `@layout::packed(N)`
     BitWidth,           // `@layout::bits(W)`, W >= 1 (upper bound = field width, H3.3a)
     Choice,             // `@layout::gpu("std140")`: one string of `choices`
+    EmbedPath,          // `@build::embed("file")`: a package-relative path literal (L4)
 };
 
 struct Entry {

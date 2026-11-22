@@ -325,6 +325,11 @@ size_t source_size_limit() {
         internal_lowered_limit("CRUX_INTERNAL_SOURCE_LIMIT", source_size_representation_limit);
     return limit;
 }
+size_t embed_size_limit() {
+    static const size_t limit =
+        internal_lowered_limit("CRUX_INTERNAL_EMBED_LIMIT", embed_size_representation_limit);
+    return limit;
+}
 size_t metadata_size_limit() {
     static const size_t limit =
         internal_lowered_limit("CRUX_INTERNAL_METADATA_LIMIT", metadata_size_ceiling);

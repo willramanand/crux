@@ -4060,6 +4060,14 @@ class BorrowChecker {
     }
     Value evaluate(const Expr& e, State& state, bool inspect) {
         charge(1);
+        if (e.kind == Expr::Integer && e.literal == Expr::Literal::Bytes) {
+            // L4: `@build::embed` bytes: a shared loan on the static-text root (program
+            // lifetime, never written), like `text.bytes()` of a literal (D427).
+            Value result;
+            const Access text{{global_root(static_text_name), {}}, {}, false, true};
+            result.references.add(borrow(e, text, false, state));
+            return result;
+        }
         switch (e.kind) {
         case Expr::Try: {
             auto value = expression(*e.args[0], state);

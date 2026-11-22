@@ -178,6 +178,11 @@ constexpr size_t source_size_representation_limit = size_t{INT32_MAX} - 1;
 size_t source_size_limit();
 // "the per-file source limit of N bytes", for diagnostics.
 std::string source_size_limit_text();
+// L4 (D-C231): bound on one `@build::embed` file. No policy cap (no-arbitrary-limits): the file
+// is held in memory and emitted as one constant, so the bound is a representation one, 4 GiB - 1
+// bytes. The test-only CRUX_INTERNAL_EMBED_LIMIT (decimal bytes) lowers it, never raises it.
+constexpr size_t embed_size_representation_limit = size_t{UINT32_MAX};
+size_t embed_size_limit();
 // Bound on project metadata: crux.toml, crux.lock and the compiler source plan. The lock and plan
 // are written by `crux` and grow with the package count (~250 B per package), so the bound sits
 // far above any real graph and is checked on write too: crux never writes what it would refuse.
@@ -811,11 +816,15 @@ struct Expr {
     // D667: a value read of a place rooted at a raw `*p` (`let r = *p`, `(*p)[i]` as a value);
     // a generic instance re-checks that the copied type holds no borrow.
     bool raw_value_read = false;
+    // L4 (core-ergonomics.md section 4): a `@build::embed` / `@build::embed_text` literal whose
+    // file the loader has not read yet; `text` holds the written path until then.
+    bool embed_pending = false;
     // Integer spelled as a char literal (`'a'`: char) or byte literal (`b'a'`: u8); `text` is
     // then the decimal scalar value.
     // Text: a string literal (`"..."`, R2 step 3) typed `StringView`; `text` holds the decoded
-    // UTF-8 bytes and there is no integer constant.
-    enum class Literal : uint8_t { Number, Char, Byte, Text } literal = Literal::Number;
+    // UTF-8 bytes and there is no integer constant. `@build::embed_text` is one too.
+    // Bytes: `@build::embed("file")` typed `Slice<u8>`; `text` holds the file's bytes (L4).
+    enum class Literal : uint8_t { Number, Char, Byte, Text, Bytes } literal = Literal::Number;
     size_t tree_depth = 1;
     size_t module_segments = 0;
     // `size_of<T>()`, `ArrayList<u8>.create()`: explicit type arguments on a Name (spec section
@@ -1250,6 +1259,15 @@ struct Module {
     // lookups stay logarithmic on large (untrusted) modules. Boxed: Module moves stay noexcept.
     std::unique_ptr<std::map<std::string, size_t>> constant_index, alias_index;
     Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
+    // L4: every `@build::embed` / `@build::embed_text` literal the parser made (embed_pending),
+    // in source order; load_program reads each file into its node. `start` = the node's first
+    // byte: parser recovery drops the sites of the nodes it discards, and the loader skips (never
+    // touches) a site inside an inactive `@target` span, whose declaration select_target freed.
+    struct EmbedSite {
+        Expr* node;
+        size_t start;
+    };
+    std::vector<EmbedSite> embeds = {};
 };
 struct Unit {
     Source* source;
@@ -1285,6 +1303,12 @@ struct Unit {
         std::filesystem::file_time_type time{};
     };
     std::optional<DiskStamp> disk_stamp;
+    // L4 (D642): the files this unit's `@build::embed` literals read (canonical path, bytes), in
+    // source order. Their bytes join the unit's CGU key and the no-op input manifest.
+    struct EmbeddedFile {
+        std::string path, bytes;
+    };
+    std::vector<EmbeddedFile> embedded;
 };
 struct CompilerPackage {
     std::filesystem::path root, source_root, entry;

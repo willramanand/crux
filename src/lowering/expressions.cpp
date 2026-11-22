@@ -593,7 +593,9 @@ Value Backend::expression_value(const Expr& e) {
     if (e.floating_constant) {
         return fn.floating_constant(ir(e.type), floating_bits(*e.floating_constant));
     }
-    if (e.kind == Expr::Integer && e.literal == Expr::Literal::Text) {
+    if (e.kind == Expr::Integer &&
+        (e.literal == Expr::Literal::Text || e.literal == Expr::Literal::Bytes)) {
+        // L4: `@build::embed` bytes share the static text constant ({ptr, len} like StringView).
         return text_view(e.text);
     }
     switch (e.kind) {

@@ -409,6 +409,10 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0835` | `static_assert` failed or its condition is not a constant | [14](14-unsafe-raw-memory.md) |
 | `E0836` | `&raw` operand is not a place | [14](14-unsafe-raw-memory.md) |
 | `E0842` | `@layout::bits(W)` on a non-integer field, or W is 0 or wider than the field type | [14](14-unsafe-raw-memory.md) |
+| `E0840` | `@build::embed` path refused: absolute, `..`, `\`, `:`, device name, or it resolves outside the package root (symlink / junction) | [11](11-arrays-views.md) |
+| `E0841` | `@build::embed` file missing, not a regular file (directory, device) or unreadable | [11](11-arrays-views.md) |
+| `E0842` | `@build::embed` file over the embed bound (4 GiB - 1 bytes) | [11](11-arrays-views.md) |
+| `E0844` | `@build::embed_text` file is not valid UTF-8 | [11](11-arrays-views.md) |
 | `E0843` | `new` of a type aligned above the allocator's 16 bytes (`@layout::align(32)`; aligned allocation lands in R5) | 13 |
 | `E0880` | bad `test` declaration: empty name or control characters in it, duplicate name in the module, malformed `panics` code | [2](02-toolchain.md) |
 | `E0901` | unsupported feature or target route; generics parsed, not checked yet | [12](12-targets.md), [4](04-structs-methods.md) |

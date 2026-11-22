@@ -410,6 +410,47 @@ class Parser {
     std::vector<std::string> type_parameter_names;
     // Parsing the type after `as`: a `*` there is multiplication, not a pointer suffix (D591).
     bool in_cast_type = false;
+    // L4: the `@build::embed` literals made so far, in source order (Module::embeds).
+    std::vector<Module::EmbedSite> embeds;
+    // Recovery from token `origin` discards every node made at or after it.
+    void drop_embeds(size_t origin) {
+        const size_t from = origin < ts.size() ? ts[origin].span.start : SIZE_MAX;
+        while (!embeds.empty() && embeds.back().start >= from) {
+            embeds.pop_back();
+        }
+    }
+    // L4 (core-ergonomics.md section 4, D641, D-C217): `@build::embed("path")` -> `Slice<u8>`,
+    // `@build::embed_text("path")` -> `StringView`, after `@` (taken). The only built-in
+    // directives allowed in expression position; the loader reads the file (load_program).
+    std::unique_ptr<Expr> embedding(const Token& at_sign) {
+        mark(at_sign, SyntaxLayout::Prefix);
+        identifier(); // `build` (expr() checked it)
+        need("::");
+        auto name = identifier();
+        if (name.text != "embed" && name.text != "embed_text") {
+            s.fail("E0801",
+                   "unknown built-in '@build::" + name.text +
+                       "' in an expression (only @build::embed / @build::embed_text)",
+                   {at_sign.span.start, name.span.end});
+        }
+        const std::string spelled = "@build::" + name.text;
+        mark(need("("), SyntaxLayout::Tight);
+        if (peek().kind != Token::Text || peek().text.front() == '$') {
+            s.fail("E0802", spelled + " takes one string literal path", peek().span);
+        }
+        auto path = take();
+        if (at(",")) {
+            s.fail("E0901", spelled + " options (`align = N`) land in L4 slice 2", peek().span);
+        }
+        need(")");
+        auto e = std::make_unique<Expr>();
+        e->kind = Expr::Integer;
+        e->literal = name.text == "embed" ? Expr::Literal::Bytes : Expr::Literal::Text;
+        e->text = decode_text(s, path);
+        e->embed_pending = true;
+        embeds.push_back({e.get(), at_sign.span.start});
+        return e;
+    }
     struct CastTypeScope {
         Parser& p;
         bool outer;
@@ -521,6 +562,7 @@ class Parser {
     // to the next member (`fn`, `pub`, `type` between members) or the block's `}`, so later
     // members still parse in the block (Self in scope) instead of as top-level declarations.
     void recover_member(size_t open, size_t member_start) {
+        drop_embeds(member_start);
         const auto& code = s.diagnostics.back().code;
         if (code != "E0003" && code != "E0004" && code != "E0106") {
             throw Stop{};
@@ -695,6 +737,7 @@ class Parser {
         return angle_closes[q0];
     }
     void recover(size_t origin, bool declaration) {
+        drop_embeds(origin);
         builtins.clear(); // H3.1a: a failed declaration's stack is not "unattached" (E0801)
         const auto& code = s.diagnostics.back().code;
         if (code != "E0003" && code != "E0004" && code != "E0106" && code != "E0701") {
@@ -906,6 +949,11 @@ class Parser {
         }
         case annotations::Argument::TargetValue:
             break; // `@target` never reaches here
+        case annotations::Argument::EmbedPath:
+            s.fail("E0801",
+                   directive_name(a) + " is an expression (`let data = " + directive_name(a) +
+                       "(\"file\");`), not a declaration directive",
+                   a.span);
         }
         builtins.push_back(std::move(a));
     }
@@ -1597,7 +1645,7 @@ class Parser {
             s.fail("E0901", "anonymous functions and closures are planned but not implemented",
                    t.span);
         }
-        if (t.text == "@") {
+        if (t.text == "@" && !at("build")) {
             s.fail("E0122", "target annotations attach to top-level imports and declarations",
                    t.span);
         }
@@ -1664,6 +1712,8 @@ class Parser {
                 left->arms.push_back(std::move(arm));
             }
             need("}");
+        } else if (t.text == "@") {
+            left = embedding(t);
         } else if (t.text == "try") {
             left = std::make_unique<Expr>();
             left->kind = Expr::Try;
@@ -2051,6 +2101,9 @@ class Parser {
   public:
     Parser(Source& s, const std::vector<Token>& ts, SyntaxLayout* layout)
         : s(s), ts(ts), layout(layout) {}
+    std::vector<Module::EmbedSite> take_embeds() {
+        return std::move(embeds);
+    }
     uint64_t type_scan_tokens() const {
         return scanned;
     }
@@ -2835,6 +2888,7 @@ class Parser {
 Module parse(Source& source, const std::vector<Token>& tokens, SyntaxLayout* layout) {
     Parser parser(source, tokens, layout);
     auto result = parser.module();
+    result.embeds = parser.take_embeds();
     // Test hook (c1 review): CRUX_INTERNAL_TYPE_SCAN=1 prints the tokens the type-argument scans
     // visited, so a test can show the scan stays linear in the source.
     static const bool report = environment_value("CRUX_INTERNAL_TYPE_SCAN").value_or("") == "1";

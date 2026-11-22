@@ -15,7 +15,7 @@ constexpr unsigned record = Struct | CStruct | CUnion;
 // struct since H3.1b, field + c struct since H3.1b2 (c union H3.1b3, static H4.3, D696), packed
 // on struct since H3.2a, c struct since H3.2b, bits on c struct fields since H3.3a (native H3.3b,
 // checker), gpu / vec / cb_element H3.4.
-constexpr std::array<Entry, 9> table = {{
+constexpr std::array<Entry, 11> table = {{
     {"target",
      "os",
      Declaration,
@@ -60,6 +60,9 @@ constexpr std::array<Entry, 9> table = {{
     {"layout", "gpu", CStruct, Argument::Choice, gpu_rules, "c struct", 0, "H3.4"},
     {"layout", "vec", GpuField, Argument::None, {}, "fields of a @layout::gpu c struct", 0, "H3.4"},
     {"layout", "cb_element", CStruct, Argument::None, {}, "c struct", 0, "H3.4"},
+    // L4: compile-time file embed (core-ergonomics.md section 4); expression position only.
+    {"build", "embed", Expression, Argument::EmbedPath, {}, "expressions", Expression, {}},
+    {"build", "embed_text", Expression, Argument::EmbedPath, {}, "expressions", Expression, {}},
 }};
 
 std::string_view argument_name(Argument argument) {
@@ -76,6 +79,8 @@ std::string_view argument_name(Argument argument) {
         return "const_bit_width";
     case Argument::Choice:
         return "string_choice";
+    case Argument::EmbedPath:
+        return "embed_path";
     }
     return "none";
 }
