@@ -304,6 +304,17 @@ Each row: case — expected — test (step).
   absent; E0801 stays unknown / wrong attachment). All layout rows not effective: align flips in H3.1b, packed
   H3.2, bits H3.3a, gpu / vec / cb_element H3.4. `capabilities` rows gain `"effective"`. Before: valid
   `@layout::align(16)` accepted with align 4 = silent wrong ABI.
+- D696 (H3.1b, lane B) H3.1b split: slice 1 = engine + struct `@layout::align` + queries + lowering + E0843 +
+  interface hash (L30); slice b2 = field align, `c struct` / `c union` decls (D-C57) + natural C layout +
+  twins, const-expr directive args (D692 leftover), `--emit-layout`. Field align stays E0901 "(H3.1b2)", static
+  align E0901 "(H4.3)" (registry `effective` = target bit set, `annotations::pending()`). Builder-made scope cut
+  vs the step brief (brief listed c struct / c union decls + field align + const-expr args in H3.1b): lead
+  2026-11-22 routes them to b2 as listed; user may overrule.
+- D697 (H3.1b) Over-alignment lowers as a trailing zero-byte member `[0 x <N x i8>]` (vector lanes: LLVM aligns
+  an unlisted vector naturally on every target.cpp datalayout), not `<{..}>` + pads: LLVM's DataLayout then
+  gives size / align / offsets equal to the engine, alloca / global / load alignment follow the type, field
+  indices never shift (no GEP remap), optionals / arrays / enums of the record stay correct. Packed literal
+  `<{..}>` + explicit pads arrive with packed (H3.2), where natural offsets no longer hold.
 
 ## Implementation notes
 
@@ -328,3 +339,22 @@ Each row: case — expected — test (step).
 - Tests: `test_builtin_layout_annotations_registry` (5 not-yet rows E0901 + message, align_of probe refused,
   target-only accept, `0X10` pin, 25 reject rows (was 23; + vec / cb_element) E0801-E0803 / E0122 / E0901, capabilities rows +
   `effective`); existing target tests unchanged. Manual ch. 13 index rows E0801-E0803.
+
+### H3.1b (slice 1, branch `h3-1b-engine`)
+- `src/layout.{hpp,cpp}`: `record_alignment(annotations)` (the struct's `@layout::align` N, 0 = none) +
+  `aligned(StorageLayout, N)` (align = max, size rounded up; saturated size kept). Checker `measure_layout`
+  applies it per struct (storage limit, debug info, ABI passing); generic instances copy the directive.
+- Lowering `named_body` (`src/lowering/types.cpp`): N above the body's natural alignment appends
+  `IrTypes::align_marker(N)` = `[0 x <N x i8>]` (`IrTypeNode::Vector`, i16 lanes for 2^32; LLVM C API
+  `LLVMVectorType` appended to `llvm_api.def`); `leaves()` skips zero-length arrays (Direct passing). The
+  checker's folds walk the same body (D668), so engine == IR by construction (D697).
+- `new` of a type with alignment > 16 -> E0843 (spec row added; L6); R5 passes the alignment instead.
+- Interface hash: `interface_text` folds every struct + field directive (`@ns::name(arg)`), private too;
+  CGU unit key prefix `crux-cgu-unit-2`.
+- Parser nits: declaration start = first token of the `@` stack; E0801 for a stack before a kind that takes
+  none fires before the declaration parses (`directive_attachable()`).
+- Tests: `test_layout_queries_vs_clang` + 7 size / align twins and 3 offset twins (`_Alignas` C, 6 profiles,
+  O0 + O2 run, GEP stride); `test_layout_align_records` (L5 64-aligned local at 10 frame depths O0 + O2 + IR
+  marker, L2 no marker, L6 E0843 / 16 ok); `test_layout_align_interface_cache` (L30: align 16 -> 32 changes
+  the fingerprint, rebuilds, offset 16 -> 32); registry test updated (align effective, field H3.1b2, static
+  H4.3, stack span start 12). L1 rows (align(3), align(0), named N) stay in the registry test (E0802).

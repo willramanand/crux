@@ -763,6 +763,9 @@ Lane C (tooling):
       [x] a `h3-1a-registry`: registry + parse + E0801-E0803 + `capabilities` rows, literal args (D692-D694);
       const-expr args + interface-hash fold moved to b (layout-control.md `### H3.1a`); layout rows refused
       E0901 until their engine lands (D695).
+      [x] b1 `h3-1b-engine`: `src/layout.*` + struct `@layout::align` (trailing marker, D697), queries, E0843,
+      directives in interface hash + L30, `_Alignas` twins 6 profiles (layout-control.md `### H3.1b`, D696).
+      [ ] b2: field align, `c struct` / `c union` decls (D-C57) + C twins, const-expr args.
 - [ ] H3.2 [O] `@layout::packed[(N)]` native + `c struct`, by-value unaligned access, E0833.
       Slices: a native + E0833, b `c struct` + C by value (after `extern C`).
       Check: oracle vs `packed` / `#pragma pack` twins; C round trip Win + Linux; rejection tests

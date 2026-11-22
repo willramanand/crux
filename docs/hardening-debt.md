@@ -957,6 +957,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] editors | c-debt-batch12 review nit: VS Code offset_of outer rule ends `(?<=\))` after any consumed `)` -> type args containing `)` (fn type) end scope early -> balance parens or pin limit; scope test | editors/vscode/syntaxes/crux.tmLanguage.json | lane C batch 13
 - [ ] layout | H3.1a: directive args literal only (D692); const-expr args (`@layout::align(PAGE)`) + checker fold | src/parser.cpp builtin_annotation | H3.1b first commit
 - [ ] layout | H3.1a: directives not in interface_text / interface hash yet (D693); fold + L30 cache test + cache prefix bump | src/checker.cpp interface_text | H3.1b
+- [ ] layout | H3.1a: directive args literal only (D692); const-expr args (`@layout::align(PAGE)`) + checker fold | src/parser.cpp builtin_annotation | H3.1b2 (moved D696)
+- [x] layout | H3.1a: directives not in interface_text / interface hash yet (D693); fold + L30 cache test + cache prefix bump | src/checker.cpp interface_text | H3.1b (done h3-1b-engine: struct + field directives, crux-cgu-unit-2, L30 test)
 - [ ] fmt | H3.1a: formatter / tree-sitter / LSP not checked on field-level `@layout::` stacks (struct-body Prefix marks only) -> round-trip test | src/parser.cpp field_builtins | lane C H3.5
 - [ ] layout | H3.1a: no fail-on-old run shown for E0801-E0803 rejections (fast mode; old binary gives E0901) | tests/test_compiler.py test_builtin_layout_annotations_registry | HX
 - [ ] layout | H3.1a: `@layout::align` on statics parses but statics are E0901 (globals unimplemented); COFF 8192 cap (D-C55) unchecked | src/parser.cpp global branch | H4.3
@@ -964,3 +966,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] layout | h3-1a fix review nit: module-loop declaration_start taken from conditions.front() or peek() after whole `@` stack consumed -> diagnostics on stacked directives anchor inconsistently; pick first `@` token; test | src/parser.cpp:1942-1945 | H3.1b first commit (done h3-1b-engine: start = first token of the stack; span test with align struct)
 - [x] layout | h3-1a fix review nit: unattached directive (e.g. on `fn`) gets E0801 only after next declaration fully parses -> if that decl errors, E0801 order / loss; emit at attach point; test | src/parser.cpp:617, 831-839 | H3.1b first commit (done h3-1b-engine: directive_attachable() refuses before parse; test)
 - [x] layout | h3-1a fix review nit: no test for static path `@layout::align(8) let X: i32 = 1;` (D695 E0901 vs unimplemented-globals E0901 overlap) -> pin message | tests/test_compiler.py:10105-10116 | H3.1b first commit (done h3-1b-engine: message pinned)
+- [ ] layout | H3.1b: align 2^32 marker `[0 x <2147483648 x i16>]` untested on LLVM (max-alignment edge); test or cap | src/lowering/builder.cpp align_marker | HX
+- [ ] layout | H3.1b: no explicit `align N` text on TextSink allocas (LLVM derives it from the marker type); L5 checked by runtime + IR type only, no asm `and rsp` check | src/lowering/text_sink.cpp frame_alloca | HX
+- [ ] layout | H3.1b: L30 private-field directive case waits field align (b2) | tests/test_compiler.py test_layout_align_interface_cache | H3.1b2
+- [ ] layout | H3.1b: E0843 only at `new`; other heap paths (std containers, R5 allocator API) must pass alignment | src/checker.cpp Expr::New | R5
