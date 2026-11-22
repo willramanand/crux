@@ -392,6 +392,16 @@ Design doc: `docs/architecture/r2-text.md` (steps 1-7, lane split, D534-D543).
       AST, const `+` + const interpolation folding (D601, D607), runtime holes = error until R5 (D600),
       formatter + grammars + LSP inside holes. Check: string-format.md verification (lexer tables, fold IR)
       Compiler part done (`r2-6b-interp`, R2 step 6); grammars / LSP / manual = lane C (debt `text | lane C`)
+- [x] Phase end (r2-text.md step 7, `r2-7-end`, D563): security review `docs/audits/2026-11-21-r2-security.md`
+      (UTF-8 / escapes / raw / `$"` scanning; fixes: nesting bound, linear nested scan), `crux-fuzz-utf8` +
+      text seeds, Linux libFuzzer short runs 0 crashes, gates G1 G8 G2 G7 G3
+- [ ] Sign-off (R2): automated (Windows) `pwsh -NoProfile -File scripts/gates.ps1 -Gates G1,G8,G2,G7,G3` and
+      `python tests/test_compiler.py build/cruxc.exe build/test-work -k test_char -k test_text -k test_raw
+      -k test_interpolated -k string -k utf8` and `ctest --test-dir build -R "utf8|fuzz-replay"` green
+      (utf8 oracle + utf8 / text seeds); Linux (WSL) `scripts/build-linux.sh` green. Manual: write a program with `char`
+      literals, a `match` on char ranges, `utf8::validate` / `decode_next` over a literal's `.bytes()`, a raw
+      `"""` block and a const `$"{"a" + "b"}"`, `crux run` it O0 + `--release`; a runtime hole `$"{n}"` ->
+      E0901, a runtime `+` -> E0102
 
 ## R3 Editor tooling E0/E1 (LSP + Zed + VS Code) — main focus after R2
 

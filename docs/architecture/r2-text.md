@@ -60,7 +60,7 @@ text syntax. Owned `String`, allocation and lossy replacement wait for R5 (alloc
 - [x] 6 F0 text syntax (`string-format.md` F0): `$"..."`, raw `"""`, `$"""` lexing + AST, const `+` / const
   interpolation folding (D601, D607), runtime holes = error until R5 (D600). Check: string-format.md
   verification (lexer tables, fold IR).
-- [ ] 7 phase end: security review (UTF-8 validation + lexer escapes = untrusted input: bounds, overlong,
+- [x] 7 (`r2-7-end`, D563) phase end: security review (UTF-8 validation + lexer escapes = untrusted input: bounds, overlong,
   surrogates, truncation), fuzz seeds for `utf8::validate` / `decode_next` and char literal lexing, audit
   `docs/audits/<date>-r2-security.md`, phase gates G1 G8 G2 G7 G3, sign-off checklist in ROADMAP.
 
@@ -168,6 +168,11 @@ fuzz seeds, security audit.
      hole and any hole alignment / format = E0901 ("needs R5", lifted by F1 handlers);
      hole / text shape errors = E0007; stray tokens in a hole = E0003. A multi-line raw
      literal with no content line = E0007 (C# also refuses it).
+563. D563 (7): `$"{$"{...}"}"` nesting shares the stack-derived nesting limit (E0002, 1365
+     levels on the 256 MiB frontend stack) instead of its own fixed cap; a parse scans each
+     interpolated literal once (scan table shared with hole parsers), so nesting costs linear time.
+     Text constants (`const X: StringView`) stay E0901 (not small: bindings, cross-module reads
+     and lowering are scalar-only) -> debt.
 
 ## Implementation notes
 
@@ -249,3 +254,10 @@ fuzz seeds, security audit.
   one literal (IR: one `@.text.N`), else D562 errors. Formatter verbatim. checker.cpp:543 G8
   carry: already clean on main tip (no change). Left: text constants (`const X: StringView`),
   conformance json cases, hole formatting, spans after the first hole in raw `$"""` errors.
+- 7 phase end (`r2-7-end`, D563): step 6 review carry first: parenthesised const `+` chains fold
+  (generic binary path folds once a checked operand is StringView), comments skipped in holes,
+  escape / segment / raw-after-hole diagnostics at the real offset (decode_text span = escape when
+  the token span is exact; raw holes masked byte for byte). Security review
+  `docs/audits/2026-11-21-r2-security.md`: two fixes (nesting bound T2, linear nested scan T3),
+  `crux-fuzz-utf8` harness + `tests/fuzz/utf8` / `tests/fuzz/text` seeds (all frontend replays),
+  Linux libFuzzer short runs. Text constants kept as debt.
