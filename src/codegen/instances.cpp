@@ -448,6 +448,16 @@ class Instantiator {
                      "`; cast to a sized type with cast<u8>() first",
                  e.span);
         }
+        // D665: the checker saw `T`, not a borrow; T = &U (or a view) would copy a loan out of
+        // raw memory with no lifetime.
+        if (e.kind == Expr::PointerMethod && pointer_read_method(e.text) &&
+            c->args[0]->type.pointer() && stores_borrow(*c->args[0]->type.element)) {
+            fail(current_unit, "E0102",
+                 "'" + e.text + "' copies `" + display_type(*c->args[0]->type.element) +
+                     "` out of raw memory with no lifetime; this generic instance reads a "
+                     "pointee holding a borrow (D665)",
+                 e.span);
+        }
         c->constant = e.constant;
         c->floating_constant = e.floating_constant;
         c->symbol = e.symbol;

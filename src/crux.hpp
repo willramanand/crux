@@ -697,6 +697,24 @@ inline bool pointer_arithmetic_method(std::string_view name) {
     return name == "add" || name == "sub" || name == "offset" || name == "wrapping_add" ||
            name == "wrapping_sub" || name == "wrapping_offset" || name == "diff";
 }
+// D665: `p.read*` copies the pointee out with no loan, so a pointee holding a borrow
+// (`&T`, `&mut T`, a view, StringView, or an optional / result / array of one) is E0102: the
+// copy would be a reference with no lifetime tie. Struct fields and generic type type
+// arguments never hold borrows (no `ref struct` yet, E0204), so the element chain is the
+// whole walk; generic fns are re-checked per instance (codegen/instances.cpp clone).
+inline bool pointer_read_method(std::string_view name) {
+    return name == "read" || name == "read_unaligned" || name == "read_volatile";
+}
+// A raw pointer is never a borrow (H2.1a): its pointee is not lifetime-tracked. One walk:
+// a 4000-deep alias array costs O(depth), not O(depth^2) (no contains_borrow() per level).
+inline bool stores_borrow(const Type& type) {
+    if (type.pointer()) {
+        return false;
+    }
+    return type.reference() || type.string_view() ||
+           (type.element && stores_borrow(*type.element)) ||
+           (type.error && stores_borrow(*type.error));
+}
 // D116: link name of a generic fn's instance = base + `$g` + 32 hex of BLAKE3(canonical args).
 std::string instance_link_name(const std::string& base, const std::vector<Type>& args);
 struct Expr {

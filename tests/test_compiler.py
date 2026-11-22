@@ -6292,6 +6292,51 @@ fn main():i32{
             with self.subTest(body=body):
                 self.accept(prelude + body + " fn main(){}")
 
+    def test_raw_memory_read_borrow_pointee(self):
+        # D665 (H2.2b s2 review, soundness): `p.read*` copies the pointee out with no loan, so a
+        # pointee holding a borrow (reference, view, optional / result of one) is E0102, also
+        # when a generic fn's instance makes T a borrow. Old compilers accepted every shape.
+        prelude = ("module main; import std::string::StringView; struct S{a:u32;b:u64;} "
+                   "struct G<T>{v:T;} ")
+        rd ="fn rd<T>(p:const T*):T{unsafe{return p.read();}} "
+        for body in [
+            "fn f(p:const (&u32)*){unsafe{let r=p.read();}}",
+            "fn f(p:const (&mut S)*){unsafe{let r=p.read_unaligned();}}",
+            "fn f(p:const Slice<u32>*){unsafe{let r=p.read_volatile();}}",
+            "fn f(p:const ((&u32)?)*){unsafe{let r=p.read();}}",
+            "fn f(p:const StringView*){unsafe{let r=p.read();}}",
+        ]:
+            with self.subTest(body=body):
+                self.reject(prelude + body + " fn main(){}", "E0102")
+        # Through a generic: `check` accepts the generic body (T is not a borrow); the instance
+        # with T = &u32 / SliceMut<u8> is E0102 at build.
+        for body in [
+            rd + "fn main(){var x:u32=1;var r=&x;let p=&raw r;let s=rd<&u32>(p);}",
+            rd + "fn main(){var xs:u8[2]=[1,2];var v=xs.slice(0,2);let p=&raw v;"
+            "let s=rd(p);}",
+        ]:
+            with self.subTest(generic=body):
+                source = self.fixture(prelude + body)
+                self.accept(source.read_text())
+                result = self.invoke("build", source, "-o", source.parent / "rd.exe",
+                                     "--format", "json")
+                data = self.envelope(result)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0102"], data)
+                self.assertIn("D665", data["diagnostics"][0]["message"])
+        # Plain pointees (scalars, structs, generic instances, pointers to borrows' targets)
+        # and writes of a borrow stay accepted.
+        for body in [
+            "fn f(p:const S*){unsafe{let r=p.read();}}",
+            "fn f(p:const G<u32*>*){unsafe{let r=p.read_unaligned();}}",
+            "fn f(p:const (u32*)*){unsafe{let r=p.read_volatile();}}",
+            "fn f(p:const u32[4]*){unsafe{let r=p.read();}}",
+            rd + "fn f(p:const G<S>*){let r=rd(p);}",
+            "fn f(p:(&u32)*,x:&u32){unsafe{p.write(x);}}",
+        ]:
+            with self.subTest(body=body):
+                self.accept(prelude + body + " fn main(){}")
+
     def test_raw_views(self):
         # H2.2c (D573, D574, D660): unsafe `Slice.from_raw_parts` / `SliceMut.from_raw_parts_mut`
         # build a {ptr, len} view; safe `as_ptr()` / `as_mut_ptr()` give its data back. The

@@ -344,6 +344,12 @@ defined neighbour.
      A17 = returned local read later, `stack-use-after-return` with
      `ASAN_OPTIONS=detect_stack_use_after_return=1`. The block-scope A17 form is not caught (Crux
      emits no lifetime markers) -> debt.
+665. D665 [L] `p.read*` on a pointee holding a borrow (`&T`, `&mut T`, a view, StringView, or an
+     optional / result of one) = E0102, also per generic instance (`rd<&u32>` at build): the copy
+     would be a reference with no lifetime tie. Spec section 15 keeps borrows checked inside
+     `unsafe` and D660 / D662 give the scoped forms (`&*p`, anchored views); Rust's unbounded
+     `ptr.read()` lifetime is not offered. Writes of a borrow stay allowed (the loan cannot come
+     back out by `read`). `ref struct` pointees join when `ref struct` lands.
 
 ## Implementation notes
 ### H2.1a (branch `h2-1a-ptr`, D588-D592)

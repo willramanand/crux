@@ -31,17 +31,7 @@ bool imported_type(const Unit& unit, const std::string& name) {
 // `Slice<u8>` (spec section 6 `ref struct` storage rule): locals, parameters and returns only,
 // never a struct / enum field, `own` payload or array element. The borrow engine still sees
 // StringView as a plain value; the storage ban is what keeps a borrowed view from escaping.
-bool stores_borrow(const Type& type) {
-    // One walk: contains_borrow() here re-walked the whole element chain at every level, so
-    // a 4000-deep alias array cost O(depth^2) per call and O(depth^3) per resolution.
-    // A raw pointer is never a borrow (H2.1a): its pointee is not lifetime-tracked.
-    if (type.pointer()) {
-        return false;
-    }
-    return type.reference() || type.string_view() ||
-           (type.element && stores_borrow(*type.element)) ||
-           (type.error && stores_borrow(*type.error));
-}
+// `stores_borrow` lives in crux.hpp (D665 instance check shares it).
 // The completion probe to fill when `name` (a '.'-joined path) ends in the probe identifier
 // inside the root unit and nothing was recorded yet (D207); null otherwise.
 CompletionProbe* open_probe(const Program& program, const Unit& unit, std::string_view name) {
@@ -3628,6 +3618,13 @@ class Checker {
                    e->span);
         }
         const Type& pointee = *receiver_type.element;
+        if (pointer_read_method(e->text) && stores_borrow(pointee)) {
+            s.fail("E0102",
+                   "'" + e->text + "' copies `" + display_type(pointee) +
+                       "` out of raw memory with no lifetime; a pointee holding a borrow cannot "
+                       "be read (D665); reborrow the pointee with `&*p` instead",
+                   e->span);
+        }
         if (info.arithmetic && pointee == Type{"void"}) {
             s.fail("E0102",
                    std::string(access ? "'" + e->text + "' needs a sized pointee to access"
