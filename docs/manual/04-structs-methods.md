@@ -113,6 +113,52 @@ fn main(): i32 {
 }
 ```
 
+## Expression bodies
+
+A function or method whose body is one expression may write `=> expression;` instead of a block. It
+means exactly `{ return expression; }`, or `{ expression; }` when the result is `void`:
+
+```crux run expect-exit=7
+module structs::expression_bodies;
+
+enum ParseError {
+    empty,
+}
+
+struct Player {
+    health: i32;
+}
+
+fn Player.is_alive(self: &Player): bool => self.health > 0;
+
+fn Player.heal(self: &mut Player) => self.add(2);
+
+fn Player.add(self: &mut Player, amount: i32) {
+    self.health += amount;
+}
+
+fn checked(value: i32): i32 fails ParseError => ok(value);
+
+fn doubled(value: i32): i32 fails ParseError => checked(value * 2);
+
+fn main(): i32 {
+    var player = Player { health: 1 };
+    player.heal();
+    if (!player.is_alive()) {
+        return 0;
+    }
+    return match doubled(2) {
+        ok(value) => value + player.health,
+        err(_) => 0,
+    };
+}
+```
+
+- The return type is still written; `=>` never infers it.
+- A `fails` function returns its result as with `return`: `=> ok(value)` or `=> other_fallible_call()`.
+- Blocks never return a value implicitly: a body that needs statements, `defer` or several exits uses a
+  block with `return`. `=> { ... }` is an error (E0003).
+
 ## Visibility
 
 Structs, fields and methods are private to their module unless marked `pub`, and `pub struct` does not make

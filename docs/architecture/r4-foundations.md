@@ -1021,3 +1021,21 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   expr, const-arg inference from field values (`Buf { items: [1, 2] }`); impls for another
   module's generic type; associated types in generic impls; `memory::size_of` in a repeat
   count (E0901) so the `count` walk is untested.
+
+### b2 (branch `r4b-b2-exprbody`)
+- Done: `Parser::expression_body` (parser.cpp, next to `signature`) desugars `=> e;` into a
+  Block holding `return e;`, or `e;` when the written result is plain `void` / `never` (a
+  `fails` fn's result is a Result, so it returns). Block span starts at `=>`, so LSP code
+  actions / hints that look before `body->span.start` land after the signature (hints already
+  skip `=>`). `Function::expression_body` marks the form; the token formatter needs no change
+  (keeps `=>`, idempotent). `=> {` -> E0003 "an expression body cannot be a block; use a block
+  body without '=>'". Assignment is a statement, so `=> x = v;` is E0003 (spec: expression).
+  Methods + receivers + destructors share the path. Tree-sitter: `expression_body` node in
+  `function_declaration` body; TextMate unchanged (`=>` arrow operator). Manual 04 section
+  "Expression bodies" (run exit 7). No new E-codes, no D-ids.
+- Tests: `test_expression_bodies` (O0 exit 42: method, value, void call, fails `ok` + call,
+  `never`; E0003 block + `return` statement; void discard accept; E0102 mismatch), formatter
+  golden `expression_bodies`, tree-sitter corpus "Expression bodies". Old compiler: E0003 on
+  every `=>` body.
+- Left: closure `=>` bodies (closure stage 1); formatter line-width wrap of a long `=>` body
+  (kept on one line as written).

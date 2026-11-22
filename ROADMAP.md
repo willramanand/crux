@@ -617,7 +617,7 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       moves; D146, D147), result obligations through owners/refs (R4a.7, D148-D150)
 - [ ] `ref struct` borrowed structs (spec §6, user 2026-11-18): one scope, `from self.field`, storage limits;
       before R5 collections/iterators. Design pass done: generics+operators + closures specified (§11); implement with R4 generics
-- [ ] Expression bodies `=> expr` (spec §4, user 2026-11-18): named functions first (parser, formatter, LSP/editor
+- [x] Expression bodies `=> expr` (spec §4, user 2026-11-18): named functions first (parser, formatter, LSP/editor
       grammars, `fails` + void cases, tests); closure `=>` bodies land with closure stage 1. No implicit block returns.
 - [ ] Error wrapping `name wraps E` (spec §8, user 2026-11-18): enum variant with `cause: E`, one-step wrap in `try` /
       `return call()`; duplicate-wrap + chain rejection tests, traces, `match .v { cause }`; update fallible examples.
