@@ -127,6 +127,34 @@ std::optional<IrType> named_body(IrTypes& types, const Program& program, std::st
             if (found->second->distinct) {
                 return field(found->second->fields[0].type); // H3.1c: T's own shape
             }
+            if (layout::has_bitfields(*found->second)) {
+                // H3.3a slice 1: a bitfield record is its engine bytes `[size x i8]` + an
+                // alignment marker (field access lands in slice 2, E0901 until then).
+                std::vector<StorageLayout> own;
+                for (const auto& member : found->second->fields) {
+                    auto value = field(member.type);
+                    if (!value) {
+                        return std::nullopt;
+                    }
+                    own.push_back(
+                        layout::field_layout({types.alloc_size(*value), types.alignment(*value)},
+                                             *found->second, member, *program.target));
+                }
+                const auto whole = layout::aligned(
+                    layout::c_struct_places(*found->second, own, *program.target).whole,
+                    layout::record_alignment(found->second->annotations));
+                // Integer head + byte tail like union_body, so by-value copies have leaves.
+                std::vector<IrType> bytes;
+                const uint64_t head = std::min<uint64_t>(whole.align, 16);
+                bytes.push_back(types.integer(static_cast<unsigned>(head * 8)));
+                if (whole.size > head) {
+                    bytes.push_back(types.array(whole.size - head, types.i8()));
+                }
+                if (whole.align > 16) {
+                    bytes.push_back(types.align_marker(whole.align));
+                }
+                return types.literal(bytes, false);
+            }
             std::vector<IrType> fields;
             fields.reserve(found->second->fields.size());
             const auto cap = layout::packed_cap(found->second->annotations);

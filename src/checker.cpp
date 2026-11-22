@@ -285,10 +285,7 @@ void fold_directive_constants(Program& program, Unit& unit,
         const auto value = static_cast<uint64_t>(*found->expr->constant);
         const auto* entry = annotations::find(a.space, a.name);
         if (entry && entry->argument == annotations::Argument::BitWidth) {
-            if (value == 0 || value > 128) {
-                source.fail("E0802", shown + " takes a bit width from 1 to the field's width",
-                            a.constant_span);
-            }
+            // H3.3a: the width range depends on the field type (check_bitfield, E0842).
         } else if (value == 0 || (value & (value - 1)) != 0 || value > annotations::max_alignment) {
             source.fail("E0802",
                         shown + " takes a power of two from 1 to 2^32; '" + *a.constant + "' is " +
@@ -296,6 +293,50 @@ void fold_directive_constants(Program& program, Unit& unit,
                         a.constant_span);
         }
         a.number = value;
+    }
+}
+// H3.3a (layout-control.md "Bitfields", L8, L20): `@layout::bits(W)` on a `c struct` field of
+// an integer type with 1 <= W <= its width (`bool`: W = 1), else E0842. Native structs land in
+// H3.3b (D-C58), packed bitfield records later (E0901); a c union member takes none (E0801).
+void check_bitfield(Source& source, const Structure& structure, const Field& field) {
+    const auto at =
+        std::find_if(field.annotations.begin(), field.annotations.end(),
+                     [](const auto& a) { return a.space == "layout" && a.name == "bits"; });
+    if (at == field.annotations.end()) {
+        return;
+    }
+    if (structure.c_union) {
+        source.fail("E0801", "@layout::bits attaches to fields of struct, c struct", at->span);
+    }
+    if (!structure.c_layout) {
+        source.fail("E0901", "'@layout::bits' parsed but has no layout effect yet (H3.3b)",
+                    at->span);
+    }
+    if (layout::packed_cap(structure.annotations) != 0) {
+        source.fail("E0901", "bitfields in a packed c struct land later (H3.3b)", at->span);
+    }
+    if (std::any_of(field.annotations.begin(), field.annotations.end(),
+                    [](const auto& a) { return a.space == "layout" && a.name == "align"; })) {
+        // clang tests the unit straddle against the type's natural alignment, then rounds the
+        // offset up to the explicit one; the engine does not model that yet.
+        source.fail("E0901", "'@layout::align' on a bitfield field is not modelled yet (H3.3b)",
+                    at->span);
+    }
+    const auto width = at->number.value_or(0);
+    const Type& t = field.type;
+    if (t.form != Type::Named || (!t.integer() && t.name != "bool")) {
+        source.fail("E0842",
+                    "@layout::bits needs an integer field type; field '" + field.name +
+                        "' has type " + display_type(t),
+                    at->span);
+    }
+    const auto limit = t.name == "bool" ? 1ULL : static_cast<unsigned long long>(t.bits());
+    if (width == 0 || width > limit) {
+        source.fail("E0842",
+                    "@layout::bits(" + std::to_string(width) + ") on field '" + field.name +
+                        "' of type " + display_type(t) + " needs a width from 1 to " +
+                        std::to_string(limit),
+                    at->span);
     }
 }
 // H3.1b3: whether `t` names a `c union` (member access unsafe, E0612).
@@ -496,6 +537,19 @@ bool plain_rule(const Program& program, const Type& t, std::set<std::string>& op
     }
     // Padding: all-Plain fields have none inside, so any gap shows as a larger struct size.
     const uint64_t size = types.alloc_size(*whole);
+    if (layout::has_bitfields(structure)) {
+        // H3.3a: a bitfield record is Plain when its fields cover every bit.
+        uint64_t bits = 0;
+        for (size_t i = 0; i < structure.fields.size(); ++i) {
+            const auto width = layout::bit_width(structure.fields[i]);
+            bits += width != 0 ? width : sizes[i] * 8;
+        }
+        if (bits == size * 8) {
+            return true;
+        }
+        return fail(
+            [&] { return std::to_string(size * 8 - bits) + " padding bits (bitfield record)"; });
+    }
     if (size == packed) {
         return true;
     }
@@ -605,6 +659,12 @@ uint64_t offset_path(const Program& program, const Unit& unit, const Type& root,
             source.fail("E0111",
                         "field '" + name + "' is private to module " + structure.module_name, span);
         }
+        if (layout::bit_width(*field) != 0) {
+            source.fail("E0834",
+                        "offset_of path names bitfield '" + name +
+                            "', which has no byte offset of its own (D-C59)",
+                        span);
+        }
         indices.push_back(static_cast<size_t>(field - fields.begin()));
         parents.push_back(at);
         at = field->type;
@@ -619,14 +679,37 @@ uint64_t offset_path(const Program& program, const Unit& unit, const Type& root,
                         "size_of / align_of)",
                     call.span);
     }
-    if (std::none_of(parents.begin(), parents.end(),
-                     [&](const Type& t) { return c_union_type(program, t); })) {
+    // H3.3a: a bitfield record's bytes are opaque to field_offset; the engine places its fields.
+    const auto bitfield_record = [&](const Type& t) -> const Structure* {
+        const auto found = program.structures->find(t.name);
+        return found != program.structures->end() && !found->second->c_union &&
+                       layout::has_bitfields(*found->second)
+                   ? found->second
+                   : nullptr;
+    };
+    if (std::none_of(parents.begin(), parents.end(), [&](const Type& t) {
+            return c_union_type(program, t) || bitfield_record(t);
+        })) {
         return lowering::field_offset(types, *laid, indices);
     }
     // H3.1b3: a `c union` member sits at offset 0; the other steps add their struct offset.
     uint64_t offset = 0;
     for (size_t i = 0; i < parents.size(); ++i) {
         if (c_union_type(program, parents[i])) {
+            continue;
+        }
+        if (const auto* record = bitfield_record(parents[i])) {
+            std::vector<StorageLayout> own;
+            for (const auto& member : record->fields) {
+                std::set<std::string> member_open;
+                const auto shape = laid_out(types, program, member.type, member_open);
+                own.push_back(
+                    layout::field_layout({types.alloc_size(*shape), types.alignment(*shape)},
+                                         *record, member, *program.target));
+            }
+            offset += layout::c_struct_places(*record, own, *program.target)
+                          .fields[indices[i]]
+                          .byte_offset;
             continue;
         }
         std::set<std::string> step_open;
@@ -2377,16 +2460,23 @@ Measured measure_layout(Program& program, std::set<std::string>& active, const T
     size_t depth = 1;
     const auto record = [&](const std::vector<Field>& fields, const Structure* owner) {
         StorageLayout out;
+        std::vector<StorageLayout> own;
+        own.reserve(fields.size());
         for (const auto& field : fields) {
             auto [inner, field_depth] =
                 check(measure_layout(program, active, field.type, source, span));
             // H3.1b2: a field `@layout::align(N)` raises the field's alignment, not its size;
             // H3.2a / H3.2b: a packed record caps it (clang pack rule per target, L13).
-            append_field(out, owner ? layout::field_layout(inner, *owner, field, *program.target)
-                                    : layout::field_aligned(
-                                          inner, layout::record_alignment(field.annotations)));
+            own.push_back(
+                owner ? layout::field_layout(inner, *owner, field, *program.target)
+                      : layout::field_aligned(inner, layout::record_alignment(field.annotations)));
+            append_field(out, own.back());
             depth = std::max(depth, field_depth + 1);
             check({out, depth});
+        }
+        // H3.3a: bitfields share units by the target's C rule (src/layout.cpp).
+        if (owner && layout::has_bitfields(*owner)) {
+            return layout::c_struct_places(*owner, own, *program.target).whole;
         }
         return finish_record(out);
     };
@@ -2447,14 +2537,31 @@ std::string layout_report(const Program& program) {
             const auto whole = program.nominal_layouts->at(key);
             std::string fields;
             StorageLayout running;
+            std::vector<StorageLayout> owns;
             for (const auto& field : structure.fields) {
-                const auto own = layout::field_layout(storage_layout(program, field.type),
-                                                      structure, field, *program.target);
+                owns.push_back(layout::field_layout(storage_layout(program, field.type), structure,
+                                                    field, *program.target));
+            }
+            // H3.3a: bitfield records place fields by the target's C rule.
+            const bool bitfields = !structure.c_union && layout::has_bitfields(structure);
+            const auto places = bitfields
+                                    ? layout::c_struct_places(structure, owns, *program.target)
+                                    : layout::RecordPlaces{};
+            for (size_t i = 0; i < structure.fields.size(); ++i) {
+                const auto& field = structure.fields[i];
+                const auto own = owns[i];
                 // A c union member sits at 0; a struct field where the engine's rule puts it.
-                const uint64_t offset = structure.c_union ? 0 : append_field(running, own);
+                const uint64_t offset = structure.c_union ? 0
+                                        : bitfields       ? places.fields[i].byte_offset
+                                                          : append_field(running, own);
+                std::string bits;
+                if (bitfields && places.fields[i].bit_width != 0) {
+                    bits = ",\"bit_offset\":" + std::to_string(places.fields[i].bit_offset) +
+                           ",\"bit_width\":" + std::to_string(places.fields[i].bit_width);
+                }
                 fields += std::string(fields.empty() ? "" : ",") +
                           "{\"name\":" + json_string(field.name) +
-                          ",\"offset\":" + std::to_string(offset) +
+                          ",\"offset\":" + std::to_string(offset) + bits +
                           ",\"size\":" + std::to_string(own.size) +
                           ",\"align\":" + std::to_string(own.align) + "}";
             }
@@ -4576,6 +4683,16 @@ class Checker {
         std::set<std::string> open;
         const auto laid = layout_type(type, open);
         return laid ? layout_types.alignment(*laid) : 1;
+    }
+    // H3.3a slice 1: bitfield records lay out (size_of / align_of / offset_of, by-value
+    // storage); initializers and field reads / writes lower in slice 2.
+    void refuse_bitfield_access(const Structure& record, Span span) {
+        if (!record.c_union && layout::has_bitfields(record)) {
+            s.fail("E0901",
+                   "field access and initializers of bitfield record " + record.name +
+                       " land in H3.3a slice 2 (layout queries work now)",
+                   span);
+        }
     }
     void refuse_packed_borrow(const Expr& place, const std::string& what) {
         if (place.packed_align == 0) {
@@ -6926,6 +7043,7 @@ class Checker {
                 s.fail("E0102", "initializer requires a nominal struct type", e->span);
             }
             const auto& structure = *found->second;
+            refuse_bitfield_access(structure, e->span);
             index_initializer(*e);
             std::set<size_t> seen;
             for (size_t i = 0; i < e->args.size(); ++i) {
@@ -6968,6 +7086,12 @@ class Checker {
             }
             dereference(e->args[0]);
             auto [f, index] = field(e->args[0]->type, e->text, e->span);
+            if (e->args[0]->type.form == Type::Named) {
+                if (auto record = program.structures->find(e->args[0]->type.name);
+                    record != program.structures->end()) {
+                    refuse_bitfield_access(*record->second, e->span);
+                }
+            }
             index_member(*e, *f);
             // H3.1b3 (spec section 15 C unions): a member read / write / borrow is unsafe;
             // nothing tracks the active member.
@@ -9233,6 +9357,7 @@ class Phases {
                             unit->source->fail("E0102", "struct fields cannot have type void",
                                                field.span);
                         }
+                        check_bitfield(*unit->source, structure, field);
                         if (structure.c_layout && !c_compatible(program, field.type)) {
                             unit->source->fail(
                                 "E0609",

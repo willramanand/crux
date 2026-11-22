@@ -10711,7 +10711,7 @@ fn main():i32{
         # H3.1b: align is effective on struct, H3.1b2 on fields; static (H4.3) stays refused.
         # H3.2b: packed effective on c struct too (test_layout_c_packed_vs_clang).
         not_yet=[('@layout::align(8) let X: i32 = 1;','align','H4.3'),
-                 ('struct S{ @layout::bits(3) y:u8; }','bits','H3.3a')]
+                 ('struct S{ @layout::bits(3) y:u8; }','bits','H3.3b')]  # native: D-C58
         for text,name,step in not_yet:
             with self.subTest(text=text):
                 data=self.reject('module bad; '+text+' fn main(){}','E0901','unsupported')
@@ -10739,7 +10739,7 @@ fn main():i32{
                ('@layout::align(0x200000000) struct S{x:i32;}','E0802'),('@layout::align("8") struct S{x:i32;}','E0802'),
                ('@layout::align(1,2) struct S{x:i32;}','E0802'),('@layout::align(N) struct S{x:i32;}','E0802'),
                ('@layout::gpu("bogus") struct S{x:i32;}','E0802'),('@layout::vec(1) struct S{x:i32;}','E0802'),
-               ('struct S{ @layout::bits(0) x:u8; }','E0802'),('struct S{ @layout::bits(129) x:u8; }','E0802'),
+               ('c struct S{ @layout::bits(0) x:u8; }','E0842'),('c struct S{ @layout::bits(129) x:u8; }','E0842'),
                ('@layout::align(8) @layout::align(16) struct S{x:i32;}','E0803'),
                ('struct S{ @layout::align(8) @layout::align(8) x:i32; }','E0803'),
                ('struct S{ @layout::vec x:f32; }','E0801'),('@layout::cb_element struct S{x:i32;}','E0801'),
@@ -10773,7 +10773,7 @@ fn main():i32{
         self.assertEqual(rows['layout::gpu']['choices'],['std140','std430','scalar','hlsl_cbuffer'])
         self.assertEqual({name for name,row in rows.items() if row['effective']},
                          {'target::os','target::arch','target::family','layout::align',
-                          'layout::packed'})
+                          'layout::packed','layout::bits'})  # bits: c struct since H3.3a
 
     def test_layout_align_records(self):
         # H3.1b (layout-control.md L5, L6, L30): the size / offset bytes are pinned against
@@ -11036,6 +11036,137 @@ fn main():i32{
                    " if(b.d[1]!=3.5||b.c!=3){return 6;}"
                    " var arr:Pk2[2]=[p,p]; arr[1].d=99; if(arr[1].d!=99||arr[0].d!=20){return 7;}"
                    " return 42; }")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
+    # H3.3a bitfield twins: (crux decl, C decl, name, whole fields, bitfields).
+    C_BITS_TWINS = [
+        ('c struct L16{@layout::bits(4) a:u8; @layout::bits(4) b:u32;}',
+         'struct L16{unsigned char a:4;unsigned int b:4;};\n', 'L16', [], ['a', 'b']),
+        ('c struct L17{@layout::bits(30) a:u32; @layout::bits(4) b:u32;}',
+         'struct L17{unsigned int a:30;unsigned int b:4;};\n', 'L17', [], ['a', 'b']),
+        ('c struct Mx{x:u8; @layout::bits(3) s:i8; @layout::bits(13) t:i16; y:u32;'
+         ' @layout::bits(40) w:u64; @layout::bits(30) v:u64; z:u16;}',
+         'struct Mx{unsigned char x;signed char s:3;short t:13;unsigned int y;'
+         'unsigned long long w:40;unsigned long long v:30;unsigned short z;};\n',
+         'Mx', ['x', 'y', 'z'], ['s', 't', 'w', 'v']),
+        ('c struct Sg{@layout::bits(5) a:i32; @layout::bits(33) b:i64; @layout::bits(1) c:u8;}',
+         'struct Sg{int a:5;long long b:33;unsigned char c:1;};\n', 'Sg', [], ['a', 'b', 'c']),
+        ('c struct St{@layout::bits(12) a:u16; @layout::bits(6) b:u8; @layout::bits(20) c:u32;'
+         ' d:u8;}',
+         'struct St{unsigned short a:12;unsigned char b:6;unsigned int c:20;unsigned char d;};\n',
+         'St', ['d'], ['a', 'b', 'c']),
+        ('@layout::align(16) c struct Ra{@layout::bits(7) a:u8; @layout::bits(7) b:u8; c:u32;}',
+         'struct __attribute__((aligned(16))) Ra{unsigned char a:7;unsigned char b:7;'
+         'unsigned int c;};\n', 'Ra', ['c'], ['a', 'b']),
+    ]
+
+    def test_layout_bitfields_vs_clang(self):
+        # H3.3a (layout-control.md "Bitfields", L16-L20, D-C54): `@layout::bits(W)` on a
+        # `c struct` follows clang per target: Itanium (linux / macos) shares a unit across
+        # declared types, MSVC opens a new unit when the declared size changes. size_of /
+        # align_of / offset_of fold to clang's answers under `check --target` (6 profiles);
+        # `--emit-layout` bit places = `clang -fdump-record-layouts`. Old compilers: E0901
+        # "(H3.3a)" for every bits directive.
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import benchmark_compile
+        clang = benchmark_compile.cache_values(COMPILER.parent).get("CRUX_CLANG")
+        if not clang:
+            self.skipTest("compiler build has no CMakeCache.txt naming CRUX_CLANG")
+        folder = RUN / "c_bits_twins"
+        folder.mkdir(exist_ok=True)
+        c_source = folder / "twins.c"
+        queries = []
+        for _, _, name, whole, _ in self.C_BITS_TWINS:
+            queries.append((f'memory::size_of<{name}>()', f'sizeof(struct {name})'))
+            queries.append((f'memory::align_of<{name}>()', f'_Alignof(struct {name})'))
+            for f in whole:
+                queries.append((f'memory::offset_of<{name}>(.{f})',
+                                f'__builtin_offsetof(struct {name},{f})'))
+        c_source.write_text("".join(c for _, c, _, _, _ in self.C_BITS_TWINS) + "".join(
+            f"unsigned long long q{i}={c};\n" for i, (_, c) in enumerate(queries)))
+        decls = "".join(crux for crux, _, _, _, _ in self.C_BITS_TWINS)
+        per_profile = {}
+        for profile, triple in self.C_PACKED_PROFILES.items():
+            with self.subTest(profile=profile):
+                emitted = subprocess.run([clang, "-target", triple, "-x", "c", "-S", "-emit-llvm",
+                                          "-Xclang", "-fdump-record-layouts", "-o", "-",
+                                          str(c_source)], capture_output=True, text=True)
+                self.assertEqual(emitted.returncode, 0, emitted.stderr)
+                found = dict(re.findall(r"^@(q\d+) = .*global i64 (\d+)", emitted.stdout, re.M))
+                self.assertEqual(len(found), len(queries), emitted.stdout)
+                answers = [int(found[f"q{i}"]) for i in range(len(queries))]
+                per_profile[profile] = answers
+                # clang dump: `  byte:first-last |   type name` per bitfield.
+                places = {}
+                record = None
+                for line in emitted.stdout.splitlines():
+                    header = re.match(r"^\s+0 \| struct (\w+)$", line)
+                    if header:
+                        record = header.group(1)
+                        continue
+                    bit = re.match(r"^\s+(\d+):(\d+)-(\d+) \|\s+.* (\w+)$", line)
+                    if bit and record:
+                        first = int(bit.group(1)) * 8 + int(bit.group(2))
+                        places[(record, bit.group(4))] = (
+                            first, int(bit.group(1)) * 8 + int(bit.group(3)) - first + 1)
+                asserts = "".join(f'static_assert({q} == {answers[i]}, "q{i}");'
+                                  for i, (q, _) in enumerate(queries))
+                source = self.fixture("module main; import std::memory;" + decls + asserts +
+                                      "fn main(){}")
+                report = source.parent / f"bits_{profile}.json"
+                data = self.envelope(self.invoke("check", source, "--target", profile,
+                                                 "--emit-layout", report, "--format", "json"))
+                self.assertEqual(data["status"], "success", (profile, data))
+                engine = {}
+                for rec in json.loads(report.read_text())["records"]:
+                    for f in rec["fields"]:
+                        if "bit_width" in f:
+                            engine[(rec["name"].split(".")[-1], f["name"])] = (
+                                f["offset"] * 8 + f["bit_offset"], f["bit_width"])
+                expected = {(name, f): places[(name, f)]
+                            for _, _, name, _, bits in self.C_BITS_TWINS for f in bits}
+                self.assertEqual(engine, expected, profile)
+        # L16: Itanium one unit (size 4), MSVC two (1 + pad + 4 = 8); L17 b in a new unit on both.
+        self.assertEqual(per_profile['linux-x64'][:4], [4, 4, 8, 4])
+        self.assertEqual(per_profile['windows-x64'][:4], [8, 4, 8, 4])
+        self.assertEqual(per_profile['macos-arm64'], per_profile['linux-x64'])
+        self.assertEqual(per_profile['windows-arm64'], per_profile['windows-x64'])
+        self.assertNotEqual(per_profile['linux-x64'], per_profile['windows-x64'])
+        rejects = [('c struct S{@layout::bits(3) f:f32;}', 'E0842', 'integer field type'),  # L8
+                   ('c struct S{@layout::bits(0) f:u8;}', 'E0842', 'from 1 to 8'),  # L20
+                   ('c struct S{@layout::bits(9) f:u8;}', 'E0842', 'from 1 to 8'),  # L20
+                   ('c struct S{@layout::bits(2) f:bool;}', 'E0842', 'from 1 to 1'),  # L20
+                   ('struct S{@layout::bits(2) f:u8;}', 'E0901', '(H3.3b)'),
+                   ('c union S{@layout::bits(2) f:u8;}', 'E0801', 'fields of struct'),
+                   ('@layout::packed c struct S{@layout::bits(2) f:u8;}', 'E0901', '(H3.3b)'),
+                   ('import std::memory; c struct S{@layout::bits(2) flags:u8;}'
+                    ' const O: usize = memory::offset_of<S>(.flags);', 'E0834', 'bitfield'),
+                   ('c struct S{@layout::align(4) @layout::bits(2) f:u8;}', 'E0901',
+                    'not modelled'),  # clang rounds to the explicit align after the straddle test
+                   ('c struct S{@layout::bits(2) flags:u8; n:u8;}'
+                    ' fn f(s:S):u8{ return s.n; }', 'E0901', 'slice 2'),
+                   ('c struct S{@layout::bits(2) flags:u8;} fn f():S{ return S{flags:1}; }',
+                    'E0901', 'slice 2')]
+        for decl, code, text in rejects:
+            with self.subTest(reject=decl):
+                data = self.reject("module main; " + decl + " fn main(){}", code,
+                                   status="unsupported" if code == "E0901" else "error")
+                self.assertIn(text, json.dumps(data["diagnostics"]), data)
+        # A bitfield record covering every bit is Plain: it bitcasts, passes by value and
+        # round-trips its bytes on the host (O0 + O2); one with padding bits is not Plain.
+        program = ("module main; import std::memory;" + decls +
+                   "c struct Fl{@layout::bits(8) a:u32; @layout::bits(24) b:u32;}"
+                   "fn id(m:Fl):Fl{ return m; }"
+                   "fn main():i32{ let m = memory::bitcast<Fl>(0x12345678 as u32); let n=id(m);"
+                   " let r:u32=memory::bitcast<u32>(n); if(r!=0x12345678){return 1;}"
+                   " if(memory::size_of<Mx>()!=" + str(per_profile['windows-x64' if os.name == 'nt'
+                                                                    else 'linux-x64'][4]) +
+                   "){return 2;} return 42; }")
+        data = self.reject("module main; import std::memory;" + decls +
+                           "fn main(){ let l = memory::zeroed<L17>(); }", "E0832")
+        self.assertIn("padding bits (bitfield record)", json.dumps(data["diagnostics"]), data)
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(program, 42, mode=mode)

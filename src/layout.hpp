@@ -39,5 +39,27 @@ StorageLayout field_layout(StorageLayout natural, const Structure& record, const
 // H3.1b3 (D701): a `c union` of `members` (each already field_aligned): every member at offset
 // 0, align = max, size = max rounded up to the align (C11 6.7.2.1).
 StorageLayout union_of(const std::vector<StorageLayout>& members);
+// H3.3a (layout-control.md "Bitfields"): a field's `@layout::bits(W)` width, 0 when the field
+// is a whole field.
+std::uint64_t bit_width(const Field& field);
+// Whether any field of `record` is a bitfield.
+bool has_bitfields(const Structure& record);
+// One field's place: `byte_offset` + `bit_offset` (0..7, from the byte's low bit) for a
+// bitfield of `bit_width` bits; a whole field has bit_width 0 and bit_offset 0.
+struct FieldPlace {
+    std::uint64_t byte_offset = 0, bit_offset = 0, bit_width = 0;
+};
+struct RecordPlaces {
+    StorageLayout whole;
+    std::vector<FieldPlace> fields;
+};
+// H3.3a: a `c struct` with bitfields laid out by the target's C rule; `fields` = each field's
+// storage after field_layout. Itanium (linux / macos): a bitfield joins the current bits while
+// it fits the aligned unit of its declared type, so types share a unit (L16: one byte); MSVC
+// (windows): a bitfield joins the open unit only when its declared type has the unit's size
+// and the bits fit, else it opens a new unit at the type's alignment, never straddling (L16:
+// 1 + pad + 4 = 8). `whole` is before any record `@layout::align` raise.
+RecordPlaces c_struct_places(const Structure& record, const std::vector<StorageLayout>& fields,
+                             const TargetDescription& target);
 
 } // namespace crux::layout

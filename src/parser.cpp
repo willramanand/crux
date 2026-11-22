@@ -885,7 +885,8 @@ class Parser {
             }
             break;
         case annotations::Argument::BitWidth:
-            if (!a.number || *a.number == 0 || *a.number > 128) {
+            // H3.3a: 0 and widths past the field type are E0842 (checker check_bitfield).
+            if (!a.number) {
                 bad("takes a bit width from 1 to the field's width");
             }
             break;

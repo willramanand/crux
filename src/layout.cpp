@@ -73,4 +73,78 @@ StorageLayout union_of(const std::vector<StorageLayout>& members) {
     return aligned({out.size, 1}, out.align);
 }
 
+std::uint64_t bit_width(const Field& field) {
+    for (const auto& a : field.annotations) {
+        if (a.space == "layout" && a.name == "bits" && a.number) {
+            return *a.number; // checker proved 1..width (E0842)
+        }
+    }
+    return 0;
+}
+
+bool has_bitfields(const Structure& record) {
+    return std::any_of(record.fields.begin(), record.fields.end(),
+                       [](const Field& f) { return bit_width(f) != 0; });
+}
+
+namespace {
+std::uint64_t align_up(std::uint64_t value, std::uint64_t align) {
+    return (value + align - 1) / align * align;
+}
+} // namespace
+
+RecordPlaces c_struct_places(const Structure& record, const std::vector<StorageLayout>& fields,
+                             const TargetDescription& target) {
+    RecordPlaces out;
+    out.fields.resize(fields.size());
+    std::uint64_t align = 1;
+    if (std::string_view{target.abi} != "msvc") {
+        // clang ItaniumRecordLayoutBuilder::LayoutBitField: a bitfield that would cross the
+        // aligned unit of its declared type starts at the next such unit.
+        std::uint64_t bits = 0;
+        for (size_t i = 0; i < fields.size(); ++i) {
+            const auto field = fields[i];
+            const auto width = bit_width(record.fields[i]);
+            align = std::max(align, field.align);
+            if (width == 0) {
+                const auto offset = align_up((bits + 7) / 8, field.align);
+                out.fields[i] = {offset, 0, 0};
+                bits = (offset + field.size) * 8;
+                continue;
+            }
+            const auto unit = field.align * 8;
+            if (bits % unit + width > field.size * 8) {
+                bits = align_up(bits, unit);
+            }
+            out.fields[i] = {bits / 8, bits % 8, width};
+            bits += width;
+        }
+        out.whole = {align_up((bits + 7) / 8, align), align};
+        return out;
+    }
+    // clang MicrosoftRecordLayoutBuilder::layoutBitField: units never straddle and only a
+    // bitfield of the same declared size shares the open unit.
+    std::uint64_t size = 0, unit_size = 0, remaining = 0;
+    bool open = false;
+    for (size_t i = 0; i < fields.size(); ++i) {
+        const auto field = fields[i];
+        const auto width = bit_width(record.fields[i]);
+        if (width != 0 && open && unit_size == field.size && width <= remaining) {
+            const auto at = size * 8 - remaining;
+            out.fields[i] = {at / 8, at % 8, width};
+            remaining -= width;
+            continue;
+        }
+        align = std::max(align, field.align);
+        const auto offset = align_up(size, field.align);
+        size = offset + field.size;
+        open = width != 0;
+        unit_size = field.size;
+        remaining = open ? field.size * 8 - width : 0;
+        out.fields[i] = {offset, 0, width};
+    }
+    out.whole = {align_up(size, align), align};
+    return out;
+}
+
 } // namespace crux::layout

@@ -83,6 +83,25 @@ std::shared_ptr<const DebugType> Backend::debug_type(const Type& type) {
     const auto record = [&](DebugType& into, const std::vector<Field>& fields,
                             const Structure* owner) {
         uint64_t offset = 0, align = 1;
+        // H3.3a: a bitfield record's members at the engine's places (bit offsets).
+        if (owner && layout::has_bitfields(*owner)) {
+            std::vector<StorageLayout> own;
+            for (const auto& field : fields) {
+                own.push_back(layout::field_layout(storage_layout(program, field.type), *owner,
+                                                   field, *program.target));
+            }
+            const auto places = layout::c_struct_places(*owner, own, *program.target);
+            for (size_t i = 0; i < fields.size(); ++i) {
+                const auto& at = places.fields[i];
+                into.members.push_back({fields[i].name, at.byte_offset * 8 + at.bit_offset,
+                                        debug_type(fields[i].type)});
+            }
+            const auto whole =
+                layout::aligned(places.whole, layout::record_alignment(owner->annotations));
+            into.size_bits = whole.size * 8;
+            into.align_bits = static_cast<uint32_t>(whole.align * 8);
+            return;
+        }
         for (size_t i = 0; i < fields.size(); ++i) {
             const auto natural = storage_layout(program, fields[i].type);
             const auto field_layout =

@@ -500,6 +500,50 @@ fn main(): i32 {
 }
 ```
 
+## Bitfields
+
+`@layout::bits(W)` on an integer field of a `c struct` makes it a W-bit bitfield laid out the
+way the target's C compiler does it. Linux and macOS (GCC / clang) keep packing bits into the
+current unit of the declared type while the field fits, so differently typed bitfields share a
+unit; Windows (MSVC) opens a new unit whenever the declared type's size changes and never lets
+a field straddle one. `c struct S { @layout::bits(4) a: u8; @layout::bits(4) b: u32; }` is 4
+bytes on Linux and 8 on Windows, exactly like its C twin there. `memory::size_of`,
+`align_of` and `offset_of` of the other fields answer per target.
+
+A bitfield has no address: `offset_of(.flags)` on one is E0834. W must be 1 to the type's
+width (`bool` 1), on an integer type (E0842). A bitfield record that covers every bit is
+`Plain`, so `memory::bitcast` moves it to and from its integer.
+
+Not yet: reading / writing fields and initializers of a bitfield record (E0901, H3.3a slice 2),
+bitfields on native structs and in packed records (H3.3b).
+
+```crux run expect-exit=42
+module raw::bits;
+
+import std::memory;
+
+c struct Flags {
+    @layout::bits(8) kind: u32;
+    @layout::bits(24) length: u32;
+}
+
+c struct Mixed {
+    tag: u8;
+    @layout::bits(3) level: u8;
+    @layout::bits(5) mode: u8;
+    count: u16;
+}
+
+static_assert(memory::size_of<Flags>() == 4, "one u32 unit");
+static_assert(memory::offset_of<Mixed>(.count) == 2, "after one bitfield byte");
+
+fn main(): i32 {
+    let flags = memory::bitcast<Flags>(0x2A00 as u32);
+    let bits: u32 = memory::bitcast<u32>(flags);
+    return (bits >> 8) as i32;
+}
+```
+
 ## `Plain` types and byte operations
 
 A type is `Plain` when every bit pattern is a valid value: integers, floats, sized arrays of
@@ -681,6 +725,7 @@ fn main(): i32 {
 | `E0834` | `offset_of` path names an unknown field or steps through a pointer, view, enum or array |
 | `E0835` | `static_assert` failed or its condition is not a constant |
 | `E0836` | `&raw` operand is not a place |
+| `E0842` | `@layout::bits(W)` on a non-integer field, or W is 0 or wider than the type |
 | `P0008` | run-time unsafe precondition check failed (table above) |
 
 The full code list is the [code index](13-diagnostics.md#code-index).
