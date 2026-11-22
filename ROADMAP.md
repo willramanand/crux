@@ -1158,6 +1158,25 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
 - [ ] G4 C ABI export (Ptah / Vortex hosts) + publish Rhift Crux package
 - [ ] Small game loop demo on Rhift (input, timing, arena/frame allocators); perf vs C on game-like workload
 - [ ] Hot reload of game module (shared library swap via `std::dylib`, H9) for fast iteration
+Next-gen tiers (V0b gap list, `docs/architecture/vortex-rewrite.md` §10.3; after G4, each = own Rhift step 0 + per-feature
+cap token, conformance both backends, A/B vs fallback on lowest class):
+- [ ] G-T2 Scale tier (V0b, D-V13): bindless heap + indirect count + BDA + async compute queue built and tested;
+      `rhift::graph` multi-queue scheduling (cross-queue waits, per-queue barriers); A/B async vs single queue
+- [ ] G-T3a Mesh + task shaders (V0b, D-V13): `MeshCap`, `draw_mesh` (+ indirect / count), Slang mesh +
+      amplification targets; `VK_EXT_mesh_shader` / D3D12 MS
+- [ ] G-T3b Hardware ray tracing (V0b, D-V13): acceleration structures (build / update / compact / instances, H3-3
+      bitfields), ray query first, RT pipelines + SBT second; memory budget per AS
+- [ ] G-T3c Variable rate shading (V0b, D-V13): `VrsCap` per-draw + shading-rate image, tile size query
+- [ ] G-T3d Sparse / tiled resources + sampler feedback (V0b, D-V13): reserved textures, tile mapping, residency
+- [ ] G-T3e 64-bit image atomics + device-generated commands (V0b, D-V13): visibility-buffer raster, GPU-built draws
+- [ ] G-T4a Upscaler / frame generation / low-latency interop (V0b, D-V13): contract for wrapped SDKs (FSR / DLSS /
+      XeSS inputs, native export state, present interposition, Reflex / Anti-Lag markers); SDKs live outside Rhift
+- [ ] G-HDR HDR output (V0b, D-V13): display caps query (peak nits, gamut), HDR10 / scRGB pick, SDR fallback test
+- [ ] G-PROF GPU timeline profiling (V0b, D-V13): calibrated CPU / GPU clocks, pipeline stats, per-queue timelines,
+      labels visible in PIX / RGP / Nsight
+- [ ] G-HOT Dev-build pipeline hot reload (V0b, D-V13): swap shader blobs, rebuild pipelines, retire old by epoch
+- [ ] G-TIER Tier hardware matrix (V0b, D-V13): each bit's conformance + perf on the lowest class in the C3 min-spec
+      table (verify classes first), A/B vs consumer fallback
 
 ## V Vortex rewrite in Crux (REDESIGN per user 2026-11-22; replaces "V Vortex adoption" of 2026-11-20) — design: `docs/architecture/vortex-rewrite.md` (D-V1-D-V12)
 
@@ -1171,8 +1190,9 @@ fully during the rewrite (D-V5). Hybrid world (D-V4) + monorepo with `strata` pa
 Engine `kiln` (D-V2), optional `kiln_ecs` (D-V7), UI = Ptah (D-V8). Perf: parity with C++ or better on every
 budget = merge gate (user 2026-11-22, doc §4.2).
 - [x] V0 Design doc `vortex-rewrite.md` (evidence, layers, world options, strategy, steps, Calls D-V1-D-V12)
-- [ ] V0b Next-gen feature matrix + Rhift requirements + DX / robustness plans (doc §2.0 D-V13: game never held
-      back by the engine; modern, robust, performant, excellent DX). Docs only; can run before G4
+- [x] V0b Next-gen feature matrix + Rhift requirements + DX / robustness plans (doc §2.0 D-V13: game never held
+      back by the engine; modern, robust, performant, excellent DX). Docs only; can run before G4. Done 2026-11-22:
+      doc §10 (tiers, 14-row matrix, Rhift gaps -> G-* rows, DX + robustness plans), Calls D-V14-D-V21
 - [ ] V1 Repo skeleton + layer check (after D-V1 / D-V2 / D-V3 calls); doc §5
 - [ ] V2 Field core headless (after G4, D-V6): sections, density, palettes, brushes, op + inverse; doc §5
 - [ ] V3 Meshing bake-off X1 + X2 (surface nets / DC / C++ greedy), OBJ dumps, user look call; doc §3.4
@@ -1184,6 +1204,17 @@ budget = merge gate (user 2026-11-22, doc §4.2).
 - [ ] V9 World on GPU: strata pages in a kiln mesh pool, streaming ring; doc §5
 - [ ] V10 Build sandbox: aim / place / break / shape / undo, terrain + pieces + parts; doc §5
 - [ ] V11+ Engine breadth, multiplayer, game systems: one phase per area, own design docs, rows added when V10 lands
+- kiln next-gen owners (V0b, D-V13; doc §10.2 rows; each = own design doc + steps inside V11+, fallback path first):
+  - [ ] V-NG1 GPU-driven rendering (V0b, D-V13): compute cull + Hi-Z + indirect count, bindless materials, cluster LOD
+        chain for strata (D-V19), mesh-shader path on high, GPU particles, async compute schedule
+  - [ ] V-NG2 Temporal upscaling + frame pacing (V0b, D-V13): own TAA + FSR, `kiln_upscale` DLSS / XeSS, frame
+        generation + low latency (D-V16), VRS, HDR output
+  - [ ] V-NG3 Ray tracing tier (V0b, D-V13): RT shadows / AO (high), reflections / GI (ultra); optional (D-V17)
+  - [ ] V-NG4 Sparse / virtual texturing (V0b, D-V13): far-terrain clipmaps, large props (optional, ultra)
+  - [ ] V-NG5 High-core job system scaling (V0b, D-V13): `kiln_jobs` scaling curve 4 -> 64+ cores = gate
+  - [ ] V-NG6 GPU timeline profiling + debug views (V0b, D-V13): zones, overlay, Tracy viewer (D-V20)
+  - [ ] V-NG7 DX + robustness checks (V0b, D-V13): doc §10.4 / §10.5 rows land in their owner steps; fault set in
+        parity harness (D-V21)
 - Crux gaps found (doc §6.3): package-internal visibility, workspaces, Git deps, owned interface values for hooks,
   QUIC wrap in R9, `crux api` snapshot
 

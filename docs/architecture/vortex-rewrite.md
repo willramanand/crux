@@ -342,7 +342,7 @@ client prediction of edits; scale to 1024 tall + far vistas; deterministic serve
 
 ## 5. Steps (each one session; check per step)
 - [x] V0 This doc + ROADMAP V replaced. Check: `python -I scripts/check_doc_links.py` exit 0.
-- [ ] V0b Next-gen feature matrix (D-V13): per feature (GPU-driven, bindless, mesh shaders, RT, async compute,
+- [x] V0b Next-gen feature matrix (D-V13; done 2026-11-22, §10, Calls D-V14-D-V21): per feature (GPU-driven, bindless, mesh shaders, RT, async compute,
       upscaling, VRS, sparse / virtual textures, job scaling) -> tier, fallback, kiln package, Rhift requirement;
       cross-check the Rhift design + G roadmap and add missing Rhift rows; DX plan (hot reload, profiler, debug
       views); robustness plan (fault injection). Check: every feature has an owner row in ROADMAP G or V.
@@ -416,6 +416,9 @@ client prediction of edits; scale to 1024 tall + far vistas; deterministic serve
 - V0 (2026-11-22): evidence from `PV/` read-only (docs, module line counts via wc, no build). Module classes in §1.5
   are by file names + CMake links, not a full include graph; V1 re-checks with `PV/cmake/ModuleOrder.cmake` data if
   the split needs finer cuts.
+- V0b (2026-11-22): docs only, sources read-only (§10 list). C++ status column = PV docs (renderer roadmap §4-§5,
+  renderer-todo, LOD-chain doc), not a code audit; V7-V9 re-check against `PV/src` before porting a pass. Min-spec
+  classes = C3 table "to verify by Rhift research before each tier's build" (G-TIER owns that).
 
 ## 8. Appendix A: Superseded plan (ROADMAP V, user 2026-11-20)
 ProjectVortex modules -> Crux, one leaf at a time behind its existing C++ seam; C++ module stays the reference until
@@ -466,3 +469,124 @@ golden / differential checks show 0 diffs; swap behind a build flag; perf vs C++
   the C++ wire protocol.
 - **D-V12 Licensed animation data.** Default: the C++ project's rules carry over unchanged (no AI / ML training on the
   clips, no shipping before pak hardening).
+- **D-V14 [L] Baseline hardware (V0b, §10.1).** Default: keep the C++ min spec as the baseline tier: GTX 1060 /
+  RX 580 / Intel Gen9 class (C3 Rhift T1 + T2 bits), 4 cores, 1080p 60 fps, so the parity gate (§4.2) runs on the
+  same hardware the C++ game supports and no current player loses the game. Alternative: raise the baseline to the
+  DirectX 12 Ultimate class (Turing / RDNA2 / Arc): mesh shaders, ray tracing and VRS become baseline, the compute
+  cull and raster fallbacks go away, but GTX 10-series / RX 500-series players are dropped.
+- **D-V15 [L] Tier bundles (§10.1).** Default: three named bundles over Rhift's per-feature bits: baseline (above),
+  high = DirectX 12 Ultimate class (mesh / task shaders, ray query, VRS, sampler feedback), ultra = Ada / RDNA3+
+  (shader execution reordering, opacity micromaps, frame generation, work graphs later). The game picks bits, not
+  bundles, at device open; a bundle is a preset. Alternative: two tiers only (baseline + everything).
+- **D-V16 [L] Upscalers + frame generation (§10.2 rows 6-7).** Default: own TAA (C++ plan D318 lessons) + AMD FSR
+  (MIT licence, source, every vendor) on baseline; NVIDIA DLSS (super resolution + ray reconstruction) and Intel XeSS
+  on high through wrapped C SDKs in a separate `kiln_upscale` package, so Rhift and the kiln core never carry a
+  proprietary binary and a game that does not use it links nothing (pay for what you use); frame generation
+  (FSR-FG, DLSS-FG) and low-latency modes (NVIDIA Reflex, AMD Anti-Lag 2) on ultra / high, off by default. DLSS and
+  XeSS ship as vendor binaries under their own licences (NVIDIA RTX SDK licence, Intel XeSS licence): the licence
+  text is checked again at the step that wraps them and before any public release. Alternatives: FSR only (no
+  proprietary binaries at all), or one vendor-neutral bridge (NVIDIA Streamline / NRI extensions) instead of three wraps.
+- **D-V17 [L] Ray tracing optional (§10.2 row 4).** Default: hardware ray tracing is optional (high / ultra: RT
+  shadows + AO first, reflections + GI on ultra), never required; baseline keeps cascaded shadow maps, screen-space
+  AO and the voxel flood-fill light as GI (C++ choice, art direction). Alternative: RT required (needs the D-V14
+  alternative baseline), which removes the raster shadow / GI fallbacks.
+- **D-V18 [L] Default backend on Windows (§10.2).** Default: D3D12 on Windows (PIX, DRED crash data, vendor SDKs
+  ship there first, mature HDR swapchains, work graphs), Vulkan 1.3 on Linux and as a Windows option; both pass the
+  same conformance + golden gates. macOS waits for MoltenVK / native Metal per Rhift R-G14 / RQ-OC10. Alternative:
+  Vulkan everywhere (today's C++ choice; one backend to tune, weaker vendor SDK coverage).
+- **D-V19 Virtual geometry (§10.2 row 10).** Default: terrain uses a cluster LOD chain rebuilt per section on edit
+  (the C++ "Nanite lite" design, `PV/docs/architecture/voxel-lod-chain.md`: 8^3 brick x facing clusters, octree LOD
+  nodes, border clusters, dither fade); a Nanite-style offline cluster DAG is for static props and imported meshes
+  only (edits would invalidate the DAG), on high via mesh shaders.
+- **D-V20 Profiler.** Default: kiln owns the zone API (`kiln_core`) and an in-game overlay; dev builds stream zones
+  through a wrapped Tracy client (BSD-3, C interop) as the timeline viewer, with Rhift calibrated GPU timestamps
+  merged in; ship builds compile the zones out unless opted in.
+- **D-V21 Fault injection.** Default: one harness switch `--fault <kind>@<n>` drives Rhift `Faulty<B>` (device lost,
+  create failure, out of memory), a VFS fault layer (latency, truncation, missing file), a failing allocator and
+  job panics; every parity scenario also runs under a fixed fault set (§10.5).
+
+## 10. Next-gen feature matrix (V0b)
+
+Sources (read-only 2026-11-22): `RH/docs/architecture/rhift-design.md` (G0, §4.1 caps, §4.6 bindless, §4.9 present,
+§4.10 graph, §4.11 errors, §9 G1-G4 steps, §11 U1-U10); C3 requirements `C:/repos/rhift/docs/architecture/rhift-requirements.md`
+"Feature tiers" (T0-T4 bits + min-spec classes); `PV/docs/architecture/next-gen-renderer-roadmap.md` §4-§5, §9;
+`PV/docs/architecture/voxel-lod-chain.md`; `PV/docs/renderer-todo.md`; `PV/docs/architecture/dev-tooling-profiler-debugger.md` §2.1.
+
+### 10.1 Tiers (D-V14, D-V15)
+| Tier | GPU class (NVIDIA / AMD / Intel) | Rhift bits (C3 naming) | Target |
+|---|---|---|---|
+| baseline | Pascal / Polaris / Gen9 (GTX 1060, RX 580 = C++ min spec), 4 cores | T1 + T2 (compute, indirect count, bindless, async compute, BDA) | 1080p 60, GPU <= 12 ms (C++ §9 budgets) |
+| high | Turing / RDNA2 / Arc (DX12 Ultimate) | + T3 mesh / task, ray query, RT pipelines, VRS, sampler feedback | 1440p 60-90, <= 10 ms |
+| ultra | Ada / RDNA3+ | + T3 SER, opacity micromaps; T4 frame gen, work graphs (later) | 1440p-3440 144, <= 6.9 ms |
+
+Rules: game requests bits, bundles = presets; missing bit -> open fails naming it (Rhift §4.1 tokens); fallback =
+consumer policy (kiln), never Rhift emulation; each high / ultra feature A/B vs its fallback on the lowest class
+that has it (C3 per-tier acceptance); baseline perf = parity gate vs C++ (§4.2).
+
+### 10.2 Matrix
+Backends: every row = Vulkan 1.3 + D3D12 (both conformance-gated, D-V18); Metal = MoltenVK / native later (Rhift
+R-G14, RQ-OC10), so high / ultra rows have no macOS path yet. `G-*` = new ROADMAP G rows (§10.3).
+| # | Feature | Tier | Fallback | kiln pkg | Rhift requirement (API; backend) | C++ Vortex today | Crux deps |
+|---|---|---|---|---|---|---|---|
+| 1 | GPU-driven rendering: compute frustum + two-phase Hi-Z cull, indirect + indirect count | baseline | CPU section cull + MDI (`r_gpu_cull 0`, software adapters) | `kiln_render` (strata feeds cluster tables via hooks) | `ComputeCap`, `IndirectCountCap`, `MdiCap`, graph compute -> indirect barriers; VK `vkCmdDrawIndexedIndirectCount` / D3D12 `ExecuteIndirect` count buffer | MDI batching yes; drawIndirectCount off; no compute pipeline; GPU cull = 73.15 plan only | G2, G-T2, H7, R8 |
+| 2 | Bindless descriptors | baseline | per-material bind groups (G2.4) | `kiln_render` materials | `BindlessHeap` + `BindlessSlot` (§4.6), ROBUST on; VK descriptor indexing / D3D12 SM6.6 heap index | partial: decor 256, skinned 1024 textures, silent caps (F12) | G2.4, G-T2, H4 |
+| 3 | Mesh / task shaders | high | row 1 compute cull + MDI | `kiln_render` | `MeshCap`, `draw_mesh` (+ indirect / count), Slang mesh + amplification targets; `VK_EXT_mesh_shader` / D3D12 MS (SM6.5) | none ("not recommended": min spec) | G-T3a |
+| 4 | HW ray tracing: shadows + AO (high), reflections + GI (ultra) | high / ultra | CSM + SSAO; GI = voxel flood light; SSR / probes | `kiln_render` RT passes; strata hands BLAS inputs per section (hook) | AS build / update / compact / instance, ray query first, RT pipeline + SBT second; `VK_KHR_acceleration_structure` + `ray_query` / DXR 1.1 | none (deferred, "never required") | G-T3b, H3 (bitfields H3-3), R8 |
+| 5 | Async compute | baseline (opt-in per vendor) | same passes on graphics queue (graph serializes) | `kiln_render` graph schedule | compute `Queue`, `wait_for`, graph multi-queue scheduling + per-queue barriers; VK queue families / D3D12 compute queue | single queue; deferred | G-T2, R9 (U1 async fences) |
+| 6 | Temporal upscaling: own TAA + FSR (baseline), DLSS-SR/RR + XeSS (high) | baseline / high | spatial EASU + RCAS, native res | `kiln_render` TAA; `kiln_upscale` (separate, vendor SDK wraps) | native handle export (§4.13 `native()`), motion vector / depth / reactive formats, state contract for SDK calls (G-T4a); licences: FSR MIT, DLSS NVIDIA RTX SDK, XeSS Intel (D-V16) | FXAA only; TAA + render scale = 73.2 plan (D318: own TAA, FSR 3.1 evaluated) | R6 C interop, H9 (COM / dylib), G4.3, G-T4a |
+| 7 | Frame pacing (baseline), low latency (high), frame generation (ultra) | baseline / high / ultra | pacing via fence wait; no FG | `kiln_app` loop + `kiln_render` | present wait / waitable, `await swap.ready()` (§4.9, U1); FG + Reflex / Anti-Lag 2 hooks (G-T4a) | Vulkan fifo / mailbox; no pacing control, no FG | G2.6, R9, G-T4a |
+| 8 | Variable rate shading | high | full rate / render scale | `kiln_render` (fog, water, post; off on texel-crisp materials) | `VrsCap` per-draw + rate image, tile size query; `VK_KHR_fragment_shading_rate` / D3D12 VRS tier 2 | none ("not recommended": pixel-art aliasing) | G-T3c |
+| 9 | Sparse / virtual texturing | ultra (optional) | texture arrays + mip streaming | `kiln_render` + `kiln_assets` | `SparseCap` reserved resources, tile mapping on queue, residency, sampler feedback; VK sparse binding / D3D12 reserved + feedback | none (atlas + arrays) | G-T3d, R9 (async IO), R7 (compression) |
+| 10 | Virtual geometry / cluster LOD (D-V19) | baseline (cluster LOD), high (prop DAG) | per-section discrete LOD | `kiln_render` generic clusters; strata builds them | rows 1 + 3 + G-T3e (64-bit image atomics for visibility-buffer raster, device-generated commands) | 73.15 / 73.16 design only, not built | H7, R8, G-T3e |
+| 11 | GPU particles: compute emit / integrate / collide (depth + field) / sort / indirect draw | baseline | stateless VS particles (C++ model) | `kiln_render` | `ComputeCap`, indirect, buffer atomics (T1) | stateless VS, 65 536 / 512 emitters, silent cap | G2, G-T2 |
+| 12 | HDR output (HDR10 / scRGB) | high (HDR display) | SDR tonemap (always built) | `kiln_render` post + `kiln_platform` display caps | HDR color spaces + metadata (§4.9) + display caps query (G-HDR); DXGI `IDXGIOutput6` / `VK_EXT_hdr_metadata` | none (split out of 73.4) | G2.6, G-HDR |
+| 13 | High-core job system (4 -> 64+ cores) | baseline | fewer workers; 1-thread deterministic debug mode | `kiln_jobs` | `DeviceCore` Share + `CommandList` Transfer (parallel record, §4.12): exists | fixed pool `DefaultJobThreadCount()`, mesh / gen workers; no scaling curve | R8, H4, GE |
+| 14 | GPU timeline profiling | baseline (dev; ship opt-in) | CPU zones only | `kiln_core` zones + `kiln_render` pass zones (D-V20) | `QueryPool` timestamps + `FrameStats` (§4.8) + calibrated clocks, pipeline stats, per-queue timelines (G-PROF) | Tracy + TracyVk zone per pass, GPU frame timestamp | H4, R6 C interop, G-PROF |
+
+Voxel fit (row 10): yes for clusters + LOD chain (cost per edit = one section rebuild); no for an offline DAG
+(edits invalidate it). Row 9: terrain materials are small tiled arrays -> little gain; use for far-terrain
+clipmaps, large props, decals.
+
+### 10.3 Rhift gap list (-> ROADMAP G rows, marked "(V0b, D-V13)")
+Rhift G0 designs T0-T1 + parts of T2 (bindless heap, compute queue, caps tokens, HDR present, timestamps,
+`Faulty<B>`) but G1-G4 steps build and test only T0-T1 (G3.4 = T1 sample). Missing:
+| Gap | Needed by rows | New G row |
+|---|---|---|
+| T2 never built or conformance-tested (bindless heap, indirect count, BDA, async compute); graph v1 = one queue | 1, 2, 5, 11 | G-T2 |
+| Mesh / task: `MeshCap` named only; no draw API, Slang targets, tests | 3, 10 | G-T3a |
+| Ray tracing: no AS / ray query / RT pipeline API (H3-3 bitfields noted only) | 4 | G-T3b |
+| VRS: absent | 8 | G-T3c |
+| Sparse / tiled resources, sampler feedback: absent | 9 | G-T3d |
+| 64-bit image atomics, device-generated commands: absent | 10 | G-T3e |
+| Upscaler / frame-gen / low-latency interop contract (inputs, native export state, present interposition): absent | 6, 7 | G-T4a |
+| Display HDR caps query (peak nits, gamut): only color space + metadata | 12 | G-HDR |
+| Calibrated CPU / GPU clocks, pipeline stats, per-queue timelines: absent | 14 | G-PROF |
+| Dev-build pipeline hot reload (swap blobs, rebuild PSOs, retire old by epoch): absent (non-goal = ship-build compiler only) | DX 10.4 | G-HOT |
+| Per-feature hardware matrix + A/B vs fallback (C3 had it; G0 has WARP / lavapipe only) | all high / ultra | G-TIER |
+Not added: macOS (R-G14 user-accepted), work graphs + cooperative vectors (T4, ultra later; re-check when V11+ renderer phase plans).
+
+### 10.4 DX plan
+| Item | Target | Owner step | Check |
+|---|---|---|---|
+| Hot reload game code | edit -> running game <= 2 s, game state kept (engine-owned memory, module swap via `std::dylib`) | G "Hot reload" row, V7 (`kiln_platform` dylib), V11+ `kiln_app` | sample swaps module 10x, counter state survives, 0 leaks |
+| Hot reload assets + shaders | save -> visible <= 500 ms, no restart (VFS watch, G-HOT for shaders, content JSON reload in game) | V8 (textures, meshes, shaders), V11+ (content) | edit texture / shader in `samples/orbit` -> frame changes, 0 validation errors; bad shader keeps old pipeline + error overlay |
+| Profiler + debug views | CPU + GPU timeline (D-V20), overlay (frame / pass ms, memory, draws, cull counts); views: wireframe, clusters, LOD, overdraw, normals, cascades, bindless slots | V7 (frame ms overlay), V8 (pass zones + views), V9 (strata views) | each view toggles in its sample; zones off = 0 cost (compiled out), on <= 0.2 ms CPU |
+| Samples per package | each kiln package >= 1 non-voxel sample, headless golden in CI | V1 (template), each package step | CI runs `samples/*` headless; missing sample = step not done |
+| Docs | package README + `crux doc` API pages + one guide per package | each package step | doc links check exit 0; `crux doc` warning-free |
+| Error quality | errors = values with context (`wraps`), messages name asset path / pass / resource label; panics carry engine context | V1 (convention), each step | bad-asset sample prints path + reason; review checklist per pub API |
+| Build time budget | incremental game edit -> exe <= 1 s O0; clean kiln build <= 30 s O0 (provisional, V1 measures) | V1 (measure), every step | build-time row in parity notes; regression = fail like the perf gate (§4.2) |
+| Escape hatches | raw Rhift device / own passes / own jobs reachable from game without forking kiln (§2.0) | V8 (raw pass sample), V11+ jobs | sample adds own pass + own job through public API only |
+
+### 10.5 Robustness plan
+| Area | Failure | Defined path | Owner step | Check (fault injection, D-V21) |
+|---|---|---|---|---|
+| Every engine API | bad input, resource failure | fallible pub fns return package error enum (`wraps` lower layers); programmer errors panic with context; no silent caps (C++ F12 lesson: caps log + counter) | V1 (convention), each step | per-package review lists failure path per pub fn; cap-hit test per cap |
+| Device lost | driver reset, TDR | Rhift latched `device_lost` -> kiln drops device, reopens, re-uploads from CPU-side sources (mesh pool, VFS textures); sim keeps running | V8 (first), V9 (strata pages) | `Faulty<B>` lost at serial n -> recovered <= 2 s, sim digest unchanged |
+| GPU out of memory | budget exceeded | budget query -> evict far LOD / streaming pages, lower tier bits, warn | V9 | `Faulty<B>` OOM at create k -> frame continues, eviction counter > 0 |
+| Streaming stall | IO / decode late | keep last LOD or placeholder; never block the frame; per-frame upload budget | V9 | VFS latency 500 ms -> frame p95 unchanged, placeholder shown |
+| Bad content | truncated / hostile glTF, image, JSON | bounded parsers reject with path + reason; fallback asset (checker texture, default mesh); game continues | V8 (glTF / image), V11+ (content) | truncated + fuzzed corpus in harness -> 0 crashes |
+| Shader / pipeline failure | compile, cache corrupt | keep old pipeline (hot reload) or fallback material; cache blob validated (Rhift G2.4) | V8, G-HOT | corrupt cache + bad blob fixtures |
+| Swapchain | resize storm, minimize, surface lost | present status values (Rhift §4.9), recreate | V7 | resize / minimize loop test, 0 validation errors |
+| Engine job panic | bug in a job | captured -> crash report (job name, frame, breadcrumbs), clean exit with dump; never silent | V11+ (`kiln_jobs`) | planted panic -> report file + nonzero exit |
+| Allocation failure | host OOM | failing `Allocator` sweep per package | each package step | sweep: every allocation site fails once, no crash / leak |
+| Parity harness | all above | each scenario also runs under the fixed fault set | V7 (harness hook), V9 | scenario x fault matrix: digests equal or defined degrade
