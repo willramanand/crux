@@ -114,15 +114,147 @@ std::optional<std::pair<Span, std::string>> Server::new_site(Analysis& analysis,
 // scalar (`U+0041`), a text literal with `StringView` and its decoded byte length. The token is
 // decoded by the lexer's own helpers on a scratch Source, so escapes read exactly as compiled; a
 // malformed literal (E0008 / E0007) has no hover beyond its diagnostic.
+namespace {
+// The checker folds a constant `$"..."` in place to one text literal (D607) keeping the literal's
+// span; nullptr when it did not (runtime hole: E0901) or the literal sits inside an outer
+// interpolation that folded first (its operands are gone). Iterative: bodies nest deeply.
+const Expr* folded_text(const Module& module, Span span) {
+    std::vector<const Expr*> exprs;
+    std::vector<const Stmt*> stmts;
+    for (const auto& function : module.functions) {
+        if (function.body) {
+            stmts.push_back(function.body.get());
+        }
+    }
+    for (const auto& constant : module.constants) {
+        if (constant.expr) {
+            exprs.push_back(constant.expr.get());
+        }
+    }
+    while (!exprs.empty() || !stmts.empty()) {
+        if (!stmts.empty()) {
+            const auto* stmt = stmts.back();
+            stmts.pop_back();
+            for (const auto* e : {&stmt->expr, &stmt->condition, &stmt->place}) {
+                if (*e) {
+                    exprs.push_back(e->get());
+                }
+            }
+            for (const auto& child : stmt->statements) {
+                if (child) {
+                    stmts.push_back(child.get());
+                }
+            }
+            for (const auto* s : {&stmt->body, &stmt->otherwise, &stmt->init, &stmt->increment}) {
+                if (*s) {
+                    stmts.push_back(s->get());
+                }
+            }
+            continue;
+        }
+        const auto* e = exprs.back();
+        exprs.pop_back();
+        // The text segments and joins of one literal all carry its span: the outermost node
+        // (seen first) decides; an unfolded join means a runtime hole.
+        if (e->span.start == span.start && e->span.end == span.end) {
+            if (e->kind == Expr::Integer && e->literal == Expr::Literal::Text) {
+                return e;
+            }
+            if (e->kind == Expr::Binary && e->interpolation) {
+                return nullptr;
+            }
+        }
+        for (const auto& arg : e->args) {
+            if (arg) {
+                exprs.push_back(arg.get());
+            }
+        }
+        for (const auto& arm : e->arms) {
+            if (arm && arm->expr) {
+                exprs.push_back(arm->expr.get());
+            }
+            if (arm && arm->body) {
+                stmts.push_back(arm->body.get());
+            }
+        }
+    }
+    return nullptr;
+}
+// A folded value as one short quoted line: escapes for quotes / backslashes / controls, cut
+// on a UTF-8 boundary past 77 bytes.
+std::string quoted_value(const std::string& value) {
+    std::string out = "\"";
+    size_t i = 0;
+    for (; i < value.size() && out.size() < 78; ++i) {
+        const auto c = static_cast<unsigned char>(value[i]);
+        if (c == '"' || c == '\\') {
+            out += '\\';
+            out += static_cast<char>(c);
+        } else if (c == '\n') {
+            out += "\\n";
+        } else if (c == '\r') {
+            out += "\\r";
+        } else if (c == '\t') {
+            out += "\\t";
+        } else if (c < 0x20 || c == 0x7f) {
+            char hex[16];
+            std::snprintf(hex, sizeof hex, "\\u{%X}", static_cast<unsigned>(c));
+            out += hex;
+        } else {
+            out += static_cast<char>(c);
+        }
+    }
+    while (i < value.size() && (static_cast<unsigned char>(value[i]) & 0xc0) == 0x80) {
+        out += value[i++]; // finish the scalar the cut stopped inside
+    }
+    return out + (i < value.size() ? "...\"" : "\"");
+}
+} // namespace
 std::optional<std::pair<Span, std::string>> Server::literal_site(Analysis& analysis,
                                                                  size_t offset) {
     const auto& tokens = analysis.layout.tokens;
-    auto at = std::partition_point(tokens.begin(), tokens.end(),
-                                   [&](const Token& token) { return token.span.end <= offset; });
-    if (at == tokens.end() || at->span.start > offset ||
-        (at->kind != Token::Char && at->kind != Token::Text)) {
+    auto found = std::partition_point(tokens.begin(), tokens.end(),
+                                      [&](const Token& token) { return token.span.end <= offset; });
+    if (found == tokens.end() || found->span.start > offset ||
+        (found->kind != Token::Char && found->kind != Token::Text)) {
         return std::nullopt;
     }
+    // Inside a `$"` hole (c-lsp-interp): the literal under the cursor in the hole expression,
+    // nested `$"` read by span (its token keeps only the opener, r2-7-end); hole code that is
+    // no literal and no symbol has no hover. The braces belong to the outer literal.
+    Token chosen = *found;
+    if (chosen.kind == Token::Text && chosen.text.starts_with('$')) {
+        Source scan;
+        scan.text = analysis.source->text;
+        try {
+            for (;;) {
+                const auto holes = interpolation_holes(scan, chosen.span.start);
+                const auto hole = std::find_if(holes.begin(), holes.end(), [&](const auto& h) {
+                    return h.open < offset && offset < h.close;
+                });
+                if (hole == holes.end()) {
+                    break;
+                }
+                const auto inner = lex_interpolation_hole(scan, hole->open + 1, hole->split);
+                const auto part = std::find_if(inner.begin(), inner.end(), [&](const Token& t) {
+                    return t.kind != Token::End && t.span.start <= offset && offset < t.span.end;
+                });
+                if (part == inner.end() ||
+                    (part->kind != Token::Text && part->kind != Token::Char)) {
+                    return std::nullopt;
+                }
+                chosen =
+                    Token{scan.text.substr(part->span.start, part->span.end - part->span.start),
+                          part->span, part->kind};
+                if (!chosen.text.starts_with('$')) {
+                    break;
+                }
+            }
+        } catch (...) {
+            return std::nullopt;
+        }
+    }
+    const Token* at = &chosen;
     Source scratch;
     scratch.text = at->text;
     std::string code, note;
@@ -191,7 +323,17 @@ std::optional<std::pair<Span, std::string>> Server::literal_site(Analysis& analy
                 code = cut < at->text.size() ? at->text.substr(0, cut) + "...\"" : at->text;
             }
             code += ": StringView";
-            if (interpolated) {
+            const Expr* folded =
+                interpolated && analysis.program && !analysis.program->units.empty()
+                    ? folded_text(analysis.program->units[0]->module, at->span)
+                    : nullptr;
+            if (folded) {
+                // In a code block: the value may hold backticks (a fence closes only at a line
+                // start, and the quoted line starts with `"`).
+                note = std::string("Interpolated text") + (raw ? " (raw)" : "") +
+                       ", folded: byte_len " + std::to_string(folded->text.size()) +
+                       " (UTF-8, static).\n\n```crux\n" + quoted_value(folded->text) + "\n```";
+            } else if (interpolated) {
                 note = std::string("Interpolated text") + (raw ? " (raw)" : "") +
                        ": constant holes fold to one static literal; runtime holes need R5 "
                        "`String` (E0901).";

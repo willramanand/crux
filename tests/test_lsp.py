@@ -4573,25 +4573,62 @@ class LspTests(unittest.TestCase):
         self.assertEqual(client.stop(),0)
 
     def test_interpolated_text_hover_and_tokens(self):
-        # `$"` / `$"""` hover as StringView (no byte count: holes), and a multi-line `$"""` gets
-        # one `string` semantic token per line like plain raw text (decode_text threw on `$`).
-        text=('module main;\n\nfn main(): i32 {\n    let s = $"he{"ll"}o";\n'
-              '    let m = $"""\n        a{"b"}\n        """;\n    return 0;\n}\n')
+        # `$"` / `$"""` hover as StringView; a constant literal shows its folded value + byte_len
+        # (c-lsp-interp). Literal parts are string tokens per line (`{{` stays text), holes are
+        # code: a text literal inside one is its own string token, a nested `$"` splits too.
+        text=('module main;\n\nfn main(): i32 {\n    let s = $"he{"ll"}o {{x}}";\n'
+              '    let m = $"""\n        a{"b"}\n        """;\n'
+              '    let n = $"x{$"y{"z"}"}";\n    return 0;\n}\n')
         main=self.write('main.cx',text)
         client=self.client()
         client.open(main,text)
         self.assertEqual(errors(client.diagnostics(main)),[])
         value=lambda *args,**kw: self.hover_at(client,main,text,*args,**kw)['contents']['value']
         single=value('$"he',inside=1)
-        self.assertIn('$"he{"ll"}o": StringView',single)
-        self.assertIn('Interpolated text: constant holes fold',single)
+        self.assertIn('$"he{"ll"}o {{x}}": StringView',single)
+        self.assertIn('Interpolated text, folded: byte_len 9 (UTF-8, static).\n\n```crux\n"hello {x}"\n```',single)
+        hole=value('"ll"',inside=1)
+        self.assertIn('```crux\n"ll": StringView\n```',hole)
+        self.assertIn('byte_len 2',hole)
         multi=value('$"""\n',inside=1)
         self.assertIn('```crux\n$"""...""": StringView',multi)
-        self.assertIn('Interpolated text (raw)',multi)
+        self.assertIn('Interpolated text (raw), folded: byte_len 2',multi)
+        self.assertIn('"ab"',multi)
+        self.assertIn('folded: byte_len 3',value('$"x',inside=1))
+        self.assertIn('"xyz"',value('$"x',inside=1))
+        # The nested literal's operands went with the outer fold: type only.
+        self.assertIn('$"y{"z"}": StringView',value('$"y',inside=1))
+        self.assertIn('constant holes fold',value('$"y',inside=1))
         full=client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(main)}})
         strings=[(line,word) for line,_,word,kind,_ in self.decoded(client,text,full['data'])
                  if kind=='string']
-        self.assertEqual(strings,[(4,'$"""'),(5,'        a{"b"}'),(6,'        """')])
+        self.assertEqual(strings,[(3,'$"he'),(3,'"ll"'),(3,'o {{x}}"'),
+                                  (4,'$"""'),(5,'        a'),(5,'"b"'),(6,'        """'),
+                                  (7,'$"x'),(7,'$"y'),(7,'"z"'),(7,'"'),(7,'"')])
+        self.assertEqual(client.stop(),0)
+
+    def test_interpolated_hole_names_hover_definition_tokens(self):
+        # A name in a hole resolves like code (hover, definition, variable token); a runtime
+        # hole (E0901) hovers its literal as type only.
+        text=('module main;\n\nfn main(): i32 {\n    let count = 3;\n'
+              '    let s = $"n={count}!";\n    return 0;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertIn('E0901',[d.get('code') for d in client.diagnostics(main)['diagnostics']])
+        hover=self.hover_at(client,main,text,'count}',inside=1)['contents']['value']
+        self.assertIn('count: i32',hover)
+        where=client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},
+                                                        'position':position(text,text.index('count}')+1,False)})
+        where=where[0] if isinstance(where,list) else where
+        self.assertEqual(where['range']['start'],{'line':3,'character':8})
+        literal=self.hover_at(client,main,text,'$"n=',inside=1)['contents']['value']
+        self.assertIn('$"n={count}!": StringView',literal)
+        self.assertNotIn('folded',literal)
+        full=client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(main)}})
+        line4=[(word,kind) for line,_,word,kind,_ in self.decoded(client,text,full['data']) if line==4]
+        # (`s` itself: the E0901 stops the check before its binding is recorded.)
+        self.assertEqual(line4,[('$"n=','string'),('count','variable'),('!"','string')])
         self.assertEqual(client.stop(),0)
 
     def test_generic_parameter_hover_and_tokens(self):

@@ -82,12 +82,6 @@ static size_t scan_plain_text(Source& s, size_t start) {
     }
     return i + 1;
 }
-// One `{expr[,alignment][:format]}` hole of an interpolated literal (string-format.md Syntax):
-// `open` / `close` index its braces, the expression is [open + 1, split), the alignment /
-// format text (if any) [split, close).
-struct InterpolationHole {
-    size_t open, split, close;
-};
 // Extent + holes of each interpolated literal one parse scanned, by its `$` offset: a nested
 // literal is scanned once, not again at every enclosing level (linear in the literal).
 struct InterpolationScan {
@@ -374,6 +368,16 @@ static std::vector<Token> lex_range(Source& s, size_t i, size_t n, std::vector<T
     }
     out.push_back({"<eof>", {i, i}, Token::End});
     return out;
+}
+std::vector<InterpolationHole> interpolation_holes(Source& s, size_t start) {
+    std::vector<InterpolationHole> holes;
+    InterpolationScans scans;
+    scan_interpolated(s, start, &holes, 0, &scans);
+    return holes;
+}
+std::vector<Token> lex_interpolation_hole(Source& s, size_t from, size_t to) {
+    InterpolationScans scans;
+    return lex_range(s, from, to, nullptr, &scans);
 }
 std::vector<Token> lex(Source& s, std::vector<Trivia>* trivia) {
     size_t i = 0;

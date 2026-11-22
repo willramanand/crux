@@ -214,15 +214,10 @@ std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, s
     }
     // Raw `"""` text (D561) may span lines: one string token per line piece (no client is
     // assumed to support multiline tokens). Other literals stay with the grammars.
-    for (const auto& token : analysis->layout.tokens) {
-        const size_t prefix = token.text.starts_with('$') ? 1 : 0; // `$"""` interpolated raw
-        if (token.kind != crux::Token::Text || token.text.compare(prefix, 3, "\"\"\"") != 0 ||
-            token.span.end > text.size()) {
-            continue;
-        }
-        for (auto start = token.span.start; start < token.span.end;) {
+    const auto string_lines = [&](size_t from, size_t until) {
+        for (auto start = from; start < until;) {
             auto end = text.find('\n', start);
-            end = end == std::string::npos || end > token.span.end ? token.span.end : end;
+            end = end == std::string::npos || end > until ? until : end;
             auto piece_end = end;
             if (piece_end > start && text[piece_end - 1] == '\r') {
                 --piece_end;
@@ -231,6 +226,62 @@ std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, s
                 tokens.push_back({start, piece_end, String, 0});
             }
             start = end + 1;
+        }
+    };
+    // `$"` / `$"""` (c-lsp-interp): the literal parts are string tokens (`{{` / `}}` stay text),
+    // hole expressions are left to the checker's references like normal code; text literals
+    // inside a hole are strings and nested `$"` literals split the same way (a work list, not
+    // recursion: nesting is bounded only by the parser's stack-derived limit).
+    std::unique_ptr<Source> scratch;
+    std::vector<Span> pending;
+    for (const auto& token : analysis->layout.tokens) {
+        if (token.kind != crux::Token::Text || token.span.end > text.size()) {
+            continue;
+        }
+        if (!token.text.starts_with('$')) {
+            if (token.text.starts_with("\"\"\"")) {
+                string_lines(token.span.start, token.span.end); // raw text (D561)
+            }
+            continue;
+        }
+        if (!scratch) {
+            scratch = std::make_unique<Source>();
+            scratch->text = text; // scans report into a Source: never the analysis' own
+        }
+        pending.push_back(token.span);
+        while (!pending.empty()) {
+            const auto literal = pending.back();
+            pending.pop_back();
+            std::vector<InterpolationHole> holes;
+            try {
+                holes = interpolation_holes(*scratch, literal.start);
+            } catch (...) {
+                scratch->diagnostics.clear();
+                string_lines(literal.start, literal.end);
+                continue;
+            }
+            auto from = literal.start;
+            for (const auto& hole : holes) {
+                string_lines(from, hole.open);
+                std::vector<crux::Token> inner;
+                try {
+                    inner = lex_interpolation_hole(*scratch, hole.open + 1, hole.split);
+                } catch (...) {
+                    scratch->diagnostics.clear();
+                }
+                for (const auto& part : inner) {
+                    if (part.kind != crux::Token::Text || part.span.end > hole.split) {
+                        continue;
+                    }
+                    if (part.text.starts_with('$')) {
+                        pending.push_back(part.span);
+                    } else {
+                        string_lines(part.span.start, part.span.end);
+                    }
+                }
+                from = hole.close + 1;
+            }
+            string_lines(from, literal.end);
         }
     }
     // Sorted, one token per identifier: the first recorded wins at a start, overlaps dropped.

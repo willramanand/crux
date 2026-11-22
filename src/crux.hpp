@@ -287,6 +287,17 @@ struct Trivia {
     Span span;
 };
 std::vector<Token> lex(Source& source, std::vector<Trivia>* trivia = nullptr);
+// One `{expr[,alignment][:format]}` hole of an interpolated literal (string-format.md Syntax):
+// `open` / `close` index its braces, the expression is [open + 1, split), the alignment /
+// format text (if any) [split, close).
+struct InterpolationHole {
+    size_t open, split, close;
+};
+// Editor reads of an interpolated literal (c-lsp-interp): the holes of the `$"` / `$"""`
+// literal whose `$` is at `start`, and the tokens of one hole expression [from, to) (a nested
+// `$"` token keeps only its opener as text: read it by span). Both fail like the lexer.
+std::vector<InterpolationHole> interpolation_holes(Source& source, size_t start);
+std::vector<Token> lex_interpolation_hole(Source& source, size_t from, size_t to);
 struct SyntaxLayout {
     enum Role {
         None,
