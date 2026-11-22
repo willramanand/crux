@@ -333,6 +333,8 @@ struct TypeTraits {
     bool destructor = false;
     bool enumeration = false;
     bool results = false;
+    // R4c c5: a generic struct / enum instance over type parameters (check-only shape).
+    bool parametric = false;
 };
 struct Expr;
 // Immutable, shared spelling of a type. A resolved name spells the whole type tree, so a chain
@@ -924,7 +926,13 @@ struct Structure {
     // Allocated on first use: a map member would make Structure's moves throwing.
     std::unique_ptr<std::map<std::string, std::pair<Function*, const Module*>>> interface_methods;
     std::vector<Field> fields;
-    std::vector<GenericParam> generics; // R4c c1: parsed only, E0901 in the checker
+    std::vector<GenericParam> generics; // R4c c5: type params (Type::Parameter fields)
+    // R4c c5 (D471): a generic template's unit and its fields as written (instances re-resolve
+    // them with the arguments bound); an instance's template and its concrete arguments.
+    Unit* generic_unit = nullptr;
+    std::vector<Type> written_fields = {};
+    const Structure* instance_of = nullptr;
+    std::vector<Type> instance_args = {};
     std::vector<TargetPredicate> target_conditions = {};
     bool poisoned = false;    // failed to check; uses abort silently (D201)
     bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)
@@ -942,7 +950,12 @@ struct Enumeration {
     Span span;
     bool public_symbol = false;
     std::vector<Variant> variants;
-    std::vector<GenericParam> generics; // R4c c1: parsed only, E0901 in the checker
+    std::vector<GenericParam> generics; // R4c c5: type params (Type::Parameter payloads)
+    // R4c c5 (D471): as Structure (written payload types per variant, in field order).
+    Unit* generic_unit = nullptr;
+    std::vector<std::vector<Type>> written_fields = {};
+    const Enumeration* instance_of = nullptr;
+    std::vector<Type> instance_args = {};
     std::vector<TargetPredicate> target_conditions = {};
     bool poisoned = false;    // failed to check; uses abort silently (D201)
     bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)
@@ -1146,6 +1159,13 @@ struct TypeFacts {
     bool storage_valid = false;            // passed validate_array_storage
     std::optional<size_t> nominal_results; // nominal_result_positions
 };
+// A storage check on a resolved type that waits for the layouts of the instances being made
+// (Program::deferred_storage).
+struct DeferredStorageCheck {
+    Type type;
+    Span span;
+    Unit* unit;
+};
 struct ResolutionIndex;
 struct Program {
     const TargetDescription* target = &host_target();
@@ -1154,6 +1174,12 @@ struct Program {
     std::unique_ptr<std::map<std::string, Structure*>> structures;
     std::unique_ptr<std::map<std::string, Enumeration*>> enumerations;
     std::vector<std::unique_ptr<Enumeration>> result_shapes;
+    // R4c c5 (D471): generic struct / enum instances (`Pair<u8, u64>`), one per name; each is
+    // an ordinary nominal type in `structures` / `enumerations` under its instance name.
+    std::vector<std::unique_ptr<Structure>> structure_instances;
+    std::vector<std::unique_ptr<Enumeration>> enumeration_instances;
+    // forget_root_checking dropped instances: the root recheck then asks for a full check.
+    bool instances_forgotten = false;
     // P1c 15: every file-system probe the loader made (path, result), replayed by the no-op
     // fast path (D42): a probe whose answer changes would resolve the build differently.
     std::vector<InputProbe> inputs_log;
@@ -1178,11 +1204,20 @@ struct Program {
     bool phases_complete = false;
     bool borrows_checked = false;
     int checking_phase = phase_other;
+    // R4c c5: instances made after traits_final (in a body) wait here for their layout until the
+    // outermost one has all its fields resolved (`instance_nesting` counts the field resolutions
+    // in progress); the storage checks of the types resolved meanwhile wait with them.
+    int instance_nesting = 0;
+    std::vector<std::string> unsettled_instances;
+    std::vector<DeferredStorageCheck> deferred_storage;
     bool root_rechecking = false;
     bool reclaim_failed = false;
     // R4c c3 (D115): the generic fn whose signature / body is being resolved; its parameter
     // names resolve to their opaque Type::Parameter types before module lookup.
     const std::vector<GenericParam>* type_parameters = nullptr;
+    // R4c c5: > 0 while a generic struct / enum template's own fields resolve (instances over
+    // its parameters, `next: Opt<T>`, are check-only shapes there).
+    int template_fields = 0;
     // R4c c3 slice 2: each checked `impl I for T` as (interface, canonical target name), for
     // bound satisfaction at a generic call; and whether this check builds an executable (a
     // generic call then stays E0901 until c4 lowers instances).
@@ -1208,6 +1243,8 @@ struct Program {
     static constexpr size_t minimum_type_name_budget = size_t{1} << 26;
     static constexpr size_t type_name_bytes_per_source_byte = 16;
     size_t type_name_budget = minimum_type_name_budget;
+    // R4c c5: bytes of the generic instance names made so far (spent from the same budget).
+    size_t instance_name_bytes = 0;
     // Per-use amplification of result tracking: borrow analysis and lowering enumerate every
     // nested result position of a value, and `type B = Result<A, A>` (or a struct holding two
     // fields of the previous level) doubles them per level while storage stays small. One
@@ -1286,6 +1323,10 @@ void check_borrows(Program& program, uint64_t& work, bool root_only = false,
 // D115 recheck (CRUX_INTERNAL_RECHECK_INSTANCES=1, codegen/instances.cpp): borrow-checks one
 // substituted instance body; an error its generic did not have -> E9000 at the generic's span.
 void recheck_instance_borrows(Program& program, size_t unit, Function& instance);
+// R4c c5 (D473): the concrete struct / enum instance for a parametric shape (`Pair<T, u8>`)
+// with its arguments mapped by `substitute` (codegen/instances.cpp); made on first need.
+Type substitute_instance_type(Program& program, const Type& parametric,
+                              const std::function<Type(const Type&)>& substitute);
 // Test only (borrow-sparse.md sp6j, D424; the fuzz differential): this thread's borrow checks run
 // the dense oracle (true) or the sparse engine (false) whatever CRUX_INTERNAL_BORROW_DENSE says;
 // nullopt = the environment's choice again.

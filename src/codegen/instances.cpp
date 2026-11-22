@@ -27,7 +27,8 @@ const std::string& recheck_mode() {
     return mode;
 }
 bool mentions_parameter(const Type& t) {
-    return t.form == Type::Parameter || (t.element && mentions_parameter(*t.element)) ||
+    return t.form == Type::Parameter || (t.traits && t.traits->parametric) ||
+           (t.element && mentions_parameter(*t.element)) ||
            (t.error && mentions_parameter(*t.error));
 }
 size_t type_depth(const Type& t) {
@@ -216,6 +217,12 @@ class Instantiator {
         }
         if (!mentions_parameter(t)) {
             return t;
+        }
+        if (t.traits && t.traits->parametric) {
+            // R4c c5 (D473): `Pair<T, u8>` -> the concrete instance (the checker makes it once;
+            // partition runs on one thread before lowering reads the type maps).
+            return substitute_instance_type(const_cast<Program&>(program), t,
+                                            [this](const Type& arg) { return substitute(arg); });
         }
         auto element = substitute(*t.element);
         if (t.form == Type::Result) {

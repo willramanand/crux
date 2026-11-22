@@ -488,12 +488,288 @@ void finish_alias(Program& program, Unit& owner, TypeAlias& alias, size_t outer_
     alias.resolved = std::move(resolved);
     alias.active = false;
 }
+bool type_mentions_parameter(const Type& t) {
+    return t.form == Type::Parameter || (t.traits && t.traits->parametric) ||
+           (t.element && type_mentions_parameter(*t.element)) ||
+           (t.error && type_mentions_parameter(*t.error));
+}
+// R4c c5: the generic struct / enum template a type path names (no reports; nulls when the
+// path names something else).
+std::pair<Structure*, Enumeration*> find_template(Program& program, Unit& unit,
+                                                  const std::string& name, Module** owner) {
+    Module* target = &unit.module;
+    std::string member = name;
+    if (auto selected = module_member(program, unit, member)) {
+        target = selected->first;
+        member = selected->second;
+    } else if (member.find('.') != std::string::npos) {
+        return {};
+    }
+    *owner = target;
+    const auto key = target->name + "." + member;
+    if (auto s = program.structures->find(key);
+        s != program.structures->end() && !s->second->generics.empty()) {
+        return {s->second, nullptr};
+    }
+    if (auto e = program.enumerations->find(key);
+        e != program.enumerations->end() && !e->second->generics.empty()) {
+        return {nullptr, e->second};
+    }
+    return {};
+}
+// Nominal traits from concrete fields (instances made after the traits fixpoint finished).
+template <typename Fields> void settle_traits(TypeTraits& traits, const Fields& each_field) {
+    traits.copyable = true;
+    traits.cleanup = traits.results = false;
+    each_field([&](const Type& t) {
+        traits.copyable = traits.copyable && t.copyable();
+        traits.cleanup = traits.cleanup || t.needs_cleanup();
+        traits.results = traits.results || t.contains_result();
+    });
+}
+// R4c c5 (D471): `Pair<u8, u64>` -> the instance of template Pair for these arguments: an
+// ordinary nominal type named `mod.Pair<u8, u64>` (argument names are canonical type names),
+// made once, whose fields re-resolve the template's written field types with each parameter
+// bound to its argument. Instances over type parameters (`Opt<T>` inside a generic body) are
+// check-only shapes (opaque fields); builds refuse them outside a template (slice 2).
+Type make_instance(Program& program, const Structure* structure, const Enumeration* enumeration,
+                   std::vector<Type> args, Unit* use = nullptr, Span use_span = {});
+// Lays out / storage-checks the instances queued in Program::unsettled_instances (checker.cpp,
+// after validate_array_storage); poisons the group when one fails.
+void settle_pending_instances(Program& program);
+// Poisons the queued instances without laying them out (their group failed to resolve).
+void discard_pending_instances(Program& program) {
+    for (const auto& name : program.unsettled_instances) {
+        if (auto found = program.structures->find(name); found != program.structures->end()) {
+            found->second->poisoned = true;
+        } else if (auto e = program.enumerations->find(name); e != program.enumerations->end()) {
+            e->second->poisoned = true;
+        }
+    }
+    program.unsettled_instances.clear();
+    program.deferred_storage.clear();
+}
+// While an instance's fields resolve, their storage checks wait (resolve_type).
+class InstanceNesting {
+    Program& program;
+
+  public:
+    explicit InstanceNesting(Program& owner) : program(owner) {
+        ++program.instance_nesting;
+    }
+    InstanceNesting(const InstanceNesting&) = delete;
+    InstanceNesting& operator=(const InstanceNesting&) = delete;
+    ~InstanceNesting() {
+        --program.instance_nesting;
+    }
+};
+Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
+                      const LocalNames* locals) {
+    const auto& written = *type.args;
+    Module* target = nullptr;
+    auto [structure, enumeration] = find_template(program, unit, type.name.str(), &target);
+    if (!structure && !enumeration) {
+        // R4c c1 (D114): `Name<..>` on a non-generic type stays refused.
+        unit.source->fail("E0901", "generic type arguments are parsed but not checked yet",
+                          written.empty() ? span : written.front().span);
+    }
+    const bool is_public = structure ? structure->public_symbol : enumeration->public_symbol;
+    if (target != &unit.module && !is_public) {
+        unit.source->fail("E0111", "type '" + type.name + "' is private to module " + target->name,
+                          span);
+    }
+    if ((structure ? structure->poisoned : enumeration->poisoned) && !program.navigating) {
+        throw Poisoned{};
+    }
+    const auto& generics = structure ? structure->generics : enumeration->generics;
+    if (written.size() != generics.size()) {
+        unit.source->fail("E0102",
+                          "type '" + type.name + "' takes " + std::to_string(generics.size()) +
+                              " type argument(s), got " + std::to_string(written.size()),
+                          span);
+    }
+    std::vector<Type> args;
+    for (size_t i = 0; i < written.size(); ++i) {
+        if (written[i].value) {
+            unit.source->fail("E0901", "const generic arguments are not checked yet",
+                              written[i].span);
+        }
+        auto arg = resolve_type(program, unit, written[i].type, written[i].span, locals);
+        if (arg.name == "void") {
+            unit.source->fail("E0102", "a type argument must be a value type", written[i].span);
+        }
+        if (stores_borrow(arg)) {
+            unit.source->fail("E0204", "generic type arguments cannot be borrowed references",
+                              written[i].span);
+        }
+        args.push_back(std::move(arg));
+    }
+    return make_instance(program, structure, enumeration, std::move(args), &unit, span);
+}
+// The instance of a template for resolved arguments: found by name, else made (fields
+// re-resolved from the template's written types with the parameters bound).
+Type make_instance(Program& program, const Structure* structure, const Enumeration* enumeration,
+                   std::vector<Type> args, Unit* use, Span use_span) {
+    const auto& generics = structure ? structure->generics : enumeration->generics;
+    std::string name = (structure ? structure->type.name : enumeration->type.name).str() + "<";
+    bool parametric = false;
+    for (size_t i = 0; i < args.size(); ++i) {
+        parametric = parametric || type_mentions_parameter(args[i]);
+        name += (i ? ", " : "") + args[i].name.str();
+    }
+    name += ">";
+    if (auto s = program.structures->find(name); s != program.structures->end()) {
+        if (s->second->poisoned && !program.navigating) {
+            throw Poisoned{};
+        }
+        return s->second->type;
+    }
+    if (auto e = program.enumerations->find(name); e != program.enumerations->end()) {
+        if (e->second->poisoned && !program.navigating) {
+            throw Poisoned{};
+        }
+        return e->second->type;
+    }
+    // Polymorphic recursion (`struct S<T> { next: own S<Pair<T, T>>?; }`) makes each instance
+    // from a bigger one, and the names of the interned composites do not count it: the instance
+    // names spend the same per-source-byte budget, so the growth ends in E0002 (a linear growth
+    // ends at the type nesting limit).
+    program.instance_name_bytes += name.size();
+    if (program.instance_name_bytes > program.type_name_budget) {
+        auto& unit =
+            use ? *use : *(structure ? structure->generic_unit : enumeration->generic_unit);
+        unit.source->fail("E0002",
+                          "generic instance names exceed " +
+                              std::to_string(type_name_bytes_per_source_byte) +
+                              " bytes per source byte (at least 64 MiB); a generic type that "
+                              "instantiates itself with ever larger arguments never ends",
+                          use ? use_span : (structure ? structure->span : enumeration->span));
+    }
+    std::vector<GenericParam> bound = generics;
+    for (size_t i = 0; i < bound.size(); ++i) {
+        bound[i].type = args[i];
+    }
+    struct Scope {
+        Program& program;
+        const std::vector<GenericParam>* outer;
+        Scope(Program& p, const std::vector<GenericParam>* inner)
+            : program(p), outer(p.type_parameters) {
+            program.type_parameters = inner;
+        }
+        Scope(const Scope&) = delete;
+        Scope& operator=(const Scope&) = delete;
+        ~Scope() {
+            program.type_parameters = outer;
+        }
+    };
+    // Fields resolve with the parameters bound. After traits_final (an instance made in a body)
+    // the traits settle at once, but the layout waits until the outermost instance has all its
+    // fields: instances reach each other (`next: own L<T>?`), so a layout needs the whole
+    // group resolved, and a failure poisons the group (D201) instead of leaving a half-made
+    // instance for the next use to find.
+    const auto build = [&](bool& poisoned, auto&& resolve_fields, auto&& settle) {
+        try {
+            {
+                InstanceNesting nesting(program);
+                Scope scope(program, &bound);
+                resolve_fields();
+            }
+            if (program.traits_final) {
+                settle();
+                program.unsettled_instances.push_back(name);
+                if (program.instance_nesting == 0) {
+                    settle_pending_instances(program);
+                }
+            }
+        } catch (...) {
+            poisoned = true;
+            if (program.instance_nesting == 0) {
+                discard_pending_instances(program);
+            }
+            throw;
+        }
+    };
+    if (structure) {
+        auto made = std::make_unique<Structure>();
+        auto& instance = *made;
+        instance.name = structure->name;
+        instance.module_name = structure->module_name;
+        instance.span = structure->span;
+        instance.public_symbol = structure->public_symbol;
+        instance.type = Type{name};
+        instance.type.traits = std::make_shared<TypeTraits>();
+        instance.type.traits->parametric = parametric;
+        instance.instance_of = structure;
+        instance.instance_args = std::move(args);
+        (*program.structures)[name] = &instance;
+        program.structure_instances.push_back(std::move(made));
+        build(
+            instance.poisoned,
+            [&] {
+                for (size_t i = 0; i < structure->fields.size(); ++i) {
+                    const auto& field = structure->fields[i];
+                    auto resolved = resolve_type(program, *structure->generic_unit,
+                                                 structure->written_fields.at(i), field.span);
+                    instance.fields.push_back({field.name, std::move(resolved), field.span,
+                                               field.public_symbol, field.doc});
+                }
+            },
+            [&] {
+                settle_traits(*instance.type.traits, [&](const auto& visit) {
+                    for (const auto& f : instance.fields) {
+                        visit(f.type);
+                    }
+                });
+            });
+        return instance.type;
+    }
+    auto made = std::make_unique<Enumeration>();
+    auto& instance = *made;
+    instance.name = enumeration->name;
+    instance.module_name = enumeration->module_name;
+    instance.span = enumeration->span;
+    instance.public_symbol = enumeration->public_symbol;
+    instance.type = Type{name};
+    instance.type.traits = std::make_shared<TypeTraits>();
+    instance.type.traits->enumeration = true;
+    instance.type.traits->parametric = parametric;
+    instance.instance_of = enumeration;
+    instance.instance_args = std::move(args);
+    (*program.enumerations)[name] = &instance;
+    program.enumeration_instances.push_back(std::move(made));
+    build(
+        instance.poisoned,
+        [&] {
+            for (size_t v = 0; v < enumeration->variants.size(); ++v) {
+                const auto& variant = enumeration->variants[v];
+                Variant copy{variant.name, variant.span, {}, variant.doc};
+                for (size_t i = 0; i < variant.fields.size(); ++i) {
+                    const auto& field = variant.fields[i];
+                    auto resolved =
+                        resolve_type(program, *enumeration->generic_unit,
+                                     enumeration->written_fields.at(v).at(i), field.span);
+                    copy.fields.push_back({field.name, std::move(resolved), field.span,
+                                           field.public_symbol, field.doc});
+                }
+                instance.variants.push_back(std::move(copy));
+            }
+        },
+        [&] {
+            settle_traits(*instance.type.traits, [&](const auto& visit) {
+                for (const auto& variant : instance.variants) {
+                    for (const auto& f : variant.fields) {
+                        visit(f.type);
+                    }
+                }
+            });
+            instance.type.traits->enumeration = true;
+        });
+    return instance.type;
+}
 Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span span,
                         const LocalNames* locals) {
     if (type.args) {
-        // R4c c1 (D114): `Name<..>` parses; generic types are checked from c5.
-        unit.source->fail("E0901", "generic type arguments are parsed but not checked yet",
-                          type.args->empty() ? span : type.args->front().span);
+        return instantiate_type(program, unit, type, span, locals);
     }
     if (type.form == Type::Result) {
         auto value = resolve_type(program, unit, *type.element, span, locals);
@@ -679,6 +955,10 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         if (enumeration->second->poisoned && !program.navigating) {
             throw Poisoned{};
         }
+        if (!enumeration->second->generics.empty() && !program.navigating) {
+            unit.source->fail("E0102", "generic enum '" + type.name + "' needs type arguments",
+                              span);
+        }
         return enumeration->second->type;
     }
     if (found == program.structures->end()) {
@@ -717,6 +997,9 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
     if (found->second->poisoned && !program.navigating) {
         throw Poisoned{};
     }
+    if (!found->second->generics.empty() && !program.navigating) {
+        unit.source->fail("E0102", "generic struct '" + type.name + "' needs type arguments", span);
+    }
     return found->second->type;
 }
 // Once nominal traits are final, every resolved type (including optional/result wrappers) is
@@ -747,6 +1030,12 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
     // Navigation only names the type: storage rules are checking's (a poisoned type has no
     // layout to check them against).
     if (program.traits_final && !program.navigating) {
+        if (program.instance_nesting > 0) {
+            // A field of an instance being made: its layout (and `own L<T>?` reaches the
+            // pointee's) is not measured yet, settle_pending_instances checks it.
+            program.deferred_storage.push_back({resolved, span, &unit});
+            return resolved;
+        }
         validate_array_storage(program, *unit.source, resolved, span);
         // One charge per spelled use: the outermost frame, not inside an alias target.
         if (program.type_nesting == 1 && program.alias_targets_resolving == 0) {
@@ -773,6 +1062,26 @@ class TypeParameters {
     TypeParameters& operator=(const TypeParameters&) = delete;
     ~TypeParameters() {
         program.type_parameters = outer;
+    }
+};
+// R4c c5: a generic struct / enum template's own fields resolve with its parameters opaque.
+class TemplateFields {
+    Program& program;
+    const std::vector<GenericParam>* outer;
+
+  public:
+    TemplateFields(Program& owner, const std::vector<GenericParam>& generics)
+        : program(owner), outer(owner.type_parameters) {
+        if (!generics.empty()) {
+            program.type_parameters = &generics;
+        }
+        ++program.template_fields;
+    }
+    TemplateFields(const TemplateFields&) = delete;
+    TemplateFields& operator=(const TemplateFields&) = delete;
+    ~TemplateFields() {
+        program.type_parameters = outer;
+        --program.template_fields;
     }
 };
 struct Binding {
@@ -840,6 +1149,121 @@ StorageLayout layout_step(const Type& type, const Part& part, const Nominal& nom
 template <typename Nominal> StorageLayout layout_with(const Type& type, const Nominal& nominal) {
     return layout_step(
         type, [&](const Type& child) { return layout_with(child, nominal); }, nominal);
+}
+} // namespace
+// R4c c5 (D473): a generic fn instance's clone maps a parametric shape (`Pair<T, u8>`) to the
+// concrete instance for its substituted arguments, made on demand after checking.
+Type substitute_instance_type(Program& program, const Type& parametric,
+                              const std::function<Type(const Type&)>& substitute) {
+    const Structure* structure = nullptr;
+    const Enumeration* enumeration = nullptr;
+    const std::vector<Type>* args = nullptr;
+    if (auto s = program.structures->find(parametric.name); s != program.structures->end()) {
+        structure = s->second->instance_of;
+        args = &s->second->instance_args;
+    } else if (auto e = program.enumerations->find(parametric.name);
+               e != program.enumerations->end()) {
+        enumeration = e->second->instance_of;
+        args = &e->second->instance_args;
+    }
+    if (!args || (!structure && !enumeration)) {
+        return parametric;
+    }
+    std::vector<Type> concrete;
+    for (const auto& arg : *args) {
+        concrete.push_back(substitute(arg));
+    }
+    return make_instance(program, structure, enumeration, std::move(concrete));
+}
+namespace {
+using Measured = std::pair<StorageLayout, size_t>;
+std::string aggregate_message(size_t limit) {
+    return "aggregate nesting exceeds the compiler's stack-derived limit of " +
+           std::to_string(limit) + " levels";
+}
+bool poisoned_nominal(const Program& program, const Type& type) {
+    if (auto found = program.enumerations->find(type.name); found != program.enumerations->end()) {
+        return found->second->poisoned;
+    }
+    auto found = program.structures->find(type.name);
+    return found != program.structures->end() && found->second->poisoned;
+}
+// One nominal type's storage and aggregate depth, memoized in nominal_layouts / nominal_depths:
+// the layouts pass and body-made instances (settle_pending_instances) share it, so both report
+// a by-value cycle the same way. Owning indirection breaks recursion (`active` holds the types
+// being measured).
+Measured measure_layout(Program& program, std::set<std::string>& active, const Type& type,
+                        Source& source, Span span) {
+    const size_t aggregate_limit = depth_limits().aggregate;
+    const auto check = [&](const Measured& measured) {
+        if (measured.first.size > storage_limit) {
+            source.fail("E0002", "aggregate layout exceeds 1 MiB", span);
+        }
+        if (measured.second > aggregate_limit) {
+            source.fail("E0002", aggregate_message(aggregate_limit), span);
+        }
+        return measured;
+    };
+    if (type.form == Type::Optional) {
+        auto [inner, depth] = measure_layout(program, active, *type.element, source, span);
+        StorageLayout out{1, 1};
+        append_field(out, inner);
+        return check({finish_record(out), depth + 1});
+    }
+    if (type.bits() || type.form == Type::Owner || type.reference() || type.pointer() ||
+        type.string_view() || type.form == Type::Parameter) {
+        return {layout_with(type, [](const Type&) { return StorageLayout{}; }), 0};
+    }
+    if (type.form == Type::Array) {
+        auto [inner, depth] = measure_layout(program, active, *type.element, source, span);
+        auto size = inner.size != 0 && type.length > saturated_size / inner.size
+                        ? saturated_size
+                        : inner.size * type.length;
+        return check({{size, inner.align}, depth + 1});
+    }
+    // A by-value use of a type that failed poisons the containing layout (D201).
+    if (poisoned_nominal(program, type)) {
+        throw Poisoned{};
+    }
+    if (active.contains(type.name)) {
+        source.fail("E0102", "recursive by-value struct layout involving " + type.name, span);
+    }
+    if (auto found = program.nominal_layouts->find(type.name);
+        found != program.nominal_layouts->end()) {
+        return {found->second, program.nominal_depths->at(type.name)};
+    }
+    if (active.size() >= aggregate_limit) {
+        source.fail("E0002", aggregate_message(aggregate_limit), span);
+    }
+    active.insert(type.name);
+    size_t depth = 1;
+    const auto record = [&](const std::vector<Field>& fields) {
+        StorageLayout out;
+        for (const auto& field : fields) {
+            auto [inner, field_depth] =
+                check(measure_layout(program, active, field.type, source, span));
+            append_field(out, inner);
+            depth = std::max(depth, field_depth + 1);
+            check({out, depth});
+        }
+        return finish_record(out);
+    };
+    StorageLayout result;
+    if (type.traits && type.traits->enumeration) {
+        result = {4, 4};
+        for (const auto& variant : program.enumerations->at(type.name)->variants) {
+            append_field(result, record(variant.fields));
+            check({result, depth});
+        }
+        result = finish_record(result);
+    } else {
+        result = record(program.structures->at(type.name)->fields);
+    }
+    check({result, depth});
+    active.erase(type.name);
+    (*program.nominal_layouts)[type.name] = result;
+    (*program.nominal_depths)[type.name] = depth;
+    return {result, depth};
 }
 } // namespace
 StorageLayout storage_layout(const Program& program, const Type& type) {
@@ -1079,6 +1503,43 @@ void validate_array_storage(const Program& program, Source& source, const Type& 
     }
     facts.storage_valid = true; // unordered_map references survive the rehashes above
 }
+// R4c c5: the instances made in a body (traits_final) get their layout once the outermost one
+// has every field resolved, through the same measure_layout the layouts pass uses (a by-value
+// cycle is E0102, the size and depth limits E0002), then the storage checks of the field types
+// resolved meanwhile run. A failure poisons the whole group (D201) and rethrows.
+void settle_pending_instances(Program& program) {
+    const auto names = std::move(program.unsettled_instances);
+    const auto checks = std::move(program.deferred_storage);
+    program.unsettled_instances.clear();
+    program.deferred_storage.clear();
+    try {
+        std::set<std::string> active;
+        for (const auto& name : names) {
+            const Type* type = nullptr;
+            const Unit* owner = nullptr;
+            Span span;
+            if (auto found = program.structures->find(name); found != program.structures->end()) {
+                type = &found->second->type;
+                owner = found->second->instance_of->generic_unit;
+                span = found->second->span;
+            } else {
+                auto& made = *program.enumerations->at(name);
+                type = &made.type;
+                owner = made.instance_of->generic_unit;
+                span = made.span;
+            }
+            active.clear();
+            measure_layout(program, active, *type, *owner->source, span);
+        }
+        for (const auto& check : checks) {
+            validate_array_storage(program, *check.unit->source, check.type, check.span);
+        }
+    } catch (...) {
+        program.unsettled_instances = names;
+        discard_pending_instances(program);
+        throw;
+    }
+}
 // Struct, variant, `new` or array value anywhere in an initializer (iterative: parser-bounded
 // but untrusted depth).
 bool composite_value(const Expr& root) {
@@ -1225,8 +1686,9 @@ class Checker {
         }
         return found->second;
     }
-    std::optional<std::pair<Enumeration*, size_t>>
-    variant_named(const std::string& name, Span span, std::optional<Type> expected = {}) {
+    std::optional<std::pair<Enumeration*, size_t>> variant_named(const std::string& name, Span span,
+                                                                 std::optional<Type> expected = {},
+                                                                 const Expr* path = nullptr) {
         auto dot = name.find_last_of('.');
         if (dot == std::string::npos) {
             return {};
@@ -1244,6 +1706,26 @@ class Checker {
         }
         if (!enumeration) {
             return {};
+        }
+        if (!enumeration->generics.empty()) {
+            // R4c c5 (D472): `Opt<u8>.some` names the instance; a bare `Opt.some` takes the
+            // expected instance of the template (a let annotation, parameter, match scrutinee).
+            if (path && path->type_args && path->type_args_on_type) {
+                Type written{name.substr(0, dot)};
+                written.args = path->type_args;
+                auto instance = resolve_type(program, unit, written, span);
+                enumeration = program.enumerations->at(instance.name);
+            } else if (auto e = expected ? program.enumerations->find(expected->name)
+                                         : program.enumerations->end();
+                       e != program.enumerations->end() && e->second->instance_of == enumeration) {
+                enumeration = e->second;
+            } else {
+                s.fail("E0102",
+                       "generic enum '" + name.substr(0, dot) +
+                           "' needs type arguments here: write " + name.substr(0, dot) + "<..>." +
+                           name.substr(dot + 1) + " or give an expected type",
+                       span);
+            }
         }
         auto tag = name.substr(dot + 1);
         for (size_t i = 0; i < enumeration->variants.size(); ++i) {
@@ -1600,13 +2082,48 @@ class Checker {
         }
         e = std::move(base);
     }
+    // R4c c5 (D472): `Pair<u8, u64> { .. }` / `new Pair<..> { .. }` (args on a struct
+    // literal) and `Opt<u8>.some { .. }` / `Opt<u8>.none` (args on a generic enum's variant
+    // path) name instances; other args on a type (`Pair<u8>.make()`) wait for slice 2.
+    // A struct literal's written type: its args (`Pair<u8, u64> { .. }`), or for a bare
+    // generic name the expected instance of that template (`let p: Pair<u8, u64> = Pair {..}`).
+    Type literal_type(const Expr& e, const std::optional<Type>& expected) {
+        Type written{e.text};
+        if (e.type_args && !e.type_args_on_type) {
+            written.args = e.type_args;
+            return resolve_type(program, unit, written, e.span);
+        }
+        Module* owner = nullptr;
+        if (auto* generic = find_template(program, unit, e.text, &owner).first;
+            generic && expected) {
+            if (auto s = program.structures->find(expected->name);
+                s != program.structures->end() && s->second->instance_of == generic) {
+                return *expected;
+            }
+        }
+        return resolve_type(program, unit, written, e.span);
+    }
+    bool template_path(const Expr& e) {
+        if (e.kind != Expr::Name && e.kind != Expr::Initializer) {
+            return false;
+        }
+        Module* owner = nullptr;
+        if (!e.type_args_on_type) {
+            return e.kind == Expr::Initializer &&
+                   find_template(program, unit, e.text, &owner).first;
+        }
+        const auto dot = e.text.find_last_of('.');
+        return dot != std::string::npos && dot != 0 &&
+               find_template(program, unit, e.text.substr(0, dot), &owner).second;
+    }
     void validate_qualification(const E& e) {
         // R4c c1 (D114): `f<T>()` / `Type<T>.member` parse. A call's explicit args (local,
         // qualified `m::f<T>()`, method `S.m<T>()` / `v.m<T>()`; c3 slices 2-3, D468) are
         // checked where the call resolves its callee (generic_call); other uses wait.
-        if (e->type_args && (e->kind != Expr::Call || e->type_args_on_type ||
-                             ((e->text.find('.') == std::string::npos || !local_root(e->text)) &&
-                              !find_function(e->text, e->span)))) {
+        if (e->type_args && !template_path(*e) &&
+            (e->kind != Expr::Call || e->type_args_on_type ||
+             ((e->text.find('.') == std::string::npos || !local_root(e->text)) &&
+              !find_function(e->text, e->span)))) {
             s.fail("E0901", "explicit type arguments are parsed but not checked yet", e->span);
         }
         if (e->kind != Expr::Name && e->kind != Expr::Call && e->kind != Expr::Initializer) {
@@ -1853,7 +2370,8 @@ class Checker {
     // the explicit `f<..>` arguments, else the expected result type, else the arguments (left to
     // right); each binding must satisfy its bounds. Returns the substituted result type.
     static bool mentions_parameter(const Type& t) {
-        return t.form == Type::Parameter || (t.element && mentions_parameter(*t.element)) ||
+        return t.form == Type::Parameter || (t.traits && t.traits->parametric) ||
+               (t.element && mentions_parameter(*t.element)) ||
                (t.error && mentions_parameter(*t.error));
     }
     static std::optional<size_t> parameter_index(const Function& f, const Type& t) {
@@ -1865,17 +2383,38 @@ class Checker {
         return std::nullopt;
     }
     using Bindings = std::vector<std::optional<Type>>;
-    static bool mentions_unbound(const Function& f, const Type& t, const Bindings& bound) {
+    bool mentions_unbound(const Function& f, const Type& t, const Bindings& bound) const {
         if (t.form == Type::Parameter) {
             auto index = parameter_index(f, t);
             return index && !bound[*index];
         }
+        if (t.traits && t.traits->parametric) {
+            auto [_, args] = instance_parts(t);
+            return args && std::any_of(args->begin(), args->end(), [&](const Type& arg) {
+                       return mentions_unbound(f, arg, bound);
+                   });
+        }
         return (t.element && mentions_unbound(f, *t.element, bound)) ||
                (t.error && mentions_unbound(f, *t.error, bound));
     }
+    // R4c c5: an instance's template and arguments (null for any other type).
+    std::pair<const void*, const std::vector<Type>*> instance_parts(const Type& t) const {
+        if (t.form != Type::Named || !t.traits) {
+            return {};
+        }
+        if (auto s = program.structures->find(t.name);
+            s != program.structures->end() && s->second->instance_of) {
+            return {s->second->instance_of, &s->second->instance_args};
+        }
+        if (auto e = program.enumerations->find(t.name);
+            e != program.enumerations->end() && e->second->instance_of) {
+            return {e->second->instance_of, &e->second->instance_args};
+        }
+        return {};
+    }
     // Binds the unbound parameters `pattern` mentions from `actual`; false on a shape clash or
     // a conflicting earlier binding. `&T` also matches `&mut X` (the call reborrows).
-    static bool unify(const Function& f, const Type& pattern, const Type& actual, Bindings& bound) {
+    bool unify(const Function& f, const Type& pattern, const Type& actual, Bindings& bound) {
         if (pattern.form == Type::Parameter) {
             auto index = parameter_index(f, pattern);
             if (!index) {
@@ -1889,6 +2428,20 @@ class Checker {
         }
         if (!mentions_parameter(pattern)) {
             return true; // checked against the argument by the ordinary rules
+        }
+        if (pattern.form == Type::Named) {
+            // `Pair<T, u8>` against `Pair<i32, u8>`: same template, arguments unify.
+            auto [want, want_args] = instance_parts(pattern);
+            auto [have, have_args] = instance_parts(actual);
+            if (!want || want != have || want_args->size() != have_args->size()) {
+                return false;
+            }
+            for (size_t i = 0; i < want_args->size(); ++i) {
+                if (!unify(f, (*want_args)[i], (*have_args)[i], bound)) {
+                    return false;
+                }
+            }
+            return true;
         }
         const bool reborrow =
             pattern.form == Type::SharedReference && actual.form == Type::MutableReference;
@@ -1904,13 +2457,17 @@ class Checker {
         }
         return !pattern.error || (actual.error && unify(f, *pattern.error, *actual.error, bound));
     }
-    static Type substitute(const Function& f, const Type& t, const Bindings& bound) {
+    Type substitute(const Function& f, const Type& t, const Bindings& bound) {
         if (t.form == Type::Parameter) {
             auto index = parameter_index(f, t);
             return index && bound[*index] ? *bound[*index] : t;
         }
         if (!mentions_parameter(t)) {
             return t;
+        }
+        if (t.form == Type::Named) {
+            return substitute_instance_type(
+                program, t, [&](const Type& arg) { return substitute(f, arg, bound); });
         }
         auto element = substitute(f, *t.element, bound);
         if (t.form == Type::Result) {
@@ -2794,12 +3351,20 @@ class Checker {
         }
         if ((e->kind == Expr::Name || e->kind == Expr::Initializer || e->kind == Expr::Variant) &&
             !e->text.starts_with('.')) {
-            if (auto variant = variant_named(e->text, e->span)) {
+            const auto dot = e->text.find_last_of('.');
+            Module* owner = nullptr;
+            const bool bare_generic =
+                dot != std::string::npos && dot != 0 && !(e->type_args && e->type_args_on_type) &&
+                find_template(program, unit, e->text.substr(0, dot), &owner).second;
+            if (bare_generic) {
+                return {}; // the instance comes from the expected type
+            }
+            if (auto variant = variant_named(e->text, e->span, {}, e.get())) {
                 return variant->first->type;
             }
         }
         if (e->kind == Expr::New) {
-            auto value = resolve_type(program, unit, Type{e->args[0]->text}, e->span);
+            auto value = literal_type(*e->args[0], {});
             return Type::compose(Type::Owner, std::move(value));
         }
         if (e->kind == Expr::PlaceValue || e->kind == Expr::Temporary) {
@@ -3133,7 +3698,7 @@ class Checker {
             e->result_constructor = true;
         }
         if (e->kind == Expr::Name || e->kind == Expr::Initializer) {
-            if (variant_named(e->text, e->span, expected)) {
+            if (variant_named(e->text, e->span, expected, e.get())) {
                 e->kind = Expr::Variant;
             }
         }
@@ -3238,7 +3803,7 @@ class Checker {
             if (expected && expected->form == Type::Result && !e->result_constructor) {
                 s.fail("E0102", "results are constructed with ok(...) or err(...)", e->span);
             }
-            auto variant = variant_named(e->text, e->span, expected);
+            auto variant = variant_named(e->text, e->span, expected, e.get());
             if (!variant) {
                 s.fail("E0102", "unknown enum constructor", e->span);
             }
@@ -3262,7 +3827,7 @@ class Checker {
         }
         case Expr::New: {
             validate_qualification(e->args[0]); // `new Pair<T> { .. }`: E0901 (R4c c1)
-            auto type = resolve_type(program, unit, Type{e->args[0]->text}, e->span);
+            auto type = literal_type(*e->args[0], {});
             expression(e->args[0], type);
             e->type = Type::compose(Type::Owner, std::move(type));
             break;
@@ -3419,7 +3984,7 @@ class Checker {
             e->constant = e->text == "true";
             break;
         case Expr::Name: {
-            if (variant_named(e->text, e->span, expected)) {
+            if (variant_named(e->text, e->span, expected, e.get())) {
                 e->kind = Expr::Variant;
                 expression(e, expected);
                 return;
@@ -3436,13 +4001,13 @@ class Checker {
             break;
         }
         case Expr::Initializer: {
-            if (variant_named(e->text, e->span, expected)) {
+            if (variant_named(e->text, e->span, expected, e.get())) {
                 e->kind = Expr::Variant;
                 expression(e, expected);
                 return;
             }
             if (!e->text.empty()) {
-                e->type = resolve_type(program, unit, Type{e->text}, e->span);
+                e->type = literal_type(*e, expected);
             } else if (expected) {
                 e->type = *expected;
             } else {
@@ -4582,12 +5147,6 @@ class Phases {
     std::vector<size_t> units_in_order() const {
         return root_only ? std::vector<size_t>{0} : program.order;
     }
-    using Measured = std::pair<StorageLayout, size_t>;
-    const size_t aggregate_limit = depth_limits().aggregate;
-    std::string aggregate_message() const {
-        return "aggregate nesting exceeds the compiler's stack-derived limit of " +
-               std::to_string(aggregate_limit) + " levels";
-    }
 
     // Declarations poisoned so far, and how many propagate() has seen.
     size_t poisonings = 0, propagated = 0;
@@ -4634,6 +5193,33 @@ class Phases {
             p.type = Type{p.name};
             p.type.form = Type::Parameter;
         }
+    }
+    // R4c c5 (D471): a generic struct / enum's type parameters become Type::Parameter leaves
+    // for its own field check; bounds and const parameters stay E0901 (slice 2 / c6).
+    static bool declare_type_generics(Source& source, std::vector<GenericParam>& generics) {
+        std::set<std::string> names;
+        for (auto& p : generics) {
+            if (p.const_type) {
+                source.fail("E0901", "const generic parameters are not checked yet", p.span);
+            }
+            if (!p.bounds.empty()) {
+                source.fail("E0901",
+                            "bounds on generic struct / enum parameters are not "
+                            "checked yet (R4c c5 slice 2)",
+                            p.span);
+            }
+            if (!names.insert(p.name).second) {
+                source.fail("E0101", "duplicate type parameter '" + p.name + "'", p.span);
+            }
+            Type probe{p.name};
+            if (probe.bits() || p.name == "void" || p.name == "Self") {
+                source.fail("E0102", "type parameter '" + p.name + "' shadows a builtin type",
+                            p.span);
+            }
+            p.type = Type{p.name};
+            p.type.form = Type::Parameter;
+        }
+        return !generics.empty();
     }
     template <typename Declaration, typename Body>
     void enter(Source& source, Declaration& declaration, Body&& body) {
@@ -4710,74 +5296,7 @@ class Phases {
         program.executable_build = executable;
     }
     Measured layout(const Type& type, Source& source, Span span) {
-        const auto check = [&](const Measured& measured) {
-            if (measured.first.size > storage_limit) {
-                source.fail("E0002", "aggregate layout exceeds 1 MiB", span);
-            }
-            if (measured.second > aggregate_limit) {
-                source.fail("E0002", aggregate_message(), span);
-            }
-            return measured;
-        };
-        if (type.form == Type::Optional) {
-            auto [inner, depth] = layout(*type.element, source, span);
-            StorageLayout out{1, 1};
-            append_field(out, inner);
-            return check({finish_record(out), depth + 1});
-        }
-        if (type.bits() || type.form == Type::Owner || type.reference() || type.pointer() ||
-            type.string_view()) {
-            return {layout_with(type, [](const Type&) { return StorageLayout{}; }), 0};
-        }
-        if (type.form == Type::Array) {
-            auto [inner, depth] = layout(*type.element, source, span);
-            auto size = inner.size != 0 && type.length > saturated_size / inner.size
-                            ? saturated_size
-                            : inner.size * type.length;
-            return check({{size, inner.align}, depth + 1});
-        }
-        // A by-value use of a type that failed poisons the containing layout (D201).
-        if (poisoned_nominal(type)) {
-            throw Poisoned{};
-        }
-        if (active.contains(type.name)) {
-            source.fail("E0102", "recursive by-value struct layout involving " + type.name, span);
-        }
-        if (auto found = program.nominal_layouts->find(type.name);
-            found != program.nominal_layouts->end()) {
-            return {found->second, program.nominal_depths->at(type.name)};
-        }
-        if (active.size() >= aggregate_limit) {
-            source.fail("E0002", aggregate_message(), span);
-        }
-        active.insert(type.name);
-        size_t depth = 1;
-        const auto record = [&](const std::vector<Field>& fields) {
-            StorageLayout out;
-            for (const auto& field : fields) {
-                auto [inner, field_depth] = check(layout(field.type, source, span));
-                append_field(out, inner);
-                depth = std::max(depth, field_depth + 1);
-                check({out, depth});
-            }
-            return finish_record(out);
-        };
-        StorageLayout result;
-        if (type.traits && type.traits->enumeration) {
-            result = {4, 4};
-            for (const auto& variant : program.enumerations->at(type.name)->variants) {
-                append_field(result, record(variant.fields));
-                check({result, depth});
-            }
-            result = finish_record(result);
-        } else {
-            result = record(program.structures->at(type.name)->fields);
-        }
-        check({result, depth});
-        active.erase(type.name);
-        (*program.nominal_layouts)[type.name] = result;
-        (*program.nominal_depths)[type.name] = depth;
-        return {result, depth};
+        return measure_layout(program, active, type, source, span);
     }
     void prepare() {
         size_t source_bytes = 0;
@@ -4856,7 +5375,13 @@ class Phases {
                     structure.type = Type{unit->module.name + "." + structure.name};
                     structure.type.traits = std::make_shared<TypeTraits>();
                     (*program.structures)[structure.type.name] = &structure;
-                    refuse_generics(source, structure.generics);
+                    if (declare_type_generics(source, structure.generics)) {
+                        structure.generic_unit = unit.get();
+                        structure.written_fields.clear();
+                        for (const auto& field : structure.fields) {
+                            structure.written_fields.push_back(field.type);
+                        }
+                    }
                 });
             }
             for (auto& enumeration : unit->module.enumerations) {
@@ -4867,7 +5392,16 @@ class Phases {
                     enumeration.type.traits = std::make_shared<TypeTraits>();
                     enumeration.type.traits->enumeration = true;
                     (*program.enumerations)[enumeration.type.name] = &enumeration;
-                    refuse_generics(source, enumeration.generics);
+                    if (declare_type_generics(source, enumeration.generics)) {
+                        enumeration.generic_unit = unit.get();
+                        enumeration.written_fields.clear();
+                        for (const auto& variant : enumeration.variants) {
+                            auto& types = enumeration.written_fields.emplace_back();
+                            for (const auto& field : variant.fields) {
+                                types.push_back(field.type);
+                            }
+                        }
+                    }
                 });
             }
             auto& module = unit->module;
@@ -4974,6 +5508,7 @@ class Phases {
             auto& unit = program.units[index];
             for (auto& structure : unit->module.structures) {
                 each(*unit->source, structure, [&] {
+                    TemplateFields scope(program, structure.generics);
                     std::set<std::string> fields;
                     for (auto& field : structure.fields) {
                         if (!fields.insert(field.name).second) {
@@ -4995,6 +5530,7 @@ class Phases {
             }
             for (auto& enumeration : unit->module.enumerations) {
                 each(*unit->source, enumeration, [&] {
+                    TemplateFields scope(program, enumeration.generics);
                     if (enumeration.variants.empty()) {
                         unit->source->fail("E0102", "an enum requires at least one variant",
                                            enumeration.span);
@@ -5729,6 +6265,9 @@ class Phases {
             program.nominal_depths = std::make_unique<std::map<std::string, size_t>>();
         }
         const auto measure = [&](Source& source, auto& declaration) {
+            if (!declaration.generics.empty()) {
+                return; // a template has no layout; its instances do (measure_instances)
+            }
             each(source, declaration, [&] {
                 active.clear();
                 try {
@@ -5747,6 +6286,20 @@ class Phases {
             for (auto& enumeration : unit.module.enumerations) {
                 measure(*unit.source, enumeration);
             }
+        }
+        // R4c c5: instances the signatures made (fields resolved, traits settle next).
+        const auto instance = [&](const auto& made) {
+            auto& source = *made->instance_of->generic_unit->source;
+            recover(source, [&] {
+                active.clear();
+                layout(made->type, source, made->span);
+            });
+        };
+        for (const auto& made : program.structure_instances) {
+            instance(made);
+        }
+        for (const auto& made : program.enumeration_instances) {
+            instance(made);
         }
     }
     // Nominal traits are shared by every resolved use, including forward signatures.
@@ -5795,6 +6348,32 @@ class Phases {
                     traits.results = results;
                 }
             }
+            // R4c c5: instances made while signatures resolved (fields concrete).
+            for (auto& instance : program.structure_instances) {
+                const auto before = *instance->type.traits;
+                settle_traits(*instance->type.traits, [&](const auto& visit) {
+                    for (const auto& f : instance->fields) {
+                        visit(f.type);
+                    }
+                });
+                const auto& after = *instance->type.traits;
+                changed = changed || before.copyable != after.copyable ||
+                          before.cleanup != after.cleanup || before.results != after.results;
+            }
+            for (auto& instance : program.enumeration_instances) {
+                const auto before = *instance->type.traits;
+                settle_traits(*instance->type.traits, [&](const auto& visit) {
+                    for (const auto& variant : instance->variants) {
+                        for (const auto& f : variant.fields) {
+                            visit(f.type);
+                        }
+                    }
+                });
+                instance->type.traits->enumeration = true;
+                const auto& after = *instance->type.traits;
+                changed = changed || before.copyable != after.copyable ||
+                          before.cleanup != after.cleanup || before.results != after.results;
+            }
         } while (changed);
         program.traits_final = true;
     }
@@ -5804,6 +6383,9 @@ class Phases {
         for (size_t index : units_in_order()) {
             auto& unit = *program.units[index];
             for (auto& structure : unit.module.structures) {
+                if (!structure.generics.empty()) {
+                    continue; // R4c c5: templates have no storage; instances are checked by use
+                }
                 each(*unit.source, structure, [&] {
                     for (const auto& field : structure.fields) {
                         validate_array_storage(program, *unit.source, field.type, field.span);
@@ -5812,6 +6394,9 @@ class Phases {
                 });
             }
             for (auto& enumeration : unit.module.enumerations) {
+                if (!enumeration.generics.empty()) {
+                    continue;
+                }
                 each(*unit.source, enumeration, [&] {
                     for (const auto& variant : enumeration.variants) {
                         for (const auto& field : variant.fields) {
@@ -6062,6 +6647,22 @@ void forget_root_checking(Program& program) {
     const auto& name = program.units[0]->module.name;
     std::vector<std::string> dropped;
     std::set<const Enumeration*> kept;
+    // R4c c5: instances may name root templates or root argument types; drop them all and let
+    // the recheck fall back to a full check (hardening-debt: keep non-root ones).
+    if (!program.structure_instances.empty() || !program.enumeration_instances.empty()) {
+        program.instances_forgotten = true;
+        for (const auto& instance : program.structure_instances) {
+            dropped.push_back(instance->type.name.str());
+            program.structures->erase(instance->type.name.str());
+        }
+        for (const auto& instance : program.enumeration_instances) {
+            dropped.push_back(instance->type.name.str());
+            program.enumerations->erase(instance->type.name.str());
+        }
+        program.structure_instances.clear();
+        program.instance_name_bytes = 0;
+        program.enumeration_instances.clear();
+    }
     std::erase_if(program.result_shapes, [&](const std::unique_ptr<Enumeration>& shape) {
         shape->root_seen = false;
         if (shape->module_name != name) {
@@ -6122,19 +6723,29 @@ void recheck_root(Program& program, bool executable, bool& needs_full) {
         return std::none_of(program.result_shapes.begin(), program.result_shapes.end(),
                             [](const auto& shape) { return shape->reclaim; });
     };
+    const bool forgot = std::exchange(program.instances_forgotten, false);
     try {
         run_phases(program, executable, true);
     } catch (const Stop&) {
-        needs_full = !reclaimed();
+        needs_full = forgot || !reclaimed();
         throw;
     }
-    needs_full = !reclaimed();
+    needs_full = forgot || !reclaimed();
+}
+// R4c c5: a template's parameter list (its instances' layouts depend on the order).
+std::string generic_names(const std::vector<GenericParam>& generics) {
+    std::string text;
+    for (const auto& g : generics) {
+        text += (text.empty() ? "<" : ",") + g.name;
+    }
+    return text.empty() ? text : text + ">";
 }
 std::string interface_text(const Module& module) {
     std::ostringstream out;
     out << module.name << '\n';
     for (const auto& enumeration : module.enumerations) {
-        out << "enum " << enumeration.name << " public=" << enumeration.public_symbol
+        out << "enum " << enumeration.name << generic_names(enumeration.generics)
+            << " public=" << enumeration.public_symbol
             << " copyable=" << enumeration.type.copyable()
             << " cleanup=" << enumeration.type.needs_cleanup()
             << " results=" << enumeration.type.contains_result() << " {";
@@ -6150,8 +6761,8 @@ std::string interface_text(const Module& module) {
     }
     for (const auto& structure : module.structures) {
         // Private layout dependencies also affect the representation of public aggregates.
-        out << "struct " << structure.name << " public=" << structure.public_symbol
-            << " copyable=" << structure.type.copyable()
+        out << "struct " << structure.name << generic_names(structure.generics)
+            << " public=" << structure.public_symbol << " copyable=" << structure.type.copyable()
             << " cleanup=" << structure.type.needs_cleanup()
             << " results=" << structure.type.contains_result()
             << " destructor=" << (structure.destructor != nullptr) << " {";
