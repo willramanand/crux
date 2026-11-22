@@ -4866,7 +4866,7 @@ class LspTests(unittest.TestCase):
 
     def test_stringview_type_name_hover(self):
         # c-debt-batch9 (R2.C row): the `StringView` type name hovers (old: none); an alias
-        # (`as Text`) names its target; the import path segment and a member stay as before.
+        # (`as Text`) names its target.
         text=('module main;\nimport std::string::StringView;\nimport std::string::StringView as Text;\n\n'
               'fn size(t: StringView): usize {\n    return t.byte_len();\n}\n\n'
               'fn main(): i32 {\n    let s: Text = "ab";\n    return size(s) as i32;\n}\n')
@@ -4900,6 +4900,24 @@ class LspTests(unittest.TestCase):
         self.assertNotIn('Read-only view',value('StringView: i32',inside=2))
         self.assertNotIn('Read-only view',value('StringView: 1',inside=2))
         self.assertIn('type Text = std::string::StringView',value('Text =',inside=1))
+        self.assertEqual(client.stop(),0)
+
+    def test_stringview_hover_on_full_path(self):
+        # c-debt-batch10 (batch9 Left): the import path's last segment and a qualified
+        # `std::string::StringView` type hover the type (old: none); `string` stays none.
+        text=('module main;\nimport std::string::StringView;\n\n'
+              'fn size(t: std::string::StringView): usize {\n    return t.byte_len();\n}\n\n'
+              'fn main(): i32 {\n    return size("ab") as i32;\n}\n')
+        main=self.write('svp.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        def value(*args,**kw):
+            got=self.hover_at(client,main,text,*args,**kw)
+            return got['contents']['value'] if got else ''
+        self.assertTrue(value('StringView;',inside=2).startswith('```crux\nstd::string::StringView\n```'))
+        self.assertTrue(value('StringView)',inside=2).startswith('```crux\nstd::string::StringView\n```'))
+        self.assertNotIn('Read-only view',value('string::',inside=2))
         self.assertEqual(client.stop(),0)
 
     def test_raw_text_hover_and_semantic_tokens(self):

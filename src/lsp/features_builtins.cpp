@@ -325,7 +325,18 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
         }
         return false;
     };
-    if (names_string_view(&*at) && !declares_name()) {
+    // c-debt-batch10: also the last segment of the spelled path `std::string::StringView`
+    // (an import path or a qualified type); `x::StringView` of another module is not it.
+    const auto full_path = [&] {
+        if (at->text != "StringView" || at - tokens.begin() < 4) {
+            return false;
+        }
+        const auto* path = &*(at - 4);
+        return path[0].text == "std" && path[1].text == "::" && path[2].text == "string" &&
+               path[3].text == "::" &&
+               (path == &tokens.front() || ((path - 1)->text != "::" && (path - 1)->text != "."));
+    };
+    if ((names_string_view(&*at) && !declares_name()) || full_path()) {
         return answer(at->text == "StringView"
                           ? std::string("std::string::StringView")
                           : "type " + std::string(at->text) + " = std::string::StringView",
