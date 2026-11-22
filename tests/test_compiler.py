@@ -5336,6 +5336,19 @@ fn main():i32{
         self.assertEqual(data["diagnostics"][0]["code"], "E0419", data)
         self.assertEqual(data["diagnostics"][0]["message"],
                          "parameters come from `struct q::Holder<T, U>`; write `type q::Holder.Get<i32>.Out`")
+        # is1-a8 review nits: the suggestion keeps the source's token gaps (old: `&muti32`); a
+        # generic alias owner names its own params (old: "`Twin` takes no parameters").
+        data = self.reject(head + "fn Holder<T>.Get<&mut  i32>.get(self: &Holder<T>, a: i32): i32 { return a; }\n"
+                           + tail, "E0419")
+        self.assertEqual(data["diagnostics"][0]["message"],
+                         "parameters come from `struct Holder<T>`; write `fn Holder.Get<&mut i32>.get`")
+        data = self.reject(head + "type Twin<T> = Holder<T>;\n"
+                           "fn Twin<T>.Get<i32>.get(self: &Holder<T>, a: i32): i32 { return a; }\n" + tail, "E0419")
+        self.assertEqual(data["diagnostics"][0]["message"],
+                         "parameters come from `type Twin<T>`; write `fn Holder.Get<i32>.get`")
+        # The suggested form (the alias's target as owner) compiles: members on a generic alias
+        # owner never get the alias's params (hardening-debt), so the target is the fix.
+        self.native(head + good_type + good_fn + "type Twin<T> = Holder<T>;\n" + tail, exit_code=5)
         # Recovery is bounded: nesting past 64 levels is left to the declaration parser (E0003).
         deep = "Holder<" * 70 + "u8" + ">" * 70
         self.reject(head + good_type + good_fn.replace("fn Holder.", "fn " + deep + ".") + tail, "E0003")

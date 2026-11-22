@@ -8168,10 +8168,11 @@ class Phases {
                     }
                 });
             }
+            // IS1 A8 (D727): written owner args (`fn Holder<T>.m`) -> E0419 before members bind.
+            reject_explicit_owner_args(*unit);
             // IS1 A3: statements `T impl I;` (with their `fn T.m` / `type T.Name`) join the
             // impl machinery before the methods declare; lists and other `type T.Name` are
             // check_conformances' (A2).
-            reject_explicit_owner_args(*unit);
             desugar_statements(*unit);
             // Statement methods after inherent ones: a clash names the statement (D566).
             for (auto& f : unit->module.functions) {
@@ -9182,16 +9183,40 @@ class Phases {
                 local = member->second;
             }
             const std::vector<GenericParam>* generics = nullptr;
-            bool structure = false;
+            const char* keyword = "enum ";
             for (const auto& st : home->structures) {
                 if (st.name == local && !st.generics.empty()) {
                     generics = &st.generics;
-                    structure = true;
+                    keyword = "struct ";
                 }
             }
             for (const auto& en : home->enumerations) {
                 if (en.name == local && !en.generics.empty()) {
                     generics = &en.generics;
+                }
+            }
+            // A generic alias owner (`type Twin<T> = Holder<T>`) names its own params; members on
+            // it never get those params (hardening-debt), so the suggestion names the target.
+            std::string suggestion = written.suggestion;
+            for (const auto& al : home->aliases) {
+                if (al.name == local && !al.generics.empty()) {
+                    generics = &al.generics;
+                    keyword = "type ";
+                    const size_t head = suggestion.find(' ') + 1; // after `fn ` / `type `
+                    if (al.target.form == Type::Named && head != 0 &&
+                        suggestion.compare(head, written.owner.size(), written.owner) == 0) {
+                        std::string target = al.target.name;
+                        for (auto at = target.find('.'); at != std::string::npos;
+                             at = target.find('.', at + 2)) {
+                            target.replace(at, 1, "::");
+                        }
+                        const auto qualifier = written.owner.rfind("::");
+                        if (target.find("::") == std::string::npos &&
+                            qualifier != std::string::npos) {
+                            target.insert(0, written.owner, 0, qualifier + 2);
+                        }
+                        suggestion.replace(head, written.owner.size(), target);
+                    }
                 }
             }
             std::string message;
@@ -9200,8 +9225,10 @@ class Phases {
                 for (const auto& g : *generics) {
                     params += (params.empty() ? "" : ", ") + g.name;
                 }
-                message = "parameters come from `" + std::string(structure ? "struct " : "enum ") +
-                          written.owner + '<' + params + ">`; write `" + written.suggestion + '`';
+                message = "parameters come from `" + std::string(keyword) + written.owner + '<' +
+                          params + ">`; write `";
+                message += suggestion;
+                message += '`';
             } else {
                 message = "`" + written.owner + "` takes no parameters here; write `" +
                           written.suggestion + '`';

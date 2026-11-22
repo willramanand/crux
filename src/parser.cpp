@@ -2479,14 +2479,15 @@ class Parser {
         }
         return std::nullopt;
     }
-    // The written text of tokens [from, pos) (`.I<A, B>.m`), for E0419's suggestion.
+    // The written text of tokens [from, pos) (`.I<A, B>.m`), for E0419's suggestion: one space
+    // wherever the source has a gap (whitespace / comments / newlines) or after ',' (`[u8; 4]`).
     std::string written_tokens(size_t from) const {
         std::string text;
         for (size_t i = from; i < pos; ++i) {
-            text += ts[i].text;
-            if (ts[i].text == ",") {
+            if (i > from && (ts[i].span.start > ts[i - 1].span.end || ts[i - 1].text == ",")) {
                 text += ' ';
             }
+            text += ts[i].text;
         }
         return text;
     }
