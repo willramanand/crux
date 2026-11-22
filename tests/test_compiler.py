@@ -4926,7 +4926,6 @@ fn main():i32{
             "opaque arithmetic": ("fn f<T>(x: T, y: T) { let z = x + y; }", "E0102", ""),
             "opaque mismatch": ("fn f<T, U>(x: T): U { return move x; }", "E0102", ""),
             "wrong method arity": ("fn f<T: Shape>(x: &T): T { return x.scaled(); }", "E0102", "wrong argument count"),
-            "call (inference = slice 2)": ("fn id<T>(x: T): T { return move x; } fn g() { let a = id(1); }", "E0901", "calls to generic functions"),
         }
         for label, (body, code, message) in cases.items():
             with self.subTest(rule=label):
@@ -4939,13 +4938,65 @@ fn main():i32{
         self.assertIn("E0107", [d["code"] for d in data["diagnostics"]], data)
         # Opaque = not Copy: a second use after a move is the borrow checker's, run on the body.
         self.reject(head + "fn f<T>(x: T): T { let a = move x; return move x; }\nfn main() {}\n", "E0201")
-        # Body errors are reported once, at the definition, however many calls there are.
+        # Body errors are reported once, at the definition, however many calls there are (the
+        # calls themselves check: c3 slice 2).
         text = head + ("fn f<T>(x: &T): i32 { return x.area(); }\n"
                        "fn g(s: &Sq) { let a = f(s); }\nfn h(s: &Sq) { let b = f(s); }\nfn main() {}\n")
-        data = self.reject(text, "E0102", "unsupported")  # the E0901 calls set the status
-        body = [d for d in data["diagnostics"] if d["code"] == "E0102"]
-        self.assertEqual(len(body), 1, data)
-        self.assertEqual([d["code"] for d in data["diagnostics"]].count("E0901"), 2, data)
+        data = self.reject(text, "E0102")
+        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0102"], data)
+
+    def test_generic_call_checked(self):
+        # R4c c3 slice 2 (D115, D458-D461): a call binds each type parameter from explicit
+        # `f<..>` args, the expected type, then the arguments; bindings must meet their bounds
+        # (a checked impl, `Copy` = copyable). `check` accepts; a build stays E0901 until c4.
+        head = ("module tests::call;\n"
+                "interface Shape { fn area(self: &Self): i32; }\n"
+                "struct Sq { side: i32; }\nstruct Blob { n: i32; }\n"
+                "impl Shape for Sq { fn area(self: &Sq): i32 { return self.side * self.side; } }\n"
+                "fn id<T>(x: T): T { return move x; }\n"
+                "fn area_of<T: Shape>(x: &T): i32 { return x.area(); }\n"
+                "fn pair<T: Copy>(x: T): T { let a = x; let b = x; return b; }\n"
+                "fn first<T, U>(x: T, y: U): T { return move x; }\n"
+                "fn make<T>(): T? { return null; }\n"
+                "fn pick_or<T>(x: T?, y: T): T { return move y; }\n"
+                "fn relay<T: Shape>(x: &T): i32 { return area_of(x); }\n")
+        good = ("fn use_all(s: &Sq) {"
+                " let a: i32 = id(3); let b: i64 = id(4); let c = id<u8>(5);"
+                " let d = area_of(s) + relay(s); let e: u16 = pair(7);"
+                " let f = first(true, Sq { side: 1 }); let g: bool = f;"
+                " let h = make<i32>(); let i: i32? = make();"
+                " let j = id(make<i32>()); let k = pick_or(make(), 3); }\n")
+        self.accept(head + good + "fn main() {}\n")
+        cases = {
+            "inference fail": ("fn g() { let x = make(); }", "cannot infer type parameter 'T'"),
+            "nested inference fail": ("fn g() { let x = id(make()); }", "cannot infer type parameter"),
+            "wrong arity": ("fn g() { let x = id<i32, i32>(1); }", "takes 1 type argument, got 2"),
+            "unsatisfied bound": ("fn g(b: &Blob) { let x = area_of(b); }", "does not implement Shape"),
+            "unsatisfied Copy": ("fn g() { var n = 1; let x = pair(&mut n); }", "does not implement Copy"),
+            "explicit arg mismatch": ("fn g() { let x = id<bool>(1); }", ""),
+            "bound not forwarded": ("fn g<T>(x: &T): i32 { return area_of(x); }", "does not implement Shape"),
+            "argument shape": ("fn g() { let x = area_of(3); }", "does not fit"),
+            "not generic": ("fn k(x: i32) {} fn g() { k<i32>(1); }", "is not generic"),
+            "Copy + Linear": ("fn g<T: Copy + Linear>(x: T) {}", "both Copy and Linear"),
+        }
+        for label, (body, message) in cases.items():
+            with self.subTest(rule=label):
+                data = self.reject(head + body + "\nfn main() {}\n", "E0102")
+                self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
+        # Without `Copy` the same body as `pair` needs explicit moves (E0205, D458).
+        self.reject(head + "fn twice<T>(x: T) { let a = x; let b = x; }\nfn main() {}\n", "E0205")
+        # Copy belongs to the parameter, not its spelling: `T?` of an unbounded T elsewhere stays
+        # noncopyable (composites intern per parameter leaf).
+        copy_opt = "fn c<T: Copy>(x: T?) { let y = x; let z = x; }\n"
+        self.accept(head + copy_opt + "fn main() {}\n")
+        data = self.reject(head + copy_opt + "fn d<T>(x: T?) { let y = x; let z = x; }\nfn main() {}\n", "E0205")
+        self.assertEqual(len(data["diagnostics"]), 1, data)
+        # A checked call in an executable stays E0901 until c4 lowers instances.
+        source = self.fixture(head + "fn main(): i32 { return id(3); }\n")
+        data = self.envelope(self.invoke("build", source, "-o", source.parent / "m.exe", "--format", "json"))
+        # (`relay` -> `area_of` in the head and `main` -> `id`: one per call.)
+        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0901", "E0901"], data)
+        self.assertIn("not lowered yet", data["diagnostics"][0]["message"], data)
 
     def test_generic_expression_rule(self):
         # Spec section 11 (D560): after a name, `<` starts type arguments when the list parses and

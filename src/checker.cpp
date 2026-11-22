@@ -824,7 +824,7 @@ TypeFacts& type_facts(const Program& program, const Type& type) {
         facts.copyable = !type.traits || type.traits->copyable;
         facts.cleanup = type.traits && type.traits->cleanup;
     } else if (type.form == Type::Parameter) {
-        facts.copyable = false; // opaque (D115): no Copy bound yet
+        facts.copyable = type.copyable(); // opaque (D115) unless bounded by `Copy` (D458)
     } else {
         facts.copyable = type.form != Type::MutableReference && type.form != Type::Owner &&
                          (type.form != Type::Optional || element_copyable);
@@ -1525,8 +1525,14 @@ class Checker {
         e = std::move(base);
     }
     void validate_qualification(const E& e) {
-        if (e->type_args) {
-            // R4c c1 (D114): `f<T>()` / `Type<T>.member` parse; checked from c3.
+        const auto declared =
+            e->type_args && e->kind == Expr::Call ? functions.find(e->text) : functions.end();
+        if (declared != functions.end() && declared->second->generics.empty()) {
+            s.fail("E0102", "'" + e->text + "' is not generic; drop the type arguments", e->span);
+        }
+        if (e->type_args && declared == functions.end()) {
+            // R4c c1 (D114): `f<T>()` / `Type<T>.member` parse; c3 slice 2 checks `f<T>()` on
+            // a local free fn (generic_call); qualified paths wait (D459).
             s.fail("E0901", "explicit type arguments are parsed but not checked yet", e->span);
         }
         if (e->kind != Expr::Name && e->kind != Expr::Call && e->kind != Expr::Initializer) {
@@ -1768,6 +1774,226 @@ class Checker {
         f->replaces_parameters.assign(f->parameters.size(), false);
         slot = std::move(f);
         return slot.get();
+    }
+    // R4c c3 slice 2 (D115, D459-D461): a call to a generic fn. Each type parameter binds from
+    // the explicit `f<..>` arguments, else the expected result type, else the arguments (left to
+    // right); each binding must satisfy its bounds. Returns the substituted result type.
+    static bool mentions_parameter(const Type& t) {
+        return t.form == Type::Parameter || (t.element && mentions_parameter(*t.element)) ||
+               (t.error && mentions_parameter(*t.error));
+    }
+    static std::optional<size_t> parameter_index(const Function& f, const Type& t) {
+        for (size_t i = 0; i < f.generics.size(); ++i) {
+            if (f.generics[i].name == t.name) {
+                return i;
+            }
+        }
+        return std::nullopt;
+    }
+    using Bindings = std::vector<std::optional<Type>>;
+    static bool mentions_unbound(const Function& f, const Type& t, const Bindings& bound) {
+        if (t.form == Type::Parameter) {
+            auto index = parameter_index(f, t);
+            return index && !bound[*index];
+        }
+        return (t.element && mentions_unbound(f, *t.element, bound)) ||
+               (t.error && mentions_unbound(f, *t.error, bound));
+    }
+    // Binds the unbound parameters `pattern` mentions from `actual`; false on a shape clash or
+    // a conflicting earlier binding. `&T` also matches `&mut X` (the call reborrows).
+    static bool unify(const Function& f, const Type& pattern, const Type& actual, Bindings& bound) {
+        if (pattern.form == Type::Parameter) {
+            auto index = parameter_index(f, pattern);
+            if (!index) {
+                return pattern == actual;
+            }
+            if (!bound[*index]) {
+                bound[*index] = actual;
+                return true;
+            }
+            return *bound[*index] == actual;
+        }
+        if (!mentions_parameter(pattern)) {
+            return true; // checked against the argument by the ordinary rules
+        }
+        const bool reborrow =
+            pattern.form == Type::SharedReference && actual.form == Type::MutableReference;
+        if (pattern.form != actual.form && !reborrow) {
+            return false;
+        }
+        if (pattern.form == Type::Array && pattern.length != actual.length) {
+            return false;
+        }
+        if (pattern.element &&
+            (!actual.element || !unify(f, *pattern.element, *actual.element, bound))) {
+            return false;
+        }
+        return !pattern.error || (actual.error && unify(f, *pattern.error, *actual.error, bound));
+    }
+    static Type substitute(const Function& f, const Type& t, const Bindings& bound) {
+        if (t.form == Type::Parameter) {
+            auto index = parameter_index(f, t);
+            return index && bound[*index] ? *bound[*index] : t;
+        }
+        if (!mentions_parameter(t)) {
+            return t;
+        }
+        auto element = substitute(f, *t.element, bound);
+        if (t.form == Type::Result) {
+            return Type::result(std::move(element), substitute(f, *t.error, bound));
+        }
+        if (t.form == Type::Array) {
+            return Type::array(std::move(element), t.length, t.length_text);
+        }
+        return Type::compose(t.form, std::move(element));
+    }
+    // Whether `type` satisfies interface bound `interface`: a checked impl, or (for a type
+    // parameter of the calling generic fn) a bound of its own naming the same interface.
+    bool satisfies(const Type& type, const Interface* interface) {
+        if (type.form == Type::Parameter) {
+            const auto* scope = program.type_parameters;
+            for (size_t i = 0; scope && i < scope->size(); ++i) {
+                const auto& p = (*scope)[i];
+                if (p.name != type.name) {
+                    continue;
+                }
+                for (const auto& [_, bound] : p.interfaces) {
+                    if (bound == interface) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        return program.conformances.contains({interface, type.name});
+    }
+    Type generic_call(E& e, const Function& f, const std::optional<Type>& expected) {
+        Bindings bound(f.generics.size());
+        if (e->type_args) {
+            const auto& written = *e->type_args;
+            if (written.size() != f.generics.size()) {
+                // D459: E0401 (D115) is not indexed yet; E0102 until the E04xx rows land.
+                s.fail("E0102",
+                       "'" + e->text + "' takes " + std::to_string(f.generics.size()) +
+                           " type argument" + (f.generics.size() == 1 ? "" : "s") + ", got " +
+                           std::to_string(written.size()),
+                       e->span);
+            }
+            for (size_t i = 0; i < written.size(); ++i) {
+                if (written[i].value) {
+                    s.fail("E0901", "const generic arguments are not checked yet", written[i].span);
+                }
+                bound[i] = resolve_local(written[i].type, written[i].span);
+            }
+        }
+        if (expected && mentions_unbound(f, f.result, bound)) {
+            // A clash is not an error here: the ordinary result check reports it.
+            Bindings trial = bound;
+            if (unify(f, f.result, *expected, trial)) {
+                bound = std::move(trial);
+            }
+        }
+        std::vector<bool> checked(e->args.size(), false);
+        // A bare generic call argument (`make()`) cannot tell its own parameters alone; it waits
+        // for the other arguments, then takes the substituted parameter type as its expected one.
+        const auto bare_generic_call = [&](const E& arg) {
+            if (arg->kind != Expr::Call || arg->type_args ||
+                arg->text.find_last_of('.') != std::string::npos) {
+                return false;
+            }
+            const auto* g = find_function(arg->text, arg->span);
+            return g && !g->generics.empty() && mentions_parameter(g->result);
+        };
+        const auto infer_from = [&](size_t i, bool deferrable) {
+            const Type& pattern = f.parameters[i].type;
+            if (!mentions_unbound(f, pattern, bound)) {
+                return false;
+            }
+            // A name, borrow or typed literal tells its type without being checked; anything
+            // else (an integer literal, an expression) is checked on its own first.
+            Bindings trial = bound;
+            struct HintScope {
+                bool& flag;
+                bool outer;
+                explicit HintScope(bool& f) : flag(f), outer(f) { flag = true; }
+                ~HintScope() { flag = outer; }
+            };
+            std::optional<Type> told;
+            {
+                HintScope scope(infer_hint);
+                told = hint(e->args[i]);
+            }
+            if (told && unify(f, pattern, *told, trial)) {
+                bound = std::move(trial);
+            }
+            if (!mentions_unbound(f, pattern, bound)) {
+                return false;
+            }
+            if (deferrable && bare_generic_call(e->args[i])) {
+                return true;
+            }
+            consume_view(e->args[i]);
+            checked[i] = true;
+            if (!unify(f, pattern, e->args[i]->type, bound)) {
+                s.fail("E0102",
+                       "argument " + std::to_string(i + 1) + " of '" + e->text + "' is " +
+                           display_type(e->args[i]->type) + ", which does not fit " +
+                           display_type(pattern),
+                       e->args[i]->span);
+            }
+            return false;
+        };
+        std::vector<size_t> deferred;
+        for (size_t i = 0; i < e->args.size(); ++i) {
+            if (infer_from(i, true)) {
+                deferred.push_back(i);
+            }
+        }
+        for (size_t i : deferred) {
+            infer_from(i, false);
+        }
+        for (size_t i = 0; i < f.generics.size(); ++i) {
+            if (!bound[i]) {
+                // D459: E0401 (D115) is not indexed yet.
+                s.fail("E0102",
+                       "cannot infer type parameter '" + f.generics[i].name + "' of '" + e->text +
+                           "'; write it explicitly: " + e->text + "<..>(..)",
+                       e->span);
+            }
+            const auto& p = f.generics[i];
+            const Type& argument = *bound[i];
+            const auto unmet = [&](const std::string& bound_name) {
+                // D460: spec E0704 (no declared conformance) is not indexed yet.
+                s.fail("E0102",
+                       "type " + display_type(argument) + " does not implement " + bound_name +
+                           ", required by the bound of '" + p.name + "' in '" + e->text + "'",
+                       e->span);
+            };
+            if (p.copy_bound && !argument.copyable()) {
+                unmet("Copy");
+            }
+            for (const auto& [_, interface] : p.interfaces) {
+                if (!satisfies(argument, interface)) {
+                    unmet(interface->name);
+                }
+            }
+        }
+        for (size_t i = 0; i < e->args.size(); ++i) {
+            auto want = substitute(f, f.parameters[i].type, bound);
+            if (checked[i]) {
+                coerce(e->args[i], want);
+            } else {
+                consume_view(e->args[i], want);
+            }
+        }
+        if (program.executable_build) {
+            // D461: `cruxc check` / the LSP accept the call; a build needs c4's instances.
+            s.fail("E0901",
+                   "generic instances are not lowered yet (R4c c4); `cruxc check` accepts this "
+                   "call",
+                   e->span);
+        }
+        return substitute(f, f.result, bound);
     }
     Function* find_method(Type type, const std::string& name, Span span) {
         while (type.reference() || type.form == Type::Owner) {
@@ -2212,6 +2438,9 @@ class Checker {
         }
         return {};
     }
+    // Set while generic_call infers from an argument's hint: a nested generic call's own
+    // parameters then hint nothing (see hint()).
+    bool infer_hint = false;
     // Unsized `T[]` places exist only as the base of an index, length, slice or borrow.
     bool allow_unsized = false;
     void array_base(E& e) {
@@ -2343,7 +2572,31 @@ class Checker {
                 return f ? std::optional<Type>{f->result} : std::optional<Type>{};
             }
             auto f = find_function(e->text, e->span);
-            if (f) {
+            // A generic result binds only at the checked call. Shape hints (`T?` vs a payload)
+            // keep the unsubstituted result, but while inferring an outer generic call the
+            // callee's own parameter must not leak into it: only explicit `f<..>` arguments
+            // tell a type there.
+            if (f && !f->generics.empty() && mentions_parameter(f->result)) {
+                if (!infer_hint) {
+                    if (f->result.form != Type::Parameter) {
+                        return f->result;
+                    }
+                } else if (e->type_args && e->type_args->size() == f->generics.size()) {
+                    Bindings explicit_bound(f->generics.size());
+                    bool all = true;
+                    for (size_t i = 0; i < explicit_bound.size(); ++i) {
+                        const auto& w = (*e->type_args)[i];
+                        if (w.value) {
+                            all = false;
+                            break;
+                        }
+                        explicit_bound[i] = resolve_local(w.type, w.span);
+                    }
+                    if (all) {
+                        return substitute(*f, f->result, explicit_bound);
+                    }
+                }
+            } else if (f) {
                 return f->result;
             }
         }
@@ -2992,13 +3245,6 @@ class Checker {
             }
             index_call(*e, *function, instance);
             auto& f = *function;
-            if (!f.generics.empty()) {
-                // D115: the body checked once at its definition; call-site inference is c3
-                // slice 2, instances c4.
-                s.fail("E0901",
-                       "calls to generic functions are not checked yet (the definition is)",
-                       e->span);
-            }
             if (f.unsafe_function && unsafe_depth == 0) {
                 s.fail("E0830",
                        "call to unsafe function '" + e->text +
@@ -3011,11 +3257,18 @@ class Checker {
                 probe_arguments(e, instance);
                 s.fail("E0102", "wrong argument count for '" + e->text + "'", e->span);
             }
-            for (size_t i = 0; i < e->args.size(); ++i) {
-                if (instance && i == 0) {
-                    receiver(e->args[i], f.parameters[i].type);
-                } else {
-                    consume_view(e->args[i], f.parameters[i].type);
+            Type result_type = f.result;
+            if (!f.generics.empty()) {
+                // D115: the body checked once at its definition; the call binds each type
+                // parameter (explicit, expected type, arguments) and checks its bounds.
+                result_type = generic_call(e, f, expected);
+            } else {
+                for (size_t i = 0; i < e->args.size(); ++i) {
+                    if (instance && i == 0) {
+                        receiver(e->args[i], f.parameters[i].type);
+                    } else {
+                        consume_view(e->args[i], f.parameters[i].type);
+                    }
                 }
             }
             // D557: a returned StringView made from a borrowed argument (or any borrow made
@@ -3025,9 +3278,9 @@ class Checker {
                 borrowed_input = borrowed_input || stores_borrow(argument->type);
                 transient_input = transient_input || argument->transient_view;
             }
-            e->transient_view = (holds_view(f.result) && borrowed_input) ||
-                                (stores_borrow(f.result) && transient_input);
-            e->type = f.result;
+            e->transient_view = (holds_view(result_type) && borrowed_input) ||
+                                (stores_borrow(result_type) && transient_input);
+            e->type = result_type;
             e->kind = Expr::Call;
             break;
         }
@@ -4044,7 +4297,9 @@ class Phases {
     }
     Phases(Program& program, bool executable, bool root_only = false)
         : program(program), executable(executable), root_only(root_only),
-          checkers(program.units.size()) {}
+          checkers(program.units.size()) {
+        program.executable_build = executable;
+    }
     Measured layout(const Type& type, Source& source, Span span) {
         const auto check = [&](const Measured& measured) {
             if (measured.first.size > storage_limit) {
@@ -4495,7 +4750,29 @@ class Phases {
         auto& source = *unit.source;
         for (auto& p : f.generics) {
             p.interfaces.clear();
+            p.copy_bound = p.linear_bound = false;
+            p.type.traits = nullptr;
             for (const auto& path : p.bounds) {
+                // D458: `Copy` / `Linear` are builtin marker bounds (std_ops.cx waits for c7).
+                if (path == "Copy" || path == "Linear") {
+                    bool& marker = path == "Copy" ? p.copy_bound : p.linear_bound;
+                    if (marker) {
+                        source.fail("E0101", "duplicate bound '" + path + "'", p.span);
+                    }
+                    marker = true;
+                    if (p.copy_bound && p.linear_bound) {
+                        source.fail("E0102",
+                                    "type parameter '" + p.name +
+                                        "' cannot be both Copy and Linear (linear types are "
+                                        "never copyable)",
+                                    p.span);
+                    }
+                    if (p.copy_bound && !p.type.traits) {
+                        // A fresh traits object: the parameter's memoized facts are its own.
+                        p.type.traits = std::make_shared<TypeTraits>();
+                    }
+                    continue;
+                }
                 Module* home = &unit.module;
                 std::string name = path;
                 if (auto dot = path.rfind('.'); dot != std::string::npos) {
@@ -4766,6 +5043,9 @@ class Phases {
                                     display_type(target),
                                 impl.span);
                 }
+                // Bound satisfaction (c3 slice 2) trusts the declaration; its body errors are
+                // reported here, not again at every generic call.
+                program.conformances.emplace(interface, target.name);
                 Conformance c{owner, &target, {}};
                 for (auto& a : impl.types) {
                     bool required = false;

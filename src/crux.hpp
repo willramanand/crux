@@ -542,7 +542,7 @@ struct Type {
             return !traits || traits->copyable;
         }
         if (form == Parameter) {
-            return false; // opaque: a `Copy` bound arrives with std_ops (D115, c3 slice 2)
+            return traits && traits->copyable; // opaque unless bounded by `Copy` (D458)
         }
         return form != MutableReference && form != Owner &&
                (form != Optional || element->copyable());
@@ -614,6 +614,8 @@ struct GenericParam {
     // Checker (c3): the opaque Type::Parameter type, and each bound's interface + its unit.
     Type type = {};
     std::vector<std::pair<Unit*, const Interface*>> interfaces = {};
+    // c3 slice 2 (D458): the builtin marker bounds `Copy` / `Linear` (std_ops.cx waits for c7).
+    bool copy_bound = false, linear_bound = false;
 };
 // Bytes of distinct composite type names this thread has spelled (the interning cache's text).
 size_t interned_type_name_bytes();
@@ -1135,6 +1137,11 @@ struct Program {
     // R4c c3 (D115): the generic fn whose signature / body is being resolved; its parameter
     // names resolve to their opaque Type::Parameter types before module lookup.
     const std::vector<GenericParam>* type_parameters = nullptr;
+    // R4c c3 slice 2: each checked `impl I for T` as (interface, canonical target name), for
+    // bound satisfaction at a generic call; and whether this check builds an executable (a
+    // generic call then stays E0901 until c4 lowers instances).
+    std::set<std::pair<const Interface*, std::string>> conformances;
+    bool executable_build = false;
     // Bounds for untrusted source (see resolve_type): resolve_type frames in progress, and the
     // deepest alias chain referenced by the alias being resolved.
     size_t type_nesting = 0;
