@@ -5303,6 +5303,18 @@ fn main():i32{
         for bad in ["fn f(p:const u8*?){}", "fn f(p:const u8){}"]:
             with self.subTest(bad=bad):
                 self.reject("module main; " + bad + " fn main(){}", "E0003")
+        # H2.1a review carries: `*=` right after a type splits into the suffix + `=`; a failed
+        # cast type restores the cast flag (one diagnostic, later `u8*` still a pointer); a
+        # parenthesized cast type takes `*`, so the checker refusal fires, not a parse error.
+        self.native("module main; fn f(p:i32*):i32*{let q:i32*=p;return q;}"
+                    "fn g(p:const i32*):const i32*{var q:const i32*=p;return q;}"
+                    "fn main():i32{return 0;}", 0)
+        data = self.reject("module main; fn f(x:u64){let y=x as ;} fn g(p:u8*){} fn main(){}",
+                           "E0003")
+        self.assertEqual(len(data["diagnostics"]), 1, data["diagnostics"])
+        data = self.reject("module main; fn f(x:u64){let y=x as (u8*);} fn main(){}", "E0102")
+        self.assertEqual(len(data["diagnostics"]), 1, data["diagnostics"])
+        self.assertIn("'as' requires numeric types", data["diagnostics"][0]["message"])
 
     def test_unsupported_and_cli(self):
         # `unsafe {}` (R2 step 5) and string literals (R2 step 3) are implemented: still-future forms only.

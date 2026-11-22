@@ -405,6 +405,18 @@ class Parser {
     size_t pos = 0;
     // Parsing the type after `as`: a `*` there is multiplication, not a pointer suffix (D591).
     bool in_cast_type = false;
+    struct CastTypeScope {
+        Parser& p;
+        bool outer;
+        CastTypeScope(Parser& p, bool value) : p(p), outer(p.in_cast_type) {
+            p.in_cast_type = value;
+        }
+        ~CastTypeScope() {
+            p.in_cast_type = outer;
+        }
+        CastTypeScope(const CastTypeScope&) = delete;
+        CastTypeScope& operator=(const CastTypeScope&) = delete;
+    };
     // The last type_head ended in its own spelled `const T*` (not a parenthesized one): `?`
     // right after it is ambiguous, spec grammar notes ask for `(const T*)?`.
     bool spelled_const_pointer = false;
@@ -641,8 +653,17 @@ class Parser {
         // arrays, `T[4]*` a pointer to an array, `T*[4]` an array of pointers.
         // Each suffix is one nesting level for the shared limit: later passes recurse per level.
         std::deque<Guard> suffix_levels;
-        while (at("[") || (at("*") && !in_cast_type)) {
+        while (at("[") || ((at("*") || at("*=")) && !in_cast_type)) {
             suffix_levels.emplace_back(*this);
+            if (at("*=")) {
+                // `let q:i32*=p;`: the lexer formed `*=`; take the `*` and leave `=`.
+                split_first(SyntaxLayout::Suffix);
+                result = Type::compose(pending_const ? Type::ConstPointer : Type::Pointer,
+                                       std::move(result));
+                outer_const = pending_const;
+                pending_const = false;
+                break;
+            }
             if (at("*")) {
                 mark(take(), SyntaxLayout::Suffix);
                 result = Type::compose(pending_const ? Type::ConstPointer : Type::Pointer,
@@ -685,20 +706,25 @@ class Parser {
     void close_angle() {
         // In a type, consume one closing angle even when the lexer formed >= or >>.
         if (peek().text.size() > 1 && peek().text.starts_with('>')) {
-            auto remainder = peek();
-            if (layout) {
-                auto closing = remainder;
-                closing.text = ">";
-                closing.span.end = closing.span.start + 1;
-                layout->tokens.push_back(closing);
-                mark(closing, SyntaxLayout::AngleClose);
-            }
-            remainder.text.erase(0, 1);
-            ++remainder.span.start;
-            type_remainder = std::move(remainder);
+            split_first(SyntaxLayout::AngleClose);
         } else {
             mark(need(">"), SyntaxLayout::AngleClose);
         }
+    }
+    // Consume the first character of a multi-character token (`>>`, `>=`, `*=`) in a type; the
+    // rest stays as the next token.
+    void split_first(SyntaxLayout::Role role) {
+        auto remainder = peek();
+        if (layout) {
+            auto first = remainder;
+            first.text = remainder.text.substr(0, 1);
+            first.span.end = first.span.start + 1;
+            layout->tokens.push_back(first);
+            mark(first, role);
+        }
+        remainder.text.erase(0, 1);
+        ++remainder.span.start;
+        type_remainder = std::move(remainder);
     }
     // `<A, B>` after a type or expression name (R4c c1, D559): each argument is a type, or an
     // integer / char literal (optionally negated) for a `const` parameter. Richer constant
@@ -863,6 +889,8 @@ class Parser {
     }
     Type type_atom() {
         if (eat("(")) {
+            // D591: `x as (u8*)` parses the pointer suffix; the checker refuses the cast.
+            CastTypeScope scope(*this, false);
             auto result = type();
             need(")");
             return result;
@@ -1382,10 +1410,11 @@ class Parser {
                 cast->span.start = left->span.start;
                 // D591: no pointer suffix after `as` (no cast makes a pointer), so
                 // `x as u64 * 2` stays a multiplication.
-                const bool outer = in_cast_type;
-                in_cast_type = true;
-                cast->cast_type = type();
-                in_cast_type = outer;
+                {
+                    // Restored on a failed type too, so later `T*` still parse as pointers.
+                    CastTypeScope scope(*this, true);
+                    cast->cast_type = type();
+                }
                 cast->span.end = ts[pos - 1].span.end;
                 cast->args.push_back(std::move(left));
                 tree_limit(*cast);

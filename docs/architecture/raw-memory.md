@@ -276,7 +276,8 @@ defined neighbour.
 590. D590 `p.diff(origin)` on a ZST pointee is defined as `0` (lowered as a constant, no `sdiv` by 0; Rust panics
      instead). Ops: catalogue A20.
 591. D591 [L] No pointer suffix in the type after `as` (no cast makes a pointer): `x as u64 * 2` stays a
-     multiplication. A pointer cast target needs parentheses (and is refused by the checker anyway).
+     multiplication. A pointer cast target needs parentheses (and is refused by the checker anyway):
+     `x as (u8*)` parses and reports E0102 "'as' requires numeric types". `let q:i32*=p;` splits `*=`.
 592. D592 H2.1a lowers `T*?` as the generic optional `{i1, ptr}`; the null repr (spec 14: `T*?` = one `ptr` at the
      C boundary) lands before `extern C` (R6a M3) with the optional rework (debt row).
 
