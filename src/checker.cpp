@@ -4,10 +4,13 @@
 #include "memory_ops.hpp"
 #include "stack.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cctype>
 #include <charconv>
 #include <cmath>
 #include <limits>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -263,6 +266,7 @@ bool plain_rule(const Program& program, const Type& t, std::set<std::string>& op
     }
     // Walk the fields in offset order; the first gap is the reported one.
     std::vector<std::pair<uint64_t, size_t>> placed;
+    placed.reserve(structure.fields.size());
     for (size_t i = 0; i < structure.fields.size(); ++i) {
         placed.emplace_back(lowering::field_offset(types, *whole, {i}), i);
     }
@@ -3050,11 +3054,13 @@ class Checker {
         std::vector<Type> args;
         for (size_t i = 0; i < bound.size(); ++i) {
             if (!bound[i]) {
-                s.fail("E0102",
-                       "cannot infer type parameter '" + shape.generics[i].name + "' of '" +
-                           template_name + "' from its fields; write " + template_name + "<..>" +
-                           e->text.substr(template_name.size()) + " { .. }",
-                       e->span);
+                std::string message = "cannot infer type parameter '" + shape.generics[i].name +
+                                      "' of '" + template_name + "' from its fields; write ";
+                message += template_name;
+                message += "<..>";
+                message += e->text.substr(template_name.size());
+                message += " { .. }";
+                s.fail("E0102", message, e->span);
             }
             if (stores_borrow(*bound[i])) {
                 s.fail("E0204", "generic type arguments cannot be borrowed references", e->span);
@@ -3117,11 +3123,11 @@ class Checker {
         const std::string* name = nullptr;
         const std::string* module_name = nullptr;
         const std::vector<Type>* args = nullptr;
-        if (auto s = program.structures->find(instance.name);
-            s != program.structures->end() && s->second->instance_of) {
-            name = &s->second->instance_of->name;
-            module_name = &s->second->instance_of->module_name;
-            args = &s->second->instance_args;
+        if (auto st = program.structures->find(instance.name);
+            st != program.structures->end() && st->second->instance_of) {
+            name = &st->second->instance_of->name;
+            module_name = &st->second->instance_of->module_name;
+            args = &st->second->instance_args;
         } else if (auto en = program.enumerations->find(instance.name);
                    en != program.enumerations->end() && en->second->instance_of) {
             name = &en->second->instance_of->name;
@@ -4648,8 +4654,11 @@ class Checker {
     // `bitcast<U>(v)` / `zeroed<T>()` / `bytes_of[_mut](&v)` / `read_from<T>(bytes, offset)`
     // are safe for Plain types only (E0832); `transmute<U>(v)` is unsafe (E0830) for any type.
     // A size mismatch is E0831; a generic side cannot be sized here, so it is E0831 too (D674).
-    static inline const std::set<std::string, std::less<>> byte_operation_names{
-        "bitcast", "transmute", "bytes_of", "bytes_of_mut", "zeroed", "read_from"};
+    static bool byte_operation_name(std::string_view name) {
+        static constexpr std::array<std::string_view, 6> names{
+            "bitcast", "transmute", "bytes_of", "bytes_of_mut", "zeroed", "read_from"};
+        return std::find(names.begin(), names.end(), name) != names.end();
+    }
     void byte_operation(E& e, const std::string& name) {
         const std::string spelled = "memory::" + name;
         const bool cast = name == "bitcast" || name == "transmute";
@@ -4693,7 +4702,7 @@ class Checker {
             }
             return std::nullopt;
         };
-        Type result{"void"};
+        Type produced{"void"};
         if (cast) {
             if (target && *target == Type{"void"}) {
                 s.fail("E0102", spelled + " needs a sized target type", e->span);
@@ -4717,7 +4726,7 @@ class Checker {
                            (b ? std::to_string(*b) + " bytes" : std::string("not sized here")),
                        e->span);
             }
-            result = *target;
+            produced = *target;
         } else if (view) {
             const bool mut = name == "bytes_of_mut";
             expression(e->args[0]);
@@ -4739,8 +4748,8 @@ class Checker {
                 not_plain(pointee, e->args[0]->span);
             }
             target = pointee;
-            result = Type::compose(mut ? Type::MutableReference : Type::SharedReference,
-                                   Type::array(Type{"u8"}, Type::unsized));
+            produced = Type::compose(mut ? Type::MutableReference : Type::SharedReference,
+                                     Type::array(Type{"u8"}, Type::unsized));
         } else {
             if (!plain_type(program, *target)) {
                 not_plain(*target, e->span);
@@ -4750,11 +4759,11 @@ class Checker {
                                                      Type::array(Type{"u8"}, Type::unsized)));
                 expression(e->args[1], Type{"usize"});
             }
-            result = *target;
+            produced = *target;
         }
         e->kind = Expr::PointerMethod;
         e->text = name;
-        e->type = result;
+        e->type = produced;
         e->cast_type = *target;
         e->type_args.reset();
         e->is_place = false;
@@ -4794,7 +4803,7 @@ class Checker {
             offset_query(e);
             return true;
         }
-        if (byte_operation_names.contains(name)) {
+        if (byte_operation_name(name)) {
             byte_operation(e, name);
             return true;
         }
