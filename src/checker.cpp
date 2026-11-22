@@ -4567,8 +4567,8 @@ class Checker {
     // `static_assert(condition, "message");` (spec section 13): a section 5 constant bool;
     // false or not constant = E0835 with the message. A block statement becomes the constant
     // `true` (no code); a module item is checked after the bodies' signatures resolve.
-    // keep_operands: a module item (never lowered) keeps its checked condition so the LSP can
-    // hover the folded layout queries inside it (c-static-assert-ed3).
+    // keep_operands: the checked condition stays so the LSP can hover the folded layout queries
+    // inside it (c-static-assert-ed3 module items, c-raw-mem-ed4 block statements).
     void static_assertion(E& e, bool keep_operands = false) {
         if (e->args.size() != 2 || e->args[1]->literal != Expr::Literal::Text ||
             e->args[1]->kind != Expr::Integer) {
@@ -5787,7 +5787,9 @@ class Checker {
                            "static_assert is a module item or block statement, not an expression",
                            e->span);
                 }
-                static_assertion(e);
+                // c-raw-mem-ed4: keep the folded condition for LSP hover; lowering reads only
+                // the `true` constant.
+                static_assertion(e, true);
                 break;
             }
             if (raw_view_call(*e)) {

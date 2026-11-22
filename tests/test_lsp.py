@@ -4991,6 +4991,9 @@ class LspTests(unittest.TestCase):
         held=value('static_assert(memory::size_of')
         self.assertIn('condition holds',held)
         self.assertIn('condition holds',value('static_assert(memory::offset_of'))
+        # c-raw-mem-ed4: a block static_assert keeps its folded condition, so the query inside
+        # hovers its value too (old: cleared to `true`, no hover).
+        self.assertIn('**8**',value('offset_of<Outer>(.c)'))
         symbols=client.result('textDocument/documentSymbol',{'textDocument':{'uri':uri(main)}})
         items=[(s['name'],s.get('detail')) for s in symbols[0]['children']]
         self.assertIn(('static_assert','"pair size"'),items)
