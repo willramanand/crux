@@ -218,6 +218,24 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      `main` = E0107.
 457. D457 (c3 slice 1): only free fns check; generic methods (`fn S.m<T>`), impl methods with params and const
      params stay E0901 (slice 2 / c6), so the declaration is poisoned and its uses stay quiet.
+458. D458 (c3 slice 2): `Copy` / `Linear` are builtin marker bounds matched by name before interface lookup
+     (a local interface named `Copy` cannot be a bound); `src/std_ops.cx` (D118) lands with the operator
+     interfaces in c7. `T: Copy` gives the parameter leaf its own copyable traits (composites intern per leaf,
+     so `T?` of another fn's unbounded `T` stays opaque) and requires a copyable argument. `Linear` is accepted
+     and inert until linear types exist (spec 9; not implemented); `Copy + Linear` = E0102. Alt: std_ops.cx now
+     (an embedded module every program imports, for two markers).
+459. D459 (c3 slice 2): binding order = explicit `f<..>` args, then the expected result type (a clash is left
+     to the ordinary result check), then the arguments left to right (a name / borrow / typed literal by its
+     hint, else checked alone first, then coerced). Wrong type-arg arity, an unbound parameter (D115's E0401),
+     `f<T>` on a non-generic fn and an argument shape that cannot fit = E0102 until the E04xx rows are indexed
+     (D568 pattern). Explicit args on a qualified path (`m::f<T>()`, `Type<T>.m()`) stay E0901.
+460. D460 (c3 slice 2): bound satisfaction = a checked `impl I for X` (`Program::conformances`, filled by
+     `check_implementations` once the impl's interface / target / duplicate checks pass; its method errors are
+     reported there, not at each call), or for a type parameter of the calling generic fn its own bound naming
+     `I`. Unmet = E0102 (spec E0704 meaning, not indexed yet).
+461. D461 (c3 slice 2): `cruxc check` and the LSP accept a checked generic call; a build (`executable`) reports
+     E0901 at each call until c4 lowers instances. Alt: E0901 everywhere (hides every slice 2 result from the
+     editor).
 559. D559 (c1): a type argument is a type, or an integer / char literal (optionally `-`) for a `const` parameter
      (`Mat<3, -4>`); a bare name (`Mat<R, C>`) parses as a type and the checker decides later whether it names a
      const parameter. Braced `{ expr }` const arguments wait for c6. Bounds are `+`-joined paths; no `where`.
@@ -608,10 +626,18 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   unbounded method, missing bound, unknown / duplicate bound, shared method name, duplicate param, builtin name,
   opaque arithmetic / mismatch, method arity, call, generic main, opaque use-after-move E0201, body error once).
   borrow-model K7 recorded E0901 -> E0205 (body checked; opaque `return a` needs `move`).
-- Slice 2 (next): call-site type-argument inference from arguments + expected type (D115), explicit `f<T>()`
-  args, wrong arity / inference failure codes (E0401 per D115 needs a manual row, D568 pattern), bound
-  satisfaction at the call (impl lookup for the argument type; spec E0704 meaning), `Copy` / `Linear` from bounds
-  (`src/std_ops.cx`, D118), generic methods + impl methods with params, LSP hover / tokens on parameter uses.
-  Calls still E0901 in executables until c4 lowers instances.
-- Slice 3: `T.Name` associated types in generic signatures / bodies (with c5), `CRUX_INTERNAL_RECHECK_INSTANCES`
-  hook stub for c4.
+- Slice 2 done (branch `r4c-c3b`; D458-D461): `Checker::generic_call` binds each parameter (explicit args,
+  expected type, arguments: `unify` / `substitute` over the Type tree, `&T` matches `&mut X`), checks bounds
+  (`satisfies`: `Program::conformances` or the caller's own bound; `Copy` = copyable) and returns the
+  substituted result; `hint` gives a generic call's result only when its outer shape is not a bare `T`.
+  `validate_qualification` lets `f<T>()` through for a local generic fn. `Copy` / `Linear` markers in
+  `resolve_bounds` (D458). Calls E0901 in builds only (D461). Fuzz-entry lookup skips generic fns.
+- Tests: `test_generic_call_checked` (accepts: inferred from args / expected / explicit, `&T` from `&Sq`, a
+  bound forwarded through a generic caller, `T: Copy` body copies, `T?` result; one rejection per rule:
+  inference fail, wrong arity, unsatisfied interface / Copy bound, explicit arg mismatch, unforwarded bound,
+  argument shape, explicit args on a non-generic fn, Copy + Linear; E0205 without Copy; per-leaf Copy;
+  build = E0901 per call). `test_generic_fn_checked_once` body-error-once now sees only the one E0102.
+- Slice 3 (next): generic methods (`fn S.m<T>`) + impl methods with params (D457), LSP hover / tokens on
+  parameter uses, explicit args on qualified paths (`m::f<T>()`), indexed E04xx rows (manual, lane C) to swap
+  in for the E0102s (D459, D460), then `T.Name` associated types (with c5) and the
+  `CRUX_INTERNAL_RECHECK_INSTANCES` hook stub for c4.
