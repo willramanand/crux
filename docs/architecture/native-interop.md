@@ -39,8 +39,10 @@ doc fixes ABI rules per target, std API details, binding-tool modes, tests and s
   raw pointers, `extern <abi> fn` pointers. Refused with the `as` fix: `f32` (-> `as f64`), `bool`, `i8` / `u8` /
   `i16` / `u16` / `c_char` / `c_short` (-> `as c_int`), aggregates, `c enum` (-> `.repr() as c_int`), `distinct`
   (-> `.repr()`), slices / `StringView` / references (no auto pointer, spec §14 contracts), untyped `null` (-> typed
-  `null as void*?`), integer literals only when they fit `c_int` (literal types to `c_int`; larger -> `c_long` fix).
-- `...` on a definition, `export C`, or a function-pointer type -> E0871 (`va_list` / `vprintf` deferred, spec).
+  `null as void*?`), integer literals only when they fit `c_int` (literal types to `c_int`; larger -> `as c_longlong` fix; never suggest `c_long`, 32 bit on windows-x64 / windows-arm64).
+- `...` on a definition or `export C` -> E0871 (`va_list` / `vprintf` deferred, spec). `extern C fn(c_int, ...)`
+  pointer types are allowed, call-only (D-C78): a variadic from `Symbol.get` / a proc-addr table is called with the
+  same promotion rules; no Crux fn can coerce to one (Crux has no variadic definitions).
 - Lowering attrs on variadic args match clang: `noundef` on every arg; no `signext` / `zeroext` (promoted types need
   none); pointer args plain `ptr`.
 
@@ -49,7 +51,7 @@ Variadic ABI per profile (LLVM does it given the vararg type; tests prove Crux e
 | Profile | Fixed args | Variadic args | Crux / clang IR to match |
 |---|---|---|---|
 | `windows-x64` | rcx rdx r8 r9 / xmm0-3, 32-byte home | `f64` in GPR **and** XMM for slots 1-4 (callee spills to home) | `call (ptr, ...)` + `double` arg; no `inreg` |
-| `windows-arm64` | x0-x7 / v0-v7 | all variadics in x0-x7 then stack (floats in GPRs) | same IR; triple `aarch64-pc-windows-msvc` |
+| `windows-arm64` | variadic callee: **all** args (fixed too, floats too) in x0-x7, then stack | as fixed: x0-x7 then stack, floats in GPRs | same IR; triple `aarch64-pc-windows-msvc` |
 | `linux-x64` | sysv classes | as fixed; caller sets `al` = upper bound of XMM used | same IR (backend sets `al`) |
 | `linux-arm64` | AAPCS64 | as fixed (x0-x7 / v0-v7), `va_list` struct is callee side | same IR |
 | `macos-x64` | sysv | as linux-x64 | same IR |
@@ -65,8 +67,10 @@ Variadic ABI per profile (LLVM does it given the vararg type; tests prove Crux e
   LOAD_LIBRARY_SEARCH_SYSTEM32)`; absolute path: `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32`
   (dependencies never from cwd / PATH). Linux bare: `dlopen(name, RTLD_NOW | RTLD_LOCAL)` (ld.so policy: rpath,
   `LD_LIBRARY_PATH`, cache, system dirs) but refused with `DylibError.UnsafeSearchPath` when `LD_LIBRARY_PATH` has an
-  empty or relative element (glibc reads those as cwd). macOS bare: std resolves against `/usr/lib`, `/System/
-  Library/Frameworks/<N>.framework/<N>`, the executable's dir only, then `dlopen` the absolute path. Name is
+  empty or relative element (glibc reads those as cwd). macOS bare: std tries `/usr/lib/<name>`, then `/System/
+  Library/Frameworks/<N>.framework/<N>`, `dlopen` on each absolute candidate directly, no existence check (macOS
+  11+ system libs live only in the dyld shared cache, `stat` fails); never the exe dir (spec §14: exact path or
+  system dirs; bundled libs use `open_beside_exe`, same as Win / Linux). Name is
   converted to NUL-terminated UTF-16 / UTF-8 once; interior NUL -> `DylibError.InvalidName`.
 - `unsafe fn Library.open_beside_exe(name)` (unsafe like `open`: initializers run): path = exe dir + name,
   for plugins / bundled `vulkan-1.dll` / hot reload.
@@ -110,7 +114,7 @@ Variadic ABI per profile (LLVM does it given the vararg type; tests prove Crux e
   refs: Atomic<u32>, value: T }`; one static vtable per `T` of `extern C fn` thunks defined inside the generic
   (Codegen rule 2 "local C-ABI-only functions", per-instance, mangled, never exported; spec rule 2 gains this
   sentence when H9.3d lands). QueryInterface answers the interface chain + IUnknown; panics never cross the vtable
-  (thunk = catch -> `E_UNEXPECTED`, spec "no unwinding crosses C"). Needs H4 atomics (free-threaded callers).
+  (panic in a thunk = abort, spec :504 "Panics abort"; no catch exists, same as ObjC methods). Needs H4 atomics (free-threaded callers).
 
 COM ABI per profile (vs clang `-target <triple>` C twin of the CINTERFACE vtbl + MSVC member form):
 
@@ -153,6 +157,8 @@ COM ABI per profile (vs clang `-target <triple>` C twin of the CINTERFACE vtbl +
 | `macos-x64` | `objc_msgSend` | `objc_msgSend_stret(ret*, self, sel, ...)` | `objc_msgSend_fpret` (x87) | run (macOS host) |
 | `macos-arm64` | `objc_msgSend` | `objc_msgSend` (indirect result in x8, no stret) | n/a (= double) | run (macOS host) |
 
+`macos-x64` `_Complex long double` return -> `objc_msgSend_fp2ret` (x87 pair); arm64 has no variant.
+
 ### Blocks (macOS; H9.5; D-C77 [L])
 - Layout (Apple Block ABI; `c struct`, H3): `{ isa: void*, flags: i32, reserved: i32, invoke: extern C fn(block:
   void*, ...), descriptor: const Desc* }`, `Desc { reserved: usize, size: usize, copy?, dispose?, signature: const
@@ -161,9 +167,11 @@ COM ABI per profile (vs clang `-target <triple>` C twin of the CINTERFACE vtbl +
 - Stack block for synchronous calls (`dispatch_sync`, `enumerateObjectsUsingBlock:`): `objc::with_block(f: &Fn(..),
   body)` builds a stack block pointing at the borrowed closure, no allocation, no copy helper; the borrow keeps it
   valid; if the callee `Block_copy`s it (escapes), copy helper is absent -> the binding config marks the parameter
-  `noescape` (from ObjC `NS_NOESCAPE`), and only `noescape` params accept `with_block`.
+  `noescape` (from clang `__attribute__((noescape))`, which `NS_NOESCAPE` / `DISPATCH_NOESCAPE` expand to), and
+  only `noescape` params accept `with_block`.
 - Heap-capable block from `own Fn` (`dispatch_async`): stack block whose capture = pointer to a refcounted box
-  (`Atomic<u32>` + `own Fn`); copy helper increments, dispose decrements + drops at 0. Requires `F: Transfer`
+  (`Atomic<u32>` + `own Fn`); copy helper increments, dispose decrements + drops at 0; the creating scope holds the initial ref and releases
+  it at scope exit (callee `Block_copy` keeps the box alive past it). Requires `F: Transfer`
   (queues run it elsewhere).
 
 ## Rhift H9 needs (G0 §7) — each met or answered
@@ -183,7 +191,8 @@ Each row: case — expected — test (step).
 - N3 `printf("%s", s)` with `s: StringView` — E0870 (no auto pointer), fix `.c_str()` / raw pointer (H9.1a)
 - N4 `printf("%p", null)` — E0870 fix typed `null as void*?` (H9.1a)
 - N5 `printf("%lld", 1 << 40)` literal over c_int — E0870 fix `as c_longlong` (H9.1a)
-- N6 `fn f(a: c_int, ...) {}` / `export C fn ...` / `extern C fn(c_int, ...)` pointer type — E0871 (H9.1a)
+- N6 `fn f(a: c_int, ...) {}` / `export C fn ...` — E0871; `extern C fn(c_int, ...)` pointer from `Symbol.get` —
+  call accepted with promotion rules (D-C78) (H9.1a)
 - N7 win64 `printf("%f %f %f %f %f", ...)` (5 doubles: GPR+XMM dup, 5th on stack) — output == C twin (H9.1b)
 - N8 sysv `printf` with 9 doubles (> 8 XMM) — `al` = 8, output == C twin (H9.1b)
 - N9 Apple arm64 fixed-param count off by one — IR vs clang mismatch caught on `macos-arm64` IR row (H9.1b)
@@ -206,7 +215,7 @@ Each row: case — expected — test (step).
 - N24 `Com<ID3D12GraphicsCommandList>` sent to a thread — ok (transfer); shared `&` across threads — E0863 (H9.3c)
 - N25 Crux `IStream` QueryInterface for IUnknown / IStream / ISequentialStream — S_OK same pointer; other —
   E_NOINTERFACE + null out (H9.3d)
-- N26 panic inside a Crux COM method — `E_UNEXPECTED`, no unwind into WIC (H9.3d)
+- N26 panic inside a Crux COM method — process aborts, no unwind into WIC (subprocess abort test) (H9.3d)
 - N27 SAL `_In_reads_(n)` where `n` names no parameter — contract `unknown` + report line, raw decl only (H9.3a)
 - N28 vk.xml `len="latexmath:[...]"` — `unknown`, raw decl only; billion-laughs entity file — refused (H9.3a)
 - N29 overlay says non-null, header says `_In_opt_` — E0803 (H9.3a)
@@ -274,7 +283,7 @@ Each row: case — expected — test (step).
 - D-C67 Varargs oracle = clang IR call shape on 6 profiles + Win / Linux run twins (same pattern as D-C54).
 - D-C68 [L] Dylib search: separator paths must be absolute; Windows bare = System32 only, absolute = DLL dir +
   System32 for deps; Linux bare = ld.so policy minus empty / relative `LD_LIBRARY_PATH` elements; macOS bare = fixed
-  system list + exe dir. `open_beside_exe` for bundled libs. Alternative: refuse bare names entirely.
+  system list (`dlopen` each candidate, no stat; no exe dir). `open_beside_exe` for bundled libs. Alternative: refuse bare names entirely.
 - D-C69 [L] H9-3: `load_table<T>` consumes the `Library` into `Loaded<T>` (one owner, safe `&T`); symbol name =
   field name or `@link::name`; optional fields via `?`; `resolve_table<T>` for proc-addr loaders (caller-tied
   validity). Alternative rejected: `Symbol` arrays borrowing a library (self-referential struct, no language
@@ -293,6 +302,9 @@ Each row: case — expected — test (step).
 - D-C76 ObjC selectors cached lazily in relaxed atomic statics (benign idempotent race).
 - D-C77 [L] Blocks: `with_block` (stack, borrowed `&Fn`, `noescape` params only) + heap blocks from `own Fn` via a
   refcounted box, `F: Transfer`; global blocks from non-capturing fns.
+- D-C78 [L] (s1-fmt-4, H9.0 review) `...` in `extern C fn` pointer types allowed, call-only (dlsym'd variadics);
+  E0871 stays for definitions / `export C`. Alternative: refuse (forces a C shim per variadic symbol).
+- D-C73 note (s1-fmt-4, H9.0 review): Crux COM thunk panic = abort (spec "Panics abort"), not `E_UNEXPECTED`.
 
 ## Implementation notes
 (filled per step)

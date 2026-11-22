@@ -29,8 +29,10 @@ or a C ABI break.
   `@layout::align(PAGE)` works.
 - `cruxc capabilities` (`src/main.cpp:526`) lists every registry row (`"builtin_annotations":[...]`).
 - Layout / ABI directives enter the module interface hash in the same step that makes them change a record:
-  H3.1a folds every built-in annotation (namespace, name, folded const args) on a pub item / field into the hash,
-  H3.1b proves it with the L30 cache test -> dependents rebuild; P1c CGU cache key follows (H3.0 review: hashing
+  H3.1a folds every built-in annotation (namespace, name, folded const args) on every struct / `c struct` / `c union`
+  / field / `distinct` decl into the hash, private ones too (matches `interface_text`, `src/checker.cpp` ~5861: a
+  private field's layout feeds a pub aggregate's size), H3.1b proves it with the L30 cache test (private field in
+  a pub struct) -> dependents rebuild; P1c CGU cache key follows (H3.0 review: hashing
   only in H3.5 left H3.1b-H3.4 with silent ABI mismatch on incremental builds).
 
 Attachment table (D-C52 [L]):
@@ -42,6 +44,7 @@ Attachment table (D-C52 [L]):
 | `@layout::bits(W)` | field (integer, `bool`, `c enum`) of struct / `c struct` | W const 1..bit width |
 | `@layout::gpu("...")` | `c struct` | `std140` \| `std430` \| `scalar` \| `hlsl_cbuffer` |
 | `@layout::vec` | field of a `@layout::gpu` `c struct`, type scalar `T[2..4]` (D-C60) | none |
+| `@layout::cb_element` | `c struct` of one scalar + padding to 16 B (`hlsl_cbuffer` array element, D-C79) | none |
 
 ### One layout engine (D-C53)
 - `src/layout.{hpp,cpp}`: `RecordLayout { size, align, fields[{byte_offset, bit_offset, bit_width, align}] }`,
@@ -107,8 +110,9 @@ Attachment table (D-C52 [L]):
 - `hlsl_cbuffer` = legacy cbuffer packing: 16-byte registers, a field may not cross a register boundary, arrays and
   structs start a new register, array elements 16-aligned, last element not padded (`float a[3]` = 36 bytes).
   HLSL cbuffers carry no explicit offsets, so this rule checks equality with the rule-packed offset. CPU twin of
-  `float a[3]`: `a: CbF32[3]` with `c struct CbF32 { v: f32, _pad: u32[3] }` (stride 16 == HLSL); the checker
-  treats a 16-byte record whose first member is the scalar as that array element, so the last element's 12-byte
+  `float a[3]`: `a: CbF32[3]` with `c struct CbF32 { v: f32, _pad: u32[3] }` (stride 16 == HLSL); only records
+  marked `@layout::cb_element` (std `CbF32` / `CbI32` / `CbU32` carry it) count as padded array elements (D-C79;
+  no shape heuristic, so a real 16-byte struct array is a plain struct array, no false E0841); for those the last element's 12-byte
   tail is register padding: a following field HLSL packs at 36 -> E0841 "HLSL packs `b` at 36 (array tail), CPU at
   48: move `b` before the array or start it at a register"; plain `a: f32[3]` -> E0841 stride 4 vs 16 with the
   `CbF32` fix.
@@ -180,14 +184,15 @@ Each row: case — expected — test (step).
 - L28 `hlsl_cbuffer` array `f32[5]` — E0841 element stride 16 vs CPU 4, fix `CbF32[5]` (H3.4b)
 - L28b `hlsl_cbuffer` `a: CbF32[3]` then `b: f32` — E0841 (HLSL 36, CPU 48); `b` first then `a` — ok (H3.4b)
 - L29 `Simd<f32, 3>` in gpu struct — E0841 with `@layout::vec f32[3]` fix (H3.4b; test after H7)
-- L30 changing `@layout::align` on a pub struct — dependents rebuild (interface hash) (H3.1b)
+- L30 changing `@layout::align` on a pub struct, and on a private field of a pub struct — dependents rebuild
+  (interface hash) (H3.1b)
 - L31 `distinct H: f32` by value — SSE class, xmm (sysv) / xmm (win64) like f32; HFA of `{H, H}` on aapcs64 (H3.1c)
 - L32 `distinct H: u64` inside `c struct` by value — same IR as `u64` field (IR diff test) (H3.1c)
 
 ## Steps (each < 1 h; ROADMAP ids kept, sub-letters = slices)
 - H3.1a annotation registry + generic `@ns::name(args)` parse, `@target` ported onto it (E0120-E0122 kept), E0801 /
-  E0802 / E0803, const-expr args, `capabilities` rows, built-in annotations (name + folded args) of pub items /
-  fields fold into the module interface hash. Tests: E0801-E0803 per row, existing target tests unchanged.
+  E0802 / E0803, const-expr args, `capabilities` rows, built-in annotations (ns + name + folded args) of every
+  struct / `c struct` / `c union` / field / `distinct` decl, private too, fold into the module interface hash. Tests: E0801-E0803 per row, existing target tests unchanged.
 - H3.1b layout engine `src/layout.*` (native + `c struct` / `c union` natural C layout; D-C57: lands the `c struct`
   / `c union` decls if R6a M3 has not), H2.3a queries read it, `@layout::align` struct / field (statics: attachment
   only, test in H4.3), lowering `<{..}>` + pads + `align`. Tests: clang `_Static_assert` twin on 6 profiles (D-C54),
@@ -279,6 +284,9 @@ Each row: case — expected — test (step).
 - D-C63 [L] `distinct` conversions `D.from_repr(t)` / `d.repr()` (explicit, const-evaluable, greppable, no new call
   syntax); Copy / Plain / `==` inherited from T, nothing else; spec §5 says only "explicit checked conversion".
 - D-C64 `distinct` decl lands in H3.1c (no earlier owner in ROADMAP); later phases may add derive-like opt-ins.
+- D-C79 (s1-fmt-4, H9.0 review) `hlsl_cbuffer` padded array elements = explicit `@layout::cb_element` marker on the
+  record (std `CbF32` / `CbI32` / `CbU32`), not a 16-byte-scalar-first shape guess. Alternative: generic
+  `CbScalar<T>` once generic `c struct` exists.
 
 ## Implementation notes
 (filled per step)
