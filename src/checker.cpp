@@ -2408,8 +2408,8 @@ Type project_associated(const Program& program, const GenericParam& parameter, c
     // statement conformance's own Output is looked up below instead.
     for (size_t j = 0; j < parameter.interfaces.size(); ++j) {
         const auto* interface = parameter.interfaces[j].second;
-        const auto written = j < parameter.interface_args.size() ? parameter.interface_args[j]
-                                                                  : std::vector<Type>{};
+        const auto written =
+            j < parameter.interface_args.size() ? parameter.interface_args[j] : std::vector<Type>{};
         if (parts->second == "Output" && builtin_operator_conformance(argument, interface) &&
             std::ranges::all_of(written, [&](const Type& a) { return a == argument; })) {
             return argument;
