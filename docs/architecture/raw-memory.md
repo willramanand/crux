@@ -416,6 +416,15 @@ defined neighbour.
      Read before write: no checker rule (UB-doc A9); the only safe reads are none. An Uninit is never
      Plain (plain_type: never_drops), so safe bitcast / bytes_of cannot read it (E0832). The D589
      Linear-write check sits on the resolved `Uninit.write` call: method and path forms alike.
+681. D681 `--unsafe-checks` keys only a non-default setting (`unsafe-checks=on` at O2, `=off` at O0)
+     into the CGU keys + no-op manifest, like `sanitize`: default builds keep their keys and slot.
+682. D682 Panic text `P0008: unsafe precondition violated: alignment` / `: zero address` (colon form
+     of P0001-P0006); check names = Unsafe checks table rows.
+683. D683 `&raw *p` / `&raw (*p).f` are not alignment-checked (no access; Rust `&raw const` alike);
+     loads inside the operand (index, inner `*pp`) still are. Value write (`p.write(v)` of an
+     aggregate) checks after the value is built; scalar write checks before it.
+684. D684 A pointer maker into `T*?` (`let q: u32*? = memory::with_exposed_provenance<u32>(0)`)
+     = None at address 0, no check (A14, D588); previously a present null.
 
 ## Implementation notes
 ### H2.1a (branch `h2-1a-ptr`, D588-D592)
@@ -655,3 +664,23 @@ defined neighbour.
   (not in the language yet, R4d); `as_ptr` from `&self` + `cast_mut` write = UB-doc (D586).
 - Left: debt rows `h2-3c-uninit` (chained `u.as_mut_ptr().cast<U>()`, struct-field drop test,
   editors, Linux).
+### H2.4a (branch `h2-4a-checks`, D681-D684)
+- First commit: chained `u.as_mut_ptr().cast<U>()` (h2-3c debt): `method_hint` binds the
+  owner generics (D476) from the receiver instance when the method has none of its own.
+  Test in `test_uninit`; old: E0102 "type 'u32[4]*' has no methods".
+- Driver (`src/main.cpp`): `--unsafe-checks=on|off` -> `LoweringOptions::unsafe_checks`
+  (default `!release`); non-default -> `CguKeyContext::unsafe_checks` + `NoopRequest::unsafe_checks`
+  (D681); `capabilities.unsafe_checks` {settings, default, checks}; help line.
+- Lowering: `Backend::aligned(ptr, pointee, span)` (no IR when align <= 1 or `void`) and
+  `nonzero(ptr, span)` in `ir.cpp`, both via `guard` with categories `P0008.alignment` /
+  `P0008.zero` (D682). Sites (`expressions.cpp`): `address()` Dereference of a raw pointer unless
+  `raw_place` (set by RawAddress, cleared for index / pointer operands, D683); `into()` read;
+  `pointer_method` aggregate + scalar read / write / volatile, drop_in_place, copy /
+  copy_nonoverlapping (both pointers) / set_bytes, from_raw_parts (data), makers, transmute to
+  `T*`. `into()` Present of a maker -> present = addr != 0, no check (D684).
+- Test `test_unsafe_checks`: 16 checked ops each fire at O0 and O2 + `--unsafe-checks=on`, none
+  at O2 / O0 + `off`; unaligned / `&raw *p` / aligned / `T*?` makers run clean; IR has `P0008`
+  only with checks; same output + cache across flag flips (on / off / on / O2 / O2 + on) gives the
+  right behavior each time; bad value E0005; capabilities. Old: E0005 on the flag. Manual ch. 4
+  `raw_misaligned` (expect-panic) + ch. 2 flag line + ch. 13 row.
+- Left: debt rows `h2-4a-checks` (crux.exe manifest setting, Linux run, A20 ZST test).

@@ -686,7 +686,7 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       byte ops (done `h2-3b-plain`: Plain inference + `T: Plain` + bitcast / transmute / bytes_of[_mut] / zeroed / read_from, E0831 / E0832, D672-D677), c Uninit (done `h2-3c-uninit`: `memory::Uninit<T>` new / write / as_ptr / as_mut_ptr / assume_init, T[N] placement, no drop, Linear write E0830, D678-D680). Check: values = clang `sizeof` / `offsetof` twins on all 6 profiles (analysis) + Win /
       Linux runs; E0831-E0834 tests
 - [ ] H2.4 [O] Unsafe checks (P0008): alignment, address overflow, overlap, zero address (+ D587); dev on, release
-      opt-in. Slices: a flag + alignment + zero, b overflow + overlap + slice length. Check: each check fires O0 +
+      opt-in. Slices: a flag + alignment + zero ([x] `h2-4a-checks`: `--unsafe-checks`, P0008 alignment / zero address, cache key, A1 / A14, D681-D684), b overflow + overlap + slice length. Check: each check fires O0 +
       O2; release IR has none; fail-on-old shown
 - [ ] H2.5 [S] R2 retype primitive moved onto general unsafe; formatter + grammars; manual chapter "Unsafe and raw
       memory" (doc-tested). Check: manual-doctest + R2 utf8 tests green
