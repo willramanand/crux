@@ -311,6 +311,14 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      `Program::instance_bound_checks`); a param arg needs the same bound on its declaration;
      parametric composites (`Box<Opt<T>>`) unchecked (clone instances inherit the generic call's
      bound checks). Alias param bounds stay E0901. Alt: check bounds only at literals.
+479. D479 (c5 slice 4): `impl I for Box` on a local generic struct / enum names the template bare;
+     its params are implicit (as D476), so one impl covers every instance: the target is the
+     parametric `Box<T>`, `Self` = `Box<T>`, template bounds hold in the bodies, and the
+     conformance is recorded for the template (an instance satisfies `T: I` through it). Args
+     on the target (`impl I for Box<u8>`, one instance) stay the parser's E0901; impls for
+     another module's generic type E0901. Inherent `fn Opt.m` on any enum (generic or not)
+     works like a struct's. Alt: `impl<T> I for Box<T>` (explicit params, per-instance /
+     conditional impls).
 559. D559 (c1): a type argument is a type, or an integer / char literal (optionally `-`) for a `const` parameter
      (`Mat<3, -4>`); a bare name (`Mat<R, C>`) parses as a type and the checker decides later whether it names a
      const parameter. Braced `{ expr }` const arguments wait for c6. Bounds are `+`-joined paths; no `where`.
@@ -869,4 +877,23 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 - Slice 4 (next): `impl I for Pair` on generic types (target resolution, conformance per
   instance / template, codegen `concrete_method` instance link), destructors on generic structs,
   const params on types, arg inference from literal field values, `Self` in method bodies, alias
-  method calls `Twin<u8>.make()`.
+  method calls `Twin<u8>.make()`. (Slice 3 covered structs only; enums came in slice 4.)
+
+### c5 slice 4 (branch `r4c-c5d`; D479)
+- Done: review fix: methods on generic enums (`adopt_owner_generics` scans `module.enumerations`;
+  declare pass accepts an enum owner; `enum_method` in find_method; `Opt<i32>.wrap()` through
+  `owner_args` / `find_function`). Nit: bounds match in one `satisfies_interface`.
+  `impl I for Box` on generic types (D479): `implementation_target` (parametric shape),
+  impl methods adopt owner generics (`replace_self` also rewrites the parser's written-target
+  `Self`), `conformance_key` = template name (check_implementations, implementation_structure,
+  satisfies_interface), codegen `template_method` links a bound call on an instance to the
+  template method's instance. No new syntax (no spec note); no crux-cgu bump.
+- Tests: `test_generic_enum_methods` (O0 + O2 exit 25, E0102 arity, cross-module exit 6; old
+  code E0111), `test_generic_type_impls` (O0 + O2 exit 40; E0901 instance target, E0102 bare
+  template type, E0412, E0414; impl body edit -> cgus (2, 0)). `test_generic*` plain +
+  RECHECK_INSTANCES pass.
+- Slice 5 (next, in order): destructors on generic structs / enums (drop glue per instance),
+  `Self` in generic-struct method bodies + `Twin<u8>.make()` via alias, const params on types
+  (`struct Buf<const N: usize>`; spec check first), arg inference from literal field values
+  (`Pair { a: 1u8, b: 2u64 }`), impls for another module's generic type, associated types in
+  generic impls.
