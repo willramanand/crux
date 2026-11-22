@@ -20,7 +20,11 @@ if(WIN32)
   set(crux_link_output "crux-link-output.exe")
   # 8 MiB main stack, the Linux/macOS default: values up to the 1 MiB storage limit live in
   # frames. Overflow still faults on the guard page (__chkstk probes).
-  set(crux_link_flags -fuse-ld=lld "-Wl,/OPT:REF" "-Wl,/STACK:8388608" "-Wl,/Brepro")
+  # Vendored C step 6c (D-C39): dead sections out, also in /DEBUG builds. An explicit /OPT:REF
+  # overrides the /OPT:NOREF that /DEBUG implies, and lld-link turns ICF on with it; /OPT:ICF
+  # states that, so the line no longer depends on the implied default.
+  set(crux_link_flags -fuse-ld=lld "-Wl,/OPT:REF" "-Wl,/OPT:ICF" "-Wl,/STACK:8388608"
+      "-Wl,/Brepro")
   foreach(path IN LISTS CRUX_HOST_LIB)
     if(path)
       list(APPEND crux_link_flags "-L${path}")
@@ -34,7 +38,9 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set(crux_link_output "crux-link-output")
   set(crux_link_flags "-Wl,--gc-sections")
   if(CRUX_SELECTED_LLD)
-    list(APPEND crux_link_flags "--ld-path=${CRUX_SELECTED_LLD}")
+    # D-C39: safe ICF (ld.lld only) folds just the sections the objects' address-significance
+    # tables say are never compared by address (Crux objects carry none yet: never folded).
+    list(APPEND crux_link_flags "--ld-path=${CRUX_SELECTED_LLD}" "-Wl,--icf=safe")
   endif()
   set(crux_link_environment "CRUX_LINK_CAPTURE=1")
 else()

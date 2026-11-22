@@ -1,0 +1,205 @@
+"""ctest link-size (vendored-c.md step 6c slice 1, D-C39): pay only for what you use.
+
+1. Hello world (`main` returning 0; no print builtin yet) links only `main` from the Crux side:
+   the linker map's surviving symbols from Crux objects, the panic runtime and the 128-bit
+   helpers are exactly {main}, in a release and a `--debug=full` build (/DEBUG must not turn
+   section GC off).
+2. Size gate: the Crux hello world is no larger than its C twin (`int main(void) { return 0; }`)
+   linked by the very same captured link line (same linker, CRT, flags).
+3. A vendored-style archive (one object, compiled with vendor_c.SECTION_FLAGS) whose caller uses
+   one of two functions: the unused function's data is absent from the executable, the used
+   one's present, with and without debug info. A C caller stands in for Crux until extern C
+   (M3) lets a Crux module call vendored code.
+
+Usage: test_link_size.py <cruxc> <work dir>
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(REPO / "scripts"))
+import vendor_c  # noqa: E402
+
+failures = []
+WINDOWS = os.name == "nt"
+EXE = ".exe" if WINDOWS else ""
+TRIPLE = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
+# A debug (O0) hello world keeps the Crux body beside the C entry point.
+HELLO_DEBUG = {"main", "crux_fn_hello$main"}
+
+
+def expect(name, condition, detail=""):
+    print(("ok   " if condition else "FAIL ") + name)
+    if not condition:
+        failures.append(name)
+        if detail:
+            print("     " + str(detail).replace("\n", "\n     ")[:4000])
+    return condition
+
+
+def build(cruxc, work, label, *extra):
+    """Fresh-cache cruxc build of hello.cx; returns (run, exe, link line, map text)."""
+    exe = work / (label + EXE)
+    line_file, map_file = work / f"{label}.link", work / f"{label}.map"
+    env = dict(os.environ, CRUX_INTERNAL_LINK_LINE=str(line_file), CRUX_INTERNAL_LINK_MAP=str(map_file))
+    run = subprocess.run([str(cruxc), "build", str(work / "hello.cx"), "-o", str(exe), "--cache-root",
+                          str(work / ("cache-" + label)), *extra], capture_output=True, text=True,
+                         timeout=300, cwd=work, env=env)
+    line = line_file.read_text(encoding="utf-8").splitlines() if line_file.is_file() else []
+    text = map_file.read_text(encoding="utf-8", errors="replace") if map_file.is_file() else ""
+    return run, exe, line, text
+
+
+def crux_inputs(line, work):
+    """The link inputs cruxc supplied (objects in the cache, the staged runtime / helpers)."""
+    root = str(work / "cache-")
+    return [arg for arg in line if arg.startswith(root)]
+
+
+def surviving_symbols(map_text, inputs):
+    """Symbols the linker map places from `inputs` (file names; archive members included);
+    `inputs` None = from every input."""
+    names = None if inputs is None else {Path(path).name for path in inputs}
+    symbols = set()
+    if WINDOWS:
+        # lld-link: ` 0001:00000000  <symbol>  <address>  [f] [i] <object>` (archive: lib(member)).
+        for row in map_text.splitlines():
+            parts = row.split()
+            if len(parts) >= 4 and re.match(r"^[0-9a-f]{4}:[0-9a-f]{8}$", parts[0]):
+                source = parts[-1]
+                if names is None or any(source == name or source.startswith(name + "(")
+                                        or source.startswith(name + ":") for name in names):
+                    symbols.add(parts[1])
+        return symbols
+    # ld.lld: `VMA LMA Size Align Out In Symbol`; an input section row names `<file>:(<section>)`,
+    # the symbol rows below it carry a bare name.
+    current = None
+    for row in map_text.splitlines()[1:]:
+        parts = row.split()
+        if len(parts) < 5:
+            continue
+        last = row[row.rfind(" ") + 1:] if len(parts) == 5 else " ".join(parts[4:])
+        if ":(" in last:
+            path = last.split(":(")[0]
+            member = re.match(r"^(.*)\((.*)\)$", path)
+            current = names is None or Path(member.group(1) if member else path).name in names
+        elif current and len(parts) == 5 and not last.startswith("."):
+            symbols.add(last)
+        elif len(parts) == 5 and last.startswith("."):
+            current = None  # an output section row
+    return symbols
+
+
+def relink(line, work, inputs_now, output, extra=()):
+    """The captured cruxc link line with its Crux inputs replaced by `inputs_now`."""
+    ours = set(crux_inputs(line, work))
+    staged = re.compile(r"[^\s\"]*\.crux-staged-[^\s\"]*")
+    command, placed = [], False
+    for arg in line:
+        if arg in ours:
+            if not placed:
+                command.extend(str(p) for p in inputs_now)
+                placed = True
+            continue
+        if arg.startswith("/MAP:") or arg.startswith("-Map="):
+            continue
+        if arg.lower().startswith("-out:"):
+            command.append("-out:" + str(output))
+        else:
+            command.append(str(output) if staged.fullmatch(arg) else arg)
+    command.extend(extra)
+    return subprocess.run(command, capture_output=True, text=True, timeout=300, cwd=work)
+
+
+def compile_c(clang, source, obj, *flags):
+    pic = [] if WINDOWS else ["-fPIE"]
+    subprocess.run([clang, f"--target={TRIPLE}", "-O2", *pic, *flags, "-c", str(source), "-o", str(obj)],
+                   check=True)
+
+
+def main():
+    cruxc, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    clang = vendor_c.find_tool(None, ["clang"])
+    ar = vendor_c.find_tool(None, ["llvm-ar"])
+    (work / "hello.cx").write_text("module hello;\n\nfn main(): i32 {\n    return 0;\n}\n", encoding="utf-8")
+
+    run, exe, line, release_map = build(cruxc, work, "release", "--release")
+    if not expect("hello builds", run.returncode == 0 and exe.is_file(), run.stdout + run.stderr):
+        return finish(work)
+    expect("hello runs", subprocess.run([str(exe)]).returncode == 0)
+    inputs = crux_inputs(line, work)
+    expect("link line has Crux object + runtime inputs", len(inputs) >= 3, f"{line}")
+
+    # 2. Size gate vs the C twin on the same link line (its map = what the CRT itself needs).
+    (work / "twin.c").write_text("int main(void) {\n    return 0;\n}\n", encoding="utf-8")
+    compile_c(clang, work / "twin.c", work / "twin.o")
+    twin = work / ("twin" + EXE)
+    twin_map = work / "twin.map"
+    linked = relink(line, work, [work / "twin.o"], twin,
+                    [("/MAP:" if WINDOWS else "-Map=") + str(twin_map)])
+    twin_symbols = set()
+    if expect("C twin links", linked.returncode == 0 and twin.is_file(), linked.stdout + linked.stderr):
+        crux_size, twin_size = exe.stat().st_size, twin.stat().st_size
+        print(f"     hello world bytes: crux {crux_size}, C twin {twin_size}")
+        expect("crux hello <= C twin", crux_size <= twin_size, f"crux {crux_size} > twin {twin_size}")
+        twin_symbols = surviving_symbols(twin_map.read_text(encoding="utf-8", errors="replace"), None)
+
+    # 1. From Crux objects + runtime only the pinned entry symbols survive, plus CRT inline
+    # COMDATs the C twin links too (e.g. UCRT `__local_stdio_printf_options`: the runtime's copy
+    # wins as the first definition, but the CRT needs it anyway). Debug (O0) keeps the Crux
+    # body `crux_fn_hello$main` beside the C `main` (inlined at O2).
+    def check_symbols(label, symbols, pinned):
+        # `<fn>.<local>`: a function-local static of a CRT-shared inline (the CRT's own copy
+        # names it the MSVC way, so the twin's map spells it differently).
+        own = {s for s in symbols - twin_symbols if s.split(".")[0] not in twin_symbols}
+        print(f"     {label} symbols from Crux inputs: {sorted(symbols)}")
+        expect(f"{label}: only {sorted(pinned)} + CRT-shared survive from Crux / runtime inputs",
+               own == pinned and twin_symbols, f"not in C twin: {sorted(own)}")
+
+    check_symbols("release", surviving_symbols(release_map, inputs), {"main"} - twin_symbols)
+    run, debug_exe, debug_line, debug_map = build(cruxc, work, "debug", "--debug=full")
+    if expect("debug hello builds", run.returncode == 0, run.stdout + run.stderr):
+        check_symbols("debug (GC stays on with debug info)",
+                      surviving_symbols(debug_map, crux_inputs(debug_line, work)),
+                      HELLO_DEBUG - twin_symbols)
+
+    # 3. Unused vendored function out, used one in (release + debug link).
+    (work / "fixv.c").write_text(
+        'const char* crux_fixture_used(void) { return "CRUX_MARKER_USED_6c"; }\n'
+        'const char* crux_fixture_unused(void) { return "CRUX_MARKER_UNUSED_6c"; }\n', encoding="utf-8")
+    compile_c(clang, work / "fixv.c", work / "fixv.o", *vendor_c.SECTION_FLAGS)
+    archive = work / "fixv-1.0.a"
+    subprocess.run([ar, "rcs", str(archive), str(work / "fixv.o")], check=True)
+    (work / "caller.c").write_text(
+        "const char* crux_fixture_used(void);\n"
+        "int main(void) { return crux_fixture_used()[0] == 'C' ? 0 : 1; }\n", encoding="utf-8")
+    compile_c(clang, work / "caller.c", work / "caller.o")
+    debug_flags = ["/DEBUG"] if WINDOWS else []
+    for label, extra in (("vendored", []), ("vendored-debug", debug_flags)):
+        out = work / (label + EXE)
+        linked = relink(line, work, [work / "caller.o", archive], out, extra)
+        if expect(f"{label}: links", linked.returncode == 0 and out.is_file(), linked.stdout + linked.stderr):
+            data = out.read_bytes()
+            expect(f"{label}: runs", subprocess.run([str(out)]).returncode == 0)
+            expect(f"{label}: used vendored data present", b"CRUX_MARKER_USED_6c" in data)
+            expect(f"{label}: unused vendored function absent", b"CRUX_MARKER_UNUSED_6c" not in data)
+    return finish(work)
+
+
+def finish(work):
+    if failures:
+        print(f"test_link_size: {len(failures)} failed")
+        return 1
+    shutil.rmtree(work, ignore_errors=True)
+    print("test_link_size: ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -651,7 +651,12 @@ def boringssl_prefix_header(symbols):
     return "\n".join(lines + [""])
 
 
-NASM_FALLBACK = Path.home() / "AppData" / "Local" / "bin" / "NASM" / "nasm.exe"  # per-user install (D-C18)
+# Step 6c (D-C39): one section per function / data object on every target (the GNU driver
+# spelling is the clang-cl /Gy /Gw equivalent on COFF too), so the Crux link's /OPT:REF /
+# --gc-sections drops the vendored functions a program never calls, not only unused archive
+# members. ctest link-size builds its fixture archive with these.
+SECTION_FLAGS = ("-ffunction-sections", "-fdata-sections")
+NASM_FALLBACK =Path.home() / "AppData" / "Local" / "bin" / "NASM" / "nasm.exe"  # per-user install (D-C18)
 
 
 def find_nasm():
@@ -782,7 +787,7 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None, asm=None)
             else:
                 lang = ["-x", "c", f"-std={recipe.get('std', 'c11')}"]
             command = [clang, f"--target={target}", *lang, "-O2",
-                       "-ffunction-sections", "-fdata-sections", "-fno-exceptions", prefix_map, "-I", str(src),
+                       *SECTION_FLAGS, "-fno-exceptions", prefix_map, "-I", str(src),
                        *includes, *[f"-D{d}" for d in defines], *recipe.get("flags", []), *extra,
                        "-c", str(src / rel), "-o", str(obj)]
             # COFF objects carry a build timestamp unless incremental-linker compatibility is off.

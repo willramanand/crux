@@ -1345,6 +1345,14 @@ static int run_compiler(int argc, char** argv) {
                               // against the link's cwd, naming a file that does not exist.
                               "/PDBSOURCEPATH:."};
             }
+            // Test-only (link-size ctest, D-C39): CRUX_INTERNAL_LINK_MAP=<file> asks the linker
+            // for its map (which input sections survived GC); the output bytes do not change.
+            if (const auto map_file = environment_value("CRUX_INTERNAL_LINK_MAP");
+                map_file && !map_file->empty()) {
+                link_extra.push_back(std::string_view(selected->os) == "windows"
+                                         ? "/MAP:" + *map_file
+                                         : "-Map=" + *map_file);
+            }
             if (!sanitize.empty()) {
                 // H1.5 (D82): the runtime libs the driver's -fsanitize=<set> line would add.
                 const auto extra = sanitizer_link_arguments(sanitize);
