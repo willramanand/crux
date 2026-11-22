@@ -869,6 +869,11 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [ ] L7 interface default method bodies
 - [ ] L8 `match` guards + or-patterns + range patterns + slice patterns
 - [ ] Sign-off "L": IR checks show zero-cost lowering per feature; manual chapter examples run
+- [ ] L-simplicity review (user 2026-11-22, before R5 builds std on L): list every way to write the same thing across
+      L + R4b + V0 (default / named args x `params` variadics x overloads-free calls, `=>` vs block bodies, tuples vs
+      structs, `wraps` vs manual enum, `errdefer` vs `defer`, ownership kinds `own` / `&` / `ref struct` / `linear` /
+      `Store` / `Shared` / `InteriorMut` / raw) -> doc `docs/architecture/simplicity-review.md` with interaction
+      table + cuts / merges; spec rule 11 re-applied to the set, not each feature alone. [L] cuts -> user review
 - [ ] Rhift need L-3: test skip with reason (`std::test::skip(reason)`, reported as skipped, skip != pass) (rhift-design.md §7)
 - [ ] Rhift need L-6: native flag sets (`Flags<E>` over a fieldless enum with `BitOr`) (rhift-design.md §7)
 - [ ] Rhift need L-7: `const fn` v1 (struct literals, calls, `offset_of` / `size_of`) + `reflect` descriptors v1 (rhift-design.md §7)
@@ -1039,19 +1044,26 @@ user review.
 - [ ] GE.1 [O] Split-borrow std ops (spec §6 :327 'checked library operation explicitly splits'): `swap(i, j)`,
       `get_two_mut(i, j)` (fails / panics on i == j per call), `split_at_mut`, chunk / pair iteration, `Store<T>`
       pair / disjoint-handle mutable access. Check: corpus patterns 2 / 1 natural; aliasing negative tests (i == j);
-      O0 + O2; sanitizer run. Lane C next after c-debt-batch12, before b2 (user 2026-11-22), with `Cell<T>`
-      (copy in / out, no flag; not `Share`). Check adds: double_buffer + pairwise_collision natural.cx flip to pass
-- [ ] GE.2 [L] Field-scoped method receivers (D-C118, user 2026-11-22 "infer + pub explicit"): non-`pub` methods ->
-      compiler infers the fields `self` borrows from the body (same module only, no syntax); `pub` methods -> written
-      view `fn World.emit(self: &mut World.{events}, e: Event)` (semver-stable, body edit cannot break other
-      packages). Zero runtime cost. Steps: spec §6 amendment + design doc (view grammar, nested fields, inference
+      O0 + O2; sanitizer run. Lane C next after c-debt-batch12, before b2 (user 2026-11-22). One interior-mutability
+      primitive (user 2026-11-22): this step lands `InteriorMut<T>` core (single-thread, not `Share`, no `noalias` /
+      `readonly` through it; IR scan test) pulled forward from H4.1, and `Cell<T>` = std copy-in / copy-out wrapper
+      built on it (no flag, no second primitive); manual explains both on one page. H4.1 keeps `Share` / `Transfer`
+      inference. Check adds: double_buffer + pairwise_collision natural.cx flip to pass
+- [ ] GE.2 [L] Field-scoped method receivers (D-C118, user 2026-11-22, revised same day to one rule): callers in the
+      method's own module see the fields `self` borrows inferred from the body (pub or not, no syntax); callers in
+      other modules see only the signature: `self: &mut World` = whole value, or an optional written view
+      `fn World.emit(self: &mut World.{events}, e: Event)` to export a narrower borrow (semver-stable). Adding `pub`
+      never changes a same-module caller's verdict. LSP quick fix "write inferred view" on pub methods; lint when a
+      pub method's written view is wider than inferred. Zero runtime cost. Steps: spec §6 amendment + design doc (view grammar, nested fields, inference
       fixpoint over recursive / mutually calling methods, interface methods, generics, LSP hover shows inferred view,
       diagnostics naming the conflicting field), then borrow engine + parser + formatter / grammars / LSP.
       `RefCell`-like runtime flag: not planned; only if a corpus pattern still needs it after GE.2 (user review).
       Check: ecs_two_stores + event_queue natural.cx flip to pass; reference model (`borrow-model`) unsound 0
 - [ ] GE.3 [O] `ref struct` multi-scope pain (spec :365 one loan scope): measure in corpus; if friction, design note
       (ties to R4-14 multi-source `from a, b`). Check: system-with-3-borrows pattern scored
-- [ ] GE.4 [O] Re-score corpus after GE.1-GE.3; summary table to user; remaining friction -> G1 risk list
+- [ ] GE.4 [O] Re-score corpus after GE.1-GE.3; summary table to user; remaining friction -> G1 risk list; also
+      simplicity re-check of GE additions (one interior-mutability primitive, one receiver rule, split ops in std not
+      language); any overlap -> simplicity-review.md
 
 ## HX Hardening passes (user 2026-11-20: one before each milestone prototype)
 - HX1: after R6a (+ lane B / C work merged so far), before S1 `crux fmt`. HX2: after H9 Win/Linux part, before G1 Rhift (light, see Order). HX3: after G2.
