@@ -247,6 +247,15 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      limit, which stays the backstop); instances over a type with cleanup -> E0901 until slice 2 (generic
      bodies are checked with T opaque = no cleanup). Mangling: `$g` + 32 hex BLAKE3 of a length-prefixed
      canonical arg text (`crux-instance-1`); no demangler exists yet (debt).
+465. D465 (c4 slice 2): instances over types with cleanup lower with no instance-side facts: lowering
+     drops / moves by the substituted types (runtime live + moved flags), and the generic body's borrow
+     check already treats an unbounded parameter as move-only. E0901 lifted. Alt: per-instance move facts.
+466. D466 (c4 slice 2): `CRUX_INTERNAL_RECHECK_INSTANCES=1` = D115's consistency check: each instance fully
+     substituted (no `Type::Parameter` in signature / expr types) + borrow check of the substituted body;
+     failure -> E9000 (ICE). `fault` breaks one substitution for the test; ctest `generic-recheck` (fast).
+     Not a type re-check (the checked AST cannot be re-typed). Alt: re-run the checker on the source body.
+467. D467 (c4 slice 2): a bound call in an instance over an enum / primitive links the impl method under
+     `crux_fn_<module>$<T>.<m>` (type's or interface's module) whose receiver is that type.
 559. D559 (c1): a type argument is a type, or an integer / char literal (optionally `-`) for a `const` parameter
      (`Mat<3, -4>`); a bare name (`Mat<R, C>`) parses as a type and the checker decides later whether it names a
      const parameter. Braced `{ expr }` const arguments wait for c6. Bounds are `+`-joined paths; no `where`.
@@ -695,3 +704,16 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   `instances` counter (0 on gen 10k), demangler / ABI doc for `$g`, bound methods on enums / primitives,
   debug-info DISubprogram names with type args. Then c3 slice 3 leftovers (generic methods, impl-method
   params, LSP on param uses, `T.Name`) after lane B's c2 slice 4.
+- Slice 2 done (branch `r4c-c4b`; D465-D467): cleanup-type instances (E0901 lifted; test
+  `test_generic_instances_cleanup` alloc / free order O0 + O2 + ASan run), recheck env (D466; tests
+  `test_generic_instance_recheck` + ctest `generic-recheck`), enum / primitive bound calls
+  (`test_generic_instance_impl_bound`), perf_gate `instances` (0 on gen 10k; main's G7 refused every build
+  since slice 1 added the counter), `incremental_fuzz.py --generic` (gmix<T> overlay + `generic` op; Windows
+  Debug run: see `tests/fuzz/incremental/2026-11-21-windows-generic.log`).
+- Instance symbol ABI (`$g`): `<base link>$g<32 hex>`, hex = first 128 bits of BLAKE3 over
+  `crux-instance-1\n<argc>;` + per arg `canonical_type_text` + `;` (form number, `N<len>:<name>` for named /
+  parameter leaves, `A<len>:` for arrays, then element, then error). One-way: a demangler needs a side table
+  (instance link -> generic + arg spellings), e.g. emitted beside the PDB / DWARF; none yet (debt). Version
+  tag `crux-instance-1` bumps when the encoding changes (old caches then miss, never collide).
+- Slice 3 (next, carried): DISubprogram names with type args (`id<i32>`; debug info shows base name),
+  demangle side table, Linux G4 run of the generic fuzz, 500-seq generic fuzz on Release.
