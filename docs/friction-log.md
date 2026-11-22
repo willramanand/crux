@@ -92,3 +92,53 @@ Entry format:
 - Workaround: capacity consts + `layout::empty()` with `[x; N]` repeat literals; `(src, p)` pairs.
 - Proposal: R5 `ArrayList<Mark>`; `ref struct Parser { src: Slice<u8>, .. }`.
 - Outcome:
+
+## 2026-11-22 GE.0 (pairwise_collision, double_buffer) two `&mut` into one array
+- Hurt: `resolve(&mut bodies[i], &mut bodies[j]);` and `step(&b[cur], &mut b[1 - cur]);` ->
+  `E0202: access conflicts with exclusive loan` (dynamic indices overlap, spec :327).
+- Workaround: copy both out + write back (Copy only); double buffer = two fields + flag, call
+  written twice.
+- Proposal: GE.1 `get_two_mut(i, j)` (checked), `split_at_mut`, std `swap(&mut a, &mut b)`.
+- Outcome:
+
+## 2026-11-22 GE.0 (ecs_two_stores, event_queue) method receiver borrows the whole world
+- Hurt: `integrate(world.position_edit(), world.velocity_view(), dt);` and `world.emit(e)` while
+  `let body = &mut world.bodies[i];` is live -> E0202; the same code through fields builds.
+- Workaround: use the fields directly (`&mut world.positions`, `world.events.push(e)`).
+- Proposal: GE.1 store-pair access; D-C118 [L] field-scoped receivers (`self: &mut World.{events}`);
+  GE.2 shared queue as the runtime alternative.
+- Outcome:
+
+## 2026-11-22 GE.0 (scene_graph) no std `Store<T>` / `Handle<T>`
+- Hurt: `var nodes = Store<Node>.new();` -> E0901 "generic type arguments are parsed but not
+  checked yet" (reported before E0100 unknown type: misleading first error).
+- Workaround: 60-line hand-written generational store for one node type.
+- Proposal: std `Store<T>` / `Handle<T>` with R5 collections; unknown-type error first (lane A).
+- Outcome:
+
+## 2026-11-22 GE.0 (callback_registry) no function-pointer types
+- Hurt: `systems: fn(&mut World)[4];` -> E0003 expected identifier (spec section 11 fn types).
+- Workaround: closed `enum System` + one `match` dispatcher; each new system edits both.
+- Proposal: R4d fn pointer types + closures; then check `self.systems[i](self)` is accepted.
+- Outcome:
+
+## 2026-11-22 GE.0 (three_borrows) `ref struct` not built
+- Hurt: `ref struct Ctx { positions: SliceMut<Vec2>; .. }` -> E0003 + E0204.
+- Workaround: three separate parameters, all three field borrows spelled at every call.
+- Proposal: build `ref struct` (lane A); GE.3 then measures the one-scope rule (D-C121).
+- Outcome:
+
+## 2026-11-22 GE.0 (particle_pool) `Uninit` has no in-place reference
+- Hurt: editing a live slot needs `let p = slot.as_mut_ptr(); unsafe { (*p).life -= 1; }`;
+  `spawn` is reserved, so `Pool.spawn` had to be renamed.
+- Workaround: raw pointer + one SAFETY-commented unsafe block; method named `emit`.
+- Proposal: `unsafe fn Uninit.assume_init_mut(self: &mut Self): &mut T` (+ `_ref`), lane B.
+- Outcome:
+
+## 2026-11-22 GE.0 (asset_cache, ecs_two_stores) small spelling costs
+- Hurt: `return found;` of an `&mut Texture` binding -> E0205 "requires explicit move" (Rust
+  reborrows); `fn World.velocities()` beside field `velocities` -> E0101 name collision.
+- Workaround: `return move found;`; accessor renamed `velocity_view`.
+- Proposal: implicit move of a local reference in `return` (lane A); keep E0101 (one namespace is
+  deliberate) unless the user wants Rust-style field/method overlap.
+- Outcome:

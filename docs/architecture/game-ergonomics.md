@@ -1,0 +1,155 @@
+# Game-dev ergonomics (GE)
+
+Status: GE.0 done (design doc + corpus, branch `ge-0-corpus`). GE.1-GE.4 per ROADMAP `## GE Game-dev
+ergonomics`. Lane C owns doc + corpus; std split ops = lane B (R5 core) or lane A (after R5
+collections); [L] calls -> user review.
+
+## Problem
+
+User question (2026-11-22): "are we falling into Rust's borrow-checker trap?" Rust's reputation in
+game dev: the borrow checker fights the shapes games use (one big mutable world, many systems,
+index graphs, callbacks, event fan-in). Common Rust escapes: indices everywhere, `RefCell` /
+`Rc<RefCell<..>>`, ECS crates with runtime borrow tracking, `split_at_mut`, `unsafe`.
+
+Crux already avoids part of that (spec section 6):
+- No lifetime parameters. Returned borrows use one input or `from NAME`; `ref struct` needs no
+  `<'a>` (Rust twin of `three_borrows` needs `Ctx<'a>` + `-> Ctx<'_>`).
+- `Store<T>` + `Handle<T>` are the specified answer for persistent relationships (graph, scene,
+  entity refs) instead of references.
+- Conditional return of a borrow is accepted (`asset_cache`: Rust NLL "problem case 3" is E0499,
+  Crux builds it as written).
+- Struct fields are proved disjoint, so field-wise system calls work (`frame_pipeline`).
+
+Remaining risk, by spec rule:
+- Dynamic indices conservatively overlap unless a checked library op splits them (spec :327).
+  No such op exists yet -> pairwise and double-buffer code fails.
+- No shared interior mutability (spec section 21 later gate "shared interior mutability", :1925):
+  no `Cell` / `RefCell`; fan-in (events, caches touched from many systems) must thread `&mut`.
+- `ref struct` loans share one scope (spec :365): a context holding three borrows keeps all three
+  for its whole life.
+- A method receiver `self: &mut World` borrows the whole world; there is no "this method only
+  touches field X" signature, so helpers block disjoint-field use the checker already allows.
+
+Measured today (corpus below): 7 of 10 natural versions fail; 3 of the 7 are features specified
+but not built yet (Store / Handle, fn pointer types, `ref struct`), 4 are borrow rules that Rust
+shares (index overlap: pairwise, double buffer; whole-receiver method borrow: ECS, event queue). No pattern
+needed `unsafe` except the one that is about uninitialized memory. Crux is today about as strict as
+Rust on these shapes, not stricter; it does not yet have Rust's escape hatches (`split_at_mut`,
+`mem::swap`, `RefCell`, closures).
+
+## Patterns
+
+Each in `tests/ergonomics/<pattern>/`: `crux.cx` (builds today, self-checks, exit 0), optional
+`natural.cx` (the most natural Crux that fails today), `rust.rs` + `c.c` (reference twins),
+`NOTES.md` (score, exact diagnostic, fix row).
+
+| # | Pattern | Dir | What it stresses |
+|---|---|---|---|
+| 1 | ECS system pos += vel over two stores | `ecs_two_stores` | two stores of one world, accessor methods |
+| 2 | Pairwise collision `a[i]` / `a[j]` | `pairwise_collision` | two `&mut` into one array |
+| 3 | Scene graph via Store + Handle | `scene_graph` | handles, parent lookup, stale handle |
+| 4 | Event queue pushed by several systems | `event_queue` | fan-in while holding an entity ref |
+| 5 | Input -> camera -> render frame | `frame_pipeline` | staged field borrows |
+| 6 | Particle pool with `Uninit` slots | `particle_pool` | `std::memory::Uninit`, live mask |
+| 7 | Asset cache lookup-or-load | `asset_cache` | conditional returned `&mut` |
+| 8 | Callback / system registry | `callback_registry` | fn table run on its owner |
+| 9 | Double-buffered state | `double_buffer` | `&b[cur]` + `&mut b[1 - cur]` |
+| 10 | System holding 3 borrows | `three_borrows` | `ref struct` context, one-scope rule |
+
+All collections are fixed arrays: no `ArrayList` until R5 (D-C117).
+
+## Scoring rubric
+
+Per pattern (NOTES.md first lines):
+- Natural: does the first-draft Crux build? yes / no.
+- Workarounds: count + kind (copy-out, field-not-method, hand-written store, enum dispatch,
+  duplicated call, split params).
+- unsafe: blocks needed (count), each with a SAFETY comment.
+- Lines: code lines (non-blank, non-comment) natural / crux / rust / c. Twins are written in each
+  language's usual style (Rust uses `Vec`, iterators, one-line fns), so lines show trend, not
+  cost (D-C122).
+- Rust: does Rust reject the same natural shape? Separates "Crux-specific" from "inherent to
+  borrow checking".
+
+## Friction table
+
+| Pattern | Natural | Code | Workarounds | unsafe | Lines nat / crux / rust / c | Rust same? | Fix row |
+|---|---|---|---|---|---|---|---|
+| ecs_two_stores | no | E0202 | 1 field-not-method | 0 | 32 / 30 / 19 / 20 | yes E0502 | GE.1 store pair; D-C118 [L] |
+| pairwise_collision | no | E0202 | 1 copy-out / write-back | 0 | 25 / 32 / 18 / 14 | yes E0499 (has `split_at_mut`) | GE.1 `get_two_mut` / `split_at_mut` |
+| scene_graph | no | E0901 | 1 hand-written store (60 lines) | 0 | 14 / 75 / 47 / 44 | std none either | R5 std `Store<T>` / `Handle<T>`; GE.1 handle pair |
+| event_queue | no | E0202 | 1 field-not-method | 0 | 48 / 58 / 26 / 32 | yes E0499 | D-C118 [L]; GE.2 |
+| frame_pipeline | yes | - | 0 | 0 | - / 51 / 23 / 18 | - | none |
+| particle_pool | yes | - | 0 | 1 | - / 67 / 36 / 38 | same unsafe | lane B `Uninit.assume_init_mut` |
+| asset_cache | yes | - | 0 (`move found` spelling) | 0 | - / 40 / 19 / 24 | Rust rejects (E0499) | lane A implicit move nit |
+| callback_registry | no | E0003 | 1 enum + match dispatch | 0 | 33 / 47 / 19 / 18 | Rust needs copy-out too | R4d fn types / closures |
+| double_buffer | no | E0202 | 1 two fields + flag, call duplicated | 0 | 23 / 47 / 17 / 15 | yes E0502 (has `mem::swap`) | GE.1 split ops + std `swap` |
+| three_borrows | no | E0003 | 1 three params per call | 0 | 54 / 46 / 28 / 25 | Rust needs `<'a>` | `ref struct` (lane A), then GE.3 |
+
+Totals: natural 3/10; 7 workarounds, 1 `unsafe` block; 0 patterns where Crux is stricter than Rust
+on the same shape; 1 where Crux is looser (asset_cache).
+
+## Fix rows (each friction -> roadmap row)
+
+- GE.1 split-borrow std ops: `get_two_mut(i, j)` (checked i != j) and `split_at_mut` on fixed arrays
+  and slices -> pairwise_collision, double_buffer natural. `swap(&mut a, &mut b)` for places ->
+  double_buffer Rust-style. `Store<T>` pair / disjoint-handle mutable access -> scene_graph (after
+  std Store), ecs_two_stores (`stores_mut`-style pair of component stores).
+- GE.2 [L] single-threaded shared mutation: event_queue fan-in (and cache shapes that outgrow
+  asset_cache's single owner). Score event_queue before / after; D-C118 is the alternative that
+  needs no runtime flag.
+- GE.3 `ref struct` multi-scope: blocked until `ref struct` parses (three_borrows natural is
+  E0003 today). When it lands: add a `natural_split.cx` that reads `world.events` between two
+  passes while the context is still used, score it, then decide (D-C121).
+- Outside GE: std `Store<T>` / `Handle<T>` (R5 collections), fn pointer types + closures (R4d),
+  `Uninit.assume_init_mut` (lane B raw memory), implicit move of a `&mut` local in `return` and
+  the E0901-before-E0100 diagnostic order (lane A). Each has a `docs/friction-log.md` entry.
+
+## File map
+
+- `docs/architecture/game-ergonomics.md` (this doc).
+- `tests/ergonomics/<pattern>/{crux.cx, natural.cx?, rust.rs, c.c, NOTES.md}` (10 patterns).
+- `tests/test_ergonomics.py` runner; ctest `ergonomics-corpus` (label fast, ~3 s) in
+  `CMakeLists.txt` beside `layout-vs-llvm`.
+- `docs/friction-log.md` entries `2026-11-22 GE.0 ...`.
+
+## Verification plan
+
+- `ergonomics-corpus` ctest: every `crux.cx` builds and exits 0; every `natural.cx` fails
+  `cruxc check` with the first diagnostic code on its NOTES.md `natural-fails: EXXXX` line; every
+  `c.c` passes `clang -std=c11 -Wall -Wextra -Werror -fsyntax-only` (skipped without clang).
+- A GE.1-GE.3 fix that makes a natural version build turns the ctest red on purpose: promote
+  `natural.cx` to `crux.cx` (or keep both), drop the `natural-fails` line, re-score the row here
+  (D-C119). GE.4 re-scores the table.
+- `rust.rs` twins are reference text, not built in CI (no rustc requirement). GE.0 compiled and
+  ran all ten once locally (rustc 2021 edition, exit 0 each).
+- Gates: `gates.ps1 -Gates G1,G2` + the runner.
+
+## Calls
+
+- D-C117 Corpus collections are fixed arrays (`T[N]`, `Slice` / `SliceMut`) until R5
+  `ArrayList`; Rust twins use `Vec` where idiomatic. Re-write the Crux side on R5 only if a
+  pattern's score depends on growth (none does today).
+- D-C118 [L] Candidate: field-scoped method receivers (a method declares the fields it borrows,
+  e.g. `fn World.emit(self: &mut World.{events}, ..)`; like Rust's "view types" proposal). It
+  would make ecs_two_stores and event_queue natural without runtime cost. Not built; user decides
+  whether GE.2 / GE.3 weigh it against `Cell` / `RefCell`-like types.
+- D-C119 Runner contract: only the FIRST diagnostic code is pinned (not the message or span), so
+  wording / span changes do not churn the corpus; a natural version that starts building fails
+  the ctest until promoted and re-scored.
+- D-C120 GE.1 shape left to its planner; corpus wants `get_two_mut(i, j)` returning both `&mut`
+  with a checked panic on i == j / out of range (one-liner call sites), plus `split_at_mut`.
+- D-C121 three_borrows one-scope friction is unmeasurable before `ref struct` builds; GE.3 starts
+  by adding the split-read natural version, not with a design note.
+- D-C122 Line counts are code lines in each language's usual style; trend only, not a cost model.
+
+## Implementation notes (GE.0)
+
+- Compiler limits hit while writing (not borrow rules): fn pointer types in type slots do not
+  parse (E0003); `ref struct` does not parse (E0003 + E0204); unknown generic types report E0901
+  first; `spawn` is reserved (pool method renamed `emit`); a field and a method cannot share a
+  name (E0101, hit by `World.velocities()`); returning a `&mut` binding needs `move` (E0205).
+- `cruxc run` / `build` find `std::memory` without `--std-root`; `cruxc check --format json` gives
+  `diagnostics[].code`, which the runner reads.
+- Not tried: a user-written generic `Store<T>` (generic methods need `fn Store.m` spelling and
+  generic calls are partly E0901, see friction-log S1 slice 3); revisit with R5.

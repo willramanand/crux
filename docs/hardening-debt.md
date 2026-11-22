@@ -289,6 +289,10 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] compiler | is1-c4b-docs: `crux capabilities` still lists "generics" under "unsupported" though generic fns / structs / enums / bounds run (only const params on aliases / fns, methods on const-param types wait) -> narrow like "interfaces" | src/main.cpp capabilities | lane C (done c-debt-batch7: features generic_functions / generic_structs / generic_enums; unsupported "generic_const_parameters" + detail; test fails on old)
 - [x] docs | r4c-c2e (done is1-a0-spec: table = E0701 + E0412-E0418): spec §11 diagnostics table still numbers E0701-E0708; compiler + manual use E0411-E0418 (D568) -> renumber the spec table | docs/Crux_Language_Spec.md:609-616 | R4c c8
 
+- [ ] ergonomics | GE.0 FAST: runner not shown red on a flipped natural.cx / wrong code (no mutation proof) | tests/test_ergonomics.py | HX
+- [ ] ergonomics | GE.0: rust.rs twins compiled once locally only (no rustc in CI by plan); Rust's natural-shape error codes in NOTES.md from known behaviour, not compiled | tests/ergonomics/*/rust.rs | GE.4 re-score
+- [ ] ergonomics | GE.0: c.c twins syntax-checked only (no link: clang lacks MSVC libs outside a dev shell) | tests/test_ergonomics.py | HX
+- [ ] ergonomics | GE.0: user-written generic `Store<T>` not tried (generic methods / calls partly E0901); particle pool safe `Particle?[N]` twin not scored | tests/ergonomics/scene_graph, particle_pool | GE.4
 ## Parked
 - (none yet)
 - [x] lsp | semantic tokens: no random-edit delta == full oracle (one example edit only) (done C batch 14: seeded 24-edit test) | tests/test_lsp.py test_semantic_tokens_delta_matches_full_after_an_edit | R3c.5
