@@ -64,7 +64,7 @@
      "cgus_built": 21,
      "cgus_reused": 0,
      "processes_spawned": 1,
-     "bytes_hashed": 1088486,
+     "bytes_hashed": 1088566,
      "borrow_work": 384329,
      "instances": 0
     },
@@ -84,13 +84,13 @@
      "cgus_built": 1,
      "cgus_reused": 20,
      "processes_spawned": 1,
-     "bytes_hashed": 1088498,
+     "bytes_hashed": 1088578,
      "borrow_work": 384341,
      "instances": 0
     }
    },
-   "recorded_utc": "2026-11-22T03:13:16+00:00",
-   "reason": "R4a+ perf carry D452: bodies <= 2048 source bytes take the dense engine (D177 fallback; the sparse phase 2 + region tables dominate small bodies): 350 of 361 gate-project bodies, borrow_work 524746 -> 384329, 524764 -> 384341; R4c c4 slice 2: `instances` counter added, 0 in every scenario (gen_project 10k has no generic fns; platform-independent)",
+   "recorded_utc": "2026-11-22T17:51:31+00:00",
+   "reason": "H3.1b2: interface text gains c= per struct (c struct flag), +80 bytes hashed",
    "crux_version": "crux 0.3.22-prototype"
   }
  },
@@ -254,6 +254,11 @@
    "platform": "linux-x86_64",
    "recorded_utc": "2026-11-22T03:15:00+00:00",
    "reason": "R4a+ perf carry D452 carried to Linux: bodies <= 2048 source bytes take the dense engine, borrow_work 524746 -> 384329, 524764 -> 384341; the cutoff reads body source bytes (gen_project writes LF on both platforms) and borrow_work is platform-independent, so derived from the Windows record like sp2 / sp7 4b (G4 not run in this step)"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-22T17:51:31+00:00",
+   "reason": "H3.1b2: interface text gains c= per struct (c struct flag), +80 bytes hashed"
   }
  ]
 }
