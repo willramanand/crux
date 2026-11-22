@@ -237,6 +237,10 @@ D-C98 (c-static-assert-ed4): go-to-def on a bound call `x.m()` (`x: &T`, `T: I`)
      I's requirement `fn m` first, then every `impl I for X` method `m` in the program (rust-analyzer goes to
      the trait method only, impls via go-to-implementation; one list = both without a second request).
      Hover shows the requirement. User review.
+D-C99 (c-raw-mem-ed3): "why not Plain" is checker-sourced and lives in the E0832 message itself
+     (`... is not Plain: padding at offset 1 (3 bytes before field `b`)`), which every editor already
+     shows on hover of the squiggle; the `Plain` bound hover stays the static rule (a bound has no
+     concrete type to explain). One level deep: the failing field names its own reason. User review.
 
 ## Notes (filled per step)
 ### R3d.1 slice 1 latency (D259, D270, D271)
@@ -425,6 +429,23 @@ Verification: test_lsp `test_hints_last_good_per_declaration` (break fn A's body
   (condition value), static_assert document symbols, go-to-def on offset_of path fields (checker
   index_member), go-to-def via `impl I` on generic types, more "At this call" receivers; annotated
   static_assert formatting (C++ + fmt-cx).
+
+### c-raw-mem-ed3 (slice 3: nits, checker why-not-Plain detail)
+- Nits: `src/memory_ops.hpp` = one table of the 15 compiler std::memory ops (checker
+  `memory_intrinsic_name` + LSP `memory::` completion); test_memory_module_completion asserts all
+  15. VS Code Plain lookbehind `[^:]:|\+` (an earlier path rule already scoped `m::Plain` as a
+  type: no visible change, scope line guards it). check-editor-grammars --vscode: 0 problems on
+  main 3f036955 (report_0590 fail gone), row closed.
+- Why not Plain (D-C99): checker `plain_failure` (src/checker.cpp, beside plain_type) names the
+  first failing D672 rule: padding gap via `lowering::field_offset` (fields sorted by offset,
+  first gap or trailing bytes), non-Plain field + its reason, bool / char / pointer / reference /
+  owner / optional / result, destructor, Uninit, unbounded parameter. Appended to all three E0832
+  sites. Tests `test_plain_failure_reason` (compiler), `test_plain_failure_reason_diagnostic` (LSP).
+- --unsafe-checks (H2.4a): LSP runs check only (no codegen), so no setting passthrough; P0008
+  already in manual ch.13 + diagnostic index. No editor change.
+- Left (slice 4): block static_assert inner hover (size_of inside a block assert); generic dtors in
+  editors (hover per-instance note on `drop fn Holder(..)`, symbols list drop fns, D480); `Self` in
+  generic bodies hover / go-to-def (D482); `Twin<u8>.make()` alias static call go-to-def (D483).
 
 ### c-raw-mem-ed2 (slice 2: nits, Uninit expr hover, memory:: completion, editor fixtures)
 - Nits: byte-op hover accepts the full `std::memory::op` path (std::memory imported under any
