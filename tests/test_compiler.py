@@ -6718,6 +6718,12 @@ fn main():i32{
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(program, 42, mode=mode)
+        # A generic-struct method result chains (method_hint binds the receiver's instance;
+        # old: E0102 "type 'u32[4]*' has no methods").
+        self.native("module main; import std::memory; fn main(): i32 {"
+                    " var a = memory::Uninit<u32[4]>.new(); unsafe {"
+                    " a.as_mut_ptr().cast<u32>().write(7); let v = a.assume_init();"
+                    " return v[0] as i32; } }", 7)
         for body, code in [
             ("var s = memory::Uninit<u32>.new(); let v = s.assume_init();", "E0830"),
             ("var s = memory::Uninit<u32>.new(); let v = s.value;", "E0111"),

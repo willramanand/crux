@@ -4487,9 +4487,29 @@ class Checker {
     }
     // A generic method's result binds only at the checked call (D468): no hint when it
     // mentions the method's parameters.
-    static std::optional<Type> method_hint(const Function* f) {
-        if (!f || (!f->generics.empty() && mentions_parameter(f->result))) {
+    // A method of a generic struct (D476) whose only generics are the owner's: the receiver's
+    // instance binds them, so `u.as_mut_ptr().cast<U>()` chains (h2-4a-checks).
+    std::optional<Type> method_hint(const Function* f, const std::optional<Type>& receiver = {}) {
+        if (!f) {
             return {};
+        }
+        if (!f->generics.empty() && mentions_parameter(f->result)) {
+            if (!receiver || !f->owner_generics || f->generics.size() != f->owner_generics ||
+                f->parameters.empty()) {
+                return {};
+            }
+            Type pattern = f->parameters[0].type, told = *receiver;
+            while (pattern.reference() || pattern.form == Type::Owner) {
+                pattern = *pattern.element;
+            }
+            while (told.reference() || told.form == Type::Owner) {
+                told = *told.element;
+            }
+            Bindings bound(f->generics.size());
+            if (!unify(*f, pattern, told, bound) || mentions_unbound(*f, f->result, bound)) {
+                return {};
+            }
+            return substitute(*f, f->result, bound);
         }
         return f->result;
     }
@@ -4579,7 +4599,7 @@ class Checker {
                     return builtin;
                 }
                 auto f = type ? find_method(*type, e->text.substr(dot + 1), e->span) : nullptr;
-                return method_hint(f);
+                return method_hint(f, type);
             }
             auto f = find_function(e->text, e->span);
             // A generic result binds only at the checked call. Shape hints (`T?` vs a payload)
@@ -4619,7 +4639,7 @@ class Checker {
                 return builtin;
             }
             auto f = type ? find_method(*type, e->text, e->span) : nullptr;
-            return method_hint(f);
+            return method_hint(f, type);
         }
         if (e->kind == Expr::Cast) {
             return resolve_local(e->cast_type, e->span);
