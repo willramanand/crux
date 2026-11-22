@@ -309,6 +309,16 @@ defined neighbour.
 654. D654 The D588 None test of a `wrapping_*` result is `ptrtoaddr(result) != 0` (no expose, no null
      constant in the builder); `with_addr(a)` tests `a != 0` directly. `cast_mut` only on `const T*` and
      `cast_const` only on `T*` (Rust shape; the other direction = E0102 naming the form it already has).
+655. D655 `std::memory` functions are compiler-provided: `stdlib/std/memory.cx` is a doc-only module (later
+     `Uninit<T>`), `import std::memory;` loads it, and a call `memory::name(..)` whose path resolves into
+     `std.memory` with a known name becomes `Expr::PointerMethod`. Makers need the explicit `<T>` (E0102).
+656. D656 Argument order = Rust: `memory::copy(src: const T*, dst: T*, count)` /
+     `copy_nonoverlapping(src, dst, count)`, `memory::set_bytes(dst: T*, value: u8, count)`; `count` in
+     elements (bytes = count * size_of<T>); `T` from the first pointer or `<T>`.
+657. D657 Safe `memory::forget` of a `T: Linear` parameter (D584) = E0102 (no new code); owners need
+     `forget(move v)` (E0205 like any call). `p.write*` / `set_bytes` on `const T*` = E0102 "cast_mut()".
+658. D658 H2.2b slice 1 reads / writes scalar, pointer, bool and char pointees only; aggregates and owners
+     = E0901 until the aggregate slice (volatile Plain aggregates as access sequences, spec rule 6).
 
 ## Implementation notes
 ### H2.1a (branch `h2-1a-ptr`, D588-D592)
@@ -398,3 +408,26 @@ defined neighbour.
   `ret i64 0`; E0830 x5, E0102 x9; old compilers: E0100 for every method), manual ch. 4 run + E0830 fences.
 - Slice 2 left: `memory::with_exposed_provenance<T>(a)` / `without_provenance<T>(a)` (needs `std::memory`
   module + generic intrinsic call resolution); carries `&*p` / `&raw (*p).f` not taken (debt rows `H2.2a`).
+
+### H2.2a slice 2 + H2.2b (branch `h2-2b-access`, D655-D658; H2.2b slice 1 = scalar access)
+- Debt first: Member nodes take explicit type args (`p.f().cast<u8>()`), MethodCall exempt from the
+  validate_qualification E0901; instance E0102 names `const void*`.
+- Checker `memory_intrinsic_name` / `memory_intrinsic` (D655): `memory::with_exposed_provenance<T>` /
+  `without_provenance<T>` (unsafe, `usize` -> `T*`), `copy` / `copy_nonoverlapping` / `set_bytes` (unsafe,
+  D656), `forget` (safe, D657). Pointer method table gains `read` / `read_unaligned` / `read_volatile` /
+  `write*` (operand kind Value = pointee) / `drop_in_place`, all unsafe + sized; writes need `T*`.
+- Lowering `Backend::pointer_method`: `inttoptr` only for with_exposed; without = `getelementptr i8, ptr
+  null, a` (new `Sink::null_pointer`); copy family = `llvm.memmove` / `memcpy` / `memset` over count *
+  size_of (`FunctionBuilder::raw_memory`); reads / writes via new `Sink::load_access` / `store_access`
+  (`align` 1 for unaligned, `LLVMSetVolatile` appended to `llvm_api.def`); drop_in_place = `drop_at` on
+  `referent(p)` (no new Addr escape, lowering-escapes max kept); forget = `consume(arg)` (the owned temporary is never dropped).
+- Borrow engine: default case (operands as values). `forget(x)` on an owner needs `move x` (E0205).
+- Tests `test_raw_memory_access`: O0 + O2 run (A3 expose -> with_exposed round trip, read / write /
+  volatile / unaligned, set_bytes, copy_nonoverlapping, overlapping memmove, without_provenance addr,
+  forget); `--trace-resources` drop_in_place frees once + forget(move) skips scope-end drop (debug +
+  release); IR (one `inttoptr`, GEP from null, `align 1`, `volatile`, three intrinsics); A19 llvm-objdump
+  O2: both volatile immediates kept, plain pair merged; E0830 x8, E0102 x4 (const write, void read,
+  maker without `<T>`, A21 forget Linear); A21 drop_in_place of Linear accepted. Old compiler: E0110.
+- Left (debt rows `H2.2b`): aggregate / owner reads + writes (A16 destructor count), A15 / A17 ASan,
+  void-instance E0102 for access ops, `&*p` / `&raw (*p).f`. Spec 15 UART example (`with_exposed_provenance<u32>`
+  + `write_volatile(byte)`, u8 widens) checks clean.
