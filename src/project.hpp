@@ -59,6 +59,9 @@ fs::path discover(const fs::path& start);
 // nested packages), and every .cx file under a directory. Sorted, without links, hidden
 // directories or vendor/third_party/build trees.
 std::vector<fs::path> package_sources(const fs::path& root);
+// The package's modules: `.cx` files under its source root, not those of nested packages, and
+// not tests/ or examples/ when the source root is the package root.
+std::vector<fs::path> module_sources(const Package& package);
 std::vector<fs::path> directory_sources(const fs::path& directory);
 Graph resolve(const fs::path& root, bool locked, bool prepare);
 void add_dependency(const fs::path& root, const std::string& alias, const fs::path& path,

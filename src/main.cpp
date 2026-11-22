@@ -428,6 +428,10 @@ static int run_compiler(int argc, char** argv) {
     std::string sanitize, fuzz_target;
     // L3 (D639): `--test` builds the test runner executable (LoweringOptions::test).
     bool test_build = false;
+    // `--test-modules FILE`: root-package modules (one logical name per line) the entry may
+    // never import, loaded anyway so their tests run.
+    std::string test_modules_path;
+    std::vector<std::string> test_modules;
     // H2.4a (D581): `--unsafe-checks=on|off`; unset = on at O0, off at O2 (--release).
     std::optional<bool> unsafe_checks_flag;
     std::vector<std::pair<std::string, std::string>> remap;
@@ -510,6 +514,8 @@ static int run_compiler(int argc, char** argv) {
                 remap.emplace_back(pair.substr(0, split), pair.substr(split + 1));
             } else if (arg == "--test") {
                 test_build = true;
+            } else if (arg == "--test-modules") {
+                test_modules_path = value();
             } else if (arg == "-o" || arg == "--output") {
                 output = value();
             } else if (arg == "--timings") {
@@ -659,8 +665,34 @@ static int run_compiler(int argc, char** argv) {
         std::string sanitize_key =
             fuzz_target.empty() ? sanitize : sanitize + " target=" + fuzz_target;
         // L3 (D639): a test build lowers the tests and its own entry: keyed apart.
+        if (!test_modules_path.empty()) {
+            if (!test_build) {
+                source.fail("E0005", "--test-modules needs --test", {0, 0});
+            }
+            auto listed = read_bounded(test_modules_path, metadata_size_limit());
+            if (listed.status != BoundedRead::Ok || listed.text.size() > metadata_size_limit()) {
+                source.fail("E0005", "cannot read the --test-modules list", {0, 0});
+            }
+            std::istringstream lines(listed.text);
+            for (std::string line; std::getline(lines, line);) {
+                if (!line.empty() && line.back() == '\r') {
+                    line.pop_back();
+                }
+                if (!line.empty()) {
+                    test_modules.push_back(line);
+                }
+            }
+        }
         if (test_build) {
             sanitize_key += sanitize_key.empty() ? "test" : " test";
+            if (!test_modules.empty()) {
+                // The extra modules change what is built, and a new file is no logged input.
+                std::string joined;
+                for (const auto& name : test_modules) {
+                    joined += name + '\n';
+                }
+                sanitize_key += ":" + fingerprint(joined).substr(0, 16);
+            }
         }
         // H2.4a (D581): the checks shape every CGU's object, so a setting other than the
         // optimization level's default is keyed (CGU keys + no-op manifest); the default keeps
@@ -819,6 +851,14 @@ static int run_compiler(int argc, char** argv) {
         const bool syntax_failed = !source.diagnostics.empty();
         if (source_plan) {
             register_package_names(*source_plan); // D237: the CLI holds one plan
+        }
+        // L3: a root-package module nothing imports still has its tests run; the entry gets a
+        // synthetic import of each (the editor workspace entry does the same).
+        for (size_t i = 0; i < test_modules.size(); ++i) {
+            Import import;
+            import.path = test_modules[i];
+            import.alias = "__crux_t" + std::to_string(i);
+            module.imports.push_back(std::move(import));
         }
         auto program = timings.measure("load_modules", [&] {
             return load_program(source, std::move(module), module_root,

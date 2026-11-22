@@ -208,6 +208,55 @@ class ProjectTests(unittest.TestCase):
         # The normal build still links `main` and runs no test.
         self.invoke('run','--manifest-path',app/'crux.toml','--offline',expected=2)
 
+    def test_unit_tests_of_modules_nothing_imports(self):
+        # A module under src/ that no import reaches still has its tests run (old: skipped
+        # silently, `1 passed` with the module's failing test unseen); nested modules too.
+        app=self.new('unit-tests-lonely')
+        (app/'src/main.cx').write_text('module main; fn main():i32{ return 0; }'
+                                       'test "entry" { assert(true); }')
+        (app/'src/lonely.cx').write_text('module lonely; test "never imported" { assert(false); }')
+        (app/'src/sub').mkdir()
+        (app/'src/sub/deep.cx').write_text('module sub::deep; test "deep one" { assert(true); }')
+        report=self.invoke('test','--manifest-path',app/'crux.toml','--offline',expected=1)
+        status={(c['module'],c['name']):c['status'] for c in report['test_cases']}
+        self.assertEqual(status,{('main','entry'):'pass',('lonely','never imported'):'fail',
+                                 ('sub::deep','deep one'):'pass'})
+        self.assertEqual(report['test_summary'],{'passed':2,'failed':1,'filtered':0})
+        # A module added after a build is not a stale no-op hit: the new test is seen.
+        (app/'src/lonely.cx').write_text('module lonely; test "never imported" { assert(true); }')
+        (app/'src/later.cx').write_text('module later; test "added later" { assert(true); }')
+        again=self.invoke('test','--manifest-path',app/'crux.toml','--offline')
+        self.assertEqual(sorted(c['name'] for c in again['test_cases']),
+                         ['added later','deep one','entry','never imported'])
+
+    def test_unit_tests_stay_inside_the_package(self):
+        # A nested package under src/ and the tests/ + examples/ programs of a package whose source
+        # root is the package root are not modules of the package: their tests are not run
+        # (old: their `module main` files became synthetic imports of the entry).
+        app=self.new('unit-tests-bounded')
+        (app/'src/main.cx').write_text('module main; fn main():i32{ return 0; }'
+                                       'test "entry" { assert(true); }')
+        nested=self.new('unit-tests-bounded/src/inner')
+        (nested/'src/main.cx').write_text('module main; fn main(){} test "inner" { assert(false); }')
+        report=self.invoke('test','--manifest-path',app/'crux.toml','--offline')
+        self.assertEqual([(c['module'],c['name']) for c in report['test_cases']],[('main','entry')])
+        flat=self.new('unit-tests-flat')
+        manifest=flat/'crux.toml'
+        text=manifest.read_text()
+        manifest.write_text(text.replace("entry = 'src/main.cx'",'source_root = "."\nentry = "main.cx"',1))
+        (flat/'src/main.cx').unlink()
+        (flat/'src').rmdir()
+        (flat/'main.cx').write_text('module main; fn main():i32{ return 0; }'
+                                    'test "entry" { assert(true); }')
+        (flat/'extra.cx').write_text('module extra; test "extra" { assert(true); }')
+        (flat/'tests').mkdir(exist_ok=True)
+        (flat/'tests/prog.cx').write_text('module main; fn main(){} test "prog" { assert(false); }')
+        (flat/'examples').mkdir(exist_ok=True)
+        (flat/'examples/demo.cx').write_text('module main; fn main(){} test "demo" { assert(false); }')
+        report=self.invoke('test','--manifest-path',manifest,'--offline')
+        names=sorted((c['module'],c['name']) for c in report['test_cases'])
+        self.assertEqual(names,[('extra','extra'),('main','entry')])
+
     def limited_metadata(self,limit):
         env=dict(os.environ);env['CRUX_INTERNAL_METADATA_LIMIT']=str(limit)
         return env

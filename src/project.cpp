@@ -984,6 +984,23 @@ std::vector<fs::path> package_sources(const fs::path& root) {
     }
     return {sources.begin(), sources.end()};
 }
+std::vector<fs::path> module_sources(const Package& package) {
+    std::set<fs::path> sources;
+    collect_sources(package.source_root, &package.root, sources);
+    // A source root that is the package root also holds the tests and examples, which are
+    // programs of their own, not modules of the package.
+    if (fs::is_directory(package.source_root) &&
+        fs::equivalent(package.source_root, package.root)) {
+        for (const auto& name : {"tests", "examples"}) {
+            const auto skipped = (package.root / name).lexically_normal();
+            std::erase_if(sources, [&](const fs::path& file) {
+                return std::mismatch(skipped.begin(), skipped.end(), file.begin(), file.end())
+                           .first == skipped.end();
+            });
+        }
+    }
+    return {sources.begin(), sources.end()};
+}
 std::vector<fs::path> directory_sources(const fs::path& directory) {
     std::set<fs::path> sources;
     collect_sources(directory, nullptr, sources);

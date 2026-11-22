@@ -280,6 +280,36 @@ struct Report {
     }
 };
 double elapsed(std::chrono::steady_clock::time_point start);
+// L3: every module of the package's source root but the entry, as the logical names the entry
+// can import (`dir.file`), sorted. A file whose path is no identifier chain is no module.
+std::vector<std::string> test_module_names(const cp::Package& package) {
+    const auto identifier = [](const std::string& part) {
+        return !part.empty() && !std::isdigit(static_cast<unsigned char>(part[0])) &&
+               std::all_of(part.begin(), part.end(), [](char c) {
+                   return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+               });
+    };
+    std::vector<std::string> names;
+    const auto entry = package.entry.lexically_normal();
+    for (const auto& file : cp::module_sources(package)) {
+        if (file == entry) {
+            continue;
+        }
+        auto relative = file.lexically_relative(package.source_root.lexically_normal());
+        relative.replace_extension();
+        std::string name;
+        bool valid = !relative.empty();
+        for (const auto& part : relative) {
+            valid = valid && identifier(part.string());
+            name += (name.empty() ? "" : ".") + part.string();
+        }
+        if (valid) {
+            names.push_back(name);
+        }
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
 // L3 (D639): builds the `cruxc --test` binary of the entry package, lists its tests, keeps
 // those whose `module::name` contains `filter`, and runs them; a panic ends the process, which
 // is restarted after the failed test. Nonzero = a build failure or a failed test (emitted).
@@ -931,8 +961,18 @@ int run_project(int argc, char** argv) {
             // The key cruxc derives for a fuzzer build (D516), for the in-process no-op check.
             std::string sanitize_key =
                 fuzz ? sanitize_set + " target=" + fuzz_target : sanitize_set;
+            std::vector<std::string> test_modules;
             if (unit_tests) {
                 sanitize_key += sanitize_key.empty() ? "test" : " test"; // as cruxc --test keys
+                // Modules nothing imports still run their tests: cruxc loads each as well.
+                test_modules = test_module_names(entry);
+                if (!test_modules.empty()) {
+                    std::string joined;
+                    for (const auto& name : test_modules) {
+                        joined += name + '\n';
+                    }
+                    sanitize_key += ":" + crux::fingerprint(joined).substr(0, 16);
+                }
             }
             // D70: the no-op check cruxc would run first, run here: a hit spawns no compiler.
             start = std::chrono::steady_clock::now();
@@ -948,6 +988,7 @@ int run_project(int argc, char** argv) {
             }
             if (!report.compiler) {
                 PlanFile plan(plan_text);
+                std::optional<PlanFile> module_list;
                 std::vector<std::string> command{
                     compiler.string(),    report.command == "check" ? "check" : "build",
                     entry.entry.string(), "--source-plan",
@@ -975,6 +1016,15 @@ int run_project(int argc, char** argv) {
                 }
                 if (unit_tests) {
                     command.push_back("--test");
+                    if (!test_modules.empty()) {
+                        std::string listed;
+                        for (const auto& name : test_modules) {
+                            listed += name + '\n';
+                        }
+                        module_list.emplace(listed);
+                        command.insert(command.end(),
+                                       {"--test-modules", module_list->path.string()});
+                    }
                 }
                 if (!report_path.empty()) {
                     command.insert(command.end(), {"--timings", report_path.string()});
