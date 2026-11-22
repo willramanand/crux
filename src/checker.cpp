@@ -4047,7 +4047,30 @@ class Checker {
         if (!methods) {
             return nullptr;
         }
-        if (auto found = methods->find(name); found != methods->end()) {
+        auto found = methods->find(name);
+        if (found == methods->end()) {
+            // is1-a7 (debt :893): two qualified statement members (`Mul<f32>.mul`,
+            // `Mul<u8>.mul`) drop the plain alias -> E0416 naming each qualified call.
+            std::vector<Function*> qualified;
+            for (auto it = methods->begin(); it != methods->end(); ++it) {
+                if (it->second.first && it->second.first->conformance_qualifier &&
+                    it->first.ends_with('.' + name)) {
+                    qualified.push_back(it->second.first);
+                    found = it;
+                }
+            }
+            if (qualified.size() > 1) {
+                // Fails E0416 for two distinct keys; else the one left (import check below).
+                auto* only = qualified_candidate(qualified, *found->second.second,
+                                                 structure->second->name, name, span);
+                found = std::ranges::find_if(
+                    *methods, [&](const auto& m) { return m.second.first == only && only; });
+            }
+            if (qualified.empty() || found == methods->end()) {
+                return nullptr;
+            }
+        }
+        {
             auto [f, home] = found->second;
             if (home != &module && !f->public_symbol) {
                 s.fail("E0111", "method '" + structure->second->name + '.' + name + "' is private",

@@ -5259,6 +5259,33 @@ fn main():i32{
                        "  return q::Sq.Mul<f32>.mul(&s, 1.0) + q::Sq.Mul<u8>.mul(&s, 2 as u8); }\n",
             "sq.cx": "module sq; pub struct Sq { pub v: i32; }\n"}, exit_code=42)
 
+    def test_interface_is1_foreign_qualified_ambiguous(self):
+        # is1-a7 (debt :893): a foreign struct with two statement qualified members of one name
+        # -> `s.mul(..)` is E0416 naming each qualified call (old: E0102 / E0100 no method).
+        mul = ("module mul; import sq as q;\npub interface Mul<R> { fn mul(self: &Self, r: R): i32; }\n"
+               "q::Sq impl Mul<f32>;\nq::Sq impl Mul<u8>;\n"
+               "pub fn q::Sq.Mul<f32>.mul(self: &q::Sq, r: f32): i32 { return 1; }\n"
+               "pub fn q::Sq.Mul<u8>.mul(self: &q::Sq, r: u8): i32 { return 2; }\n")
+        files = {"main.cx": "module app; import sq as q; import mul;\n"
+                            "fn main(): i32 { let s = q::Sq { v: 2 }; return s.mul(3.0); }\n",
+                 "sq.cx": "module sq; pub struct Sq { pub v: i32; }\n", "mul.cx": mul}
+        data = self.envelope(self.invoke("check", self.module_fixture(files), "--format", "json"))
+        self.assertTrue(any(d["code"] == "E0416" and "q::Sq.Mul<f32>.mul(..) or q::Sq.Mul<u8>.mul(..)"
+                            in d["message"] for d in data["diagnostics"]), data)
+        # Same-named structs of two modules, each a statement target with a qualified member of
+        # one name: no clash, each call reaches its own (O0 + O2).
+        self.import_program({
+            "main.cx": "module app; import a; import b; import m;\n"
+                       "fn main(): i32 { let x = a::Sq { v: 2 }; let y = b::Sq { v: 3 };"
+                       " return x.mul(1.0) + y.mul(1.0); }\n",
+            "a.cx": "module a; pub struct Sq { pub v: i32; }\n",
+            "b.cx": "module b; pub struct Sq { pub v: i32; }\n",
+            "m.cx": "module m; import a; import b;\npub interface Mul<R> { fn mul(self: &Self, r: R): i32; }\n"
+                    "a::Sq impl Mul<f32>;\nb::Sq impl Mul<f32>;\n"
+                    "pub fn a::Sq.Mul<f32>.mul(self: &a::Sq, r: f32): i32 { return self.v; }\n"
+                    "pub fn b::Sq.Mul<f32>.mul(self: &b::Sq, r: f32): i32 { return self.v * 10; }\n"},
+            exit_code=32)
+
     def test_interface_is1_qualified_self_name(self):
         # IS1 A6 slice 3 (D722, debt :839): a qualified member reads `Self.Output` from its own
         # `type T.I<A>.Output` (old: E0100); elsewhere a Name only qualified defs give for two
