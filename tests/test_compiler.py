@@ -10889,6 +10889,8 @@ fn main(): i32 {
             self.native("module sized; fn shift(x:u8,n:u64):u8{return x<<n;} fn main():i32{return shift(3,2) as i32;}",12,mode=mode)
             self.native("module sized; fn f(x:isize):isize{return -x;} fn main(){let x=f(-9223372036854775808);}",panic="P0001",mode=mode)
 
+    C_INTEROP_IN_LANGUAGE = {"c_union_access_in_unsafe", "c_union_member_access_requires_unsafe"}
+
     def test_c_interop_contract_and_unsupported_cases(self):
         capabilities=json.loads(self.invoke("capabilities","--format","json").stdout)
         self.assertEqual(capabilities["language_version"],"0.2-draft")
@@ -10901,6 +10903,18 @@ fn main(): i32 {
                 for name,content in case["files"].items():
                     path=folder/name; path.parent.mkdir(parents=True,exist_ok=True)
                     path.write_text(adapt_legacy_source(content) if name.endswith((".crn",".cx")) else content,encoding="utf-8")
+                if case["id"] in self.C_INTEROP_IN_LANGUAGE:
+                    # H3.1b3 (D704): pure-Crux C-union cases (no C file, no extern C) run against
+                    # their expected outcome now; mixed-language support stays unadvertised.
+                    (name,_),=case["files"].items()
+                    expected=case["expected"]
+                    if expected["status"]=="run_success":
+                        self.native(adapt_legacy_source(case["files"][name]),expected["exit_code"])
+                    else:
+                        data=self.reject(adapt_legacy_source(case["files"][name]),expected["diagnostic_code"])
+                        self.assertEqual(data["diagnostics"][0]["code"],expected["diagnostic_code"],data)
+                    results.append({"id":case["id"],"minimum_checkpoint":case["minimum_checkpoint"],"status":"passed","reason":"pure Crux (c union, H3.1b3)"})
+                    continue
                 if case["kind"]=="header_binding":
                     result=self.invoke("bind-c","--header",folder/case["binding_request"]["header"],"--module",case["binding_request"]["module"],"--format","json")
                     data=self.envelope(result)
