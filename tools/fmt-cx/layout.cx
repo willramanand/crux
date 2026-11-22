@@ -422,7 +422,14 @@ fn generic_params(src: Slice<u8>, p: &mut Layout) {
     mark_here(p, angle_open);
     take(src, p);
     while (p.failed == 0) {
-        let constant = eat(src, p, "const".bytes());
+        // D-C216: `<linear T>` prefix; `linear` followed by a word is the prefix, a lone
+        // `linear` is a parameter name (C++ parser.cpp generic parameter list).
+        var prefix = false;
+        if (at(src, p, "linear".bytes()) && lex::code(lex::next(src, p.tok.end).kind) == 0) {
+            take(src, p);
+            prefix = true;
+        }
+        let constant = prefix == false && eat(src, p, "const".bytes());
         identifier(src, p);
         if (constant) {
             need(src, p, ":".bytes());

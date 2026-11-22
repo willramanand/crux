@@ -255,6 +255,9 @@ fn main(): i32 {{
 LAYOUT_SNIPPETS = {
     "nested-generics": b"module m;\ntype A = Holder<Holder<i32>>;\ntype B = Result<Slice<u8>, Map<K, Holder<V>>>;\n",
     "split-ge": b"module m;\nconst a: Holder<Holder<i32>>= 1;\nvar g: Holder<i32>= 2;\n",
+    # D-C216: `<linear T>` prefix (a lone `linear` stays a parameter name).
+    "linear-params": (b"module m;\nstruct Box<linear T> { v: T; }\nfn f<linear T, U: A, linear V>(a: T) { }\n"
+                      b"fn g<linear>(a: linear) { }\n"),
     "const-args": b"module m;\ntype V = Vec<i32, -4>;\ntype W = Vec<char, 'x'>;\n",
     "shapes": (b"module m;\n@target::os(\"windows\") import a::b as c;\n"
                b"pub struct S<T: A + B, const N: usize> { pub a: &mut T?; b: own u8[N * 2][3]; }\n"
