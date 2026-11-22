@@ -118,10 +118,11 @@ class Backend {
     // of copy_nonoverlapping, view length beyond isize::MAX bytes.
     void offset_checked(const Value& base, IrType element, const Value& count,
                         const std::string& op, Span span);
-    void disjoint(const Value& source, const Value& dest, const Value& bytes, Span span);
-    void slice_length(const Value& length, IrType element, Span span);
-    // H2.6 (D688): `memory::copy*` / `set_bytes` byte count beyond isize::MAX (address overflow).
-    void count_checked(const Value& count, IrType element, Span span);
+    void disjoint(const Value& origin, const Value& dest, const Value& bytes, Span span);
+    // `count` elements of `element` span more than isize::MAX bytes -> trap `category`: a view
+    // length (H2.4b, D587: "P0008.slice") or a copy / fill count (H2.6, D688: "P0008.overflow").
+    void byte_span_checked(const Value& count, IrType element, const std::string& category,
+                           Span span);
     // Set while lowering a `&raw` operand: no access, so `*p` there is not alignment-checked.
     // Every value sub-expression (expression() / into()) clears it for its own extent.
     bool raw_place = false;

@@ -148,38 +148,29 @@ void Backend::offset_checked(const Value& base, IrType element, const Value& cou
 }
 // H2.4b (A13): `copy_nonoverlapping` regions `[src, src + bytes)` and `[dst, dst + bytes)`
 // overlap when `|dst - src| < bytes` (both wrapped differences tested, no select).
-void Backend::disjoint(const Value& source, const Value& dest, const Value& bytes, Span span) {
+void Backend::disjoint(const Value& origin, const Value& dest, const Value& bytes, Span span) {
     if (!options.unsafe_checks) {
         return;
     }
     const auto i64 = types.i64();
-    const auto from = fn.cast(CastOp::PtrToAddr, source, i64);
+    const auto from = fn.cast(CastOp::PtrToAddr, origin, i64);
     const auto to = fn.cast(CastOp::PtrToAddr, dest, i64);
     const auto ahead = fn.icmp(Pred::Ult, fn.binary(BinOp::Sub, to, from), bytes);
     const auto behind = fn.icmp(Pred::Ult, fn.binary(BinOp::Sub, from, to), bytes);
     guard(fn.binary(BinOp::Or, ahead, behind), "P0008.overlap", span);
 }
-// H2.4b (A24, D587): a view of `len` elements spans at most isize::MAX bytes.
-void Backend::slice_length(const Value& length, IrType element, Span span) {
+// H2.4b (A24, D587): a view of `len` elements spans at most isize::MAX bytes. H2.6 (D688): so do
+// `count` elements of a copy / fill; a larger count would wrap `count * size` to a small byte
+// count (and defeat the overlap check).
+void Backend::byte_span_checked(const Value& count, IrType element, const std::string& category,
+                                Span span) {
     const auto size = types.alloc_size(element);
     if (!options.unsafe_checks || size == 0) {
         return;
     }
     const auto i64 = types.i64();
     const auto limit = std::numeric_limits<int64_t>::max() / static_cast<int64_t>(size);
-    guard(fn.icmp(Pred::Ugt, length, fn.integer(i64, std::to_string(limit))), "P0008.slice", span);
-}
-// H2.6 (D688): `count` elements of a copy / fill span at most isize::MAX bytes; a larger count
-// would wrap `count * size` to a small byte count (and defeat the overlap check).
-void Backend::count_checked(const Value& count, IrType element, Span span) {
-    const auto size = types.alloc_size(element);
-    if (!options.unsafe_checks || size == 0) {
-        return;
-    }
-    const auto i64 = types.i64();
-    const auto limit = std::numeric_limits<int64_t>::max() / static_cast<int64_t>(size);
-    guard(fn.icmp(Pred::Ugt, count, fn.integer(i64, std::to_string(limit))), "P0008.overflow",
-          span);
+    guard(fn.icmp(Pred::Ugt, count, fn.integer(i64, std::to_string(limit))), category, span);
 }
 void Backend::copy(const Addr& dest, const Addr& from) {
     fn.memcpy(dest, from);

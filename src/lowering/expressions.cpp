@@ -830,7 +830,7 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         const auto& element = *e.args[first]->type.element;
         nonzero(data, e.span);
         aligned(data, element, e.span);
-        slice_length(length, ir(element), e.span);
+        byte_span_checked(length, ir(element), "P0008.slice", e.span);
         auto view = fn.insert(fn.poison(ir(e.type)), data, 0);
         return fn.insert(view, length, 1);
     }
@@ -876,7 +876,8 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         if (!fill) {
             aligned(second, pointee, e.span);
         }
-        count_checked(count, element, e.span); // H2.6 (D688): before the overlap test
+        // H2.6 (D688): before the overlap test
+        byte_span_checked(count, element, "P0008.overflow", e.span);
         if (op == "copy_nonoverlapping") {
             disjoint(base, second, bytes, e.span); // H2.4b (A13)
         }
