@@ -2,6 +2,9 @@
 // (size / align / range, one line each) with the manual section that explains them. Sizes are the
 // 64-bit layouts every target uses today (manual ch. 3 "Scalar types").
 #include "server.hpp"
+#include "text_scan.hpp"
+
+#include <algorithm>
 
 namespace crux::lsp {
 namespace {
@@ -328,45 +331,48 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
             line = line == std::string::npos ? 0 : line + 1;
             // D-C109: the comments above the line holding the block, also when the block is an
             // expression (`let v = unsafe {`); a `/* .. */` comment ending the line above counts.
+            // c-debt-batch5: comments come from the lexer-order scan (text_scan.hpp), so a `/*`
+            // inside a block comment, a line comment or a text (`see src/*.c */`) opens nothing.
+            const auto scan = scan_text(text);
             bool safety = false;
             while (!safety && line > 0) {
-                const size_t end = line - 1; // the '\n' ending the line above
-                size_t start = end == 0 ? 0 : text.rfind('\n', end - 1);
-                start = start == std::string::npos || end == 0 ? 0 : start + 1;
-                const auto first = text.find_first_not_of(" \t\r", start);
-                if (first == std::string::npos || first >= end) {
+                // The last byte before the '\n' ending the line above, past trailing blanks.
+                auto last = line - 1;
+                while (last > 0 && (text[last - 1] == ' ' || text[last - 1] == '\t' ||
+                                    text[last - 1] == '\r')) {
+                    --last;
+                }
+                const auto after = std::partition_point(
+                    scan.tokens.begin(), scan.tokens.end(),
+                    [&](const ScanToken& token) { return token.span.start < last; });
+                if (last == 0 || after == scan.tokens.begin()) {
                     break;
                 }
-                if (text.compare(first, 2, "//") != 0) {
-                    const auto last = text.find_last_not_of(" \t\r", end - 1);
-                    const auto open = last != std::string::npos && last > first &&
-                                              text.compare(last - 1, 2, "*/") == 0
-                                          ? text.rfind("/*", last - 1)
-                                          : std::string::npos;
-                    if (open == std::string::npos || open + 2 > last - 1) {
-                        break;
-                    }
-                    size_t from = open == 0 ? 0 : text.rfind('\n', open - 1);
-                    from = from == std::string::npos ? 0 : from + 1;
-                    if (text.find_first_not_of(" \t", from) != open) {
-                        break; // code before the comment on its first line
-                    }
-                    safety =
-                        text.substr(open, last + 1 - open).find("SAFETY:") != std::string::npos;
-                    line = from;
-                    continue;
+                const auto& comment = *(after - 1);
+                if (comment.kind == ScanToken::String || !comment.closed ||
+                    comment.span.end < last || comment.span.end > line - 1) {
+                    break; // the line above ends in code, a text or a blank line
+                }
+                size_t from =
+                    comment.span.start == 0 ? 0 : text.rfind('\n', comment.span.start - 1);
+                from = from == std::string::npos ? 0 : from + 1;
+                if (text.find_first_not_of(" \t", from) != comment.span.start) {
+                    break; // code before the comment on its first line
                 }
                 // D-C103: doc comments (`///`, `//!`) never count as the SAFETY comment; `////`
                 // is a plain comment (docs.cpp rule), so it still can be one.
-                const bool doc_line =
-                    first + 2 < end &&
-                    (text[first + 2] == '!' ||
-                     (text[first + 2] == '/' && (first + 3 >= end || text[first + 3] != '/')));
+                const auto first = comment.span.start;
+                const bool doc_line = comment.kind == ScanToken::LineComment &&
+                                      first + 2 < comment.span.end &&
+                                      (text[first + 2] == '!' ||
+                                       (text[first + 2] == '/' &&
+                                        (first + 3 >= comment.span.end || text[first + 3] != '/')));
                 if (doc_line) {
                     break;
                 }
-                safety = text.substr(first, end - first).find("SAFETY:") != std::string::npos;
-                line = start;
+                safety = text.substr(first, comment.span.end - first).find("SAFETY:") !=
+                         std::string::npos;
+                line = from;
             }
             return answer("unsafe { }",
                           std::string("Block: the caller vouches for the contracts of the unsafe "

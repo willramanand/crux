@@ -5091,6 +5091,10 @@ class LspTests(unittest.TestCase):
               '    /* SAFETY: block\n       comment. */\n    unsafe {\n    }\n'
               '    // SAFETY: line above the let.\n    let v = unsafe { a };\n'
               '    let w = unsafe { a };\n'
+              # c-debt-batch5 (batch4 review nit): a `/*` inside the comment is no opener (old:
+              # rfind took `src/*.c` -> "No SAFETY"), and a text ending in `*/` is no comment.
+              '    /* SAFETY: p is valid,\n       see src/*.c */\n    unsafe {\n    }\n'
+              '    let s = "/* SAFETY: */";\n    unsafe {\n    }\n'
               '    return v + w;\n}\n')
         main=self.write('main.cx',text)
         client=self.client()
@@ -5100,6 +5104,8 @@ class LspTests(unittest.TestCase):
         self.assertIn('Its `// SAFETY:` comment says why they hold.',hover('unsafe {',inside=0))
         self.assertIn('Its `// SAFETY:` comment says why they hold.',hover('unsafe {',occurrence=1,inside=0))
         self.assertIn('No `// SAFETY:` comment above it',hover('unsafe {',occurrence=2,inside=0))
+        self.assertIn('Its `// SAFETY:` comment says why they hold.',hover('unsafe {',occurrence=3,inside=0))
+        self.assertIn('No `// SAFETY:` comment above it',hover('unsafe {',occurrence=4,inside=0))
         self.assertEqual(client.stop(),0)
 
     def test_unsafe_block_safety_hint_and_from_utf8_unchecked_hover(self):
