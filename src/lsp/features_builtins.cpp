@@ -276,6 +276,57 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
             return answer(std::string(op->code), op->doc, op->chapter);
         }
     }
+    // c-unsafe-ed (H2.5, D687): the builtin `StringView.from_utf8_unchecked` (any alias of
+    // StringView before the `.`; a user method of that name resolves first, never here).
+    if (const auto* dot = previous(at); at->text == "from_utf8_unchecked" && dot &&
+                                        dot->text == "." && dot != &tokens.front() &&
+                                        (dot - 1)->kind == Token::Word) {
+        return answer("unsafe fn StringView.from_utf8_unchecked(bytes: Slice<u8>): StringView",
+                      "Views `bytes` as text without checking it. Contract: `bytes` is "
+                      "well-formed UTF-8. Needs `unsafe { }` (E0830); binding or returning the "
+                      "result is E0902 until views carry loans. `utf8::view` checks instead.",
+                      "14-unsafe-raw-memory.md#views-from-raw-parts");
+    }
+    if (at->text == "unsafe") {
+        // c-unsafe-ed: the block vs the fn form; a block says whether its `// SAFETY:` comment
+        // (manual ch. 14 convention) sits on the comment lines right above it.
+        const auto next = at + 1;
+        if (next != tokens.end() && next->kind == Token::Word && next->text == "fn") {
+            return answer("unsafe fn",
+                          "Declares a contract the compiler cannot check: every call sits inside "
+                          "an `unsafe { }` block (else E0830), where the caller vouches for it. "
+                          "State the contract in the doc comment.",
+                          unsafe_chapter);
+        }
+        if (next != tokens.end() && next->text == "{") {
+            const auto& text = analysis.source->text;
+            size_t line = text.rfind('\n', at->span.start == 0 ? 0 : at->span.start - 1);
+            line = line == std::string::npos ? 0 : line + 1;
+            bool own_line = text.find_first_not_of(" \t", line) == at->span.start;
+            bool safety = false;
+            while (own_line && !safety && line > 0) {
+                const size_t end = line - 1; // the '\n' ending the line above
+                size_t start = end == 0 ? 0 : text.rfind('\n', end - 1);
+                start = start == std::string::npos || end == 0 ? 0 : start + 1;
+                const auto first = text.find_first_not_of(" \t\r", start);
+                if (first == std::string::npos || first >= end ||
+                    text.compare(first, 2, "//") != 0) {
+                    break;
+                }
+                safety = text.substr(first, end - first).find("SAFETY:") != std::string::npos;
+                line = start;
+            }
+            return answer("unsafe { }",
+                          std::string("Block: the caller vouches for the contracts of the unsafe "
+                                      "operations inside (unsafe calls, `*p`, pointer methods, "
+                                      "`transmute`, `assume_init`, raw views); otherwise an "
+                                      "ordinary block. ") +
+                              (safety ? "Its `// SAFETY:` comment says why they hold."
+                                      : "No `// SAFETY:` comment above it: by convention one "
+                                        "says why the contracts hold."),
+                          unsafe_chapter);
+        }
+    }
     const auto* doc = builtin_doc(at->text);
     if (!doc) {
         return std::nullopt;

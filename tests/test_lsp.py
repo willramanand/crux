@@ -4629,8 +4629,9 @@ class LspTests(unittest.TestCase):
         self.assertIn('the pointee is read-only',hover('i32* =',inside=3))
         self.assertEqual(hover('*p =',inside=0),'')
         self.assertIn('does not return',hover('never',inside=0))
-        self.assertIn('Keyword: an `unsafe { }` block',hover('unsafe fn',inside=0))
-        self.assertIn('Keyword: an `unsafe { }` block',hover('unsafe {',inside=0))
+        # c-unsafe-ed: the fn and block forms hover their own text (was one keyword line).
+        self.assertIn('```crux\nunsafe fn\n```\n\nDeclares a contract',hover('unsafe fn',inside=0))
+        self.assertIn('```crux\nunsafe { }\n```\n\nBlock: the caller vouches',hover('unsafe {',inside=0))
         self.assertIn('the place\'s address as a raw pointer',hover('raw x',inside=0))
         self.assertEqual(client.stop(),0)
         # `&raw;` / `&raw as T` / `&raw else` borrow a name `raw`: no keyword hover (D595).
@@ -4949,6 +4950,45 @@ class LspTests(unittest.TestCase):
         tokens=client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(main)}})
         self.assertTrue(tokens and tokens.get('data'))
         self.assertEqual(client.stop(),0)
+
+    def test_unsafe_block_safety_hint_and_from_utf8_unchecked_hover(self):
+        # c-unsafe-ed (H2.5 ch. 14): an `unsafe { }` hover says whether a `// SAFETY:` comment
+        # sits right above it; `StringView.from_utf8_unchecked` (any alias) hovers its contract.
+        self.write('docs/manual/13-diagnostics.md','# stub\n')
+        text=('module main;\nimport std::string::StringView as Text;\n\n'
+              'fn main(): i32 {\n    var bytes: u8[2] = [72, 105];\n    let view = bytes.slice(0, 2);\n'
+              '    // SAFETY: "Hi" is ASCII.\n    // (two comment lines)\n'
+              '    unsafe {\n        let n = Text.from_utf8_unchecked(view).byte_len();\n'
+              '        if (n != 2) { return 1; }\n    }\n\n'
+              '    unsafe {\n    }\n    return 0;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        hover=lambda *args,**kw: (self.hover_at(client,main,text,*args,**kw) or {}).get('contents',{}).get('value','')
+        self.assertIn('Its `// SAFETY:` comment says why they hold.',hover('unsafe {',inside=0))
+        self.assertIn('No `// SAFETY:` comment above it',hover('unsafe {',occurrence=1,inside=0))
+        got=hover('from_utf8_unchecked')
+        self.assertIn('unsafe fn StringView.from_utf8_unchecked(bytes: Slice<u8>): StringView',got)
+        self.assertIn('Contract: `bytes` is well-formed UTF-8',got)
+        self.assertIn('14-unsafe-raw-memory.md#views-from-raw-parts',got)
+        self.assertEqual(client.stop(),0)
+
+    def test_unsafe_block_snippet_completion(self):
+        # c-unsafe-ed: a snippet client gets `unsafe { }` with its `// SAFETY:` comment line.
+        for snippets in (True,False):
+            client,path=self.completion_client(snippets=snippets)
+            items=self.complete(client,path,'    uns|')['items']
+            found=[i for i in items if i['label']=='unsafe { }']
+            self.assertIn('unsafe',[i['label'] for i in items])
+            if snippets:
+                self.assertEqual(len(found),1,items)
+                self.assertEqual(found[0]['insertTextFormat'],2)
+                self.assertTrue(found[0]['insertText'].startswith('// SAFETY: ${1:'),found[0])
+                self.assertIn('\nunsafe {\n\t$0\n}',found[0]['insertText'])
+            else:
+                self.assertEqual(found,[])
+            self.assertEqual(client.stop(),0)
 
     def test_inferred_literal_hover_nested_instance_args(self):
         # c-unsafe-ed (c-c5g-ed review nit): the inferred literal's hover comes from the

@@ -23,6 +23,7 @@ enum ItemKind : int {
     ModuleItem = 9,
     EnumItem = 13,
     KeywordItem = 14,
+    SnippetItem = 15,
     EnumMemberItem = 20,
     ConstantItem = 21,
     StructItem = 22,
@@ -465,6 +466,15 @@ class Collector {
         }
         for (const auto keyword : body_keywords) {
             add(entry(std::string(keyword), KeywordItem, Keywords));
+        }
+        if (snippets) {
+            // c-unsafe-ed (manual ch. 14 convention): the block with its `// SAFETY:` comment.
+            add({"unsafe { }",
+                 SnippetItem,
+                 Keywords,
+                 "unsafe block with a // SAFETY: comment",
+                 {},
+                 "// SAFETY: ${1:why the contracts hold}\nunsafe {\n\t$0\n}"});
         }
     }
     void locals(const std::vector<CompletionProbe::Local>& bindings) {
