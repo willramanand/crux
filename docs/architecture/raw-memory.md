@@ -804,4 +804,5 @@ defined neighbour.
   lane A edits checker.cpp; a noexcept wrapper would be flagged itself. No D-id (D689 still free).
 - Rest local: shadow renames (parser `depth` x3, checker `resolved`, lsp `params` / `pending` /
   `from`), parser `Self.Name` / `T.Name` branch merge, `std::move(first)`, lex_probe strtol +
-  catching main. All 108 C++ files tidy clean on the tip.
+  catching main. Rebase onto lane A's IS1 A3 brought one more: E0415 statement message string
+  concat -> `+=`. All C++ files tidy clean on the rebased tip.
