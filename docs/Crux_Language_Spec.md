@@ -103,7 +103,7 @@ fn main() {
 
 - `let` binds without reassignment; `var` permits reassignment and mutable borrowing of the bound owned value.
 - Initialized locals may omit `: Type`. Field, parameter, public constant, and function return types are explicit. Omitting a return type means `void`, never inferred non-void.
-- Expression bodies: a function or closure body may be `=> expression` instead of a block: `pub fn is_alive(self): bool => self.health > 0;`. It means exactly `{ return expression; }` (for a `void` result, `{ expression; }`), so `fails` functions follow the `return` rules of section 8 (`=> ok(value)`, `=> other_fallible_call()`). There is no implicit return from blocks: a block body leaves with a value only through `return`. The return type is still written; `=>` never infers it. The body expression extends as far as possible (a closure argument ends at the enclosing `,` or `)`); a body that needs statements, `defer` or several exits uses a block.
+- Expression bodies: a function or closure body may be `=> expression` instead of a block: `pub fn Player.is_alive(self: &Player): bool => self.health > 0;`. It means exactly `{ return expression; }` (for a `void` result, `{ expression; }`), so `fails` functions follow the `return` rules of section 8 (`=> ok(value)`, `=> other_fallible_call()`). There is no implicit return from blocks: a block body leaves with a value only through `return`. The return type is still written; `=>` never infers it. The body expression extends as far as possible (a closure argument ends at the enclosing `,` or `)`); a body that needs statements, `defer` or several exits uses a block.
 - Parameters are immutable bindings unless declared `var name: Type`. A parameter of type `&mut T` already grants mutation of its referent; its binding does not need `var` to exercise that capability.
 - An immutable binding containing `&mut T` may mutate the referent but may not reassign the binding. `let owner: own T` does not grant mutable borrowing of its owned object.
 - No shadowing within one lexical block. Nested shadowing is allowed but receives a lint when it obscures an existing resource or task handle.
@@ -171,7 +171,7 @@ Types are nominal except fundamental type constructors. `distinct EntityId: u64;
 Arithmetic rules:
 
 - Integer `+`, `-`, `*`, division, remainder, and negation trap on an unrepresentable result, zero divisor, or the signed minimum divided by `-1` case. Constant violations are compile errors.
-- Explicit wrapping and saturating library operations are available. Signed overflow is never silently undefined in safe code.
+- Wrapping arithmetic is spelled only with the wrapping operators below (D-C218: no second, library spelling); saturating and checked operations are library operations. Signed overflow is never silently undefined in safe code.
 - Wrapping operators `+%`, `-%`, `*%` (binary) and `-%x` (unary) compute the two's-complement result modulo 2^width and never trap. Their precedence equals `+`, `-`, `*` and unary `-`. Compound forms `+%=`, `-%=`, `*%=` exist. They apply to built-in integer types only and are not overloadable. Saturating arithmetic stays a library operation.
 - `i128`/`u128` (user 2026-11-18) follow every rule here (checked arithmetic, wrapping operators, shifts, casts, literals up to their range). Alignment and C ABI match the target's `__int128` (16-byte aligned on x86-64 and AArch64). Operations the target lacks natively (128-bit divide, remainder, overflow multiply, float conversion) call compiler-runtime helpers that every Crux toolchain ships; no program needs extra link flags.
 - Shift counts must be non-negative and less than bit width. Left shifts are fixed-width bit operations discarding outgoing bits; signed right shift is arithmetic. These are not unchecked multiply/divide substitutes.
@@ -439,7 +439,7 @@ fn load_profile(path: StringView): Profile fails LoadError {
 - `ok(value)` and `err(error)` are contextual result constructors. Existing noncopyable inputs require `move`.
 - `try expression` evaluates once. On success it yields the payload; on failure it returns that error result from the current function and runs ordinary scope cleanup.
 - The enclosing function must declare the same error type, or an error enum that declares a wrapping variant for it. Otherwise different error types require an explicit mapping, for example `.map_error(convert_error)`.
-- Wrapping variants (user 2026-11-18): inside an error enum, `name wraps E` declares a variant with one field `cause: E` (`match` binds it as `.io { cause }`). When `try` or `return other_fallible_call();` meets error type `E` in a function that `fails Outer`, and `Outer` declares exactly one variant wrapping `E`, the error is wrapped into that variant; the source error is kept intact. One step only: wrapping never chains (`A wraps B`, `B wraps C` does not let a `fails A` function `try` a `C`), no implicit conversion graph is searched, and nothing user-written runs. Two variants wrapping the same `E` in one enum is a compile error. `E` is matched by exact nominal type (after generic substitution); optionals, references and `Result` itself cannot be wrapped. Explicit `err(...)` construction never wraps implicitly. Error-return traces record the wrap site like any failing `try`. Tooling (`crux doc`, LSP hover) lists wrapped types under the enum and `@fails`.
+- Wrapping variants (user 2026-11-18): inside an error enum, `name wraps E` declares a variant with one field `cause: E` (`match` binds it as `.io { cause }`). When `try`, `return` or an `=>` body meets a `Result<_, E>` expression (any expression of that type, not only a direct call: D-C211) in a function that `fails Outer`, and `Outer` declares exactly one variant wrapping `E`, the error is wrapped into that variant; the source error is kept intact. A generic error enum may declare `inner wraps E` with `E` one of its type parameters only when that is its sole `wraps` variant; this is checked at the enum declaration, so no substitution can make two variants wrap the same type (D-C210). One step only: wrapping never chains (`A wraps B`, `B wraps C` does not let a `fails A` function `try` a `C`), no implicit conversion graph is searched, and nothing user-written runs. Two variants wrapping the same `E` in one enum is a compile error. `E` is matched by exact nominal type (after generic substitution); optionals, references and `Result` itself cannot be wrapped. Explicit `err(...)` construction never wraps implicitly. Error-return traces record the wrap site like any failing `try`. Tooling (`crux doc`, LSP hover) lists wrapped types under the enum and `@fails`.
 - `return other_fallible_call();` directly returns a compatible result without an extra `try`.
 - Results MUST be handled, propagated, returned, or explicitly discarded with `discard expression;`. Accidental unused results are errors. Explicit discard is linted in strict profiles, not universally forbidden.
 - `match` handles errors locally. There is no catch stack, implicit exception propagation, or hidden cross-function unwinding.
@@ -490,7 +490,9 @@ Cleanup uses one reverse-registration sequence for initialized locals and deferr
 
 Do not manually close a resource with `defer` when its owner already guarantees the same close. Use explicit `finish`, `flush`, or `commit` calls returning `fails` when successful completion matters, leaving destruction to release resources.
 
-`errdefer call_expression;` follows the `defer` rules but runs only when the block is left through an error exit: a failing `try`, or a `return` of an `err(...)` result. It shares the same reverse-registration sequence. It lets a factory undo earlier setup steps whose results are not yet owned fields.
+`errdefer call_expression;` follows the `defer` rules but runs only when the block is left through an error exit: a failing `try`, or a `return` of an `err(...)` result. It shares the same reverse-registration sequence. It lets a factory undo earlier setup steps whose results are not yet owned fields. Its receiver and arguments must be copyable values (C handles, integers, `Handle<T>`): no borrows and no owned transfers (D-C212); setup that is already owned uses `drop`.
+
+A deferred action (`defer` or `errdefer`) may not own a linear value unless the deferred call consumes it by value; an `errdefer` never owns one (D-C213).
 
 ### Linear types (must finish)
 
@@ -537,7 +539,7 @@ An array length is a compile-time integer constant expression of type `usize`: i
 
 - `Slice<T>`: shared view of contiguous `T` (pointer + length). Created from a shared borrow of an array or an existing view where `Slice<T>` is expected.
 - `SliceMut<T>`: exclusive mutable view of contiguous `T`. Created from `&mut` of a mutable array place or an existing `SliceMut<T>` where `SliceMut<T>` is expected. Follows exclusive-loan rules; a `SliceMut<T>` coerces to `Slice<T>` as a shared reborrow.
-- Compiler-known operations on arrays and views: `x[i]` (bounds checked), `x.len()`, and `x.slice(start, end)`. `slice` checks `start <= end <= len` at run time (panic: index out of bounds), returns a view of the same mutability as its operand (a shared view from shared access), and carries the operand's loan. No range syntax.
+- Compiler-known operations on arrays and views: `x[i]` (bounds checked), `x.len()`, and `x.slice(start, end)`. `slice` checks `start <= end <= len` at run time (panic: index out of bounds), returns a view of the same mutability as its operand (a shared view from shared access), and carries the operand's loan. Slicing `xs[a..b]`: L1, D632, D-C205 (the range form replaces the `slice` method at L1).
 - Both are compiler-known names available without import, like primitive types.
 
 ### Bytes to text and text-type imports
@@ -600,7 +602,7 @@ For an externally exposed public type implementing a public interface, required 
 
 If interfaces implemented by one type require the same method name with incompatible signatures, conformance is rejected; Crux does not choose an implementation by declaration order or add overload resolution. Use distinct methods/interfaces or adapter types. Implementing the same interface (with the same type arguments) twice is an error.
 
-Conformance is not inheritance of fields or method bodies. There are no interface default bodies or class inheritance.
+Conformance is not inheritance of fields or method bodies. Interface default method bodies: L7 (core-ergonomics.md D648, D-C224: two defaults for one method with no `fn T.m` -> E0416). There is no class inheritance.
 
 At a typed borrowing boundary, a reference to a verified conforming concrete type may form the corresponding interface reference. This is a compiler-defined borrow-preserving conversion, not implicit allocation or a user-defined conversion. Exclusive access cannot be created from a read-only reference. Interface references retain the original loan and obey the same no-escape restrictions as other references. An interface cannot bypass the returned-borrow dependency contracts or borrowed-field (`ref struct`) rules of section 6. Object-safety restrictions below still apply.
 
@@ -831,7 +833,10 @@ Closures are specified in section 11. Expression bodies (`=> expression`, sectio
 
 ### Built-in annotations
 
-The approved `@target::` mechanism (sections 13 and 16) becomes the only carrier for compiler directives.
+The approved `@target::` mechanism (sections 13 and 16) carries compiler directives. Keyword exceptions (user
+2026-11-22, D-C217 part 2): the modifier keywords `inline` / `noinline` (function optimization hints, this
+section), `reflect` (struct descriptors, this section) and `thread_local` (statics, section 12, reserved until R8)
+stay keywords. No other directive becomes a keyword; new directives use a built-in namespace.
 Fixed built-in namespaces: `target`, `build`, `link`, `codegen`, `layout`, `runtime`. Each name declares its
 attachment targets and typed compile-time arguments. Order within a stack never matters. Unknown name or wrong
 attachment -> E0801, bad argument -> E0802, repeated or conflicting directive -> E0803. Every other namespace stays

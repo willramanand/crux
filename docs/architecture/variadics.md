@@ -26,10 +26,11 @@ Design for functions taking a variable number of arguments. Models: C# 13 `param
 1. **Homogeneous `params` (D615):** `fn max(params values: Slice<i32>): i32`. Only the last parameter; at most one
    per function; type must be `Slice<T>` (read-only view). Call `max(3, 9, 4)`: compiler builds a stack array
    `i32[3]` in the caller frame, passes its view. No allocation, no hidden heap (spec §10 allocation visible).
-2. **Explicit slice (D616):** `max(values)` with a `Slice<i32>` / `T[N]` argument passes it through (C# + Rust
-   `&[..]` habit). Rule: exactly one argument whose type is the slice (or array of T) -> pass-through; else every
-   argument is an element. Ambiguity when `T` itself is a slice type -> pass-through wins, element form needs
-   `[x]` (C# rule).
+2. **Explicit slice (D616, restricted by D-C208):** `max(values)` with a `Slice<i32>` argument, or `max(&arr)` with
+   an array written `&arr`, passes it through (C# + Rust `&[..]` habit). Rule: exactly one argument already of type
+   `Slice<T>` or written `&arr` -> pass-through; else every argument is an element. A bare `T[N]` argument
+   (`max(arr)`) is an error with the fix "write `&arr`" (spec §4: a borrow is written, never implicit). Ambiguity
+   when `T` itself is a slice type -> pass-through wins, element form needs `[x]` (C# rule).
 3. **Zero args (D617):** empty slice, no array emitted.
 4. **No `SliceMut` params (D618):** the caller's temporary array is invisible; mutation would be lost. Mutable
    in-place APIs take an explicit `SliceMut<T>`.
@@ -39,7 +40,11 @@ Design for functions taking a variable number of arguments. Models: C# 13 `param
    destructor types: temp array elements destroyed after the call in reverse order, ordinary §9 rules). Borrow
    checker sees an array literal + call (no new rules).
 6. **Overloading:** Crux has no overloading -> no C# "expanded vs normal form" tie-break rules needed (D620).
-7. **Named-argument interplay:** none in v0 (no named args); revisit if they land.
+7. **Defaults + named arguments (D-C208, D-C200):** Crux has neither: L6 is cut (user 2026-11-22,
+   core-ergonomics.md §6); optional inputs use an options struct with field defaults + the contextual initializer
+   (`fn log(options: LogOptions, params bytes: Slice<u8>)`, `log({ level: 7 }, 8, 9)`). So no default-before-`params`
+   ambiguity and no named `params` argument exist; D-C208's pass-through rule (item 2) is the remaining restriction.
+   D-C209 is moot.
 8. **Heterogeneous (D621):** no `params object[]` / `any`. Formatting = interpolation handlers (string-format.md).
    Typed packs (`fn log<..Ts: Format>(params args: Ts)`-style) deferred to generics (spec §11) and only if a real
    use beyond formatting appears; design then, not now.
@@ -68,6 +73,8 @@ help + hover; spec §4 (declarations) amendment line; manual chapter on function
 - Conformance cases: 0 / 1 / N elements, pass-through slice + array, slice-of-slice ambiguity, `params` not last,
   two `params`, `SliceMut` refused, `own T` elements moved + destroyed in order (destructor log), borrow error when an
   element borrows something the callee's other `&mut` param holds (E0202).
+- Negative case `neg_params_bare_array` (D-C208): `max(arr)` with `arr: i32[3]` -> error with fix "write `&arr`";
+  `max(&arr)` and `max(view)` (`view: Slice<i32>`) pass through.
 - IR: no allocator calls; stack array sized N; zero-arg call emits no alloca.
 - C interop (V1): amendment §8.2 checks (`printf` with c_int / f64 / pointer; f32 / bool / slice -> E0870); Win + Linux.
 - Fuzz: parser harness seeds with `params`.

@@ -441,13 +441,17 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   corpus. Check: void / value / `fails` (`=> ok(v)`, `=> call()`) tests, fmt idempotent, grammar check.
 - b3 [O] `wraps` (spec §8): parse in the enum loop :984; one-step wrap in `try` / `return call()`; E0304
   duplicate wrap; E0305 for chains and for optional / ref / Result targets; `match .io { cause }`; traces when H1
-  has them; examples updated; `crux-deep-2`. Check: rejection tests, run tests O0 / O2.
+  has them; examples updated; `crux-deep-2`. Check: rejection tests, run tests O0 / O2. Simplicity review: wrap
+  applies to any `Result<_, E>` expression at `return` / `=>` / `try`, not only calls (D-C211); generic `inner wraps
+  E` (E a parameter) only as the sole `wraps` variant, checked at the declaration (D-C210).
 - b4 [O] `drop T { }` + field defaults (D112): owned `self`; moved-out fields skipped, the rest dropped in reverse
   order; defaults = const exprs (constant folding), privacy per spec §9; interface text carries the defaults.
   Check: `trace_resources` tests for cleanup order, migration script run, G5 diff explained.
 - b5 [O] `errdefer` (D111) + `linear struct`: error-only cleanup entries in the one cleanup list. A linear value
   must be consumed on every success exit (E0208 names the consumers); aggregates with linear fields are linear,
   never copyable; `discard` rejected. Check: trace tests on both exit kinds, rejection tests, model cases.
+  Simplicity review: `errdefer` receiver / arguments copyable only (D-C212); a deferred action owns a linear value
+  only when its call consumes it by value, `errdefer` never (D-C213).
 - b6 [O] `ref struct` I (D113): marker; borrowed fields only there (E0204 :3011); storage limits (E0207);
   one-scope loans incl. field assignment; copyability; destructor runs before the loans end. Check: a rejection
   test per storage site; model cases.
@@ -496,6 +500,18 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 ## Verification
 - Per step: its named check + the exit gate per commit, G3 G4 on the tip. Fail-on-old shown in the commit body:
   a2 mutation, a4 scaling, a5 messages, a6 / a7 E0902 sites, b1 nits, c4 stale CGU.
+- Simplicity-review negative cases (simplicity-review.md §5; exact codes at build time):
+  - `neg_generic_wraps_not_sole` (D-C210, b3): `enum E<T> { inner wraps T, io wraps IoError }` -> error at the
+    declaration (not at a use site).
+  - `pos_wrap_any_result_expr` (D-C211, b3): `return r;` / `=> r` / `try r` with `r: Result<_, IoError>` local in a
+    `fails Outer` function wraps into `Outer.io`; a non-wrapping `Outer` keeps the mismatch error.
+  - `neg_errdefer_borrow_arg` / `neg_errdefer_owned_arg` (D-C212, b5): `errdefer undo(&x);` and
+    `errdefer free(move buf);` -> errors naming "copyable arguments only".
+  - `neg_defer_owns_linear` (D-C213, b5): a `defer` that takes linear `w` but whose call does not consume it by
+    value -> error; `defer close(move w);` with `fn close(w: W)` (non-fallible, by value) accepted; the same in
+    `errdefer` -> error.
+- Spec §5 negative case `neg_wrapping_library_op` (D-C218): no `wrapping_add` integer method exists (unknown
+  method, fix `+%`); saturating / checked library operations stay.
 - Engine: model differential unsound = 0 at every step from a2; recheck-instances (D115) green from c4.
 - Perf counters: a4 re-records `borrow_work` (<= old 10k cold). Every other step: perf-gate counters exact
   (gen_project uses none of the new syntax). c4 adds `instances` = 0 on gen 10k. G9 at c8 / d6: no D43 row

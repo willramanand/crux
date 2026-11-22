@@ -6,7 +6,9 @@ R4d (interfaces + closures exist) and before R5, so R5 std code is written with 
 
 ## 1. Range `for`, ranges, slicing (resolves r4-foundations.md D103 open question)
 - **Syntax (D627):** `for (x in expr) { }` - parens like C-style `for` / `while` (C# `foreach (var x in xs)` shape,
-  Crux keeps one `for` keyword). Index form `for (i, x in xs)` (Odin / Go): `i: usize`, no tuple needed.
+  Crux keeps one `for` keyword). Index + element: `for ((i, x) in xs.enumerate())` (`i: usize`); `enumerate` over
+  arrays / slices is a compiler fast path (same index loop, D631). No separate index form (D-C203, simplicity-review.md).
+  C-style `for` stays; a plain counting loop gets a lint with a quick fix to `for (i in 0..n)` (D-C219).
 - **Ranges (D628):** `a..b` half-open, `a..=b` inclusive (Rust). Value type `std::ops::Range<T>` /
   `RangeInclusive<T>` for integer T (two fields, copyable). `..b`, `a..` only in slicing. No C# `^1` from-end index
   (D629: one obvious way; `xs[xs.len() - 1]`, `xs.last()`).
@@ -16,22 +18,27 @@ R4d (interfaces + closures exist) and before R5, so R5 std code is written with 
 - **Protocol (D631):** compiler-known fast paths for ranges, arrays, slices, `StringView` (`.scalars()`, `.bytes()`)
   lower to an index loop (bounds check hoisted, filter (c)). Anything else implementing `std::iter::Iterator`
   (`next(self: &mut Self): Self.Item?`) lowers to `while let x = it.next() { }`. Fixed protocol, no macro.
+  `while let` becomes user syntax in L1, with the full pattern grammar like `if let` (D-C221).
 - **Slicing (D632):** `xs[a..b]`, `xs[..b]`, `xs[a..]`, `xs[..]` on arrays, slices, `StringView` (scalar-boundary
-  checked, spec §10) -> view borrowing the source; `xs.slice(a, b)` stays as the method form. `&mut xs[a..b]` ->
+  checked, spec §10) -> view borrowing the source; the one way: the `.slice(a, b)` method is dropped and its uses
+  migrate in L1, no compat (D-C205). `&mut xs[a..b]` ->
   `SliceMut`. Bounds-checked, panics `P0002`-class like indexing.
 - Rust: same ranges / `for in`; not taken: `into_iter` by-value magic (Crux: explicit `move` drain API in std).
 
 ## 2. Tuples, multiple returns, destructuring
 - **Tuple type (D633):** `(A, B, ...)`, 2+ elements (no 1-tuples, no `()` unit: `void` stays). Literal `(a, b)`,
-  access `t.0`. Optional element names (C#): `fn bounds(v: Slice<f32>): (min: f32, max: f32)` -> `r.min`; names are
-  documentation + access only, types match by position. Structural (spec §5 fundamental constructor rule).
+  access `t.0`. No element names (D-C202): a result that wants names is a struct. Structural (spec §5 fundamental
+  constructor rule). A tuple holding a borrow is a ref value by inference (closure precedent, spec §11) and takes the
+  `ref struct` storage limits (D-C207).
   Copyable when all elements are; layout = anonymous struct (implementation order, not C ABI: extern C refuses
   tuples, E-code with "use a `c struct`" fix).
 - **Multiple return (D634):** = returning a tuple; `fails` composes: `fn split(s): (StringView, StringView) fails E`.
 - **Destructuring (D635):** `let (a, b) = f();`, `let (_, b) = ...`, `let { x, y } = point;` (struct, field names;
   `{ x: px, y }` renames), nested. Moves / copies per element by ordinary rules; `let (a, ..) = t` ignores rest.
-  Same patterns in `match` arms and `for ((k, v) in pairs)`. Assignment destructuring `(a, b) = (b, a);` (swap,
-  D636; evaluates right side fully first).
+  Same patterns in `match` arms and `for ((k, v) in pairs)`. Struct patterns mirror initializers (D-C223):
+  `{ x, y }` with an expected type, `Point { x, y }` otherwise. No assignment destructuring (D-C204 drops D636): swap
+  is std `swap(&mut a, &mut b)` / `xs.swap(i, j)` (GE.1). `let _ = e;` is an error with the fix `discard e;`, and a
+  `_` / `..` pattern never drops a `Result` or a linear element (D-C206).
 - Go-style unnamed multi-return without tuples not taken (tuples cover it, one mechanism).
 
 ## 3. Test declarations + `assert`
@@ -62,26 +69,35 @@ R4d (interfaces + closures exist) and before R5, so R5 std code is written with 
   iteration (cleanup / `defer` of exited scopes runs, as for plain `break`). Unused / duplicate / shadowing labels
   -> errors. Labeled blocks with values (Rust `break 'a v`) not taken (D644).
 
-## 6. Default parameter values + named arguments
-- **Defaults (D645):** `fn draw(sprite: &Sprite, flip_x: bool = false, scale: f32 = 1.0)`; default = constant
-  expression (same rule as field defaults, spec §9 Construction, destruction, and defer: no calls, allocation, side effects); defaulted params
-  after required ones; not on `params` (variadics.md) or `extern C` functions.
-- **Named args (D646, C# syntax):** `draw(sprite, scale: 2.0)`; positional first, then named in any order; each
-  param once; arguments evaluate in **written** order (C# rule, filter (e)). Parameter names become public API
-  (`crux api` lists them; renaming = breaking change, flagged by the API diff).
-- Call-site sugar only: callee ABI unchanged, function pointers carry no defaults / names (D647).
+## 6. Optional inputs: options struct (L6 cut, D-C200)
+- **User 2026-11-22: L6 cut** (simplicity-review.md D-C200). Default parameter values (D645), named arguments
+  (D646) and their call-site rules (D647) are withdrawn. No `= value` on parameters, no `name: value` arguments.
+- **The one way:** an options struct with field defaults + the contextual initializer (spec §4 initializers, spec §9
+  field defaults):
+  `struct DrawOptions { flip_x: bool = false, scale: f32 = 1.0 }`,
+  `fn draw(sprite: &Sprite, options: DrawOptions)`, call `draw(&s, { scale: 2.0 })` / `draw(&s, {})`. Field
+  defaults are constant expressions (spec §9 rule: no calls, allocation, side effects).
+- Why: one mechanism instead of two (rule 11(f)); parameter names stay out of the public API (`crux api` manifest
+  needs no names, no schema bump); interfaces, fn pointers and closures need no default / name rules (D-C209 moot).
+- Cost (accepted): one type declaration per API with options; a single flag reads `draw(&s, { flip_x: true })`.
+  R5 `String.format(alloc?, ..)` -> `String.format(..)` + `String.format_in(alloc, ..)` (or an options struct).
 
 ## 7. Default method bodies in interfaces
 - **D648:** an interface method may have a body; an `impl` may omit it (uses the default) or define it. The default
   can call other interface methods (static dispatch on `Self`; `&Interface` vtables point at the default).
   No default associated types (spec §11 stays), no specialization.
+- **D-C224:** a type conforming to two interfaces that both supply a default for the same method `m`, with no
+  `fn T.m` of its own, -> E0416 (ambiguous default). An explicit `fn T.m` that satisfies several interfaces at once is
+  documented in the manual and shown in hover. Spec §11 conformance paragraph updated.
 
 ## 8. `match` refinements
 - **Guards (D649):** `.damage { amount } if amount > 10 => ...` (Rust). Guarded arms never count for
   exhaustiveness. Guard evaluates after bindings; may borrow bindings, not move them.
-- **Or-patterns + ranges (D650):** `.quit | .close => ...`; integer / `char` ranges `0..=9`, `'a'..='z'`
-  (inclusive only in patterns; half-open `a..b` refused in patterns, Rust 2021 rule). Same bindings in every
-  alternative of an or-pattern.
+- **Or-patterns + ranges (D650):** `.quit | .close => ...`; integer / `char` ranges `0..=9`, `'a'..='z'`, and
+  half-open `0..10` (D-C220: both range forms everywhere, Rust 1.80 rule).
+  Same bindings in every alternative of an or-pattern.
+- **`if let` / `while let` (D-C221):** take the full pattern grammar (spec grammar `if let` currently takes only an
+  identifier); amended with L8 for `if let`, L1 for `while let`.
 - **Slice patterns (D651):** `[]`, `[x]`, `[first, .., last]`, `[head, rest @ ..]` over arrays / slices; `rest`
   binds a sub-view. Lowers to length compare + index (filter (c)).
 
@@ -92,15 +108,35 @@ R4d (interfaces + closures exist) and before R5, so R5 std code is written with 
 
 ## Phase L steps (one builder step each, slices if > 1 h)
 L1 range `for` + ranges + slicing (1) · L2 tuples + destructuring + multi-return (2) · L3 `test` + `assert` + runner
-(3) · L4 `@embed` (4) · L5 labeled break / continue (5) · L6 defaults + named args (6) · L7 interface default bodies
+(3) · L4 `@embed` (4) · L5 labeled break / continue (5) · L6 cut (D-C200; options struct, no build work) · L7 interface default bodies
 (7) · L8 match guards / or / range / slice patterns (8). Each step: spec amendment lines (§4 / §5 / §7 / §11),
 parser + checker + lowering, formatter, tree-sitter + VS Code grammars, LSP (hover / completion / signature help /
 semantic tokens), manual chapter section, conformance cases.
 
 ## Verification plan
 - Per step: positive + negative conformance cases with exact diagnostics; IR checks for the zero-cost lowering
-  claims (range / slice `for` = index loop without iterator calls, tuple = aggregate, label = branch, defaults =
-  constants at call site, guards = branches); borrow tests (mutation inside `for`, destructuring moves, guard moves
-  refused); formatter idempotence + grammar corpus; LSP tests for new syntax.
+  claims (range / slice `for` = index loop without iterator calls, `enumerate` over arrays / slices = the same
+  index loop, tuple = aggregate, label = branch, guards = branches); borrow tests (mutation inside `for`,
+  destructuring moves, guard moves refused); formatter idempotence + grammar corpus; LSP tests for new syntax.
+- Simplicity-review negative cases (simplicity-review.md §5; builders assign exact codes, E0416 fixed):
+  - `neg_index_for_form` (D-C203, L1): `for (i, x in xs)` -> parse error with fix `for ((i, x) in xs.enumerate())`.
+  - `neg_slice_method` (D-C205, L1): `xs.slice(a, b)` -> unknown method, fix `xs[a..b]`.
+  - `neg_counting_c_for_lint` (D-C219, L1): `for (var i = 0; i < n; i += 1)` -> lint + quick fix `for (i in 0..n)`.
+  - `neg_tuple_element_names` (D-C202, L2): `fn f(): (min: f32, max: f32)` -> parse error, fix "use a struct".
+  - `neg_assign_destructure` (D-C204, L2): `(a, b) = (b, a);` -> error, fix `swap(&mut a, &mut b)`.
+  - `neg_let_underscore` (D-C206, L2): `let _ = f();` -> error, fix `discard f();`; `let (_, b) = r_pair;` where
+    `_` would drop a `Result` or a linear element -> error.
+  - `neg_ref_tuple_escape` (D-C207, L2): `(&x, 1)` stored in a struct field / returned past its loan -> `ref struct`
+    storage error.
+  - `neg_struct_pattern_no_type` (D-C223, L2): `let { x, y } = e;` with no expected struct type -> error, fix
+    `Point { x, y }`.
+  - `neg_two_defaults_same_method` (D-C224, L7): `struct T impl A, B` where `A` and `B` both default `m`, no
+    `fn T.m` -> E0416.
+  - `pos_half_open_range_pattern` (D-C220, L8): `0..10 =>` accepted; `neg_overlap_half_open` overlapping arms ->
+    unreachable-arm warning like `..=`.
+  - `neg_if_let_full_pattern` (D-C221, L8): `if let .damage { amount } = e` accepted; refutable binding misuse
+    keeps the `match` diagnostics.
+  - `neg_l6_default_param` / `neg_l6_named_arg` (D-C200): `fn f(x: i32 = 1)` and `f(x: 1)` -> parse errors with
+    fix "use an options struct with field defaults".
 - L3: runner restart-after-panic, filters, JSON schema, timeout; L4: package-escape refusals (`..`, symlink),
   cache invalidation on content edit (security review: untrusted path input at the build boundary).
