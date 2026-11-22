@@ -206,8 +206,8 @@ void each_expr(const Module& module, const std::function<void(const Expr&)>& vis
         }
     }
     for (const auto& assertion : module.static_asserts) {
-        if (assertion) {
-            exprs.push_back(assertion.get());
+        if (assertion.expr) {
+            exprs.push_back(assertion.expr.get());
         }
     }
     while (!exprs.empty() || !stmts.empty()) {

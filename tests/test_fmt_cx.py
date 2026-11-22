@@ -353,6 +353,11 @@ LAYOUT_SNIPPETS = {
                                 b"static_assert(memory::size_of<S>() == 8, \"S\");\n"
                                 b"static_assert(memory::offset_of<Q>(.s.b) == 4,   \"b\");\n"
                                 b"fn f() {\n    static_assert(memory::align_of<u64>()==8, \"a\"); let n = memory::offset_of<Q>( .s );\n}\n"),
+    # c-static-assert-ed4: annotated module static_assert (own line after the annotation).
+    "static-assert-annotated": (b"module m;\nimport std::memory;\n"
+                                b"@target::os(\"windows\") static_assert(memory::size_of<u64>() == 8, \"w\");\n"
+                                b"@target::os(\"linux\")\n@target::arch(\"x86_64\")   static_assert(true, \"l\");\n"
+                                b"fn f() {}\n"),
     "generic-impl-bound": (b"module m;\ninterface Show { fn show(self: &Self): i32; }\n"
                            b"struct Box<T> { v: T; }\nimpl Show for Box { fn show(self: &Self): i32 { return 1; } }\n"
                            b"fn f() { let b = Box<u8> { v: 1 }; let n = b.show(); }\n"),

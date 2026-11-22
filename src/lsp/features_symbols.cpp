@@ -99,7 +99,8 @@ Json Server::document_symbols(Document& document) const {
     }
     // c-static-assert-ed3: module-level `static_assert(cond, "message");` items, named by their
     // message (the condition is often long), kind Constant like a const item.
-    for (const auto& assertion : module.static_asserts) {
+    for (const auto& item : module.static_asserts) {
+        const auto& assertion = item.expr;
         if (!assertion) {
             continue;
         }

@@ -81,6 +81,8 @@ Syntax syntax(Source& source) {
     // D-C85: interfaces and impls too (an impl without methods has no function to carry them).
     annotation_ends(module.interfaces);
     annotation_ends(module.implementations);
+    // c-static-assert-ed4: an annotated static_assert item breaks after its annotation too.
+    annotation_ends(module.static_asserts);
     for (const auto& global : module.globals) {
         expression_ends(*global.initializer, result.statement_ends);
     }

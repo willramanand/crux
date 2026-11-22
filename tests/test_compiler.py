@@ -6716,6 +6716,9 @@ fn main():i32{
         data = self.reject(prelude + 'fn static_assert(a:bool,b:bool){} fn main(){}', "E0101")
         self.assertIn("reserved", data["diagnostics"][0]["message"])
         self.accept(prelude + 'fn main(){if(true){static_assert(2 > 1, "nested");}}')
+        # c-static-assert-ed4: `@target::..` gates a module assertion like any item (the
+        # annotation was dropped, so an inactive false assertion failed: E0835 on old).
+        self.accept(prelude + '@target::os("macos") static_assert(false, "mac only"); fn main(){}')
 
     def test_raw_views(self):
         # H2.2c (D573, D574, D660): unsafe `Slice.from_raw_parts` / `SliceMut.from_raw_parts_mut`

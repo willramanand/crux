@@ -1045,6 +1045,13 @@ struct Interface {
 };
 // `impl I for T { .. }`: the methods are ordinary `T.m` functions in Module::functions
 // (Function::implementation = index here), so method lookup finds them like inherent ones.
+// A module-level `static_assert(cond, "msg");` item: expr = the Call; span = annotations through
+// `;`. `@target::..` conditions gate it like any item (c-static-assert-ed4: were dropped).
+struct StaticAssertion {
+    E expr;
+    Span span;
+    std::vector<TargetPredicate> target_conditions = {};
+};
 struct Implementation {
     Type interface_type, target;
     Span span, interface_span, target_span;
@@ -1088,7 +1095,7 @@ struct Module {
     std::vector<Interface> interfaces;
     std::vector<Implementation> implementations;
     // H2.3a: module-level `static_assert(cond, "msg");` items, each a Call the checker folds.
-    std::vector<E> static_asserts;
+    std::vector<StaticAssertion> static_asserts;
     // Name -> position in `constants` / `aliases`, filled by the checker's declare pass so
     // lookups stay logarithmic on large (untrusted) modules. Boxed: Module moves stay noexcept.
     std::unique_ptr<std::map<std::string, size_t>> constant_index, alias_index;

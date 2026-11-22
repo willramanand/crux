@@ -6427,7 +6427,7 @@ class Checker {
         if (!focused) {
             for (auto& assertion : module.static_asserts) {
                 const Unwind restore(*this);
-                recover(s, [&] { static_assertion(assertion, true); });
+                recover(s, [&] { static_assertion(assertion.expr, true); });
             }
         }
     }

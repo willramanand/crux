@@ -1748,12 +1748,13 @@ class Parser {
                 if (at("static_assert")) {
                     // H2.3a (spec section 13): parsed as the call the block statement form is.
                     auto assertion = expr();
-                    need(";");
+                    const auto end = need(";").span.end;
                     if (assertion->kind != Expr::Call) {
                         s.fail("E0003", "expected static_assert(condition, \"message\");",
                                assertion->span);
                     }
-                    m.static_asserts.push_back(std::move(assertion));
+                    m.static_asserts.push_back(
+                        {std::move(assertion), {declaration_start, end}, std::move(conditions)});
                     continue;
                 }
                 Function f;

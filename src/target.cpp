@@ -129,6 +129,7 @@ void select_target(Source& source, Module& module, const TargetDescription& targ
     filter(module.constants);
     filter(module.globals);
     filter(module.aliases);
+    filter(module.static_asserts);
     struct Definition {
         Span span;
         bool conditional;

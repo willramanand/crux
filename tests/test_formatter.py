@@ -80,6 +80,15 @@ class FormatterTests(unittest.TestCase):
         self.assertIn(b'@target::os("linux")\nimpl I for S',formatted)
         self.assertIn(b'@target::os("linux")\nimpl J for S',formatted)
 
+    def test_target_annotations_break_on_static_assert(self):
+        # c-static-assert-ed4: an annotated module static_assert breaks after its annotation like
+        # a fn (was joined: the parser dropped the annotation).
+        source=('module targets;@target::os("linux") static_assert(true, "l");'
+                '@target::os("windows")\n@target::arch("x86_64") static_assert(true, "w");')
+        formatted=self.stable(source)
+        self.assertIn(b'@target::os("linux")\nstatic_assert(true, "l");',formatted)
+        self.assertIn(b'@target::os("windows")\n@target::arch("x86_64")\nstatic_assert(true, "w");',formatted)
+
     def test_invalid_target_annotations_refuse_edits(self):
         for annotation in ('@target::os("guess")','@target::family("guess")','@target::unknown("linux")','@target::os(false)'):
             path=self.root/'invalid-target.cx';content=f'module test;{annotation} fn f(){{}}'.encode();path.write_bytes(content)
