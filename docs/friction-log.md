@@ -33,3 +33,29 @@ Entry format:
 - Proposal: decide one public spelling (parenthesized `(i32 fails A) fails B`, or document `Result<T, E>` as
   the canonical type name) and amend the spec.
 - Outcome:
+
+## 2026-11-21 S1 slice 1 (fmt-cx lexer) no way to read input
+- Hurt: a formatter needs its input file, but there is no file, stdin or args API (R6a) and no
+  stdout: a Crux program can only return an exit code.
+- Workaround: `tests/test_fmt_cx.py` generates one program per corpus file with the source bytes and the
+  expected C++ token triples as `u8[N]` / `u32[M]` array literals; result = exit code (10 + mismatch index).
+- Proposal: pull a minimal `std::io` (read all stdin to bytes, write bytes to stdout, args) ahead of the
+  rest of R6a; it unblocks every tool-shaped dogfood program (fmt, Rhift asset tools).
+- Outcome:
+
+## 2026-11-21 S1 slice 1 (fmt-cx lexer) no table of string views
+- Hurt: the operator table (`"<<=", ">>=", "::", ...`) cannot be data:
+  `let ops: StringView[2] = ["<<=", ">>="];` -> `E0901: arrays of borrowed elements are not implemented`
+  (also no `const` arrays of text). C++ uses `static const std::vector<std::string> pairs`.
+- Workaround: 30-way `||` chain of `starts(src, at, "<<=".bytes())` calls in `lex::operator`.
+- Proposal: allow arrays (and `const` arrays) of `StringView` / `Slice<T>` elements whose loans are all
+  static (literals): no borrow tracking needed for `'static` text; general borrowed elements later.
+- Outcome:
+
+## 2026-11-21 S1 slice 1 (fmt-cx lexer) cursor must be threaded by hand
+- Hurt: the natural lexer is `ref struct Lexer { src: Slice<u8>; at: usize; }` with
+  `fn Lexer.next(self: &mut Lexer): Token`; `ref struct` (spec section 6) is not built yet.
+- Workaround: pure `lex::next(src, at): Token`; caller passes `t.end` back each call.
+- Proposal: land `ref struct` (spec already specifies it) before more S1 slices; every tool / parser
+  wants a borrowed cursor.
+- Outcome:

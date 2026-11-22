@@ -1,0 +1,140 @@
+# S1 `crux fmt` in Crux
+
+Lane C (tooling). ROADMAP `## S Self-hosting` S1: byte-identical output vs the C++ formatter on the
+whole corpus + fuzz differential; perf >= C++. Order block "Split 2" (3): skeleton on today's features,
+grown as each feature lands (dogfood), friction -> `docs/friction-log.md`.
+
+## Problem
+
+`crux fmt` lives in C++ (`src/formatter.cpp` 537 lines, `formatter_config.cpp`, `format_main.cpp`).
+S1 = first real Crux program of size: proves the language on a tool with exact, testable output, and
+feeds friction into R4-R6 before the compiler port (S2). The formatter cannot wait for generics /
+collections / owned text / file I/O; it must start now on what exists and grow with each feature.
+
+## C++ formatter architecture (what is ported)
+
+1. `syntax()`: `lex()` -> tokens + trivia (whitespace, line / block comments, BOM); `parse()` with a
+   `SyntaxLayout` sink: the parser records the *logical* token list (splits `>>` / `>=` closers of
+   nested generics) and a role per token byte (`Prefix Suffix AngleOpen AngleClose Block Members Enum
+   Match List Control Tight`) + type-path spans; AST walk -> `statement_ends` (match / annotation /
+   initializer ends that force a line break). Parse error -> no edit.
+2. `Formatter`: merges tokens + comments into `Item`s (text, span, role, kind, comment flags),
+   bracket matching (`closing[]`), then `render(begin, end, context, multi)` recursive over bracket
+   groups: `hard` roles always break; `List` groups break when `flat_width` does not fit `line_width`
+   (or per `wrapping` Preserve / Always); `space_between(prev, cur)` = role + text table; trailing
+   commas per `commas`; blank lines kept (max 1) from source gaps; comments kept byte-exact.
+3. `Writer`: output buffer, column, pending lines / space, indent (tabs / width), newline style
+   (D206 auto = first line end outside comments), size budget FMT0001.
+4. Safety net: reparse output; `signature()` (token kind:text + comment texts, trailing commas
+   ignored) must match the input's, and formatting the output must be a fixpoint; else E0902, source
+   unchanged.
+5. Config: `crux-fmt.toml` / `.crux-fmt.toml` lookup (`formatter_config.cpp`), CLI (`--check`,
+   `--stdin`, `--stdin-filepath`, `--config`, `--format json`) in `format_main.cpp`.
+
+Key fact: roles come from the full parser, so byte-identical output needs the *same role decisions*.
+A Crux heuristic role pass (bracket context only) would diverge on generics `<` vs less-than, prefix
+vs binary `&` / `-` / `*`, `(` of calls vs control. -> the Crux formatter carries a syntax-shape
+parser (recursive descent, no semantics, no AST beyond roles + statement ends). That parser is the
+seed of S2's parser (same grammar, grows an AST later), so the work is not throwaway.
+
+## Approach
+
+Port the algorithm, not the lines. Crux-idiomatic shape:
+
+- Data = flat arrays of small structs indexed by `usize` (token / item / role tables), spans into one
+  source `Slice<u8>`; no per-token owned text (C++ copies `std::string` per token). Cheaper than C++
+  and needs no owned text until the output buffer.
+- Stages as pure functions over views: `lex::next(src, at) -> Token`, `layout::parse(tokens) ->
+  roles`, `render(items, options, out)`. Interfaces for the two sinks that vary: output (`Sink`:
+  fixed buffer today, `String` / file after R5 / R6a) and diagnostics.
+- Ownership: the source is borrowed for the whole run; tables are owned (fixed capacity today,
+  `ArrayList` after R5); output owned `String` after R5.
+- Errors: `fails` results (`LexError`, `ParseError`, `FormatError` with C++ codes FMT0001 / E0902).
+
+## Features today vs needed (main @ a28ca404)
+
+| Need | Today | Lands | Workaround until then |
+| --- | --- | --- | --- |
+| byte views, structs, enums, match, `fails`, modules / imports | yes | - | - |
+| `b'x'` byte literals, `"..".bytes()` | yes | - | - |
+| interfaces on concrete types | c2 slice 1 | - | sinks as interfaces from slice 3 |
+| arrays of borrowed elements (`StringView[N]`) | E0901 | ? (friction row) | `||` chains of `starts()` |
+| `ref struct` (lexer cursor holding the view) | not built | R4 | pass `(src, at)` to free functions |
+| generics (`ArrayList<T>`, `Option<T>` helpers) | c3 running | R4c c3-c8 | fixed arrays sized by caller / harness |
+| closures (render callbacks) | no | R4d | explicit loops |
+| collections + owned text (`String`, `ArrayList`) | no | R5 | fixed-capacity tables, exit-code results |
+| files / args / stdin / stdout | no | R6a | harness embeds input as array literals, result = exit code |
+| process exit status beyond 0..255 (Linux) | n/a | - | exit 10 + token index, capped |
+
+## Steps (each slice < 1 h, only features on main; each grows when a feature lands)
+
+1. [x] slice 1 `s1-fmt-doc`: this doc; `tools/fmt-cx/lex.cx` token stream (kinds + spans, trivia
+   skipped, BOM); `tests/lex_probe.cpp` C++ dump; ctest `fmt-cx-lexer` (34 corpus files equal).
+2. slice 2: lexer completeness: trivia stream (kinds + spans, for comments / blank lines), `$"`
+   holes with nested literals (port `scan_interpolated` rules), char literal validation, error codes
+   E0006 / E0007 / E0100 as `fails LexError`; hex byte constants -> `b'x'`; negative tests (each C++
+   lex error -> same code). Corpus: + `tests/fixtures` / manual examples, + `runtime`.
+3. slice 3: `layout.cx` syntax-shape parser part 1: declarations (module / import / const / type /
+   struct / enum / fn signatures / annotations) -> role table + logical token split (`>>`); C++ side:
+   probe dumps `SyntaxLayout.roles` + logical tokens; compare.
+4. slice 4: layout part 2: statements + expressions (precedence, prefix / suffix, generics `<`,
+   match arms, statement ends); compare roles on whole corpus.
+5. slice 5: `Writer` + `render` with fixed output buffer; options default only; differential:
+   Crux output bytes == `crux fmt` output on corpus (output compared via exit code + checksum, or
+   via stdout once R6a lands).
+6. slice 6: options (indent, width, tabs, braces, wrapping, commas, newline auto D206), signature +
+   fixpoint safety net (E0902).
+7. after R5: switch tables to `ArrayList`, output to `String`; drop capacity limits (memory
+   `no-arbitrary-limits`).
+8. after R6a: real CLI `fmt-cx` exe (files, `--check`, `--stdin`, config lookup); harness reads
+   corpus files directly; fuzz differential (C++ `crux-fuzz-formatter` seeds -> both formatters,
+   bytes equal or both refuse).
+9. perf A/B vs C++ (`crux fmt` on corpus + generated 100k project, paired, host lease); then decide
+   swap-in (D-C43 below).
+
+Dogfood rule: when a feature lands on main (generics, closures, `ref struct`, collections, I/O), the
+next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
+
+## File map
+
+- `tools/fmt-cx/lex.cx` (module `lex`): tokens. Later `trivia`, `layout.cx`, `items.cx`, `render.cx`,
+  `writer.cx`, `options.cx`, `main.cx` (CLI after R6a). Crux project (not `src/`): built by `cruxc`.
+- `tests/lex_probe.cpp` (`crux-lex-probe`): C++ token dump; grows `--roles` (slice 3).
+- `tests/test_fmt_cx.py`: harness (`<cruxc> <probe> <workdir> [files]`), ctest `fmt-cx-lexer` (fast).
+
+## Verification plan
+
+- Per slice: C++ dump == Crux result on the corpus (`tests/formatter/*.cx`, `examples/*.cx`, std,
+  `tools/fmt-cx` itself; grow to every `.cx` in repo).
+- Formatter slices: byte-identical output vs C++ `crux fmt` on corpus, every option combo in
+  `tests/formatter`; safety-net cases (E0902) refuse the same inputs.
+- After R6a: fuzz differential (seeded mutations, both refuse or bytes equal); HX phase owns depth.
+- Perf: Release, paired, `scripts/host_lease.py`, CPU time; budget >= C++ (S1 line).
+
+## Bootstrap / build integration
+
+- Built by the in-tree `cruxc` (stage0 C++) at test time: harness copies `tools/fmt-cx/*.cx` beside
+  a generated `main.cx` per corpus file, `cruxc build`, runs it. No CMake build of Crux sources yet
+  (no stable exe until R6a I/O). After R6a: CMake `add_custom_command` builds `fmt-cx.exe` from
+  `tools/fmt-cx/main.cx` with `$<TARGET_FILE:cruxc>`; ctest runs it vs `crux fmt`.
+- `crux fmt` keeps the C++ path until slice 9 passes; swap = `crux fmt` execs / links the Crux one
+  (D-C43). C++ formatter stays as the differential oracle until S6.
+
+## Calls
+
+- D-C42 (slice 1): harness embeds source + expected C++ triples as array literals, result via exit
+  code (0 ok, 1 / 2 length mismatch, 10 + index first mismatch, capped 210); no file / stdin I/O until
+  R6a. Alternative (C++ host calling exported Crux) rejected: `export C` not built.
+- D-C43 (open, slice 9): swap-in policy for `crux fmt` once Crux output == C++ and perf >= C++:
+  default = `crux fmt` runs the Crux formatter, C++ kept as test oracle until S6.
+- D-C44 (slice 1): formatter keeps a syntax-shape parser (roles + statement ends) instead of a
+  bracket heuristic: byte-identical output needs the C++ parser's role decisions; it seeds S2.
+
+## Notes
+
+### slice 1 (`s1-fmt-doc`)
+- `lex::next(src, at)` is pure (no cursor struct: `ref struct` not built); caller feeds `t.end` back.
+  `.invalid` kind = where C++ reports a lex error (no codes yet, slice 2).
+- `$"` scanning skips holes by brace depth; nested text literals inside holes are not scanned
+  (corpus has none) -> slice 2. Raw literal close-quote rules match `scan_raw_text`.
+- Corpus: 34 files, 7.7k tokens, all equal (kind + start + end, End token included).
