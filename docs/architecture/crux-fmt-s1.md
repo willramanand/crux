@@ -172,7 +172,9 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
 - D-C85 (slice 5): annotation statement ends follow C++ exactly: C++ walks only imports /
   functions / structs / enums / consts / globals / aliases, so `@target` on an interface or on an
   impl without methods forces no break after `)` (impl methods inherit the impl's ends). Kept
-  bug-compatible; changing it = C++ formatter change first (user call).
+  bug-compatible; changing it = C++ formatter change first (user call). **User 2026-11-22: fix in
+  both** -> C++ `statement_ends` walk covers interfaces + method-less impls (`@target` / annotation
+  `)` forces a break), then Crux `layout.ends` + probe copy follow; regression test each side.
 - D-C86 (slice 5): probe `e <byte>` = a copy of the formatter's file-local `statement_ends` walk
   in `tests/lex_probe.cpp` (src/ stays untouched), dedup'd (methods repeat impl ends).
 - D-C47 (slice 2): differential corpus = every `.cx` in the repo (minus `.git`, `.claude`,
