@@ -235,7 +235,18 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      `I`. Unmet = E0102 (spec E0704 meaning, not indexed yet).
 461. D461 (c3 slice 2): `cruxc check` and the LSP accept a checked generic call; a build (`executable`) reports
      E0901 at each call until c4 lowers instances. Alt: E0901 everywhere (hides every slice 2 result from the
-     editor).
+     editor). Lifted by c4 slice 1 for free generic fns.
+462. D462 (c4 slice 1): the CGU key folds the whole source fingerprint (`unit_input`) of each provider unit
+     (the generic's unit + units of fns its instance bodies call), prefix `crux-cgu-3` (was already 2, so the
+     plan's bump lands at 3). Coarse per D116: any provider edit rebuilds its users. Alt: per-body hash (P2).
+463. D463 (c4 slice 1): every non-generic fn of a unit that declares a generic fn is `external hidden` at O0
+     (D116's "private items a generic body reaches"), decided from that unit alone so the provider's object
+     never depends on who uses it (key-safe). Alt: only fns reached by instances (needs the users in the key).
+464. D464 (c4 slice 1): polymorphic recursion = an expanding cycle (ECMA-335 II.9.2) over (fn, type
+     param) -> E0002 at the first instance of such a fn (14 s -> 0.04 s vs cloning to the 4096 type nesting
+     limit, which stays the backstop); instances over a type with cleanup -> E0901 until slice 2 (generic
+     bodies are checked with T opaque = no cleanup). Mangling: `$g` + 32 hex BLAKE3 of a length-prefixed
+     canonical arg text (`crux-instance-1`); no demangler exists yet (debt).
 559. D559 (c1): a type argument is a type, or an integer / char literal (optionally `-`) for a `const` parameter
      (`Mat<3, -4>`); a bare name (`Mat<R, C>`) parses as a type and the checker decides later whether it names a
      const parameter. Braced `{ expr }` const arguments wait for c6. Bounds are `+`-joined paths; no `where`.
@@ -668,3 +679,19 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   parameter uses, explicit args on qualified paths (`m::f<T>()`), indexed E04xx rows (manual, lane C) to swap
   in for the E0102s (D459, D460), then `T.Name` associated types (with c5) and the
   `CRUX_INTERNAL_RECHECK_INSTANCES` hook stub for c4.
+### c4 (branch `r4c-c4`; D462-D464)
+- Slice 1 done: free generic fns with type params, called from non-generic code, build + run O0 / O2.
+  Checker `generic_call` sets `Expr::instance_call` {generic, bound args} and, when concrete, the mangled
+  `link_name` (`instance_link_name`, checker.cpp). `codegen::place_instances` (src/codegen/instances.cpp,
+  called by `partition`) walks each CGU's bodies, clones + substitutes reached generics (worklist; nested
+  calls re-mangled; bound `crux_bound$` calls -> concrete `crux_fn_<mod>$<S>.<m>`), appends them to the
+  CGU (`Function::instance` -> `linkonce_odr hidden` + comdat / O2 `internal`), records `Cgu::providers`.
+  Lowering: per-unit `@.source.<i>` + constants once per unit in a CGU. Counter `instances`.
+- Tests: `test_generic_instances_lowered` (O0 + O2 exit 38, instances = 6, IR linkonce + comdat + `$g` hex,
+  polymorphic recursion E0002 < 10 s, cleanup-type E0901), `test_generic_instance_cache` (dep generic body
+  edit -> cgus (2, 0), exit 1 -> 2; RED with the fold removed: (1, 1), stale exit 1).
+- Slice 2 (next): instances over cleanup types (drop / move facts per instance), CRUX_INTERNAL_RECHECK_INSTANCES
+  (D115), `incremental_fuzz.py` generic edits 500 seq + Linux (G4) run, `expected.json` / perf_gate
+  `instances` counter (0 on gen 10k), demangler / ABI doc for `$g`, bound methods on enums / primitives,
+  debug-info DISubprogram names with type args. Then c3 slice 3 leftovers (generic methods, impl-method
+  params, LSP on param uses, `T.Name`) after lane B's c2 slice 4.
