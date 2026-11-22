@@ -611,6 +611,9 @@ class Collector {
                     }
                 }
                 break;
+            case Kind::Interface: // D733: `import std::ops::Add;`
+                add(entry(name, InterfaceItem, Items, "interface " + symbol.name));
+                break;
             }
         }
         for (const auto& [name, index] : root.imports) {
