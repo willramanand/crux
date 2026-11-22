@@ -381,6 +381,26 @@ defined neighbour.
      signatures cannot name it (E0102 "declared before use"), and a layout query written
      directly in a struct field or signature array length = E0901. Body array lengths fold
      the queries (`var b: u8[memory::size_of<S>()]`).
+672. D672 [L] Plain membership (spec section 15 rule 7, exact list): integers (incl. `usize` /
+     `isize`), `f32` / `f64`, sized arrays of Plain, structs (and generic instances) whose fields
+     are all Plain with no padding bytes and no destructor. `char` is NOT Plain (surrogate /
+     out-of-range bit patterns are invalid scalar values), alongside the spec's bool / enums /
+     pointers / references / owners / optionals / views; results and void not Plain either.
+673. D673 Interface publish: Plain is recomputed from the struct layout the module interface
+     already carries (fields, types, layout directives), so no separate interface bit; a
+     field change flips Plain exactly where it flips the layout hash.
+674. D674 A generic side in `bitcast` / `transmute` (`bitcast<U>(t)` with `t: T`) = E0831 "not
+     sized here": the size check needs concrete types; `zeroed` / `bytes_of` / `read_from` work
+     on `T: Plain` (lowered per instance). Per-instance bitcast checks = debt.
+675. D675 Byte ops are Expr::PointerMethod rewrites; bitcast / transmute lower through a scratch
+     slot of the source reread as the target with `align 1` (the target may need more
+     alignment); `zeroed` = memset of a slot; `read_from` checks `offset > len || len - offset
+     < size_of(T)` (P0006) then an `align 1` load. `bytes_of(&v)` / `bytes_of_mut` borrow their operand
+     like an anchored raw view (D574), so it cannot outlive `v` (E0204).
+676. D676 An unmet `T: Plain` bound and a user `impl Plain for X` are both E0832 (the spec's
+     non-Plain code), not E0414 / E0102 like other bounds: one code for "not Plain".
+677. D677 `T: Plain` implies copyable (every Plain type is): its values copy and it
+     satisfies a callee's `U: Copy` bound; `T: Plain + Copy` stays legal.
 
 ## Implementation notes
 ### H2.1a (branch `h2-1a-ptr`, D588-D592)
@@ -580,3 +600,22 @@ defined neighbour.
 - Left: offset_of per instance in generic bodies, layout queries in struct field /
   signature array lengths (needs lazy field resolution), Linux run of the twins, LSP / fmt-cx /
   tree-sitter for `static_assert` / `offset_of` paths (debt rows).
+### H2.3b (branch `h2-3b-plain`, D672-D677)
+- First commit (debt `H2.3a s2 review` bug): `Checker::late_names` = names of late (layout-
+  query) consts; `holds_layout_query` treats a Name of one as late, so a chain folds in module
+  order in `layout_constants()`. Test: chain of 3 + body array length in
+  `test_layout_queries_in_constants` (fails on old: E0100 'A'). Manual 04 stale line,
+  expressions.cpp shadow (`source` -> `pointee`).
+- Plain: free `plain_type(program, t)` (checker.cpp after `laid_out`): padding = struct
+  alloc size vs sum of field alloc sizes (all-Plain fields have no inner padding). Bound
+  `Plain` = `GenericParam::plain_bound` (resolve_bounds), checked in `check_instance_bounds`
+  (struct / enum instances), call bounds (`generic_call`) and counted in `make_instance`'s
+  `bounded`; `impl Plain` refused in the impl pass (D676).
+- Byte ops: `Checker::byte_operation` (memory_intrinsic dispatch), lowering
+  `Backend::byte_operation` (into() for aggregate targets, pointer_method for SSA); borrow:
+  borrowing.cpp raw-view branch treats `bytes_of[_mut]` as anchored. Test
+  `test_plain_byte_ops`: each op O0 + O2, A8 / A10 / A11 / A25, E0831 / E0830, generic
+  instance pass / fail, struct bound, impl Plain, escape E0204, Rhift H2-3 header parse.
+- `T: Plain` gives the parameter a traits object (copyable, D677); Copy-bound check accepts
+  a declared `plain_bound`.
+- Left: debt rows `h2-3b-plain` (cross-module late consts, generic bitcast, Linux, editors).

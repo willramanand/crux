@@ -674,7 +674,7 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
 - [ ] H2.3 [O] `size_of` / `align_of` / `offset_of`, `static_assert` (E0835), `Plain` (+ `T: Plain` bound D575),
       `bitcast` / `transmute` / `bytes_of` / `zeroed` / `read_from`, `Uninit<T>`. Slices: a layout queries (a1 done `h2-3a-layout`: size_of / align_of /
       static_assert; a2 done `h2-3a2-offset`: offset_of / E0834 / const + body array lengths + *p borrow soundness + one layout source, D667-D671), b Plain +
-      byte ops, c Uninit. Check: values = clang `sizeof` / `offsetof` twins on all 6 profiles (analysis) + Win /
+      byte ops (done `h2-3b-plain`: Plain inference + `T: Plain` + bitcast / transmute / bytes_of[_mut] / zeroed / read_from, E0831 / E0832, D672-D677), c Uninit. Check: values = clang `sizeof` / `offsetof` twins on all 6 profiles (analysis) + Win /
       Linux runs; E0831-E0834 tests
 - [ ] H2.4 [O] Unsafe checks (P0008): alignment, address overflow, overlap, zero address (+ D587); dev on, release
       opt-in. Slices: a flag + alignment + zero, b overflow + overlap + slice length. Check: each check fires O0 +
