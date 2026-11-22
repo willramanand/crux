@@ -433,6 +433,13 @@ defined neighbour.
      size)` or the address wraps (`addr + bytes < addr` xor `bytes < 0`). One `umul` + `> isize::MAX`
      compare folded into the constant divide. ZST pointee: no IR (never moves); slice length alike.
      Panic texts `address overflow` / `overlap` / `slice length` = table row names (D682).
+687. D687 R2 retype (H2.5): `StringView.from_utf8_unchecked(bytes)` is an ordinary unsafe
+     operation (list item 9), no longer std-only (D556): any unit where `StringView` names the
+     std type (import, any alias) calls it inside `unsafe { }`, else E0830. Shipped std keeps
+     the bare name without an import; elsewhere an unimported `StringView.` stays E0110.
+     Contract: `bytes` is well-formed UTF-8 (`// SAFETY:` comment by convention, manual ch. 14).
+     The result drops the slice's loan, so outside shipped std it is a transient view (D557):
+     E0902 on bind / return, allowed only as a call argument, `try` or `.byte_len()`.
 
 ## Implementation notes
 ### H2.1a (branch `h2-1a-ptr`, D588-D592)
@@ -708,3 +715,21 @@ defined neighbour.
   no `inbounds` / P0008, add has `inbounds` and P0008.overflow only with checks. Manual ch. 4
   text + `raw_overlap` (expect-panic), ch. 13 row.
 - Left: debt rows `h2-4b-checks` (Linux run, ZST no-IR test, count * size overflow in overlap).
+
+### H2.5 (branch `h2-5-unsafe-doc`, D687)
+- First commit (h2-4b nit): `count > isize::MAX / size` branch tested on sub / offset, element
+  size 1 and 4096 (`u64[512]`), and the from_raw_parts slice length for both sizes.
+- R2 retype (D687): `retype_primitive` (`src/checker.cpp`) matches `<alias>.from_utf8_unchecked`
+  where the alias is an import of `std::string::StringView` (`Unit::builtin_types`), or bare
+  `StringView` in shipped std; E0830 outside `unsafe { }` as before. No other R2-era special
+  case existed. `utf8.cx` keeps its unsafe block + SAFETY comment. Test
+  `test_unsafe_fn_rules`: aliased import runs (exit 2), outside unsafe E0830, no import E0110,
+  bind / return of the result E0902 (review fix: it was accepted and could dangle).
+- Manual: new `14-unsafe-raw-memory.md` (ch. 4 `## \`unsafe\` blocks` moved by script, modules
+  `structs::raw_*` -> `raw::raw_*`): unsafe blocks / fns, raw pointers, arithmetic + provenance,
+  reads / writes / copies, raw views + `from_utf8_unchecked`, layout + `static_assert`, Plain, Uninit,
+  unsafe checks (P0008 table), diagnostics summary -> ch. 13 code index. Ch. 4 keeps a link
+  section; ch. 13 E0830-E0836 / P0008 rows, ch. 2 flag link, LSP hover links
+  (`src/lsp/features_builtins.cpp`) and `src/diagnostic_index.inc` (regen) point at ch. 14.
+- Left: formatter / grammars = lane C (editors/ untouched); project manifest `unsafe_checks`
+  setting -> debt row retargeted HX.

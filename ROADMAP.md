@@ -692,8 +692,9 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
 - [x] H2.4 [O] Unsafe checks (P0008): alignment, address overflow, overlap, zero address (+ D587); dev on, release
       opt-in. Slices: a flag + alignment + zero ([x] `h2-4a-checks`: `--unsafe-checks`, P0008 alignment / zero address, cache key, A1 / A14, D681-D684), b overflow + overlap + slice length ([x] `h2-4b-checks`: address overflow on add / sub / offset, copy_nonoverlapping overlap, from_raw_parts null + slice length, A2 / A13 / A24, D685-D686). Check: each check fires O0 +
       O2; release IR has none; fail-on-old shown
-- [ ] H2.5 [S] R2 retype primitive moved onto general unsafe; formatter + grammars; manual chapter "Unsafe and raw
-      memory" (doc-tested). Check: manual-doctest + R2 utf8 tests green
+- [x] H2.5 [S] R2 retype primitive moved onto general unsafe; formatter + grammars; manual chapter "Unsafe and raw
+      memory" (doc-tested). Check: manual-doctest + R2 utf8 tests green (done `h2-5-unsafe-doc`, D687: retype +
+      ch. 14; formatter / grammars = lane C)
 - [ ] H2.6 [O] Phase end: security review (unsafe boundary) + reviewer high + gates
 - [ ] Rhift need H2-4: slice from raw parts (`unsafe Slice.from_raw(ptr, len)` / `SliceMut`, alignment + bounds obligations) (rhift-design.md §7) **G1 gate** — raw-memory.md D573 / D574 (anchor-scoped view), slice H2.2c, checks H2.4b
 - [ ] Rhift need H2-5: provenance of foreign pointers returned by `extern C` (mapped memory, proc addresses) (rhift-design.md §7) **G1 gate** — raw-memory.md D572 (foreign provenance, no expose needed); C-twin test in R6a M3 (D578)
