@@ -10057,7 +10057,8 @@ std::string interface_text(const Module& module) {
     }
     for (const auto& f : module.functions) {
         if (f.public_symbol) {
-            out << "fn " << f.name << '(';
+            // IS1 A6: a qualified member under its key (its link name changes with it).
+            out << "fn " << (f.conformance_qualifier ? qualified_member_name(f) : f.name) << '(';
             for (const auto& p : f.parameters) {
                 out << p.type.name << ',';
             }
@@ -10116,7 +10117,7 @@ const std::string& deep_interface_hash(const Program& program, size_t unit) {
         }
         const auto text = interface_text(program.units[at]->module);
         Hasher hasher;
-        hasher.update("crux-deep-4\n").update(std::to_string(text.size()) + '\n').update(text);
+        hasher.update("crux-deep-5\n").update(std::to_string(text.size()) + '\n').update(text);
         for (auto import : imports) {
             if (memo[import].empty()) {
                 // Unreachable: every import was pushed above this unit, so it is hashed first.

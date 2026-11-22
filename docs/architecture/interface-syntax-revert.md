@@ -143,7 +143,7 @@ Per-step checks above. Phase end: G1 G8 G2 G7 G3 + editors live check (Zed + VS 
 statements). first_diag_parity old vs new: differences allowed only in interface cases, listed in the commit.
 
 ## Format bump
-`crux-deep-3` -> `crux-deep-4` at A2 (interface text gains `conform` / assoc lines). No IR, cache-schema or JSON-schema
+`crux-deep-3` -> `crux-deep-4` at A2 (interface text gains `conform` / assoc lines); `crux-deep-5` at A6 slice 2 (pub qualified members print their `T.I<A>.m` key). No IR, cache-schema or JSON-schema
 change. syntax_adjustment_cases.json re-pinned at A2 / A4 / A5, reason in each commit.
 
 ## Security review

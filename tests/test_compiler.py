@@ -5114,6 +5114,30 @@ fn main():i32{
         self.native(text, exit_code=41)
         self.native(text, exit_code=41, mode="release")
 
+    def test_interface_is1_qualified_member_interface_hash(self):
+        # IS1 A6 slice 2: a pub member turning qualified changes its link name, so the public
+        # interface text (deep hash, crux-deep-5) must change too, or dependents keep linking
+        # the old `Sq.score` (old: same fingerprint).
+        api = ("module api;pub interface Score{fn score(self:&Self):i32;}"
+               "pub struct Sq impl Score{pub v:i32;}pub fn Sq.QUALscore(self:&Sq):i32{return self.v;}")
+        source = self.module_fixture({
+            "main.cx": "module main;import api;fn main():i32{let s=api::Sq{v:7};return s.score();}",
+            "api.cx": api.replace("QUAL", ""),
+        })
+        output = source.parent / ("qualified-hash.exe" if os.name == "nt" else "qualified-hash")
+        def build():
+            result = self.invoke("build", source, "-o", output, "--format", "json")
+            self.assertEqual(result.returncode, 0, self.envelope(result))
+            self.assertEqual(subprocess.run([str(output)]).returncode, 7)
+            for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json"):
+                data = json.loads(path.read_text())
+                if data["output"] == str(output):
+                    return next(m["public_interface_fingerprint"] for m in data["modules"] if m["name"] == "api")
+            self.fail("missing api interface")
+        plain = build()
+        (source.parent / "api.cx").write_text(api.replace("QUAL", "Score."))
+        self.assertNotEqual(build(), plain)
+
     def test_interface_is1_qualified_call_syntax(self):
         # IS1 A6 slice 2 (D720): `Vec3.Mul<f32>.mul(v, x)` calls the qualified member; the two
         # members of one interface link apart (is1-a6 review nit; native O0 + O2), and the
