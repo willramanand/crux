@@ -53,6 +53,21 @@ def fail(message: str) -> int:
     return 1
 
 
+BITFIELDS_SOURCE = """module bitfields;
+import std::memory;
+
+c struct Flags {
+    @layout::bits(3) low: u32;
+    @layout::bits(29) high: u32;
+}
+
+fn main(): i32 {
+    let flags = memory::bitcast<Flags>(0x12345678 as u32);
+    return 0;
+}
+"""
+
+
 def build(cruxc: str, source: Path, output: Path, cache: Path, *flags: str) -> None:
     result = subprocess.run([cruxc, "build", str(source), "-o", str(output), "--cache-root", str(cache), *flags],
                             capture_output=True, text=True, timeout=300)
@@ -165,9 +180,12 @@ def check_names(cruxc: str, llvm_bin: Path, work: Path) -> int:
     if "Optional<i32?>" in text:
         failures += fail("names: mixed Optional<i32?> name")
     # H3.3a: bitfield members are bitfields in the debug info (bit size + bit offset), not
-    # whole u32 members at a bit offset.
+    # whole u32 members at a bit offset. The source is written here, not committed: the Crux
+    # formatter's layout twin (tests/test_fmt_cx.py walks every .cx) has no `@` attributes yet.
+    bits_source = root / "bitfields.cx"
+    bits_source.write_text(BITFIELDS_SOURCE)
     bits_exe = root / f"bitfields{EXE}"
-    build(cruxc, HERE / "debugger" / "bitfields.cx", bits_exe, root / "cache", "--debug=full")
+    build(cruxc, bits_source, bits_exe, root / "cache", "--debug=full")
     bits_target = bits_exe.with_suffix(".pdb") if os.name == "nt" else bits_exe
     bits = subprocess.run([str(tool), *args, str(bits_target)], capture_output=True, text=True,
                           check=True).stdout

@@ -531,7 +531,8 @@ Each row: case — expected — test (step).
 ### H3.3a slice 2 (branch `h3-3a2-bits`)
 - First commit = slice 1 review BUG: debug info members carry `bit_size` + storage-unit offset
   (`LLVMDIBuilderCreateBitFieldMemberType`; DW_AT_bit_size / CodeView LF_BITFIELD);
-  `debug-info-names` checks `tests/debugger/bitfields.cx` in the PDB / DWARF.
+  `debug-info-names` checks a bitfield record (source written at test time: the Crux formatter
+  twin has no `@` attributes yet, debt row) in the PDB / DWARF.
 - Lowering: `IrTypes::set_bits` (types.cpp, next to set_packed) records each field's engine
   `{shape, byte_offset, bit_offset, width, signed}`; `FunctionBuilder::field` = `gep i8` to the
   byte, a bitfield `Addr` carries `bit_offset` / `bit_width` / `bit_signed`; `load` / `store`
