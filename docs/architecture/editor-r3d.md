@@ -301,6 +301,21 @@ D-C116 (c-debt-batch7): TextMate: the D-C115 continuation also stops before a li
      at the next line's end and accept a broken multi-comment hole. User review.
 
 ## Notes (filled per step)
+### c-debt-batch9 (branch `c-debt-batch9`, base `c-debt-batch8`)
+- Completion: builtin_types + `i128` / `u128` (type slots; test fails on old).
+- Hover: `StringView` type name (same receiver rule as the from_utf8_unchecked contract: import
+  alias of std.string.StringView or bare in shipped std); alias shows `type Text = ..`; import
+  path segment / `std::string::StringView` spelling still none. Fails on old.
+- Test-only: E0111 make-pub refused outside folders until the file opens, code action range
+  filter, E0100 20-candidate cap (none preferred), auto-import 50 cap, method call hierarchy
+  item + UTF-16 fromRanges after U+1F600, `+%` / `-%` / `*%` / `+%=` tokens / hover / completion.
+- Stale open rows ticked (done earlier): is1-c4 SAFETY one-line (batch6), is1-c4b stub owner +
+  TextMate hole (batch7), batch7 stub nits (batch8).
+- clang-tidy 0 findings on features_completion.cpp, features_builtins.cpp. No grammar edits.
+- Left (batch 10): c-lsp-interp nested scans (parser.cpp), IS1 C3 requirement references /
+  completion probe, VS Code `T.Name` heuristic rows (705 / 716 / 730), Plain / Uninit editor
+  coverage, static_assert / offset_of editor rows, auto-import type-slot / probe fallback /
+  `#` `@` labels, call hierarchy cap, `new mod::T` hover spelling.
 ### c-debt-batch8 (branch `c-debt-batch8`, base `c-debt-batch7`)
 - First commit (c-debt-batch7 nits, rows copied from main): E0412 statement stub needs the text
   before its target to end a line or an item (`;`, `}`, `*/`), not the target to start its line:
