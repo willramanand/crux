@@ -37,12 +37,12 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
 - Lane B (parallel, disjoint code): R3 editors (R3b -> R3c -> R3d, user 2026-11-20) -> H1 -> R1d -> R2 (M moved to lane C).
 - **Rebalance (user 2026-11-21: lane A overloaded).** Lane A keeps only the serial chain to HX1: R4a+ borrow engine ->
   [ ] R4a+ perf carry (D451, item under R4a+ sp8; user 2026-11-21: before c2) -> R4c generics c1-c8 -> R4d closures + dyn d1-d6 (plans: `r4-foundations.md` Steps; step 0 doc done) -> L1 range-for
-  + L7 interface default bodies -> R5.
+  + L7 interface default bodies + L2 tuples + L5 labeled break / continue (moved from lane B, user 2026-11-22) -> R5.
   Moved off lane A (no generics / borrow-engine dependency):
-  - Lane B after R2: (1) R4b steps without new borrow shapes: b1 nits (#10 private types, #12 flat chains, `::`),
-    b2 `=>` bodies, b3 `wraps`; L3 `test` decls, L4 `@embed` (security review), L6 default + named args. (2) After
+  - Lane B after R2: (1) R4b steps without new borrow shapes: b1 nits (#10 private types, #12 flat chains, `::`);
+    (b2 `=>` bodies, b3 `wraps` -> lane C, user 2026-11-22 exception to no-core rule: parser-heavy, rebase on A); L3 `test` decls, L4 `@embed` (security review), L6 default + named args. (2) After
     sp6j flip (dense engine deleted, so borrow changes land once): R4b b4 `drop` + field defaults, b5 `errdefer` +
-    `linear`, b6-b7 `ref struct`, b8; L2 tuples / destructuring, L5 labeled break / continue, L8 match guards /
+    `linear`, b6-b7 `ref struct`, b8; L8 match guards /
     patterns. (3) R6a runtime +
     C interop: C ABI M3, V1 C variadics, P0007 stack-overflow handler, error-return traces, C header import tool.
     Lane B rebases on lane A each step when it touches borrow / lowering (rule below).
@@ -64,7 +64,7 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
       c8 phase end gates prep (`gen_project.py --generics`).
     - R4d: A = d1 `&I` object safety + vtables, d3 borrowing closures, d4 move closures. B = d2 non-capturing
       closures + fn pointers (after d1), d5 dogfood paper code. C = editor / manual / conformance per step.
-    - L: A = L1 range-for + L7 default bodies (need R4c / R4d core). B = L2-L6, L8 (rule above). C = editor /
+    - L: A = L1 range-for + L7 default bodies (need R4c / R4d core) + L2, L5 after R4d. B = L3, L4, L6, L8 (rule above). C = editor /
       manual / conformance per L step.
     - R5 and later: planner splits each phase doc into A core / B adjacent / C tooling columns at step 0.
 - Lane C (user 2026-11-19, 3rd builder; tooling / docs only, never compiler core): T1 steps 2-5 -> M -> **D** docs consolidation (after C batch 20) -> bench /
@@ -772,7 +772,7 @@ Lane C (tooling):
 - [ ] Rhift need H3-2: GPU layout of `Simd` / `f16` / `bf16` fields (`@layout::gpu` rejects CPU / GPU layout mismatch) (rhift-design.md §7) **G1 gate** — answered D-C60 / D-C62: rows in H3.4b, tests when H7 lands `Simd` / `f16`
 - Rhift G1 gate needs (P, already planned): H3-1, H3-4 (rhift-design.md §7)
 
-## H4 Atomics + memory model + statics (after H3; before P2, R5, R8, G) — design: `docs/architecture/memory-model.md` (spec §12 gate), spec: amendment §7
+## H4 Atomics + memory model + statics (after H3; before P2, R8, G; R5 needs only H4.1 `InteriorMut<T>` for `Shared<T>` mutation, rest parallel to R5, user 2026-11-22) — design: `docs/architecture/memory-model.md` (spec §12 gate), spec: amendment §7
 
 - [ ] H4.0 [O] Memory-model gate doc (spec §12 Memory model gate): C11 / C++20 model via LLVM, orderings, mixed-size,
       C `_Atomic` interop, ISR / signal use, lock-free table per profile, litmus plan
@@ -817,7 +817,7 @@ Lane C (tooling):
       dependency attempt rejected
 - [ ] H6.6 [O] Phase end: security review (linker inputs) + reviewer high + gates
 
-## H7 SIMD + numeric hardware (after H6; before P2, R5) — design: `docs/architecture/simd.md`, spec: amendment §5
+## H7 SIMD + numeric hardware (after H6; before P2; parallel to R5, user 2026-11-22) — design: `docs/architecture/simd.md`, spec: amendment §5
 
 - [ ] H7.0 [O] Design doc: lane semantics, vector ABI per target (`__m128` passing, vectorcall), `std::arch`
       generator inputs (Intel intrinsics data, Arm ACLE data), conformance + perf plan
