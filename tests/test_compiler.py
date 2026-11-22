@@ -5203,6 +5203,13 @@ fn main():i32{
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(text, exit_code=15, mode=mode)
+        # Enum declared in one module, its impl in the interface's module.
+        self.import_program({
+            "main.cx": "module app; import col; import sc; fn main(): i32 { let c = col::Color.green; return sc::total(&c); }",
+            "col.cx": "module col; pub enum Color { red, green, }",
+            "sc.cx": "module sc; import col; pub interface Score { fn score(self: &Self): i32; }"
+                     " impl Score for col::Color { pub fn score(self: &col::Color): i32 { return match *self { .red => 3, .green => 9, }; } }"
+                     " pub fn total<T: Score>(x: &T): i32 { return x.score(); }"}, exit_code=9)
 
     def test_generic_instance_cache(self):
         # D116: an instance lives in the CGU that uses it, and that CGU's key folds the

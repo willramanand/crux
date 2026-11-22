@@ -42,6 +42,10 @@ size_t type_depth(const Type& t) {
 }
 template <class F> void walk_expr(const Expr& e, F& visit);
 template <class F> void walk_stmt(const Stmt& s, F& visit) {
+    // A visitor that also takes statements sees each one (declared types: `let x: T`).
+    if constexpr (requires { visit(s); }) {
+        visit(s);
+    }
     for (const E* e : {&s.expr, &s.condition, &s.place}) {
         if (*e) {
             walk_expr(**e, visit);
@@ -324,23 +328,40 @@ class Instantiator {
     // in the type's or the interface's module (coherence) and linked `crux_fn_<module>$<T>.<m>`.
     // The one whose receiver is this type is the method (D118: one name per receiver type).
     std::string impl_method(const Expr& e, const Type& type) const {
+        // Only a named leaf (enum / primitive) has impl methods: arrays, references and
+        // pointers fail at once instead of scanning every unit.
+        if (type.form != Type::Named) {
+            fail(current_unit, "E0901",
+                 "no method '" + e.text + "' of " + display_type(type) +
+                     " found for a bound call in a generic instance",
+                 e.span);
+        }
         const std::string& name = type.name;
         const auto dot = name.rfind('.');
-        const std::string suffix =
-            '$' + (dot == std::string::npos ? name : name.substr(dot + 1)) + '.' + e.text;
+        // The impl's link keeps the target as written: bare in the type's own module, qualified
+        // (`col.Color`) in the interface's module.
+        std::vector<std::string> suffixes{'$' + name + '.' + e.text};
+        if (dot != std::string::npos) {
+            suffixes.push_back('$' + name.substr(dot + 1) + '.' + e.text);
+        }
         std::string found;
         for (const auto& unit : program.units) {
-            const auto link = "crux_fn_" + unit->module.name + suffix;
-            const auto f = result.functions.find(link);
-            if (f == result.functions.end() || f->second->parameters.empty()) {
-                continue;
+            for (const auto& suffix : suffixes) {
+                const auto link = "crux_fn_" + unit->module.name + suffix;
+                const auto f = result.functions.find(link);
+                if (f == result.functions.end() || f->second->parameters.empty()) {
+                    continue;
+                }
+                Type receiver = f->second->parameters[0].type;
+                while (receiver.reference()) {
+                    receiver = *receiver.element;
+                }
+                if (receiver == type) {
+                    found = link;
+                    break;
+                }
             }
-            Type receiver = f->second->parameters[0].type;
-            while (receiver.reference()) {
-                receiver = *receiver.element;
-            }
-            if (receiver == type) {
-                found = link;
+            if (!found.empty()) {
                 break;
             }
         }
@@ -546,7 +567,21 @@ void place_instances(const Program& program, Partition& result) {
         for (const auto& p : f.parameters) {
             residue(p.type, f.span);
         }
-        auto visit = [&](const Expr& e) { residue(e.type, e.span); };
+        struct Visit {
+            const decltype(residue)& residue;
+            void operator()(const Expr& e) const {
+                residue(e.type, e.span);
+                if (e.kind == Expr::Cast) {
+                    residue(e.cast_type, e.span);
+                }
+            }
+            void operator()(const Stmt& st) const {
+                residue(st.type, st.span);
+                if (st.annotation) {
+                    residue(*st.annotation, st.span);
+                }
+            }
+        } visit{residue};
         if (f.body) {
             walk_stmt(*f.body, visit);
         }
