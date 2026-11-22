@@ -436,8 +436,9 @@ Design doc: `docs/architecture/r2-text.md` (steps 1-7, lane split, D534-D543).
       (done `c-raw-mem-ed2`, editor-r3d.md `### c-raw-mem-ed2`)
 - [x] Lane C raw memory editors slice 3: nits (one std::memory op table, Plain lookbehind), checker "why not
       Plain" detail in E0832 (D-C99) (done `c-raw-mem-ed3`, editor-r3d.md `### c-raw-mem-ed3`)
-- [ ] Lane C raw memory editors slice 4: block static_assert inner hover; generic dtors / `Self` in generic
-      bodies / alias static call in editors (D480, D482, D483) (editor-r3d.md `### c-raw-mem-ed3` Left)
+- [x] Lane C raw memory editors slice 4: block static_assert inner hover; generic dtors / `Self` in generic
+      bodies / alias static call in editors (D480, D482, D483, D-C100) (done `c-raw-mem-ed4`, editor-r3d.md
+      `### c-raw-mem-ed4`)
 - [ ] F0 text syntax (`docs/architecture/string-format.md` F0): `$"..."` / raw `"""` / `$"""` lexing (`$$` deferred, D626) +
       AST, const `+` + const interpolation folding (D601, D607), runtime holes = error until R5 (D600),
       formatter + grammars + LSP inside holes. Check: string-format.md verification (lexer tables, fold IR)

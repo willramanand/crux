@@ -241,6 +241,11 @@ D-C99 (c-raw-mem-ed3): "why not Plain" is checker-sourced and lives in the E0832
      (`... is not Plain: padding at offset 1 (3 bytes before field `b`)`), which every editor already
      shows on hover of the squiggle; the `Plain` bound hover stays the static rule (a bound has no
      concrete type to explain). One level deep: the failing field names its own reason. User review.
+D-C100 (c-raw-mem-ed4): `drop fn Holder(..)` nests under its struct in document symbols as `drop`
+     (detail `drop fn Holder`), not as a top-level `$drop.Holder` function; `Self` / the drop target
+     word resolve LSP-side (token + enclosing fn -> owner) and hover the owner with a note (`Self`
+     here is `Pair<A, B>`; destructor of generic `Holder<T>` runs per instance), not a per-instance
+     layout. User review.
 
 ## Notes (filled per step)
 ### R3d.1 slice 1 latency (D259, D270, D271)
@@ -429,6 +434,23 @@ Verification: test_lsp `test_hints_last_good_per_declaration` (break fn A's body
   (condition value), static_assert document symbols, go-to-def on offset_of path fields (checker
   index_member), go-to-def via `impl I` on generic types, more "At this call" receivers; annotated
   static_assert formatting (C++ + fmt-cx).
+
+### c-raw-mem-ed4 (slice 4: nits, block static_assert inner hover, generic dtor / Self / alias call)
+- Nits: `plain_rule` (src/checker.cpp) = the one Plain rule list; plain_type calls it without a
+  reason, plain_failure with one (parametric instance now says so; a field with no layout says
+  "has no layout here", padding walked only when every field laid out). Test
+  `test_plain_failure_reason` (Holder<T> case; old "has no layout here").
+- Block static_assert keeps its checked condition (`static_assertion(e, true)`; lowering reads only
+  the constant) -> size_of / offset_of inside hover their value. Test
+  `test_layout_query_hover_and_static_assert_symbols` (`offset_of<Outer>(.c)` **8**).
+- D-C100: `drop fn Holder` target + `Self` in methods: `owner_word` (features_navigation.cpp) ->
+  resolve_at fallback (type path `Self` falls through) + hover note; checker links a `Self`
+  qualifier of a rewritten static call (index_qualifiers) and the spelled alias segment of
+  `Twin<u8>.make()` (index_generic_type_path). Symbols: `drop` child of its struct. Test
+  `test_generic_dtor_self_and_alias_call_navigation` (all empty / unlinked on old, probe run).
+- Editors: no grammar change (D480 / D482 / D483 add no syntax; corpus `drop fn File` covers the
+  form) -> no Zed re-pin; tree-sitter / VS Code tests not run (debt row).
+- Impl blocks untouched (interface syntax revert pending).
 
 ### c-raw-mem-ed3 (slice 3: nits, checker why-not-Plain detail)
 - Nits: `src/memory_ops.hpp` = one table of the 15 compiler std::memory ops (checker
