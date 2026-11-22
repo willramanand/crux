@@ -335,6 +335,9 @@ LAYOUT_SNIPPETS = {
     "reject-bound-dot": b"module m;\nfn f<S: Seq>(s: &S): Seq.Item { }\n",
     "reject-param-dot-after-body": b"module m;\nfn f<T>() { }\nstruct S { a: T.Item; }\n",
     "reject-alias-param-dot": b"module m;\ntype A<T> = T.Item;\n",
+    # c-fmt-generics2: a requirement's `<T>` ends with its signature (C++ clears it too).
+    "reject-requirement-param-dot": (b"module m;\ninterface I { fn f<T>(x: T): T.Out; }\n"
+                                     b"struct S { a: T.Item; }\n"),
 }
 
 # Layout-only load cases (over `writer::max_items`, so not rendered): 5000 D560 `<` scans in one

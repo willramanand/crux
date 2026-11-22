@@ -405,10 +405,12 @@ fn type_atom(src: Slice<u8>, p: &mut Layout) {
 }
 
 // True when word `name` is one of the current fn's generic parameter names: a word right after
-// `<`, `,` or `const` in `params_start..params_end` (bounds and const types never match).
+// `<`, `,` or `const` at depth 1 of `params_start..params_end` (bounds, defaults and const types
+// never match, nor words nested in them: `<S: Into<Foo>>` names `S` only, like C++ `g.name`).
 fn type_parameter(src: Slice<u8>, p: &mut Layout, name: lex::Token): bool {
     var at_byte = p.params_start;
     var param_slot = false;
+    var depth: usize = 0;
     while (at_byte < p.params_end) {
         let t = lex::next(src, at_byte);
         if (lex::code(t.kind) == 4 || t.end <= at_byte) {
@@ -424,8 +426,18 @@ fn type_parameter(src: Slice<u8>, p: &mut Layout, name: lex::Token): bool {
                 return true;
             }
         }
-        param_slot = is(src, t, "<".bytes()) || is(src, t, ",".bytes()) ||
-                     is(src, t, "const".bytes());
+        if (is(src, t, "<".bytes())) {
+            depth += 1;
+        } else if (lex::code(t.kind) == 3 && src[t.start] == b'>') {
+            // `>`, `>>`, `>=`, `>>=`: each leading `>` closes one list.
+            var k = t.start;
+            while (k < t.end && src[k] == b'>' && depth > 0) {
+                depth -= 1;
+                k += 1;
+            }
+        }
+        param_slot = depth == 1 && (is(src, t, "<".bytes()) || is(src, t, ",".bytes()) ||
+                                    is(src, t, "const".bytes()));
     }
     return false;
 }
@@ -639,6 +651,7 @@ fn interface_declaration(src: Slice<u8>, p: &mut Layout) {
             need(src, p, "fn".bytes());
             identifier(src, p);
             signature(src, p);
+            p.params_end = 0; // C++ clears `type_parameter_names` after a requirement too
         }
         need(src, p, ";".bytes());
     }

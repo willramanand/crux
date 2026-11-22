@@ -275,8 +275,8 @@
           }
         },
         {
-          "comment": "`T.Item`: an associated type of a type parameter (R4c c5 slice 2, D475). Capitalised member of a capitalised name, not called (`Pair.make()` is a method).",
-          "match": "\\b([A-Z][A-Za-z0-9_]*)\\s*(\\.)\\s*([A-Z][A-Za-z0-9_]*)\\b(?!\\s*[(<])",
+          "comment": "`T.Item`: an associated type of a type parameter (R4c c5 slice 2, D475). Capitalised member of a capitalised name, not called (`Pair.make()` is a method), in a type slot only (after `:`, `<`, `,`, `&`, `*`, `as`, `own`, `mut`, `const`), and the member has a lowercase letter (`Limits.MAX` is an associated const, c-fmt-generics2).",
+          "match": "(?<=[:<,&*]|[:<,&*] |\\bas |\\bown |\\bmut |\\bconst )\\b([A-Z][A-Za-z0-9_]*)\\s*(\\.)\\s*([A-Z][A-Z0-9_]*[a-z][A-Za-z0-9_]*)\\b(?!\\s*[(<])",
           "captures": {
             "1": { "name": "entity.name.type.crux" },
             "2": { "name": "punctuation.accessor.crux" },

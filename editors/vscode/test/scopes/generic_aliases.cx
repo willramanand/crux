@@ -33,5 +33,12 @@ fn first<S: Seq>(s: &S): S.Item {
 //           ^^^ variable.other.crux
     let j = &raw (*p).f;
 //           ^^^ storage.modifier.raw.crux
+    let m: u8 = Limits.MAX;
+//                     ^^^ - entity.name.type.crux
+    let n = Pair.Value;
+//               ^^^^^ - entity.name.type.crux
     return x;
 }
+fn keys<K, T: Seq>(m: Map<K, T.Item>, own_item: own T.Item) {}
+//                             ^^^^ entity.name.type.crux
+//                                                    ^^^^ entity.name.type.crux

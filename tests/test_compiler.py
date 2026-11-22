@@ -5432,6 +5432,9 @@ fn main():i32{
         for name, (body, code) in cases.items():
             with self.subTest(case=name):
                 self.reject(prelude + body, code)
+        # c-fmt-generics2: a requirement's `<T>` leaves scope with its signature.
+        self.reject(prelude + "interface Keep { fn keep<T>(x: T); } struct S { a: T.Item; } fn main() {}",
+                    "E0003", status="unsupported")
 
     def test_generic_types_first_made_in_body(self):
         # c5 fix: self-referential instances (`own L<T>?`, a tree enum) first made inside a body,

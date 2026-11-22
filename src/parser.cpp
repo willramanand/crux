@@ -1858,11 +1858,14 @@ class Parser {
                             auto name = identifier();
                             requirement.name = name.text;
                             signature(requirement);
+                            // A requirement's `<T>` scopes its own signature only.
+                            type_parameter_names.clear();
                             requirement.span.end = need(";").span.end;
                             interface.requirements.push_back(std::move(requirement));
                         } catch (const Stop&) {
                             // c2 slice 4: a failed member resyncs to the next one; the
                             // interface stays poisoned so impls and uses of it stay quiet.
+                            type_parameter_names.clear();
                             recover_member(open, member_start);
                             interface.poisoned = interface.placeholder = true;
                         }
