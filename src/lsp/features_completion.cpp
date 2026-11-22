@@ -20,6 +20,7 @@ enum ItemKind : int {
     FunctionItem = 3,
     FieldItem = 5,
     VariableItem = 6,
+    InterfaceItem = 8,
     ModuleItem = 9,
     EnumItem = 13,
     KeywordItem = 14,
@@ -698,6 +699,128 @@ bool starts_with_folded(const std::string& label, const std::string& prefix) {
     }
     return true;
 }
+// IS1 C3: item-level slots the probe analysis does not model. `struct S impl |`,
+// `u32 impl |`, `.. impl A, |` (an interface of a conformance list / statement) and
+// `fn S.|` (a method of a local type: its unmet requirements first, then its methods).
+enum class ConformanceSlot { None, Interface, Method };
+ConformanceSlot conformance_slot(const std::string& text, size_t start, std::string* owner) {
+    const auto [word, at] = word_before(text, start);
+    if (word == "impl") {
+        return ConformanceSlot::Interface;
+    }
+    if (word == "unsafe" && word_before(text, at).first == "impl") {
+        return ConformanceSlot::Interface;
+    }
+    auto before = skip_blank_back(text, start);
+    if (word.empty() && before > 0 && text[before - 1] == ',') {
+        // `.. impl A, B<u8>, |`: back over the list on its line to its `impl`.
+        const auto line = text.rfind('\n', before - 1);
+        const auto from = line == std::string::npos ? 0 : line + 1;
+        const auto head = std::string_view(text).substr(from, before - from);
+        const auto impl = head.rfind(" impl ");
+        if (impl != std::string_view::npos &&
+            head.find_first_of("{}();=", impl) == std::string_view::npos) {
+            return ConformanceSlot::Interface;
+        }
+        return ConformanceSlot::None;
+    }
+    if (word.empty() && before == start && before > 0 && text[before - 1] == '.') {
+        const auto end = before - 1;
+        const auto receiver_start = word_back(text, end);
+        if (receiver_start < end && word_before(text, receiver_start).first == "fn") {
+            *owner = text.substr(receiver_start, end - receiver_start);
+            return ConformanceSlot::Method;
+        }
+    }
+    return ConformanceSlot::None;
+}
+// The interface `path` names from `unit` (bare = this module's; `a.b.I` through exact_unit).
+const Interface* interface_from(const Program& program, const Unit& unit, const std::string& path) {
+    const Unit* home = &unit;
+    auto name = path;
+    if (const auto dot = path.rfind('.'); dot != std::string::npos) {
+        name = path.substr(dot + 1);
+        home = exact_unit(program, unit, path.substr(0, dot));
+    }
+    if (!home) {
+        return nullptr;
+    }
+    for (const auto& interface : home->module.interfaces) {
+        if (interface.name == name) {
+            return &interface;
+        }
+    }
+    return nullptr;
+}
+std::vector<Candidate> conformance_candidates(const Analysis& analysis, ConformanceSlot slot,
+                                              const std::string& owner) {
+    std::vector<Candidate> out;
+    const auto& program = *analysis.program;
+    const auto& root = *program.units.front();
+    if (slot == ConformanceSlot::Interface) {
+        for (const auto& interface : root.module.interfaces) {
+            out.push_back({interface.name, InterfaceItem, Items, "interface " + interface.name});
+        }
+        // Whole-module imports: `alias::I` for each pub interface (spelled like a bound).
+        for (const auto& [path, where] : analysis.imports) {
+            auto binding =
+                path.substr(path.rfind("::") == std::string::npos ? 0 : path.rfind("::") + 2);
+            if (where.end <= analysis.source->text.size()) {
+                const auto line =
+                    analysis.source->text.substr(where.start, where.end - where.start);
+                if (const auto as = line.rfind(" as "); as != std::string::npos) {
+                    auto alias = line.substr(as + 4);
+                    while (!alias.empty() && !identifier_char(alias.back())) {
+                        alias.pop_back();
+                    }
+                    binding = alias;
+                }
+            }
+            const auto* home = exact_unit(program, root, binding);
+            if (!home || home == &root) {
+                continue;
+            }
+            for (const auto& interface : home->module.interfaces) {
+                if (interface.public_symbol) {
+                    out.push_back({binding + "::" + interface.name, InterfaceItem, Items,
+                                   "interface " + interface.name});
+                }
+            }
+        }
+        out.push_back(
+            {"unsafe", KeywordItem, Keywords, "unsafe conformance marker (Share / Transfer)"});
+        return out;
+    }
+    // Method slot: requirements of the owner's conformances with no `fn owner.m` yet (group
+    // Locals sorts them first), then the owner's existing methods.
+    std::set<std::string> have;
+    for (const auto& function : root.module.functions) {
+        if (function.name.size() > owner.size() + 1 && function.name.starts_with(owner) &&
+            function.name[owner.size()] == '.') {
+            have.insert(function.name.substr(owner.size() + 1));
+        }
+    }
+    std::set<std::string> offered;
+    for (const auto& c : root.module.conformances) {
+        if (std::string(c.target.name) != owner) {
+            continue;
+        }
+        const auto* interface = interface_from(program, root, c.interface_type.name);
+        if (!interface) {
+            continue;
+        }
+        for (const auto& requirement : interface->requirements) {
+            if (!have.contains(requirement.name) && offered.insert(requirement.name).second) {
+                out.push_back({requirement.name, MethodItem, Locals,
+                               "unmet requirement of " + interface->name});
+            }
+        }
+    }
+    for (const auto& name : have) {
+        out.push_back({name, MethodItem, Items, "fn " + owner + "." + name});
+    }
+    return out;
+}
 } // namespace
 
 Json Server::completion(Document& document, const Json& params) {
@@ -725,6 +848,29 @@ Json Server::completion(Document& document, const Json& params) {
     size_t after = end;
     while (after < text.size() && (text[after] == ' ' || text[after] == '\t')) {
         ++after;
+    }
+    // IS1 C3: a conformance list / statement interface or `fn S.` method name, answered from
+    // the current analysis (no probe: the slot is item-level text the checker skips).
+    std::string slot_owner;
+    if (const auto slot = lexical.open.empty() ? conformance_slot(text, start, &slot_owner)
+                                               : ConformanceSlot::None;
+        slot != ConformanceSlot::None) {
+        auto* base = current(document);
+        if (!base || !base->program || base->program->units.empty()) {
+            return empty;
+        }
+        auto items = Json::array();
+        for (auto& candidate : conformance_candidates(*base, slot, slot_owner)) {
+            items.push(Json::object()
+                           .set("label", Json::string(candidate.label))
+                           .set("kind", Json::number(candidate.kind))
+                           .set("sortText",
+                                Json::string(std::string(1, candidate.group) + candidate.label))
+                           .set("detail", Json::string(candidate.detail)));
+        }
+        return Json::object()
+            .set("isIncomplete", Json::boolean(false))
+            .set("items", std::move(items));
     }
     // Probe analyses (D207): a text that already spells the probe gets scope completion only.
     std::shared_ptr<Analysis> analyzed;

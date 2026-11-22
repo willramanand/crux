@@ -5574,6 +5574,50 @@ class LspTests(unittest.TestCase):
         self.assertIn('- `u32`: `u8`',projection)
         self.assertEqual(client.stop(),0)
 
+    def test_is1_completion_conformance_lists_and_methods(self):
+        # IS1 C3: after `impl` (list, statement, after a comma) the editor offers the
+        # interfaces in scope (`geo::Shape` through a whole-module import) and `unsafe`; after
+        # `fn S.` the unmet requirements of S's conformances first, then S's methods.
+        self.write('shapes/geometry.cx','module shapes::geometry;\n'
+                   'pub interface Shape { fn area(self: &Self): i32; }\ninterface Hidden { }\n')
+        base=('module main;\nimport shapes::geometry as geo;\n\n'
+              'interface Label { fn label(self: &Self): i32; fn tag(self: &Self): i32; }\n'
+              'interface Named { fn name(self: &Self): i32; }\n'
+              'struct A impl Label, Named { n: i32; }\n'
+              'fn A.label(self: &Self): i32 { return self.n; }\n'
+              'fn A.tag(self: &Self): i32 { return 1; }\n'
+              'fn A.extra(self: &Self): i32 { return 2; }\n'
+              '//SLOT\n'
+              'fn main(): i32 { return 0; }\n')
+        main=self.write('main.cx',base)
+        client=self.client()
+        client.open(main,base)
+        client.diagnostics(main)
+        version=1
+        def complete(fragment):
+            nonlocal version
+            text=base.replace('//SLOT',fragment.replace('|',''))
+            offset=base.index('//SLOT')+fragment.index('|')
+            version+=1
+            client.notify('textDocument/didChange',{'textDocument':{'uri':uri(main),'version':version},
+                                                    'contentChanges':[{'text':text}]})
+            got=client.result('textDocument/completion',{'textDocument':{'uri':uri(main)},
+                                                         'position':position(text,offset,False)})
+            return [(i['label'],i['sortText'][0]) for i in sorted(got['items'],key=lambda i:i['sortText'])]
+        for fragment in ('struct B impl |','u32 impl |','struct B impl Label, |','enum E impl unsafe |'):
+            with self.subTest(fragment=fragment):
+                labels=[label for label,_ in complete(fragment)]
+                self.assertIn('Label',labels)
+                self.assertIn('Named',labels)
+                self.assertIn('geo::Shape',labels)
+                self.assertNotIn('geo::Hidden',labels)
+                self.assertIn('unsafe',labels)
+        got=complete('fn A.|')
+        self.assertEqual(got[0],('name','0'))   # unmet requirement of Named first
+        self.assertEqual({label for label,_ in got[1:]},{'label','tag','extra'})
+        self.assertNotIn(('label','0'),got)
+        self.assertEqual(client.stop(),0)
+
     def test_static_assert_hover_cut_failing_and_focused_probe(self):
         # c-static-assert-ed4 (ed3 review nits): the snippet cut never splits a UTF-8 scalar; a
         # failing / non-constant assertion hovers its E0835 only (no "holds"); a focused probe
