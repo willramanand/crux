@@ -296,6 +296,21 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      nothing during inference. Unknown name / unbounded T = E0100. The parser takes `X.Name` in a type
      only when X is a type param of the fn being parsed (else E0003 as before). Impl lines in interface
      text spell their resolved associated types. Alt: `T::Name` / `<T as I>.Name` (explicit interface).
+476. D476 (c5 slice 3): a method of a generic struct `fn Pair.m(..)` has the template's params in scope
+     (copied as its leading generics at declare, bounds included, `Function::owner_generics`); `Self`
+     in its signature (only) is `Pair<A, B>`. Receiver instance binds them (`p.m()`), args on the
+     type bind them (`Pair<u8, u64>.make()`, count = template arity), method args bind the method's
+     own (`p.pick<i64>()`), else inference from args. Spec note §11 pending review. Alt: `impl<A, B>
+     Pair<A, B> { .. }` blocks / `fn Pair<A, B>.m` repeating the params.
+477. D477 (c5 slice 3): a generic alias in a literal / variant path (`Twin<u8> { .. }`,
+     `OptA<u8>.some { .. }`) names the expanded instance; method calls through an alias
+     (`Twin<u8>.make()`) stay E0901. Alt: aliases only in type positions.
+478. D478 (c5 slice 3): bounds on struct / enum params resolve before any field / signature (all
+     units); each instance with a use site checks its args: concrete -> conformance (E0414) / Copy
+     (E0102), after every impl is known (instances written earlier queue in
+     `Program::instance_bound_checks`); a param arg needs the same bound on its declaration;
+     parametric composites (`Box<Opt<T>>`) unchecked (clone instances inherit the generic call's
+     bound checks). Alias param bounds stay E0901. Alt: check bounds only at literals.
 559. D559 (c1): a type argument is a type, or an integer / char literal (optionally `-`) for a `const` parameter
      (`Mat<3, -4>`); a bare name (`Mat<R, C>`) parses as a type and the checker decides later whether it names a
      const parameter. Braced `{ expr }` const arguments wait for c6. Bounds are `+`-joined paths; no `where`.
@@ -835,3 +850,23 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   default = the template's params in scope in `fn Pair.m(..)`, `Self` = `Pair<A, B>`; spec says nothing),
   alias literal / variant paths (`Twin<u8> { .. }` E0901 today), bounds + const params on type params,
   destructors on generic structs, arg inference from literal field values.
+
+### c5 slice 3 (branch `r4c-c5c`; D476-D478)
+- Done: methods on generic structs (D476): `adopt_owner_generics` / `replace_self` (src/checker.cpp,
+  declare pass), receiver `method_type` = parametric shape, `find_method` looks up an instance's
+  template methods, `generic_call` binds owner params from the receiver / on-type args,
+  `validate_qualification` + `find_function` accept `m::Pair<..>.make()`. Clones + cache reuse the
+  generic-fn path (D116 provider fold: method body edit rebuilds the dependent CGU). Alias literal /
+  variant paths (D477): `template_path` + `enum_named` args. Bounds (D478): `resolve_bounds` over a
+  generics vector, `check_instance_bounds` (called from `make_instance`, queued until
+  `instance_bounds_ready`).
+- Tests: `test_generic_type_methods` (O0 + O2 exit 111; E0102 type arity / uninferable / clash /
+  own args / alias field, E0101 dup param; cross-module exit 18), `test_generic_type_bounds` (O0 + O2
+  exit 25; E0414 / E0102 Copy before impls / param without bound / unknown interface),
+  `test_generic_type_method_cache` (body edit -> cgus (2, 0), exit 1 -> 2). All `test_generic*` pass
+  with `CRUX_INTERNAL_RECHECK_INSTANCES=1`; `incremental_fuzz.py --generic` 15 seq 0 fail. No crux-cgu
+  bump (key shape unchanged).
+- Slice 4 (next): `impl I for Pair` on generic types (target resolution, conformance per
+  instance / template, codegen `concrete_method` instance link), destructors on generic structs,
+  const params on types, arg inference from literal field values, `Self` in method bodies, alias
+  method calls `Twin<u8>.make()`.
