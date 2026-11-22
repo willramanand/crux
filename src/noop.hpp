@@ -34,6 +34,8 @@ struct Counters {
     uint64_t bytes_hashed = 0;
     // Borrow-check work units (borrowing.cpp `charge`), summed over all checked function bodies.
     uint64_t borrow_work = 0;
+    // R4c c4 (D117): distinct generic fn instances monomorphized (timings 0.2, additive).
+    uint64_t instances = 0;
     void count_ir(const std::string& ir);
 };
 // The --timings report (schema 0.2): stages, counters, cache hit, LLVM mapped.

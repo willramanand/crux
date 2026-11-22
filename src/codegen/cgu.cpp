@@ -1,5 +1,6 @@
 #include "codegen/cgu.hpp"
 
+#include "codegen/instances.hpp"
 #include "crux.hpp"
 
 #include <algorithm>
@@ -35,6 +36,7 @@ Partition partition(const Program& program, bool optimize) {
             }
         }
         result.cgus.push_back(std::move(whole));
+        place_instances(program, result);
         return result;
     }
     result.cgus.reserve(program.order.size());
@@ -80,6 +82,7 @@ Partition partition(const Program& program, bool optimize) {
             break;
         }
     }
+    place_instances(program, result);
     return result;
 }
 } // namespace crux

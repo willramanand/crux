@@ -959,6 +959,7 @@ static int run_compiler(int argc, char** argv) {
         fs::create_directories(object_directory);
         // D33: one object per CGU, and under --emit-llvm one `ir/<i>.ll` each (D35).
         const auto cgus = partition(program, release);
+        timings.counters.instances = cgus.instances.size(); // R4c c4 (D117)
         const size_t cgu_count = cgus.cgus.size();
         const auto object_name = [](size_t i) { return "cgu-" + std::to_string(i) + ".o"; };
         const auto ir_name = [](size_t i) { return std::to_string(i) + ".ll"; };

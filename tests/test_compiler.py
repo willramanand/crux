@@ -5074,12 +5074,85 @@ fn main():i32{
         self.accept(head + copy_opt + "fn main() {}\n")
         data = self.reject(head + copy_opt + "fn d<T>(x: T?) { let y = x; let z = x; }\nfn main() {}\n", "E0205")
         self.assertEqual(len(data["diagnostics"]), 1, data)
-        # A checked call in an executable stays E0901 until c4 lowers instances.
-        source = self.fixture(head + "fn main(): i32 { return id(3); }\n")
-        data = self.envelope(self.invoke("build", source, "-o", source.parent / "m.exe", "--format", "json"))
-        # (`relay` -> `area_of` in the head and `main` -> `id`: one per call.)
-        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0901", "E0901"], data)
-        self.assertIn("not lowered yet", data["diagnostics"][0]["message"], data)
+        # R4c c4: a checked call in an executable now builds (instances lowered).
+        self.native(head + "fn main(): i32 { return id(3); }\n", exit_code=3)
+
+    def test_generic_instances_lowered(self):
+        # R4c c4 slice 1 (D116, D117): free generic fns called from non-generic code build and
+        # run at O0 and O2: worklist from call sites, nested instances, bound methods resolved
+        # on the concrete type, `instances` counted in timings.
+        text = ("module tests::inst;\n"
+                "interface Shape { fn area(self: &Self): i32; }\n"
+                "struct Sq { side: i32; }\n"
+                "impl Shape for Sq { fn area(self: &Sq): i32 { return self.side * self.side; } }\n"
+                "fn id<T>(x: T): T { return move x; }\n"
+                "fn area_of<T: Shape>(x: &T): i32 { return x.area(); }\n"
+                "fn twice<T: Shape>(x: &T): i32 { return area_of(x) + area_of(x); }\n"
+                "fn pick<T: Copy>(a: T, b: T, first: bool): T { if (first) { return a; } return b; }\n"
+                "fn main(): i32 {\n let s = Sq { side: 3 };\n let a = id(4);\n let b: u8 = id(5);\n"
+                " let c = pick(10, 20, false);\n let d = pick(true, false, true);\n"
+                " if (!d) { return 1; }\n return a + (b as i32) + c + twice(&s) - area_of(&s);\n}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(text, exit_code=38, mode=mode)
+        source = self.fixture(text)
+        timing = source.parent / "t.json"
+        result = self.invoke("build", source, "-o", source.parent / "m.exe", "--timings", timing, "--format", "json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # id<i32>, id<u8>, pick<i32>, pick<bool>, twice<Sq>, area_of<Sq> (shared with twice's).
+        self.assertEqual(json.loads(timing.read_text())["counters"]["instances"], 6)
+        # O0 IR: instances are linkonce_odr hidden in a comdat, named base + $g + 32 hex.
+        executable = source.parent / "ir.exe"
+        ir = self.invoke("build", source, "-o", executable, "--emit-llvm", "--format", "json")
+        self.assertEqual(ir.returncode, 0, ir.stderr)
+        slots = [path.parent for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                 if json.loads(path.read_text())["output"] == str(executable)]
+        text_ir = "".join(p.read_text() for slot in slots for p in (slot / "ir").glob("*.ll"))
+        self.assertRegex(text_ir, r"define linkonce_odr hidden i32 @\"?crux_fn_tests\.inst\$id\$g[0-9a-f]{32}\"?\(.*comdat")
+        # Polymorphic recursion (an expanding cycle, D117): E0002 at once, not after 4096 clones.
+        poly = ("module tests::poly;\n"
+                "fn f<T: Copy>(x: T, n: i32): i32 { if (n == 0) { return 0; } let a: T[1] = [x; 1]; return f(a, n - 1); }\n"
+                "fn main(): i32 { return f(1, 3); }\n")
+        source = self.fixture(poly)
+        started = time.monotonic()
+        data = self.envelope(self.invoke("build", source, "-o", source.parent / "p.exe", "--format", "json"))
+        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0002"], data)
+        self.assertLess(time.monotonic() - started, 10 * SCALE)
+        # Not lowered yet (slice 2): instances over types with cleanup.
+        data = self.envelope(self.invoke("build", self.fixture(
+            "module tests::owned;\nstruct B { v: i32; }\nfn id<T>(x: T): T { return move x; }\n"
+            "fn main() { let p = new B { v: 1 }; let q = id(move p); }\n"), "-o", source.parent / "o.exe", "--format", "json"))
+        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0901"], data)
+
+    def test_generic_instance_foreign_impl(self):
+        # c4 slice 1 fix: a bound call on a type whose impl of the interface is written in the
+        # interface's module (not the type's) links `crux_fn_<interface module>$T.m`; O0 and O2.
+        self.import_program({
+            "main.cx": "module app; import geo; import shp; fn main(): i32 { let s = geo::Sq { side: 3 }; return shp::area_of(&s); }",
+            "geo.cx": "module geo; pub struct Sq { pub side: i32; }",
+            "shp.cx": "module shp; import geo; pub interface Shape { fn area(self: &Self): i32; }"
+                      " impl Shape for geo::Sq { pub fn area(self: &geo::Sq): i32 { return self.side + 7; } }"
+                      " pub fn area_of<T: Shape>(x: &T): i32 { return x.area(); }"}, exit_code=10)
+
+    def test_generic_instance_cache(self):
+        # D116: an instance lives in the CGU that uses it, and that CGU's key folds the
+        # provider's source: editing only the generic body (interface unchanged) rebuilds both
+        # CGUs and the result changes (with the fold removed, main's stale object returned 1).
+        source = self.module_fixture({
+            "main.cx": "module app; import dep; fn main(): i32 { return dep::pick(1, 2); }",
+            "dep.cx": "module dep; pub fn pick<T: Copy>(a: T, b: T): T { if (first()) { return a; } return b; }"
+                      " fn first(): bool { return true; }"})
+        dep = source.parent / "dep.cx"; executable = source.parent / "gen.exe"; timing = source.parent / "t.json"
+        def build():
+            result = self.invoke("build", source, "-o", executable, "--timings", timing, "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(timing.read_text())["counters"]
+        build()
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 1)
+        dep.write_text(dep.read_text().replace("return a; } return b;", "return b; } return a;"))
+        counters = build()
+        self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (2, 0))
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 2)
 
     def test_generic_expression_rule(self):
         # Spec section 11 (D560): after a name, `<` starts type arguments when the list parses and

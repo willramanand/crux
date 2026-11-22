@@ -661,6 +661,16 @@ double integer_to_floating(Wide value, const Type& type);
 bool floating_in_integer_range(double value, const Type& integer_type);
 std::string floating_bits(double value);
 struct MatchArm;
+struct Function;
+// R4c c4 (D116): a call to a generic fn and its bound type arguments (concrete outside generic
+// bodies; inside one they may mention the caller's own parameters until the instance clone
+// substitutes them).
+struct InstanceCall {
+    const Function* generic;
+    std::vector<Type> args;
+};
+// D116: link name of a generic fn's instance = base + `$g` + 32 hex of BLAKE3(canonical args).
+std::string instance_link_name(const std::string& base, const std::vector<Type>& args);
 struct Expr {
     enum Kind {
         Integer,
@@ -720,6 +730,7 @@ struct Expr {
     // `size_of<T>()`, `ArrayList<u8>.create()`: explicit type arguments on a Name (spec section
     // 11 expression rule, D560); refused by the checker (E0901) until generics are checked.
     std::shared_ptr<const TypeArguments> type_args;
+    std::shared_ptr<const InstanceCall> instance_call; // R4c c4: set on a generic fn's call
     std::string link_name;
     std::optional<size_t> borrow_source;
     bool is_place = false, mutable_place = false;
@@ -818,6 +829,8 @@ struct Function {
     bool receiver = false;
     // `unsafe fn` (D556): every call needs an `unsafe` block; the body is not one (spec 15).
     bool unsafe_function = false;
+    // R4c c4 (D116): a monomorphized clone of a generic fn (codegen::partition owns it).
+    bool instance = false;
     std::vector<GenericParam> generics; // R4c c1: parsed only, E0901 in the checker
     std::optional<Type> method_type;
     // R4c c2: a method of `impl I for T` (index in Module::implementations).

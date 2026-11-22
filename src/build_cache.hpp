@@ -58,7 +58,7 @@ struct CguKeyContext {
     // H1.5 (D509): the sanitizer set (`address`); empty = off and keyed exactly as before.
     std::string sanitize = {};
 };
-// One key per CGU of `cgus`, in CGU order: keyed BLAKE3 under `secret` of "crux-cgu-2", the
+// One key per CGU of `cgus`, in CGU order: keyed BLAKE3 under `secret` of "crux-cgu-3", the
 // context, and per unit the CGU lowers (one, or every unit for the whole-program CGU) its source
 // path, package id, runtime path, module name and source bytes plus the module name, package id
 // and deep interface hash of each direct import; then the entry flag, bucket and bucket count.

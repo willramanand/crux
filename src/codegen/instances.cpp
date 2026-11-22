@@ -1,0 +1,491 @@
+// R4c c4 slice 1 (D116, D117): monomorphization. Each generic fn call a CGU's functions make
+// (directly or through other instances) becomes an instance: a clone of the generic fn's checked
+// body with every Type::Parameter substituted (D115: never re-checked), linked under its mangled
+// name (instance_link_name). partition() places each instance in every CGU that uses it
+// (`linkonce_odr hidden` + comdat at O0, `internal` in the O2 whole-program CGU) and records the
+// providing units, whose source the CGU's cache key folds (build_cache.cpp cgu_keys).
+#include "codegen/instances.hpp"
+
+#include "crux.hpp"
+#include "stack.hpp"
+
+#include <algorithm>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <unordered_set>
+
+namespace crux {
+namespace {
+bool mentions_parameter(const Type& t) {
+    return t.form == Type::Parameter || (t.element && mentions_parameter(*t.element)) ||
+           (t.error && mentions_parameter(*t.error));
+}
+size_t type_depth(const Type& t) {
+    size_t depth = 1;
+    if (t.element) {
+        depth = std::max(depth, 1 + type_depth(*t.element));
+    }
+    if (t.error) {
+        depth = std::max(depth, 1 + type_depth(*t.error));
+    }
+    return depth;
+}
+template <class F> void walk_expr(const Expr& e, F& visit);
+template <class F> void walk_stmt(const Stmt& s, F& visit) {
+    for (const E* e : {&s.expr, &s.condition, &s.place}) {
+        if (*e) {
+            walk_expr(**e, visit);
+        }
+    }
+    for (const auto& child : s.statements) {
+        walk_stmt(*child, visit);
+    }
+    for (const S* child : {&s.body, &s.otherwise, &s.init, &s.increment}) {
+        if (*child) {
+            walk_stmt(**child, visit);
+        }
+    }
+}
+template <class F> void walk_expr(const Expr& e, F& visit) {
+    visit(e);
+    for (const auto& a : e.args) {
+        walk_expr(*a, visit);
+    }
+    for (const auto& arm : e.arms) {
+        for (const auto& v : arm->values) {
+            if (v.low) {
+                walk_expr(*v.low, visit);
+            }
+            if (v.high) {
+                walk_expr(*v.high, visit);
+            }
+        }
+        if (arm->expr) {
+            walk_expr(*arm->expr, visit);
+        }
+        if (arm->body) {
+            walk_stmt(*arm->body, visit);
+        }
+    }
+}
+
+// One pending instance: the call (args concrete), where its span lives, its chain depth.
+struct Request {
+    std::shared_ptr<const InstanceCall> call;
+    Span span;
+    size_t span_unit;
+    size_t depth;
+};
+
+void collect_parameters(const Function& f, const Type& t, std::set<size_t>& out) {
+    if (t.form == Type::Parameter) {
+        for (size_t i = 0; i < f.generics.size(); ++i) {
+            if (f.generics[i].name == t.name) {
+                out.insert(i);
+            }
+        }
+    }
+    if (t.element) {
+        collect_parameters(f, *t.element, out);
+    }
+    if (t.error) {
+        collect_parameters(f, *t.error, out);
+    }
+}
+// D117 fast path: the generic fns on an expanding cycle (ECMA-335 II.9.2): nodes are (fn, type
+// parameter); a call `g<.., A_j, ..>` in f's body links (f, i) -> (g, j) for each parameter i that
+// A_j mentions, expanding when A_j is not the bare parameter. A cycle through an expanding edge
+// instantiates forever (every call in a body is instantiated), so its fns fail at once (E0002)
+// instead of after type_nesting_limit clones.
+std::unordered_set<const Function*> expanding_generics(const Program& program) {
+    using Node = std::pair<const Function*, size_t>;
+    std::map<Node, std::vector<std::pair<Node, bool>>> edges;
+    for (const auto& unit : program.units) {
+        for (const auto& f : unit->module.functions) {
+            if (f.generics.empty() || !f.body) {
+                continue;
+            }
+            auto visit = [&](const Expr& e) {
+                if (!e.instance_call) {
+                    return;
+                }
+                const auto& call = *e.instance_call;
+                for (size_t j = 0; j < call.args.size(); ++j) {
+                    std::set<size_t> mentioned;
+                    collect_parameters(f, call.args[j], mentioned);
+                    for (size_t i : mentioned) {
+                        edges[{&f, i}].push_back(
+                            {{call.generic, j}, call.args[j].form != Type::Parameter});
+                    }
+                }
+            };
+            walk_stmt(*f.body, visit);
+        }
+    }
+    std::unordered_set<const Function*> expanding;
+    for (const auto& [from, out] : edges) {
+        for (const auto& [to, grows] : out) {
+            if (!grows) {
+                continue;
+            }
+            // Does `to` reach `from`?
+            std::set<Node> seen{to};
+            std::vector<Node> stack{to};
+            bool cycle = false;
+            while (!stack.empty() && !cycle) {
+                const Node at = stack.back();
+                stack.pop_back();
+                cycle = at == from;
+                if (const auto next = edges.find(at); !cycle && next != edges.end()) {
+                    for (const auto& edge : next->second) {
+                        if (seen.insert(edge.first).second) {
+                            stack.push_back(edge.first);
+                        }
+                    }
+                }
+            }
+            if (cycle) {
+                expanding.insert(from.first);
+            }
+        }
+    }
+    return expanding;
+}
+
+class Instantiator {
+  public:
+    Instantiator(const Program& program, Partition& result)
+        : program(program), result(result), expanding(expanding_generics(program)) {
+        for (size_t u = 0; u < program.units.size(); ++u) {
+            for (const auto& f : program.units[u]->module.functions) {
+                unit_of.emplace(&f, u);
+                unit_of_link.emplace(f.link_name, u);
+            }
+        }
+    }
+    // The instance a concrete call names (created with its nested instances on first use).
+    size_t instance(const std::shared_ptr<const InstanceCall>& call, Span span, size_t span_unit) {
+        const size_t index = create({call, span, span_unit, 1});
+        while (!pending.empty()) {
+            auto [parent, request] = std::move(pending.back());
+            pending.pop_back();
+            const size_t callee = create(request);
+            callees[parent].push_back(callee);
+        }
+        return index;
+    }
+    std::vector<std::vector<size_t>> callees;   // per instance: the instances it calls
+    std::vector<std::set<size_t>> callee_units; // per instance: units of every function it calls
+    std::vector<size_t> owners;                 // per instance: the unit declaring the generic
+
+  private:
+    const Program& program;
+    Partition& result;
+    std::unordered_set<const Function*> expanding;
+    std::unordered_map<const Function*, size_t> unit_of;
+    std::unordered_map<std::string_view, size_t> unit_of_link;
+    std::unordered_map<std::string, size_t> by_name;
+    std::vector<std::pair<size_t, Request>> pending;
+    // The instance being cloned (substitution context).
+    const Function* generic = nullptr;
+    const std::vector<Type>* arguments = nullptr;
+    size_t current = 0, current_depth = 0, current_unit = 0;
+
+    Type substitute(const Type& t) const {
+        if (t.form == Type::Parameter) {
+            for (size_t i = 0; i < generic->generics.size(); ++i) {
+                if (generic->generics[i].name == t.name) {
+                    return (*arguments)[i];
+                }
+            }
+            return t;
+        }
+        if (!mentions_parameter(t)) {
+            return t;
+        }
+        auto element = substitute(*t.element);
+        if (t.form == Type::Result) {
+            return Type::result(std::move(element), substitute(*t.error));
+        }
+        if (t.form == Type::Array) {
+            return Type::array(std::move(element), t.length, t.length_text);
+        }
+        return Type::compose(t.form, std::move(element));
+    }
+    [[noreturn]] void fail(size_t unit, const std::string& code, const std::string& message,
+                           Span span) const {
+        program.units[unit]->source->fail(code, message, span);
+    }
+    size_t create(const Request& request) {
+        const auto& call = *request.call;
+        const auto link = instance_link_name(call.generic->link_name, call.args);
+        if (const auto found = by_name.find(link); found != by_name.end()) {
+            return found->second;
+        }
+        // D117: bounded by the representation limits only; polymorphic recursion (`f<&T>` from
+        // `f<T>`) grows the argument types until the type nesting limit stops it: E0002.
+        const size_t limit = depth_limits().type;
+        for (const auto& argument : call.args) {
+            if (expanding.contains(call.generic) || request.depth > limit ||
+                type_depth(argument) > limit) {
+                fail(request.span_unit, "E0002",
+                     "generic instantiation of '" + call.generic->name +
+                         "' nests too deeply (polymorphic recursion?): type nesting exceeds the "
+                         "compiler's stack-derived limit of " +
+                         std::to_string(limit) + " levels",
+                     request.span);
+            }
+            if (argument.needs_cleanup()) {
+                fail(request.span_unit, "E0901",
+                     "generic instances over types with cleanup are not lowered yet (R4c c4 "
+                     "slice 2): '" +
+                         call.generic->name + "' with " + display_type(argument),
+                     request.span);
+            }
+        }
+        const size_t index = result.instances.size();
+        by_name.emplace(link, index);
+        callees.emplace_back();
+        callee_units.emplace_back();
+        owners.push_back(unit_of.at(call.generic));
+        generic = call.generic;
+        arguments = &call.args;
+        current = index;
+        current_depth = request.depth;
+        current_unit = owners.back();
+        const auto& g = *call.generic;
+        auto f = std::make_unique<Function>();
+        f->name = g.name;
+        f->link_name = link;
+        f->inline_hint = g.inline_hint;
+        f->borrow_from = g.borrow_from;
+        f->borrow_source = g.borrow_source;
+        f->span = g.span;
+        f->receiver = g.receiver;
+        f->unsafe_function = g.unsafe_function;
+        f->instance = true;
+        f->result = substitute(g.result);
+        for (const auto& p : g.parameters) {
+            auto copy = p;
+            copy.type = substitute(p.type);
+            f->parameters.push_back(std::move(copy));
+        }
+        f->replaces_parameters = g.replaces_parameters;
+        f->replacement_spans = g.replacement_spans;
+        f->replacement_calls = g.replacement_calls;
+        f->partial_moves = g.partial_moves;
+        f->body = clone(*g.body);
+        result.instances.push_back(std::move(f));
+        result.instance_units.push_back(current_unit);
+        return index;
+    }
+    void note_callee(const std::string& link) {
+        if (const auto found = unit_of_link.find(link); found != unit_of_link.end()) {
+            callee_units[current].insert(found->second);
+        }
+    }
+    // A bound method (`x.area()` on `x: &T`, D455) on the substituted receiver: the concrete
+    // type's method of that name (inherent or impl, D118: one name per receiver type).
+    std::string concrete_method(const Expr& e, const Type& receiver) const {
+        Type type = receiver;
+        while (type.reference() || type.form == Type::Owner) {
+            type = *type.element;
+        }
+        const auto structure = program.structures->find(type.name);
+        if (structure == program.structures->end()) {
+            fail(current_unit, "E0901",
+                 "bound method calls on " + display_type(type) +
+                     " in generic instances are not lowered yet (R4c c4 slice 2)",
+                 e.span);
+        }
+        // An impl written in the interface's module (foreign type, c2 slice 2) links under that
+        // module; otherwise the method lives in the type's own module (inherent or impl).
+        std::string link;
+        const auto* methods = structure->second->interface_methods.get();
+        if (methods && methods->contains(e.text)) {
+            link = methods->at(e.text).first->link_name;
+        } else {
+            link = "crux_fn_" + structure->second->module_name + '$' + structure->second->name +
+                   '.' + e.text;
+        }
+        if (!result.functions.contains(link)) {
+            fail(current_unit, "E0901",
+                 "no method '" + e.text + "' of " + display_type(type) +
+                     " found for a bound call in a generic instance",
+                 e.span);
+        }
+        return link;
+    }
+    E clone(const Expr& e) {
+        auto c = std::make_unique<Expr>();
+        c->kind = e.kind;
+        c->span = e.span;
+        c->text = e.text;
+        for (const auto& a : e.args) {
+            c->args.push_back(clone(*a));
+        }
+        for (const auto& arm : e.arms) {
+            c->arms.push_back(clone(*arm));
+        }
+        c->count = e.count;
+        c->type = substitute(e.type);
+        c->cast_type = substitute(e.cast_type);
+        c->constant = e.constant;
+        c->floating_constant = e.floating_constant;
+        c->symbol = e.symbol;
+        c->transient_view = e.transient_view;
+        c->parenthesized = e.parenthesized;
+        c->literal = e.literal;
+        c->tree_depth = e.tree_depth;
+        c->module_segments = e.module_segments;
+        c->type_args = e.type_args;
+        c->link_name = e.link_name;
+        c->borrow_source = e.borrow_source;
+        c->is_place = e.is_place;
+        c->mutable_place = e.mutable_place;
+        c->terminates = e.terminates;
+        c->statement_match = e.statement_match;
+        c->interpolation = e.interpolation;
+        c->result_constructor = e.result_constructor;
+        c->field_names = e.field_names;
+        c->field_indices = e.field_indices;
+        if (e.instance_call) {
+            auto call = std::make_shared<InstanceCall>();
+            call->generic = e.instance_call->generic;
+            for (const auto& argument : e.instance_call->args) {
+                call->args.push_back(substitute(argument));
+            }
+            c->link_name = instance_link_name(call->generic->link_name, call->args);
+            c->instance_call = call;
+            pending.emplace_back(current, Request{call, e.span, current_unit, current_depth + 1});
+            callee_units[current].insert(unit_of.at(call->generic));
+        } else if (e.link_name.starts_with("crux_bound$") && !c->args.empty()) {
+            c->link_name = concrete_method(e, c->args[0]->type);
+            note_callee(c->link_name);
+        } else if (e.kind == Expr::Call || e.kind == Expr::MethodCall) {
+            note_callee(e.link_name);
+        }
+        return c;
+    }
+    std::unique_ptr<MatchArm> clone(const MatchArm& arm) {
+        auto c = std::make_unique<MatchArm>();
+        c->span = arm.span;
+        c->variant = arm.variant;
+        c->fields = arm.fields;
+        c->bindings = arm.bindings;
+        c->field_indices = arm.field_indices;
+        c->symbols = arm.symbols;
+        for (const auto& t : arm.types) {
+            c->types.push_back(substitute(t));
+        }
+        c->variant_index = arm.variant_index;
+        c->wildcard = arm.wildcard;
+        c->terminates = arm.terminates;
+        c->positional = arm.positional;
+        for (const auto& v : arm.values) {
+            c->values.push_back(
+                {v.low ? clone(*v.low) : nullptr, v.high ? clone(*v.high) : nullptr, v.span});
+        }
+        if (arm.expr) {
+            c->expr = clone(*arm.expr);
+        }
+        if (arm.body) {
+            c->body = clone(*arm.body);
+        }
+        return c;
+    }
+    S clone(const Stmt& s) {
+        auto c = std::make_unique<Stmt>();
+        c->kind = s.kind;
+        c->span = s.span;
+        c->name = s.name;
+        c->op = s.op;
+        c->mutable_binding = s.mutable_binding;
+        c->unsafe_block = s.unsafe_block;
+        if (s.annotation) {
+            c->annotation = substitute(*s.annotation);
+        }
+        c->type = substitute(s.type);
+        c->symbol = s.symbol;
+        c->expr = s.expr ? clone(*s.expr) : nullptr;
+        c->condition = s.condition ? clone(*s.condition) : nullptr;
+        c->place = s.place ? clone(*s.place) : nullptr;
+        for (const auto& child : s.statements) {
+            c->statements.push_back(clone(*child));
+        }
+        c->body = s.body ? clone(*s.body) : nullptr;
+        c->otherwise = s.otherwise ? clone(*s.otherwise) : nullptr;
+        c->init = s.init ? clone(*s.init) : nullptr;
+        c->increment = s.increment ? clone(*s.increment) : nullptr;
+        return c;
+    }
+};
+} // namespace
+
+void place_instances(const Program& program, Partition& result) {
+    bool any = false;
+    for (size_t u = 0; u < program.units.size(); ++u) {
+        for (const auto& f : program.units[u]->module.functions) {
+            if (!f.generics.empty()) {
+                any = true;
+                // D116: an instance in another CGU may call this unit's private functions.
+                for (const auto& g : program.units[u]->module.functions) {
+                    if (g.generics.empty()) {
+                        result.exported.insert(&g);
+                    }
+                }
+                break;
+            }
+        }
+    }
+    if (!any) {
+        return; // no generic fn: nothing to walk (gen_project stays exactly as before)
+    }
+    Instantiator instantiator(program, result);
+    for (auto& cgu : result.cgus) {
+        std::vector<size_t> roots;
+        const size_t own = cgu.fns.size();
+        for (size_t i = 0; i < own; ++i) {
+            const auto [unit, function] = cgu.fns[i];
+            auto visit = [&](const Expr& e) {
+                if (e.instance_call) {
+                    roots.push_back(instantiator.instance(e.instance_call, e.span, unit));
+                }
+            };
+            if (function->body) {
+                walk_stmt(*function->body, visit);
+            }
+        }
+        // The closure over nested instance calls, in first-use order.
+        std::vector<bool> placed(result.instances.size(), false);
+        std::vector<size_t> order;
+        std::set<size_t> providers;
+        for (size_t at = 0; at < roots.size(); ++at) {
+            const size_t index = roots[at];
+            if (placed[index]) {
+                continue;
+            }
+            placed[index] = true;
+            order.push_back(index);
+            providers.insert(instantiator.owners[index]);
+            providers.insert(instantiator.callee_units[index].begin(),
+                             instantiator.callee_units[index].end());
+            for (size_t callee : instantiator.callees[index]) {
+                roots.push_back(callee);
+            }
+        }
+        for (size_t index : order) {
+            cgu.fns.push_back({result.instance_units[index], result.instances[index].get()});
+        }
+        for (size_t unit : providers) {
+            if (cgu.whole_program || unit != cgu.unit) {
+                cgu.providers.push_back(unit);
+            }
+        }
+    }
+    for (const auto& f : result.instances) {
+        result.functions.emplace(f->link_name, f.get());
+    }
+}
+} // namespace crux

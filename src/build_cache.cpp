@@ -145,7 +145,7 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
         return *slot;
     };
     Hasher base(secret);
-    base.update("crux-cgu-2\n");
+    base.update("crux-cgu-3\n"); // 3: provider sources (R4c c4, D116, D462)
     field(base, context.build_id);
     field(base, context.llvm_identity);
     field(base, context.target_json);
@@ -171,6 +171,12 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
         } else {
             field(hasher, "unit");
             field(hasher, unit_input(cgu.unit));
+            // D116 (R4c c4): the source of each unit whose generic bodies this CGU's instances
+            // clone, so editing a provider's body rebuilds every user (coarse: a body hash is P2).
+            field(hasher, "providers=" + std::to_string(cgu.providers.size()));
+            for (auto index : cgu.providers) {
+                field(hasher, unit_input(index));
+            }
         }
         field(hasher, cgu.entry ? "entry=1" : "entry=0");
         field(hasher, std::to_string(cgu.bucket) + '/' + std::to_string(cgu.buckets));

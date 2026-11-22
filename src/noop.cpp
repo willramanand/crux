@@ -54,7 +54,8 @@ std::string Timings::json(bool llvm_loaded) const {
     out << "},\"counters\":{\"functions_lowered\":" << c.functions_lowered
         << ",\"ir_instructions\":" << c.ir_instructions << ",\"cgus_built\":" << c.cgus_built
         << ",\"cgus_reused\":" << c.cgus_reused << ",\"processes_spawned\":" << c.processes_spawned
-        << ",\"bytes_hashed\":" << c.bytes_hashed << ",\"borrow_work\":" << c.borrow_work;
+        << ",\"bytes_hashed\":" << c.bytes_hashed << ",\"borrow_work\":" << c.borrow_work
+        << ",\"instances\":" << c.instances;
     return out.str() + "}}\n";
 }
 

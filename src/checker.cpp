@@ -320,6 +320,37 @@ std::string type_nesting_message() {
     return "type nesting exceeds the compiler's stack-derived limit of " +
            std::to_string(type_nesting_limit()) + " levels, including expanded type aliases";
 }
+// Canonical, length-prefixed spelling of a resolved type for instance mangling (D116): form,
+// then the leaf name / array length / children, so distinct types never share an encoding.
+void canonical_type_text(const Type& t, std::string& out) {
+    out += std::to_string(static_cast<int>(t.form));
+    if (t.form == Type::Named || t.form == Type::Parameter) {
+        out += 'N' + std::to_string(t.name.size()) + ':';
+        out.append(t.name);
+        return;
+    }
+    if (t.form == Type::Array) {
+        out += 'A' + std::to_string(t.length) + ':';
+    }
+    if (t.element) {
+        canonical_type_text(*t.element, out);
+    }
+    if (t.error) {
+        canonical_type_text(*t.error, out);
+    }
+}
+} // namespace
+} // namespace crux
+std::string crux::instance_link_name(const std::string& base, const std::vector<Type>& args) {
+    std::string text = "crux-instance-1\n" + std::to_string(args.size()) + ';';
+    for (const auto& argument : args) {
+        canonical_type_text(argument, text);
+        text += ';';
+    }
+    return base + "$g" + to_hex(hash_bytes(text)).substr(0, 32);
+}
+namespace crux {
+namespace {
 Unit& owner_unit(Program& program, const Module& module) {
     for (auto& unit : program.units) {
         if (&unit->module == &module) {
@@ -1924,8 +1955,12 @@ class Checker {
             struct HintScope {
                 bool& flag;
                 bool outer;
-                explicit HintScope(bool& f) : flag(f), outer(f) { flag = true; }
-                ~HintScope() { flag = outer; }
+                explicit HintScope(bool& f) : flag(f), outer(f) {
+                    flag = true;
+                }
+                ~HintScope() {
+                    flag = outer;
+                }
             };
             std::optional<Type> told;
             {
@@ -1995,13 +2030,19 @@ class Checker {
                 consume_view(e->args[i], want);
             }
         }
-        if (program.executable_build) {
-            // D461: `cruxc check` / the LSP accept the call; a build needs c4's instances.
-            s.fail("E0901",
-                   "generic instances are not lowered yet (R4c c4); `cruxc check` accepts this "
-                   "call",
-                   e->span);
+        // R4c c4 (D116): record the instance; a concrete one links by its mangled name now, one
+        // inside a generic body (args mention our own parameters) when its clone substitutes.
+        auto call = std::make_shared<InstanceCall>();
+        call->generic = &f;
+        bool concrete = true;
+        for (const auto& argument : bound) {
+            call->args.push_back(argument.value_or(Type{}));
+            concrete = concrete && !mentions_parameter(call->args.back());
         }
+        if (concrete) {
+            e->link_name = instance_link_name(f.link_name, call->args);
+        }
+        e->instance_call = std::move(call);
         return substitute(f, f.result, bound);
     }
     // R4c c2 slice 4 (D570): every method of an enum or a primitive comes from an impl. Lookup

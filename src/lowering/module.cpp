@@ -116,9 +116,14 @@ Backend::~Backend() {
     types.on_named = nullptr;
 }
 std::string Backend::linkage(const Function& f) const {
-    // A bucketed unit's functions call across its own buckets, so all are external (D36).
-    return !cgu.whole_program &&
-                   (cgu.buckets > 1 || f.public_symbol || !f.destructor_target.empty())
+    if (f.instance) {
+        // D116: every CGU using a generic instance holds its own copy; the linker keeps one.
+        return cgu.whole_program ? "internal" : "linkonce_odr hidden";
+    }
+    // A bucketed unit's functions call across its own buckets, so all are external (D36); so
+    // are those of a unit declaring generics, whose instances other CGUs place (D116).
+    return !cgu.whole_program && (cgu.buckets > 1 || f.public_symbol ||
+                                  !f.destructor_target.empty() || partition.exported.contains(&f))
                ? "hidden"
                : "internal";
 }
@@ -129,8 +134,11 @@ void Backend::run() {
         module.declare(signature(*entry.function));
     }
     // The constants of the CGU's units (internal); imported ones are copied on first use.
+    // (Instances, R4c c4, may return to a unit already seen: each unit's globals come once.)
+    std::unordered_map<size_t, Addr> unit_sources;
     for (size_t i = 0; i < cgu.fns.size(); ++i) {
-        if (i == 0 || cgu.fns[i].unit != cgu.fns[i - 1].unit) {
+        if (!unit_sources.contains(cgu.fns[i].unit)) {
+            unit_sources.emplace(cgu.fns[i].unit, Addr{});
             declare_constants(*program.units[cgu.fns[i].unit]);
         }
     }
@@ -149,11 +157,17 @@ void Backend::run() {
                                                            : path.substr(0, slash),
                                 slash == std::string::npos ? path : path.substr(slash + 1));
             }
-            // One unit per CGU (O0): `@.source`, whatever the unit's index in this program.
-            source_global = module.global(
-                cgu.whole_program ? "@.source." + std::to_string(index) : std::string("@.source"),
-                "private unnamed_addr constant", types.array(path.size() + 1, types.i8()),
-                Init::bytes(path));
+            // One unit per CGU (O0): `@.source`, whatever the unit's index in this program; an
+            // instance from another unit (R4c c4) names its provider's path by index.
+            auto& known = unit_sources.at(index);
+            if (!known) {
+                known = module.global(cgu.whole_program || index != cgu.unit
+                                          ? "@.source." + std::to_string(index)
+                                          : std::string("@.source"),
+                                      "private unnamed_addr constant",
+                                      types.array(path.size() + 1, types.i8()), Init::bytes(path));
+            }
+            source_global = known;
         }
         current_result = f.result;
         owned_temporary_id = 0;

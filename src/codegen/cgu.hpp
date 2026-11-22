@@ -5,8 +5,10 @@
 #pragma once
 
 #include <cstddef>
+#include <memory>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace crux {
@@ -31,8 +33,12 @@ struct Cgu {
     // Every function of the program in one module (O2, D33): everything stays `internal`, as
     // before CGUs existed. Otherwise functions other CGUs call are `external hidden` (D34).
     bool whole_program = false;
-    // The functions this CGU defines, in program.order and declaration order.
+    // The functions this CGU defines, in program.order and declaration order, then the generic
+    // instances it uses (R4c c4, D116).
     std::vector<CguFunction> fns;
+    // D116: the other units whose generic bodies (or the functions those call) this CGU's
+    // instances clone; the CGU's cache key folds each one's source (sorted, unique).
+    std::vector<size_t> providers;
 };
 // A program's CGUs in build order, plus the program-wide indexes lowering resolves references
 // into other CGUs through (a call declares the callee's signature, an imported constant is
@@ -43,6 +49,13 @@ struct Partition {
     std::vector<Cgu> cgus;
     std::unordered_map<std::string_view, const Function*> functions;
     std::unordered_map<std::string_view, const Constant*> constants;
+    // R4c c4 (D116): the monomorphized instances (owned here; CGUs point into them) and the unit
+    // declaring each one's generic fn.
+    std::vector<std::unique_ptr<Function>> instances;
+    std::vector<size_t> instance_units;
+    // Non-generic functions of units declaring a generic fn: `hidden`, since an instance placed
+    // in another CGU may call them (D116).
+    std::unordered_set<const Function*> exported;
 };
 // D33: `optimize` (O2) -> one whole-program CGU; O0 -> one CGU per unit, in program.order (a unit
 // without functions still gets one, so the CGU count is the module count), or per bucket of a
