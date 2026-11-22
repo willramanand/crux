@@ -44,9 +44,8 @@ const Unit::ImportedSymbol* imported_symbol(const Unit& unit, const std::string&
 }
 // IS1 A6: `fn Vec3.Mul<f32>.mul` keeps `Vec3.mul` as its name (receiver + method, so `Self` /
 // method_type work) and declares / links as `Vec3.Mul<f32>.mul`.
-std::string qualified_member_name(const Function& f) {
-    const auto dot = f.name.rfind('.');
-    const auto& q = *f.conformance_qualifier;
+// The written spelling of an interface qualifier with its args (`Mul<f32>`).
+std::string qualifier_text(const Type& q) {
     std::string text = display_type(q);
     if (q.args && !q.args->empty() && text.find('<') == std::string::npos) {
         for (size_t i = 0; i < q.args->size(); ++i) {
@@ -54,7 +53,12 @@ std::string qualified_member_name(const Function& f) {
         }
         text += '>';
     }
-    return f.name.substr(0, dot) + '.' + text + f.name.substr(dot);
+    return text;
+}
+std::string qualified_member_name(const Function& f) {
+    const auto dot = f.name.rfind('.');
+    return f.name.substr(0, dot) + '.' + qualifier_text(*f.conformance_qualifier) +
+           f.name.substr(dot);
 }
 bool imported_type(const Unit& unit, const std::string& name) {
     const auto* symbol = imported_symbol(unit, name);
@@ -3187,7 +3191,34 @@ class Checker {
         }
         e->type_args = std::move(rewritten);
     }
+    // IS1 A6 slice 2 (D720): `Vec3.Mul<f32>.mul(v, x)` calls the qualified member declared as
+    // `Vec3.Mul<f32>.mul` (the parser leaves `Vec3.Mul.mul` with the args on the type; a
+    // non-generic qualifier `Sq.Score.score(s)` is already its key). The written spelling must
+    // match the declaration's (D719); anything else keeps the generic-call path.
+    void qualified_member_call(const E& e) {
+        if (e->kind != Expr::Call || !e->type_args || !e->type_args_on_type) {
+            return;
+        }
+        const auto last = e->text.rfind('.');
+        if (last == std::string::npos || last == 0) {
+            return;
+        }
+        const auto mid = e->text.rfind('.', last - 1);
+        if (mid == std::string::npos || mid == 0) {
+            return;
+        }
+        Type qualifier{e->text.substr(mid + 1, last - mid - 1)};
+        qualifier.args = e->type_args;
+        auto key = e->text.substr(0, mid + 1) + qualifier_text(qualifier) + e->text.substr(last);
+        if (!functions.contains(key)) {
+            return;
+        }
+        e->text = std::move(key);
+        e->type_args = nullptr;
+        e->type_args_on_type = false;
+    }
     void validate_qualification(const E& e) {
+        qualified_member_call(e);
         alias_owner_call(e);
         // R4c c1 (D114): `f<T>()` / `Type<T>.member` parse. A call's explicit args (local,
         // qualified `m::f<T>()`, method `S.m<T>()` / `v.m<T>()`; c3 slices 2-3, D468) are

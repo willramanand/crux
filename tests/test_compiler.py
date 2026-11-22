@@ -5114,6 +5114,34 @@ fn main():i32{
         self.native(text, exit_code=41)
         self.native(text, exit_code=41, mode="release")
 
+    def test_interface_is1_qualified_call_syntax(self):
+        # IS1 A6 slice 2 (D720): `Vec3.Mul<f32>.mul(v, x)` calls the qualified member; the two
+        # members of one interface link apart (is1-a6 review nit; native O0 + O2), and the
+        # E0416 suggestion for an ambiguous `v.mul(x)` is a call that compiles.
+        head = self.IS1_QUALIFIED_HEAD
+        two = head + ("fn main(): i32 { let v = Vec3 { x: 2.0 }; let w = Vec3.Mul<f32>.mul(v, 3.0);\n"
+                      "  let d = Vec3.Mul<Vec3>.mul(w, v); return d as i32; }\n")
+        self.native(two, exit_code=12)
+        self.native(two, exit_code=12, mode="release")
+        data = self.reject(head + "fn main() { let v = Vec3 { x: 1.0 }; let w = v.mul(2.0); }\n", "E0416")
+        message = data["diagnostics"][0]["message"]
+        suggested = message[message.index("call ") + 5:message.index("(..)")]
+        self.accept(head + "fn main() { let v = Vec3 { x: 1.0 }; let w = " + suggested + "(v, 2.0); }\n")
+        # Non-generic qualifier, struct + enum, borrowed receiver.
+        self.native("module tests::is1;\ninterface Score { fn score(self: &Self): i32; }\n"
+                    "struct Sq impl Score { v: i32; }\nenum Coin impl Score { heads }\n"
+                    "fn Sq.Score.score(self: &Sq): i32 { return self.v; }\n"
+                    "fn Coin.Score.score(self: &Coin): i32 { return 2; }\n"
+                    "fn main(): i32 { let s = Sq { v: 5 }; let c = Coin.heads;\n"
+                    "  return Sq.Score.score(&s) + Coin.Score.score(&c); }\n", exit_code=7)
+        # Wrong args on the qualifier: no such member -> not a qualified call (E0901 generic path).
+        self.reject(head + "fn main() { let v = Vec3 { x: 1.0 }; let w = Vec3.Mul<u8>.mul(v, 2); }\n",
+                    "E0901", status="unsupported")
+        # `<` stays a comparison elsewhere.
+        self.native("module tests::is1;\nstruct P { b: i32; }\n"
+                    "fn main(): i32 { let a = 1; let b = 2; let p = P { b: 3 };\n"
+                    "  if (a < b && p.b < 4) { return 9; } return 0; }\n", exit_code=9)
+
     def test_interface_is1_later_words_keep_e0901(self):
         # is1-a1 review SHOULD: the statement branch needs `T [args] impl`, so a `later`
         # declaration word (non-reserved `c` included) keeps its E0901, not E0003.
