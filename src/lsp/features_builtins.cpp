@@ -9,7 +9,7 @@ struct BuiltinDoc {
     std::string_view name, code, doc, chapter;
 };
 constexpr std::string_view scalars = "03-types.md#scalar-types";
-constexpr std::string_view unsafe_chapter = "04-structs-methods.md#unsafe-blocks";
+constexpr std::string_view unsafe_chapter = "14-unsafe-raw-memory.md#unsafe-blocks-and-functions";
 constexpr std::array<BuiltinDoc, 21> builtin_docs = {{
     {"i8", "i8", "Signed 8-bit integer: 1 byte, align 1; -128 to 127.", scalars},
     {"i16", "i16", "Signed 16-bit integer: 2 bytes, align 2; -32768 to 32767.", scalars},
@@ -61,9 +61,10 @@ constexpr std::array<BuiltinDoc, 21> builtin_docs = {{
      "destructor. Not Plain: `bool`, `char`, enums, pointers, references, owners, optionals, "
      "views, `Uninit<T>`. An instance that is not Plain is E0832; a `T: Plain` value is "
      "copyable.",
-     "04-structs-methods.md#plain-types-and-byte-operations"},
+     "14-unsafe-raw-memory.md#plain-types-and-byte-operations"},
 }};
-constexpr std::string_view plain_chapter = "04-structs-methods.md#plain-types-and-byte-operations";
+constexpr std::string_view plain_chapter =
+    "14-unsafe-raw-memory.md#plain-types-and-byte-operations";
 // H2.3b (spec section 15 Raw memory rules 3 / 4 / 7): `std::memory` byte operations.
 constexpr std::array<BuiltinDoc, 6> byte_operation_docs = {{
     {"bitcast", "memory::bitcast<U>(v: T): U",

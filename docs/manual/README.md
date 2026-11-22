@@ -23,6 +23,7 @@ Static site: `python scripts/build_manual.py` (output `build/manual-site/`, offl
 | 11 | [Arrays and views](11-arrays-views.md) | written |
 | 12 | [Targets and `@target`](12-targets.md) | written |
 | 13 | [Reading diagnostics](13-diagnostics.md) (error code index) | written |
+| 14 | [Unsafe and raw memory](14-unsafe-raw-memory.md) | written |
 
 ## Authoring rules (short)
 

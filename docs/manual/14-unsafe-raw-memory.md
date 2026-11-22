@@ -1,0 +1,591 @@
+# Unsafe and raw memory
+
+Safe Crux never reads freed memory, misaligned addresses or bytes that are not a valid value. Code
+that talks to C, hardware or an allocator needs to, so Crux has a small `unsafe` surface: raw
+pointers, unchecked reads and writes, byte-level reinterpretation and uninitialized storage. Each
+unsafe operation states a contract the compiler cannot check; it is allowed only inside an
+`unsafe { }` block, where the programmer vouches for that contract. Everything else on this page
+(making pointers, layout queries, `Plain` byte operations) is safe.
+
+Convention: put a `// SAFETY:` comment above each `unsafe { }` block that says why its contract
+holds (std does, see `std::string::utf8::view`).
+
+## `unsafe` blocks and functions
+
+An `unsafe fn` declares a contract the compiler cannot check; every call to it sits inside an
+`unsafe { }` block, where the caller takes responsibility for that contract. A call outside one is
+`E0830`. The block is an ordinary block otherwise (its own scope, no value).
+
+```crux run expect-exit=7
+module raw::unsafe_call;
+
+unsafe fn trusted(): i32 {
+    return 7;
+}
+
+fn main(): i32 {
+    var value = 0;
+    unsafe {
+        value = trusted();
+    }
+    return value;
+}
+```
+
+## Raw pointers
+
+Making a raw pointer is safe: `&raw place` gives a `const T*`, `&raw mut place` a `T*` (the place
+must be mutable). No reference is made, so it works while the place is borrowed; a moved place is
+refused like any use. A `T*` passes where a `const T*` is expected; pointers compare as addresses.
+
+```crux run expect-exit=1
+module raw::raw_address;
+
+fn main(): i32 {
+    var x: i32 = 5;
+    let view = &mut x;
+    let p = &raw mut x;
+    let q: const i32* = &raw x;
+    *view = 6;
+    let widened: const i32* = p;
+    if (q == widened) {
+        return 1;
+    }
+    return 0;
+}
+```
+
+The operand must be a place (a variable, field, element or `*reference`), else `E0836`:
+
+```crux expect-error=E0836
+module raw::raw_value;
+
+fn main() {
+    let p = &raw 5;
+}
+```
+
+Reading or writing through a pointer, `*p`, is an unsafe operation: outside an `unsafe { }` block it
+is `E0830` (the pointer must be valid, aligned and point to a live value). Writing through a
+`const T*` is `E0104`. `&raw *p` only computes an address and stays safe. An interface or impl
+method can be an `unsafe fn` too; the impl must match the requirement's `unsafe`.
+
+```crux run expect-exit=8
+module raw::raw_deref;
+
+fn bump(p: i32*) {
+    unsafe {
+        *p = *p + 1;
+    }
+}
+
+fn main(): i32 {
+    var x: i32 = 7;
+    bump(&raw mut x);
+    return x;
+}
+```
+
+```crux expect-error=E0830
+module raw::raw_deref_safe;
+
+fn read(p: const i32*): i32 {
+    return *p;
+}
+
+fn main() {
+}
+```
+
+```crux expect-error=E0104
+module raw::raw_const_write;
+
+fn clear(p: const i32*) {
+    unsafe {
+        *p = 0;
+    }
+}
+
+fn main() {
+}
+```
+
+An `unsafe fn` requirement and its impl method both say `unsafe`; calls go in `unsafe { }`, and
+the method body is not an `unsafe` block itself:
+
+```crux run expect-exit=9
+module raw::unsafe_member;
+
+interface Poke {
+    unsafe fn poke(self: &Self, p: i32*);
+}
+
+struct Nine {
+}
+
+impl Poke for Nine {
+    unsafe fn poke(self: &Self, p: i32*) {
+        unsafe {
+            *p = 9;
+        }
+    }
+}
+
+fn main(): i32 {
+    var x: i32 = 0;
+    let n = Nine {};
+    unsafe {
+        n.poke(&raw mut x);
+    }
+    return x;
+}
+```
+
+## Pointer arithmetic and provenance
+
+Pointer arithmetic is a method, never an operator: `p.add(n)` / `p.sub(n)` (`usize`) and
+`p.offset(n)` (`isize`) move by whole elements and are unsafe (the result must stay inside one
+allocation, or one past its end); `q.diff(p)` counts the elements between two pointers into one
+allocation, also unsafe. The `wrapping_add` / `wrapping_sub` / `wrapping_offset` forms are safe and
+return `T*?`: none when the address wraps to 0. `p.addr()` reads the address without exposing it,
+`p.with_addr(a)` (safe, `T*?`) builds a pointer at address `a` that keeps `p`'s allocation, and
+`p.expose_provenance()` gives the address and lets integer code reach the allocation later.
+`p.cast<U>()`, `p.cast_mut()` (on `const T*`) and `p.cast_const()` (on `T*`) change only the type.
+
+```crux run expect-exit=100
+module raw::raw_walk;
+
+fn sum(first: const i32*, count: usize): i32 {
+    var total: i32 = 0;
+    var i: usize = 0;
+    while (i < count) {
+        unsafe {
+            total = total + *(first.add(i));
+        }
+        i = i + 1;
+    }
+    return total;
+}
+
+fn main(): i32 {
+    let values: i32[4] = [10, 20, 30, 40];
+    return sum(&raw values[0], 4);
+}
+```
+
+```crux expect-error=E0830
+module raw::raw_add_safe;
+
+fn next(p: i32*): i32* {
+    return p.add(1);
+}
+
+fn main() {
+}
+```
+
+## Reads, writes and copies
+
+Reads and writes by method are unsafe: `p.read()` / `p.write(v)` (the old value is not
+dropped), `read_unaligned` / `write_unaligned` (any address), `read_volatile` / `write_volatile`
+(one access each, never merged or removed) and `p.drop_in_place()` (runs the pointee's
+destructor). `import std::memory;` adds `memory::copy(src, dst, count)` (memmove),
+`memory::copy_nonoverlapping` (memcpy), `memory::set_bytes(dst, byte, count)`,
+`memory::with_exposed_provenance<T>(address)` (integer to pointer, for exposed allocations and
+device memory), `memory::without_provenance<T>(address)` (a sentinel pointer that never reads
+or writes) and the safe `memory::forget(move v)` (ends a value without its destructor).
+Reads and writes take any sized pointee: a struct, enum, array or owner is copied bitwise, so
+after `let v = p.read();` of an owner the program must end one of the two copies (`p.write`
+over it, or `memory::forget`), and `p.write(v)` never drops what it overwrites.
+
+```crux run expect-exit=42
+module raw::raw_access;
+
+import std::memory;
+
+fn main(): i32 {
+    var x: u32 = 40;
+    let p = &raw mut x;
+    var ys: u32[2] = [0, 0];
+    unsafe {
+        let q = memory::with_exposed_provenance<u32>(p.expose_provenance());
+        q.write(q.read() + 1);
+        q.write_volatile(q.read_volatile() + 1);
+        memory::copy_nonoverlapping(q.cast_const(), &raw mut ys[0], 1);
+    }
+    return ys[0] as i32;
+}
+```
+
+```crux run expect-exit=42
+module raw::raw_aggregate;
+
+struct Pair {
+    a: u32;
+    b: u32;
+}
+
+struct Item {
+    value: i32;
+}
+
+fn main(): i32 {
+    var pair = Pair { a: 1, b: 2 };
+    var item = new Item { value: 30 };
+    let p = &raw mut pair;
+    let q = &raw mut item;
+    var total: i32 = 0;
+    unsafe {
+        p.write(Pair { a: p.read().b, b: 10 });
+        let old = q.read();
+        q.write(new Item { value: old.value });
+    }
+    total = (pair.a + pair.b) as i32 + item.value;
+    return total;
+}
+```
+
+```crux expect-error=E0830
+module raw::raw_write_safe;
+
+fn put(p: u32*) {
+    p.write(1);
+}
+
+fn main() {
+}
+```
+
+## Views from raw parts
+
+A view over raw memory: `Slice.from_raw_parts(p, len)` / `SliceMut.from_raw_parts_mut(p, len)`
+are unsafe (p non-null, aligned, `len` initialized values in one allocation, no other access while
+a `SliceMut` lives). Without an anchor the view borrows the pointer variable, so it cannot be
+returned or outlive it; `from_raw_parts(anchor, p, len)` borrows `anchor` instead, which lets a
+method return the view `from self`. `s.as_ptr()` / `s.as_mut_ptr()` give the data pointer back
+(safe). `&*p` and `&raw (*p).f` work in `unsafe` too; the reference borrows the pointer variable.
+
+```crux run expect-exit=42
+module raw::raw_view;
+
+struct Buf {
+    data: u32[4];
+}
+
+fn Buf.view(self: &mut Buf): SliceMut<u32> from self {
+    let p = &raw mut self.data[0];
+    unsafe {
+        return SliceMut.from_raw_parts_mut(self, p, 4);
+    }
+}
+
+fn main(): i32 {
+    var b = Buf { data: [1, 2, 3, 4] };
+    let v = b.view();
+    v[3] = 36;
+    var total: u32 = 0;
+    unsafe {
+        let p = v.as_ptr();
+        let s = Slice.from_raw_parts(p, 4);
+        total = s[0] + s[1] + s[2] + s[3];
+    }
+    return total as i32;
+}
+```
+
+```crux expect-error=E0204
+module raw::raw_view_escape;
+
+fn first(p: const u32*): Slice<u32> {
+    unsafe {
+        return Slice.from_raw_parts(p, 1);
+    }
+}
+
+fn main() {
+}
+```
+
+Text has one raw constructor: `StringView.from_utf8_unchecked(bytes)` (with `import
+std::string::StringView;`) views a `Slice<u8>` as text without validating it, so it is unsafe
+(`E0830` outside `unsafe { }`): the bytes must be well-formed UTF-8. `std::string::utf8::view`
+is the safe form; it validates first. The view shares the bytes' storage but does not carry
+their loan: like a `utf8::view` result it can only be passed straight to a call, `try` or
+`.byte_len()`, and binding or returning it is `E0902` until views carry loans. The caller must
+keep the bytes alive for as long as the callee uses the view.
+
+```crux run expect-exit=2
+module raw::utf8_unchecked;
+
+import std::string::StringView;
+
+fn count(text: StringView): usize {
+    return text.byte_len();
+}
+
+fn main(): i32 {
+    var bytes: u8[2] = [72, 105];
+    let view = bytes.slice(0, 2);
+    // SAFETY: "Hi" is ASCII, so the bytes are well-formed UTF-8.
+    unsafe {
+        return count(StringView.from_utf8_unchecked(view)) as i32;
+    }
+}
+```
+
+## Layout queries and `static_assert`
+
+`memory::size_of<T>()` and `memory::align_of<T>()` give a type's size and alignment as `usize`
+constants (no `unsafe` needed). `memory::offset_of<T>(.field.path)` gives the byte offset of a
+field, nested paths included (`.inner.length`); the path only steps through fields held by
+value, so a pointer, view, enum or array on the way is E0834, like an unknown field.
+`static_assert(condition, "message");` checks a constant `bool` at compile time, as a module
+item or a statement (never inside an expression); a false or non-constant condition is E0835
+with the message. The queries work in `const` items and in array lengths inside bodies (a
+struct field's array length cannot use them yet). Inside a generic function `size_of<T>()` is
+a run-time value (one per instance), so it cannot feed a `static_assert` there.
+
+```crux run expect-exit=42
+module raw::layout;
+
+import std::memory;
+
+struct Header {
+    tag: u8;
+    length: u32;
+}
+
+static_assert(memory::size_of<Header>() == 8, "Header is the on-disk layout");
+static_assert(memory::align_of<Header>() == 4, "Header aligns to u32");
+static_assert(memory::offset_of<Header>(.length) == 4, "length after padding");
+
+const HEADER_BYTES: usize = memory::size_of<Header>();
+
+fn bytes<T>(): usize {
+    return memory::size_of<T>();
+}
+
+fn main(): i32 {
+    static_assert(memory::size_of<u8*>() == 8, "64-bit pointers");
+    var raw: u8[HEADER_BYTES / 4] = [1, 2];
+    return (bytes<Header>() + memory::size_of<u32[8]>()) as i32 + raw[1] as i32;
+}
+```
+
+```crux expect-error=E0835
+module raw::layout_wrong;
+
+import std::memory;
+
+struct Header {
+    tag: u8;
+    length: u32;
+}
+
+static_assert(memory::size_of<Header>() == 5, "Header is packed");
+
+fn main() {
+}
+```
+
+```crux expect-error=E0834
+module raw::offset_wrong;
+
+import std::memory;
+
+struct Node {
+    value: u32;
+    next: Node*;
+}
+
+fn main() {
+    let at = memory::offset_of<Node>(.next.value);
+}
+```
+
+## `Plain` types and byte operations
+
+A type is `Plain` when every bit pattern is a valid value: integers, floats, sized arrays of
+Plain, and structs whose fields are all Plain with no padding bytes and no destructor. The
+compiler infers it; `impl Plain` is E0832. `bool`, `char`, enums, pointers, references, owners,
+optionals and views are not Plain. Plain types get safe byte-level operations from
+`std::memory`:
+
+- `bitcast<U>(v)` rereads `v`'s bytes as `U` (both Plain, same size);
+- `bytes_of(&v)` / `bytes_of_mut(&mut v)` view `v` as `Slice<u8>` / `SliceMut<u8>` (the view
+  borrows `v`);
+- `zeroed<T>()` is an all-zero `T`;
+- `read_from<T>(bytes, offset)` copies a `T` out of a byte view at any offset, bounds-checked
+  (past the end panics P0006).
+
+A byte operation on a non-Plain type is E0832; a size mismatch is E0831. `transmute<U>(v)` is
+the unchecked form for any equal-sized types and needs `unsafe { }` (E0830). A generic
+parameter bounded `T: Plain` works with `zeroed`, `bytes_of` and `read_from`; each instance
+checks the bound (E0832).
+
+```crux run expect-exit=42
+module raw::plain_bytes;
+
+import std::memory;
+
+struct Pixel {
+    r: u8;
+    g: u8;
+    b: u8;
+    a: u8;
+}
+
+fn load<T: Plain>(bytes: Slice<u8>, at: usize): T {
+    return memory::read_from<T>(bytes, at);
+}
+
+fn main(): i32 {
+    let word: u32 = 0x2a000000;
+    let px = memory::bitcast<Pixel>(word);
+    let raw: u8[6] = [0, 0, 7, 0, 0, 0];
+    let n = load<u32>(raw.slice(0, 6), 2);
+    let empty = memory::zeroed<Pixel>();
+    if (n != 7 || empty.a != 0 || px.a != 42) {
+        return 1;
+    }
+    return 42;
+}
+```
+
+```crux expect-error=E0832
+module raw::plain_padding;
+
+import std::memory;
+
+struct Padded {
+    tag: u8;
+    value: u32;
+}
+
+fn main() {
+    let p = Padded { tag: 1, value: 2 };
+    let bytes = memory::bytes_of(&p);
+}
+```
+
+## `Uninit<T>`: memory before its value
+
+`memory::Uninit<T>` is a slot with the size and alignment of `T` that holds no value yet.
+`Uninit<T>.new()` stores nothing; `write(v)` stores a value without dropping the old
+contents; `as_ptr()` / `as_mut_ptr()` point at the contents (out-parameters, element-by-
+element array init); `assume_init()` takes the value out and needs `unsafe { }` (E0830):
+the contents must be fully written first. An `Uninit` is never dropped, so a value written
+into it only runs its destructor after `assume_init` takes it out. The contents are
+private (E0111); a `T: Linear` value needs `unsafe { }` to `write`.
+
+```crux run expect-exit=42
+module raw::uninit_fill;
+
+import std::memory;
+
+fn fill(out: u32*, n: u32): i32 {
+    unsafe {
+        out.write(n);
+    }
+    return 0;
+}
+
+fn main(): i32 {
+    var table = memory::Uninit<u32[8]>.new();
+    var i: usize = 0;
+    while (i < 8) {
+        let p = table.as_mut_ptr();
+        unsafe {
+            p.cast<u32>().add(i).write(i as u32 * 6);
+        }
+        i = i + 1;
+    }
+    var slot = memory::Uninit<u32>.new();
+    var got: u32 = 0;
+    unsafe {
+        if (fill(slot.as_mut_ptr(), 1) != 0) {
+            return 1;
+        }
+        got = slot.assume_init();
+        let values = table.assume_init();
+        got = got + values[7];
+    }
+    return got as i32 - 1;
+}
+```
+
+```crux expect-error=E0830
+module raw::uninit_read;
+
+import std::memory;
+
+fn main() {
+    var slot = memory::Uninit<u32>.new();
+    let v = slot.assume_init();
+}
+```
+
+## Unsafe checks
+
+Unsafe checks catch some broken contracts at run time. `cruxc build|run --unsafe-checks=on|off`
+(default `on`, `off` with `--release`; see [the toolchain](02-toolchain.md)) inserts a check before
+each operation in the table below. A failure stops the program with `P0008` and the check name
+and location. The `_unaligned` forms and `&raw *p` are never alignment-checked, `wrapping_add` /
+`wrapping_sub` / `wrapping_offset` are never overflow-checked, and a maker into `T*?` gives `null`
+at address 0 instead. Other undefined behavior (use after free, out-of-allocation offsets,
+uninitialized reads) is not checked; see the debug sanitizers.
+
+Checked contracts (`P0008: unsafe precondition violated: <check>`):
+
+| Check | Operations | Fires when |
+|---|---|---|
+| `alignment` | `*p`, `read` / `write`, volatile forms, `drop_in_place`, `memory::copy*`, `memory::set_bytes`, `from_raw_parts` | the address is not a multiple of the pointee's `align_of` |
+| `zero address` | `memory::with_exposed_provenance` / `without_provenance` / `transmute` into a `T*`, `from_raw_parts` | the pointer would be address 0 (a `T*` is never null) |
+| `address overflow` | `add` / `sub` / `offset` | the result passes either end of the address space, or moves by more than `isize::MAX` bytes |
+| `overlap` | `memory::copy_nonoverlapping` | the source and destination regions overlap |
+| `slice length` | `Slice.from_raw_parts` / `SliceMut.from_raw_parts_mut` | `len * size_of<T>()` exceeds `isize::MAX` bytes |
+
+```crux run expect-panic="unsafe precondition violated: alignment"
+module raw::raw_misaligned;
+
+fn main(): i32 {
+    var xs: u32[2] = [0, 0];
+    let base = &raw mut xs[0];
+    unsafe {
+        let odd = base.cast<u8>().add(1).cast<u32>();
+        return odd.read() as i32;
+    }
+}
+```
+
+```crux run expect-panic="unsafe precondition violated: overlap"
+module raw::raw_overlap;
+import std::memory;
+
+fn main(): i32 {
+    var xs: u32[4] = [1, 2, 3, 4];
+    let base = &raw mut xs[0];
+    unsafe {
+        // Copies 2 elements from xs[0..2] to xs[1..3]: the regions share xs[1].
+        memory::copy_nonoverlapping(base.cast_const(), base.add(1), 2);
+    }
+    return xs[1] as i32;
+}
+```
+
+## Diagnostics
+
+| Code | Meaning |
+|---|---|
+| `E0830` | unsafe operation (unsafe call, `*p`, pointer method, `transmute`, `assume_init`, raw view) outside `unsafe { }` |
+| `E0831` | `bitcast` / `transmute` sizes differ or are unknown |
+| `E0832` | byte operation or `T: Plain` bound on a non-`Plain` type |
+| `E0834` | `offset_of` path names an unknown field or steps through a pointer, view, enum or array |
+| `E0835` | `static_assert` failed or its condition is not a constant |
+| `E0836` | `&raw` operand is not a place |
+| `P0008` | run-time unsafe precondition check failed (table above) |
+
+The full code list is the [code index](13-diagnostics.md#code-index).
+
+Not yet: layout queries in struct field and signature array lengths, `bitcast` inside generic
+bodies (`E0831`: sizes unknown there), inline `asm`.

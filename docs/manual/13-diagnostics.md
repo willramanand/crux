@@ -394,12 +394,12 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0501` | bad constant arithmetic (overflow, constant index) | [3](03-types.md), [11](11-arrays-views.md) |
 | `E0815` | a `never` function can reach its end or a `return` | [1](01-tour.md) |
 | `E0816` | sanitizer set not available for this compiler or target | [2](02-toolchain.md) |
-| `E0830` | call to an `unsafe fn` (or unsafe operation) outside an `unsafe { }` block | [4](04-structs-methods.md) |
-| `E0831` | `bitcast` / `transmute` source and target sizes differ (or are not known here) | [4](04-structs-methods.md) |
-| `E0832` | byte-level operation or `T: Plain` bound on a non-`Plain` type | [4](04-structs-methods.md) |
-| `E0834` | `offset_of` path names an unknown field or steps through a pointer, view, enum or array | [4](04-structs-methods.md) |
-| `E0835` | `static_assert` failed or its condition is not a constant | [4](04-structs-methods.md) |
-| `E0836` | `&raw` operand is not a place | [4](04-structs-methods.md) |
+| `E0830` | call to an `unsafe fn` (or unsafe operation) outside an `unsafe { }` block | [14](14-unsafe-raw-memory.md) |
+| `E0831` | `bitcast` / `transmute` source and target sizes differ (or are not known here) | [14](14-unsafe-raw-memory.md) |
+| `E0832` | byte-level operation or `T: Plain` bound on a non-`Plain` type | [14](14-unsafe-raw-memory.md) |
+| `E0834` | `offset_of` path names an unknown field or steps through a pointer, view, enum or array | [14](14-unsafe-raw-memory.md) |
+| `E0835` | `static_assert` failed or its condition is not a constant | [14](14-unsafe-raw-memory.md) |
+| `E0836` | `&raw` operand is not a place | [14](14-unsafe-raw-memory.md) |
 | `E0901` | unsupported feature or target route; generics parsed, not checked yet | [12](12-targets.md), [4](04-structs-methods.md) |
 | `E0902` | analysis cannot prove a pattern safe (conservative ownership limit) | [6](06-borrowing.md) |
 | `W0700` | doc check: `pub` item without a `///` doc comment | 13 |
@@ -423,7 +423,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `P0004` | runtime: conversion out of range | [3](03-types.md) |
 | `P0005` | runtime: allocation failed | [5](05-ownership.md) |
 | `P0006` | runtime: index out of bounds | [11](11-arrays-views.md) |
-| `P0008` | runtime: unsafe precondition violated (`--unsafe-checks`: alignment, zero address, address overflow, overlap, slice length) | [4](04-structs-methods.md) |
+| `P0008` | runtime: unsafe precondition violated (`--unsafe-checks`: alignment, zero address, address overflow, overlap, slice length) | [14](14-unsafe-raw-memory.md) |
 
 An `E9000` that says "internal compiler error" is a compiler bug: the message names the saved IR file to
 attach to a report. `crux` project commands add their own `PKG` codes (for example `PKG0901` for an

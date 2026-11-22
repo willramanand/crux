@@ -35,6 +35,7 @@ a path for a programmer. Examples in prose rot unless something runs them.
 | 11 | `11-arrays-views.md` | fixed arrays, views, bounds traps |
 | 12 | `12-targets.md` | `@target`, `cruxc capabilities`, `--target` |
 | 13 | `13-diagnostics.md` | reading `file:line:col: error EXXXX: msg` + `note:` lines, `--format json`, code index |
+| 14 | `14-unsafe-raw-memory.md` | `unsafe`, raw pointers, raw views, layout queries, `Plain`, `Uninit<T>`, `--unsafe-checks` / `P0008` |
 
 Later phases each ship their chapter (ROADMAP M "Manual rule"): R2 text, R4 generics / closures / `=>`, R5+.
 
