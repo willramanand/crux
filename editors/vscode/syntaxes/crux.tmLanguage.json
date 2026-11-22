@@ -278,6 +278,8 @@
     "keywords": {
       "patterns": [
         { "name": "keyword.control.conditional.crux", "match": "\\b(if|else|match)\\b" },
+        { "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(:)\\s*(?=(?:while|for)\\b)", "captures": { "1": { "name": "entity.name.label.crux" }, "2": { "name": "punctuation.separator.colon.crux" } } },
+        { "match": "\\b(break|continue)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*;)", "captures": { "1": { "name": "keyword.control.loop.crux" }, "2": { "name": "entity.name.label.crux" } } },
         { "name": "keyword.control.loop.crux", "match": "\\b(for|while|break|continue)\\b" },
         { "name": "keyword.control.flow.return.crux", "match": "\\breturn\\b" },
         { "name": "keyword.control.exception.crux", "match": "\\b(fails|try)\\b" },

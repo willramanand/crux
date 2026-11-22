@@ -236,6 +236,9 @@
   "continue"
 ] @keyword.repeat
 
+; L5 loop labels: `outer: while`, `break outer;`.
+(label) @label
+
 [
   "return"
 ] @keyword.return

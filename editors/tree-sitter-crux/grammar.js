@@ -72,6 +72,8 @@ module.exports = grammar({
     [$.scoped_identifier, $._offset_of_scoped],
     // `{}` at statement start or after `=>` is a block; elsewhere an initializer.
     [$.block, $.initializer_list],
+    // `{ outer: while` (L5 loop label) vs `{ x: 1 }` (initializer field); the next token decides.
+    [$._loop_label, $._field_identifier],
     // `match x {` / `if let v = x {`: the scrutinee never takes a named initializer.
     [$._scrutinee, $.struct_expression],
     // `export C const NAME: T = v;` vs `export C const fn f()`.
@@ -563,7 +565,9 @@ module.exports = grammar({
 
     else_clause: $ => seq('else', choice($.block, $.if_statement)),
 
+    // L5: `outer: while (...)` / `outer: for (...)`, `break outer;` / `continue outer;`.
     while_statement: $ => seq(
+      optional($._loop_label),
       'while',
       field('condition', $.condition),
       field('body', $.block),
@@ -571,6 +575,7 @@ module.exports = grammar({
 
     // C-style `for (init; condition; increment)`. Init and increment may be bindings.
     for_statement: $ => seq(
+      optional($._loop_label),
       'for',
       '(',
       optional(field('initializer', choice(alias($._binding, $.let_declaration), $._expression))),
@@ -584,9 +589,11 @@ module.exports = grammar({
 
     return_statement: $ => seq('return', optional($._expression), ';'),
 
-    break_statement: _ => seq('break', ';'),
+    _loop_label: $ => seq(field('label', alias($.identifier, $.label)), ':'),
 
-    continue_statement: _ => seq('continue', ';'),
+    break_statement: $ => seq('break', optional(field('label', alias($.identifier, $.label))), ';'),
+
+    continue_statement: $ => seq('continue', optional(field('label', alias($.identifier, $.label))), ';'),
 
     defer_statement: $ => seq('defer', $._expression, ';'),
 

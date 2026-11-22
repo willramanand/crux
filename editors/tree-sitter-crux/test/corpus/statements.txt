@@ -212,3 +212,63 @@ async fn prepare_scene() fails LoadError {
         (call_expression
           (identifier)
           (arguments))))))
+
+================================================================================
+Labeled loops
+================================================================================
+
+fn f() {
+    outer: for (var i = 0; i < 3; i += 1) {
+        inner: while (true) {
+            if (i == 1) {
+                continue outer;
+            }
+            break inner;
+        }
+        break outer;
+    }
+    let p = { x: 1 };
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (block
+      (for_statement
+        (label)
+        (let_declaration
+          (identifier)
+          (integer_literal))
+        (binary_expression
+          (identifier)
+          (integer_literal))
+        (assignment_expression
+          (identifier)
+          (integer_literal))
+        (block
+          (while_statement
+            (label)
+            (condition
+              (boolean_literal))
+            (block
+              (if_statement
+                (condition
+                  (binary_expression
+                    (identifier)
+                    (integer_literal)))
+                (block
+                  (continue_statement
+                    (label))))
+              (break_statement
+                (label))))
+          (break_statement
+            (label))))
+      (let_declaration
+        (identifier)
+        (initializer_list
+          (field_initializer
+            (field_identifier)
+            (integer_literal)))))))

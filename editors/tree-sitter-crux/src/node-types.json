@@ -900,7 +900,18 @@
   {
     "type": "break_statement",
     "named": true,
-    "fields": {}
+    "fields": {
+      "label": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "label",
+            "named": true
+          }
+        ]
+      }
+    }
   },
   {
     "type": "call_expression",
@@ -1321,7 +1332,18 @@
   {
     "type": "continue_statement",
     "named": true,
-    "fields": {}
+    "fields": {
+      "label": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "label",
+            "named": true
+          }
+        ]
+      }
+    }
   },
   {
     "type": "declaration_list",
@@ -1877,6 +1899,16 @@
           },
           {
             "type": "let_declaration",
+            "named": true
+          }
+        ]
+      },
+      "label": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "label",
             "named": true
           }
         ]
@@ -4074,6 +4106,16 @@
             "named": true
           }
         ]
+      },
+      "label": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "label",
+            "named": true
+          }
+        ]
       }
     }
   },
@@ -4416,6 +4458,10 @@
   },
   {
     "type": "interpolated_content",
+    "named": true
+  },
+  {
+    "type": "label",
     "named": true
   },
   {
