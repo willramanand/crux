@@ -202,6 +202,22 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      units ratio <= 4.4 already gates linearity. Unset elsewhere (= 1): no bound moves outside TSan. Evidence:
      G10 `seqloops` 1000 -> 4000 CPU 0.52 -> 4.18 s (8.0 > 6) under parallel ctest, 0.39 -> 1.52 s (3.9) alone;
      units 35004 -> 140004 (4.0). Alt: per-test TSan skips (lose coverage) or a host-load retry (masks regressions).
+454. D454 (c3 slice 1): a type parameter is a `Type::Parameter` leaf named after the parameter (D114's form),
+     opaque: not copyable (explicit `move`), no cleanup, empty layout (never lowered). Names resolve through a
+     `Program::type_parameters` scope set for the fn's signature and body, before module lookup; a parameter
+     spelled like a builtin type or `Self` = E0102. `Copy` / `Linear` from bounds wait for `src/std_ops.cx` (D118,
+     slice 2). Alt: a Named type with a reserved name (every name-keyed map lookup would need a guard).
+455. D455 (c3 slice 1): `x.m(..)` on `T` / `&T` / `own T` = the one bound interface requirement named `m`, its
+     signature with Self = T, synthesized once per (parameter, name) in the unit's Checker (link name
+     `crux_bound$..`, never emitted). No bound declares it -> E0102 "add a bound"; two bounds declare it -> E0101
+     (D118's E0405 is not indexed yet, D568 pattern); `Self.Name` in the requirement -> E0901 (c5). Bounds resolve
+     like impl interfaces (local or `alias::I`, private E0111, unknown E0102, duplicate E0101).
+456. D456 (c3 slice 1): every call to a generic fn is E0901 until slice 2 (inference, explicit args, arity,
+     bound satisfaction); the definition alone is checked, so a body error is reported once however many calls.
+     Generic fns are skipped by `codegen::partition`, so a program defining (not calling) one builds. A generic
+     `main` = E0107.
+457. D457 (c3 slice 1): only free fns check; generic methods (`fn S.m<T>`), impl methods with params and const
+     params stay E0901 (slice 2 / c6), so the declaration is poisoned and its uses stay quiet.
 559. D559 (c1): a type argument is a type, or an integer / char literal (optionally `-`) for a `const` parameter
      (`Mat<3, -4>`); a bare name (`Mat<R, C>`) parses as a type and the checker decides later whether it names a
      const parameter. Braced `{ expr }` const arguments wait for c6. Bounds are `+`-joined paths; no `where`.
@@ -551,3 +567,21 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   types validated without an impl, implicit `from` compare, `syntax_adjustment_cases.json` fixtures to `impl` form + E07xx
   (D390/D391; only the legacy-impl case renamed to `legacy_conformance_list_rejected` here), parser placeholders for interface /
   impl recovery, formatter golden, grammars (lane C).
+### c3 (branch `r4c-c3`; D454-D457)
+- Slice 1 done: free generic fns check once (D115). `declare_generics` (declare pass) gives each parameter its
+  opaque `Type::Parameter` (D454); `resolve_bounds` (signature pass) binds bounds to interfaces;
+  `TypeParameters` RAII sets `Program::type_parameters` for the signature and for `Checker::body`, so the body
+  and its borrow check run once at the definition. `find_method` on a parameter -> `bound_method` (D455).
+  Calls E0901 (D456); `codegen::partition` skips generic fns. Leaf handling for the new form: `Type::copyable`,
+  `operator==`, `type_facts`, `result_positions`, `layout_step`, `display_type`.
+- Tests: `test_generic_fn_checked_once` (accept + build/run with an uncalled generic, one rejection per rule:
+  unbounded method, missing bound, unknown / duplicate bound, shared method name, duplicate param, builtin name,
+  opaque arithmetic / mismatch, method arity, call, generic main, opaque use-after-move E0201, body error once).
+  borrow-model K7 recorded E0901 -> E0205 (body checked; opaque `return a` needs `move`).
+- Slice 2 (next): call-site type-argument inference from arguments + expected type (D115), explicit `f<T>()`
+  args, wrong arity / inference failure codes (E0401 per D115 needs a manual row, D568 pattern), bound
+  satisfaction at the call (impl lookup for the argument type; spec E0704 meaning), `Copy` / `Linear` from bounds
+  (`src/std_ops.cx`, D118), generic methods + impl methods with params, LSP hover / tokens on parameter uses.
+  Calls still E0901 in executables until c4 lowers instances.
+- Slice 3: `T.Name` associated types in generic signatures / bodies (with c5), `CRUX_INTERNAL_RECHECK_INSTANCES`
+  hook stub for c4.
