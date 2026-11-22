@@ -188,7 +188,42 @@ fn main(): i32 {
 An instance nests at most 256 levels of generic type arguments: a generic fn or destructor that
 instantiates itself with ever larger arguments (`f<T>` calling `f<Holder<T>>`) stops with `E0002`.
 
-Not yet: `const` parameters on types (`E0901`), argument inference from literal field values.
+A literal or variant payload that names the template bare (`Pair { .. }`, `Opt.some { .. }`)
+with no expected instance infers the arguments from its field values, like a generic call
+infers from its arguments (`2` alone is `i32`); a parameter no field determines is `E0102`.
+
+A `const N: usize` parameter (any integer type) on a struct or enum takes an integer literal,
+optionally negative, range-checked against its type, or an enclosing const parameter
+(`Buf<T, N>` inside a template's own fields). It sizes array fields (`T[N]`), and each value is
+its own instance with its own layout: `Buf<u8, 4>` and `Buf<u8, 5>` are different types. A type
+where a constant belongs (or the reverse) is `E0102`.
+
+```crux run expect-exit=26
+module structs::generic_const;
+
+import std::memory;
+
+struct Buf<T, const N: usize> {
+    items: T[N];
+    used: usize;
+}
+
+struct Pair<A, B> {
+    first: A;
+    second: B;
+}
+
+fn main(): i32 {
+    let b = Buf<u8, 4> { items: [1, 2, 3, 4], used: 2 };
+    let p = Pair { first: 3 as u8, second: 5 };
+    let size = memory::size_of<Buf<u8, 9>>() as i32;
+    return (b.items[3] as i32) + (p.first as i32) + p.second + size - 10;
+}
+```
+
+Not yet: `const` parameters on generic aliases and functions, and methods / impls /
+destructors on a type with `const` parameters (`E0901`); inference of `const` arguments from
+field values.
 
 ## `unsafe` blocks
 

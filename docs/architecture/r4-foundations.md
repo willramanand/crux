@@ -341,6 +341,21 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 483. D483 (c5 slice 6): `Twin<u8>.make()` through a generic alias calls the target
      template's method with the expanded instance's args (`Pair<u8, u8>.make()`); an alias
      whose target template lives in another module keeps E0901. Alt: alias methods.
+484. D484 (c5 slice 7): `const N: T` (T any integer type) on a generic struct / enum takes an
+     integer literal (optionally `-`, folded like an array length, range-checked against T) or an
+     enclosing const param of the same type; an instance keeps the value as an arg spelled by its
+     decimal (`Buf<u8, 4>`), so each value is a distinct instance with its own layout. The
+     template's own field check folds `N` as 1. Const params on aliases / fns and methods / impls
+     / destructors on const-generic types stay E0901 (c6). Alt: a separate const-arg vector.
+485. D485 (c5 slice 7): a bare generic literal / variant payload (`Pair { a: 1 as u8, b: 2 }`,
+     `Opt.some { v: x }`) with no expected instance infers the template's args from its field
+     values like a generic call (hinted values first, others checked alone: `2` -> i32); an
+     unbound param is E0102; templates with const params need written args. Alt: require args.
+486. D486 (c5 slice 7): `drop fn E(self: &mut E)` / `drop fn Opt(self: &mut Self)` declares an
+     enum destructor (generic or not): not Copy, needs cleanup, runs before the payload drops. A
+     variant arm of an owned match is E0206 (it would take the value apart and skip it); a
+     wildcard-only owned match drops the whole value. Alt: owned match runs the destructor on a
+     copy first (Rust forbids moving out of Drop types too).
 559. D559 (c1): a type argument is a type, or an integer / char literal (optionally `-`) for a `const` parameter
      (`Mat<3, -4>`); a bare name (`Mat<R, C>`) parses as a type and the checker decides later whether it names a
      const parameter. Braced `{ expr }` const arguments wait for c6. Bounds are `+`-joined paths; no `where`.
@@ -957,3 +972,32 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   payloads `Opt.Some(3u8)`); const params on types (`struct Buf<const N: usize>`, array
   field `T[N]`, layout + size_of per instance; spec check first); enum destructors; impls
   for another module's generic type; associated types in generic impls.
+
+### c5 slice 7 (branch `r4c-c5g`; D484-D486)
+- Done: slice 6 review bug `Self` in impl method bodies on a generic type (`Self.count()` in
+  `impl Get for Holder` was the parser's bare target -> E0102 cannot infer T): the parser marks
+  that substitution `Expr::self_spelled`, `replace_self_in_expr` rewrites it like `Self`; also
+  walks `Expr::count` + `MatchArm::types` (nit). instance_nesting nit n/a (no tuple / fn type
+  forms). Const params on types (D484): `declare_type_generics` accepts integer-typed const
+  params on structs / enums, `const_type_argument` folds literal args (`fold_length_value`,
+  range-checked) or takes an enclosing const param, instance args keep the value as a
+  decimal-named Type (`const_argument`), `fold_length_value` reads `N` from
+  `program.type_parameters` (template check: placeholder 1). Literal field inference (D485):
+  `infer_literal` (Initializer + Variant cases, `bare_generic_variant` pre-pass) unifies the
+  template's field types with hinted / checked values, `checked` args are coerced, not
+  re-checked. Enum destructors (D486): `Enumeration::destructor` / `has_destructor`, declare
+  accepts an enum target, traits start from it, enum drop glue calls it (or its instance)
+  first, `place_instances` roots generic enum dtor instances, owned variant match E0206.
+  No new syntax, no new E-codes, no crux-cgu bump.
+- Tests: `test_generic_self_in_impl_bodies` (O0 + O2 exit 13; old E0102),
+  `test_generic_type_const_params` (O0 + O2 exit 75: `T[N]`, nested, enum, size_of /
+  offset_of; 8 rejections), `test_generic_literal_field_inference` (O0 + O2 exit 32; 4
+  rejections), `test_enum_destructors` (O0 + O2 drop trace; E0206 owned match x2, E0102
+  receiver / Copy; wildcard owned match drops whole). `test_generic_types_rejected` const row
+  now a method on a const-generic type (E0901). `-k generic -k destructor -k const -k layout`
+  plain + RECHECK_INSTANCES pass; manual doctest 125 pass.
+- Left (c6 / HX): `N` as a value in bodies, methods / impls / destructors on const-generic
+  types, const params on aliases / fns / interfaces, const arg = const item name or braced
+  expr, const-arg inference from field values (`Buf { items: [1, 2] }`); impls for another
+  module's generic type; associated types in generic impls; `memory::size_of` in a repeat
+  count (E0901) so the `count` walk is untested.

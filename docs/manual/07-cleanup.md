@@ -79,6 +79,9 @@ fn main(): i32 {
   by hand.
 - A destructor may change fields but may not replace `self` as a whole, and it may not fail (`E0210`).
 - A struct with a destructor cannot be partly moved: `move resource.counter` is `E0206`.
+- An enum takes a destructor the same way (`drop fn Handle(self: &mut Handle)`, `Self` on a generic
+  enum); it runs before the payload drops. A variant arm of an owned match (`match (move h)`) would take
+  the value apart and skip it, so it is `E0206`: match a borrow (`match (&h)`) instead.
 
 ```crux expect-error=E0206
 module cleanup::no_partial;
@@ -109,5 +112,3 @@ fn main(): i32 {
 At the end of a block, locals and deferred calls are undone in one sequence: the reverse of the order they
 were declared or registered. A moved-out local is skipped (its new owner cleans it up). `cruxc run
 --trace-resources` prints each cleanup step on stderr, which helps when the order matters.
-
-Not yet: destructors on enums (spec §8; IMPLEMENTATION.md "Not implemented").
