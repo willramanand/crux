@@ -5019,6 +5019,31 @@ fn main():i32{
                                    target + " impl I;\nfn main() {}\n", "E0901", status="unsupported")
                 self.assertIn("generic instance", data["diagnostics"][0]["message"])
 
+    def test_interface_is1_a4_review_fixes(self):
+        # is1-a4 review SHOULD 1: one `fn bool.score` meets the same-named requirement of every
+        # statement for bool (was E0412 on the second); native O0 + O2.
+        text = ("module tests::is1;\n"
+                "interface Score { fn score(self: &Self): i32; }\n"
+                "interface Other { fn score(self: &Self): i32; }\n"
+                "bool impl Score;\nbool impl Other;\n"
+                "fn bool.score(self: &bool): i32 { if (*self) { return 3; } return 1; }\n"
+                "fn a<T: Score>(x: &T): i32 { return x.score(); }\n"
+                "fn b<T: Other>(x: &T): i32 { return x.score(); }\n"
+                "fn main(): i32 { let t = true; let f = false; return a(&t) + b(&t) + b(&f); }\n")
+        self.native(text, exit_code=7)
+        self.native(text, exit_code=7, mode="release")
+        # SHOULD 2: a generic `fn S.get<T>` cannot meet a non-generic requirement (E0413 at the
+        # conformance, was accepted at check, E0901 at build).
+        data = self.reject("module tests::is1;\ninterface Get { fn get(self: &Self): i32; }\n"
+                           "struct S impl Get { v: i32; }\nfn S.get<T>(self: &S): i32 { return 1; }\n"
+                           "fn main() {}\n", "E0413")
+        self.assertIn("does not match", data["diagnostics"][0]["message"])
+        # Nit: `impl Plain` refused in the statement form too (E0832), local or primitive target.
+        for target in ("Pad", "u8"):
+            with self.subTest(target=target):
+                self.reject("module tests::is1;\nstruct Pad { a: u8; }\n" + target +
+                            " impl Plain;\nfn main() {}\n", "E0832")
+
     def test_interface_is1_later_words_keep_e0901(self):
         # is1-a1 review SHOULD: the statement branch needs `T [args] impl`, so a `later`
         # declaration word (non-reserved `c` included) keeps its E0901, not E0003.

@@ -8496,7 +8496,12 @@ class Phases {
     // checked, by its impls and its list conformances alike (one conformance each, E0418).
     std::map<std::pair<std::string, std::string>, std::vector<std::vector<Type>>> declared;
     bool signature_matches(const Function& r, const Function& f, Conformance& c) {
+        // A method's own type parameters (past the owner's, D476) must match the
+        // requirement's: a generic `fn S.get<T>` cannot meet a non-generic requirement
+        // (is1-a4 review; a bound call would have no instance to link).
         bool same = r.parameters.size() == f.parameters.size() &&
+                    f.generics.size() - std::min(f.owner_generics, f.generics.size()) ==
+                        r.generics.size() &&
                     r.unsafe_function == f.unsafe_function &&
                     requirement_matches(r.result, f.result, c, r.span);
         for (size_t i = 0; same && i < f.parameters.size(); ++i) {
@@ -8594,6 +8599,13 @@ class Phases {
                                 "'unsafe' marks only a Share / Transfer conformance (D703)",
                                 decl.span);
                 }
+                if (path == "Plain" && !written_interface(unit, decl.interface_type)) {
+                    // D575: the same refusal as the list form, before placement rules.
+                    source.fail("E0832",
+                                "'Plain' is inferred from the type's layout and cannot be "
+                                "implemented",
+                                decl.interface_span);
+                }
                 if (decl.target.form == Type::Named && !decl.target.args && local_type(target)) {
                     // D702: one spelling per place.
                     source.fail("E0415",
@@ -8627,10 +8639,13 @@ class Phases {
         if (made.empty() && failed.empty()) {
             return;
         }
-        // The statement of T whose interface declares `name` (requirement or associated type).
-        const auto owner_of = [&](const std::string& target, const std::string& name,
-                                  bool type) -> std::optional<size_t> {
+        // The statements of T whose interface declares `name` (requirement or associated
+        // type), in statement order; the first statement for T when none does (E0413 there).
+        // One `fn T.m` meets every same-named requirement (spec 11, like the list form).
+        const auto owners_of = [&](const std::string& target, const std::string& name,
+                                   bool type) -> std::vector<size_t> {
             std::optional<size_t> first;
+            std::vector<size_t> owners;
             for (const auto& [spelled, index] : made) {
                 if (spelled != target) {
                     continue;
@@ -8643,10 +8658,18 @@ class Phases {
                                                 [&](const auto& a) { return a.name == name; })
                           : std::ranges::any_of(interface->requirements,
                                                 [&](const auto& r) { return r.name == name; }))) {
-                    return index;
+                    owners.push_back(index);
                 }
             }
-            return first;
+            if (owners.empty() && first) {
+                owners.push_back(*first);
+            }
+            return owners;
+        };
+        const auto owner_of = [&](const std::string& target, const std::string& name,
+                                  bool type) -> std::optional<size_t> {
+            auto owners = owners_of(target, name, type);
+            return owners.empty() ? std::nullopt : std::optional<size_t>(owners.front());
         };
         for (auto& f : module.functions) {
             if (f.implementation || f.conformance_qualifier) {
@@ -8661,8 +8684,9 @@ class Phases {
                 f.poisoned = true; // the statement's own error is reported
                 continue;
             }
-            if (auto index = owner_of(target, f.name.substr(dot + 1), false)) {
-                f.implementation = *index;
+            if (auto owners = owners_of(target, f.name.substr(dot + 1), false); !owners.empty()) {
+                f.implementation = owners.front();
+                f.also_implements.assign(owners.begin() + 1, owners.end());
             }
         }
         for (auto& d : module.associated_definitions) {
@@ -8830,7 +8854,8 @@ class Phases {
                 const bool exposed = interface->public_symbol && type_public;
                 std::set<std::string> implemented;
                 for (auto& f : module.functions) {
-                    if (f.implementation != index) {
+                    if (f.implementation != index &&
+                        std::ranges::find(f.also_implements, index) == f.also_implements.end()) {
                         continue;
                     }
                     const auto method = f.name.substr(f.name.rfind('.') + 1);

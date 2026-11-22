@@ -918,6 +918,9 @@ struct Function {
     std::optional<Type> method_type;
     // R4c c2: a method of `impl I for T` (index in Module::implementations).
     std::optional<size_t> implementation;
+    // IS1 A6 (spec 11): further statements of the same target whose interface also requires
+    // this name; one `fn T.m` meets every same-named requirement, like the list form.
+    std::vector<size_t> also_implements;
     // IS1 A1 (spec 20 `receiver`): `fn q::Sq.m` keeps the module-qualified receiver path
     // (`q.Sq`); `fn Vec3.Mul<f32>.mul` keeps the interface qualifier. Plain `fn T.m` sets
     // neither. A3: `fn q::Sq.m` meets a statement's requirement (else E0003, D707); the
