@@ -597,28 +597,18 @@ void place_instances(const Program& program, Partition& result) {
     // c5 slice 5: drop glue of a concrete instance of a generic struct with a destructor calls
     // that destructor's instance; every CGU gets it (program.structures is name-ordered, so
     // the order is deterministic; narrowing to CGUs whose drop glue reaches it = debt).
-    std::vector<std::shared_ptr<InstanceCall>> destructors;
-    for (const auto& [name, s] : *program.structures) {
-        if (!s->instance_of || !s->instance_of->destructor || s->poisoned) {
-            continue;
-        }
-        if (std::any_of(s->instance_args.begin(), s->instance_args.end(),
-                        [](const Type& t) { return mentions_parameter(t); })) {
-            continue;
-        }
-        auto call = std::make_shared<InstanceCall>();
-        call->generic = s->instance_of->destructor;
-        call->args = s->instance_args;
-        destructors.push_back(std::move(call));
+    // Instantiating a generic fn (or a destructor) makes struct instances on demand
+    // (substitute_instance_type: `Box<T>` in `wrap<u8>`, an instance's fields, enum payloads),
+    // so instantiate every CGU's calls and every destructor to a fixpoint first: each round
+    // roots the destructors of the struct instances the previous round made.
+    std::map<std::string, std::shared_ptr<InstanceCall>> destructors; // by struct name
+    std::vector<size_t> owns;
+    for (const auto& cgu : result.cgus) {
+        owns.push_back(cgu.fns.size());
     }
-    for (auto& cgu : result.cgus) {
-        std::vector<size_t> roots;
-        for (const auto& call : destructors) {
-            roots.push_back(instantiator.instance(call, call->generic->span,
-                                                  instantiator.unit_declaring(call->generic)));
-        }
-        const size_t own = cgu.fns.size();
-        for (size_t i = 0; i < own; ++i) {
+    const auto own_roots = [&](size_t c, std::vector<size_t>& roots) {
+        const auto& cgu = result.cgus[c];
+        for (size_t i = 0; i < owns[c]; ++i) {
             const auto [unit, function] = cgu.fns[i];
             auto visit = [&](const Expr& e) {
                 if (e.instance_call) {
@@ -629,6 +619,46 @@ void place_instances(const Program& program, Partition& result) {
                 walk_stmt(*function->body, visit);
             }
         }
+    };
+    for (bool grew = true; grew;) {
+        std::vector<std::pair<std::string, std::shared_ptr<InstanceCall>>> fresh;
+        for (const auto& [name, s] : *program.structures) {
+            if (!s->instance_of || !s->instance_of->destructor || s->poisoned) {
+                continue;
+            }
+            if (std::any_of(s->instance_args.begin(), s->instance_args.end(),
+                            [](const Type& t) { return mentions_parameter(t); })) {
+                continue;
+            }
+            if (destructors.contains(name)) {
+                continue;
+            }
+            auto call = std::make_shared<InstanceCall>();
+            call->generic = s->instance_of->destructor;
+            call->args = s->instance_args;
+            fresh.emplace_back(name, std::move(call));
+        }
+        // Collected first: instantiating below inserts into program.structures.
+        const size_t before = program.structures->size();
+        for (auto& [name, call] : fresh) {
+            instantiator.instance(call, call->generic->span,
+                                  instantiator.unit_declaring(call->generic));
+            destructors.emplace(std::move(name), std::move(call));
+        }
+        std::vector<size_t> scratch;
+        for (size_t c = 0; c < result.cgus.size(); ++c) {
+            own_roots(c, scratch); // memoized: later rounds only look the instances up
+        }
+        grew = !fresh.empty() || program.structures->size() != before;
+    }
+    for (size_t c = 0; c < result.cgus.size(); ++c) {
+        auto& cgu = result.cgus[c];
+        std::vector<size_t> roots;
+        for (const auto& [name, call] : destructors) {
+            roots.push_back(instantiator.instance(call, call->generic->span,
+                                                  instantiator.unit_declaring(call->generic)));
+        }
+        own_roots(c, roots);
         // The closure over nested instance calls, in first-use order.
         std::vector<bool> placed(result.instances.size(), false);
         std::vector<size_t> order;

@@ -5724,6 +5724,36 @@ fn main():i32{
         self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (2, 0))
         self.assertEqual(subprocess.run([str(executable)]).returncode, 1)
 
+    def test_generic_type_destructors_in_generic_bodies(self):
+        # c5 fix: a destructor-bearing instance first made while instantiating a generic fn
+        # (no concrete literal anywhere else) still gets its destructor instance: direct, two
+        # generic calls deep, as a field of another generic struct, as an enum payload; O0 + O2.
+        prelude = ("struct Marker {} struct Box<T> { item: T; n: i32; }\n"
+                   "drop fn Box(self: &mut Self) { new Marker {}; }\n")
+        cases = {
+            "direct": ("fn wrap<T>(x: T): i32 { let b = Box<T> { item: move x, n: 1 }; return b.n; }\n"
+                       "fn main(): i32 { let a: u8 = 5; return wrap(a) + 41; }\n", 42, ["Box<u8>"]),
+            "nested": ("fn wrap2<T>(x: T): i32 { let b = Box<T> { item: move x, n: 2 }; return b.n; }\n"
+                       "fn wrap<T>(x: T): i32 { return wrap2(move x) + 1; }\n"
+                       "fn main(): i32 { let a: u16 = 5; return wrap(a) + 39; }\n", 42, ["Box<u16>"]),
+            "field": ("struct Outer<T> { b: Box<T>; k: i32; }\n"
+                      "fn wrap<T>(x: T): i32 { let o = Outer<T> { b: Box<T> { item: move x, n: 3 }, k: 4 };"
+                      " return o.b.n + o.k; }\n"
+                      "fn main(): i32 { let a: u32 = 5; return wrap(a) + 35; }\n", 42,
+                      ["Outer<u32>", "Box<u32>"]),
+            "enum payload": ("enum Opt<T> { some { v: Box<T> }, none }\n"
+                             "fn wrap<T>(x: T): i32 { let o = Opt<T>.some { v: Box<T> { item: move x, n: 5 } };"
+                             " match (move o) { .some { v } => { return v.n; } .none => { return 0; } } }\n"
+                             "fn main(): i32 { let a: i64 = 5; return wrap(a) + 37; }\n", 42,
+                             ["Box<i64>"]),
+        }
+        for label, (text, code, drops) in cases.items():
+            for mode in ("debug", "release"):
+                with self.subTest(case=label, mode=mode):
+                    _, _, run = self.resources(prelude + text, exit_code=code, mode=mode, drops=drops)
+                    allocs = [e for e in run.stderr.splitlines() if e.startswith("crux.alloc")]
+                    self.assertEqual(len(allocs), 1, run.stderr)  # the one destructor ran once
+
     def test_generic_type_bounds(self):
         # c5 slice 3 (D478): bounds on a generic struct's params: a method calls the bound's
         # method, a generic fn over `&Box<T>` dispatches through it, instances check their

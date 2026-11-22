@@ -918,6 +918,8 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   field of another instance; E0102 instance receiver / Copy bound; dtor body edit -> cgus
   (2, 0)), `test_generic_type_impls` "bare target in impl" (E0102). `test_generic*` plain +
   RECHECK_INSTANCES pass.
+- Verifier fix: dtor rooting runs to a fixpoint (instances made while instantiating generic fns /
+  dtors, nested fields, enum payloads get their dtor instance); `test_generic_type_destructors_in_generic_bodies`.
 - Slice 6 (next, in order): `Self` in generic-struct method bodies (literals, static calls) +
   `Twin<u8>.make()` via alias; literal arg inference (`Pair { a: 1u8, b: 2u64 }`, variant
   payloads `Opt.Some(3u8)`); const params on types (`struct Buf<const N: usize>`; spec check
