@@ -1,12 +1,14 @@
-// S1 slice 1 (crux-fmt-s1.md): dumps the C++ lexer's token stream for one file as
-// `<kind> <start> <end>` lines (Token::Kind numbering, End included) so tests/test_fmt_cx.py can
-// compare it with the Crux formatter lexer in tools/fmt-cx/. Exit 1 on a lex error.
+// S1 slices 1-2 (crux-fmt-s1.md): dumps the C++ lexer's piece stream for one file as
+// `<kind> <start> <end>` lines (tokens in Token::Kind numbering, End included; trivia as
+// 8 + Trivia::Kind, merged in source order) so tests/test_fmt_cx.py can compare it with the
+// Crux formatter lexer in tools/fmt-cx/. On a lex error: `error <code> <start> <end>`, exit 1.
 #include "crux.hpp"
 
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <vector>
 
 int main(int argc, char** argv) {
     if (argc != 2) {
@@ -21,7 +23,17 @@ int main(int argc, char** argv) {
     crux::Source source{argv[1], std::string(std::istreambuf_iterator<char>(in), {}), {}};
     try {
         source.validate();
-        for (const auto& token : crux::lex(source)) {
+        // Tokens and trivia merged in source order; trivia kind = 8 + Trivia::Kind.
+        std::vector<crux::Trivia> trivia;
+        const auto tokens = crux::lex(source, &trivia);
+        size_t next_trivia = 0;
+        for (const auto& token : tokens) {
+            while (next_trivia < trivia.size() &&
+                   trivia[next_trivia].span.start < token.span.start + 1) {
+                const auto& piece = trivia[next_trivia++];
+                std::printf("%d %zu %zu\n", 8 + static_cast<int>(piece.kind), piece.span.start,
+                            piece.span.end);
+            }
             std::printf("%d %zu %zu\n", static_cast<int>(token.kind), token.span.start,
                         token.span.end);
         }
