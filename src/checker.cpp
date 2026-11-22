@@ -8051,7 +8051,10 @@ class Phases {
                 // interface, so this key is (interface, type) only; the `declared` lists above
                 // compare the interface's arguments structurally (E0418), so `Into<A>` and
                 // `Into<B>` for one type are two impls sharing this one conformance entry.
-                program.conformances.emplace(interface, key);
+                if (program.conformances.emplace(interface, key).second &&
+                    &unit == program.units[0].get()) {
+                    program.root_conformances.emplace(interface, key);
+                }
                 Conformance c{owner, &target, {}, interface, std::move(arguments)};
                 for (auto& a : impl.types) {
                     bool required = false;
@@ -8078,6 +8081,10 @@ class Phases {
                     }
                 }
                 // D475: `T.Name` maps through this once a generic instance binds T.
+                if (&unit == program.units[0].get() &&
+                    !program.associated_types.contains({interface, target.name.str()})) {
+                    program.root_associated_types.emplace(interface, target.name.str());
+                }
                 program.associated_types[{interface, target.name.str()}] = c.types;
                 const bool exposed = interface->public_symbol && type_public;
                 std::set<std::string> implemented;
@@ -8615,6 +8622,23 @@ void forget_root_checking(Program& program) {
         program.instance_name_bytes += instance->type.name.str().size();
     }
     program.checking_unit = nullptr;
+    // The root's impls registered methods on other units' structs and conformances naming
+    // them (or its own interfaces): the new root registers its impls again.
+    const Module* root_module = &program.units[0]->module;
+    for (const auto& [_, structure] : *program.structures) {
+        if (structure->interface_methods) {
+            std::erase_if(*structure->interface_methods,
+                          [&](const auto& entry) { return entry.second.second == root_module; });
+        }
+    }
+    for (const auto& key : program.root_conformances) {
+        program.conformances.erase(key);
+    }
+    program.root_conformances.clear();
+    for (const auto& key : program.root_associated_types) {
+        program.associated_types.erase(key);
+    }
+    program.root_associated_types.clear();
     std::erase_if(program.result_shapes, [&](const std::unique_ptr<Enumeration>& shape) {
         shape->root_seen = false;
         if (shape->module_name != name) {

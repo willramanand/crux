@@ -1299,6 +1299,9 @@ struct Program {
     // bound satisfaction at a generic call; and whether this check builds an executable (a
     // generic call then stays E0901 until c4 lowers instances).
     std::set<std::pair<const Interface*, std::string>> conformances;
+    // The conformance / associated-type keys units[0]'s impls added: a root recheck takes
+    // them back first (forget_root_checking), as it does the root impls' methods.
+    std::set<std::pair<const Interface*, std::string>> root_conformances, root_associated_types;
     // R4c c5 slice 2 (D475): each conformance's resolved associated types (`T.Name` maps
     // through these once T is concrete).
     std::map<std::pair<const Interface*, std::string>, std::map<std::string, Type>>
