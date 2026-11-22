@@ -113,7 +113,8 @@ std::string display_type(const Type& type) {
     return display_name(type.name.str());
 }
 std::string display_function(const Function& function) {
-    std::string result = function.public_symbol ? "pub fn " : "fn ";
+    std::string result = function.public_symbol ? "pub " : "";
+    result += function.unsafe_function ? "unsafe fn " : "fn ";
     result +=
         function.destructor_target.empty() ? function.name : "drop " + function.destructor_target;
     result += '(';
@@ -123,7 +124,9 @@ std::string display_function(const Function& function) {
                   parameter.name + ": " + display_type(parameter.type);
     }
     result += ')';
-    if (function.result.form == Type::Result) {
+    if (function.never_result) {
+        result += ": never"; // H2.1d rewrites the result to void; show the spelling
+    } else if (function.result.form == Type::Result) {
         if (function.result.element->name != "void") {
             result += ": " + display_type(*function.result.element);
         }
