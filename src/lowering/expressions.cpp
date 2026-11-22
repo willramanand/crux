@@ -1016,7 +1016,14 @@ Value Backend::attempt(const Expr& e, const Addr& dest) {
     // Microsoft C++ ABI evaluates right to left). This is the order Windows builds emitted.
     auto error_value = fn.field(result, 2, 0);
     auto error_slot = fn.field(result_slot, 2, 0);
-    transfer(error_slot, error_value, *from.error);
+    if (e.wrap >= 0) {
+        // R4b b3: the error becomes `cause` of the wrapping variant (tag, then payload field 0).
+        fn.store(fn.integer(types.i32(), std::to_string(e.wrap)), fn.field(error_slot, 0));
+        auto cause = fn.field(error_slot, static_cast<size_t>(e.wrap) + 1, 0);
+        transfer(cause, error_value, *from.error);
+    } else {
+        transfer(error_slot, error_value, *from.error);
+    }
     auto temporaries = pending_temporaries;
     finish_return();
     begin(success);

@@ -837,6 +837,9 @@ struct Expr {
     // Binary `+` built from `$"..."` (string-format.md F0): folded or refused per D600 / D607.
     bool interpolation = false;
     bool result_constructor = false;
+    // R4b b3 (spec 8): a `try` whose error becomes this variant (`cause`) of the enclosing
+    // function's error enum; -1 = the error passes through unchanged.
+    int wrap = -1;
     // The checker folded a `memory::size_of` / `align_of` / `offset_of` query here (the LSP
     // hovers its value; an offset_of becomes a plain Integer, so the kind alone cannot tell).
     bool layout_query = false;
@@ -1052,7 +1055,8 @@ struct Variant {
     std::string name;
     Span span;
     std::vector<Field> fields;
-    Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
+    Span doc = {};      // `///` block directly above (doc::attach_doc_comments); empty = none
+    bool wraps = false; // R4b b3: `name wraps E` (fields = {cause: E})
 };
 struct Enumeration {
     std::string name, module_name;
@@ -1634,7 +1638,7 @@ std::filesystem::path failed_ir_path(const std::filesystem::path& slot);
 void save_failed_ir(const std::filesystem::path& staged, const std::filesystem::path& dump);
 std::string interface_text(const Module& module);
 // The unit's public interface folded with those of everything it imports, transitively (P1c 14a):
-// BLAKE3("crux-deep-6\n" + <interface_text byte count> + "\n" + interface_text + the deep hash
+// BLAKE3("crux-deep-7\n" + <interface_text byte count> + "\n" + interface_text + the deep hash
 // of each distinct direct import, in deep_import_order), 64 hex digits. Equal deep hashes = the
 // unit's own interface and every interface it can observe are unchanged, so dependents need no
 // rebuild. Independent of unit indices (adding an unrelated module shifts them, not the hash).

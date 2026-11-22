@@ -1665,7 +1665,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         [&] {
             for (size_t v = 0; v < enumeration->variants.size(); ++v) {
                 const auto& variant = enumeration->variants[v];
-                Variant copy{variant.name, variant.span, {}, variant.doc};
+                Variant copy{variant.name, variant.span, {}, variant.doc, variant.wraps};
                 for (size_t i = 0; i < variant.fields.size(); ++i) {
                     const auto& field = variant.fields[i];
                     auto resolved =
@@ -5577,6 +5577,82 @@ class Checker {
         }
         return f->result;
     }
+    // R4b b3 (spec 8): the variant of error enum `outer` declared `wraps inner` (exact nominal
+    // type), else -1. One step only: a chain (`outer` wraps W, W wraps `inner`) is E0305.
+    int wrap_variant(const Type& outer, const Type& inner, Span span) {
+        const auto* enumeration = wrapping_enum(outer);
+        if (!enumeration) {
+            return -1;
+        }
+        for (size_t v = 0; v < enumeration->variants.size(); ++v) {
+            const auto& variant = enumeration->variants[v];
+            if (variant.wraps && variant.fields[0].type == inner) {
+                return static_cast<int>(v);
+            }
+        }
+        for (const auto& variant : enumeration->variants) {
+            const auto* middle = variant.wraps ? wrapping_enum(variant.fields[0].type) : nullptr;
+            for (const auto& step : middle ? middle->variants : std::vector<Variant>{}) {
+                if (step.wraps && step.fields[0].type == inner) {
+                    s.fail("E0305",
+                           "wrapping is one step only: `" + display_type(outer) + "." +
+                               variant.name + "` wraps " + display_type(variant.fields[0].type) +
+                               ", which wraps " + display_type(inner) +
+                               "; map the error explicitly (.map_error)",
+                           span);
+                }
+            }
+        }
+        return -1;
+    }
+    const Enumeration* wrapping_enum(const Type& type) const {
+        if (type.form != Type::Named) {
+            return nullptr;
+        }
+        auto found = program.enumerations->find(type.name);
+        return found == program.enumerations->end() ? nullptr : found->second;
+    }
+    // `return r;` / `=> r` with `r: Result<T, E>` in a `fails Outer` fn whose `Outer` wraps E
+    // (D-C211: any such expression, not only calls) = `return ok(try r);` (void T: `try r;
+    // return ok();`), so the wrap is the one `try` lowers.
+    bool wrap_return(Stmt& st) {
+        if (!st.expr || result.form != Type::Result ||
+            (st.expr->kind == Expr::Call && (st.expr->text == "ok" || st.expr->text == "err"))) {
+            return false;
+        }
+        const auto given = hint(st.expr);
+        if (!given || given->form != Type::Result || *given->element != *result.element ||
+            *given->error == *result.error ||
+            wrap_variant(*result.error, *given->error, st.expr->span) < 0) {
+            return false;
+        }
+        const auto span = st.expr->span;
+        auto attempt = std::make_unique<Expr>();
+        attempt->kind = Expr::Try;
+        attempt->span = span;
+        attempt->args.push_back(std::move(st.expr));
+        auto made = std::make_unique<Expr>();
+        made->kind = Expr::Call;
+        made->text = "ok";
+        made->span = span;
+        if (result.element->name != "void" || result.element->form != Type::Named) {
+            made->args.push_back(std::move(attempt));
+            st.expr = std::move(made);
+            return false;
+        }
+        auto first = std::make_unique<Stmt>();
+        first->kind = Stmt::Expression;
+        first->span = span;
+        first->expr = std::move(attempt);
+        auto last = std::make_unique<Stmt>();
+        last->kind = Stmt::Return;
+        last->span = st.span;
+        last->expr = std::move(made);
+        st.kind = Stmt::Block;
+        st.statements.push_back(std::move(first));
+        st.statements.push_back(std::move(last));
+        return true;
+    }
     std::optional<Type> hint(const E& e) {
         validate_qualification(e);
         if (e->kind == Expr::Try) {
@@ -5984,9 +6060,19 @@ class Checker {
             } else {
                 consume_view(e->args[0]);
             }
-            if (e->args[0]->type.form != Type::Result || *e->args[0]->type.error != *result.error) {
+            if (e->args[0]->type.form != Type::Result) {
                 s.fail("E0302", "try requires exactly the enclosing function's error type",
                        e->span);
+            }
+            e->wrap = -1;
+            if (*e->args[0]->type.error != *result.error) {
+                e->wrap = wrap_variant(*result.error, *e->args[0]->type.error, e->span);
+                if (e->wrap < 0) {
+                    s.fail("E0302",
+                           "try requires the enclosing function's error type or an error enum "
+                           "variant that wraps it",
+                           e->span);
+                }
             }
             e->transient_view = e->args[0]->transient_view;
             e->type = *e->args[0]->type.element;
@@ -6982,6 +7068,9 @@ class Checker {
         case Stmt::Return:
             if (current_function && current_function->never_result) {
                 s.fail("E0815", "a `never` function cannot return", st.span);
+            }
+            if (wrap_return(st)) {
+                return statement(st);
             }
             if (st.expr) {
                 expression(st.expr, result);
@@ -8176,6 +8265,46 @@ class Phases {
     Measured layout(const Type& type, Source& source, Span span) {
         return measure_layout(program, active, type, source, span);
     }
+    // R4b b3 (spec 8): a wrap target is an exact nominal type (optional / reference / owner /
+    // pointer / array / Result targets: E0305), wrapped by one variant only (E0304); a type
+    // parameter target only as the sole `wraps` variant, so no instance wraps a type twice
+    // (D-C210: checked here, at the declaration).
+    static void check_wrap_target(Unit& unit, const Field& cause) {
+        if (cause.type.form != Type::Named && cause.type.form != Type::Parameter) {
+            unit.source->fail("E0305",
+                              "`wraps` needs a nominal error type; " + display_type(cause.type) +
+                                  " (optional, reference, owner, pointer, array or Result) "
+                                  "cannot be wrapped",
+                              cause.span);
+        }
+    }
+    static void check_wraps(Unit& unit, const Enumeration& enumeration) {
+        std::vector<const Variant*> wraps;
+        for (const auto& variant : enumeration.variants) {
+            if (variant.wraps) {
+                wraps.push_back(&variant);
+            }
+        }
+        for (size_t i = 0; i < wraps.size(); ++i) {
+            const auto& target = wraps[i]->fields[0].type;
+            const auto& span = wraps[i]->fields[0].span;
+            if (target.form == Type::Parameter && wraps.size() > 1) {
+                unit.source->fail("E0304",
+                                  "a variant wrapping type parameter " + target.name +
+                                      " must be the enum's only `wraps` variant (an instance "
+                                      "could wrap one type twice)",
+                                  span);
+            }
+            for (size_t j = 0; j < i; ++j) {
+                if (wraps[j]->fields[0].type == target) {
+                    unit.source->fail("E0304",
+                                      "variants '" + wraps[j]->name + "' and '" + wraps[i]->name +
+                                          "' both wrap " + display_type(target),
+                                      span);
+                }
+            }
+        }
+    }
     void prepare() {
         size_t source_bytes = 0;
         for (const auto& unit : program.units) {
@@ -8551,6 +8680,9 @@ class Phases {
                                                    field.span);
                             }
                             field.type = resolve_type(program, *unit, field.type, field.span);
+                            if (variant.wraps) {
+                                check_wrap_target(*unit, field);
+                            }
                             if (stores_borrow(field.type)) {
                                 unit->source->fail(
                                     "E0204",
@@ -8564,6 +8696,7 @@ class Phases {
                             }
                         }
                     }
+                    check_wraps(*unit, enumeration);
                 });
             }
             // Requirement types resolve at the interface, implemented or not (c2 slice 3).
@@ -10804,7 +10937,7 @@ std::string interface_text(const Module& module) {
             << " cleanup=" << enumeration.type.needs_cleanup()
             << " results=" << enumeration.type.contains_result() << " {";
         for (const auto& variant : enumeration.variants) {
-            out << variant.name << '{';
+            out << variant.name << (variant.wraps ? " wraps{" : "{");
             for (const auto& field : variant.fields) {
                 out << field.name << ':' << field.type.name << " public=" << field.public_symbol
                     << ';';
@@ -11006,7 +11139,7 @@ const std::string& deep_interface_hash(const Program& program, size_t unit) {
         }
         const auto text = interface_text(program.units[at]->module);
         Hasher hasher;
-        hasher.update("crux-deep-6\n").update(std::to_string(text.size()) + '\n').update(text);
+        hasher.update("crux-deep-7\n").update(std::to_string(text.size()) + '\n').update(text);
         for (auto import : imports) {
             if (memo[import].empty()) {
                 // Unreachable: every import was pushed above this unit, so it is hashed first.

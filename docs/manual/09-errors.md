@@ -147,6 +147,83 @@ fn main(): i32 {
 }
 ```
 
+## Wrapping errors
+
+An error enum can declare `name wraps E`: a variant with one field `cause: E`. Inside a function that
+`fails` that enum, `try`, `return` and an `=>` body wrap any `Result<_, E>` into it, so no mapping
+code is needed. `match` binds the original error as `.io { cause }`:
+
+```crux run expect-exit=7
+module errors::wrapping;
+
+enum IoError {
+    eof,
+}
+
+enum ParseError {
+    bad { at: i32 },
+}
+
+enum LoadError {
+    not_found,
+    io wraps IoError,
+    parse wraps ParseError,
+}
+
+fn read(n: i32): i32 fails IoError {
+    if (n < 0) {
+        return err(.eof);
+    }
+    return ok(n);
+}
+
+fn parse(n: i32): i32 fails ParseError {
+    if (n > 100) {
+        return err(.bad { at: n });
+    }
+    return ok(n);
+}
+
+fn load(n: i32): i32 fails LoadError {
+    let value = try read(n);
+    return parse(value);
+}
+
+fn main(): i32 {
+    return match load(107) {
+        ok(value) => value,
+        err(error) => match error {
+            .not_found => 1,
+            .io { cause } => 2,
+            .parse { cause } => match cause {
+                .bad { at } => at - 100,
+            },
+        },
+    };
+}
+```
+
+Wrapping is one step: if `LoadError` wraps `Inner` and `Inner` wraps `IoError`, a `fails LoadError`
+function cannot `try` an `IoError` (`E0305`; map it explicitly). The wrapped type is an exact nominal
+type: optionals, references and results cannot be wrapped (`E0305`), and two variants cannot wrap the
+same type (`E0304`). A generic enum may wrap one of its type parameters only in its sole `wraps`
+variant (`E0304`), so no instance can wrap one type twice. An explicit `err(...)` never wraps.
+
+```crux expect-error=E0304
+module errors::wrap_twice;
+
+enum IoError {
+    eof,
+}
+
+enum LoadError {
+    first wraps IoError,
+    second wraps IoError,
+}
+
+fn main() {}
+```
+
 Deferred calls and destructors cannot fail: deferring a fallible call is `E0303`. `T fails E` is the same type as
 `Result<T, E>`, the spelling to use inside other types: `Result<i32, ReadError>?` is an optional result, and
 `fn read(): Result<i32, ReadError>? fails ReadError` nests one result in another. Each layer carries its own

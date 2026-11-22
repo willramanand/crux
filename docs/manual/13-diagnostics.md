@@ -380,6 +380,8 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0301` | unhandled result | [9](09-errors.md) |
 | `E0302` | `try` outside a matching fallible function | [9](09-errors.md) |
 | `E0303` | fallible deferred call | [7](07-cleanup.md) |
+| `E0304` | two `wraps` variants for one type, or a type-parameter wrap that is not the sole one | [9](09-errors.md) |
+| `E0305` | wrap of an optional / reference / result, or a wrap chain (one step only) | [9](09-errors.md) |
 | `E0310` | non-exhaustive `match` (enum variants, integer / char values) | [8](08-optionals-enums.md) |
 | `E0311` | duplicate, overlapping or unreachable `match` arm | [8](08-optionals-enums.md) |
 | `E0312` | empty range pattern (`5..=3`) | [8](08-optionals-enums.md) |

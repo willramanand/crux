@@ -8477,6 +8477,67 @@ fn main():i32{
         self.native("module main; type Unit = void; fn g(){} fn f(): Unit => g();"
                     "fn main():i32{ f(); return 42; }", 42)
 
+    def test_wraps_error_variants(self):
+        # R4b b3 (spec 8): `name wraps E` = variant `{cause: E}`; `try` / `return` / `=>` on any
+        # `Result<_, E>` expression (D-C211) wraps into the one variant wrapping E. Old: E0003.
+        program = ("module main; enum IoError{eof,} enum ParseError{bad{at:i32},}"
+                   "enum LoadError{not_found, io wraps IoError, parse wraps ParseError,}"
+                   "fn read(n:i32):i32 fails IoError{ if (n < 0) { return err(IoError.eof); }"
+                   " return ok(n); }"
+                   "fn parse(n:i32):i32 fails ParseError{ if (n > 100) {"
+                   " return err(ParseError.bad{at: n}); } return ok(n); }"
+                   "fn load(n:i32):i32 fails LoadError{ let a = try read(n);"
+                   " let b = try parse(a); return ok(b); }"
+                   "fn direct(n:i32):i32 fails LoadError{ return read(n); }"
+                   "fn local(n:i32):i32 fails LoadError{ let r = parse(n); return r; }"
+                   "fn arrow(n:i32):i32 fails LoadError => parse(n);"
+                   "fn gate(n:i32) fails IoError{ if (n < 0) { return err(IoError.eof); }"
+                   " return ok(); }"
+                   "fn quiet(n:i32) fails LoadError{ return gate(n); }"
+                   "fn code(r: Result<i32, LoadError>): i32 { return match r { ok(v) => v,"
+                   " err(e) => match e { .not_found => 0, .io{cause} => match cause"
+                   " { .eof => 1, }, .parse{cause} => match cause { .bad{at} => at, }, }, }; }"
+                   "fn quiet_code(n:i32): i32 { return match quiet(n) { ok() => 0,"
+                   " err(e) => match e { .io{cause} => 3, .not_found => 9, .parse{cause} => 9, }, }; }"
+                   "fn main():i32{ return code(load(-1)) + code(load(200)) - 200 + code(load(7))"
+                   " + code(direct(-1)) + code(local(500)) - 500 + code(arrow(20))"
+                   " + quiet_code(-1) + quiet_code(5) + code(direct(9)) - 9 + 1; }")
+        # io 1, parse 200-200, ok 7, direct io 1, local parse 500-500, arrow 20, void io 3,
+        # void ok 0, direct ok 9-9, +1 = 33.
+        self.native(program, 33)
+        self.native(program, 33, mode="release")
+        base = "module main; enum IoError{eof,} enum Other{x,} "
+        for text, code in [
+            # Two variants wrapping one type.
+            ("enum L{a wraps IoError, b wraps IoError,}", "E0304"),
+            # D-C210: a type-parameter wrap must be the sole `wraps` variant.
+            ("enum H<T>{inner wraps T, io wraps IoError,}", "E0304"),
+            # Optional / reference / Result targets.
+            ("enum L{a wraps IoError?,}", "E0305"),
+            ("enum L{a wraps &IoError,}", "E0305"),
+            ("enum L{a wraps Result<i32, IoError>,}", "E0305"),
+            # One step only: L wraps M, M wraps IoError; a `fails L` fn cannot try an IoError.
+            ("enum M{io wraps IoError,} enum L{m wraps M,}"
+             "fn r(): i32 fails IoError { return err(IoError.eof); }"
+             "fn f(): i32 fails L { let v = try r(); return ok(v); }", "E0305"),
+            # No wrapping variant: the mismatch stays.
+            ("enum L{o wraps Other,} fn r(): i32 fails IoError { return err(IoError.eof); }"
+             "fn f(): i32 fails L { let v = try r(); return ok(v); }", "E0302"),
+            ("enum L{o wraps Other,} fn r(): i32 fails IoError { return err(IoError.eof); }"
+             "fn f(): i32 fails L { return r(); }", "E0102"),
+            # Explicit err(...) never wraps.
+            ("enum L{io wraps IoError,} fn f(): i32 fails L { return err(IoError.eof); }",
+             "E0102"),
+        ]:
+            with self.subTest(text=text):
+                self.reject(base + text + " fn main(){}", code)
+        # A sole generic wrap is fine, and its instance wraps the argument type.
+        self.native(base + "enum H<T>{inner wraps T, other,}"
+                    "fn r(): i32 fails IoError { return err(IoError.eof); }"
+                    "fn f(): i32 fails H<IoError> { let v = try r(); return ok(v); }"
+                    "fn main(): i32 { return match f() { ok(v) => v,"
+                    " err(e) => match e { .inner{cause} => 42, .other => 1, }, }; }", 42)
+
     def test_never_result(self):
         # H2.1d (spec 7 "`never` result"): a call to a `never` fn ends the path (no E0108 after
         # it, no maybe-moved join, no cleanup after it); a `never` body that can reach its end or

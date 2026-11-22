@@ -2200,7 +2200,13 @@ class Parser {
                     while (!at("}") && peek().kind != Token::End) {
                         auto name = identifier();
                         Variant variant{name.text, name.span, {}};
-                        if (eat("{")) {
+                        if (at("wraps")) {
+                            // R4b b3 (spec 8): contextual `name wraps E` = one field `cause: E`.
+                            auto keyword = need("wraps");
+                            auto cause = type();
+                            variant.fields.push_back({"cause", cause, keyword.span, true});
+                            variant.wraps = true;
+                        } else if (eat("{")) {
                             mark_previous(SyntaxLayout::List);
                             if (!at("}")) {
                                 do {

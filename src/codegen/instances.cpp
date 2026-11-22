@@ -509,6 +509,7 @@ class Instantiator {
         c->statement_match = e.statement_match;
         c->interpolation = e.interpolation;
         c->result_constructor = e.result_constructor;
+        c->wrap = e.wrap;
         c->layout_query = e.layout_query;
         c->field_names = e.field_names;
         c->field_indices = e.field_indices;

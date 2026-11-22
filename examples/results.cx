@@ -2,6 +2,9 @@ module results;
 
 enum ReadError { invalid, }
 
+// `io wraps ReadError`: a `try` / `return` of a ReadError result in a `fails LoadError` fn wraps it.
+enum LoadError { missing, io wraps ReadError, }
+
 fn read_value(valid: bool): i32 fails ReadError {
     if (valid) {
         return ok(40);
@@ -9,14 +12,23 @@ fn read_value(valid: bool): i32 fails ReadError {
     return err(.invalid);
 }
 
-fn answer(): i32 fails ReadError {
+fn answer(): i32 fails LoadError {
     let value = try read_value(true);
     return ok(value + 2);
 }
 
+fn fallback(): i32 fails LoadError => read_value(false);
+
 fn main(): i32 {
-    return match answer() {
+    let code = match fallback() {
         ok(value) => value,
+        err(error) => match error {
+            .missing => 1,
+            .io { cause } => 0,
+        },
+    };
+    return match answer() {
+        ok(value) => value + code,
         err(error) => 1,
     };
 }
