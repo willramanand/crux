@@ -1028,12 +1028,14 @@ convention. Design doc first: `docs/architecture/game-ergonomics.md` (problem, p
 Lane: design + corpus = lane C; std split ops = lane B (R5 core) or lane A (after R5 collections); [L] calls ->
 user review.
 
-- [ ] GE.0 [O] Design doc + pattern corpus `tests/ergonomics/` (each pattern in Crux + Rust + C twins): ECS system
+- [x] GE.0 [O] Design doc + pattern corpus `tests/ergonomics/` (each pattern in Crux + Rust + C twins): ECS system
       (pos += vel over two stores), pairwise collision in one array (`a[i]` / `a[j]` both mut), scene graph via
       `Store<T>` + `Handle<T>`, event queue pushed by several systems, input -> camera -> render frame, particle
       pool (Uninit slots), asset cache (lookup-or-load), callback / system registry, double-buffered state.
       Score per pattern: compiles as natural code? workarounds (count + kind), `unsafe` needed?, lines vs Rust / C.
       Check: corpus builds where expected; friction table in doc; each friction -> row below or `docs/friction-log.md`
+      Done `ge-0-corpus`: 10 patterns, ctest `ergonomics-corpus` 10/10 ok (7 natural.cx fail as recorded:
+      E0202 x4, E0901, E0003 x2), friction table + fix rows in game-ergonomics.md, 7 friction-log entries, D-C117-D-C122
 - [ ] GE.1 [O] Split-borrow std ops (spec §6 :327 'checked library operation explicitly splits'): `swap(i, j)`,
       `get_two_mut(i, j)` (fails / panics on i == j per call), `split_at_mut`, chunk / pair iteration, `Store<T>`
       pair / disjoint-handle mutable access. Check: corpus patterns 2 / 1 natural; aliasing negative tests (i == j);
