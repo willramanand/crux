@@ -4964,6 +4964,36 @@ fn main():i32{
                 data = self.reject(head + body + "fn main() {}\n", code)
                 self.assertEqual(len(data["diagnostics"]), 1, data["diagnostics"])
 
+    def test_interface_is1_a7_review_fixes(self):
+        # is1-a7 review SHOULD: the D725 hint is followable. A local template lists the
+        # conformance on its declaration (old hint `Holder impl I;` -> E0415); a foreign one
+        # writes the bare statement. Hints keep the interface's args (old: `impl Mul;`).
+        local = ("module tests::is1; interface Mul<A> {} struct Holder<T> { a: T; }\n"
+                 "Holder<u8> impl Mul<f32>;\nfn main() {}\n")
+        data = self.reject(local, "E0102")
+        self.assertIn("list it on the declaration: `struct Holder<T> impl Mul<f32> { .. }`",
+                      data["diagnostics"][0]["message"])
+        self.native("module tests::is1; interface Mul<A> {} struct Holder<T> impl Mul<f32> { a: T; }\n"
+                    "fn main(): i32 { let h = Holder<u8> { a: 3 }; return h.a as i32; }\n", exit_code=3)
+        data = self.reject("module tests::is1; interface I {} struct Sq { a: i32; }\nSq<u8> impl I;\nfn main() {}\n",
+                           "E0102")
+        self.assertIn("instance of type 'Sq'", data["diagnostics"][0]["message"])
+        data = self.reject("module tests::is1; interface Mul<A> {} struct Sq { a: i32; }\nSq impl Mul<f32>;\nfn main() {}\n",
+                           "E0415")
+        self.assertIn("`struct Sq impl Mul<f32> { .. }`", data["diagnostics"][0]["message"])
+        foreign = {"main.cx": "module app; import holders as h;\ninterface I {}\nh::Holder<u8> impl I;\n"
+                              "fn main(): i32 { return 0; }\n",
+                   "holders.cx": "module holders; pub struct Holder<T> { pub a: T; }\n"}
+        found = self.envelope(self.invoke("check", self.module_fixture(foreign), "--format", "json"))["diagnostics"]
+        self.assertTrue(any(d["code"] == "E0102" and "write `h::Holder impl I;`" in d["message"] for d in found), found)
+        # nit: a projection on a template parameter in a definition (`type Holder.Item = T.Item`)
+        # cannot be written, so project_associated never maps one (comment narrowed; pinned).
+        projection = ("module tests::is1;\ninterface Inner { type Item; }\n"
+                      "interface Get { type Item; }\n"
+                      "struct Holder<T: Inner> impl Get { item: T; }\ntype Holder.Item = T.Item;\nfn main() {}\n")
+        data = self.reject(projection, "E0003")
+        self.assertIn("module-qualified types use '::'", data["diagnostics"][0]["message"])
+
     IS1_STATEMENT_FILES = {
         "main.cx": "module app; import squares as q; import shapes as s; import vec as v;\n"
                    "fn big(x: f32): i32 { if (x > 5.0) { return 6; } return 0; }\n"
@@ -5041,7 +5071,8 @@ fn main():i32{
             with self.subTest(target=target):
                 data = self.reject("module tests::is1; interface I {} struct Holder<T> { a: T; }\n" +
                                    target + " impl I;\nfn main() {}\n", "E0102")
-                self.assertIn("write `Holder impl I;`", data["diagnostics"][0]["message"])
+                # is1-a7 review: a local template lists it on its declaration (D702).
+                self.assertIn("`struct Holder<T> impl I { .. }`", data["diagnostics"][0]["message"])
                 self.assertNotIn("E0901", [d["code"] for d in data["diagnostics"]])
 
     def test_interface_is1_a4_review_fixes(self):

@@ -2003,7 +2003,9 @@ Type project_associated(const Program& program, const GenericParam& parameter, c
                 return type->second;
             }
             // is1-a7: a template parameter anywhere in the definition (`T`, `Pair<T>`,
-            // `T*`, `Pair<T>[2]`) maps to the instance's argument.
+            // `T*`, `Pair<T>[2]`) maps to the instance's argument. A projection on a template
+            // parameter (`type Holder.Item = T.Item`) cannot be written (parser: E0003
+            // "module-qualified types use '::'"), so none reaches here (is1-a7 review).
             std::function<Type(const Type&)> map = [&](const Type& t) -> Type {
                 if (t.form == Type::Parameter) {
                     for (size_t i = 0; i < template_params->size() && i < instance_args->size();
@@ -4060,9 +4062,11 @@ class Checker {
                 }
             }
             if (qualified.size() > 1) {
-                // Fails E0416 for two distinct keys; else the one left (import check below).
-                auto* only = qualified_candidate(qualified, *found->second.second,
-                                                 structure->second->name, name, span);
+                // Fails E0416 for two distinct keys; else the one left. Entries may come from
+                // different modules: the privacy + import checks below use the chosen entry's
+                // own home (is1-a7 review), so the inner check is skipped (owner = module).
+                auto* only =
+                    qualified_candidate(qualified, module, structure->second->name, name, span);
                 found = std::ranges::find_if(
                     *methods, [&](const auto& m) { return m.second.first == only && only; });
             }
@@ -8915,28 +8919,74 @@ class Phases {
                                 "implemented",
                                 decl.interface_span);
                 }
+                // is1-a7 review: hints print the interface with its args (`Mul<f32>`).
+                const std::string written = qualifier_text(decl.interface_type);
+                // The list form of a local type: `struct Holder<T> impl I { .. }` (D702).
+                const auto list_form = [&](const std::string& name) {
+                    const std::vector<GenericParam>* generics = nullptr;
+                    std::string text = "struct ";
+                    for (const auto& s : module.structures) {
+                        if (s.name == name) {
+                            generics = &s.generics;
+                        }
+                    }
+                    for (const auto& en : module.enumerations) {
+                        if (en.name == name) {
+                            generics = &en.generics;
+                            text = "enum ";
+                        }
+                    }
+                    text += name;
+                    if (generics && !generics->empty()) {
+                        for (size_t i = 0; i < generics->size(); ++i) {
+                            text += (i ? ", " : "<") + (*generics)[i].name;
+                        }
+                        text += '>';
+                    }
+                    text += " impl ";
+                    text += written;
+                    text += " { .. }";
+                    return text;
+                };
                 if (decl.target.form == Type::Named && !decl.target.args && local_type(target)) {
                     // D702: one spelling per place.
                     std::string message = "conformance statement for " + target;
-                    message += " in its own module; list it on the declaration: `struct ";
-                    message += target;
-                    message += " impl ";
-                    message += path;
+                    message += " in its own module; list it on the declaration: `";
+                    message += list_form(target);
                     message += '`';
                     source.fail("E0415", message, decl.span);
                 }
                 if (decl.target.form == Type::Named && decl.target.args) {
                     // D725: a conformance covers every instance of a generic type (spec 11,
-                    // D479); one instance cannot conform alone (no specialization).
+                    // D479); one instance cannot conform alone (no specialization). A local
+                    // type lists it on its declaration (D702), a foreign one writes the
+                    // statement for the bare template.
                     const std::string bare = decl.target.name.str();
-                    std::string message = "a conformance statement names one instance of "
-                                          "generic type '";
+                    const bool local = local_type(bare);
+                    const bool generic =
+                        !local ||
+                        std::ranges::any_of(
+                            module.structures,
+                            [&](const auto& s) { return s.name == bare && !s.generics.empty(); }) ||
+                        std::ranges::any_of(module.enumerations, [&](const auto& en) {
+                            return en.name == bare && !en.generics.empty();
+                        });
+                    std::string message = "a conformance statement names one instance of ";
+                    message += generic ? "generic type '" : "type '";
                     message += bare;
-                    message += "'; a conformance covers every instance: write `";
-                    message += bare;
-                    message += " impl ";
-                    message += path;
-                    message += ";` (conditional conformance is a later addition, D705)";
+                    message += "'; a conformance covers every instance: ";
+                    if (local) {
+                        message += "list it on the declaration: `";
+                        message += list_form(bare);
+                        message += '`';
+                    } else {
+                        message += "write `";
+                        message += bare;
+                        message += " impl ";
+                        message += written;
+                        message += ";`";
+                    }
+                    message += " (conditional conformance is a later addition, D705)";
                     source.fail("E0102", message, decl.target_span);
                 }
                 if (decl.target.form != Type::Named) {

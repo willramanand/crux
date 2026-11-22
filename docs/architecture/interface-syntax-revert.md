@@ -232,7 +232,8 @@ E0111, private methods via D569).
   not taken: a merged record would share `poisoned` between the decl and its later checks, so a
   recheck would read a missing-method E0412 as a failed statement and poison its methods. Next D725.
 - D725 (A7 default): a statement naming one instance of a generic type (`Holder<u8> impl I;`) is
-  E0102 "a conformance covers every instance: write `Holder impl I;`" (was E0901 "not
+  E0102 "a conformance covers every instance: list it on the declaration: `struct Holder<T>
+  impl I { .. }`" for a local template (D702), "write `q::Holder impl I;`" for a foreign one (was E0901 "not
   implemented"): spec 11 / D479 say a conformance on a generic type covers every instance, and
   instance-only conformance = specialization, not in Crux; conditional conformance stays D705.
   Compound targets (`u8*`) keep E0901. Spec 11 says so. Alt: accept instance statements with an
