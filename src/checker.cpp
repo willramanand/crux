@@ -8877,10 +8877,21 @@ class Phases {
                     message += '`';
                     source.fail("E0415", message, decl.span);
                 }
-                if (decl.target.form != Type::Named || decl.target.args) {
+                if (decl.target.form == Type::Named && decl.target.args) {
+                    // D725: a conformance covers every instance of a generic type (spec 11,
+                    // D479); one instance cannot conform alone (no specialization).
+                    const std::string bare = decl.target.name.str();
+                    source.fail("E0102",
+                                "a conformance statement names one instance of generic type '" +
+                                    bare + "'; a conformance covers every instance: write `" +
+                                    bare + " impl " + path +
+                                    ";` (conditional conformance is a later addition, D705)",
+                                decl.target_span);
+                }
+                if (decl.target.form != Type::Named) {
                     source.fail("E0901",
-                                "a conformance statement for a generic instance or a compound "
-                                "type is not implemented; name a primitive, struct or enum",
+                                "a conformance statement for a compound type is not implemented; "
+                                "name a primitive, struct or enum",
                                 decl.target_span);
                 }
                 StatementRecord impl;

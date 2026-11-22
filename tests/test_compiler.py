@@ -4820,8 +4820,9 @@ fn main():i32{
             "struct B impl , {}\n"
             "m::T impl J;\n"
             "fn main() {}\n")
-        # A3: both reach the checker (generic instance target E0901, unknown module E0110).
-        self.assertIn(("E0901", 3, 1), spans)
+        # A3: both reach the checker (generic instance target E0102 since D725, unknown module
+        # E0110).
+        self.assertIn(("E0102", 3, 1), spans)
         self.assertIn(("E0110", 5, 1), spans)
 
     def test_interface_is1_list_conformance_runs(self):
@@ -5011,12 +5012,14 @@ fn main():i32{
                 found = codes(variant)
                 self.assertTrue(any(c == code and message in m for c, m in found), (name, found))
         # is1-a2 review nit: balanced `(..)` / `[..]` in the target's args reach the statement
-        # path (generic instance targets stay E0901 for now, not E0003).
-        for target in ("Holder<u8[4]>", "Holder<Holder<u8[2]>>"):
+        # path. is1-a7 (D725, was E0901): a generic instance target is E0102 pointing at the
+        # bare template (a conformance covers every instance; no specialization).
+        for target in ("Holder<u8[4]>", "Holder<Holder<u8[2]>>", "Holder<u8>"):
             with self.subTest(target=target):
                 data = self.reject("module tests::is1; interface I {} struct Holder<T> { a: T; }\n" +
-                                   target + " impl I;\nfn main() {}\n", "E0901", status="unsupported")
-                self.assertIn("generic instance", data["diagnostics"][0]["message"])
+                                   target + " impl I;\nfn main() {}\n", "E0102")
+                self.assertIn("write `Holder impl I;`", data["diagnostics"][0]["message"])
+                self.assertNotIn("E0901", [d["code"] for d in data["diagnostics"]])
 
     def test_interface_is1_a4_review_fixes(self):
         # is1-a4 review SHOULD 1: one `fn bool.score` meets the same-named requirement of every
@@ -6236,7 +6239,8 @@ fn main():i32{
         prelude = ("module tests::gibad; interface Score { fn score(self: &Self): i32; }\n"
                    "struct Holder<T> { item: T; } struct Need<T: Score> { v: T; }\n")
         cases = {
-            "instance target": ("Holder<u8> impl Score; fn main() {}", "generic instance", "E0901"),
+            # is1-a7 D725 (was E0901 'generic instance'): one instance cannot conform alone.
+            "instance target": ("Holder<u8> impl Score; fn main() {}", "covers every instance", "E0102"),
             "bare template type": ("fn f(b: &Holder): i32 { return 0; } fn main() {}", "needs type arguments", "E0102"),
             # c5 slice 4 review nit: only a written `Self` means `Holder<T>`; a bare `Holder` in a
             # conformance method is the bare template (old code silently read it as the instance).
