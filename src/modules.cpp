@@ -363,6 +363,7 @@ class Loader {
         find(target.functions, Unit::ImportedSymbol::Function);
         find(target.constants, Unit::ImportedSymbol::Constant);
         find(target.aliases, Unit::ImportedSymbol::Alias);
+        find(target.interfaces, Unit::ImportedSymbol::Interface); // D733: `import std::ops::Add;`
         if (!result) {
             unit.source->fail("E0110",
                               "module '" + target.name + "' declares no symbol '" + name +

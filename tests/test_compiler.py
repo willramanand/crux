@@ -5128,6 +5128,23 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(self.OPS_PRELUDE + body, 42, mode=mode)
 
+    def test_operator_interface_symbol_imports(self):
+        # D733: `import std::ops::Add;` (and `as` aliases) name interfaces unqualified in
+        # conformances, qualified methods, associated types and bounds.
+        source = (
+            "module main; import std::ops::Add; import std::ops::Eq; import std::ops::Mul as Times;\n"
+            "struct V impl Add, Eq, Times<i32> { x: i32; }\n"
+            "type V.Add.Output = V; type V.Times<i32>.Output = V;\n"
+            "fn V.add(self: V, rhs: V): V { return V { x: self.x + rhs.x }; }\n"
+            "fn V.Times<i32>.mul(self: V, rhs: i32): V { return V { x: self.x * rhs }; }\n"
+            "fn V.eq(self: &V, other: &V): bool { return self.x == other.x; }\n"
+            "fn same<T: Eq>(a: &T, b: &T): bool { return a.eq(b); }\n"
+            "fn main(): i32 { let a = V { x: 4 }; let b = a + V { x: 2 } * 3;\n"
+            "if (b != V { x: 10 } || !same(&a, &a)) { return 1; } return b.x + 32; }\n")
+        self.native(source, 42)
+        data = self.reject("module main; import std::ops::Nope;\nfn main() {}\n", "E0110", "error")
+        self.assertIn("declares no symbol 'Nope'", data["diagnostics"][0]["message"])
+
     def test_operator_interfaces_rejected(self):
         cases = {
             # Not overloadable (spec 11 Operators): logical / wrapping operators.

@@ -63,6 +63,21 @@ std::string qualified_member_name(const Function& f) {
     return f.name.substr(0, dot) + '.' + qualifier_text(*f.conformance_qualifier) +
            f.name.substr(dot);
 }
+// D733: an unqualified interface name the module does not declare may be a symbol import
+// (`import std::ops::Add;` / `import std::ops::Add as Plus;`): its home module + real name.
+Module* imported_interface(const Program& program, const Unit& unit, std::string& name) {
+    for (const auto& i : unit.module.interfaces) {
+        if (i.name == name) {
+            return nullptr;
+        }
+    }
+    const auto* symbol = imported_symbol(unit, name);
+    if (!symbol || symbol->kind != Unit::ImportedSymbol::Interface) {
+        return nullptr;
+    }
+    name = symbol->name;
+    return &program.units[symbol->unit]->module;
+}
 bool imported_type(const Unit& unit, const std::string& name) {
     const auto* symbol = imported_symbol(unit, name);
     return symbol && (symbol->kind == Unit::ImportedSymbol::Structure ||
@@ -9424,6 +9439,8 @@ class Phases {
                 if (auto dot = path.rfind('.'); dot != std::string::npos) {
                     home = exact_module(program, unit, path.substr(0, dot));
                     name = path.substr(dot + 1);
+                } else if (Module* imported = imported_interface(program, unit, name)) {
+                    home = imported;
                 }
                 if (!home) {
                     source.fail("E0102", "unknown interface '" + display_name(path) + "'", p.span);
@@ -9753,6 +9770,8 @@ class Phases {
             if (!home) {
                 source.fail("E0102", "unknown interface '" + path + "'", span);
             }
+        } else if (Module* imported = imported_interface(program, unit, name)) {
+            home = imported;
         }
         Interface* interface = nullptr;
         for (auto& candidate : home->interfaces) {
@@ -9899,6 +9918,8 @@ class Phases {
         if (auto dot = path.rfind('.'); dot != std::string::npos) {
             home = exact_module(program, unit, path.substr(0, dot));
             name = path.substr(dot + 1);
+        } else if (Module* imported = imported_interface(program, unit, name)) {
+            home = imported;
         }
         if (home) {
             for (const auto& candidate : home->interfaces) {
