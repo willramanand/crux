@@ -504,6 +504,11 @@ if(BUILD_TESTING)
   target_compile_options(crux-layout-probe PRIVATE -Wall -Wextra -Wconversion -Wshadow)
   add_test(NAME layout-vs-llvm COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_layout.py"
     "$<TARGET_FILE:crux-layout-probe>" "${CRUX_CLANG}" "${CMAKE_CURRENT_BINARY_DIR}/test-layout-work")
+  # GE.0 game-dev ergonomics corpus (docs/architecture/game-ergonomics.md): crux.cx builds + runs,
+  # natural.cx still fails with its recorded code, C twins syntax-checked.
+  add_test(NAME ergonomics-corpus COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ergonomics.py"
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-ergonomics-work" "${CRUX_CLANG}")
+  set_tests_properties(ergonomics-corpus PROPERTIES LABELS fast)
   # H1.1 debug info (tests/test_debugger.py): code equal none vs lines, remap, lldb in fast;
   # gdb / cdb under label debugger-ext (D292: gates.ps1 G11, excluded from G3 / G4; missing = FAIL).
   get_filename_component(CRUX_DEBUG_LLVM_BIN "${CRUX_CLANG}" DIRECTORY)

@@ -1,0 +1,37 @@
+module ergonomics::ecs_two_stores;
+
+// ECS-style movement system: pos += vel * dt over two component stores of one world.
+const COUNT: usize = 4;
+
+struct Vec2 {
+    x: f32;
+    y: f32;
+}
+
+struct World {
+    positions: Vec2[COUNT];
+    velocities: Vec2[COUNT];
+}
+
+fn integrate(positions: SliceMut<Vec2>, velocities: Slice<Vec2>, dt: f32) {
+    var i: usize = 0;
+    while (i < positions.len()) {
+        positions[i].x += velocities[i].x * dt;
+        positions[i].y += velocities[i].y * dt;
+        i += 1;
+    }
+}
+
+fn main(): i32 {
+    var world = World {
+        positions: [Vec2 { x: 0.0, y: 0.0 }; COUNT],
+        velocities: [Vec2 { x: 1.0, y: 2.0 }; COUNT],
+    };
+    // Two fields of one struct: the checker proves them disjoint.
+    integrate(&mut world.positions, &world.velocities, 0.5);
+    let p = world.positions[3];
+    if (p.x != 0.5 || p.y != 1.0) {
+        return 1;
+    }
+    return 0;
+}

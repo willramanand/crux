@@ -1,0 +1,66 @@
+module ergonomics::three_borrows_natural;
+
+// A system holding three borrows of one world (two component stores + the event queue),
+// bundled in a `ref struct` context that a world method hands out.
+const COUNT: usize = 3;
+const EVENTS: usize = 8;
+
+struct Vec2 {
+    x: f32;
+    y: f32;
+}
+
+struct Queue {
+    kinds: u32[EVENTS];
+    len: usize;
+}
+
+fn Queue.push(self: &mut Queue, kind: u32) {
+    if (self.len < EVENTS) {
+        self.kinds[self.len] = kind;
+        self.len += 1;
+    }
+}
+
+struct World {
+    positions: Vec2[COUNT];
+    velocities: Vec2[COUNT];
+    events: Queue;
+}
+
+ref struct Ctx {
+    positions: SliceMut<Vec2>;
+    velocities: Slice<Vec2>;
+    events: &mut Queue;
+}
+
+fn World.ctx(self: &mut World): Ctx {
+    return Ctx { positions: &mut self.positions, velocities: &self.velocities, events: &mut self.events };
+}
+
+fn movement(ctx: &mut Ctx) {
+    var i: usize = 0;
+    while (i < ctx.positions.len()) {
+        ctx.positions[i].x += ctx.velocities[i].x;
+        if (ctx.positions[i].x > 1.5) {
+            ctx.events.push(1);
+        }
+        i += 1;
+    }
+}
+
+fn main(): i32 {
+    var world = World {
+        positions: [Vec2 { x: 0.0, y: 0.0 }; COUNT],
+        velocities: [Vec2 { x: 1.0, y: 0.0 }; COUNT],
+        events: Queue { kinds: [0; EVENTS], len: 0 },
+    };
+    var ctx = world.ctx();
+    movement(&mut ctx);
+    movement(&mut ctx);
+    // ctx's last use was above, so all three loans have ended.
+    if (world.events.len != 3 || world.positions[0].x != 2.0) {
+        return 1;
+    }
+    return 0;
+}

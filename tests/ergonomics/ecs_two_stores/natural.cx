@@ -1,0 +1,41 @@
+module ergonomics::ecs_two_stores_natural;
+
+// Same system, but the stores are reached through accessor methods (how a generic
+// `world.store<Pos>()` API would look). Each call borrows all of `world`.
+const COUNT: usize = 4;
+
+struct Vec2 {
+    x: f32;
+    y: f32;
+}
+
+struct World {
+    positions: Vec2[COUNT];
+    velocities: Vec2[COUNT];
+}
+
+fn World.position_edit(self: &mut World): SliceMut<Vec2> {
+    return &mut self.positions;
+}
+
+fn World.velocity_view(self: &World): Slice<Vec2> {
+    return &self.velocities;
+}
+
+fn integrate(positions: SliceMut<Vec2>, velocities: Slice<Vec2>, dt: f32) {
+    var i: usize = 0;
+    while (i < positions.len()) {
+        positions[i].x += velocities[i].x * dt;
+        positions[i].y += velocities[i].y * dt;
+        i += 1;
+    }
+}
+
+fn main(): i32 {
+    var world = World {
+        positions: [Vec2 { x: 0.0, y: 0.0 }; COUNT],
+        velocities: [Vec2 { x: 1.0, y: 2.0 }; COUNT],
+    };
+    integrate(world.position_edit(), world.velocity_view(), 0.5);
+    return 0;
+}

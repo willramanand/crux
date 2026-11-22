@@ -1,0 +1,56 @@
+module ergonomics::three_borrows;
+
+// A system holding three borrows of one world (two component stores + the event queue).
+// Workaround for `ref struct` (E0003, not parsed yet): every system takes the three borrows as
+// separate parameters, and every call site spells all three field borrows.
+const COUNT: usize = 3;
+const EVENTS: usize = 8;
+
+struct Vec2 {
+    x: f32;
+    y: f32;
+}
+
+struct Queue {
+    kinds: u32[EVENTS];
+    len: usize;
+}
+
+fn Queue.push(self: &mut Queue, kind: u32) {
+    if (self.len < EVENTS) {
+        self.kinds[self.len] = kind;
+        self.len += 1;
+    }
+}
+
+struct World {
+    positions: Vec2[COUNT];
+    velocities: Vec2[COUNT];
+    events: Queue;
+}
+
+fn movement(positions: SliceMut<Vec2>, velocities: Slice<Vec2>, events: &mut Queue) {
+    var i: usize = 0;
+    while (i < positions.len()) {
+        positions[i].x += velocities[i].x;
+        if (positions[i].x > 1.5) {
+            events.push(1);
+        }
+        i += 1;
+    }
+}
+
+fn main(): i32 {
+    var world = World {
+        positions: [Vec2 { x: 0.0, y: 0.0 }; COUNT],
+        velocities: [Vec2 { x: 1.0, y: 0.0 }; COUNT],
+        events: Queue { kinds: [0; EVENTS], len: 0 },
+    };
+    movement(&mut world.positions, &world.velocities, &mut world.events);
+    let seen = world.events.len;
+    movement(&mut world.positions, &world.velocities, &mut world.events);
+    if (seen != 0 || world.events.len != 3 || world.positions[0].x != 2.0) {
+        return 1;
+    }
+    return 0;
+}

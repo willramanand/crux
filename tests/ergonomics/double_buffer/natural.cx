@@ -1,0 +1,28 @@
+module ergonomics::double_buffer_natural;
+
+// Double-buffered simulation state: read buffer `current`, write buffer `1 - current`, flip.
+const CELLS: usize = 4;
+
+struct State {
+    cells: i32[CELLS];
+}
+
+fn step(prev: &State, next: &mut State) {
+    var i: usize = 0;
+    while (i < CELLS) {
+        next.cells[i] = prev.cells[i] + 1;
+        i += 1;
+    }
+}
+
+fn main(): i32 {
+    var buffers: State[2] = [State { cells: [0; CELLS] }; 2];
+    var current: usize = 0;
+    var frame = 0;
+    while (frame < 3) {
+        step(&buffers[current], &mut buffers[1 - current]);
+        current = 1 - current;
+        frame += 1;
+    }
+    return buffers[current].cells[0] - 3;
+}

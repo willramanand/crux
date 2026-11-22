@@ -1,0 +1,49 @@
+module ergonomics::asset_cache;
+
+// Lookup-or-load: return the cached texture if present, else load it into the cache and return
+// the new entry. The found reference is returned on one path only (Rust's NLL "problem case 3").
+const SLOTS: usize = 4;
+
+struct Texture {
+    id: u32;
+    width: u32;
+}
+
+struct Cache {
+    textures: Texture[SLOTS];
+    len: usize;
+}
+
+fn Cache.find(self: &mut Cache, id: u32): &mut Texture? {
+    var i: usize = 0;
+    while (i < self.len) {
+        if (self.textures[i].id == id) {
+            return &mut self.textures[i];
+        }
+        i += 1;
+    }
+    return null;
+}
+
+fn Cache.get_or_load(self: &mut Cache, id: u32): &mut Texture {
+    if let found = self.find(id) {
+        return move found;
+    }
+    let slot = self.len % SLOTS;
+    self.textures[slot] = Texture { id: id, width: id * 16 };
+    if (self.len < SLOTS) {
+        self.len += 1;
+    }
+    return &mut self.textures[slot];
+}
+
+fn main(): i32 {
+    var cache = Cache { textures: [Texture { id: 0, width: 0 }; SLOTS], len: 0 };
+    cache.get_or_load(3).width += 1;
+    cache.get_or_load(5);
+    // A hit returns the cached entry: no reload, the edit survives.
+    if (cache.get_or_load(3).width != 49 || cache.len != 2) {
+        return 1;
+    }
+    return 0;
+}

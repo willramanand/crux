@@ -1,0 +1,79 @@
+module ergonomics::particle_pool;
+
+import std::memory;
+
+// Fixed particle pool with uninitialized slots and a live mask. Emit writes a slot; update
+// edits live slots in place through the slot pointer; kill just clears the mask (Particle is
+// plain data, so nothing needs dropping).
+const CAPACITY: usize = 4;
+
+struct Particle {
+    x: f32;
+    life: u32;
+}
+
+struct Pool {
+    slots: memory::Uninit<Particle>[CAPACITY];
+    alive: bool[CAPACITY];
+    count: usize;
+}
+
+fn Pool.create(): Pool {
+    return Pool {
+        slots: [memory::Uninit<Particle>.new(); CAPACITY],
+        alive: [false; CAPACITY],
+        count: 0,
+    };
+}
+
+fn Pool.emit(self: &mut Pool, x: f32, life: u32): bool {
+    var i: usize = 0;
+    while (i < CAPACITY) {
+        if (!self.alive[i]) {
+            self.slots[i].write(Particle { x: x, life: life });
+            self.alive[i] = true;
+            self.count += 1;
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn Pool.update(self: &mut Pool) {
+    var i: usize = 0;
+    while (i < CAPACITY) {
+        if (self.alive[i]) {
+            let p = self.slots[i].as_mut_ptr();
+            var dead = false;
+            // SAFETY: alive[i] means slot i was written by emit and not killed since.
+            unsafe {
+                (*p).x += 1.0;
+                (*p).life -= 1;
+                dead = (*p).life == 0;
+            }
+            if (dead) {
+                self.alive[i] = false;
+                self.count -= 1;
+            }
+        }
+        i += 1;
+    }
+}
+
+fn main(): i32 {
+    var pool = Pool.create();
+    pool.emit(0.0, 1);
+    pool.emit(5.0, 3);
+    pool.update();
+    if (pool.count != 1) {
+        return 1;
+    }
+    pool.emit(9.0, 2);
+    pool.update();
+    pool.update();
+    if (pool.count != 0) {
+        return 2;
+    }
+    return 0;
+}

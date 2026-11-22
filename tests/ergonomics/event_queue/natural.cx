@@ -1,0 +1,59 @@
+module ergonomics::event_queue_natural;
+
+// Systems emit events through a `World.emit` helper while holding a reference to the body they
+// are updating.
+const BODIES: usize = 2;
+const EVENTS: usize = 8;
+
+struct Body {
+    y: f32;
+    vy: f32;
+}
+
+struct Event {
+    kind: u32;
+    body: u32;
+}
+
+struct Queue {
+    items: Event[EVENTS];
+    len: usize;
+}
+
+fn Queue.push(self: &mut Queue, event: Event) {
+    if (self.len < EVENTS) {
+        self.items[self.len] = event;
+        self.len += 1;
+    }
+}
+
+struct World {
+    bodies: Body[BODIES];
+    events: Queue;
+}
+
+fn World.emit(self: &mut World, event: Event) {
+    self.events.push(event);
+}
+
+fn physics(world: &mut World) {
+    var i: usize = 0;
+    while (i < BODIES) {
+        let body = &mut world.bodies[i];
+        body.y += body.vy;
+        if (body.y < 0.0) {
+            world.emit(Event { kind: 1, body: i as u32 });
+            body.y = 0.0;
+        }
+        i += 1;
+    }
+}
+
+fn main(): i32 {
+    var world = World {
+        bodies: [Body { y: 0.5, vy: -1.0 }; BODIES],
+        events: Queue { items: [Event { kind: 0, body: 0 }; EVENTS], len: 0 },
+    };
+    physics(&mut world);
+    return world.events.len as i32;
+}

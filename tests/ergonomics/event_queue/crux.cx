@@ -1,0 +1,69 @@
+module ergonomics::event_queue;
+
+// Event queue pushed by several systems. Workaround for `world.emit(..)` while `body` is live
+// (E0202): push through the `events` field directly, which is disjoint from `bodies`.
+const BODIES: usize = 2;
+const EVENTS: usize = 8;
+
+struct Body {
+    y: f32;
+    vy: f32;
+}
+
+struct Event {
+    kind: u32;
+    body: u32;
+}
+
+struct Queue {
+    items: Event[EVENTS];
+    len: usize;
+}
+
+fn Queue.push(self: &mut Queue, event: Event) {
+    if (self.len < EVENTS) {
+        self.items[self.len] = event;
+        self.len += 1;
+    }
+}
+
+struct World {
+    bodies: Body[BODIES];
+    events: Queue;
+}
+
+fn physics(world: &mut World) {
+    var i: usize = 0;
+    while (i < BODIES) {
+        let body = &mut world.bodies[i];
+        body.y += body.vy;
+        if (body.y < 0.0) {
+            world.events.push(Event { kind: 1, body: i as u32 });
+            body.y = 0.0;
+        }
+        i += 1;
+    }
+}
+
+fn ai(bodies: Slice<Body>, events: &mut Queue) {
+    var i: usize = 0;
+    while (i < bodies.len()) {
+        if (bodies[i].y == 0.0) {
+            events.push(Event { kind: 2, body: i as u32 });
+        }
+        i += 1;
+    }
+}
+
+fn main(): i32 {
+    var world = World {
+        bodies: [Body { y: 0.5, vy: -1.0 }; BODIES],
+        events: Queue { items: [Event { kind: 0, body: 0 }; EVENTS], len: 0 },
+    };
+    physics(&mut world);
+    ai(&world.bodies, &mut world.events);
+    if (world.events.len != 4 || world.events.items[2].kind != 2) {
+        return 1;
+    }
+    return 0;
+}

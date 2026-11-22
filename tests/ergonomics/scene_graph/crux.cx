@@ -1,0 +1,88 @@
+module ergonomics::scene_graph;
+
+// Scene graph. Workaround for the missing std `Store<T>` / `Handle<T>` (E0901): a hand-written
+// generational slot store for one node type, handles = index + generation, checked per access.
+const CAPACITY: usize = 8;
+
+struct NodeHandle {
+    index: u32;
+    generation: u32;
+}
+
+struct Node {
+    parent: NodeHandle?;
+    local_x: f32;
+    world_x: f32;
+}
+
+struct NodeStore {
+    nodes: Node[CAPACITY];
+    generations: u32[CAPACITY];
+    used: bool[CAPACITY];
+}
+
+fn NodeStore.create(): NodeStore {
+    return NodeStore {
+        nodes: [Node { parent: null, local_x: 0.0, world_x: 0.0 }; CAPACITY],
+        generations: [0; CAPACITY],
+        used: [false; CAPACITY],
+    };
+}
+
+fn NodeStore.insert(self: &mut NodeStore, node: Node): NodeHandle? {
+    var i: usize = 0;
+    while (i < CAPACITY) {
+        if (!self.used[i]) {
+            self.used[i] = true;
+            self.nodes[i] = node;
+            return NodeHandle { index: i as u32, generation: self.generations[i] };
+        }
+        i += 1;
+    }
+    return null;
+}
+
+fn NodeStore.valid(self: &NodeStore, handle: NodeHandle): bool {
+    let i = handle.index as usize;
+    return i < CAPACITY && self.used[i] && self.generations[i] == handle.generation;
+}
+
+fn NodeStore.remove(self: &mut NodeStore, handle: NodeHandle) {
+    if (self.valid(handle)) {
+        let i = handle.index as usize;
+        self.used[i] = false;
+        self.generations[i] += 1;
+    }
+}
+
+// World transforms: parents are inserted before children, so one pass in slot order works.
+fn NodeStore.update(self: &mut NodeStore) {
+    var i: usize = 0;
+    while (i < CAPACITY) {
+        if (self.used[i]) {
+            var base: f32 = 0.0;
+            if let parent = self.nodes[i].parent {
+                if (self.valid(parent)) {
+                    base = self.nodes[parent.index as usize].world_x;
+                }
+            }
+            self.nodes[i].world_x = base + self.nodes[i].local_x;
+        }
+        i += 1;
+    }
+}
+
+fn main(): i32 {
+    var store = NodeStore.create();
+    let root = store.insert(Node { parent: null, local_x: 1.0, world_x: 0.0 }) ?? NodeHandle { index: 0, generation: 0 };
+    let child = store.insert(Node { parent: root, local_x: 2.0, world_x: 0.0 }) ?? NodeHandle { index: 0, generation: 0 };
+    store.update();
+    if (store.nodes[child.index as usize].world_x != 3.0) {
+        return 1;
+    }
+    store.remove(child);
+    if (store.valid(child)) {
+        return 2;
+    }
+    return 0;
+}
