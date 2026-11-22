@@ -356,6 +356,17 @@ class Instantiator {
         while (type.reference() || type.form == Type::Owner) {
             type = *type.element;
         }
+        // IS1 A6 slice 2: the method meeting the bound's requirement for this conformance
+        // (bounds never name a generic interface, so the args text is empty); this reaches a
+        // qualified member `fn T.I.m`, which no `T.m` link name would.
+        if (e.bound_interface) {
+            const auto met =
+                program.conformance_methods.find({e.bound_interface, type.name.str(), "", e.text});
+            if (met != program.conformance_methods.end() && met->second.first &&
+                result.functions.contains(met->second.first->link_name)) {
+                return met->second.first->link_name;
+            }
+        }
         const auto structure = program.structures->find(type.name);
         if (structure == program.structures->end()) {
             return impl_method(e, type);
@@ -482,6 +493,7 @@ class Instantiator {
         c->type_args = e.type_args;
         c->type_args_on_type = e.type_args_on_type;
         c->link_name = e.link_name;
+        c->bound_interface = e.bound_interface;
         c->borrow_source = e.borrow_source;
         c->is_place = e.is_place;
         c->mutable_place = e.mutable_place;

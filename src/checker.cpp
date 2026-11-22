@@ -3420,6 +3420,7 @@ class Checker {
             return slot.get();
         }
         const Function* requirement = nullptr;
+        const Interface* bound = nullptr;
         Unit* owner = nullptr;
         for (const auto& [unit_of, interface] : param->interfaces) {
             for (const auto& r : interface->requirements) {
@@ -3434,6 +3435,7 @@ class Checker {
                            span);
                 }
                 requirement = &r;
+                bound = interface;
                 owner = unit_of;
             }
         }
@@ -3446,6 +3448,7 @@ class Checker {
         auto f = std::make_unique<Function>();
         f->name = param->name + '.' + name;
         f->link_name = "crux_bound$" + module.name + '$' + param->name + '$' + name;
+        f->bound_interface = bound;
         f->span = requirement->span;
         f->receiver = !requirement->parameters.empty() && requirement->parameters[0].name == "self";
         f->unsafe_function = requirement->unsafe_function;
@@ -6047,6 +6050,7 @@ class Checker {
                        e->span);
             }
             e->link_name = f.link_name;
+            e->bound_interface = f.bound_interface;
             e->borrow_source = f.borrow_source;
             if (e->args.size() != f.parameters.size()) {
                 probe_arguments(e, instance);

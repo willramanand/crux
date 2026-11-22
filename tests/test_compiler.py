@@ -5100,6 +5100,20 @@ fn main():i32{
         data = self.reject(dup, "E0101")
         self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0101"], data)
 
+    def test_interface_is1_qualified_bound_dispatch(self):
+        # IS1 A6 slice 2: a bound call `x.score()` on `T: Score` reaches the conformance's
+        # method through Program::conformance_methods, so a sole qualified member (no `Sq.score`
+        # link name) dispatches (old: E0901 'no method for a bound call'); native O0 + O2.
+        text = ("module tests::is1;\ninterface Score { fn score(self: &Self): i32; }\n"
+                "struct Sq impl Score { v: i32; }\n"
+                "enum Coin impl Score { heads, tails }\n"
+                "fn Sq.Score.score(self: &Sq): i32 { return self.v * 2; }\n"
+                "fn Coin.Score.score(self: &Coin): i32 { return 1; }\n"
+                "fn total<T: Score>(x: &T): i32 { return x.score(); }\n"
+                "fn main(): i32 { let s = Sq { v: 20 }; let c = Coin.heads; return total(&s) + total(&c); }\n")
+        self.native(text, exit_code=41)
+        self.native(text, exit_code=41, mode="release")
+
     def test_interface_is1_later_words_keep_e0901(self):
         # is1-a1 review SHOULD: the statement branch needs `T [args] impl`, so a `later`
         # declaration word (non-reserved `c` included) keeps its E0901, not E0003.

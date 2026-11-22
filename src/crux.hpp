@@ -803,6 +803,8 @@ struct Expr {
     bool self_spelled = false;
     std::shared_ptr<const InstanceCall> instance_call; // R4c c4: set on a generic fn's call
     std::string link_name;
+    // IS1 A6 slice 2: a bound call's interface (Function::bound_interface), else nullptr.
+    const Interface* bound_interface = nullptr;
     std::optional<size_t> borrow_source;
     bool is_place = false, mutable_place = false;
     bool terminates = false;
@@ -927,6 +929,9 @@ struct Function {
     // qualifier stays E0901 until A6.
     std::optional<Type> receiver_path;
     std::optional<Type> conformance_qualifier;
+    // IS1 A6 slice 2: a bound method (`x.m()` on `T: I`) names its bound interface, so an
+    // instance dispatches through Program::conformance_methods (qualified members too).
+    const Interface* bound_interface = nullptr;
     Type result;
     std::vector<Parameter> parameters;
     std::vector<bool> replaces_parameters;
