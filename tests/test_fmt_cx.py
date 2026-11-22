@@ -259,6 +259,7 @@ LAYOUT_SNIPPETS = {
     "shapes": (b"module m;\n@target::os(\"windows\") import a::b as c;\n"
                b"pub struct S<T: A + B, const N: usize> { pub a: &mut T?; b: own u8[N * 2][3]; }\n"
                b"enum E { a, b { x: i32, y: Slice<u8> }, }\n"
+               b"enum L<T> { io wraps a::IoError, inner wraps Holder<T>, }\n"
                b"interface I<T> { type Item; fn get(self: &Self): Self.Item?; }\n"
                # IS1 A5: was a legacy `impl I<i32> for S { .. }` block (now E0701).
                b"S impl I<i32>;\ntype S.I<i32>.Item = i32;\npub fn S.I<i32>.get(self: &Self): i32 { return 1; }\n"

@@ -1631,6 +1631,16 @@
             "named": true
           }
         ]
+      },
+      "wraps": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "_type",
+            "named": true
+          }
+        ]
       }
     }
   },
@@ -4478,6 +4488,10 @@
   {
     "type": "wildcard_pattern",
     "named": true
+  },
+  {
+    "type": "wraps",
+    "named": false
   },
   {
     "type": "{",

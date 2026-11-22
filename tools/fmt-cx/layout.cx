@@ -765,7 +765,9 @@ fn enum_declaration(src: Slice<u8>, p: &mut Layout) {
     mark_need(src, p, "{".bytes(), enumeration);
     while (p.failed == 0 && at(src, p, "}".bytes()) == false) {
         identifier(src, p);
-        if (at(src, p, "{".bytes())) {
+        if (eat(src, p, "wraps".bytes())) {
+            parse_type(src, p); // R4b b3: `name wraps E`
+        } else if (at(src, p, "{".bytes())) {
             mark_here(p, list);
             take(src, p);
             variant_fields(src, p);

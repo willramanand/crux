@@ -243,6 +243,7 @@
 [
   "fails"
   "try"
+  "wraps"
 ] @keyword.exception
 
 [

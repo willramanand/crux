@@ -327,7 +327,11 @@ module.exports = grammar({
 
     enum_variant: $ => seq(
       field('name', $.identifier),
-      optional(field('fields', $.variant_field_list)),
+      optional(choice(
+        field('fields', $.variant_field_list),
+        // R4b b3 (spec 8): `io wraps IoError` = one field `cause: IoError`.
+        seq('wraps', field('wraps', $._type)),
+      )),
       optional(seq('=', field('value', $._expression))),
     ),
 

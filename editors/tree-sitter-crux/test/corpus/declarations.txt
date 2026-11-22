@@ -637,3 +637,27 @@ fn get(x: i32): i32 fails E => ok(x);
         (identifier)
         (arguments
           (identifier))))))
+
+================================================================================
+Wrapping variants (R4b b3, spec section 8)
+================================================================================
+
+enum LoadError { not_found, io wraps IoError, inner wraps Holder<T>, }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (enum_declaration
+    (type_identifier)
+    (enum_variant_list
+      (enum_variant
+        (identifier))
+      (enum_variant
+        (identifier)
+        (type_identifier))
+      (enum_variant
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)))))))

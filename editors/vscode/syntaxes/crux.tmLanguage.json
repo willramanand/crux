@@ -281,6 +281,7 @@
         { "name": "keyword.control.loop.crux", "match": "\\b(for|while|break|continue)\\b" },
         { "name": "keyword.control.flow.return.crux", "match": "\\breturn\\b" },
         { "name": "keyword.control.exception.crux", "match": "\\b(fails|try)\\b" },
+        { "name": "keyword.control.exception.crux", "match": "\\bwraps\\b(?=\\s+[A-Za-z_])" },
         { "name": "keyword.control.async.crux", "match": "\\b(async|await|spawn)\\b|\\btasks(?=\\s*\\{)" },
         { "name": "keyword.other.crux", "match": "\\b(new|move|defer|discard|static_assert)\\b" },
         { "name": "storage.modifier.crux", "match": "\\b(pub|own|mut|unsafe|inline|noinline)\\b" },
