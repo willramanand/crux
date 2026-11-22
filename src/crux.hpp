@@ -504,6 +504,9 @@ struct Type {
     // R4c c1 (D114): `Name<A, B>` type arguments as parsed; the checker refuses them (E0901)
     // until generics are checked, so no resolved type carries them.
     std::shared_ptr<const std::vector<TypeArgument>> args;
+    // R4c c5 slice 5: the parser's `Self` substitution in an impl method (written `Self`, not
+    // the target's name): only these become the parametric `Box<T>` of a generic target.
+    bool self_spelled = false;
     Type() = default;
     explicit Type(TypeName name) : name(std::move(name)) {}
     Type(const Type&) = default;
@@ -519,6 +522,7 @@ struct Type {
         error.swap(value.error);
         traits.swap(value.traits);
         args.swap(value.args);
+        std::swap(self_spelled, value.self_spelled);
         return *this;
     }
     // Composite builders. Without an unresolved length spelling they are interned per thread by

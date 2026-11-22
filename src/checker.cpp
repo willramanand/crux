@@ -891,14 +891,6 @@ TypeAlias* find_generic_alias(Program& program, Unit& unit, const std::string& n
     *owner = target;
     return found;
 }
-// The instance of a template for resolved arguments: found by name, else made (fields
-// re-resolved from the template's written types with the parameters bound).
-// R4c c5 slice 3 (D478): an instance's args meet its template's bounds. A parameter arg
-// (`S<T>` in generic code) needs the same bound on its own declaration; a concrete one needs
-// Copy / a conformance (checked once every impl is known: Program::instance_bound_checks).
-// Whether `type` satisfies interface bound `interface`: a checked impl, or (for a type parameter
-// in scope) a bound of its own naming the same interface. The one place a bound is matched
-// (supertraits extend it here).
 // The nominal a conformance is recorded for: an instance's template (one impl covers every
 // instance, D479), else the type itself.
 std::string conformance_key(const Program& program, const Type& type) {
@@ -912,6 +904,9 @@ std::string conformance_key(const Program& program, const Type& type) {
     }
     return type.name.str();
 }
+// Whether `type` satisfies interface bound `interface`: a checked impl, or (for a type parameter
+// in scope) a bound of its own naming the same interface. The one place a bound is matched
+// (supertraits extend it here).
 bool satisfies_interface(const Program& program, const Type& type, const Interface* interface) {
     if (type.form == Type::Parameter) {
         const auto* scope = program.type_parameters;
@@ -931,6 +926,9 @@ bool satisfies_interface(const Program& program, const Type& type, const Interfa
     return program.conformances.contains({interface, type.name}) ||
            program.conformances.contains({interface, conformance_key(program, type)});
 }
+// R4c c5 slice 3 (D478): an instance's args meet its template's bounds. A parameter arg
+// (`S<T>` in generic code) needs the same bound on its own declaration; a concrete one needs
+// Copy / a conformance (checked once every impl is known: Program::instance_bound_checks).
 void check_instance_bounds(Program& program, const std::vector<GenericParam>& generics,
                            const std::vector<Type>& args, const std::string& name, Unit& use,
                            Span span) {
@@ -972,6 +970,8 @@ void check_instance_bounds(Program& program, const std::vector<GenericParam>& ge
         }
     }
 }
+// The instance of a template for resolved arguments: found by name, else made (fields
+// re-resolved from the template's written types with the parameters bound).
 Type make_instance(Program& program, const Structure* structure, const Enumeration* enumeration,
                    std::vector<Type> args, Unit* use, Span use_span) {
     const auto& generics = structure ? structure->generics : enumeration->generics;
@@ -6531,27 +6531,27 @@ class Phases {
     }
     // R4c c5 slice 3 (D476): `fn Pair.m(..)` on a generic struct takes the template's params
     // (bounds included) as its leading generics; `Self` in its signature is `Pair<A, B>`.
-    // `alias`: an impl method's `Self` as the parser spelled it (the written target, D479).
-    static void replace_self(Type& t, const Type& with, const std::string& alias = {}) {
-        if (t.form == Type::Named && (t.name == "Self" || (!alias.empty() && t.name == alias)) &&
-            !t.args) {
+    // An impl method's `Self` reaches here as the parser's substitution (the written target,
+    // D479, marked `self_spelled`); a bare written `Box` stays bare (E0102 needs type args).
+    static void replace_self(Type& t, const Type& with) {
+        if (t.form == Type::Named && (t.name == "Self" || t.self_spelled) && !t.args) {
             t = with;
             return;
         }
         if (t.element) {
             Type element = *t.element;
-            replace_self(element, with, alias);
+            replace_self(element, with);
             t.element = std::make_shared<const Type>(std::move(element));
         }
         if (t.error) {
             Type error = *t.error;
-            replace_self(error, with, alias);
+            replace_self(error, with);
             t.error = std::make_shared<const Type>(std::move(error));
         }
         if (t.args) {
             auto args = *t.args;
             for (auto& a : args) {
-                replace_self(a.type, with, alias);
+                replace_self(a.type, with);
             }
             t.args = std::make_shared<const std::vector<TypeArgument>>(std::move(args));
         }
@@ -6598,11 +6598,10 @@ class Phases {
         f.generics = std::move(generics);
         Type with{owner};
         with.args = std::move(self);
-        const std::string alias = f.implementation ? owner : std::string{};
         for (auto& parameter : f.parameters) {
-            replace_self(parameter.type, with, alias);
+            replace_self(parameter.type, with);
         }
-        replace_self(f.result, with, alias);
+        replace_self(f.result, with);
     }
     // R4c c5 (D471): a generic struct / enum's type parameters become Type::Parameter leaves
     // for its own field check; bounds and const parameters stay E0901 (slice 2 / c6).

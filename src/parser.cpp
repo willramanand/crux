@@ -2145,7 +2145,9 @@ class Parser {
                              const std::vector<AssociatedType>& types) {
         if (t.form == Type::Named) {
             if (t.name == "Self") {
-                return target;
+                Type spelled = target;
+                spelled.self_spelled = true;
+                return spelled;
             }
             const std::string& name = t.name;
             if (name.starts_with("Self.")) {

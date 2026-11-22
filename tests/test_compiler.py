@@ -5643,6 +5643,10 @@ fn main():i32{
             "instance target": ("impl Score for Box<u8> { fn score(self: &Box<u8>): i32 { return 1; } } fn main() {}",
                                 "impls for this type form", "E0901"),
             "bare template type": ("fn f(b: &Box): i32 { return 0; } fn main() {}", "needs type arguments", "E0102"),
+            # c5 slice 4 review nit: only a written `Self` means `Box<T>`; a bare `Box` in an impl
+            # method is the bare template (old code silently read it as the instance).
+            "bare target in impl": ("impl Score for Box { fn score(self: &Box): i32 { return 1; } } fn main() {}",
+                                    "needs type arguments", "E0102"),
             "missing method": ("interface Two { fn a(self: &Self): i32; fn b(self: &Self): i32; }"
                                " impl Two for Box { fn a(self: &Self): i32 { return 1; } } fn main() {}",
                                "is missing method 'b'", "E0412"),
