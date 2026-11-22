@@ -305,6 +305,17 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
         const auto bound = analysis.import_aliases.find(receiver->text);
         return bound != analysis.import_aliases.end() && bound->second == Type::string_view_name;
     };
+    // c-debt-batch9 (R2.C row): the type name itself, under the same receiver rule (an import
+    // alias of std.string.StringView, or bare inside the shipped std); a user item resolves first.
+    if (names_string_view(&*at)) {
+        return answer(at->text == "StringView"
+                          ? std::string("std::string::StringView")
+                          : "type " + std::string(at->text) + " = std::string::StringView",
+                      "Read-only view of UTF-8 bytes (a text literal's type): pointer + length, "
+                      "16 bytes, align 8, Copy, no allocation. `.byte_len()` counts bytes, "
+                      "`.bytes()` is a `Slice<u8>`.",
+                      "03-types.md#text-literals-and-stringview");
+    }
     if (const auto* dot = previous(at); at->text == "from_utf8_unchecked" && dot &&
                                         dot->text == "." && dot != &tokens.front() &&
                                         names_string_view(dot - 1)) {

@@ -4837,6 +4837,23 @@ class LspTests(unittest.TestCase):
         self.assertEqual(site['range']['end']['character']-site['range']['start']['character'],10)
         self.assertEqual(client.stop(),0)
 
+    def test_stringview_type_name_hover(self):
+        # c-debt-batch9 (R2.C row): the `StringView` type name hovers (old: none); an alias
+        # (`as Text`) names its target; the import path segment and a member stay as before.
+        text=('module main;\nimport std::string::StringView;\nimport std::string::StringView as Text;\n\n'
+              'fn size(t: StringView): usize {\n    return t.byte_len();\n}\n\n'
+              'fn main(): i32 {\n    let s: Text = "ab";\n    return size(s) as i32;\n}\n')
+        main=self.write('sv.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        value=lambda *args,**kw: self.hover_at(client,main,text,*args,**kw)['contents']['value']
+        got=value('StringView)',inside=2)
+        self.assertTrue(got.startswith('```crux\nstd::string::StringView\n```\n\nRead-only view'),got)
+        self.assertIn('16 bytes, align 8',got)
+        self.assertIn('type Text = std::string::StringView',value('Text =',inside=1))
+        self.assertEqual(client.stop(),0)
+
     def test_raw_text_hover_and_semantic_tokens(self):
         # D561: a raw literal hovers as StringView (first line + closing run), and gets one
         # `string` semantic token per line.
