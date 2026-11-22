@@ -5767,6 +5767,37 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(text, exit_code=42, mode=mode)
 
+    def test_generic_self_in_bodies(self):
+        # c5 slice 6 (D482, D483): `Self` in a generic struct / enum method's body is the
+        # parametric instance (annotations, literals, static calls, variant paths); a generic
+        # alias names its target's instance on a static call (`Twin<u8>.make()`); O0 + O2.
+        text = ("module tests::gself;\n"
+                "struct Pair<A, B> { a: A; b: B; n: i32; }\ntype Twin<T> = Pair<T, T>;\n"
+                "enum Opt<T> { some { v: T }, none }\n"
+                "fn Pair.make(a: A, b: B): Self { let p: Self = Self { a: move a, b: move b, n: 1 }; return move p; }\n"
+                "fn Pair.twice(a: A, b: B): i32 { let p = Self.make(move a, move b); return p.n * 2; }\n"
+                "fn Opt.wrap(v: T): Self { return Self.some { v: move v }; }\n"
+                "fn Opt.empty(): Self { let e: Self = Self.none; return move e; }\n"
+                "fn main(): i32 { let p = Pair<u8, u16>.make(1, 2); let t = Twin<u8>.make(3, 4);"
+                " let o = Opt<u8>.wrap(5); let z = Opt<u8>.empty(); var k = 0;\n"
+                " match (o) { .some { v } => { k = v as i32; } .none => {} }\n"
+                " match (z) { .some { v } => { k = 100; } .none => {} }\n"
+                " return (p.a as i32) + (t.b as i32) + Pair<u8, bool>.twice(1, true) + k + Twin<i32>.twice(1, 2); }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(text, exit_code=14, mode=mode)
+        cases = {
+            "alias arity": ("struct Pair<A, B> { a: A; b: B; } type Twin<T> = Pair<T, T>;\n"
+                            "fn Pair.make(a: A, b: B): Self { return Self { a: move a, b: move b }; }\n"
+                            "fn main() { let t = Twin<u8, u8>.make(3, 4); }", "E0102", "takes 1 type argument"),
+            "non-generic owner": ("struct P { a: i32; } fn P.make(): P { let p: Self = P { a: 1 }; return p; }\n"
+                                  "fn main() {}", "E0100", "unknown type 'Self'"),
+        }
+        for label, (body, code, message) in cases.items():
+            with self.subTest(rule=label):
+                data = self.reject("module tests::gselfbad;\n" + body, code)
+                self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
+
     def test_generic_instance_depth_limit(self):
         # c5 slice 6 (D481): self-growing instantiation through struct args (a generic fn
         # calling itself with `Box<T>`, a destructor making `Box<Tag<T>>`) stops at the

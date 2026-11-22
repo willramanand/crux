@@ -2694,7 +2694,53 @@ class Checker {
                (find_template(program, unit, e.text.substr(0, dot), &owner).second ||
                 find_generic_alias(program, unit, e.text.substr(0, dot), &owner));
     }
+    // c5 slice 6 (D483): `Twin<u8>.make()` through a generic alias calls the target template's
+    // method on the expanded instance (`Pair<u8, u8>.make()`). An alias whose target template
+    // lives in another module keeps E0901.
+    void alias_owner_call(const E& e) {
+        if (e->kind != Expr::Call || !e->type_args || !e->type_args_on_type) {
+            return;
+        }
+        const auto dot = e->text.find_last_of('.');
+        if (dot == std::string::npos || dot == 0) {
+            return;
+        }
+        Module* owner = nullptr;
+        if (!find_generic_alias(program, unit, e->text.substr(0, dot), &owner) || !owner) {
+            return;
+        }
+        Type written{e->text.substr(0, dot)};
+        written.args = e->type_args;
+        const Type instance = resolve_local(written, e->span);
+        const std::string* name = nullptr;
+        const std::string* module_name = nullptr;
+        const std::vector<Type>* args = nullptr;
+        if (auto s = program.structures->find(instance.name);
+            s != program.structures->end() && s->second->instance_of) {
+            name = &s->second->instance_of->name;
+            module_name = &s->second->instance_of->module_name;
+            args = &s->second->instance_args;
+        } else if (auto en = program.enumerations->find(instance.name);
+                   en != program.enumerations->end() && en->second->instance_of) {
+            name = &en->second->instance_of->name;
+            module_name = &en->second->instance_of->module_name;
+            args = &en->second->instance_args;
+        }
+        if (!name || *module_name != owner->name) {
+            return;
+        }
+        const auto start = dot > 1 ? e->text.rfind('.', dot - 1) : std::string::npos;
+        const auto prefix =
+            start == std::string::npos ? std::string() : e->text.substr(0, start + 1);
+        e->text = prefix + *name + e->text.substr(dot);
+        auto rewritten = std::make_shared<TypeArguments>();
+        for (const auto& a : *args) {
+            rewritten->push_back(TypeArgument{a, nullptr, e->span});
+        }
+        e->type_args = std::move(rewritten);
+    }
     void validate_qualification(const E& e) {
+        alias_owner_call(e);
         // R4c c1 (D114): `f<T>()` / `Type<T>.member` parse. A call's explicit args (local,
         // qualified `m::f<T>()`, method `S.m<T>()` / `v.m<T>()`; c3 slices 2-3, D468) are
         // checked where the call resolves its callee (generic_call); other uses wait.
@@ -6679,6 +6725,69 @@ class Phases {
             replace_self(parameter.type, with);
         }
         replace_self(f.result, with);
+        if (f.body) {
+            replace_self_in_body(*f.body, owner, with);
+        }
+    }
+    // c5 slice 6 (D482): `Self` in a generic-struct / enum method's body is the parametric
+    // instance `Pair<A, B>`: written types, literals (`Self { .. }`), static calls and variant
+    // paths (`Self.make(..)`, `Self.some { .. }`) are rewritten to the owner with its params.
+    static void replace_self_in_body(Stmt& s, const std::string& owner, const Type& with) {
+        replace_self(s.type, with);
+        if (s.annotation) {
+            replace_self(*s.annotation, with);
+        }
+        for (E* e : {&s.expr, &s.condition, &s.place}) {
+            if (*e) {
+                replace_self_in_expr(**e, owner, with);
+            }
+        }
+        for (auto& child : s.statements) {
+            replace_self_in_body(*child, owner, with);
+        }
+        for (S* child : {&s.body, &s.otherwise, &s.init, &s.increment}) {
+            if (*child) {
+                replace_self_in_body(**child, owner, with);
+            }
+        }
+    }
+    static void replace_self_in_expr(Expr& e, const std::string& owner, const Type& with) {
+        replace_self(e.cast_type, with);
+        if (e.type_args) {
+            auto args = *e.type_args;
+            for (auto& a : args) {
+                replace_self(a.type, with);
+            }
+            e.type_args = std::make_shared<const TypeArguments>(std::move(args));
+        }
+        const bool bare = e.text == "Self" && e.kind == Expr::Initializer;
+        const bool path =
+            e.text.starts_with("Self.") && (e.kind == Expr::Call || e.kind == Expr::Name ||
+                                            e.kind == Expr::Initializer || e.kind == Expr::Variant);
+        if ((bare || path) && !e.type_args) {
+            e.text = owner + e.text.substr(4);
+            e.type_args = with.args;
+            e.type_args_on_type = path;
+        }
+        for (auto& a : e.args) {
+            replace_self_in_expr(*a, owner, with);
+        }
+        for (auto& arm : e.arms) {
+            for (auto& v : arm->values) {
+                if (v.low) {
+                    replace_self_in_expr(*v.low, owner, with);
+                }
+                if (v.high) {
+                    replace_self_in_expr(*v.high, owner, with);
+                }
+            }
+            if (arm->expr) {
+                replace_self_in_expr(*arm->expr, owner, with);
+            }
+            if (arm->body) {
+                replace_self_in_body(*arm->body, owner, with);
+            }
+        }
     }
     // R4c c5 (D471): a generic struct / enum's type parameters become Type::Parameter leaves
     // for its own field check; bounds and const parameters stay E0901 (slice 2 / c6).
