@@ -985,7 +985,8 @@ struct Structure {
     const Structure* instance_of = nullptr;
     std::vector<Type> instance_args = {};
     size_t instance_depth = 0; // D481: instance nesting through args (`Holder<Holder<u8>>` = 2)
-    // An instance made while checking units[0] (or by no unit): a root recheck drops it.
+    // Made while a check phase visited units[0] (Program::checking_unit), for a use in it, or
+    // outside any phase: forget_root_checking then drops every instance (full check).
     bool root_made = false;
     std::vector<TargetPredicate> target_conditions = {};
     bool poisoned = false;    // failed to check; uses abort silently (D201)
@@ -1011,7 +1012,8 @@ struct Enumeration {
     const Enumeration* instance_of = nullptr;
     std::vector<Type> instance_args = {};
     size_t instance_depth = 0; // D481: as Structure
-    // An instance made while checking units[0] (or by no unit): a root recheck drops it.
+    // Made while a check phase visited units[0] (Program::checking_unit), for a use in it, or
+    // outside any phase: forget_root_checking then drops every instance (full check).
     bool root_made = false;
     std::vector<TargetPredicate> target_conditions = {};
     bool poisoned = false;    // failed to check; uses abort silently (D201)
@@ -1284,6 +1286,9 @@ struct Program {
     // its parameters, `next: Opt<T>`, are check-only shapes there).
     int template_fields = 0;
     bool root_rechecking = false;
+    // The unit a check phase is visiting (null outside the phase loops): an instance made
+    // while it is units[0] is the root's, even through another unit's alias (root_made).
+    const Unit* checking_unit = nullptr;
     bool reclaim_failed = false;
     // R4c c5: forget_root_checking dropped instances, so the root recheck asks for a full check.
     bool instances_forgotten = false;

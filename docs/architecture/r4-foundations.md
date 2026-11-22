@@ -280,10 +280,11 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 473. D473 (c5 slice 1): inside generic code `Pair<T, u8>` is a check-only parametric shape
      (`TypeTraits::parametric`, Parameter leaves size 0); unify / substitute see through its args and the
      codegen clone maps it to the concrete instance (`substitute_instance_type`). The LSP root recheck
-     keeps the instances other units made (`root_made` false); one the root made (or naming the
-     root module) drops them all and falls back to a full check (`instances_forgotten`), as does a
-     recheck reusing a kept parametric one (its parameter leaves are another unit's). The cache key needs no
-     new shape: `interface_text` now spells the template's param names, and instance layouts come from
+     keeps the instances made while a phase visited another unit (`root_made` false, from
+     `Program::checking_unit`: a root use through a lib alias is the root's); one the root made
+     (or naming the root module) drops them all and falls back to a full check
+     (`instances_forgotten`), as does a recheck reusing a kept parametric one (its parameter
+     leaves are another unit's). The cache key needs no new shape: `interface_text` now spells the template's param names, and instance layouts come from
      the template's fields (already in the interface). Alt: per-root instance ownership.
 474. D474 (c5 slice 2): a generic alias `type Twin<T> = Pair<T, T>;` checks its target once with
      the params opaque (cycles, unknown names) and expands per use: the written target re-resolves in

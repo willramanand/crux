@@ -1186,8 +1186,11 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
                 "itself with ever larger arguments never ends",
             use ? use_span : (structure ? structure->span : enumeration->span));
     }
-    // A root recheck keeps only instances a unit other than the root made (forget_root_checking).
-    const bool root_made = !use || (!program.units.empty() && use == program.units[0].get());
+    // A root recheck keeps only instances made for other units (forget_root_checking): the unit
+    // a phase visits decides (a root use through a lib alias resolves in lib's unit).
+    const Unit* root = program.units.empty() ? nullptr : program.units[0].get();
+    const bool root_made =
+        !use || use == root || !program.checking_unit || program.checking_unit == root;
     std::vector<GenericParam> bound = generics;
     for (size_t i = 0; i < bound.size(); ++i) {
         bound[i].type = args[i];
@@ -6729,6 +6732,19 @@ class Phases {
     std::vector<size_t> units_in_order() const {
         return root_only ? std::vector<size_t>{0} : program.order;
     }
+    // Program::checking_unit for one unit loop iteration (instances' root_made).
+    struct Visiting {
+        Program& program;
+        const Unit* outer;
+        Visiting(Program& p, const Unit* unit) : program(p), outer(p.checking_unit) {
+            program.checking_unit = unit;
+        }
+        Visiting(const Visiting&) = delete;
+        Visiting& operator=(const Visiting&) = delete;
+        ~Visiting() {
+            program.checking_unit = outer;
+        }
+    };
 
     // Declarations poisoned so far, and how many propagate() has seen.
     size_t poisonings = 0, propagated = 0;
@@ -7062,6 +7078,7 @@ class Phases {
     }
     void declare() {
         for (size_t index : units_in_index_order()) {
+            const Visiting visiting(program, program.units[index].get());
             auto& unit = program.units[index];
             auto& source = *unit->source;
             // name -> registered only by a parser placeholder (D227).
@@ -7223,6 +7240,7 @@ class Phases {
     void constants() {
         program.checking_phase = Program::phase_constants;
         for (size_t index : units_in_order()) {
+            const Visiting visiting(program, program.units[index].get());
             auto& unit = *program.units[index];
             checkers[index] = std::make_unique<Checker>(program, unit);
             checkers[index]->constants();
@@ -7232,6 +7250,7 @@ class Phases {
     void layout_constants() {
         program.checking_phase = Program::phase_other;
         for (size_t index : units_in_order()) {
+            const Visiting visiting(program, program.units[index].get());
             if (checkers[index]) {
                 checkers[index]->layout_constants();
             }
@@ -7244,6 +7263,7 @@ class Phases {
         program.instance_bound_checks.clear();
         // D478: every template's bounds resolve before any field / signature makes an instance.
         for (size_t index : units_in_index_order()) {
+            const Visiting visiting(program, program.units[index].get());
             auto& unit = program.units[index];
             for (auto& structure : unit->module.structures) {
                 if (!structure.generics.empty()) {
@@ -7259,6 +7279,7 @@ class Phases {
             }
         }
         for (size_t index : units_in_index_order()) {
+            const Visiting visiting(program, program.units[index].get());
             auto& unit = program.units[index];
             for (auto& structure : unit->module.structures) {
                 each(*unit->source, structure, [&] {
@@ -8173,6 +8194,7 @@ class Phases {
             });
         };
         for (size_t index : units_in_order()) {
+            const Visiting visiting(program, program.units[index].get());
             auto& unit = *program.units[index];
             for (auto& structure : unit.module.structures) {
                 measure(*unit.source, structure);
@@ -8202,6 +8224,7 @@ class Phases {
         do {
             changed = false;
             for (size_t index : units_in_index_order()) {
+                const Visiting visiting(program, program.units[index].get());
                 auto& unit = program.units[index];
                 for (auto& structure : unit->module.structures) {
                     if (structure.poisoned) {
@@ -8277,6 +8300,7 @@ class Phases {
         program.checking_phase = Program::phase_bodies;
         program.nominal_contains_array = std::make_unique<std::map<std::string, bool>>();
         for (size_t index : units_in_order()) {
+            const Visiting visiting(program, program.units[index].get());
             auto& unit = *program.units[index];
             for (auto& structure : unit.module.structures) {
                 if (!structure.generics.empty()) {
@@ -8580,9 +8604,17 @@ void forget_root_checking(Program& program) {
             program.enumerations->erase(instance->type.name.str());
         }
         program.structure_instances.clear();
-        program.instance_name_bytes = 0;
         program.enumeration_instances.clear();
     }
+    // The kept instances' names stay spent; the recheck's new ones add to them.
+    program.instance_name_bytes = 0;
+    for (const auto& instance : program.structure_instances) {
+        program.instance_name_bytes += instance->type.name.str().size();
+    }
+    for (const auto& instance : program.enumeration_instances) {
+        program.instance_name_bytes += instance->type.name.str().size();
+    }
+    program.checking_unit = nullptr;
     std::erase_if(program.result_shapes, [&](const std::unique_ptr<Enumeration>& shape) {
         shape->root_seen = false;
         if (shape->module_name != name) {

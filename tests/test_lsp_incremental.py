@@ -72,6 +72,8 @@ pub struct Wrap<T> {
     pub p: Pair<T, u8>;
 }
 
+pub type Twin<T> = Pair<T, T>;
+
 pub struct Held {
     pub p: Pair<u64, u32>;
     pub o: Opt<u8>;
@@ -131,6 +133,9 @@ SHAPE_LINES = [
     "fn s{n}(o: lib::Opt<u16>): u64 {{ return 0; }}",
     "fn t{n}<T>(w: &lib::Wrap<T>): u64 {{ return 0; }}",
     "fn u{n}(h: lib::Held): u64 {{ let o: lib::Opt<u8> = h.o; let w: bool = o; return 0; }}",
+    # A root use through lib's generic alias resolves in lib's unit; the instance is the root's.
+    "fn v{n}(t: lib::Twin<u16>): u64 {{ return 0; }}",
+    "fn w{n}(t: lib::Twin<Mine>): u64 {{ return 0; }}",
 ]
 
 
@@ -403,6 +408,14 @@ def run_shapes(crux, work, sequences, rng, checker):
         # lib's generic instances are lib's own: an edit using none stays a root recheck.
         session.change(main, MAIN + "\n")
         checker.check(session, main, "shapes lib instances kept", root_only=True)
+        # An instance the root made through lib's alias goes when the root stops using it.
+        for line in ("fn v0(t: lib::Twin<u16>): u64 { return 0; }",
+                     "fn w0(t: lib::Twin<Mine>): u64 { return 0; }"):
+            session.change(main, MAIN + "\n" + line + "\n")
+            checker.check(session, main, f"shapes alias use {line}", root_only=True, allowed=("shape",))
+            session.change(main, MAIN + "\n\n")
+            checker.check(session, main, f"shapes alias use dropped {line}", root_only=True,
+                          allowed=("shape",))
         for sequence in range(sequences):
             inserted = []
             session.change(main, MAIN)
