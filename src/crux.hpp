@@ -1324,6 +1324,10 @@ struct Program {
     // Optional editor output: when set, checking records use-site -> declaration links.
     ResolutionIndex* resolutions = nullptr;
 };
+// The unit a module-path prefix names from `unit` (checker exact_module, shared with the LSP):
+// this module's logical name, an import alias or an import path; null = none. Interface bounds
+// and impl interfaces resolve through it only (interfaces are not importable by symbol, E0110).
+const Unit* exact_unit(const Program& program, const Unit& unit, const std::string& prefix);
 // Natural storage of a checked value type, as lowering lays it out (64-bit targets). Sizes
 // saturate just above `storage_limit`, so oversized nested arrays cannot overflow.
 StorageLayout storage_layout(const Program& program, const Type& type);

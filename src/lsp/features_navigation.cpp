@@ -573,6 +573,7 @@ std::optional<InstanceHover> instance_hover(const Analysis& analysis, size_t off
 // `T.Name` (c-fmt-generics2: `projection` = that word's span, `at` = the `T`).
 struct GenericHit {
     GenericSite site;
+    const Unit* unit; // declares site.param
     Span at;
     std::optional<Span> projection;
 };
@@ -582,24 +583,25 @@ std::optional<GenericHit> generic_at(const Analysis& analysis, size_t offset) {
     }
     const auto& tokens = analysis.layout.tokens;
     const auto inside = [&](Span span) { return span.start <= offset && offset < span.end; };
-    for (const auto& site : generic_sites(analysis.program->units[0]->module, tokens)) {
+    const auto& unit = *analysis.program->units[0];
+    for (const auto& site : generic_sites(unit.module, tokens)) {
         const auto& param = *site.param;
         if (inside(param.span)) {
-            return GenericHit{site, param.span, std::nullopt};
+            return GenericHit{site, &unit, param.span, std::nullopt};
         }
         if (offset < param.span.end || offset >= site.scope_end) {
             continue;
         }
         for (const auto& use : generic_uses(tokens, site)) {
             if (inside(use)) {
-                return GenericHit{site, use, std::nullopt};
+                return GenericHit{site, &unit, use, std::nullopt};
             }
             auto next = std::partition_point(tokens.begin(), tokens.end(), [&](const Token& t) {
                 return t.span.start < use.end;
             });
             if (next != tokens.end() && next->text == "." && next + 1 != tokens.end() &&
                 next[1].kind == Token::Word && inside(next[1].span)) {
-                return GenericHit{site, use, next[1].span};
+                return GenericHit{site, &unit, use, next[1].span};
             }
         }
     }
@@ -614,29 +616,17 @@ struct BoundHit {
     const AssociatedType* type = nullptr;
     std::string file;
 };
-// The interface a bound / impl path names from `unit`, as the checker resolves it
-// (exact_module): the parser stores `a::b::Show` as `a.b.Show`; the prefix is this module's
-// logical name, an import alias or an import path; a bare name = this module's
-// (c-static-assert-ed2: was a `module.name + "." + name` compare, nested modules missed).
+// The interface a bound / impl path names from `unit`, as the checker resolves it (shared
+// exact_unit, c-static-assert-ed3: was a copy): the parser stores `a::b::Show` as `a.b.Show`;
+// the prefix is this module's logical name, an import alias or an import path; a bare name =
+// this module's. Interfaces are not importable by symbol (E0110), so no imported_symbol step.
 std::pair<const Interface*, const Unit*> interface_named(const Program& program, const Unit& unit,
                                                          const std::string& path) {
     const Unit* home = &unit;
     std::string name = path;
     if (const auto dot = path.rfind('.'); dot != std::string::npos) {
-        const auto prefix = path.substr(0, dot);
         name = path.substr(dot + 1);
-        auto logical = unit.module.name;
-        if (!unit.package_id.empty() && logical.size() > unit.package_id.size()) {
-            logical.erase(0, unit.package_id.size() + 1);
-        }
-        home = nullptr;
-        if (prefix == logical) {
-            home = &unit;
-        } else if (const auto found = unit.imports.find(prefix); found != unit.imports.end()) {
-            home = program.units[found->second].get();
-        } else if (const auto at = unit.import_paths.find(prefix); at != unit.import_paths.end()) {
-            home = program.units[at->second].get();
-        }
+        home = exact_unit(program, unit, path.substr(0, dot));
         if (!home) {
             return {nullptr, nullptr};
         }
@@ -648,9 +638,11 @@ std::pair<const Interface*, const Unit*> interface_named(const Program& program,
     }
     return {nullptr, nullptr};
 }
-BoundHit bound_declaring(const Program& program, const GenericParam& param, std::string_view name) {
+// `declaring` = the unit whose source declares `param` (c-static-assert-ed2 nit: was units[0]).
+BoundHit bound_declaring(const Program& program, const Unit& declaring, const GenericParam& param,
+                         std::string_view name) {
     for (const auto& bound : param.bounds) {
-        const auto [interface, home] = interface_named(program, *program.units[0], bound);
+        const auto [interface, home] = interface_named(program, declaring, bound);
         if (!interface) {
             continue;
         }
@@ -665,10 +657,11 @@ BoundHit bound_declaring(const Program& program, const GenericParam& param, std:
 // `T.Name` hover (c-fmt-generics2): the projection, the bound interface declaring `Name` and,
 // per impl of it in this module, the type the checker resolved `Name` to. A name no bound
 // declares (a typo `T.Itme`, a method) says so instead (c-generic-methods).
-std::string projection_hover(const Program& program, const GenericParam& param,
-                             std::string_view owner, const std::string& name) {
+std::string projection_hover(const Program& program, const Unit& declaring,
+                             const GenericParam& param, std::string_view owner,
+                             const std::string& name) {
     const std::string code = "```crux\n" + param.name + "." + name + "\n```\n\n";
-    const auto bound = bound_declaring(program, param, name).interface;
+    const auto bound = bound_declaring(program, declaring, param, name).interface;
     if (!bound) {
         return code + "Unknown associated type `" + name + "`: no bound of type parameter `" +
                param.name + "` of `" + std::string(owner) + "` declares it" +
@@ -712,8 +705,9 @@ std::optional<std::pair<Span, std::string>> Server::generic_site(Analysis& analy
         const auto& source = analysis.source->text;
         const auto name =
             source.substr(hit->projection->start, hit->projection->end - hit->projection->start);
-        return std::make_pair(*hit->projection, projection_hover(*analysis.program, param,
-                                                                 site.owner, std::string(name)));
+        return std::make_pair(
+            *hit->projection,
+            projection_hover(*analysis.program, *hit->unit, param, site.owner, std::string(name)));
     }
     {
         std::string code;
@@ -995,7 +989,8 @@ Json Server::definition(Document& document, const Json& params) {
                 const auto& text = analysis->source->text;
                 const auto name = std::string_view(text).substr(
                     hit->projection->start, hit->projection->end - hit->projection->start);
-                const auto bound = bound_declaring(*analysis->program, *hit->site.param, name);
+                const auto bound =
+                    bound_declaring(*analysis->program, *hit->unit, *hit->site.param, name);
                 if (!bound.type) {
                     return {};
                 }

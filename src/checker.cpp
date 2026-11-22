@@ -12,6 +12,22 @@
 #include <vector>
 
 namespace crux {
+const Unit* exact_unit(const Program& program, const Unit& unit, const std::string& prefix) {
+    auto logical = unit.module.name;
+    if (!unit.package_id.empty()) {
+        logical.erase(0, unit.package_id.size() + 1);
+    }
+    if (prefix == logical) {
+        return &unit;
+    }
+    if (auto found = unit.imports.find(prefix); found != unit.imports.end()) {
+        return program.units[found->second].get();
+    }
+    if (auto found = unit.import_paths.find(prefix); found != unit.import_paths.end()) {
+        return program.units[found->second].get();
+    }
+    return nullptr;
+}
 namespace {
 const Unit::ImportedSymbol* imported_symbol(const Unit& unit, const std::string& name) {
     if (auto found = unit.imported_symbols.find(name); found != unit.imported_symbols.end()) {
@@ -60,20 +76,9 @@ TypeAlias* find_alias(Module& module, const std::string& name) {
     return found == module.alias_index->end() ? nullptr : &module.aliases[found->second];
 }
 Module* exact_module(Program& program, Unit& unit, const std::string& prefix) {
-    auto logical = unit.module.name;
-    if (!unit.package_id.empty()) {
-        logical.erase(0, unit.package_id.size() + 1);
-    }
-    if (prefix == logical) {
-        return &unit.module;
-    }
-    if (auto found = unit.imports.find(prefix); found != unit.imports.end()) {
-        return &program.units[found->second]->module;
-    }
-    if (auto found = unit.import_paths.find(prefix); found != unit.import_paths.end()) {
-        return &program.units[found->second]->module;
-    }
-    return nullptr;
+    // Every unit is owned mutable by `program`; exact_unit is const only to serve the LSP.
+    const auto* found = exact_unit(program, unit, prefix);
+    return found ? &const_cast<Unit*>(found)->module : nullptr;
 }
 std::optional<std::pair<Module*, std::string>> module_member(Program& program, Unit& unit,
                                                              const std::string& name) {
