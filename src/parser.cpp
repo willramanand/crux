@@ -1833,7 +1833,9 @@ class Parser {
                                 continue;
                             }
                             Function requirement;
-                            requirement.span = need("fn").span;
+                            requirement.span = peek().span;
+                            requirement.unsafe_function = eat("unsafe");
+                            need("fn");
                             auto name = identifier();
                             requirement.name = name.text;
                             signature(requirement);
@@ -1890,6 +1892,7 @@ class Parser {
                             }
                             method.span = peek().span;
                             method.public_symbol = visibility();
+                            method.unsafe_function = eat("unsafe");
                             need("fn");
                             auto name = identifier();
                             method.name = implementation.target.name + '.' + name.text;

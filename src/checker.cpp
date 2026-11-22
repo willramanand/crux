@@ -1159,6 +1159,20 @@ class Checker {
     Function* current_function = nullptr;
     // Nesting of `unsafe { }` blocks around the statement being checked (D556).
     size_t unsafe_depth = 0;
+    // `*p` nodes that are the projected root of a `&raw` operand: address only, no access.
+    std::unordered_set<const Expr*> raw_operands;
+    struct DepthRestore {
+        size_t& depth;
+        size_t saved;
+        DepthRestore(size_t& d, size_t value) : depth(d), saved(d) {
+            depth = value;
+        }
+        DepthRestore(const DepthRestore&) = delete;
+        DepthRestore& operator=(const DepthRestore&) = delete;
+        ~DepthRestore() {
+            depth = saved;
+        }
+    };
     // D110: `move local.f..` of a field that needs cleanup -> record its path for lowering's
     // per-field drop flags. Whether the move is allowed is the borrow checker's call.
     void record_partial_move(const Expr& moved) {
@@ -2679,7 +2693,7 @@ class Checker {
                 return Type::compose(
                     e->text == "&mut" ? Type::MutableReference : Type::SharedReference, *inner);
             }
-            return inner->reference() || inner->form == Type::Owner
+            return inner->reference() || inner->pointer() || inner->form == Type::Owner
                        ? std::optional<Type>{*inner->element}
                        : std::optional<Type>{};
         }
@@ -3152,7 +3166,27 @@ class Checker {
         case Expr::RawAddress: {
             // Spec 15 Raw memory rule 2: safe, no reference made (the borrow engine checks
             // only the place's move state, D579). `&raw mut` needs a mutable place.
-            expression(e->args[0]);
+            {
+                // `&raw *p` / `&raw (*p).f[i]`: the projected `*p` is no access (op 2 safe form);
+                // an index operand (`&raw a[*p]`) still reads.
+                Expr* projected = e->args[0].get();
+                while (projected->kind == Expr::Member || projected->kind == Expr::Index) {
+                    projected = projected->args[0].get();
+                }
+                const bool marked =
+                    projected->kind == Expr::Dereference && raw_operands.insert(projected).second;
+                struct Unmark {
+                    std::unordered_set<const Expr*>& set;
+                    const Expr* expr;
+                    bool active;
+                    ~Unmark() {
+                        if (active) {
+                            set.erase(expr);
+                        }
+                    }
+                } unmark{raw_operands, projected, marked};
+                expression(e->args[0]);
+            }
             const auto& place = *e->args[0];
             if (!place.is_place) {
                 s.fail("E0836", "`&raw` operand is not a place", e->span);
@@ -3177,6 +3211,20 @@ class Checker {
         }
         case Expr::Dereference:
             expression(e->args[0]);
+            if (e->args[0]->type.pointer()) {
+                // Spec 15 Raw memory rule 3 / raw-memory.md op 2: `*p` as a place (read, write,
+                // projection) is unsafe; `&raw *p` (and `&raw (*p).f`) only computes an address.
+                if (unsafe_depth == 0 && !raw_operands.contains(e.get())) {
+                    s.fail("E0830",
+                           "dereferencing a raw pointer requires an `unsafe { }` block (the "
+                           "pointer must be valid, aligned and point to a live value)",
+                           e->span);
+                }
+                e->type = *e->args[0]->type.element;
+                e->is_place = true;
+                e->mutable_place = e->args[0]->type.form == Type::Pointer;
+                break;
+            }
             if (!e->args[0]->type.reference() && e->args[0]->type.form != Type::Owner) {
                 s.fail("E0102", "dereferencing requires a safe reference", e->span);
             }
@@ -3714,13 +3762,13 @@ class Checker {
             if (own_scope) {
                 scopes.emplace_back();
             }
-            unsafe_depth += st.unsafe_block ? 1 : 0;
+            // Restored on every exit, a failed check (Stop) included (R2.5 debt row).
+            const DepthRestore depth(unsafe_depth, unsafe_depth + (st.unsafe_block ? 1 : 0));
             bool returned = false;
             for (auto& child : st.statements) {
                 bool r = statement(*child);
                 returned = returned || r;
             }
-            unsafe_depth -= st.unsafe_block ? 1 : 0;
             if (own_scope) {
                 scopes.pop_back();
             }
@@ -3767,6 +3815,16 @@ class Checker {
                 s.fail("E0106", "assignment requires an addressable place", st.place->span);
             }
             if (!st.place->mutable_place) {
+                const Expr* root = st.place.get();
+                while ((root->kind == Expr::Member || root->kind == Expr::Index) &&
+                       !root->args[0]->type.reference()) {
+                    root = root->args[0].get();
+                }
+                if (root->kind == Expr::Dereference &&
+                    root->args[0]->type.form == Type::ConstPointer) {
+                    s.fail("E0104", "cannot write through a `const T*`; use a `T*`",
+                           st.place->span);
+                }
                 s.fail("E0104", "cannot assign through an immutable place", st.place->span);
             }
             st.type = st.place->type;
@@ -4329,7 +4387,8 @@ class Checker {
         scopes.emplace_back();
         result = f.result;
         current_function = &f;
-        unsafe_depth = 0;
+        // An unsafe fn body is not an unsafe block (D556); the caller's depth comes back after.
+        const DepthRestore depth(unsafe_depth, 0);
         for (auto& p : f.parameters) {
             p.symbol = bind(p.name, p.type, p.mutable_binding, p.span);
         }

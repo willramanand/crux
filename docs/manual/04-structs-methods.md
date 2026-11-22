@@ -234,5 +234,36 @@ fn main() {
 }
 ```
 
-Not yet: `unsafe` methods, `*p` on raw pointers, pointer methods and the manual's own unsafe
-chapter (ROADMAP H2).
+Reading or writing through a pointer, `*p`, is an unsafe operation: outside an `unsafe { }` block it
+is `E0830` (the pointer must be valid, aligned and point to a live value). Writing through a
+`const T*` is `E0104`. `&raw *p` only computes an address and stays safe. An interface or impl
+method can be an `unsafe fn` too; the impl must match the requirement's `unsafe`.
+
+```crux run expect-exit=8
+module structs::raw_deref;
+
+fn bump(p: i32*) {
+    unsafe {
+        *p = *p + 1;
+    }
+}
+
+fn main(): i32 {
+    var x: i32 = 7;
+    bump(&raw mut x);
+    return x;
+}
+```
+
+```crux expect-error=E0830
+module structs::raw_deref_safe;
+
+fn read(p: const i32*): i32 {
+    return *p;
+}
+
+fn main() {
+}
+```
+
+Not yet: pointer methods and the manual's own unsafe chapter (ROADMAP H2).

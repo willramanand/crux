@@ -3838,6 +3838,11 @@ class BorrowChecker {
             if (!state.reachable()) {
                 return {};
             }
+            if (e.args[0]->type.pointer()) {
+                // `*p` on a raw pointer (unsafe, H2.1c): an untracked place, no loan path (spec
+                // 15 rule 4: validity is the unsafe block's contract; A6 / D585).
+                return {};
+            }
             if (result.empty()) {
                 source.fail("E0902", "dereference provenance could not be established", e.span);
             }

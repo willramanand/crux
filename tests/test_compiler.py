@@ -5456,6 +5456,71 @@ fn main():i32{
         self.reject("module main; const G:i32=4; const P:const i32*=&raw G; fn main(){}", "E0901",
                     "unsupported")
 
+    def test_raw_pointer_deref(self):
+        # H2.1c (raw-memory.md Unsafe operations rows 1-2, catalogue A6 / A12): `*p` on `T*` /
+        # `const T*` is a place only inside `unsafe { }`; `&raw *p` stays safe; unsafe methods
+        # in interfaces / impls. Old compilers refused `*p` on a pointer with E0102.
+        program = ("module main; interface I{unsafe fn get(self:&Self):i32;} struct S{v:i32;}"
+                   "impl I for S{unsafe fn get(self:&S):i32{return self.v;}}"
+                   "struct P{a:i32;b:i32;}"
+                   "fn generic<T:I>(t:&T):i32{unsafe{return t.get();}}"
+                   "fn bump(p:i32*){unsafe{*p=*p+1;}}"
+                   "fn read(p:const i32*):i32{unsafe{return *p;}}"
+                   "fn main():i32{"
+                   # A6: write through `&raw mut x` while `&mut x` is live, then use the loan.
+                   "var x:i32=5;let r=&mut x;let p=&raw mut x;unsafe{*p=9;}if(*r!=9){return 1;}"
+                   # A12: address-taken var written via the pointer, read directly.
+                   "var y:i32=1;let q=&raw mut y;unsafe{*q=7;}if(y!=7){return 2;}"
+                   "bump(q);if(y!=8){return 3;}"
+                   "var pr=P{a:1,b:2};let pp=&raw mut pr;let pb=&raw *pp;unsafe{(*pp).a=30;}"
+                   "let arr:i32[3]=[1,2,3];let pa=&raw arr;let e=read(&raw arr[2]);let s=S{v:3};"
+                   "unsafe{if(pr.a!=30||(*pa)[1]!=2||(*pb).b!=2||e!=3||s.get()!=3||"
+                   "generic(&s)!=3){return 4;}}return 42;}")
+        self.native(program, 42)
+        self.native(program, 42, mode="release")
+        # Lowering: a plain load / store through the pointer, no extra attributes or metadata.
+        source = self.fixture(program)
+        executable = source.parent / ("ir.exe" if os.name == "nt" else "ir")
+        result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(executable)]
+        self.assertTrue(records)
+        body = function_body(slot_ir(records[0].parent), "crux_fn_main$bump")
+        accesses = [line.strip() for line in body.splitlines()
+                    if re.search(r"(load|store) i32", line)]
+        self.assertEqual(len(accesses), 2, body)
+        for line in accesses:
+            self.assertRegex(line, r"^(%v\d+ = load i32, ptr %v\d+|store i32 %v\d+, ptr %v\d+)$")
+        for body, code in [
+            # Row 2: read, write, field / index projection, an index operand under `&raw`.
+            ("fn f(p:i32*):i32{return *p;}", "E0830"),
+            ("fn f(p:i32*){*p=1;}", "E0830"),
+            ("struct P{a:i32;} fn f(p:P*):i32{return (*p).a;}", "E0830"),
+            ("fn f(p:i32[2]*):i32{return (*p)[0];}", "E0830"),
+            ("fn f(p:u64*):const i32*{let a:i32[2]=[1,2];return &raw a[*p];}", "E0830"),
+            # An unsafe fn body is not an unsafe block (D556); a closed block ends the scope.
+            ("unsafe fn f(p:i32*):i32{return *p;}", "E0830"),
+            ("fn f(p:i32*):i32{unsafe{} return *p;}", "E0830"),
+            # Row 1: unsafe methods, direct and through a bound.
+            ("interface I{unsafe fn get(self:&Self):i32;} struct S{v:i32;}"
+             "impl I for S{unsafe fn get(self:&S):i32{return 1;}}"
+             "fn g():i32{let s=S{v:1};return s.get();}", "E0830"),
+            ("interface I{unsafe fn get(self:&Self):i32;} fn g<T:I>(t:&T):i32{return t.get();}",
+             "E0830"),
+            # Unsafety is part of the requirement's signature, both ways.
+            ("interface I{unsafe fn get(self:&Self):i32;} struct S{v:i32;}"
+             "impl I for S{fn get(self:&S):i32{return 1;}}", "E0413"),
+            ("interface I{fn get(self:&Self):i32;} struct S{v:i32;}"
+             "impl I for S{unsafe fn get(self:&S):i32{return 1;}}", "E0413"),
+        ]:
+            with self.subTest(body=body):
+                self.reject("module main; " + body + " fn main(){}", code)
+        data = self.reject("module main; fn f(p:const i32*){unsafe{*p=1;}} fn main(){}", "E0104")
+        self.assertIn("const T*", data["diagnostics"][0]["message"])
+        self.native("module main; fn f(p:i32*):const i32*{return &raw *p;}"
+                    "fn main():i32{var x:i32=42;let p=f(&raw mut x);unsafe{return *p;}}", 42)
+
     def test_unsupported_and_cli(self):
         # `unsafe {}` (R2 step 5) and string literals (R2 step 3) are implemented: still-future forms only.
         for body in ["fn f(x:(own i32)[2]){} fn main(){}", "async fn main(){}", "fn main(){let f=fn(){};}"]:
