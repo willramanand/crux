@@ -233,6 +233,10 @@ D-C97 (c-static-assert-ed): tree-sitter `static_assert` = a keyword (`static_ass
      block statement, annotations allowed), per spec section 5 "module item or block statement"; a user
      `fn static_assert` / local of that name no longer parses in editors (compiler still accepts it, debt row
      H2.3a review SHOULD). User review.
+D-C98 (c-static-assert-ed4): go-to-def on a bound call `x.m()` (`x: &T`, `T: I`) returns a Location list:
+     I's requirement `fn m` first, then every `impl I for X` method `m` in the program (rust-analyzer goes to
+     the trait method only, impls via go-to-implementation; one list = both without a second request).
+     Hover shows the requirement. User review.
 
 ## Notes (filled per step)
 ### R3d.1 slice 1 latency (D259, D270, D271)
@@ -421,6 +425,24 @@ Verification: test_lsp `test_hints_last_good_per_declaration` (break fn A's body
   (condition value), static_assert document symbols, go-to-def on offset_of path fields (checker
   index_member), go-to-def via `impl I` on generic types, more "At this call" receivers; annotated
   static_assert formatting (C++ + fmt-cx).
+
+### c-static-assert-ed4 (slice 2c: ed3 nits, offset_of / bound-call go-to-def, annotated static_assert, byte op hovers)
+- Nits: layout hover cut backs off to a UTF-8 scalar start (old cut killed the server); checker tags
+  folded size_of / align_of / offset_of (`Expr::layout_query`, copied for instances); test for failing /
+  non-constant assertion hovers + focused probe rechecks (`test_static_assert_hover_cut_failing_and_focused_probe`).
+- Go-to-def: checker `index_offset_path` links each `.f` of an offset_of path to its field; bound calls
+  link to the interface requirement (`bound_requirements` map of synthesized bound methods), LSP
+  `interface_impl_methods` appends the impl methods (D-C98). A direct call on a generic instance
+  (`bx.score()`, `impl Score for Box`) already went to the impl method. Test
+  `test_offset_of_path_and_generic_impl_definition` (bound call None on old).
+- Annotated module static_assert: root cause = parser dropped its `@target` conditions (never gated:
+  inactive false assertion = E0835). `Module::static_asserts` = `StaticAssertion {expr, span,
+  target_conditions}`; select_target filters; formatter + lex probe record annotation ends -> own line
+  like fn in C++ and fmt-cx (fmt-cx code unchanged, already broke there). Fixture `static-assert-annotated`.
+- Hover: `memory::bitcast` / `transmute` / `bytes_of` / `bytes_of_mut` / `zeroed` / `read_from` (builtin_site,
+  only after `memory::`). Test `test_memory_byte_operation_hovers`.
+- Left: block static_assert inner hover (debt row), VS Code / tree-sitter scopes for the byte ops (next
+  step), more "At this call" receivers.
 
 ### c-static-assert-ed3 (slice 2b: shared bound resolution, layout hovers, static_assert symbols)
 - Review SHOULD (imported-name bound): not reachable. Interfaces are not importable by symbol
