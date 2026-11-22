@@ -202,8 +202,8 @@ Each row: case — expected — test (step).
   Linux (after `extern C`; before: IR diff vs T, L31, L32), Rhift `VkBuffer` / `VkDevice` shapes.
 - [x] H3.2a `@layout::packed[(N)]` native: engine cap, unaligned load / store, E0833 (borrow, receiver, cleanup,
   nested). Tests: L9-L12, O0 + O2 run. (`h3-2a-packed`, `### H3.2a`, D708-D709)
-- H3.2b packed / `pack(N)` `c struct`: clang rule incl. L13; by-value C round trip L14 (after `extern C`). Tests:
-  `_Static_assert` twins 6 profiles; Win + Linux run.
+- [x] H3.2b packed / `pack(N)` `c struct`: clang rule incl. L13; by-value C round trip L14 (after `extern C`). Tests:
+  `_Static_assert` twins 6 profiles; Win + Linux run. (`h3-2b-cpacked`, `### H3.2b`; L14 = debt row)
 - H3.3a `@layout::bits(W)` engine Itanium + MSVC, read / write lowering, P0004 / E0842 / E0833 / E0834. Tests:
   L15-L20; `-fdump-record-layouts` oracle parse (D-C54) on 6 profiles.
 - H3.3b native bitfields (D-C58) + `VkAccelerationStructureInstanceKHR` + x86-64 `PageEntry` (spec example) twins,
@@ -468,3 +468,24 @@ Each row: case — expected — test (step).
   Manual ch. 14 "Packed records" (run + E0833 doctest), ch. 13 index E0833.
 - Left (hardening-debt.md H3.2a rows): native packed `_Static_assert` twins (6 profiles), generic packed
   instance cleanup check, implicit borrows outside `&` / receivers (pattern by-ref, format args).
+
+### H3.2b (branch `h3-2b-cpacked`)
+- Engine: one rule `layout::field_alignment(natural, record, field, target)` (+ `field_layout`) replaces
+  `capped` + `field_aligned` at every packed site: checker `measure_layout`, `layout_report`
+  (`--emit-layout`), `Expr::Member` packed_align (E0833), debug info members, lowering `named_body`
+  stand-ins / markers + `set_packed` access align. Not packed: max(natural, raise). Native + MSVC
+  `c struct`: max(min(natural, cap), raise). Itanium `c struct` (abi != msvc) with `packed(N)`:
+  min(max(natural, raise), N) (clang ItaniumRecordLayoutBuilder: MaxFieldAlignment overrides the
+  aligned attribute); bare `packed` keeps the raise (L13). Registry: packed effective on `c struct`.
+- Probed with clang (C mode, 6 triples): no MSVC size rounding to the pack value when a field has
+  `__declspec(align)` (C++-only quirk not hit); record `aligned(8)` + pack(2) raises the record on both.
+  MSVC ignores `pack(N)` above the pointer size: no layout effect on the 6 64-bit profiles (no type
+  with natural align > 8 except i128 = 16, and pack(16) caps nothing), so not modelled.
+- Tests: `test_layout_c_packed_vs_clang` (9 twins: L13, Lb, pack 1 / 2 / 4 with raises, bare packed
+  with raise + f64 array, record align + pack, nested in a plain c struct; size_of / align_of /
+  offset_of static_asserts = clang under `check --target` for all 6 profiles; windows vs linux L13
+  pinned 24/8/b@8 vs 12/2/b@2; `&l.b` ok on windows-x64, E0833 on linux-x64; host run O0 + O2 with
+  `&raw` offsets = clang host answers). Registry / c struct reject rows for packed c struct removed.
+  Manual ch. 14 `### Packed c struct` (run doctest, target-independent asserts).
+- Left (hardening-debt.md H3.2b rows): L14 by-value C round trip (no `extern C` in tree), Linux run
+  (WSL mirror) of the twins, MSVC required alignment through nested types.

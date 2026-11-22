@@ -786,10 +786,13 @@ Lane C (tooling):
       (D692), `--emit-layout` (D701-D704, layout-control.md `### H3.1b slice 3`).
       [x] c `h3-1c-distinct`: `distinct D: T` = T in the IR, `from_repr` / `repr`, `==` / `!=` only, Copy T
       (D705-D707, layout-control.md `### H3.1c`); C twins wait for `extern C` (hardening-debt.md H3.1c).
-- [ ] H3.2 [O] `@layout::packed[(N)]` native + `c struct`, by-value unaligned access, E0833.
+- [x] H3.2 [O] `@layout::packed[(N)]` native + `c struct`, by-value unaligned access, E0833.
       Slices: a native + E0833, b `c struct` + C by value (after `extern C`).
       [x] a `h3-2a-packed`: engine cap, stand-in lowering + unaligned `align N` access, E0833 (borrow,
       receiver, nested, cleanup), L9-L12 O0 + O2 (D708-D709, layout-control.md `### H3.2a`).
+      [x] b `h3-2b-cpacked`: `c struct` clang pack rule per profile incl. L13, 9 twins x 6 profiles,
+      E0833 per target, host run O0 + O2 (layout-control.md `### H3.2b`); L14 by-value C round trip
+      = hardening-debt.md H3.2b row (no `extern C` yet).
       Check: oracle vs `packed` / `#pragma pack` twins; C round trip Win + Linux; rejection tests
 - [ ] H3.3 [O] Bitfields `@layout::bits(W)` (`c struct` = target C rule, MSVC + Itanium), P0004 writes, E0842.
       Slices: a engine + access + codes, b native + Vulkan / page-table twins.
