@@ -727,7 +727,8 @@ class Parser {
         }
         for (const auto& seen : builtins) {
             if (seen.space == a.space && seen.name == a.name) {
-                s.fail("E0803", "repeated directive '" + directive_name(a) + "'", start.span);
+                s.fail("E0803", "repeated directive '" + directive_name(a) + "'",
+                       {start.span.start, name.span.end});
             }
         }
         a.span.end = name.span.end;
@@ -810,6 +811,16 @@ class Parser {
             const auto* entry = annotations::find(a.space, a.name);
             if ((entry->targets & target) == 0) {
                 s.fail("E0801", directive_name(a) + " attaches to " + std::string(entry->attaches),
+                       a.span);
+            }
+        }
+        // D695: a valid directive whose engine has not landed is refused, never ignored.
+        for (const auto& a : builtins) {
+            const auto* entry = annotations::find(a.space, a.name);
+            if (!entry->effective) {
+                s.fail("E0901",
+                       "'" + directive_name(a) + "' parsed but has no layout effect yet (" +
+                           std::string(entry->lands) + ")",
                        a.span);
             }
         }

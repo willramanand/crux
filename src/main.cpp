@@ -180,7 +180,7 @@ void capabilities(const TargetDescription& selected) {
            "itself (&Result) remains unsupported; references carried by value in Result are "
            "supported.\",\"annotations\":\"General user-defined annotations remain unsupported; "
            "built-in target annotations are supported; built-in layout directives are parsed and "
-           "checked (no layout effect yet).\","
+           "checked, then refused (E0901) until their layout engine lands.\","
            "\"dynamic_interfaces\":\"Interface values (&Interface, dynamic dispatch) wait for "
            "R4d. Conformance lists (struct T impl I), statements (T impl I;), associated types "
            "(type T.Name = X;), qualified members (fn T.I<A>.m) and generic bounds are "

@@ -10084,14 +10084,28 @@ fn main():i32{
 
     def test_builtin_layout_annotations_registry(self):
         # H3.1a: every non-target directive goes through src/annotations.cpp. Before it all of
-        # these were E0901 (only @target parsed); layout has no effect until H3.1b.
-        program=('module lay; @layout::align(16) @layout::packed struct S{ @layout::align(8) x:i32;'
-                 ' @layout::bits(3) pub y:u8; } @target::os("windows") @layout::packed(2) struct T{a:u8;}'
-                 ' fn main():i32{ let s=S{x:40,y:2}; return s.x+(s.y as i32); }')
-        self.accept(program)
-        for mode in ("debug","release"):
-            with self.subTest(mode=mode):
-                self.native(program,exit_code=42,mode=mode)
+        # these were E0901 (only @target parsed). D695: a valid layout directive whose engine has
+        # not landed is refused (E0901 naming the step), never accepted with no effect.
+        not_yet=[('@layout::align(16) struct S{x:i32;}','align','H3.1b'),
+                 ('struct S{ @layout::align(8) x:i32; }','align','H3.1b'),
+                 ('@layout::packed struct S{x:i32;}','packed','H3.2'),
+                 ('@layout::packed(2) struct S{x:i32;}','packed','H3.2'),
+                 ('struct S{ @layout::bits(3) y:u8; }','bits','H3.3a')]
+        for text,name,step in not_yet:
+            with self.subTest(text=text):
+                data=self.reject('module bad; '+text+' fn main(){}','E0901','unsupported')
+                self.assertEqual(data['diagnostics'][0]['code'],'E0901',data)
+                self.assertIn(f"'@layout::{name}' parsed but has no layout effect yet ({step})",
+                              data['diagnostics'][0]['message'],data)
+        # Old binary accepted this and laid S out at align 4 (silent wrong ABI); now refused.
+        self.reject('module bad; @layout::align(16) struct S{x:i32;}'
+                    ' static_assert(memory::align_of<S>() == 4, "ignored"); fn main(){}','E0901','unsupported')
+        # gpu / vec / cb_element have no attachable decl yet (c struct, H3.1b) -> E0801 rows below.
+        # Target directives stay effective next to the registry.
+        self.accept('module lay; @target::os("windows") struct T{a:u8;} fn main():i32{ return 0; }')
+        # Integer literals have no upper-case prefix (`let x = 0X10;` is E0003 "invalid digit"), so
+        # the directive refuses `0X10` the same way: not an integer literal.
+        self.reject('module bad; @layout::align(0X10) struct S{x:i32;} fn main(){}','E0802')
         cases=[('@layout::foo struct S{x:i32;}','E0801'),('@link::name("x") fn f(){}','E0801'),
                ('@layout::align(8) fn f(){}','E0801'),('@layout::align(8) import x;','E0801'),
                ('@layout::gpu("std140") struct S{x:i32;}','E0801'),
@@ -10104,11 +10118,16 @@ fn main():i32{
                ('struct S{ @layout::bits(0) x:u8; }','E0802'),('struct S{ @layout::bits(129) x:u8; }','E0802'),
                ('@layout::align(8) @layout::align(16) struct S{x:i32;}','E0803'),
                ('struct S{ @layout::align(8) @layout::align(8) x:i32; }','E0803'),
+               ('struct S{ @layout::vec x:f32; }','E0801'),('@layout::cb_element struct S{x:i32;}','E0801'),
                ('struct S{ @target::os("windows") x:i32; }','E0122'),('@json::object struct S{x:i32;}','E0901')]
         for text,code in cases:
             with self.subTest(text=text):
                 data=self.reject('module bad; '+text+' fn main(){}',code,'unsupported' if code=='E0901' else 'error')
                 self.assertEqual(data['diagnostics'][0]['code'],code,data)
+        # E0803 points at the repeated `@layout::align`, not only its `@`.
+        span=self.reject('module bad; @layout::align(8) @layout::align(16) struct S{x:i32;} fn main(){}',
+                         'E0803')['diagnostics'][0]['primary_span']
+        self.assertEqual((span['start_byte'],span['end_byte']),(30,44),span)
         # A decl at end of file keeps its unattached directive refused too.
         self.reject('module bad; @layout::align(8) fn main(){}','E0801')
         caps=json.loads(self.invoke('capabilities','--format','json').stdout)
@@ -10116,6 +10135,8 @@ fn main():i32{
         self.assertEqual(set(rows),{'target::os','target::arch','target::family','layout::align','layout::packed',
                                     'layout::bits','layout::gpu','layout::vec','layout::cb_element'})
         self.assertEqual(rows['layout::gpu']['choices'],['std140','std430','scalar','hlsl_cbuffer'])
+        self.assertEqual({name for name,row in rows.items() if row['effective']},
+                         {'target::os','target::arch','target::family'})
 
     def test_target_overlapping_definitions_have_no_precedence(self):
         for first,second,target in [('family("posix")','os("linux")','linux-x64'),

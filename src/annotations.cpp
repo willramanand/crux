@@ -11,21 +11,53 @@ constexpr std::array<std::string_view, 4> gpu_rules = {"std140", "std430", "scal
                                                        "hlsl_cbuffer"};
 constexpr unsigned record = Struct | CStruct | CUnion;
 // Attachment table (layout-control.md, D-C52 [L]).
+// Every layout row is not effective yet (D695): align flips in H3.1b, packed H3.2, bits H3.3a,
+// gpu / vec / cb_element H3.4.
 constexpr std::array<Entry, 9> table = {{
-    {"target", "os", Declaration, Argument::TargetValue, {}, "imports and declarations"},
-    {"target", "arch", Declaration, Argument::TargetValue, {}, "imports and declarations"},
-    {"target", "family", Declaration, Argument::TargetValue, {}, "imports and declarations"},
+    {"target", "os", Declaration, Argument::TargetValue, {}, "imports and declarations", true, {}},
+    {"target",
+     "arch",
+     Declaration,
+     Argument::TargetValue,
+     {},
+     "imports and declarations",
+     true,
+     {}},
+    {"target",
+     "family",
+     Declaration,
+     Argument::TargetValue,
+     {},
+     "imports and declarations",
+     true,
+     {}},
     {"layout",
      "align",
      record | Field | Static,
      Argument::PowerOfTwo,
      {},
-     "struct, c struct, c union, their fields, static"},
-    {"layout", "packed", Struct | CStruct, Argument::OptionalPowerOfTwo, {}, "struct, c struct"},
-    {"layout", "bits", Field, Argument::BitWidth, {}, "fields of struct, c struct"},
-    {"layout", "gpu", CStruct, Argument::Choice, gpu_rules, "c struct"},
-    {"layout", "vec", GpuField, Argument::None, {}, "fields of a @layout::gpu c struct"},
-    {"layout", "cb_element", CStruct, Argument::None, {}, "c struct"},
+     "struct, c struct, c union, their fields, static",
+     false,
+     "H3.1b"},
+    {"layout",
+     "packed",
+     Struct | CStruct,
+     Argument::OptionalPowerOfTwo,
+     {},
+     "struct, c struct",
+     false,
+     "H3.2"},
+    {"layout", "bits", Field, Argument::BitWidth, {}, "fields of struct, c struct", false, "H3.3a"},
+    {"layout", "gpu", CStruct, Argument::Choice, gpu_rules, "c struct", false, "H3.4"},
+    {"layout",
+     "vec",
+     GpuField,
+     Argument::None,
+     {},
+     "fields of a @layout::gpu c struct",
+     false,
+     "H3.4"},
+    {"layout", "cb_element", CStruct, Argument::None, {}, "c struct", false, "H3.4"},
 }};
 
 std::string_view argument_name(Argument argument) {
@@ -85,7 +117,8 @@ std::string capabilities_json() {
         out += argument_name(entry.argument);
         out += "\",\"attaches\":\"";
         out += entry.attaches;
-        out += '"';
+        out += "\",\"effective\":";
+        out += entry.effective ? "true" : "false";
         if (!entry.choices.empty()) {
             out += ",\"choices\":[";
             for (size_t i = 0; i < entry.choices.size(); ++i) {

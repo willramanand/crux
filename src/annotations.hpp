@@ -38,6 +38,10 @@ struct Entry {
     Argument argument;
     std::span<const std::string_view> choices;
     std::string_view attaches; // diagnostic text: "struct, c struct, c union, field, static"
+    // H3.1a fix (D695): false = parsed and checked, but its engine has not landed (`lands` names
+    // the step) -> a validly attached directive is refused (E0901), never silently ignored.
+    bool effective;
+    std::string_view lands;
 };
 
 // Fixed built-in namespaces (spec): `target build link codegen layout runtime`. Any other
