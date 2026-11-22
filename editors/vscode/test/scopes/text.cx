@@ -4,6 +4,10 @@ fn kind(c: char, s: StringView): i32 {
 //                  ^^^^^^^^^^ storage.type.view.crux
     let a = 'x';
 //          ^^^ constant.character.crux
+    // c-debt-batch7: a raw astral char (two UTF-16 units) is one char literal.
+    let e = '😀';
+//          ^^^^ constant.character.crux
+//             ^ punctuation.definition.char.end.crux
     let b = b'A';
 //          ^ storage.type.string.crux
 //           ^^^ constant.character.crux
