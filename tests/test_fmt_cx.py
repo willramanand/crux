@@ -6,7 +6,8 @@ the same code + span (corpus files C++ rejects + the SNIPPETS below).
 Usage: test_fmt_cx.py [--layout] <cruxc> <crux-lex-probe> <workdir> [file.cx ...]
 (`--layout`: slice 3 layout parser roles vs `crux-lex-probe --roles`, see LAYOUT_PROGRAM.)
        test_fmt_cx.py --render <cruxc> <crux> <workdir> [file.cx ...]
-(`--render`: slice 5 `writer::format` output bytes vs `crux fmt`, see RENDER_PROGRAM.)
+(`--render`: slices 5-6 `writer::format_checked` output bytes vs `crux fmt`, default options +
+OPTION_SETS, safety-net trips NET_TRIPS, see RENDER_PROGRAM.)
 
 Today Crux has no file / stdin I/O (R6a), so each file is embedded: the harness writes one
 program per input holding the source bytes and the C++ triples (from crux-lex-probe) as array
@@ -337,6 +338,14 @@ RENDER_SNIPPETS = {
     # (`failed` 2), never truncates; `crux fmt` accepts both.
     "cap-items": b"module m;\n" + b"const a: i32 = 1;\n" * 3000,
     "cap-output": b"module m;\n//" + b"x" * 140000 + b"\n",
+    # Slice 6 option shapes: multiline commas (enum, list ending in a comment, nested closer,
+    # repeat literal), preserve wrapping (broken vs flat call), next-line braces on match / impl.
+    "render-options": (b"module m;\nenum E { a, b { x: i32 } }\nfn f() {\n"
+                       b"    g(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb,\n"
+                       b"      h(cccccccccccccccccccccc, ddddddddddddddddd) // tail\n    );\n"
+                       b"    let z = [eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee; 4096000000000000];\n"
+                       b"    k(1,\n      2);\n    match x { _ => { } }\n}\n"
+                       b"impl I for S { fn m() { } }\n"),
     "render-annotations": (b"module m;\n@target::os(\"linux\") import a; @target::os(\"windows\") fn f() {"
                            b" match x { _ => { } } let y = 1; }\n"),
 }
@@ -402,19 +411,32 @@ def check_layout(cruxc, probe, work, index, path):
     return f"ok {path.name}: {len(roles) // 2} C++ roles", True, len(roles) // 2
 
 
-# `--render` (slice 5): `writer::format` output == `crux fmt` output (default options: an empty
-# `--config`), bytes compared inside the program. Exit: 5 + `failed` Crux refused, 2 length
-# differs after an equal prefix, 20 + line (capped 220) of the first differing byte.
+# `--render` (slices 5-6): `writer::format_checked` output == `crux fmt` output, bytes compared
+# inside the program for the default options (an empty `--config`). Exit: 5 + `failed` Crux
+# refused, 2 length differs after an equal prefix, 20 + line (capped 220) of the first differing
+# byte. Then each OPTION_SETS entry k (slice 6) formats again with those options and compares
+# length + a polynomial hash (mod a 32-bit prime; one build per file, no stack for 12 outputs):
+# exit 230 + k on a mismatch, or when Crux and `crux fmt` disagree on refusing.
 RENDER_PROGRAM = """module fmt_cx_check;
 import lex;
 import layout;
 import writer;
+fn digest(f: &mut writer::Format): u64 {{
+    var h: u64 = 0;
+    var i: usize = 0;
+    while (i < f.len) {{
+        h = (h * 31 + f.out[i] as u64) % 4294967291;
+        i += 1;
+    }}
+    return h;
+}}
 fn main(): i32 {{
     var src: u8[{n}] = [{src}];
     var want: u8[{m}] = [{want}];
     var p = layout::empty();
     var f = writer::empty();
-    writer::format(&src, &mut p, &mut f);
+    var c = writer::check_empty();
+    writer::format_checked(&src, &mut p, &mut f, &mut c);
     if (f.failed != 0) {{
         return (5 + f.failed) as i32;
     }}
@@ -435,9 +457,47 @@ fn main(): i32 {{
     if (f.len + 1 != want.len()) {{
         return 2;
     }}
-    return 0;
+{sets}    return 0;
 }}
 """
+
+# One option set check inside RENDER_PROGRAM: `want` = (length, hash) or None (`crux fmt`
+# refuses: Crux must refuse too, E0902 -> `failed` 6).
+SET_CHECK = """    f.options = writer::defaults();
+{assign}    writer::format_checked(&src, &mut p, &mut f, &mut c);
+    if ({mismatch}) {{
+        return {code};
+    }}
+"""
+
+# Slice 6 option matrix: each option non-default once + 2 combos. Name -> (`crux fmt` TOML,
+# Crux `Options` assignments).
+OPTION_SETS = [
+    ("indent-2", "indent_width = 2\n", ["indent_width = 2"]),
+    ("width-40", "line_width = 40\n", ["line_width = 40"]),
+    ("tabs", "use_tabs = true\n", ["use_tabs = true"]),
+    ("braces-next-line", 'brace_style = "next_line"\n', ["braces = .next_line"]),
+    ("wrap-preserve", 'wrap = "preserve"\n', ["wrapping = .preserve"]),
+    ("wrap-always", 'wrap = "always"\n', ["wrapping = .always"]),
+    ("commas-multiline", 'trailing_commas = "multiline"\n', ["commas = .multiline"]),
+    ("newline-lf", 'newline = "lf"\n', ["newline = .lf"]),
+    ("newline-crlf", 'newline = "crlf"\n', ["newline = .crlf"]),
+    ("combo-tabs-next-line", 'use_tabs = true\nline_width = 60\nbrace_style = "next_line"\n'
+     'trailing_commas = "multiline"\n',
+     ["use_tabs = true", "line_width = 60", "braces = .next_line", "commas = .multiline"]),
+    ("combo-wide-always", 'indent_width = 8\nline_width = 120\nwrap = "always"\nnewline = "crlf"\n'
+     'trailing_commas = "multiline"\n',
+     ["indent_width = 8", "line_width = 120", "wrapping = .always", "newline = .crlf",
+      "commas = .multiline"]),
+]
+
+
+def digest(data):
+    h = 0
+    for b in data:
+        h = (h * 31 + b) % 4294967291
+    return h
+
 
 RENDER_REFUSE_PROGRAM = """module fmt_cx_check;
 import lex;
@@ -447,13 +507,85 @@ fn main(): i32 {{
     var src: u8[{n}] = [{src}];
     var p = layout::empty();
     var f = writer::empty();
-    writer::format(&src, &mut p, &mut f);
-    if (f.failed == 0) {{
+    var c = writer::check_empty();
+    writer::format_checked(&src, &mut p, &mut f, &mut c);
+    if ({refused} == false) {{
         return 1;
     }}
     return 0;
 }}
 """
+
+# Forced safety-net trips (slice 6): format, corrupt one output byte, then `safety_net` must
+# refuse with `failed` 6 (E0902). Name -> (source, output byte index, replacement byte).
+NET_PROGRAM = """module fmt_cx_check;
+import lex;
+import layout;
+import writer;
+fn main(): i32 {{
+    var src: u8[{n}] = [{src}];
+    var p = layout::empty();
+    var f = writer::empty();
+    var c = writer::check_empty();
+    writer::format(&src, &mut p, &mut f);
+    if (f.failed != 0 || f.out[{at}] != {old}) {{
+        return 1;
+    }}
+    f.out[{at}] = {new};
+    writer::safety_net(&src, &mut p, &mut f, &mut c);
+    if (f.failed != 6) {{
+        return 2;
+    }}
+    // An untouched output passes.
+    writer::format_checked(&src, &mut p, &mut f, &mut c);
+    if (f.failed != 0) {{
+        return 3;
+    }}
+    return 0;
+}}
+"""
+NET_SOURCE = b"module m;\nconst a: i32 = 1;\nfn f(x: i32) { g(x); }\n"
+NET_TRIPS = {
+    # `a` -> `b`: the token signature differs.
+    "net-signature": (NET_SOURCE.index(b"a:"), ord("a"), ord("b")),
+    # `;\n` -> `; `: same signature, but the output is not a fixpoint (reformat breaks the line).
+    "net-fixpoint": (NET_SOURCE.index(b";\n") + 1, ord("\n"), ord(" ")),
+    # `{` -> `(`: the output no longer parses.
+    "net-reparse": (NET_SOURCE.index(b"{"), ord("{"), ord("(")),
+}
+# The output equals NET_SOURCE up to the first `{` (only the body breaks), so these source
+# indices are output indices (the program checks the old byte: exit 1 otherwise).
+
+
+def check_net(cruxc, work, name, at, old, new):
+    folder = work / name
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    data = NET_SOURCE
+    status, detail = build_and_run(cruxc, folder, NET_PROGRAM.format(
+        n=len(data), src=", ".join(str(b) for b in data), at=at, old=old, new=new))
+    if status != 0:
+        return f"FAIL {name}: safety net exit {status} {detail}", False, 0
+    return f"ok {name}: refused (E0902)", True, 0
+
+
+# Out-of-range widths refuse like C++ E0005 (`failed` 7), before any parse.
+BAD_OPTIONS = {"options-indent-0": "f.options.indent_width = 0;",
+               "options-width-241": "f.options.line_width = 241;"}
+
+
+def check_bad_options(cruxc, work, name, assign):
+    folder = work / name
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    data = b"module m;\n"
+    program = RENDER_REFUSE_PROGRAM.replace("    writer::format_checked",
+                                            f"    {assign}\n    writer::format_checked")
+    status, detail = build_and_run(cruxc, folder, program.format(
+        n=len(data), src=", ".join(str(b) for b in data), refused="(f.failed == 7)"))
+    if status != 0:
+        return f"FAIL {name}: exit {status} {detail}", False, 0
+    return f"ok {name}: refused (E0005)", True, 0
 
 
 # Inputs `crux fmt` accepts but the Crux side refuses by a fixed cap (no stack-derived limits in
@@ -462,44 +594,61 @@ fn main(): i32 {{
 CAP_REFUSALS = {"deep-interpolation.cx"}
 
 
+def oracle_run(crux, folder, data, name, toml):
+    config = folder / f"{name}.toml"
+    config.write_text(toml, encoding="utf-8")
+    run = subprocess.run([crux, "fmt", "--stdin", "--stdin-filepath", str(folder / "in.cx"),
+                          "--config", str(config)], input=data, capture_output=True)
+    if run.returncode != 0:
+        why = run.stderr.decode("utf-8", "replace").strip().splitlines()
+        return None, why[0] if why else f"exit {run.returncode}"
+    return run.stdout, ""
+
+
 def check_render(cruxc, crux, work, index, path):
     folder = work / f"{index:03d}_{path.stem}"
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
-    config = folder / "empty.toml"
-    config.write_bytes(b"")
     data = path.read_bytes()
     src = ", ".join(str(b) for b in data)
     if path.name.startswith("cap-"):
-        program = RENDER_REFUSE_PROGRAM.replace("f.failed == 0", "f.failed != 2")
-        status, detail = build_and_run(cruxc, folder, program.format(n=len(data), src=src))
+        status, detail = build_and_run(cruxc, folder, RENDER_REFUSE_PROGRAM.format(
+            n=len(data), src=src, refused="(f.failed == 2)"))
         if status != 0:
             return f"FAIL {path.name}: cap input exit {status} {detail}", False, 0
         return f"ok {path.name}: refused (cap)", True, 0
-    oracle = subprocess.run([crux, "fmt", "--stdin", "--stdin-filepath", str(folder / "in.cx"),
-                             "--config", str(config)], input=data, capture_output=True)
-    if oracle.returncode != 0:
-        why = oracle.stderr.decode("utf-8", "replace").strip().splitlines()
-        why = why[0] if why else f"exit {oracle.returncode}"
-        if "E0902" in why:
-            # The safety net (signature + fixpoint) is slice 6: Crux has none yet.
-            return f"skip {path.name}: C++ E0902 (slice 6)", True, 0
+    want, why = oracle_run(crux, folder, data, "default", "")
+    if want is None:
+        # E0902 = the C++ safety net: Crux must trip its own (`failed` 6); else any refusal.
+        refused = "(f.failed == 6)" if "E0902" in why else "(f.failed != 0)"
         status, detail = build_and_run(cruxc, folder, RENDER_REFUSE_PROGRAM.format(
-            n=len(data), src=src))
+            n=len(data), src=src, refused=refused))
         if status != 0:
             return f"FAIL {path.name}: C++ refuses ({why}), Crux exit {status} {detail}", False, 0
         return f"ok {path.name}: refused", True, 0
-    want = oracle.stdout
+    sets = ""
+    for k, (name, toml, assign) in enumerate(OPTION_SETS):
+        out, why = oracle_run(crux, folder, data, name, toml)
+        if out is None:
+            mismatch = "f.failed != 6" if "E0902" in why else "f.failed == 0"
+        else:
+            mismatch = (f"f.failed != 0 || f.len != {len(out)} || "
+                        f"digest(&mut f) != {digest(out)}")
+        sets += SET_CHECK.format(assign="".join(f"    f.options.{a};\n" for a in assign),
+                                 mismatch=mismatch, code=230 + k)
     status, detail = build_and_run(cruxc, folder, RENDER_PROGRAM.format(
-        n=len(data), src=src, m=len(want) + 1, want=", ".join(str(b) for b in want + b"\0")))
+        n=len(data), src=src, m=len(want) + 1, want=", ".join(str(b) for b in want + b"\0"),
+        sets=sets))
     if status is None:
         return f"FAIL {path.name}: {detail}", False, 0
     if status == 10 and path.name in CAP_REFUSALS:
         return f"skip {path.name}: Crux cap refuses (D-C48)", True, 0
     if status != 0:
-        where = f" (line {status - 20})" if status >= 20 else ""
+        where = f" (line {status - 20})" if 20 <= status < 230 else ""
+        if status >= 230:
+            where = f" (options {OPTION_SETS[status - 230][0]})"
         return f"FAIL {path.name}: exit {status}{where}", False, 0
-    return f"ok {path.name}: {len(want)} bytes", True, len(want)
+    return f"ok {path.name}: {len(want)} bytes x {len(OPTION_SETS) + 1} option sets", True, len(want)
 
 
 def build_and_run(cruxc, folder, program):
@@ -583,6 +732,11 @@ def main():
         with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
             results = list(pool.map(lambda job: check_render(cruxc, probe, work, *job),
                                     enumerate(files)))
+            if not args[3:]:
+                results += list(pool.map(lambda item: check_net(cruxc, work, item[0], *item[1]),
+                                         NET_TRIPS.items()))
+                results += list(pool.map(lambda item: check_bad_options(cruxc, work, *item),
+                                         BAD_OPTIONS.items()))
         failed = sum(1 for _, passed, _ in results if not passed)
         for line, _, _ in results:
             print(line)

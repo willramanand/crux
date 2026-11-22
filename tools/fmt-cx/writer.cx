@@ -1,9 +1,10 @@
-/// Formatter render + Writer (S1 slice 5, docs/architecture/crux-fmt-s1.md): the C++ `Formatter`
-/// / `Writer` of `src/formatter.cpp` with default options (indent 4 spaces, width 100, attached
-/// braces, width wrapping, commas kept, newline auto D206). Items = the layout's logical tokens
-/// (lexer tokens cut at `layout.splits`) + comments, in source order, each a span into the source
-/// (no owned text). Output goes into a fixed buffer (`max_output`, overflow refuses) until R5
-/// `String`. No safety net yet (signature + fixpoint E0902 = slice 6).
+/// Formatter render + Writer (S1 slices 5-6, docs/architecture/crux-fmt-s1.md): the C++
+/// `Formatter` / `Writer` of `src/formatter.cpp` with its `FormatOptions` (`Options`: indent,
+/// width, tabs, braces, wrapping, trailing commas, newline auto D206) and its safety net
+/// (`format_checked`: token signature + fixpoint, refusal = C++ E0902). Items = the layout's
+/// logical tokens (lexer tokens cut at `layout.splits`) + comments, in source order, each a span
+/// into the source (no owned text). Output goes into a fixed buffer (`max_output`, overflow
+/// refuses) until R5 `String`.
 module writer;
 import lex;
 import layout;
@@ -14,8 +15,59 @@ pub const max_output: usize = 131072;
 /// Deepest bracket group nesting `render` recurses into (`failed` 3 past it).
 pub const max_groups: usize = 512;
 
-const indent_width: usize = 4;
-const line_width: usize = 100;
+/// C++ `FormatOptions::Braces`: `next_line` puts a block / members / enum / match `{` on its own line.
+pub enum Braces {
+    attached,
+    next_line,
+}
+
+/// C++ `FormatOptions::Wrapping`: when a list group breaks one item per line.
+pub enum Wrapping {
+    width,
+    preserve,
+    always,
+}
+
+/// C++ `FormatOptions::Commas` (`trailing_commas`): `multiline` adds one after the last item of a
+/// broken list / enum.
+pub enum Commas {
+    keep,
+    multiline,
+}
+
+/// C++ `FormatOptions::Newline`: `auto` = the input's first line end outside comments (D206).
+pub enum Newline {
+    auto,
+    lf,
+    crlf,
+}
+
+/// C++ `FormatOptions` (`crux fmt` TOML keys `indent_width`, `line_width`, `use_tabs`,
+/// `brace_style`, `wrap`, `trailing_commas`, `newline`). Widths outside the C++ ranges (indent
+/// 1..16, line 40..240) refuse with `failed` 7 (C++ E0005).
+pub struct Options {
+    pub indent_width: usize;
+    pub line_width: usize;
+    pub use_tabs: bool;
+    pub braces: Braces;
+    pub wrapping: Wrapping;
+    pub commas: Commas;
+    pub newline: Newline;
+}
+
+/// The C++ defaults: 4 spaces, width 100, attached braces, width wrapping, commas kept, auto.
+pub fn defaults(): Options {
+    return Options {
+        indent_width: 4,
+        line_width: 100,
+        use_tabs: false,
+        braces: .attached,
+        wrapping: .width,
+        commas: .keep,
+        newline: .auto,
+    };
+}
+
 const none: u32 = 4294967295;
 
 // `Item.info` = role (bits 0-3) | lexer kind code << 4 | flags.
@@ -25,6 +77,8 @@ const is_statement_end: u32 = 1024;
 const has_newline: u32 = 2048;
 const is_open: u32 = 4096;
 const is_close: u32 = 8192;
+// `trailing_commas = multiline`: a `,` follows this item (C++ `extra_commas`).
+const is_extra_comma: u32 = 16384;
 
 /// One item: span [start, end) in the source, matching closer index (`none` unless an opener),
 /// packed role / kind / flags.
@@ -37,9 +91,11 @@ pub struct Item {
 
 /// Items + Writer state + output. `failed` != 0 = no output: 1 parse error, 2 table / output
 /// overflow, 3 nesting over a cap, 4 delimiter mismatch (C++ logic_error), 5 `$"` nesting over
-/// `lex::max_nesting` (layout `failed` 5).
+/// `lex::max_nesting` (layout `failed` 5), 6 safety net (C++ E0902), 7 invalid options (E0005).
+/// `options` is read by `format` (set it before; `empty` = `defaults`).
 pub struct Format {
     pub failed: u32;
+    pub options: Options;
     pub items: Item[max_items];
     pub item_count: usize;
     pub out: u8[max_output];
@@ -59,6 +115,7 @@ pub struct Format {
 pub fn empty(): Format {
     return Format {
         failed: 0,
+        options: defaults(),
         items: [Item { start: 0, end: 0, closing: 0, info: 0 }; max_items],
         item_count: 0,
         out: [0; max_output],
@@ -203,11 +260,11 @@ fn attach_comment(f: &mut Format) {
 fn fits(f: &mut Format, length: usize): bool {
     var start = f.column;
     if (f.pending_lines > 0 || f.column == 0) {
-        start = f.depth * indent_width;
+        start = f.depth * f.options.indent_width;
     } else if (f.pending_space) {
         start += 1;
     }
-    return start + length <= line_width;
+    return start + length <= f.options.line_width;
 }
 
 fn starts_line(f: &mut Format): bool {
@@ -218,13 +275,19 @@ fn starts_line(f: &mut Format): bool {
 fn write(src: Slice<u8>, f: &mut Format, start: usize, end: usize) {
     flush_lines(f);
     if (f.column == 0) {
-        let n = f.depth * indent_width;
+        // Tabs: one per level; the column still counts `indent_width` per level (C++).
+        var n = f.depth * f.options.indent_width;
+        var pad = b' ';
+        if (f.options.use_tabs) {
+            n = f.depth;
+            pad = b'\t';
+        }
         var i: usize = 0;
         while (i < n) {
-            push(f, b' ');
+            push(f, pad);
             i += 1;
         }
-        f.column = n;
+        f.column = f.depth * f.options.indent_width;
     } else if (f.pending_space && f.len > f.base && last_byte(f) != b' ' && last_byte(f) != b'\t') {
         push(f, b' ');
         f.column += 1;
@@ -335,7 +398,51 @@ fn multiline(src: Slice<u8>, f: &mut Format, begin: usize, end: usize): bool {
     if (r != layout::list) {
         return false;
     }
-    return fits(f, width) == false;
+    return match f.options.wrapping {
+        .always => true,
+        .preserve => newlines(src, f.items[begin].end as usize, f.items[end].start as usize, 1),
+        .width => fits(f, width) == false,
+    };
+}
+
+fn next_line_braces(f: &mut Format): bool {
+    return match f.options.braces {
+        .attached => false,
+        .next_line => true,
+    };
+}
+
+fn multiline_commas(f: &mut Format): bool {
+    return match f.options.commas {
+        .keep => false,
+        .multiline => true,
+    };
+}
+
+// `[value; count]` takes no trailing comma: its top level holds a `;`.
+fn repeat_literal(src: Slice<u8>, f: &mut Format, begin: usize, end: usize): bool {
+    var i = begin + 1;
+    while (i < end) {
+        let it = f.items[i];
+        if ((it.info & is_open) != 0) {
+            i = it.closing as usize;
+        } else if ((it.info & is_comment) == 0 && is(src, it, ";".bytes())) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+// C++ `suffix`: the extra trailing comma after item `index`.
+fn suffix(f: &mut Format, index: usize, multi: bool) {
+    if ((f.items[index].info & is_extra_comma) != 0) {
+        tight(f);
+        write(",".bytes(), f, 0, 1);
+        if (multi) {
+            line(f, 1);
+        }
+    }
 }
 
 // C++ `render(begin, end, context, multi)`.
@@ -386,11 +493,25 @@ fn render(src: Slice<u8>, f: &mut Format, begin: usize, end: usize, context: u32
         if ((it.info & is_open) != 0) {
             let last = it.closing as usize;
             let wrapped = multiline(src, f, i, last);
+            if (hard(role(it)) && next_line_braces(f)) {
+                line(f, 1);
+            }
             write_item(src, f, i);
             let padded = is(src, it, "{".bytes()) && last > i + 1;
             if (wrapped) {
                 line(f, 1);
                 f.depth += 1;
+                let r = role(it);
+                if (multiline_commas(f) && (r == layout::list || r == layout::enumeration)) {
+                    var tail = last - 1;
+                    while (tail > i && (f.items[tail].info & is_comment) != 0) {
+                        tail -= 1;
+                    }
+                    if (tail > i && is(src, f.items[tail], ",".bytes()) == false &&
+                        repeat_literal(src, f, i, last) == false) {
+                        f.items[tail].info = f.items[tail].info | is_extra_comma;
+                    }
+                }
             } else if (padded) {
                 space(f);
             }
@@ -405,6 +526,7 @@ fn render(src: Slice<u8>, f: &mut Format, begin: usize, end: usize, context: u32
                 }
             }
             write_item(src, f, last);
+            suffix(f, last, multi);
             let r = role(it);
             if (r == layout::block || r == layout::members || r == layout::enumeration ||
                 (f.items[last].info & is_statement_end) != 0) {
@@ -425,6 +547,7 @@ fn render(src: Slice<u8>, f: &mut Format, begin: usize, end: usize, context: u32
             continue;
         }
         write_item(src, f, i);
+        suffix(f, i, multi);
         if (is(src, it, ";".bytes())) {
             // `for (init; condition; step)` and `[value; count]` stay on a line.
             if (context == layout::control || context == layout::list) {
@@ -617,8 +740,9 @@ fn match_brackets(f: &mut Format) {
     }
 }
 
-/// Formats `src` (C++ `format_source` with default options, no safety net yet): parses into `p`,
-/// renders into `f.out[0, f.len)`. `f.failed` != 0 = refused (no output).
+/// Formats `src` with `f.options` (C++ `format_source` without the safety net: use
+/// `format_checked`): parses into `p`, renders into `f.out[0, f.len)`. `f.failed` != 0 = refused
+/// (no output).
 pub fn format(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format) {
     f.failed = 0;
     f.item_count = 0;
@@ -631,6 +755,11 @@ pub fn format(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format) {
     f.depth = 0;
     f.crlf = false;
     f.groups = 0;
+    let o = f.options;
+    if (o.indent_width < 1 || o.indent_width > 16 || o.line_width < 40 || o.line_width > 240) {
+        f.failed = 7;
+        return;
+    }
     if (src.len() >= none as usize || lex::code(lex::check_utf8(src).kind) == 7) {
         f.failed = 1;
         return;
@@ -644,6 +773,11 @@ pub fn format(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format) {
     if (f.failed != 0) {
         return;
     }
+    f.crlf = match o.newline {
+        .auto => f.crlf,
+        .lf => false,
+        .crlf => true,
+    };
     mark_pattern_signs(src, f);
     match_brackets(f);
     if (f.failed != 0) {
@@ -659,4 +793,188 @@ pub fn format(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format) {
     render(src, f, 0, count, 0, true);
     line(f, 1);
     flush_lines(f);
+}
+
+// ---- Safety net (C++ `format_source` tail: `signature` + fixpoint, E0902) ----
+
+/// Safety-net scratch (fixed until R5, like the other tables): a copy of the first output (the
+/// reformat input) and of the source parse's splits (the source signature needs them after the
+/// output is reparsed into the same `Layout`).
+pub struct Check {
+    pub out: u8[max_output];
+    pub len: usize;
+    pub splits: usize[layout::max_splits];
+    pub split_count: usize;
+}
+
+/// Empty scratch, ready for `format_checked` / `safety_net`.
+pub fn check_empty(): Check {
+    return Check { out: [0; max_output], len: 0, splits: [0; layout::max_splits], split_count: 0 };
+}
+
+// A signature piece: lexer kind code (tokens 0..6, `trivia` for comments / BOM, 4 end, 7 lex
+// error) + its text span.
+struct Piece {
+    code: u32;
+    start: usize;
+    end: usize;
+}
+
+// Walk state over one text: byte position + the next split index.
+struct Cursor {
+    at: usize;
+    split: usize;
+}
+
+const trivia: u32 = 99;
+
+fn piece_is(src: Slice<u8>, pc: Piece, word: Slice<u8>): bool {
+    if (pc.end - pc.start != word.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < word.len()) {
+        if (src[pc.start + i] != word[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+// The next logical token (a lexer token cut at `splits`) or non-whitespace trivia piece (line
+// comments without trailing `\r`, C++ `comment_text`).
+fn logical(src: Slice<u8>, splits: Slice<usize>, cur: &mut Cursor): Piece {
+    while (true) {
+        let t = lex::piece(src, cur.at);
+        let code = lex::code(t.kind);
+        if (code == 4 || code == 7) {
+            return Piece { code: code, start: t.start, end: t.end };
+        }
+        if (code == 8) {
+            cur.at = t.end;
+            continue;
+        }
+        if (code > 8) {
+            cur.at = t.end;
+            var e = t.end;
+            if (code == 9) {
+                while (e > t.start && src[e - 1] == b'\r') {
+                    e -= 1;
+                }
+            }
+            return Piece { code: trivia, start: t.start, end: e };
+        }
+        while (cur.split < splits.len() && splits[cur.split] <= t.start) {
+            cur.split += 1;
+        }
+        var e = t.end;
+        if (cur.split < splits.len() && splits[cur.split] < t.end) {
+            e = splits[cur.split];
+            cur.split += 1;
+        }
+        cur.at = e;
+        return Piece { code: code, start: t.start, end: e };
+    }
+    return Piece { code: 4, start: cur.at, end: cur.at };
+}
+
+// C++ `signature` order (token / trivia pieces by position) minus a `,` right before a closer.
+fn signature_next(src: Slice<u8>, splits: Slice<usize>, cur: &mut Cursor): Piece {
+    while (true) {
+        let pc = logical(src, splits, cur);
+        if (pc.code == 3 && piece_is(src, pc, ",".bytes())) {
+            var look = Cursor { at: cur.at, split: cur.split };
+            var next = logical(src, splits, &mut look);
+            while (next.code == trivia) {
+                next = logical(src, splits, &mut look);
+            }
+            if (next.code == 3 && (piece_is(src, next, ")".bytes()) || piece_is(src, next, "}".bytes()) ||
+                piece_is(src, next, "]".bytes()))) {
+                continue;
+            }
+        }
+        return pc;
+    }
+    return Piece { code: 4, start: cur.at, end: cur.at };
+}
+
+// C++ `signature(source) == signature(formatted)`: same pieces, kinds and texts in order.
+fn same_signature(a: Slice<u8>, a_splits: Slice<usize>, b: Slice<u8>, b_splits: Slice<usize>): bool {
+    var ca = Cursor { at: 0, split: 0 };
+    var cb = Cursor { at: 0, split: 0 };
+    while (true) {
+        let pa = signature_next(a, a_splits, &mut ca);
+        let pb = signature_next(b, b_splits, &mut cb);
+        if (pa.code != pb.code || pa.code == 7 || pa.end - pa.start != pb.end - pb.start) {
+            return false;
+        }
+        var i: usize = 0;
+        while (i < pa.end - pa.start) {
+            if (a[pa.start + i] != b[pb.start + i]) {
+                return false;
+            }
+            i += 1;
+        }
+        if (pa.code == 4) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A refusal while checking the output: fixed caps keep their code, anything else = E0902.
+fn net_code(failed: u32): u32 {
+    if (failed == 2 || failed == 3 || failed == 5) {
+        return failed;
+    }
+    return 6;
+}
+
+/// The C++ safety net on a finished `format(src, p, f)` (`p` = the parse of `src`, `f.out` its
+/// output): the output must reparse, carry the same token / comment signature as `src`, and
+/// format to itself (fixpoint). Pass: `f.out` holds the output again. Else `f.failed` 6 (C++
+/// E0902, source unchanged) or a cap code (2 / 3 / 5) the reformat hit.
+pub fn safety_net(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format, c: &mut Check) {
+    var i: usize = 0;
+    while (i < p.split_count) {
+        c.splits[i] = p.splits[i];
+        i += 1;
+    }
+    c.split_count = p.split_count;
+    i = 0;
+    while (i < f.len) {
+        c.out[i] = f.out[i];
+        i += 1;
+    }
+    c.len = f.len;
+    let out = c.out.slice(0, c.len);
+    // Newline `auto` again on the output picks the line end the first pass wrote (C++ `resolve`).
+    format(out, p, f);
+    if (f.failed != 0) {
+        f.failed = net_code(f.failed);
+        return;
+    }
+    if (same_signature(src, c.splits.slice(0, c.split_count), out, p.splits.slice(0, p.split_count)) ==
+        false || f.len != c.len) {
+        f.failed = 6;
+        return;
+    }
+    i = 0;
+    while (i < f.len) {
+        if (f.out[i] != out[i]) {
+            f.failed = 6;
+            return;
+        }
+        i += 1;
+    }
+}
+
+/// `format` + `safety_net`: C++ `format_source` (refusal = `f.failed` != 0, no output).
+pub fn format_checked(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format, c: &mut Check) {
+    format(src, p, f);
+    if (f.failed != 0) {
+        return;
+    }
+    safety_net(src, p, f, c);
 }
