@@ -209,8 +209,10 @@ Each row: case — expected — test (step).
   `### H3.3a slice 1`, D810-D812: engine, queries, E0842 / E0834, oracle); slice 2 done (`h3-3a2-bits`,
   `### H3.3a slice 2`, D813: read / write lowering, initializers, E0833, P0004, L18, L19). L15 -> H3.3b
   (`c enum` not in tree).
-- H3.3b native bitfields (D-C58) + `VkAccelerationStructureInstanceKHR` + x86-64 `PageEntry` (spec example) twins,
-  C read / write both directions Win + Linux (L21).
+- [x] H3.3b native bitfields (D-C58) + `VkAccelerationStructureInstanceKHR` + x86-64 `PageEntry` (spec example) twins,
+  C read / write both directions Win + Linux (L21). Done (`h3-3b-native-bits`, `### H3.3b`, D814: native + packed
+  bitfields, twins 6 profiles + host byte image). L21 C round trip + L15 `c enum` + Linux run = debt rows (no
+  `extern C` / `c enum` in tree).
 - H3.4a `@layout::gpu` std140 / std430 / scalar checker + `@layout::vec` registry row + E0841 text; `scripts/gen_gpu_layout_fixtures.py`
   (offline, VulkanSDK slangc + spirv-reflect) -> `tests/fixtures/gpu_layout/*.json`. Tests: L22-L26 + fixtures.
 - H3.4b `hlsl_cbuffer` (dxc reflection fixtures) + mapping rows `Simd` / `f16` / `bf16` (D-C60, tests gated on H7,
@@ -379,6 +381,10 @@ Each row: case — expected — test (step).
   past the record, same bits. Initializers zero the record first (padding bits = 0, matches the
   memset C twin). Overflow check on every run-time store, P0004 (same code as conversions, debug +
   release). Bitfield records pass `Indirect` (byte-tail body has no leaves; C ABI = debt row).
+- D814 (H3.3b, lane B) `@layout::bits` in a packed record (bare `packed` or `packed(N)`, native or
+  `c struct`): Itanium never pads before a bitfield under any pack (clang probe: `a:4; b:30` puts b
+  at bit 4 for both `__attribute__((packed))` and `pragma pack(2)`), so fields straddle units;
+  MSVC keeps its unit rule at the capped alignment. D812's E0901 removed.
 
 ## Implementation notes
 
@@ -553,3 +559,18 @@ Each row: case — expected — test (step).
   `&` / `&mut` / `&raw`; whole field of a bitfield record borrows), O0 + O2. Manual ch. 14
   `## Bitfields` example now writes fields (doctest), ch. 13 E0833 / E0842 rows.
 - Left: L15 `c enum` bitfields (no `c enum` yet), native / packed bitfields, C round trip (H3.3b).
+
+### H3.3b (branch `h3-3b-native-bits`)
+- Checker `check_bitfield`: native-struct E0901 and packed E0901 (D812) gone. Every site already
+  keyed on `layout::has_bitfields(record)`, not `c_layout`, so native records take the same
+  `c_struct_places` path (D-C58, one code path). Engine: Itanium skips the straddle pad when the
+  record has any pack (D814); MSVC unchanged (capped alignment already matched clang).
+- Tests: `C_BITS_TWINS` + PageEntry (spec section 15 verbatim), VkAsi (`VkAccelerationStructureInstanceKHR`,
+  transform as `c struct VkTm{m:f32[12]}`, 24 + 8 bit fields, u64 ref), native `Nb` (mixed + `bool`
+  bits(1)), packed `Pa` / `Pb` (`packed(2)`) / native packed `Np`: size / align / offset_of + clang
+  dump bit places on 6 profiles; host byte image (clang -O2 fold, now 64 bytes) + read-back O0 + O2.
+  `C_BITS_VALUES` tuples = (crux, C[, no compare]) for the struct-valued transform. Load-proof:
+  dropping the packed skip fails linux-x64. Manual ch. 14 `## Bitfields` native + packed text and a
+  native `Pixel` + `PageEntry` run doctest.
+- Left (hardening-debt.md H3.3b rows): L21 C read / write both directions (no `extern C`), L15
+  (`c enum` not in tree), Linux / arm64 run of the byte image (G4 / HX).
