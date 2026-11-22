@@ -5444,6 +5444,17 @@ fn main():i32{
         ]:
             with self.subTest(body=body):
                 self.reject(partial + body, code)
+        # H2.1b review carries (D595): a keyword that cannot start an operand leaves `raw` a
+        # name (`&raw else` = borrow of `raw`, then the statement error); operand keywords still
+        # start one (`&raw true` = E0836). `&raw` of a constant works in a body; in a global
+        # initializer it is refused (no pointer constants), not a crash.
+        data = self.reject("module main; fn f(raw:i32){let r=&raw else;} fn main(){}", "E0003")
+        self.assertIn("';'", data["diagnostics"][0]["message"])
+        self.reject("module main; fn main(){let p=&raw true;}", "E0836")
+        self.native("module main; const G:i32=4;"
+                    "fn main():i32{let p=&raw G;if(p==&raw G){return 42;}return 1;}", 42)
+        self.reject("module main; const G:i32=4; const P:const i32*=&raw G; fn main(){}", "E0901",
+                    "unsupported")
 
     def test_unsupported_and_cli(self):
         # `unsafe {}` (R2 step 5) and string literals (R2 step 3) are implemented: still-future forms only.

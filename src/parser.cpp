@@ -486,15 +486,19 @@ class Parser {
         return true;
     }
     // D595: after `&`, `raw` starts a raw address when an operand follows it (`mut`, a word
-    // other than `as`, a literal or `*`); `&raw`, `&raw.f`, `&raw(x)`, `&raw as T` borrow a
-    // name `raw`.
+    // other than a keyword that cannot start an operand, a literal or `*`); `&raw`, `&raw.f`,
+    // `&raw(x)`, `&raw as T`, `&raw else` borrow a name `raw`.
     bool raw_address_follows() const {
         if (type_remainder || !at("raw") || pos + 1 >= ts.size()) {
             return false;
         }
+        static const std::set<std::string, std::less<>> operand_keywords = {
+            "mut", "true", "false", "null", "move", "new", "match", "try", "await"};
         const auto& next = ts[pos + 1];
-        return (next.kind == Token::Word && next.text != "as") || next.kind == Token::Number ||
-               next.kind == Token::Char || next.kind == Token::Text || next.text == "*";
+        return (next.kind == Token::Word &&
+                (!reserved_word(next.text) || operand_keywords.contains(next.text))) ||
+               next.kind == Token::Number || next.kind == Token::Char || next.kind == Token::Text ||
+               next.text == "*";
     }
     bool visibility() {
         if (at("public")) {

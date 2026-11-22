@@ -281,8 +281,9 @@ defined neighbour.
 592. D592 H2.1a lowers `T*?` as the generic optional `{i1, ptr}`; the null repr (spec 14: `T*?` = one `ptr` at the
      C boundary) lands before `extern C` (R6a M3) with the optional rework (debt row).
 595. D595 [L] `raw` is contextual right after `&`: `&raw` / `&raw mut` start a raw address when an operand follows
-     (`mut`, a word other than `as`, a literal, or `*`), so `&raw *r` is the spec form. `&raw`, `&raw.f`,
-     `&raw(x)`, `&raw as T` stay borrows of a name `raw` (a parenthesized operand needs a name first:
+     (`mut`, a non-keyword word, an operand keyword `true` / `false` / `null` / `move` / `new` / `match` /
+     `try` / `await`, a literal, or `*`), so `&raw *r` is the spec form. `&raw`, `&raw.f`,
+     `&raw(x)`, `&raw as T`, `&raw else` stay borrows of a name `raw` (a parenthesized operand needs a name first:
      `&raw (x)` is the call `raw(x)` borrowed). Spec rule 2 has no grammar line; this is the minimal one.
 596. D596 `T*` -> `const T*` widens one level only (like C++ / Rust `*mut T` -> `*const T`); `T**` does not
      become `const T**` (it would let a `const T*` be stored through the outer pointer), and `T*?` ->
