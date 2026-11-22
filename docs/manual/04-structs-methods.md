@@ -203,4 +203,36 @@ fn main(): i32 {
 }
 ```
 
-Not yet: `unsafe` methods, raw pointer operations and the manual's own unsafe chapter (ROADMAP H2).
+Making a raw pointer is safe: `&raw place` gives a `const T*`, `&raw mut place` a `T*` (the place
+must be mutable). No reference is made, so it works while the place is borrowed; a moved place is
+refused like any use. A `T*` passes where a `const T*` is expected; pointers compare as addresses.
+
+```crux run expect-exit=1
+module structs::raw_address;
+
+fn main(): i32 {
+    var x: i32 = 5;
+    let view = &mut x;
+    let p = &raw mut x;
+    let q: const i32* = &raw x;
+    *view = 6;
+    let widened: const i32* = p;
+    if (q == widened) {
+        return 1;
+    }
+    return 0;
+}
+```
+
+The operand must be a place (a variable, field, element or `*reference`), else `E0836`:
+
+```crux expect-error=E0836
+module structs::raw_value;
+
+fn main() {
+    let p = &raw 5;
+}
+```
+
+Not yet: `unsafe` methods, `*p` on raw pointers, pointer methods and the manual's own unsafe
+chapter (ROADMAP H2).

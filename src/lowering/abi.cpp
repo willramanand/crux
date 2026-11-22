@@ -74,12 +74,16 @@ void Backend::begin_function(const Function& f) {
         // An Indirect parameter is the caller's fresh copy: the callee uses it as its slot. Only
         // assignment through a `var` binding or a drop writes it, and no reference to a local
         // outlives the call, so an immutable one without cleanup is readonly and not captured.
+        // `&raw` of the parameter (catalogue A23) can carry its address past the call: then it
+        // stays readonly (a write through `cast_mut` is UB, D586) but is not `captures(none)`.
         if (passing(p.type) == Passing::Indirect) {
             const bool written = p.mutable_binding || p.type.needs_cleanup();
-            parameters.push_back({written ? Attributes{{Attribute::NoAlias}}
-                                          : Attributes{{Attribute::NoAlias, Attribute::ReadOnly,
-                                                        Attribute::CapturesNone}},
-                                  slot(p.symbol)});
+            Attributes kept = written ? Attributes{{Attribute::NoAlias}}
+                              : p.raw_address
+                                  ? Attributes{{Attribute::NoAlias, Attribute::ReadOnly}}
+                                  : Attributes{{Attribute::NoAlias, Attribute::ReadOnly,
+                                                Attribute::CapturesNone}};
+            parameters.push_back({std::move(kept), slot(p.symbol)});
         } else if (passing(p.type) == Passing::Direct) {
             const auto count = types.leaves(ir(p.type)).size();
             for (size_t j = 0; j < count; ++j) {

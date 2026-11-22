@@ -4186,6 +4186,12 @@ class BorrowChecker {
             }
             return value;
         }
+        case Expr::RawAddress:
+            // Spec 15 Raw memory rule 2 / D579: the place's move state is checked (moved or
+            // partly moved -> E0201 / E0203 / E0206), but no loan is made and no live loan is
+            // consulted, so `&raw` works under a live `&mut`. The pointer carries no reference.
+            places(*e.args[0], state);
+            return {};
         case Expr::Move: {
             const auto& operand = *e.args[0];
             const bool projected =

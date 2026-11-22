@@ -5327,6 +5327,64 @@ fn main():i32{
         self.assertEqual(len(data["diagnostics"]), 1, data["diagnostics"])
         self.assertIn("'as' requires numeric types", data["diagnostics"][0]["message"])
 
+    def test_raw_pointer_address(self):
+        # H2.1b (raw-memory.md Borrow interplay, D579, D595): `&raw place` -> `const T*`,
+        # `&raw mut place` -> `T*`; no loan (accepted under a live `&mut`), move state checked,
+        # `T*` widens to `const T*`, pointer compare runs at O0 + O2 (H2.1a debt). Old compilers
+        # had no `&raw` (parse error E0003).
+        program = ("module main; struct Big{a:i64;b:i64;c:i64;d:i64;e:i64;}"
+                   "fn keep(b:Big):const i64*{return &raw b.c;}"
+                   "fn plain(b:Big):i64{return b.a;}"
+                   "fn same(a:const i32*,b:const i32*):bool{return a==b;}"
+                   "fn through(r:&i32):const i32*{return &raw *r;}"
+                   "fn main():i32{var x:i32=5;var y:i32=6;let r=&mut x;let p=&raw mut x;"
+                   "let q:const i32*=&raw x;*r=7;let w:const i32*=p;"
+                   "let arr:i32[3]=[1,2,3];let e0=&raw arr[0];let e1=&raw arr[1];"
+                   "if(!same(q,w)||same(q,&raw y)||!same(through(&y),&raw y)){return 1;}"
+                   "if(!(e0<e1)||e1==e0||e1<=e0){return 2;}"
+                   "let big=Big{a:1,b:2,c:3,d:4,e:5};let k=keep(big);if(plain(big)!=1){return 3;}"
+                   "let raw=3;let z=&raw;return 39+*z;}")
+        self.native(program, 42)
+        self.native(program, 42, mode="release")
+        # Catalogue A23: `&raw` of an immutable Indirect parameter drops `captures(none)` (the
+        # address may escape), keeps `readonly`; an untouched one keeps both.
+        source = self.fixture(program)
+        executable = source.parent / ("ir.exe" if os.name == "nt" else "ir")
+        result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(executable)]
+        self.assertTrue(records)
+        ir = slot_ir(records[0].parent)
+        keep = re.search(r"define [^\n]*@crux_fn_main\$keep\(([^\n]*)", ir)
+        plain = re.search(r"define [^\n]*@crux_fn_main\$plain\(([^\n]*)", ir)
+        self.assertTrue(keep and plain, ir[:2000])
+        self.assertIn("readonly", keep.group(1))
+        self.assertNotIn("captures(none)", keep.group(1))
+        self.assertIn("readonly captures(none)", plain.group(1))
+        partial = "module main; " + self.PARTIAL
+        for body, code in [
+            # E0836: the operand is not a place.
+            ("fn main(){let p=&raw 5;}", "E0836"),
+            ("fn f():i32{return 1;} fn main(){let p=&raw f();}", "E0836"),
+            # `&raw mut` needs a mutable place.
+            ("fn main(){let x=1;let p=&raw mut x;}", "E0104"),
+            ("fn f(r:&i32){let p=&raw mut *r;} fn main(){}", "E0104"),
+            # `const T*` never narrows to `T*`; widening is one level only.
+            ("fn f(p:const i32*):i32*{return p;} fn main(){}", "E0102"),
+            ("fn f(p:i32**):const i32**{return p;} fn main(){}", "E0102"),
+        ]:
+            with self.subTest(body=body):
+                self.reject("module main; " + body, code)
+        # D579: moved / partly moved places are refused like any use.
+        for body, code in [
+            ("fn main(){let i=new Item{value:1};take(move i);let r=&raw i;}", "E0201"),
+            ("fn main(){let p=pair(1,2);take(move p.a);let r=&raw p.a;}", "E0201"),
+            ("fn main(){let p=pair(1,2);take(move p.a);let r=&raw p;}", "E0206"),
+        ]:
+            with self.subTest(body=body):
+                self.reject(partial + body, code)
+
     def test_unsupported_and_cli(self):
         # `unsafe {}` (R2 step 5) and string literals (R2 step 3) are implemented: still-future forms only.
         for body in ["fn f(x:(own i32)[2]){} fn main(){}", "async fn main(){}", "fn main(){let f=fn(){};}"]:

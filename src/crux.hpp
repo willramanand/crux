@@ -710,7 +710,10 @@ struct Expr {
         Index,
         Length,
         // `base.slice(start, end)`: args = {base place, start, end}; the result is a view.
-        Subslice
+        Subslice,
+        // `&raw place` / `&raw mut place` (spec 15 Raw memory rule 2): text "&raw" or
+        // "&raw mut"; args = {place}. The place's address as `const T*` / `T*`, never a loan.
+        RawAddress
     } kind;
     Span span;
     std::string text;
@@ -808,6 +811,9 @@ struct Parameter {
     Span span;
     bool mutable_binding;
     int symbol = -1;
+    // H2.1b: the body takes `&raw` of this parameter (any projection), so an Indirect one may
+    // escape: lowering drops `captures(none)` (raw-memory.md Attribute audit, catalogue A23).
+    bool raw_address = false;
 };
 struct ReplacementCall {
     std::string callee;

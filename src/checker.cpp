@@ -2321,6 +2321,13 @@ class Checker {
             e = std::move(cast);
             return;
         }
+        // `T*` -> `const T*` widens implicitly (raw-memory.md Types, like `&mut` -> `&`); one
+        // level only (`T**` stays distinct from `const T**`). Same `ptr` in the IR: a retype.
+        if (e->type.form == Type::Pointer && target.form == Type::ConstPointer &&
+            *e->type.element == *target.element) {
+            e->type = target;
+            return;
+        }
         // SliceMut<T> -> Slice<T> is a shared reborrow `&*e`: the borrow checker then freezes
         // writes through the mutable view while the shared one lives.
         if (e->type.slice() && target.slice() && e->type.form == Type::MutableReference &&
@@ -3127,6 +3134,32 @@ class Checker {
                 e->type = *expected;
             }
             break;
+        case Expr::RawAddress: {
+            // Spec 15 Raw memory rule 2: safe, no reference made (the borrow engine checks
+            // only the place's move state, D579). `&raw mut` needs a mutable place.
+            expression(e->args[0]);
+            const auto& place = *e->args[0];
+            if (!place.is_place) {
+                s.fail("E0836", "`&raw` operand is not a place", e->span);
+            }
+            const bool writable = e->text == "&raw mut";
+            if (writable && !place.mutable_place) {
+                s.fail("E0104", "`&raw mut` requires a mutable place", e->span);
+            }
+            e->type = Type::compose(writable ? Type::Pointer : Type::ConstPointer, place.type);
+            // Catalogue A23: the address of an Indirect parameter's slot may escape the call.
+            const Expr* root = &place;
+            while ((root->kind == Expr::Member || root->kind == Expr::Index) &&
+                   !root->args[0]->type.reference()) {
+                root = root->args[0].get();
+            }
+            if (root->kind == Expr::Name && root->link_name.empty() && current_function) {
+                for (auto& p : current_function->parameters) {
+                    p.raw_address = p.raw_address || p.symbol == root->symbol;
+                }
+            }
+            break;
+        }
         case Expr::Dereference:
             expression(e->args[0]);
             if (!e->args[0]->type.reference() && e->args[0]->type.form != Type::Owner) {

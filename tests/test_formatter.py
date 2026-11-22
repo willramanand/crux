@@ -272,6 +272,12 @@ class FormatterTests(unittest.TestCase):
         expected=b'module test;\nfn f(x: u8*, y: const u8**, z: (const u8*)?, w: u8*[4]*) {}\n'
         self.assertEqual(self.format(source),expected)
         self.stable(expected)
+        # H2.1b: `&raw` / `&raw mut` keep `&` tight and the operand spaced.
+        source=b'module test;fn f(r:&i32){var x:i32=1;let p=& raw mut x;let q=&raw  x;let s=&raw *r;}'
+        formatted=self.format(source)
+        for want in (b'= &raw mut x;',b'= &raw x;',b'= &raw *r;'):
+            self.assertIn(want,formatted)
+        self.stable(formatted)
 
     def test_invalid_or_unsupported_input_never_edits(self):
         cases=[b'',b'// comment only',b'module test;fn f(',b'module test;fn f(){let x=;}',

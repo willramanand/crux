@@ -568,6 +568,9 @@ Value Backend::expression_value(const Expr& e) {
             return fn.insert(view, length, 1);
         }
         return address(*e.args[0]).value(types);
+    case Expr::RawAddress:
+        // The place's address, no load (raw-memory.md Provenance lowering).
+        return address(*e.args[0]).value(types);
     case Expr::Index:
         return fn.load(address(e));
     case Expr::Length:

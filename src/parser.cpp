@@ -485,6 +485,17 @@ class Parser {
         take();
         return true;
     }
+    // D595: after `&`, `raw` starts a raw address when an operand follows it (`mut`, a word
+    // other than `as`, a literal or `*`); `&raw`, `&raw.f`, `&raw(x)`, `&raw as T` borrow a
+    // name `raw`.
+    bool raw_address_follows() const {
+        if (type_remainder || !at("raw") || pos + 1 >= ts.size()) {
+            return false;
+        }
+        const auto& next = ts[pos + 1];
+        return (next.kind == Token::Word && next.text != "as") || next.kind == Token::Number ||
+               next.kind == Token::Char || next.kind == Token::Text || next.text == "*";
+    }
     bool visibility() {
         if (at("public")) {
             s.fail("E0003", "use 'pub' to expose a declaration; migrate legacy projects explicitly",
@@ -1285,6 +1296,14 @@ class Parser {
             need("{");
             initializer(*value);
             left->args.push_back(std::move(value));
+        } else if (t.text == "&" && raw_address_follows()) {
+            // `&raw place` / `&raw mut place` (D595: `raw` is contextual right after `&`).
+            mark(t, SyntaxLayout::Prefix);
+            take();
+            left = std::make_unique<Expr>();
+            left->kind = Expr::RawAddress;
+            left->text = eat("mut") ? "&raw mut" : "&raw";
+            left->args.push_back(expr(12, named_initializer));
         } else if (t.text == "&" || t.text == "*" || t.text == "move") {
             if (t.text != "move") {
                 mark(t, SyntaxLayout::Prefix);
