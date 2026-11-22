@@ -97,7 +97,7 @@ Each lowered before the op, `P0008 unsafe precondition violated: <check>` + loca
 | alignment | `*p`, `read`, `write`, `read_volatile`, `write_volatile`, `drop_in_place`, `copy*`, `set_bytes`, `from_raw_parts` (D587) | `ptrtoaddr & (align-1) != 0` |
 | address overflow | `add`, `sub`, `offset` | `umul.with.overflow(n, size)` + `uadd/usub.with.overflow(addr, bytes)`; also bytes > isize::MAX |
 | overlap | `copy_nonoverlapping` | `|dst - src| < count*size` |
-| zero address | `with_exposed_provenance`, `without_provenance` into `T*`, `transmute<T*>` (direct pointer target only, D587) | `addr == 0`; `T*?` result exempt. Every safe pointer-making op is non-null by construction or returns `T*?` (D588) |
+| zero address | `with_exposed_provenance`, `without_provenance` into `T*`, `transmute<T*>`, `from_raw_parts` data (D685) (direct pointer target only, D587) | `addr == 0`; `T*?` result exempt. Every safe pointer-making op is non-null by construction or returns `T*?` (D588) |
 | slice length | `from_raw_parts[_mut]` | `len * size_of<T> > isize::MAX` (D587) |
 Not checked (documented UB, catalogue): out-of-allocation in-bounds offsets, use-after-free, uninit reads,
 invalid bool / enum bit patterns, cross-allocation `diff`, aliasing a live `&mut`. Dev builds lean on H1 ASan for these.
@@ -425,6 +425,14 @@ defined neighbour.
      aggregate) checks after the value is built; scalar write checks before it.
 684. D684 A pointer maker into `T*?` (`let q: u32*? = memory::with_exposed_provenance<u32>(0)`)
      = None at address 0, no check (A14, D588); previously a present null.
+685. D685 `from_raw_parts[_mut]` with a null data pointer -> P0008 `zero address` (A24; a `T*` is
+     never null, D588), checked before alignment and slice length. The zero address table row
+     gains `from_raw_parts`.
+686. D686 Address overflow lowering: `add` / `sub` (usize count) = `n > isize::MAX / size` or
+     `uadd` / `usub.with.overflow(addr, n * size)`; `offset` (isize count) = `smul.with.overflow(n,
+     size)` or the address wraps (`addr + bytes < addr` xor `bytes < 0`). One `umul` + `> isize::MAX`
+     compare folded into the constant divide. ZST pointee: no IR (never moves); slice length alike.
+     Panic texts `address overflow` / `overlap` / `slice length` = table row names (D682).
 
 ## Implementation notes
 ### H2.1a (branch `h2-1a-ptr`, D588-D592)
@@ -684,3 +692,19 @@ defined neighbour.
   right behavior each time; bad value E0005; capabilities. Old: E0005 on the flag. Manual ch. 4
   `raw_misaligned` (expect-panic) + ch. 2 flag line + ch. 13 row.
 - Left: debt rows `h2-4a-checks` (crux.exe manifest setting, Linux run, A20 ZST test).
+### H2.4b (branch `h2-4b-checks`, D685-D686)
+- First commit (h2-4a review nits): `raw_place` cleared by `Backend::ValueScope` at every
+  `expression()` / `into()` entry (was: only the Dereference operand + Index index), so values
+  reached through other `address()` cases are checked; `&raw g(*p)[0]` (old: exit 7) fires.
+  `T*?` makers via return / call argument = None at 0 (D684) tested.
+- Lowering (`ir.cpp`): `offset_checked` (D686; `pointer_method` add / sub / offset before the
+  GEP; wrapping_* never), `disjoint` (copy_nonoverlapping, A13: both wrapped differences `<
+  bytes`), `slice_length` (from_raw_parts, A24) + `nonzero` on its data (D685). Categories
+  `P0008.overflow` / `.overlap` / `.slice`; capabilities `unsafe_checks.checks` lists all five.
+- Test `test_unsafe_checks_overflow`: 11 checked bodies (offset(isize::MIN), negative offset
+  wrap, add > isize::MAX bytes, byte add wrap, sub below 0, 3 overlaps, 2 slice lengths, null
+  view) fire at O0 and O2 + on, none at O2 / O0 + off; 5 clean bodies (wrapping, in-range
+  chain, adjacent copies, length 0 / 16 bytes) exit 7 both modes; IR: wrapping_add body has
+  no `inbounds` / P0008, add has `inbounds` and P0008.overflow only with checks. Manual ch. 4
+  text + `raw_overlap` (expect-panic), ch. 13 row.
+- Left: debt rows `h2-4b-checks` (Linux run, ZST no-IR test, count * size overflow in overlap).
