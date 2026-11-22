@@ -4941,6 +4941,20 @@ class LspTests(unittest.TestCase):
         self.assertNotIn('Read-only view',value('string::',inside=2))
         self.assertEqual(client.stop(),0)
 
+    def test_stringview_full_path_needs_string_import(self):
+        # c-debt-batch11 (batch10 nit): with no import from std.string the spelled path is
+        # unresolved, so no type hover (old: showed it), like the `std::memory::name` rule.
+        text=('module main;\n\n'
+              'fn size(t: std::string::StringView): usize {\n    return t.byte_len();\n}\n\n'
+              'fn main(): i32 {\n    return 0;\n}\n')
+        main=self.write('svn.cx',text)
+        client=self.client()
+        client.open(main,text)
+        client.diagnostics(main)
+        got=self.hover_at(client,main,text,'StringView)',inside=2)
+        self.assertNotIn('Read-only view',got['contents']['value'] if got else '')
+        self.assertEqual(client.stop(),0)
+
     def test_raw_text_hover_and_semantic_tokens(self):
         # D561: a raw literal hovers as StringView (first line + closing run), and gets one
         # `string` semantic token per line.

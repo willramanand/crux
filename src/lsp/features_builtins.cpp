@@ -283,9 +283,10 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
     // StringView before the `.`; a user method of that name resolves first, never here). The
     // receiver mirrors the checker's retype_primitive (c-debt-batch1): one bare word that is
     // an import alias of `std.string.StringView` (the root unit's builtin_types), or the bare
-    // `StringView` inside the shipped std. A `::` path receiver (`std::string::StringView`)
-    // is E0110 in the checker, so it gets no contract hover; nor does a member receiver
-    // (`x.StringView.from_utf8_unchecked(..)`, c-debt-batch2).
+    // `StringView` inside the shipped std. As a `.from_utf8_unchecked` receiver, a `::` path
+    // (`std::string::StringView.from_utf8_unchecked`) is E0110 in the checker, so it gets no
+    // contract hover; nor does a member receiver (`x.StringView.from_utf8_unchecked(..)`,
+    // c-debt-batch2). In a type slot the full path is legal (full_path below).
     const auto names_string_view = [&](const Token* receiver) {
         if (receiver->kind != Token::Word ||
             (receiver != &tokens.front() &&
@@ -316,7 +317,11 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
         }
         for (auto walk = at - 1; walk != tokens.begin();) {
             --walk;
-            if (walk->text == ";" || walk->text == "{" || walk->text == "}") {
+            // c-debt-batch11: a `{` right after `::` / `.` opens an import name list (no such
+            // syntax today, E0003; kept so a recovered file reads the same), so walk on.
+            const bool list_open = walk->text == "{" && walk != tokens.begin() &&
+                                   ((walk - 1)->text == "::" || (walk - 1)->text == ".");
+            if (walk->text == ";" || walk->text == "}" || (walk->text == "{" && !list_open)) {
                 return false;
             }
             if (walk->kind == Token::Word && walk->text == "import") {
@@ -327,8 +332,22 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
     };
     // c-debt-batch10: also the last segment of the spelled path `std::string::StringView`
     // (an import path or a qualified type); `x::StringView` of another module is not it.
+    // c-debt-batch11: like the `std::memory::name` rule, only once the file imports from
+    // std.string (or inside the shipped std); without it the path is unresolved.
+    const auto string_imported = [&] {
+        const Unit* root = analysis.program && !analysis.program->units.empty()
+                               ? analysis.program->units.front().get()
+                               : nullptr;
+        if (root && root->shipped_std) {
+            return true;
+        }
+        return std::any_of(
+            analysis.import_aliases.begin(), analysis.import_aliases.end(), [](const auto& alias) {
+                return alias.second == "std.string" || alias.second.rfind("std.string.", 0) == 0;
+            });
+    };
     const auto full_path = [&] {
-        if (at->text != "StringView" || at - tokens.begin() < 4) {
+        if (at->text != "StringView" || at - tokens.begin() < 4 || !string_imported()) {
             return false;
         }
         const auto* path = &*(at - 4);
