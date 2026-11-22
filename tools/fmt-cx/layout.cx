@@ -54,7 +54,7 @@ pub struct Open {
 
 /// Parser state + result tables. `tok` = the current token (`peek`); after a split it starts one
 /// byte later (C++ `type_remainder`). `failed` != 0 = parse error (1), table overflow (2) or
-/// nesting over `max_depth` (3).
+/// nesting over `max_depth` (3), `$"` nesting over `lex::max_nesting` (5).
 pub struct Layout {
     pub tok: lex::Token;
     pub failed: u32;
@@ -98,6 +98,17 @@ pub fn empty(): Layout {
 fn fail(p: &mut Layout) {
     if (p.failed == 0) {
         p.failed = 1;
+    }
+}
+
+// A lex error at the current token: `failed` 1, or 5 for E0002 (`$"` nesting over
+// `lex::max_nesting`, a Crux cap C++ may not share: its limit is stack-derived, D-C48).
+fn lex_fail(p: &mut Layout) {
+    if (p.failed == 0) {
+        p.failed = 1;
+        if (p.tok.error == 2) {
+            p.failed = 5;
+        }
     }
 }
 
@@ -186,7 +197,7 @@ fn take(src: Slice<u8>, p: &mut Layout) {
     p.last_end = p.tok.end;
     p.tok = lex::next(src, p.tok.end);
     if (lex::code(p.tok.kind) == 7) {
-        fail(p);
+        lex_fail(p);
     }
 }
 
@@ -693,7 +704,7 @@ pub fn parse(src: Slice<u8>, p: &mut Layout) {
     p.const_pointer = false;
     p.tok = lex::next(src, lex::first(src));
     if (lex::code(p.tok.kind) == 7) {
-        fail(p);
+        lex_fail(p);
     }
     need(src, p, "module".bytes());
     path(src, p);

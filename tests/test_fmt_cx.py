@@ -318,6 +318,13 @@ LAYOUT_SNIPPETS = {
     "reject-indirect-variant": b"module m;\nfn f() { let a = .v(1); }\n",
 }
 
+# Layout-only load cases (over `writer::max_items`, so not rendered): 5000 D560 `<` scans in one
+# body exceed `layout::max_verdicts` (4096) unless verdicts behind the parser are dropped
+# (`drop_verdicts`, slice 5); roles must still equal C++.
+LOAD_SNIPPETS = {
+    "load-verdicts": b"module m;\nfn f() {\n" + b"    x = a < b;\n" * 5000 + b"}\n",
+}
+
 # Render-only shapes (slice 5): comments, blank lines, wrapping, CRLF, BOM, pattern signs.
 RENDER_SNIPPETS = {
     "render-comments": (b"module m; // tail\n\n\n/* block\n   two */\nfn f( a:i32,b:i32 ) {   // c\n"
@@ -450,7 +457,8 @@ fn main(): i32 {{
 
 
 # Inputs `crux fmt` accepts but the Crux side refuses by a fixed cap (no stack-derived limits in
-# Crux): `$"` nesting over `lex::max_nesting` (D-C48). Crux must refuse them (exit 6), not crash.
+# Crux): `$"` nesting over `lex::max_nesting` (D-C48). Crux must refuse them with the nesting-cap
+# code (`failed` 5 = exit 10), not crash and not any other parse error.
 CAP_REFUSALS = {"deep-interpolation.cx"}
 
 
@@ -486,7 +494,7 @@ def check_render(cruxc, crux, work, index, path):
         n=len(data), src=src, m=len(want) + 1, want=", ".join(str(b) for b in want + b"\0")))
     if status is None:
         return f"FAIL {path.name}: {detail}", False, 0
-    if status == 6 and path.name in CAP_REFUSALS:
+    if status == 10 and path.name in CAP_REFUSALS:
         return f"skip {path.name}: Crux cap refuses (D-C48)", True, 0
     if status != 0:
         where = f" (line {status - 20})" if status >= 20 else ""
@@ -591,7 +599,7 @@ def main():
             files = corpus()
             snippets = work / "layout-snippets"
             snippets.mkdir(exist_ok=True)
-            for name, data in LAYOUT_SNIPPETS.items():
+            for name, data in {**LAYOUT_SNIPPETS, **LOAD_SNIPPETS}.items():
                 case = snippets / f"{name}.cx"
                 case.write_bytes(data)
                 files.append(case)

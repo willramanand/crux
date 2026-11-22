@@ -36,7 +36,8 @@ pub struct Item {
 }
 
 /// Items + Writer state + output. `failed` != 0 = no output: 1 parse error, 2 table / output
-/// overflow, 3 nesting over a cap, 4 delimiter mismatch (C++ logic_error).
+/// overflow, 3 nesting over a cap, 4 delimiter mismatch (C++ logic_error), 5 `$"` nesting over
+/// `lex::max_nesting` (layout `failed` 5).
 pub struct Format {
     pub failed: u32;
     pub items: Item[max_items];
