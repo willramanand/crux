@@ -5767,6 +5767,23 @@ class LspTests(unittest.TestCase):
                       self.applied(text,got['Add `fn Pad.f` stub'][0]))
         self.assertEqual(client.stop(),0)
 
+    def test_stub_keeps_member_named_like_generic(self):
+        # c-debt-batch4 review nit: types_only skips a word after `.`, so an associated type
+        # named like the interface parameter (`Self.T`) stays a projection. Old (no skip):
+        # `v: Self.i64`.
+        text=('module main;\n\n'
+              'interface Into<T> { type T; fn f(self: &Self, v: Self.T): T; }\n'
+              'struct Pad impl Into<i64> { n: u8; }\ntype Pad.T = u8;\n'
+              'fn main(): i32 { return 0; }\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertIn('E0412',[d.get('code') for d in errors(client.diagnostics(main))])
+        got=self.actions(client,main,text)
+        self.assertIn('fn Pad.f(self: &Pad, v: Self.T): i64 {\n}\n',
+                      self.applied(text,got['Add `fn Pad.f` stub'][0]))
+        self.assertEqual(client.stop(),0)
+
     def test_static_assert_hover_cut_failing_and_focused_probe(self):
         # c-static-assert-ed4 (ed3 review nits): the snippet cut never splits a UTF-8 scalar; a
         # failing / non-constant assertion hovers its E0835 only (no "holds"); a focused probe
