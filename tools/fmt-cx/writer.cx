@@ -876,7 +876,6 @@ fn logical(src: Slice<u8>, splits: Slice<usize>, cur: &mut Cursor): Piece {
         cur.at = e;
         return Piece { code: code, start: t.start, end: e };
     }
-    return Piece { code: 4, start: cur.at, end: cur.at };
 }
 
 // C++ `signature` order (token / trivia pieces by position) minus a `,` right before a closer.
@@ -896,7 +895,6 @@ fn signature_next(src: Slice<u8>, splits: Slice<usize>, cur: &mut Cursor): Piece
         }
         return pc;
     }
-    return Piece { code: 4, start: cur.at, end: cur.at };
 }
 
 // C++ `signature(source) == signature(formatted)`: same pieces, kinds and texts in order.
@@ -920,7 +918,6 @@ fn same_signature(a: Slice<u8>, a_splits: Slice<usize>, b: Slice<u8>, b_splits: 
             return true;
         }
     }
-    return false;
 }
 
 // A refusal while checking the output: fixed caps keep their code, anything else = E0902.
