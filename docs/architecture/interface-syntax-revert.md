@@ -225,6 +225,12 @@ E0111, private methods via D569).
   E0704 E0705 E0707 and the warning W0701, never promotes W0701 -> E0701, so E0701 is free for the
   legacy block (D706 user choice); manual ch13 says so. Alt: move doc W0701 -> a free W07xx (touches
   doc / LSP / tests in lane C). Next D724.
+- D724 (A5 slice 2 default): statements keep their own checker record (D715 rename, not a merge into
+  ConformanceDecl): `Implementation` -> `StatementRecord` in `Module::statement_records`,
+  `Function::implementation` -> `conformance_statement`, `ConformanceDecl::implementation` ->
+  `statement_record`. Lists keep check_conformances; one shared path for both = the D715 Alt,
+  not taken: a merged record would share `poisoned` between the decl and its later checks, so a
+  recheck would read a missing-method E0412 as a failed statement and poison its methods. Next D725.
 
 ## Implementation notes
 
@@ -472,3 +478,26 @@ E0111, private methods via D569).
   (cache prefix crux-deep-6 if the text changes) / parser Self subst (self_target, self_types,
   replace_self) / formatter.cpp impl handling; checker message `impl I for ` (checker.cpp ~8535) goes
   with it; `grep -n implementations src` = 0.
+
+### A5 slice 2 (branch `is1-a5b-delete-impl`)
+- First commit (is1-a5 review nits): a list ConformanceDecl records its declaration
+  (`owner` index + `owner_enumeration`) -> check_conformances takes the owner generics without a
+  name scan (index, not a copy: opaque parameter types key by the GenericParam address). Legacy
+  head skip eats a stray `}`; recovery test pins one E0701 for `impl I for S }` (old binary already
+  gave one: recover() skipped it, so no behavior change).
+- Rehome (D724): statement record renamed + stripped of legacy-only fields (`placeholder`,
+  `unnamed_failure`, `statement` - every record is a statement now); `check_implementations` ->
+  `check_statements`, `implementation_target / _other / _structure` -> `statement_target /
+  statement_method_type / statement_structure`; legacy branches dropped (`impl I for T` message
+  spelling, `impl.statement` gates on conformance_methods, the legacy-impl `Self.Name` skip in
+  adopt_owner_generics). The E0102 'generic type names the template bare' text (unreachable:
+  statements with args stop at E0901, list targets carry none) now reads `Holder impl I`.
+- Deleted: parser `self_target` / `self_types` / `replace_self` (never set since slice 1),
+  formatter.cpp + tests/lex_probe.cpp `annotation_ends(module.implementations)`, interface_text
+  `impl I for T` lines. A statement's resolved associated types moved onto its `conform .. stmt`
+  line (D475 key kept) -> prefix `crux-deep-6`. The D566 blocks stay: they now serve statement
+  methods (declare after inherent ones, one name per type), comments reworded.
+- `grep -rn 'implementations\|Implementation\b' src` = 1: prose 'implementations' in an LSP
+  comment (features_navigation.cpp ~1623, lane C region, English not the type).
+- LSP: renames only (requirement_methods, satisfied_requirements, associated hover 'Per impl').
+- Tests: formatter E0701 refusal case (test_formatter invalid-input list); stray-brace recovery case.
