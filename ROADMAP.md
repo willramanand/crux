@@ -473,12 +473,12 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
   checker resolution index, `crux lsp` (diagnostics, symbols, hover, definition, formatting), ctest `lsp` (fast),
   `docs/LSP.md`, `editors/README.md`. Zed `rev` = grammar commit sha: re-bump if merge rewrites it.
 - [x] E1a grammars: Tree-sitter + Zed extension, TextMate + VS Code extension
-- [ ] R1c syntax in grammars + LSP (`r1c-array-view.md` R3 merge checklist)
+- [x] R1c syntax in grammars + LSP (`r1c-array-view.md` R3 merge checklist) (done c-fmt-newline: R3b.4 corpus + alias LSP; tree-sitter 0 ERROR / 1222 gated)
 - [x] Source-provider/overlay boundary in frontend (unsaved buffers, no disk reads for open docs)
 - [x] `crux lsp`: bounded framing/JSON, lifecycle, versions, cancellation, UTF-16/UTF-8 position mapping
 - [x] Diagnostics, document symbols, hover, go-to-definition, formatting (shared formatter)
 - [ ] Step 0: multi-diagnostic recovery (collector, error type, per-decl recovery, parser resync, cap) (audit #3)
-- [ ] Formatter CRLF line endings + `newline` setting (audit #11)
+- [x] Formatter CRLF line endings + `newline` setting (audit #11) (done c-fmt-newline: R3b.3 D206 + fmt-cx slice 6; byte goldens, mixed / raw snippets, D-C112)
 - [ ] Sign-off: user edits a representative `stdlib/` module comfortably in Zed and VS Code
 - [ ] R3b + R3c per `docs/architecture/editor-tooling-r3.md` (D201-D221; covers rows above):
   - [x] R3b (8 steps): [x] 1 per-decl recovery (D222-D226; parity 8548 fixtures / 3405 rejecting / 0 diffs), [x] 2 syntax

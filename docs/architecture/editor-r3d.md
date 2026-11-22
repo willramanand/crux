@@ -275,8 +275,25 @@ D-C111 (c-fmt-newline, batch5 nit BUG): rename refuses ("'<file>' has errors tha
      errors (checking errors) keep the file indexed and do not block a rename. Old: an E0003
      document or caller renamed only the other files -> the broken file kept the old name.
      Alternative: rename from the last clean index. User review.
+D-C112 (c-fmt-newline, audit #11; spec silent): the `newline` setting (D206) never rewrites
+     the bytes of a raw `"""` / `$"""` string: its line ends (CRLF, LF, mixed) are literal
+     content, like block comments. `lf` on a CRLF file keeps CRLF inside raw strings (output
+     mixed, idempotent). C++ `crux fmt` and fmt-cx agree. User review.
 
 ## Notes (filled per step)
+### c-fmt-newline (batch5 nits + audit #11 CRLF / `newline` + R1c grammar check)
+- Nits: E0003 rename probe asserts ranges -> showed partial edit (helper only) -> rename refuses
+  files the index lost to a failed load (D-C111). SAFETY scan = text before the block's line; truncated -> no claim.
+- Audit #11 already shipped in R3b.3 (D206: C++ `newline` key, Writer terminator, auto detect,
+  `--check`, LSP CRLF edits) and S1 slice 6 (fmt-cx `newline` option, render-crlf + newline
+  option sets). Added: byte goldens `tests/formatter/newline_{crlf,mixed}.*.cx` (`-text` in
+  .gitattributes, compared exactly), fmt-cx render snippets mixed CRLF-first / LF-first + raw
+  CRLF content (each under every option set, all match `crux fmt`), raw strings rule D-C112.
+- Perf: no formatter code changed (src/formatter*.cpp, tools/fmt-cx untouched) -> no A/B run.
+- R1c grammar check: tree-sitter 0 ERROR/MISSING on 1222 gated sources (`--compiler` oracle 0
+  demoted), R3b.4 corpus `views.txt` pins `[v; N]`, const-expr lengths, SliceMut, `type`;
+  `x.slice(s, e)` = plain method call; LSP alias hover/definition test (R3b.4). TextMate
+  `--vscode`: 2 problems in one extracted fixture (string literal, not R1c) -> debt row.
 ### c-debt-batch5 (rename "hang" + batch4 nits + R3c.6 E0310 payloads)
 - "Hang" (batch4 review): no server loop. Repro: the const-above-import subtest in
   test_rename_to_a_name_only_qualified_elsewhere -> 10 failures, 250 s; the rename itself
