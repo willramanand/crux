@@ -1891,6 +1891,8 @@ class Checker {
     // D667: places checked as places, not read as values (assignment targets, borrow / `&raw`
     // operands, member / index bases); any other place rooted at a raw `*p` is a value read.
     std::unordered_set<const Expr*> place_operands;
+    // The expression statement being checked: the one place a block `static_assert` may sit.
+    const Expr* assert_statement = nullptr;
     struct PlaceMark {
         std::unordered_set<const Expr*>& set;
         const Expr* expr;
@@ -4868,8 +4870,13 @@ class Checker {
             if (e->kind == Expr::Call && memory_intrinsic(e)) {
                 break;
             }
-            if (e->kind == Expr::Call && e->text == "static_assert" && !local_root(e->text) &&
-                !functions.contains(e->text)) {
+            if (e->kind == Expr::Call && e->text == "static_assert" && !local_root(e->text)) {
+                // D670: a module item or block statement only, never a value.
+                if (e.get() != assert_statement) {
+                    s.fail("E0102",
+                           "static_assert is a module item or block statement, not an expression",
+                           e->span);
+                }
                 static_assertion(e);
                 break;
             }
@@ -5290,7 +5297,9 @@ class Checker {
             st.symbol = bind(st.name, st.type, st.mutable_binding, st.span);
             break;
         case Stmt::Expression:
+            assert_statement = st.expr.get();
             expression(st.expr);
+            assert_statement = nullptr;
             if (st.expr->type.contains_result()) {
                 s.fail("E0301",
                        "a result must be handled, propagated, returned, or explicitly discarded",
@@ -5848,6 +5857,11 @@ class Checker {
                     if (const auto found = functions.find(f.name);
                         found != functions.end() && !found->second->placeholder) {
                         s.fail("E0101", "duplicate function '" + f.name + "'", f.span);
+                    }
+                    // D670: `static_assert` names the assertion in both forms (spec section 13).
+                    if (f.name == "static_assert") {
+                        s.fail("E0101", "'static_assert' is reserved for static assertions",
+                               f.span);
                     }
                     functions[f.name] = &f;
                 })) {

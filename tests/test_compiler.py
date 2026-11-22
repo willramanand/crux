@@ -6484,9 +6484,17 @@ fn main():i32{
             'static_assert(true); fn main(){}',
             'fn main(){let n=memory::size_of<void>();}',
             'fn main(){let n=memory::size_of<S>(1);}',
+            # D670: a module item or block statement only, never a value.
+            'fn main(){let b=static_assert(true, "m");}',
+            'fn f():bool{return static_assert(true, "m");} fn main(){}',
+            'fn g(b:bool){} fn main(){g(static_assert(true, "m"));}',
         ]:
             with self.subTest(body=body):
                 self.reject(prelude + body, "E0102")
+        # D670: both forms are the assertion; a user `fn static_assert` is refused.
+        data = self.reject(prelude + 'fn static_assert(a:bool,b:bool){} fn main(){}', "E0101")
+        self.assertIn("reserved", data["diagnostics"][0]["message"])
+        self.accept(prelude + 'fn main(){if(true){static_assert(2 > 1, "nested");}}')
 
     def test_raw_views(self):
         # H2.2c (D573, D574, D660): unsafe `Slice.from_raw_parts` / `SliceMut.from_raw_parts_mut`
