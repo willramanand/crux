@@ -603,6 +603,7 @@ void place_instances(const Program& program, Partition& result) {
     // roots the destructors of the struct instances the previous round made.
     std::map<std::string, std::shared_ptr<InstanceCall>> destructors; // by struct name
     std::vector<size_t> owns;
+    owns.reserve(result.cgus.size());
     for (const auto& cgu : result.cgus) {
         owns.push_back(cgu.fns.size());
     }
@@ -668,6 +669,7 @@ void place_instances(const Program& program, Partition& result) {
     for (size_t c = 0; c < result.cgus.size(); ++c) {
         auto& cgu = result.cgus[c];
         std::vector<size_t> roots;
+        roots.reserve(destructors.size());
         for (const auto& [name, call] : destructors) {
             roots.push_back(instantiator.instance(call, call->generic->span,
                                                   instantiator.unit_declaring(call->generic)));
