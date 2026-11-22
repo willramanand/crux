@@ -431,6 +431,12 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 734. D734 [L] (c7 slice 2): `std::ops::Ordering` = `enum { less, equal, greater }` with `Eq` and the tests
      `is_lt` / `is_le` / `is_gt` / `is_ge` / `is_eq`; `a < b` lowers to `a.compare(&b).is_lt()`. Alt: a
      `c enum Ordering: i8 { less = -1, .. }` compared by value (cheaper at O0, exposes the representation).
+735. D735 [L] (c7 slice 3): builtin scalars meet std::ops bounds through their operators: ints Eq, Order,
+     arithmetic, bit ops (Neg signed only); floats Eq, `+ - * /`, Neg, never Order (spec 11) nor Rem (no float
+     `%`); bool Eq only; char none yet. A scalar instance of a generic body lowers to the plain operator. A
+     scalar left operand with a user right one (`2.0 * v`) dispatches to the scalar's statement conformance
+     `f32 impl ops::Mul<V>;`, an untyped literal taking its scalar type. Alt: char Eq + Order; bool BitAnd ..;
+     reversed lookup on the right operand's type (`V impl MulLeft<f32>`).
 
 ## Steps
 ### R4a borrow engine + M2
@@ -1143,3 +1149,41 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   `f32 * V` via the statement `f32 impl Mul<V>;` (statement methods are not in `conformance_methods`).
   Slice 4: `Index` / `IndexMut` for `a[i]` (read, write, compound) on user types. Still open from slice 1:
   `hint` of a user-type Binary assumes Output = left type; operator methods' `fails` / `async` ban.
+
+### c7 slice 3 (branch `r4c-c7c-ops`; D735)
+
+- Builtin conformances (D735): checker `builtin_operator_conformance` (called first by
+  `satisfies_interface`): ints Eq Order Add Sub Mul Div Rem BitAnd BitOr BitXor Shl Shr BitNot,
+  Neg signed only; floats Eq Add Sub Mul Div Neg (no Order: spec 11 NaN; no Rem: no float `%`);
+  bool Eq. `project_associated` maps a scalar's `T.Output` to the scalar.
+- Bounds on defaulted generic interfaces: `resolve_bounds` accepts an interface whose params all
+  have defaults (`T: ops::Add` = `Add<T>`; a bound string carries no args, so `T: Mul<f32>` stays
+  E0901); `bound_method` substitutes the defaults into the requirement signature before
+  `bound_signature_type` (`Rhs` -> `Self` -> T).
+- Generic bodies: `operator_call` takes a `Type::Parameter` left operand; the candidate is
+  `bound_method(T, method)` when `satisfies_interface(T, I)` (else E0102 "needs T to implement
+  ops::X"; Order-needs-Eq check via the bounds too). The checker resolves the MethodCall to a Call
+  node with link `crux_bound$..` + `bound_interface`.
+- Instances (`src/codegen/instances.cpp` `clone`): a bound std.ops call (`std_ops_call`) with a
+  scalar receiver -> `builtin_operator` Binary / Unary (borrowed `&a` / temporaries stripped by
+  `operand_value`, `eq` -> `==` typed bool); `is_lt/le/gt/ge(compare(..))` -> `< <= > >=` (the
+  inner compare is kept unresolved only under its ordering test, `ordering_compare`); a bare
+  `compare` / other method on a scalar in an instance -> E0901. `clone` split into `clone_node` +
+  `finish_clone` (old body after the args loop).
+- Scalar left (`k * v`, `2.0 * v`): `operator_call` with a numeric / bool / char left and a user
+  (non-distinct) right operand, non-comparison operator -> `statement_operator_methods` scans this
+  module + imports for `fn f32.ops::Mul<V>.mul` members of statements whose written interface's
+  last segment is the operator's interface; an untyped literal left matches any scalar of its kind
+  and the receiver is checked with the method's scalar `self` type as expected type.
+- fix-distinct-eq nit: Binary's distinct check strips references from the hint; `distinct_compare`
+  dereferences a borrowed operand (`&D == &D`, `D == &D`).
+- Tests: `test_operator_generic_bodies_run` (O0 + O2; every operator on ints, floats, bool, user V,
+  borrowed operands, u8 / negative ordering), `test_operator_generic_bounds_rejected` (float Order,
+  bool Add, u8 Neg, float Rem -> E0414; unbounded `==`, Order w/o Eq, scalar-left without statement
+  -> E0102), `test_operator_scalar_left_run` (O0 + O2: typed + literal left), `test_distinct_types`
+  row 6 (`&D == &D`; fails on old: "operator requires numeric operands"). Manual ch 16 "Generic
+  code" + "A built-in type on the left" (run doctests).
+- Left: slice 4 `Index` / `IndexMut`; `T: ops::Mul<f32>` (bound args); a bound `T: ops::Mul` met
+  by any `Mul<X>` conformance of a user type (conformances keyed without args); `as` aliases in
+  scalar-left statements; char Eq / Order under bounds; chains `a + b + c` on T (left `T.Output`
+  has no bounds); explicit `a.compare(&b)` on a scalar instance (E0901).
