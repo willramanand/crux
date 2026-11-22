@@ -15,7 +15,8 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
 
 **Order (user 2026-11-19, critical path to self-hosting + Rhift; supersedes older order notes):**
 - Lane A: stopgap S1 -> T1 -> stopgap S2 -> R4 (R4a -> R4a+ -> R4b ..) -> **L** core ergonomics -> R5 -> R6a -> **HX1** -> S1 `crux fmt` in Crux ->
-  H2 -> H3 -> H4 -> H7 -> H9 -> **HX2** -> G0 + G1 Rhift rewrite (direct Vulkan / D3D12 triangle) -> S2.. / G2.. -> rest.
+  H2 -> H3 -> H4 -> H7 -> H9 -> **HX2** -> G1 Rhift rewrite (direct Vulkan / D3D12 triangle) -> G2 -> G3 -> G4 full Rhift
+  (user 2026-11-21: milestone = full Rhift, not the triangle) -> S2.. -> rest. G0 design doc moved to lane C now (below).
 - R4a+ sparse borrow engine (lead D142, right after R4a): sparse def-use propagation + loan interning per place +
   loop-forest liveness; goal: all D106 shapes linear (nloops2 / nloops3 / chain / depth; data `r4-foundations.md`
   Notes `### a4`). Design + steps sp1-sp8: `docs/architecture/borrow-sparse.md` (D171-D180).
@@ -41,7 +42,7 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
     LSP, manual chapter, conformance cases, fuzz seeds, bench / docs) go to lane C as a follow-up step once the
     core step lands; core-adjacent steps that only need the landed core go to lane B. Lead checks file overlap
     per brief (no two lanes in the same core file at once).
-    - R4c: A = (first [ ] R4a+ perf carry D451, then) c2 interfaces + impls ([x] slice 1 by lane B `r4c-c2`, D564-D567; [ ] slice 2 per r4-foundations.md Notes `### c2 slice 1`), c3 checked-once, c4 monomorphize, c5 generic structs / associated types,
+    - R4c (user 2026-11-21: lane B owns all of c2; lane A starts at c3 after the perf carry): A = (first [ ] R4a+ perf carry D451, then) c2 interfaces + impls ([x] slice 1 by lane B `r4c-c2`, D564-D567; [ ] slice 2 per r4-foundations.md Notes `### c2 slice 1`), c3 checked-once, c4 monomorphize, c5 generic structs / associated types,
       c6 const generics. B = [x] c1 parse + represent (parser / AST only, before c2; done `r4c-1-parse`, D559-D560), c7 operators table (after c4).
       Lane B runs c1 right after R2 step 5, before R2 steps 6-7 (lead 2026-11-21, user "do what's best"): lane A
       starts c2 the moment R4a+ (incl. the D451 perf carry) ends.
@@ -53,7 +54,9 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
       manual / conformance per L step.
     - R5 and later: planner splits each phase doc into A core / B adjacent / C tooling columns at step 0.
 - Lane C (user 2026-11-19, 3rd builder; tooling / docs only, never compiler core): T1 steps 2-5 -> M -> **D** docs consolidation (after C batch 20) -> bench /
-  docs nits -> rebalance items above. Lane A skips T1 (stopgap S1 -> S2 -> R4 ..). Lane C timing runs pause A / B builds.
+  docs nits -> rebalance items above. **G0 pulled forward (user 2026-11-21):** after vendored C step 7, lane C writes
+  the G0 Rhift design doc (paper API only, no compiler features needed) before the `$"` LSP follow-up; its friction
+  log / language-needs list feeds H2-H9 design docs (unsafe, layout, atomics, SIMD, COM) before they are built. Lane A skips T1 (stopgap S1 -> S2 -> R4 ..). Lane C timing runs pause A / B builds.
 - GOAL (user 2026-11-20): keep the current items + order; each step < 1 h (bigger -> slices). "Hardening" = the
   rigorous TDD layer (RED proofs, oracles, fuzz, test matrices, TSan / Linux sweeps), deferred to HX; perf + DX
   steps are features and keep their own measurement. Harden when issues appear + by testing at the end.
@@ -897,7 +900,8 @@ Readiness check at every milestone end -> tell user when met:
 Takeover (user 2026-11-19): Crux owns the Rhift repo (`C:/repos/rhift`). Rewrite in Crux there; C3 tree = reference
 only (goals, roadmap, design, test scenarios, sample output, perf baseline), never linked. G step 0: back up C3 state
 (push its unpushed commits / tag `c3-final`), move C3 tree to `reference/c3/`, new Crux project layout + design doc.
-- [ ] G0 Rhift design doc (in rhift repo): native Crux API on paper first (device, queues, swapchain, resources,
+- [ ] G0 Rhift design doc (in rhift repo; lane C now, user 2026-11-21; output also = "language needs" list per
+      H phase, linked from each H2-H9 design doc step 0): native Crux API on paper first (device, queues, swapchain, resources,
       descriptors, frame graph, shaders); what C3 Rhift taught (its docs/architecture, ROADMAP); no C3 API copy.
       General-purpose (user 2026-11-20): useful for any project (games, tools, viewers, compute, editors), no
       Vortex-specific types or assumptions. Inputs: Vortex RHI call inventory (`ProjectVortex/src/Simulation/VortexRHI`
