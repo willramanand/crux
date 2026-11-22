@@ -437,6 +437,13 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      scalar left operand with a user right one (`2.0 * v`) dispatches to the scalar's statement conformance
      `f32 impl ops::Mul<V>;`, an untyped literal taking its scalar type. Alt: char Eq + Order; bool BitAnd ..;
      reversed lookup on the right operand's type (`V impl MulLeft<f32>`).
+736. D736 [L] (c7 slice 4): `std::ops::Index<Idx = usize>` (`type Output; fn index(self: &Self, idx: Idx):
+     &Self.Output`) and `IndexMut<Idx = usize>` (`type Output; fn index_mut(self: &mut Self, idx: Idx): &mut
+     Self.Output`); `a[i]` on a user type = the place `*a.index(i)`; a mutable use (assignment, `op=`, `&mut`,
+     `&raw mut`, `&mut self` receiver, through fields / nested indexes) = `*a.index_mut(i)`. One unqualified
+     `type T.Output = X;` meets both (no E0416 for that pair); differing qualified Outputs -> E0102 at `a[i]`.
+     Writing without IndexMut -> E0104. Several `Index<X>`: the index type picks, a literal picks `usize`. Alt:
+     IndexMut without its own Output (needs interface inheritance); Rust-style `IndexMut: Index`.
 
 ## Steps
 ### R4a borrow engine + M2
@@ -1187,3 +1194,44 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   by any `Mul<X>` conformance of a user type (conformances keyed without args); `as` aliases in
   scalar-left statements; char Eq / Order under bounds; chains `a + b + c` on T (left `T.Output`
   has no bounds); explicit `a.compare(&b)` on a scalar instance (E0901).
+
+### c7 slice 4 (branch `r4c-c7d-index`; D736)
+
+- `stdlib/std/ops.cx`: `Index<Idx = usize>` / `IndexMut<Idx = usize>` (D736). The `usize` default makes
+  `T: ops::Index` a valid bound (bound args are still E0901).
+- Checker (`index_operator`, called first by the Index case): base hint (refs stripped) is a non-distinct
+  user type or a type parameter -> the Index node itself becomes `Dereference(MethodCall index)` (same node, so
+  `place_operands` marks stay valid), recorded in `operator_methods`; `index_places[node]` = the IndexMut
+  function (or null). `index_method` picks among several `Index<X>` by the index hint (literal -> `usize`).
+- `mutable_index(place)`: walks Member / built-in Index (non-reference base) to a recorded node and switches it
+  in place: receiver Borrow `&` -> `&mut`, call text / link / bound_interface / borrow_source from index_mut,
+  result `&mut`. Called where a mutable place is required: Assign (incl. compound), Borrow `&mut`, `&raw mut`,
+  `receiver()` with `&mut self`. Base not mutable -> false -> the caller's E0104; no IndexMut -> E0104 naming it.
+- `hint` of an Index on a user type = its Index Output (nested `g[i][j]` dispatches the outer one).
+- Conformances: an unqualified `type T.Output` found on exactly std.ops Index + IndexMut of equal args fills
+  both (partner entry), instead of E0416.
+- `bound_method` copies the requirement's borrow source (or the borrowed receiver) so a generic `&t[i]` /
+  `t[i] = v` has provenance (was E0902 "dereference provenance").
+- Borrow model: nothing new; the returned reference borrows the receiver (borrow_source 0), so `let r = &a[0];
+  a[1] = x;` is E0202, as is `&mut a[1]` or a read of `a[1]` while a `&mut a[0]` lives.
+- Evaluation order (fix round 1): `a[i] = v` / `a[i] op= v` run `v` before the place, and an `index_mut`
+  call runs its index before the `&mut a` receiver borrow, like Rust (a two-phase borrow in effect), so
+  `b[0] = b[1]`, `b[0] += b[1]`, `b[b[0] as usize] = v` borrow-check (the place's `&mut` loan was held across
+  the right side and the index). `mutable_index` sets `Expr::operands_first` on the call; the checker sets
+  `Stmt::value_first` when the place projects from one (`through_index_mut`) and `operands_first` on the
+  operator call of a user-type `op=`. The borrow engine (Assign, Call argument loop), the borrow CFG
+  (liveness order) and lowering (`operands()` evaluates arguments 1.. then 0; a value-first Assign takes the
+  place address after the right side, lazily via `compound_late` for a user-type `op=`) all follow it; the
+  generic instantiator copies both flags. Other calls keep left-to-right argument order.
+- `index_method`: a negated integer literal (`ring[-1]`) counts as a literal and picks the signed `Idx`
+  (`isize` first, else the first signed one).
+- Tests: `test_operator_index_operands_run` (O0 + O2: the three read-`a` forms, nested, user-type `+=`,
+  generic, negative literal, right-then-index side-effect order), plus an E0202 row for an earlier live
+  borrow. `test_operator_index_run` (O0 + O2: read, write, `+=`, `*=`, `&mut a[i]`, `a[i].y = v`, nested
+  `g[i][j]`, through `&mut`, generic read + write, `Index<i32>` beside `Index<usize>`, array unchanged),
+  `test_operator_index_cross_module` (O0 + O2, `as` alias, symbol-imported interfaces),
+  `test_operator_index_rejected` (3 x E0202, E0104 x 3 incl. no IndexMut, E0102 no Index, bad index type).
+  Manual ch 16 "Indexing: `a[i]`" (run + E0202 doctests), ch 13 E0104 / E0202 rows link ch 16.
+- Left: builtin arrays / slices do not meet `T: ops::Index` bounds; a call result base (`make()[0] = v` on a
+  temporary) untested; `hint` of a generic call returning `&T.Output` stays unprojected (`*get(&b, 1) != 10`
+  -> E0102; bind with a type first); IndexMut Output check skipped for type parameters.

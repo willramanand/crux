@@ -131,4 +131,52 @@ fn main(): i32 {
 }
 ```
 
-Not yet (ROADMAP R4c c7): `a[i]` through `Index` / `IndexMut`.
+## Indexing: `a[i]`
+
+`ops::Index` gives `a[i]` to reads and `ops::IndexMut` to writes. `a[i]` is the place
+`*a.index(i)`: copy it out, borrow it (`&a[i]`) or read a field (`a[i].x`). Assignment,
+compound assignment (`a[i] += v`), `&mut a[i]` and a `&mut self` method call use
+`*a.index_mut(i)` instead. `Idx` defaults to `usize`; one `type T.Output = X;` serves both
+interfaces. Built-in arrays and views keep their own indexing.
+
+```crux run expect-exit=42
+module manual::ops_index;
+import std::ops;
+
+struct Scores impl ops::Index, ops::IndexMut { items: i32[3]; }
+type Scores.Output = i32;
+fn Scores.index(self: &Scores, i: usize): &i32 { return &self.items[i]; }
+fn Scores.index_mut(self: &mut Scores, i: usize): &mut i32 { return &mut self.items[i]; }
+
+fn first<T: ops::Index>(t: &T): &T.Output { return &t[0]; }
+
+fn main(): i32 {
+    var s = Scores { items: [10, 20, 30] };
+    s[0] = 2;
+    s[1] += 10;
+    let top: i32 = *first(&s);
+    return top + s[1] + s[2] - 20;
+}
+```
+
+The result borrows `a`: shared for a read, exclusive for a write. A live `&a[0]` blocks
+`a[1] = v` (E0202), and a type without `IndexMut` cannot be written through `a[i]` (E0104).
+A write evaluates the right side and the index before it borrows `a`, so `a[0] = a[1]`,
+`a[0] += a[1]` and `a[a[0]] = v` work. A negative literal index (`ring[-1]`) takes the signed `Idx`.
+
+```crux expect-error=E0202
+module manual::ops_index_alias;
+import std::ops;
+
+struct Scores impl ops::Index, ops::IndexMut { items: i32[3]; }
+type Scores.Output = i32;
+fn Scores.index(self: &Scores, i: usize): &i32 { return &self.items[i]; }
+fn Scores.index_mut(self: &mut Scores, i: usize): &mut i32 { return &mut self.items[i]; }
+
+fn main() {
+    var s = Scores { items: [1, 2, 3] };
+    let r = &s[0];
+    s[1] = 5;
+    let z = *r;
+}
+```

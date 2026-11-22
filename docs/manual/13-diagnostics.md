@@ -354,7 +354,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0101` | duplicate name | [4](04-structs-methods.md) |
 | `E0102` | type mismatch (also: an operator on a type without its `std::ops` conformance) | [3](03-types.md), [9](09-errors.md), [16](16-operators.md) |
 | `E0103` | missing initializer field or enum payload field | [4](04-structs-methods.md) |
-| `E0104` | assignment to an immutable place (`let`, `&`, `Slice<T>`) | [1](01-tour.md), [11](11-arrays-views.md) |
+| `E0104` | assignment to an immutable place (`let`, `&`, `Slice<T>`; also `a[i] = v` on a type without `ops::IndexMut`) | [1](01-tour.md), [11](11-arrays-views.md), [16](16-operators.md) |
 | `E0105` | `break` / `continue` outside a loop | |
 | `E0106` | borrow or move of something that is not a place | |
 | `E0107` | bad entry point: needs `fn main()` or `fn main(): i32`, no parameters | |
@@ -371,7 +371,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0122` | `@target` on an unsupported place, or a non-literal argument | [12](12-targets.md) |
 | `E0123` | several active definitions for one target | [12](12-targets.md) |
 | `E0201` | use of a moved value | [5](05-ownership.md) |
-| `E0202` | access conflicts with a live loan | [6](06-borrowing.md), [7](07-cleanup.md) |
+| `E0202` | access conflicts with a live loan (also through `a[i]` on a user type) | [6](06-borrowing.md), [7](07-cleanup.md), [16](16-operators.md) |
 | `E0203` | use of a value moved on some paths | [5](05-ownership.md) |
 | `E0204` | reference outlives its source, or returned borrow not from the declared input | [6](06-borrowing.md) |
 | `E0205` | overlapping move / reassignment | [5](05-ownership.md) |
