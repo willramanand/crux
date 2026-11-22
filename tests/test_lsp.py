@@ -5058,6 +5058,53 @@ class LspTests(unittest.TestCase):
         self.assertIn('P0006',value('read_from<'))
         self.assertEqual(client.stop(),0)
 
+    def test_user_memory_module_keeps_own_hover(self):
+        # c-raw-mem-ed (ed4 nit): `memory::bitcast` of a user module bound as `memory` hovers
+        # the user function, not the std::memory byte-operation doc (old: std doc).
+        self.write('memory.cx','module memory;\n/// Own bitcast.\npub fn bitcast(v: i32): i32 { return v; }\n')
+        text='module main;\nimport memory;\n\nfn main(): i32 {\n    return memory::bitcast(1);\n}\n'
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        value=(self.hover_at(client,main,text,'bitcast(1') or {}).get('contents',{}).get('value','')
+        self.assertNotIn('Plain',value)
+        self.assertIn('fn bitcast(v: i32): i32',value)
+        # Unresolved `memory::` (std::memory not imported): no std doc (old: std doc); an alias
+        # of std::memory gets it (old: none).
+        text='module main;\nimport std::memory as mem;\n\nfn main(): i32 {\n    let a = memory::bitcast<u32>(1.0 as f32);\n    let b = mem::bitcast<u32>(1.0 as f32);\n    return 0;\n}\n'
+        client.open(main,text)
+        client.diagnostics(main)
+        value=lambda needle:(self.hover_at(client,main,text,needle) or {}).get('contents',{}).get('value','')
+        self.assertNotIn('Plain',value('bitcast<u32>(1.0 as f32);\n    let b'))
+        self.assertIn('E0832',value('bitcast<u32>(1.0 as f32);\n    return'))
+        self.assertEqual(client.stop(),0)
+
+    def test_requirement_definition_lists_every_impl(self):
+        # c-raw-mem-ed (ed4 nit): requirements take no default body (`fn f(..);` only, E0003 on
+        # `{`), so every impl overrides and go-to-def lists the requirement + each impl method.
+        text=('module main;\n\n'
+              'interface Label { fn label(self: &Self): i32; }\n'
+              'struct A { n: i32; }\nstruct B { n: i32; }\n'
+              'impl Label for A { fn label(self: &Self): i32 { return self.n; } }\n'
+              'impl Label for B { fn label(self: &Self): i32 { return 2; } }\n\n'
+              'fn read<T: Label>(x: &T): i32 { return x.label(); }\n'
+              'fn main(): i32 {\n    let b = B { n: 2 };\n    return read(&b);\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        got=client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},
+            'position':position(text,text.index('label(); }')+1,False)})
+        self.assertEqual([g['range']['start'] for g in got],
+                         [position(text,text.index('label(self: &Self): i32;'),False),
+                          position(text,text.index('label(self: &Self): i32 { return self.n'),False),
+                          position(text,text.index('label(self: &Self): i32 { return 2'),False)])
+        bad=text.replace('i32; }','i32 { return 1; } }',1)
+        client.open(main,bad)
+        self.assertEqual([d.get('code') for d in errors(client.diagnostics(main))][:1],['E0003'])
+        self.assertEqual(client.stop(),0)
+
     def test_static_assert_hover_cut_failing_and_focused_probe(self):
         # c-static-assert-ed4 (ed3 review nits): the snippet cut never splits a UTF-8 scalar; a
         # failing / non-constant assertion hovers its E0835 only (no "holds"); a focused probe

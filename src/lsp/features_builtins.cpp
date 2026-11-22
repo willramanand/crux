@@ -198,11 +198,17 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
     if (at->kind != Token::Word) {
         return std::nullopt;
     }
-    // H2.3b byte operations, only as `memory::name` (c-static-assert-ed4).
+    // H2.3b byte operations, only as `memory::name` where `memory` names the imported std.memory
+    // (c-static-assert-ed4; a user module bound as `memory` keeps its own hover, c-raw-mem-ed).
     if (const auto* colons = previous(at);
         colons && colons->text == "::" && colons != &tokens.front()) {
         const auto* module = colons - 1;
-        if (const auto* op = byte_operation_doc(at->text); op && module->text == "memory") {
+        const auto bound = analysis.import_aliases.find(module->text);
+        const bool std_memory = module->kind == Token::Word &&
+                                bound != analysis.import_aliases.end() &&
+                                bound->second == "std.memory" &&
+                                (module == &tokens.front() || (module - 1)->text != "::");
+        if (const auto* op = byte_operation_doc(at->text); op && std_memory) {
             return answer(std::string(op->code), op->doc, op->chapter);
         }
     }

@@ -47,6 +47,8 @@ struct Analysis {
     SyntaxLayout layout;
     std::vector<Span> inactive;
     std::vector<std::pair<std::string, Span>> imports;
+    // Own imports by the name they bind (`import std::memory;`: memory -> std.memory).
+    std::map<std::string, std::string, std::less<>> import_aliases;
     std::set<std::string> inputs;
     bool depends_on_everything = true;
     bool outside_roots = false; // ProjectContext::outside_roots

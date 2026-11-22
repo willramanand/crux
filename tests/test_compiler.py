@@ -6803,6 +6803,12 @@ fn main():i32{
         # c-static-assert-ed4: `@target::..` gates a module assertion like any item (the
         # annotation was dropped, so an inactive false assertion failed: E0835 on old).
         self.accept(prelude + '@target::os("macos") static_assert(false, "mac only"); fn main(){}')
+        # c-raw-mem-ed (ed4 nit): on the gated target the annotated assertion still checks.
+        source = self.fixture(prelude + '@target::os("macos") static_assert(false, "mac only");'
+                              ' fn main(){}')
+        data = self.envelope(self.invoke("check", source, "--target", "macos-arm64",
+                                         "--format", "json"))
+        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0835"])
 
     def test_raw_views(self):
         # H2.2c (D573, D574, D660): unsafe `Slice.from_raw_parts` / `SliceMut.from_raw_parts_mut`

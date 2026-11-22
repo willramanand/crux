@@ -497,6 +497,7 @@ std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& 
         auto module = parse(source, tokens, &result->layout);
         for (const auto& import : module.imports) {
             result->imports.emplace_back(import.path, import.span);
+            result->import_aliases[import.alias] = import.path;
         }
         // Recovered syntax errors: what parsed still loads and type-checks, so hover and
         // definition keep working while one function is mid-edit (D227).
