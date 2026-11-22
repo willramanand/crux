@@ -505,7 +505,10 @@ class Parser {
         return (next.kind == Token::Word &&
                 (!reserved_word(next.text) || operand_keywords.contains(next.text))) ||
                next.kind == Token::Number || next.kind == Token::Char || next.kind == Token::Text ||
-               next.text == "*";
+               next.text == "*" ||
+               // H2.2c (D661): `&raw (*p).f` is a raw address; a call of a fn named `raw` is
+               // borrowed as `&(raw(..))`.
+               next.text == "(";
     }
     bool visibility() {
         if (at("public")) {

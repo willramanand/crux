@@ -6032,6 +6032,85 @@ fn main():i32{
             with self.subTest(body=body):
                 self.accept(prelude + body + " fn main(){}")
 
+    def test_raw_views(self):
+        # H2.2c (D573, D574, D660): unsafe `Slice.from_raw_parts` / `SliceMut.from_raw_parts_mut`
+        # build a {ptr, len} view; safe `as_ptr()` / `as_mut_ptr()` give its data back. The
+        # anchor form borrows the anchor (`from self` returns it), O0 + O2. Old compilers:
+        # E0100 (unknown function) / E0102 (no method).
+        program = ("module main;"
+                   "struct Buf{data:u32[4];}"
+                   "fn Buf.view(self:&mut Buf):SliceMut<u32> from self{"
+                   "let p=&raw mut self.data[0];unsafe{return SliceMut.from_raw_parts_mut(self,p,4);}}"
+                   "fn sum(s:Slice<u32>):u32{var t:u32=0;var i:usize=0;"
+                   "while(i<s.len()){t=t+s[i];i=i+1;}return t;}"
+                   "fn main():i32{var xs:u32[4]=[1,2,3,4];let p=&raw mut xs[0];let c=p.cast_const();"
+                   "var r:i32=0;"
+                   "unsafe{let v=SliceMut.from_raw_parts_mut(p,4);v[1]=20;"
+                   "if(v.as_mut_ptr()!=p){r=1;}"
+                   "let s=Slice.from_raw_parts(c,4);if(s.as_ptr()!=c){r=2;}"
+                   "if(sum(s)!=28){r=3;}"
+                   "let e=Slice.from_raw_parts(c,0);if(e.len()!=0){r=4;}}"
+                   "var b=Buf{data:[5,6,7,8]};let w=b.view();w[3]=10;"
+                   "if(sum(w)!=28||b.data[3]!=10){r=5;}"
+                   "return r+42;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        for body, code in [
+            ("fn f(p:const u32*){let s=Slice.from_raw_parts(p,1);}", "E0830"),
+            ("fn f(p:u32*){let s=SliceMut.from_raw_parts_mut(p,1);}", "E0830"),
+            ("fn f(p:const u32*){unsafe{let s=SliceMut.from_raw_parts_mut(p,1);}}", "E0102"),
+            ("fn f(p:void*){unsafe{let s=Slice.from_raw_parts(p.cast_const(),1);}}", "E0102"),
+            ("fn f(p:u32*){unsafe{let s=Slice.from_raw_parts(p.add(1),1);}}", "E0902"),
+            ("fn f(s:Slice<u32>){let p=s.as_mut_ptr();}", "E0102"),
+            # D574: a view never outlives its source (the pointer's place, or the anchor).
+            ("fn f(p:const u32*):Slice<u32>{unsafe{return Slice.from_raw_parts(p,1);}}",
+             "E0204"),
+            ("fn f(xs:&u32[2]){var s:Slice<u32>=xs.slice(0,1);"
+             "{let p=&raw xs[0];unsafe{s=Slice.from_raw_parts(p,2);}}let n=s.len();}", "E0204"),
+            ("struct B{x:u32;} fn f(xs:&u32[2]){var s:Slice<u32>=xs.slice(0,1);let p=&raw xs[0];"
+             "{let b=B{x:1};unsafe{s=Slice.from_raw_parts(&b,p,2);}}let n=s.len();}", "E0204"),
+        ]:
+            with self.subTest(body=body):
+                self.reject("module main; " + body + " fn main(){}", code,
+                            status="unsupported" if code == "E0902" else "error")
+
+    def test_raw_pointer_reborrow(self):
+        # H2.2c (D661, D662): `&*p` / `&mut *p` in unsafe make a reference that borrows the
+        # pointer's place (no longer E0902); `&raw (*p).f` parses as a field address (was a
+        # call of `raw`, E0100). O0 + O2; a reference outliving its pointer is E0204.
+        program = ("module main; struct P{x:u32;y:u32;}"
+                   "fn main():i32{var v=P{x:1,y:2};let p=&raw mut v;"
+                   "unsafe{let r=&*p;if(r.y!=2){return 1;}"
+                   "let q=&raw (*p).y;if(q.read()!=2){return 2;}"
+                   "let m=&mut *p;m.x=40;}"
+                   "return (v.x+v.y) as i32;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        self.reject("module main; fn f(p:const u32*):&u32{unsafe{return &*p;}} fn main(){}",
+                    "E0204")
+
+    def test_raw_view_pnext_chain(self):
+        # Rhift H2-1 (D576): a Vulkan-style pNext chain built in safe code (`&raw mut` links,
+        # `void*?` fields, `cast<void>()`); only the fake consumer call is unsafe. O0 + O2.
+        # Plain structs: `c struct` is still E0901 (the real extern C twin is R6a M3, D578).
+        program = ("module main;"
+                   "struct Ext{s_type:u32;p_next:void*?;value:u32;}"
+                   "struct Create{s_type:u32;p_next:void*?;count:u32;}"
+                   "unsafe fn consume(info:const Create*):u32{var t:u32=0;"
+                   "unsafe{t=(*info).count;let n=(*info).p_next;"
+                   "if(n!=null){let e=(n??info.cast_mut().cast<void>()).cast<Ext>();"
+                   "t=t+(*e).value+(*e).s_type;}}return t;}"
+                   "fn main():i32{var ext=Ext{s_type:2,p_next:null,value:30};"
+                   "var info=Create{s_type:1,p_next:null,count:10};"
+                   "info.p_next=(&raw mut ext).cast<void>();"
+                   "var got:u32=0;unsafe{got=consume(&raw info);}"
+                   "if(got!=42){return 1;}return 42;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
     def test_never_result(self):
         # H2.1d (spec 7 "`never` result"): a call to a `never` fn ends the path (no E0108 after
         # it, no maybe-moved join, no cleanup after it); a `never` body that can reach its end or

@@ -2220,6 +2220,12 @@ class Checker {
         return e.kind == Expr::Call && unit.shipped_std &&
                e.text == "StringView.from_utf8_unchecked" && !local_root(e.text);
     }
+    // H2.2c (D573): `Slice.from_raw_parts(..)` / `SliceMut.from_raw_parts_mut(..)`.
+    bool raw_view_call(const Expr& e) const {
+        return e.kind == Expr::Call && !e.type_args &&
+               (e.text == "Slice.from_raw_parts" || e.text == "SliceMut.from_raw_parts_mut") &&
+               !local_root(e.text);
+    }
     bool local_root(const std::string& name) const {
         auto root = name.substr(0, name.find('.'));
         for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope) {
@@ -2304,7 +2310,7 @@ class Checker {
         const auto dot = e->text.find('.');
         if (dot == std::string::npos ||
             (e->kind == Expr::Call && e->text == "char.from_u32" && !local_root(e->text)) ||
-            retype_primitive(*e)) {
+            retype_primitive(*e) || raw_view_call(*e)) {
             return;
         }
         const auto root = e->text.substr(0, dot);
@@ -3323,6 +3329,11 @@ class Checker {
                                                                          : Type::SharedReference,
                                  Type::array(*type.element, Type::unsized));
         }
+        // H2.2c (D573): a view's data pointer (checked where the call is, raw_view callers).
+        if (receiver.slice() && (name == "as_ptr" || name == "as_mut_ptr")) {
+            return Type::compose(name == "as_ptr" ? Type::ConstPointer : Type::Pointer,
+                                 *type.element);
+        }
         return {};
     }
     // H2.2a built-in methods on `T*` / `const T*` (raw-memory.md Provenance lowering, Unsafe
@@ -3486,6 +3497,62 @@ class Checker {
         e->kind = Expr::PointerMethod;
         e->type = *method_type;
         e->type_args.reset();
+        e->is_place = false;
+    }
+    // H2.2c (D573, D574, D660): `Slice.from_raw_parts([anchor,] p, len)` /
+    // `SliceMut.from_raw_parts_mut([anchor,] p, len)`, unsafe. Rewritten to Expr::PointerMethod
+    // (text = the method name, args as written). The view borrows the anchor reference when
+    // given, else the pointer's own place (scoped like `&p`), so it never outlives either.
+    void raw_view(E& e) {
+        const bool mut = e->text == "SliceMut.from_raw_parts_mut";
+        const std::string spelled = e->text;
+        if (unsafe_depth == 0) {
+            s.fail("E0830",
+                   "'" + spelled +
+                       "' requires an `unsafe { }` block (p must be non-null, aligned and point "
+                       "to len initialized values in one allocation" +
+                       (mut ? std::string(", not aliased while the view lives") : "") + ")",
+                   e->span);
+        }
+        if (e->args.size() != 2 && e->args.size() != 3) {
+            s.fail("E0102", spelled + " takes ([anchor,] pointer, length)", e->span);
+        }
+        const bool anchored = e->args.size() == 3;
+        if (anchored) {
+            expression(e->args[0]);
+            const auto& anchor = e->args[0]->type;
+            if (mut ? anchor.form != Type::MutableReference : !anchor.reference()) {
+                s.fail("E0102",
+                       spelled + "'s anchor must be " +
+                           (mut ? "a `&mut` reference" : "a reference") +
+                           " the view borrows from (D574)",
+                       e->args[0]->span);
+            }
+        }
+        auto& pointer = e->args[anchored ? 1 : 0];
+        expression(pointer);
+        if (!pointer->type.pointer()) {
+            s.fail("E0102", spelled + " takes a raw pointer to the first element", pointer->span);
+        }
+        if (mut && pointer->type.form != Type::Pointer) {
+            s.fail("E0102", spelled + " needs a `T*`, not `const T*`", pointer->span);
+        }
+        const Type element = *pointer->type.element;
+        if (element == Type{"void"}) {
+            s.fail("E0102", spelled + " needs a sized pointee; cast `void*` with cast<u8>() first",
+                   pointer->span);
+        }
+        if (!anchored && !pointer->is_place) {
+            s.fail("E0902",
+                   "a view without an anchor borrows its pointer; bind the pointer to a local "
+                   "first or pass an anchor (D574)",
+                   pointer->span);
+        }
+        expression(e->args[anchored ? 2 : 1], Type{"usize"});
+        e->kind = Expr::PointerMethod;
+        e->text = mut ? "from_raw_parts_mut" : "from_raw_parts";
+        e->type = Type::compose(mut ? Type::MutableReference : Type::SharedReference,
+                                Type::array(element, Type::unsized));
         e->is_place = false;
     }
     // D584 / D659: whether a value of `t` owns a Linear value: a `T: Linear` parameter, or an
@@ -4483,6 +4550,10 @@ class Checker {
             if (e->kind == Expr::Call && memory_intrinsic(e)) {
                 break;
             }
+            if (raw_view_call(*e)) {
+                raw_view(e);
+                break;
+            }
             if (e->kind == Expr::Call && local_root(e->text) &&
                 e->text.find('.') != std::string::npos) {
                 auto dot = e->text.find_last_of('.');
@@ -4499,6 +4570,26 @@ class Checker {
             for (auto i = scopes.rbegin(); i != scopes.rend(); ++i) {
                 if (!instance && i->contains(e->text)) {
                     s.fail("E0102", "binding '" + e->text + "' is not callable", e->span);
+                }
+            }
+            if (instance && (e->text == "as_ptr" || e->text == "as_mut_ptr")) {
+                // H2.2c (D573): a view's data pointer, safe (no access). Slices only; an
+                // array's first element is `&raw a[0]`.
+                if (auto receiver_type = hint(e->args[0]);
+                    receiver_type && receiver_type->slice()) {
+                    const bool mut = e->text == "as_mut_ptr";
+                    if (mut && receiver_type->form != Type::MutableReference) {
+                        s.fail("E0102", "as_mut_ptr() needs a SliceMut<T>; use as_ptr()", e->span);
+                    }
+                    if (e->args.size() != 1 || e->type_args) {
+                        s.fail("E0102", e->text + "() takes no arguments", e->span);
+                    }
+                    array_base(e->args[0]);
+                    e->kind = Expr::PointerMethod;
+                    e->type = Type::compose(mut ? Type::Pointer : Type::ConstPointer,
+                                            *receiver_type->element->element);
+                    e->is_place = false;
+                    break;
                 }
             }
             if (instance && pointer_method_info(e->text)) {

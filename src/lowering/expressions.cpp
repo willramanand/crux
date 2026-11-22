@@ -677,6 +677,21 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         drop_at(*e.args[0]->type.element, referent(*e.args[0], *e.args[0]->type.element));
         return {};
     }
+    // H2.2c (D573): a view's data pointer, and a view built from (pointer, length); the
+    // anchor (D574) is evaluated for its effects only.
+    if (op == "as_ptr" || op == "as_mut_ptr") {
+        return array_storage(*e.args[0]).first.value(types);
+    }
+    if (op == "from_raw_parts" || op == "from_raw_parts_mut") {
+        const size_t first = e.args.size() == 3 ? 1 : 0;
+        if (first) {
+            expression(*e.args[0]);
+        }
+        auto data = expression(*e.args[first]);
+        auto length = expression(*e.args[first + 1]);
+        auto view = fn.insert(fn.poison(ir(e.type)), data, 0);
+        return fn.insert(view, length, 1);
+    }
     auto base = expression(*e.args[0]);
     if (op == "cast" || op == "cast_mut" || op == "cast_const") {
         return base;

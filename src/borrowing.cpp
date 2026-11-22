@@ -4185,9 +4185,28 @@ class BorrowChecker {
         }
         case Expr::Borrow: {
             Value value;
-            for (const auto& place : places(*e.args[0], state)) {
-                value.references.add(
-                    borrow(e, place, e.type.form == Type::MutableReference, state));
+            const bool mut = e.type.form == Type::MutableReference;
+            auto paths = places(*e.args[0], state);
+            if (paths.empty() && state.reachable()) {
+                // H2.2c (D662): `&*p` / `&(*p).f` (unsafe) has no loan path of its own: the
+                // reference borrows the pointer's place instead (scoped like `&p`, D660), so
+                // it never outlives the pointer and the pointer is not reassigned meanwhile.
+                const Expr* root = e.args[0].get();
+                while (root->kind == Expr::Member || root->kind == Expr::Index) {
+                    root = root->args[0].get();
+                }
+                if (root->kind == Expr::Dereference && root->args[0]->type.pointer() &&
+                    root->args[0]->is_place) {
+                    // A shared loan on the pointer, even for `&mut *p`: the pointee's
+                    // exclusivity is the unsafe block's contract, not the pointer binding's.
+                    for (const auto& place : places(*root->args[0], state)) {
+                        value.references.add(borrow(e, place, false, state));
+                    }
+                    return value;
+                }
+            }
+            for (const auto& place : paths) {
+                value.references.add(borrow(e, place, mut, state));
             }
             return value;
         }
@@ -4579,6 +4598,49 @@ class BorrowChecker {
             [[fallthrough]];
         default: {
             Value result = unknown(e.type);
+            // H2.2c (D574, D660): a raw view borrows its anchor (a reborrow of each of the
+            // anchor's loans, like a call's `from` input), else its pointer's own place (scoped
+            // like `&p`), so storing or returning it past that source is E0204.
+            if (e.kind == Expr::PointerMethod &&
+                (e.text == "from_raw_parts" || e.text == "from_raw_parts_mut")) {
+                const bool mut = e.text == "from_raw_parts_mut";
+                const bool anchored = e.args.size() == 3;
+                if (anchored) {
+                    // A `&mut` local anchor is reborrowed like a call argument, not moved.
+                    const auto& arg = *e.args[0];
+                    const bool reborrow =
+                        arg.kind == Expr::Name && arg.type.form == Type::MutableReference;
+                    const size_t start = state.held().size();
+                    auto anchor = expression(arg, state, reborrow);
+                    result.moves.insert(anchor.moves.begin(), anchor.moves.end());
+                    const LoanSet anchor_refs = anchor.references.def();
+                    for (const auto& reference : anchor_refs) {
+                        // Copy the loan before borrow() can grow and reallocate the loan table.
+                        const auto loan = loans.at(static_cast<size_t>(reference.loan));
+                        Access place{loan.path, reference.permits, loan.mut,
+                                     anchor_refs.size() == 1};
+                        add_parent(place, reference.loan);
+                        if (reborrow) {
+                            place.ignore_local = arg.symbol;
+                            place.held_limit = start;
+                        }
+                        result.references.add(borrow(e, place, mut && loan.mut, state));
+                    }
+                } else {
+                    const auto paths = places(*e.args[0], state);
+                    if (state.reachable()) {
+                        for (const auto& place : paths) {
+                            result.references.add(borrow(e, place, false, state));
+                        }
+                    }
+                }
+                // args[0] (anchor or pointer place) is done; the rest are plain values.
+                for (size_t i = 1; i < e.args.size(); ++i) {
+                    auto value = expression(*e.args[i], state);
+                    result.moves.insert(value.moves.begin(), value.moves.end());
+                }
+                return result;
+            }
             // D427 / D429: `view.bytes()` (a Cast from StringView to Slice<u8>) borrows the
             // view's bytes, keyed on the view's ORIGIN, never on its type. A text-literal
             // operand -> a shared loan on the static-text root: program lifetime, never written
