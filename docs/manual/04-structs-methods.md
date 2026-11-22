@@ -359,7 +359,9 @@ destructor). `import std::memory;` adds `memory::copy(src, dst, count)` (memmove
 `memory::with_exposed_provenance<T>(address)` (integer to pointer, for exposed allocations and
 device memory), `memory::without_provenance<T>(address)` (a sentinel pointer that never reads
 or writes) and the safe `memory::forget(move v)` (ends a value without its destructor).
-Reads and writes take scalar and pointer pointees for now.
+Reads and writes take any sized pointee: a struct, enum, array or owner is copied bitwise, so
+after `let v = p.read();` of an owner the program must end one of the two copies (`p.write`
+over it, or `memory::forget`), and `p.write(v)` never drops what it overwrites.
 
 ```crux run expect-exit=42
 module structs::raw_access;
@@ -377,6 +379,34 @@ fn main(): i32 {
         memory::copy_nonoverlapping(q.cast_const(), &raw mut ys[0], 1);
     }
     return ys[0] as i32;
+}
+```
+
+```crux run expect-exit=42
+module structs::raw_aggregate;
+
+struct Pair {
+    a: u32;
+    b: u32;
+}
+
+struct Item {
+    value: i32;
+}
+
+fn main(): i32 {
+    var pair = Pair { a: 1, b: 2 };
+    var item = new Item { value: 30 };
+    let p = &raw mut pair;
+    let q = &raw mut item;
+    var total: i32 = 0;
+    unsafe {
+        p.write(Pair { a: p.read().b, b: 10 });
+        let old = q.read();
+        q.write(new Item { value: old.value });
+    }
+    total = (pair.a + pair.b) as i32 + item.value;
+    return total;
 }
 ```
 

@@ -334,6 +334,16 @@ defined neighbour.
      pointer's place, shared even for `&mut` (pointee exclusivity is the unsafe block's contract):
      scoped like `&p`, so `return &*p` = E0204. A computed pointer (`&*p.add(1)`) stays E0902.
      Unbounded-lifetime references (Rust `&*p` -> `'a`) are not offered; use an anchored view.
+663. D663 (H2.2b slice 2) `p.read*` / `p.write*` take every sized pointee: structs, enums, arrays,
+     generic instances and owners (replaces D658's E0901). Read = bitwise copy out (the pointee keeps
+     its bytes: a second owner, A15 UB-doc); write = store without dropping the old value (A16) and the
+     written value is consumed (owners need `move`, E0205). An aggregate write is built in scratch
+     first, so `p.write(S{a: p.read().b, ..})` reads the old bytes. Unaligned / volatile aggregates =
+     one aggregate `load` / `store` with `align 1` / `volatile` (LLVM splits; no per-field sequence).
+664. D664 A15 / A17 run in `sanitize-address` (Windows + Linux): A15 = `attempting double-free`;
+     A17 = returned local read later, `stack-use-after-return` with
+     `ASAN_OPTIONS=detect_stack_use_after_return=1`. The block-scope A17 form is not caught (Crux
+     emits no lifetime markers) -> debt.
 
 ## Implementation notes
 ### H2.1a (branch `h2-1a-ptr`, D588-D592)
@@ -471,3 +481,23 @@ defined neighbour.
   Manual ch. 4: run fence `structs::raw_view`, E0204 fence `structs::raw_view_escape`.
 - Left (debt rows `H2.2c`): P0008 runtime checks (null / misaligned / huge len, H2.4b), tree-sitter /
   fmt-cx for `&raw (`, LSP hover for the view makers + `as_ptr`.
+
+### H2.2b slice 2 (branch `h2-2b2-agg`, D663-D664)
+- First commit (H2.2c review nits): `test_raw_memory_forget_linear` functions use `U` / `V` (wrappers
+  `T`, `O<V>`) + two-param cases, so a hit proves field substitution. The anchorless view operand
+  nit was no bug: `places()` evaluates index operands and `borrow()` of a moved place = E0201;
+  adding `expression()` would evaluate `ps[idx(move h)]` twice (false E0201). Two guard tests.
+- Checker `pointer_method`: the D658 E0901 pointee filter is gone (D663).
+- Lowering: memory-typed reads in `construct` (`Expr::PointerMethod`: `read` = `copy` from
+  `Addr::assume(p)`, unaligned / volatile = aggregate `load_access` + store); writes in
+  `pointer_method`: memory values `into` scratch, then `copy` (plain) or aggregate `store_access`;
+  every write `consume`s its value. `memory::forget` moved before the receiver `expression()`
+  (a struct operand was lowered as SSA: internal error) and builds memory values in scratch.
+- Tests `test_raw_memory_aggregates`: struct / array / enum / `G<u32>` via generic `rd<T>` /
+  `wr<T>` / owner read + write, self-referencing write, volatile + unaligned struct, O0 + O2;
+  `--trace-resources` A16 (write over live D: one drop), owner read + write (each freed once),
+  `drop_in_place` on `H{a, b: own Item}` (glue order 2, 1) + `forget(move h)`, D drop once;
+  `std::memory::forget` full path; owner write without `move` E0205. Old compiler: E0901.
+  `sanitize-address`: A15 + A17 (D664). Manual ch. 4: run fence `structs::raw_aggregate`.
+- Left (debt): A17 block-scope form (no lifetime markers), volatile aggregate per-field
+  sequences, `import std::memory::forget;` item import (E0110).
