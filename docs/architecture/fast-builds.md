@@ -247,6 +247,9 @@ Borrow-checker scaling after the removals (Release unless noted, Win):
 - Open (pre-existing, not caps): n simultaneously live borrows quadratic (4000 = 1.45 s); sequential loops
   quadratic via `State` copy / unite / close O(locals) per loop (4000 = 15 s; base 1000 = 1.1 s); `nloops2` (loops
   nested with locals per level) ~d^4 (64 levels 48 s Debug). Fix = persistent / shared borrow state -> roadmap.
+  Done R4a+ (`borrow-sparse.md`, 2026-11-21): the sparse engine makes every D106 shape linear in units (sequential
+  loops, nloops2 / nloops3, chain n log n pools); only live borrowers (n^2 by definition) and defers x joins stay
+  superlinear, bounded by the S2 budget (D445 k = 32, D449 8e6 ceiling).
 - Loop-round cap: `loop-rounds` ctest (label `slow`, beside `conformance`): a 260-link loan chain needs 261+
   rounds (accepted; writing `y` after it -> E0902 only once the loan reached the end). ~cubic, 55 s per compile
   Debug. `test_nested_loop_verdicts`: 9 loops (3 accept, 6 reject) keep their verdict nested 1 and 3 deep.
