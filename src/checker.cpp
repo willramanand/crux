@@ -8710,6 +8710,11 @@ class Phases {
                 auto& instance_arguments = resolved.instance_arguments;
                 const bool local_argument = resolved.local_argument;
                 const auto& target = *impl.resolved_target;
+                // A statement reads in its own spelling (`u32 impl Hash`, D715); the legacy
+                // block keeps `impl I for T` until A5 removes it.
+                const std::string what = impl.statement
+                                             ? display_type(target) + " impl " + path
+                                             : "impl " + path + " for " + display_type(target);
                 auto structure = program.structures->find(target.name);
                 auto enumeration = program.enumerations->find(target.name);
                 const bool primitive = structure == program.structures->end() &&
@@ -8736,9 +8741,6 @@ class Phases {
                 // Spec 11 coherence, one rule (D700): the module defines T, I or a type in
                 // I's arguments (`f32 impl Mul<Vec3>;` lives in Vec3's module).
                 if (foreign && home != &module && !local_argument) {
-                    const std::string what = impl.statement
-                                                 ? path + " for " + display_type(target)
-                                                 : "impl " + path + " for " + display_type(target);
                     source.fail("E0415",
                                 (impl.statement ? "conformance " : "") + what +
                                     " must be in the module defining one of its parts: "
@@ -8815,9 +8817,7 @@ class Phases {
                 }
                 for (const auto& r : interface->types) {
                     if (!c.types.contains(r.name) && !impl.unnamed_failure) {
-                        source.fail("E0412",
-                                    "impl " + path + " for " + display_type(target) +
-                                        " is missing associated type '" + r.name + "'",
+                        source.fail("E0412", what + " is missing associated type '" + r.name + "'",
                                     impl.span);
                     }
                 }
@@ -8870,9 +8870,7 @@ class Phases {
                 }
                 for (const auto& r : interface->requirements) {
                     if (!implemented.contains(r.name) && !impl.unnamed_failure) {
-                        source.fail("E0412",
-                                    "impl " + path + " for " + display_type(target) +
-                                        " is missing method '" + r.name + "'",
+                        source.fail("E0412", what + " is missing method '" + r.name + "'",
                                     impl.span);
                     }
                 }

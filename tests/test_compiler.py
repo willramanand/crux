@@ -5002,7 +5002,7 @@ fn main():i32{
             "own module": (own, "E0415", "list it on the declaration"),
             "twice": (twice, "E0418", "already"),
             "statement + impl": (with_impl, "E0418", "already"),
-            "missing": (missing, "E0412", "missing method 'area'"),
+            "missing": (missing, "E0412", "u32 impl Shape is missing method 'area'"),  # D715 wording
             "private": (private, "E0417", "must be 'pub'"),
             "unimported": (unimported, "E0102", "import shapes"),
             "no statement names it": (no_statement, "E0413", "not a requirement"),
