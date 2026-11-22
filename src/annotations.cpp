@@ -12,7 +12,7 @@ constexpr std::array<std::string_view, 4> gpu_rules = {"std140", "std430", "scal
 constexpr unsigned record = Struct | CStruct | CUnion;
 // Attachment table (layout-control.md, D-C52 [L]).
 // Layout rows not effective yet (D695) on a target are refused (E0901): align is effective on
-// struct since H3.1b (field H3.1b2, static H4.3, D696), packed H3.2, bits H3.3a, gpu / vec /
+// struct since H3.1b, field since H3.1b2 (static H4.3, D696), packed H3.2, bits H3.3a, gpu / vec /
 // cb_element H3.4.
 constexpr std::array<Entry, 9> table = {{
     {"target",
@@ -45,7 +45,7 @@ constexpr std::array<Entry, 9> table = {{
      Argument::PowerOfTwo,
      {},
      "struct, c struct, c union, their fields, static",
-     Struct,
+     Struct | Field,
      "H3.1b2"},
     {"layout",
      "packed",

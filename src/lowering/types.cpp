@@ -84,8 +84,20 @@ std::optional<IrType> named_body(IrTypes& types, const Program& program, std::st
     if (program.structures) {
         if (auto found = program.structures->find(key); found != program.structures->end()) {
             std::vector<IrType> fields;
-            if (!fields_of(found->second->fields, fields)) {
-                return std::nullopt;
+            fields.reserve(found->second->fields.size());
+            for (const auto& member : found->second->fields) {
+                auto value = field(member.type);
+                if (!value) {
+                    return std::nullopt;
+                }
+                // H3.1b2: a field `@layout::align(N)` above its natural alignment puts a
+                // zero-byte marker right before it, so LLVM places it at the next multiple of
+                // N; IrTypes::physical maps field numbers past the markers (D698).
+                const auto field_raise = layout::record_alignment(member.annotations);
+                if (field_raise > types.alignment(*value)) {
+                    fields.push_back(types.align_marker(field_raise));
+                }
+                fields.push_back(*value);
             }
             // H3.1b: an alignment above the natural one ends the body with a zero-byte marker
             // (src/layout.hpp); at or below it (L2) the body is today's, no IR change.
@@ -100,8 +112,9 @@ std::optional<IrType> named_body(IrTypes& types, const Program& program, std::st
 }
 uint64_t field_offset(IrTypes& types, IrType shape, const std::vector<size_t>& indices) {
     uint64_t offset = 0;
-    for (const size_t index : indices) {
+    for (const size_t logical : indices) {
         const auto* body = types.fields(shape);
+        const size_t index = body ? types.physical(shape, logical) : logical;
         if (!body || index >= body->size()) {
             throw std::logic_error("internal error: IR type mismatch: no field " +
                                    std::to_string(index) + " in " + shape.text());

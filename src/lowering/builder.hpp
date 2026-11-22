@@ -71,6 +71,8 @@ struct IrTypeNode {
     std::vector<IrType> fields;
     bool named = false, has_body = false;
     std::string spelling;
+    // Struct: some member before the last is an alignment marker (IrTypes::physical remaps).
+    bool field_markers = false;
 };
 
 // A scalar inside a struct and the field indices that reach it.
@@ -127,6 +129,11 @@ class IrTypes {
     void set_body(IrType named, const std::vector<IrType>& fields);
     // The fields of a literal struct or of a named struct with a body; nullptr otherwise.
     const std::vector<IrType>* fields(IrType type) const;
+    // H3.1b2 (D698): the member index of source field `logical` of struct `type`, past the
+    // zero-byte field-alignment markers named_body puts before over-aligned fields (identity
+    // when there are none). Leaf paths (leaves()) are already member indices.
+    size_t physical(IrType type, size_t logical) const;
+    static bool is_align_marker(IrType type);
     // LLVM's alloc size and ABI alignment of `type` in bytes under every datalayout of
     // target.cpp (all share it: ptr / i64 / double 8, i128 16, natural C struct layout).
     uint64_t alloc_size(IrType type) const;

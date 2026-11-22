@@ -26,4 +26,9 @@ StorageLayout aligned(StorageLayout natural, std::uint64_t alignment) {
     return natural;
 }
 
+StorageLayout field_aligned(StorageLayout natural, std::uint64_t alignment) {
+    natural.align = std::max(natural.align, alignment);
+    return natural;
+}
+
 } // namespace crux::layout

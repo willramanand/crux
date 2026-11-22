@@ -1519,7 +1519,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
                     auto resolved = resolve_type(program, *structure->generic_unit,
                                                  structure->written_fields.at(i), field.span);
                     instance.fields.push_back({field.name, std::move(resolved), field.span,
-                                               field.public_symbol, field.doc});
+                                               field.public_symbol, field.doc, field.annotations});
                 }
             },
             [&] {
@@ -2184,7 +2184,9 @@ Measured measure_layout(Program& program, std::set<std::string>& active, const T
         for (const auto& field : fields) {
             auto [inner, field_depth] =
                 check(measure_layout(program, active, field.type, source, span));
-            append_field(out, inner);
+            // H3.1b2: a field `@layout::align(N)` raises the field's alignment, not its size.
+            append_field(out,
+                         layout::field_aligned(inner, layout::record_alignment(field.annotations)));
             depth = std::max(depth, field_depth + 1);
             check({out, depth});
         }

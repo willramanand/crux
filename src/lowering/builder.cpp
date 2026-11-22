@@ -237,6 +237,17 @@ IrType IrTypes::integer(unsigned bits) {
     }
     return type;
 }
+namespace {
+// H3.1b2: a field-alignment marker before the last member (a trailing one moves no field).
+bool field_markers(const std::vector<IrType>& fields) {
+    for (size_t i = 0; i + 1 < fields.size(); ++i) {
+        if (IrTypes::is_align_marker(fields[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
 IrType IrTypes::literal(const std::vector<IrType>& fields, bool spaced) {
     auto spelling = fields.empty() ? std::string("{}")
                     : spaced       ? "{ " + join(fields) + " }"
@@ -245,7 +256,15 @@ IrType IrTypes::literal(const std::vector<IrType>& fields, bool spaced) {
     if (found != nodes.end()) {
         return IrType(found->second.get());
     }
-    return intern({IrTypeNode::Struct, 0, 0, {}, fields, false, false, std::move(spelling)});
+    return intern({IrTypeNode::Struct,
+                   0,
+                   0,
+                   {},
+                   fields,
+                   false,
+                   false,
+                   std::move(spelling),
+                   field_markers(fields)});
 }
 IrType IrTypes::array(uint64_t length, IrType element) {
     auto spelling = "[" + std::to_string(length) + " x " + element.text() + "]";
@@ -316,12 +335,32 @@ void IrTypes::set_body(IrType named_type, const std::vector<IrType>& fields) {
     }
     node.fields = fields;
     node.has_body = true;
+    node.field_markers = field_markers(fields);
 }
 const std::vector<IrType>* IrTypes::fields(IrType type) const {
     if (type->kind != IrTypeNode::Struct || (type->named && !type->has_body)) {
         return nullptr;
     }
     return &type->fields;
+}
+bool IrTypes::is_align_marker(IrType type) {
+    return type->kind == IrTypeNode::Array && type->length == 0 &&
+           type->element->kind == IrTypeNode::Vector;
+}
+size_t IrTypes::physical(IrType type, size_t logical) const {
+    if (!type->field_markers) {
+        return logical;
+    }
+    size_t seen = 0;
+    for (size_t i = 0; i < type->fields.size(); ++i) {
+        if (is_align_marker(type->fields[i])) {
+            continue;
+        }
+        if (seen++ == logical) {
+            return i;
+        }
+    }
+    return type->fields.size(); // out of range: the caller reports the mismatch
 }
 uint64_t IrTypes::alignment(IrType type) const {
     switch (type->kind) {
@@ -724,11 +763,12 @@ std::string field_count(size_t index) {
     return "a struct with at least " + std::to_string(index + 1) + " fields";
 }
 } // namespace
-Addr FunctionBuilder::field(const Addr& base, size_t index, std::optional<size_t> inner) {
+Addr FunctionBuilder::field(const Addr& base, size_t logical, std::optional<size_t> inner) {
     const auto* outer = types.fields(base.pointee);
     if (!outer) {
         mismatch("field", "a struct with a body", base.pointee);
     }
+    const size_t index = types.physical(base.pointee, logical);
     if (index >= outer->size()) {
         mismatch("field " + std::to_string(index), field_count(index), base.pointee);
     }

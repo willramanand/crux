@@ -19,5 +19,8 @@ namespace crux::layout {
 std::uint64_t record_alignment(const std::vector<BuiltinAnnotation>& annotations);
 // `natural` raised to `alignment` (0 = none): align = max, size rounded up to the new align.
 StorageLayout aligned(StorageLayout natural, std::uint64_t alignment);
+// H3.1b2: a field's `@layout::align(N)` (`record_alignment` of the field's directives) like C
+// `_Alignas` on a member: align = max, size unchanged (the next field follows the value).
+StorageLayout field_aligned(StorageLayout natural, std::uint64_t alignment);
 
 } // namespace crux::layout

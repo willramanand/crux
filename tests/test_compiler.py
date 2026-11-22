@@ -7481,6 +7481,14 @@ fn main():i32{
         ("Ag", "struct Ag"),
         ("Ap<u8>", "struct Ap8"),
         ("Ab?", "struct Aq"),
+        # H3.1b2: field @layout::align = C _Alignas on the member (L2 field no-op, nested,
+        # generic instance, struct + field together).
+        ("Fa", "struct Fa"),
+        ("Fl", "struct Fl"),
+        ("Fn", "struct Fn"),
+        ("Fg<u16>", "struct Fg16"),
+        ("Fs", "struct Fs"),
+        ("Fa[2]", "struct Fa[2]"),
     ]
     # D669: offset_of twins (Crux type, path, C type, C member designator).
     OFFSET_TWINS = [
@@ -7495,6 +7503,14 @@ fn main():i32{
         ("Aw", ".b", "struct Aw", "b"),
         ("Ao", ".b", "struct Ao", "b"),
         ("Ao", ".d", "struct Ao", "d"),
+        ("Fa", ".b", "struct Fa", "b"),
+        ("Fa", ".c", "struct Fa", "c"),
+        ("Fl", ".b", "struct Fl", "b"),
+        ("Fn", ".f.c", "struct Fn", "f.c"),
+        ("Fn", ".y", "struct Fn", "y"),
+        ("Fg<u16>", ".v", "struct Fg16", "v"),
+        ("Fg<u16>", ".w", "struct Fg16", "w"),
+        ("Fs", ".b", "struct Fs", "b"),
     ]
     LAYOUT_C = ("struct S{unsigned char a;unsigned long long b;unsigned short c;};"
                 "struct N{unsigned char x;struct S s;unsigned y[3];};"
@@ -7509,12 +7525,22 @@ fn main():i32{
                 "struct Ao{unsigned char c;struct Ab b;unsigned char d;};"
                 "struct Ag{_Alignas(64) int v;};"
                 "struct Ap8{_Alignas(32) unsigned char v;};"
-                "struct Aq{_Bool p;struct Ab v;};")
+                "struct Aq{_Bool p;struct Ab v;};"
+                "struct Fa{unsigned char a;_Alignas(16) unsigned char b;unsigned char c;};"
+                "struct Fl{unsigned char a;unsigned long long b;};"
+                "struct Fn{unsigned char x;struct Fa f;_Alignas(32) unsigned short y;};"
+                "struct Fg16{unsigned char a;_Alignas(8) unsigned short v;unsigned char w;};"
+                "struct Fs{_Alignas(64) unsigned char a;unsigned char b;};")
     LAYOUT_CRUX = ("module main; import std::memory; struct S{a:u8;b:u64;c:u16;}"
                    "struct N{x:u8;s:S;y:u32[3];} struct P<T>{x:u8;v:T;}"
                    "@layout::align(16) struct Ab{x:u8;} @layout::align(1) struct Aw{a:u8;b:u64;}"
                    "struct Ao{c:u8;b:Ab;d:u8;} @layout::align(64) struct Ag{v:i32;}"
                    "@layout::align(32) struct Ap<T>{v:T;}"
+                   "struct Fa{a:u8; @layout::align(16) b:u8; c:u8;}"
+                   "struct Fl{a:u8; @layout::align(2) b:u64;}"
+                   "struct Fn{x:u8; f:Fa; @layout::align(32) y:u16;}"
+                   "struct Fg<T>{a:u8; @layout::align(8) v:T; w:u8;}"
+                   "@layout::align(64) struct Fs{ @layout::align(32) a:u8; b:u8;}"
                    "enum E{one{a:u8},two{b:u32,c:u8}}"
                    "fn sz<T>():usize{return memory::size_of<T>();}"
                    "fn al<T>():usize{return memory::align_of<T>();}"
@@ -10151,9 +10177,8 @@ fn main():i32{
         # H3.1a: every non-target directive goes through src/annotations.cpp. Before it all of
         # these were E0901 (only @target parsed). D695: a valid layout directive whose engine has
         # not landed is refused (E0901 naming the step), never accepted with no effect.
-        # H3.1b: align is effective on struct; field (H3.1b2) and static (H4.3) stay refused.
-        not_yet=[('struct S{ @layout::align(8) x:i32; }','align','H3.1b2'),
-                 ('@layout::align(8) let X: i32 = 1;','align','H4.3'),
+        # H3.1b: align is effective on struct, H3.1b2 on fields; static (H4.3) stays refused.
+        not_yet=[('@layout::align(8) let X: i32 = 1;','align','H4.3'),
                  ('@layout::packed struct S{x:i32;}','packed','H3.2'),
                  ('@layout::packed(2) struct S{x:i32;}','packed','H3.2'),
                  ('struct S{ @layout::bits(3) y:u8; }','bits','H3.3a')]
@@ -10166,6 +10191,9 @@ fn main():i32{
         # H3.1a refused this (E0901); H3.1b lays S out at align 16 (the twins pin the bytes).
         self.accept('module lay; import std::memory; @layout::align(16) struct S{x:i32;}'
                     ' static_assert(memory::align_of<S>() == 16, "raised"); fn main(){}')
+        # H3.1b2: H3.1b refused a field's align (E0901 "(H3.1b2)"); now it places the field.
+        self.accept('module lay; import std::memory; struct S{a:u8; @layout::align(8) x:u8;}'
+                    ' static_assert(memory::offset_of<S>(.x) == 8, "placed"); fn main(){}')
         # gpu / vec / cb_element have no attachable decl yet (c struct, H3.1b) -> E0801 rows below.
         # Target directives stay effective next to the registry.
         self.accept('module lay; @target::os("windows") struct T{a:u8;} fn main():i32{ return 0; }')
@@ -10249,6 +10277,31 @@ fn main():i32{
         data=self.reject('module main; @layout::align(32) struct A{v:i32;} fn main(){ let a=new A{v:1}; }','E0843')
         self.assertIn("type alignment 32 exceeds the allocator's 16",data['diagnostics'][0]['message'],data)
         self.accept('module main; @layout::align(16) struct A{v:i32;} fn main(){ let a=new A{v:1}; }')
+        # H3.1b2 (D698): a field's align puts a zero-byte marker before it; reads, writes,
+        # literals, by-value calls, arrays, nested and generic records use source field numbers.
+        # Old compilers: E0901 "(H3.1b2)".
+        program=('module main; struct Fa{a:u8; @layout::align(16) b:u8; c:u8;}'
+                 'struct Fn{x:u8; f:Fa; @layout::align(32) y:u16;}'
+                 'struct Fg<T>{a:u8; @layout::align(8) v:T; w:u8;}'
+                 'fn pass(v:Fa):Fa{ return Fa{a:v.c,b:v.a,c:v.b}; }'
+                 'fn main():i32{ var n=Fn{x:1,f:Fa{a:2,b:3,c:4},y:5};'
+                 ' n.f.b=n.f.b+10; n.y=n.y+(n.x as u16);'
+                 ' let p=pass(n.f); if(p.a!=4||p.b!=2||p.c!=13){return 1;}'
+                 ' if(n.y!=6||n.f.c!=4){return 2;}'
+                 ' var arr:Fa[2]=[p,n.f]; arr[1].c=9; if(arr[0].c!=13||arr[1].c!=9||arr[1].b!=13){return 3;}'
+                 ' let g=Fg<u16>{a:7,v:300,w:8}; if(g.a!=7||g.v!=300||g.w!=8){return 4;}'
+                 ' let at=&raw n; let y=&raw n.y; if(y.addr()-at.addr()!=64){return 5;}'
+                 ' return 42; }')
+        for mode in ('debug','release'):
+            with self.subTest(mode=mode, case='field'):
+                self.native(program,42,mode=mode)
+        source=self.fixture(program)
+        cache=source.parent/'cache'
+        output=source.parent/('fa.exe' if os.name=='nt' else 'fa')
+        data=self.envelope(self.invoke('build',source,'-o',output,'--cache-root',cache,'--format','json','--emit-llvm'))
+        self.assertEqual(data['status'],'success',data)
+        ir=''.join(path.read_text() for path in (cache/'cache').glob('*/ir/*.ll'))
+        self.assertIn('%crux_user_main.Fa = type {i8, [0 x <16 x i8>], i8, i8}',ir)
 
     def test_layout_align_interface_cache(self):
         # L30 (D693): a pub struct's `@layout::align` is in the module interface, so editing it
@@ -10273,6 +10326,13 @@ fn main():i32{
         self.assertEqual(build(32),(True,original))
         dependency.write_text(dependency.read_text().replace('align(16)','align(32)'))
         hit,raised=build(64); self.assertFalse(hit); self.assertNotEqual(raised,original)
+        # L30 private field (H3.1b2): `w` is private, but its align sizes the pub Value, so the
+        # edit is an interface change too (old: field align refused, E0901 "(H3.1b2)").
+        dependency.write_text('module data; pub struct Value{pub v:u8; @layout::align(8) w:u8;}')
+        hit,private=build(24); self.assertFalse(hit); self.assertNotEqual(private,raised)
+        self.assertEqual(build(24),(True,private))
+        dependency.write_text(dependency.read_text().replace('align(8)','align(32)'))
+        hit,widened=build(96); self.assertFalse(hit); self.assertNotEqual(widened,private)
 
     def test_target_overlapping_definitions_have_no_precedence(self):
         for first,second,target in [('family("posix")','os("linux")','linux-x64'),

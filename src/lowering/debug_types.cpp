@@ -1,5 +1,6 @@
 // H1.2 (debug-sanitizers.md step 2): Crux types -> DebugType descriptions, and the variable
 // records for parameters + locals. Only reached at debug = full.
+#include "../layout.hpp" // src/layout.hpp (H3.1b engine), not lowering/layout.hpp
 #include "lowering/backend.hpp"
 
 #include <memory>
@@ -82,7 +83,9 @@ std::shared_ptr<const DebugType> Backend::debug_type(const Type& type) {
     const auto record = [&](DebugType& into, const std::vector<Field>& fields) {
         uint64_t offset = 0, align = 1;
         for (size_t i = 0; i < fields.size(); ++i) {
-            const auto field_layout = storage_layout(program, fields[i].type);
+            const auto field_layout =
+                layout::field_aligned(storage_layout(program, fields[i].type),
+                                      layout::record_alignment(fields[i].annotations));
             offset = align_up(offset, field_layout.align);
             align = std::max<uint64_t>(align, field_layout.align);
             auto name = fields[i].name.empty() ? "_" + std::to_string(i) : fields[i].name;
