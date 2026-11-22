@@ -878,6 +878,9 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       structs, `wraps` vs manual enum, `errdefer` vs `defer`, ownership kinds `own` / `&` / `ref struct` / `linear` /
       `Store` / `Shared` / `InteriorMut` / raw) -> doc `docs/architecture/simplicity-review.md` with interaction
       table + cuts / merges; spec rule 11 re-applied to the set, not each feature alone. [L] cuts -> user review
+      [x] review doc (D-C200-D-C225; ~149 concepts vs Rust ~112 / C ~37; MainThread<T> re-entry soundness hole D-C214).
+      Steps SR1-SR8 in the doc `## 9. Steps` -> lane C after GE.1b, before R4b b2 (SR5 sets `wraps` / errdefer rules
+      b2-b3 build on). [L] D-C200 cut L6, D-C201 written views only, D-C217 part 2 `@codegen::inline` -> user review
 - [ ] Rhift need L-3: test skip with reason (`std::test::skip(reason)`, reported as skipped, skip != pass) (rhift-design.md §7)
 - [ ] Rhift need L-6: native flag sets (`Flags<E>` over a fieldless enum with `BitOr`) (rhift-design.md §7)
 - [ ] Rhift need L-7: `const fn` v1 (struct literals, calls, `offset_of` / `size_of`) + `reflect` descriptors v1 (rhift-design.md §7)
