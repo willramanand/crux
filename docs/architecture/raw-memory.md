@@ -319,6 +319,21 @@ defined neighbour.
      `forget(move v)` (E0205 like any call). `p.write*` / `set_bytes` on `const T*` = E0102 "cast_mut()".
 658. D658 H2.2b slice 1 reads / writes scalar, pointer, bool and char pointees only; aggregates and owners
      = E0901 until the aggregate slice (volatile Plain aggregates as access sequences, spec rule 6).
+659. D659 Safe `memory::forget` refuses any value whose type holds a `T: Linear` parameter: the type
+     itself, array / optional / result / `own` parts, struct instance fields, enum instance payloads
+     (recursive instances visited once). Pointers and references never own their referent
+     (`forget(p: T*)`, `P<T>{p: T*}` accepted). E0102 as before.
+660. D660 [L] Anchorless raw view scope (D574 "enclosing block"): the view borrows the pointer
+     operand's own place (a shared loan on `p`, like `view.bytes()` D429), so it lives at most as long
+     as the pointer variable (returning it, or storing it past `p`'s scope = E0204) and `p` cannot be
+     reassigned while it lives. A computed pointer operand (`p.add(1)`) without an anchor = E0902
+     "bind the pointer first". Looser than "enclosing block" when `p` lives in an outer block.
+661. D661 [L] `&raw (` always starts a raw address (`&raw (*p).f`, `&raw (a.b)`); borrowing the result
+     of a call to a fn named `raw` is spelled `&(raw(..))`. `&raw mut (` already parsed.
+662. D662 [L] `&*p` / `&mut *p` / `&(*p).f` (unsafe, raw `p`) make a safe reference that borrows the
+     pointer's place, shared even for `&mut` (pointee exclusivity is the unsafe block's contract):
+     scoped like `&p`, so `return &*p` = E0204. A computed pointer (`&*p.add(1)`) stays E0902.
+     Unbounded-lifetime references (Rust `&*p` -> `'a`) are not offered; use an anchored view.
 
 ## Implementation notes
 ### H2.1a (branch `h2-1a-ptr`, D588-D592)
@@ -431,3 +446,28 @@ defined neighbour.
 - Left (debt rows `H2.2b`): aggregate / owner reads + writes (A16 destructor count), A15 / A17 ASan,
   void-instance E0102 for access ops, `&*p` / `&raw (*p).f`. Spec 15 UART example (`with_exposed_provenance<u32>`
   + `write_volatile(byte)`, u8 widens) checks clean.
+
+### H2.2c (branch `h2-2c-views`, D659-D662)
+- First commit (H2.2b review SHOULD, soundness): checker `holds_linear` walks the forget argument's
+  type (D659); tests `test_raw_memory_forget_linear` (W<T>, W<W<T>>, struct holding W<T>, enum
+  payload, T? refused; T*, P<T>{p: T*}, unbounded W<T> accepted), failing on the old compiler.
+  Same commit: void* access wording, G8 `result` shadow renamed, expression switch lists
+  `PointerMethod` with the checked-twice kinds (throws, never default-swallowed).
+- Checker `raw_view_call` / `raw_view`: `Slice.from_raw_parts` / `SliceMut.from_raw_parts_mut`
+  (2 or 3 args) -> Expr::PointerMethod text `from_raw_parts[_mut]`, type `&T[]` / `&mut T[]`;
+  `s.as_ptr()` / `as_mut_ptr()` on slices (array_method hint + MethodCall rewrite, receiver via
+  `array_base`) -> PointerMethod. Explicit `Slice<T>.from_raw_parts` waits on lane A c5 slice 2
+  (args on the type); `T` comes from the pointer.
+- Borrow engine default case: anchored = reborrow of each anchor loan (a `&mut` Name anchor is
+  inspected, not moved; `ignore_local` + `held_limit` like call args); anchorless = shared loan on
+  the pointer's place (D660). Borrow case: an empty place under `Member` / `Index` chains rooted at
+  `*p` borrows `p`'s place (D662).
+- Lowering `pointer_method`: views = poison + 2 `insertvalue`; `as_ptr` = `array_storage().first`.
+- Parser `raw_address_follows` accepts `(` (D661).
+- Tests: `test_raw_views` (round trip, anchored method `from self`, O0 + O2; E0830 x2, E0102 x3,
+  E0902, E0204 x3), `test_raw_view_pnext_chain` (Rhift H2-1: safe `&raw mut` links + `void*?`
+  fields, only the consumer call unsafe, O0 + O2; plain structs, `c struct` is still E0901),
+  `test_raw_pointer_reborrow` (`&*p`, `&mut *p`, `&raw (*p).y` run O0 + O2; `return &*p` E0204).
+  Manual ch. 4: run fence `structs::raw_view`, E0204 fence `structs::raw_view_escape`.
+- Left (debt rows `H2.2c`): P0008 runtime checks (null / misaligned / huge len, H2.4b), tree-sitter /
+  fmt-cx for `&raw (`, LSP hover for the view makers + `as_ptr`.

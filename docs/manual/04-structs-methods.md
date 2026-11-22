@@ -391,4 +391,52 @@ fn main() {
 }
 ```
 
+A view over raw memory: `Slice.from_raw_parts(p, len)` / `SliceMut.from_raw_parts_mut(p, len)`
+are unsafe (p non-null, aligned, `len` initialized values in one allocation, no other access while
+a `SliceMut` lives). Without an anchor the view borrows the pointer variable, so it cannot be
+returned or outlive it; `from_raw_parts(anchor, p, len)` borrows `anchor` instead, which lets a
+method return the view `from self`. `s.as_ptr()` / `s.as_mut_ptr()` give the data pointer back
+(safe). `&*p` and `&raw (*p).f` work in `unsafe` too; the reference borrows the pointer variable.
+
+```crux run expect-exit=42
+module structs::raw_view;
+
+struct Buf {
+    data: u32[4];
+}
+
+fn Buf.view(self: &mut Buf): SliceMut<u32> from self {
+    let p = &raw mut self.data[0];
+    unsafe {
+        return SliceMut.from_raw_parts_mut(self, p, 4);
+    }
+}
+
+fn main(): i32 {
+    var b = Buf { data: [1, 2, 3, 4] };
+    let v = b.view();
+    v[3] = 36;
+    var total: u32 = 0;
+    unsafe {
+        let p = v.as_ptr();
+        let s = Slice.from_raw_parts(p, 4);
+        total = s[0] + s[1] + s[2] + s[3];
+    }
+    return total as i32;
+}
+```
+
+```crux expect-error=E0204
+module structs::raw_view_escape;
+
+fn first(p: const u32*): Slice<u32> {
+    unsafe {
+        return Slice.from_raw_parts(p, 1);
+    }
+}
+
+fn main() {
+}
+```
+
 Not yet: aggregate reads and writes, and the manual's own unsafe chapter (ROADMAP H2).

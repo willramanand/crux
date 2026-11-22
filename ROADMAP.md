@@ -656,7 +656,7 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       unsafe (done `h2-1c-deref`, D597), d `never` (done `h2-1d-never`, D598-D599). Check: rejection test per op outside `unsafe`; never-reachability tests
 - [ ] H2.2 [O] Pointer methods (add / offset / wrapping / diff / addr / with_addr / expose, read / write, unaligned,
       volatile, copy, set_bytes, drop_in_place) + raw views (D573-D574). Slices: a arithmetic + provenance ([x] slice 1 `h2-2a-arith` pointer methods, D653-D654; [x] slice 2 `memory::with_exposed_provenance` / `without_provenance` `h2-2b-access`), b access ([x] slice 1 `h2-2b-access` scalar read / write / unaligned / volatile, drop_in_place, forget, copy family, D655-D658; [ ] slice 2 aggregate / owner access + A15-A17 ASan),
-      c `from_raw_parts` + pNext fake. Check: IR shape (`inbounds` only on add / sub / offset, `volatile`,
+      c `from_raw_parts` + pNext fake ([x] `h2-2c-views` views + `as_ptr` + anchors + `&*p` / `&raw (*p).f` + pNext fake + forget Linear fix, D659-D662). Check: IR shape (`inbounds` only on add / sub / offset, `volatile`,
       `align 1`); O0 + O2 vs C twin; objdump: volatile accesses not merged
 - [ ] H2.3 [O] `size_of` / `align_of` / `offset_of`, `static_assert` (E0835), `Plain` (+ `T: Plain` bound D575),
       `bitcast` / `transmute` / `bytes_of` / `zeroed` / `read_from`, `Uninit<T>`. Slices: a layout queries, b Plain +
