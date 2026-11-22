@@ -238,6 +238,14 @@ E0111, private methods via D569).
   instance-only conformance = specialization, not in Crux; conditional conformance stays D705.
   Compound targets (`u8*`) keep E0901. Spec 11 says so. Alt: accept instance statements with an
   instance-keyed conformance (needs specialization rules vs a list conformance). Next D726.
+- D726 (A7 slice 2 default, extends D720 / D721): the written-spelling match stays first; else a
+  qualified call / statement-target qualifier matches when owner and qualifier agree after
+  `spelling_key` (import alias / module path -> `module::name`, type aliases chased): so
+  `Vec3.Mul<F>.mul`, `m::Vec3.Mul<f32>.mul` and `fn u32.o::Mul<W>.mul` vs `u32 impl
+  o::Mul<Vec3>;` resolve. The call's interface is read in the caller's module, else the
+  owner's (`m::Vec3.Mul<m::Vec3>`); candidates = this module + its imports. Const value args
+  match by text only. Alt: resolve every qualifier with resolve_type (needs the statement
+  pass after signatures). Next D727.
 
 ## Implementation notes
 
@@ -555,3 +563,22 @@ E0111, private methods via D569).
 - User question: `type Holder<T>.I<A>.Name` (params written on the owner) is not accepted; the
   agreed spelling is `type Holder.I<A>.Name` with implicit params (D476), which now works for
   compound types. Add the explicit-params spelling, or keep one spelling?
+
+### A7 slice 2 (branch `is1-a7b-aliases`, based on `is1-a7-leftovers` rebased onto main)
+- First commit (is1-a7 review rows): D725 hint for a local template = list form
+  `struct Holder<T> impl Mul<f32> { .. }` (old `Holder impl I;` led to E0415), foreign keeps
+  `q::Holder impl I;`; E0415 + D725 hints print interface args (qualifier_text) and say 'type'
+  for a non-generic target. find_method foreign fallback: inner E0111 skipped (outer check uses
+  the chosen entry's home). project_associated projection (`type Holder.Item = T.Item`): not
+  writable (parser E0003), comment narrowed + pinned. test_interface_is1_a7_review_fixes; the
+  _statement_rules pin moved to the list-form hint.
+- D726 alias spellings: free `spelling_key` + `unit_of`; Checker `resolved_qualified_call`
+  (after the exact key, before the generic path); find_function matches a foreign qualified
+  member by key (`keyed`, owner prefix = text before the qualifier); desugar_statements
+  compares target / qualifier keys after the text match. interface_text unchanged ->
+  crux-deep-6 kept. test_interface_is1_qualified_alias_spellings (type alias arg, statement
+  alias arg, module path owner, import alias + type alias statement member; O0 + O2; failed
+  on old).
+- CRUX_INTERNAL_RECHECK_INSTANCES=1 on is1|interface|generic tests: 75 pass.
+- Not done: `type Holder<T>.I<A>.Name` (user question above, untouched); third-module
+  statement member from a caller without the interface (debt).
