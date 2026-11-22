@@ -193,5 +193,12 @@ CRUX_LLVM_FN(LLVMSetSection)
 CRUX_LLVM_FN(LLVMSetAlignment)
 CRUX_LLVM_FN(LLVMDeleteGlobal)
 CRUX_LLVM_FN(LLVMGetModuleContext)
+// Vendored C 6c slice 2 (D-C40): one section per function (clang -ffunction-sections), so the
+// linker's dead-section GC drops unused Crux / std functions.
+CRUX_LLVM_FN(LLVMIsDeclaration)
+CRUX_LLVM_FN(LLVMGetSection)
+CRUX_LLVM_FN(LLVMGetValueName2)
+CRUX_LLVM_FN(LLVMGetLinkage)
+CRUX_LLVM_FN(LLVMSetComdatSelectionKind)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT

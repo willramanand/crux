@@ -53,6 +53,41 @@ bool initialize_target(const LlvmApi& api, std::string_view triple) {
 // The slot joins the comdat of the entry's key (operand 2), as UseInitArray does: the sancov /
 // asan ctors sit in a same-named `comdat any` in every object, so the linker keeps one group, and
 // a slot outside it would point into a discarded section from the second object on.
+// Vendored C 6c slice 2 (D-C40): the C API target machine has no FunctionSections setter, so
+// a CGU's functions shared one `.text` and the linker kept every function of a CGU any of them
+// reached (unused std / Crux functions survived in O0 builds). Each defined function gets a
+// section of its own, as clang -ffunction-sections emits it: COFF = a `nodeduplicate` COMDAT
+// keyed by the function (IMAGE_COMDAT_SELECT_NODUPLICATES, what /Gy emits), so /OPT:REF can drop
+// it; ELF = `.text.<name>`, so --gc-sections can. Functions that already have a comdat (drop
+// helpers, sanitizer ctors) or a section keep theirs; private functions have no COFF symbol to
+// key a COMDAT and stay in `.text` (internal ones are COMDAT leaders like clang's statics).
+void function_sections(const LlvmApi& api, LLVMModuleRef module, bool coff) {
+    for (LLVMValueRef fn = api.LLVMGetFirstFunction(module); fn; fn = api.LLVMGetNextFunction(fn)) {
+        if (api.LLVMIsDeclaration(fn) || api.LLVMGetComdat(fn)) {
+            continue;
+        }
+        const char* section = api.LLVMGetSection(fn);
+        if (section && *section) {
+            continue;
+        }
+        size_t length = 0;
+        const char* name = api.LLVMGetValueName2(fn, &length);
+        if (!name || length == 0) {
+            continue;
+        }
+        const std::string spelled(name, length);
+        if (coff) {
+            if (api.LLVMGetLinkage(fn) == LLVMPrivateLinkage) {
+                continue;
+            }
+            LLVMComdatRef comdat = api.LLVMGetOrInsertComdat(module, spelled.c_str());
+            api.LLVMSetComdatSelectionKind(comdat, LLVMNoDeduplicateComdatSelectionKind);
+            api.LLVMSetComdat(fn, comdat);
+        } else {
+            api.LLVMSetSection(fn, (".text." + spelled).c_str());
+        }
+    }
+}
 void ctors_to_init_array(const LlvmApi& api, LLVMModuleRef module) {
     LLVMValueRef ctors = api.LLVMGetNamedGlobal(module, "llvm.global_ctors");
     if (!ctors) {
@@ -189,6 +224,7 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
         options.triple.find("linux") != std::string::npos) {
         ctors_to_init_array(api, module);
     }
+    function_sections(api, module, options.triple.find("windows") != std::string::npos);
     if (options.verify_after_passes) {
         char* verify_message = nullptr;
         const bool broken = api.LLVMVerifyModule(module, LLVMReturnStatusAction, &verify_message);

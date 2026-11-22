@@ -30,6 +30,11 @@ EXE = ".exe" if WINDOWS else ""
 TRIPLE = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
 # A debug (O0) hello world keeps the Crux body beside the C entry point.
 HELLO_DEBUG = {"main", "crux_fn_hello$main"}
+# Reached from main: validate + its private helpers, used_helper (not unused_helper, not the other
+# utf8 functions).
+MULTI_DEBUG = {"main", "crux_fn_multi$main", "crux_fn_multi$used_helper", "crux_fn_std.string.utf8$validate",
+               "crux_fn_std.string.utf8$step", "crux_fn_std.string.utf8$fail",
+               "crux_fn_std.string.utf8$continuation"}
 
 
 def expect(name, condition, detail=""):
@@ -41,12 +46,12 @@ def expect(name, condition, detail=""):
     return condition
 
 
-def build(cruxc, work, label, *extra):
-    """Fresh-cache cruxc build of hello.cx; returns (run, exe, link line, map text)."""
+def build(cruxc, work, label, *extra, source="hello.cx"):
+    """Fresh-cache cruxc build of `source`; returns (run, exe, link line, map text)."""
     exe = work / (label + EXE)
     line_file, map_file = work / f"{label}.link", work / f"{label}.map"
     env = dict(os.environ, CRUX_INTERNAL_LINK_LINE=str(line_file), CRUX_INTERNAL_LINK_MAP=str(map_file))
-    run = subprocess.run([str(cruxc), "build", str(work / "hello.cx"), "-o", str(exe), "--cache-root",
+    run = subprocess.run([str(cruxc), "build", str(work / source), "-o", str(exe), "--cache-root",
                           str(work / ("cache-" + label)), *extra], capture_output=True, text=True,
                          timeout=300, cwd=work, env=env)
     line = line_file.read_text(encoding="utf-8").splitlines() if line_file.is_file() else []
@@ -168,6 +173,26 @@ def main():
         check_symbols("debug (GC stays on with debug info)",
                       surviving_symbols(debug_map, crux_inputs(debug_line, work)),
                       HELLO_DEBUG - twin_symbols)
+
+    # 4. Slice 2 (D-C40): a program calling one std function (utf8::validate) and one of two own
+    # helpers keeps only the reachable set: one section per function, so the CGU's unused std /
+    # Crux functions are dropped even at O0 with debug info (O2 inlines all into `main`).
+    (work / "multi.cx").write_text(
+        "module multi;\nimport std::string::utf8;\n\n"
+        "fn used_helper(x: i32): i32 {\n    return x + 1;\n}\n\n"
+        "fn unused_helper(x: i32): i32 {\n    return x * 7;\n}\n\n"
+        "fn main(): i32 {\n    if (!utf8::validate(\"h\\u{E9}llo\".bytes())) {\n        return 100;\n    }\n"
+        "    return used_helper(41) - 42;\n}\n", encoding="utf-8")
+    for label, extra, pinned in (("multi", ["--release"], {"main"}), ("multi-debug", ["--debug=full"], MULTI_DEBUG)):
+        built, multi_exe, multi_line, text = build(cruxc, work, label, *extra, source="multi.cx")
+        if expect(f"{label}: builds", built.returncode == 0 and multi_exe.is_file(), built.stdout + built.stderr):
+            expect(f"{label}: runs", subprocess.run([str(multi_exe)]).returncode == 0)
+            # Crux functions pinned exactly; the O0 bounds checks reach the panic runtime, whose
+            # symbols (crux_panic, its printf / literals) are not Crux functions.
+            symbols = surviving_symbols(text, crux_inputs(multi_line, work))
+            print(f"     {label} symbols from Crux inputs: {sorted(symbols)}")
+            own = {s for s in symbols if s.startswith("crux_fn_") or s == "main"}
+            expect(f"{label}: Crux functions == reachable set", own == pinned, f"{sorted(own)}")
 
     # 3. Unused vendored function out, used one in (release + debug link).
     (work / "fixv.c").write_text(
