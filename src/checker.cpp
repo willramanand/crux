@@ -4645,7 +4645,14 @@ class Checker {
             return resolve_local(e->cast_type, e->span);
         }
         if (e->kind == Expr::Initializer && !e->text.empty()) {
-            return resolve_type(program, unit, Type{e->text}, e->span);
+            // A generic literal's hint carries its args (`Box<u8> { .. }` as a generic
+            // call's argument); a bare template literal has no hint of its own.
+            Module* owner = nullptr;
+            if (!e->type_args && (find_template(program, unit, e->text, &owner).first ||
+                                  find_generic_alias(program, unit, e->text, &owner))) {
+                return {};
+            }
+            return literal_type(*e, std::nullopt);
         }
         if (e->kind == Expr::Member) {
             auto base = hint(e->args[0]);

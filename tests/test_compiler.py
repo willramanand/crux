@@ -5754,6 +5754,19 @@ fn main():i32{
                     allocs = [e for e in run.stderr.splitlines() if e.startswith("crux.alloc")]
                     self.assertEqual(len(allocs), 1, run.stderr)  # the one destructor ran once
 
+    def test_generic_literal_call_argument(self):
+        # c5 slice 6 fix: a generic struct literal with args as a generic call's argument
+        # (`g(Box<u8> { .. })`) hinted its bare template -> E0102 "needs type arguments".
+        text = ("module tests::glarg;\n"
+                "struct Box<T> { item: T; } enum Opt<T> { some { v: T }, none }\n"
+                "drop fn Box(self: &mut Self) {}\n"
+                "fn f<T>(b: Box<T>): i32 { return 3; } fn g<T>(x: T): i32 { return 4; }\n"
+                "fn main(): i32 { return f(Box<u8> { item: 1 }) + g(Box<u16> { item: 2 })"
+                " + g(Box<Box<u8>> { item: Box<u8> { item: 1 } }) + g(Opt<u8>.some { v: 3 }) + 27; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(text, exit_code=42, mode=mode)
+
     def test_generic_type_bounds(self):
         # c5 slice 3 (D478): bounds on a generic struct's params: a method calls the bound's
         # method, a generic fn over `&Box<T>` dispatches through it, instances check their
