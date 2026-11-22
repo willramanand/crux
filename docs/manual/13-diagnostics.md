@@ -403,6 +403,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0834` | `offset_of` path names an unknown field or steps through a pointer, view, enum or array | [14](14-unsafe-raw-memory.md) |
 | `E0835` | `static_assert` failed or its condition is not a constant | [14](14-unsafe-raw-memory.md) |
 | `E0836` | `&raw` operand is not a place | [14](14-unsafe-raw-memory.md) |
+| `E0843` | `new` of a type aligned above the allocator's 16 bytes (`@layout::align(32)`; aligned allocation lands in R5) | 13 |
 | `E0901` | unsupported feature or target route; generics parsed, not checked yet | [12](12-targets.md), [4](04-structs-methods.md) |
 | `E0902` | analysis cannot prove a pattern safe (conservative ownership limit) | [6](06-borrowing.md), [14](14-unsafe-raw-memory.md) |
 | `W0700` | doc check: `pub` item without a `///` doc comment | 13 |

@@ -1,0 +1,23 @@
+#pragma once
+
+// H3.1b (layout-control.md "One layout engine", D-C53): the record layout rules the checker's
+// storage layout, the H2.3a queries (memory::size_of / align_of / offset_of) and lowering share.
+// Native records keep declaration order + natural alignment; `@layout::align(N)` on a struct
+// raises its alignment to N (never lowers it, L2) and rounds its size up to N (L3). Lowering
+// spells the raise as a trailing zero-byte marker `[0 x <N x i8>]` (IrTypes::align_marker), so
+// LLVM's own struct layout equals this one by construction and field indices do not move.
+// Later slices add `c struct` / `c union` (H3.1b2), packed (H3.2) and bitfields (H3.3).
+
+#include "crux.hpp"
+
+#include <cstdint>
+#include <vector>
+
+namespace crux::layout {
+
+// The record-level `@layout::align(N)` among `annotations`, 0 when there is none.
+std::uint64_t record_alignment(const std::vector<BuiltinAnnotation>& annotations);
+// `natural` raised to `alignment` (0 = none): align = max, size rounded up to the new align.
+StorageLayout aligned(StorageLayout natural, std::uint64_t alignment);
+
+} // namespace crux::layout

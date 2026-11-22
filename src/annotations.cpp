@@ -11,17 +11,25 @@ constexpr std::array<std::string_view, 4> gpu_rules = {"std140", "std430", "scal
                                                        "hlsl_cbuffer"};
 constexpr unsigned record = Struct | CStruct | CUnion;
 // Attachment table (layout-control.md, D-C52 [L]).
-// Every layout row is not effective yet (D695): align flips in H3.1b, packed H3.2, bits H3.3a,
-// gpu / vec / cb_element H3.4.
+// Layout rows not effective yet (D695) on a target are refused (E0901): align is effective on
+// struct since H3.1b (field H3.1b2, static H4.3, D696), packed H3.2, bits H3.3a, gpu / vec /
+// cb_element H3.4.
 constexpr std::array<Entry, 9> table = {{
-    {"target", "os", Declaration, Argument::TargetValue, {}, "imports and declarations", true, {}},
+    {"target",
+     "os",
+     Declaration,
+     Argument::TargetValue,
+     {},
+     "imports and declarations",
+     Declaration,
+     {}},
     {"target",
      "arch",
      Declaration,
      Argument::TargetValue,
      {},
      "imports and declarations",
-     true,
+     Declaration,
      {}},
     {"target",
      "family",
@@ -29,7 +37,7 @@ constexpr std::array<Entry, 9> table = {{
      Argument::TargetValue,
      {},
      "imports and declarations",
-     true,
+     Declaration,
      {}},
     {"layout",
      "align",
@@ -37,27 +45,20 @@ constexpr std::array<Entry, 9> table = {{
      Argument::PowerOfTwo,
      {},
      "struct, c struct, c union, their fields, static",
-     false,
-     "H3.1b"},
+     Struct,
+     "H3.1b2"},
     {"layout",
      "packed",
      Struct | CStruct,
      Argument::OptionalPowerOfTwo,
      {},
      "struct, c struct",
-     false,
+     0,
      "H3.2"},
-    {"layout", "bits", Field, Argument::BitWidth, {}, "fields of struct, c struct", false, "H3.3a"},
-    {"layout", "gpu", CStruct, Argument::Choice, gpu_rules, "c struct", false, "H3.4"},
-    {"layout",
-     "vec",
-     GpuField,
-     Argument::None,
-     {},
-     "fields of a @layout::gpu c struct",
-     false,
-     "H3.4"},
-    {"layout", "cb_element", CStruct, Argument::None, {}, "c struct", false, "H3.4"},
+    {"layout", "bits", Field, Argument::BitWidth, {}, "fields of struct, c struct", 0, "H3.3a"},
+    {"layout", "gpu", CStruct, Argument::Choice, gpu_rules, "c struct", 0, "H3.4"},
+    {"layout", "vec", GpuField, Argument::None, {}, "fields of a @layout::gpu c struct", 0, "H3.4"},
+    {"layout", "cb_element", CStruct, Argument::None, {}, "c struct", 0, "H3.4"},
 }};
 
 std::string_view argument_name(Argument argument) {
@@ -98,6 +99,17 @@ const Entry* find(std::string_view space, std::string_view name) {
     return nullptr;
 }
 
+std::string_view pending(const Entry& entry, unsigned target) {
+    if ((entry.effective & target) != 0) {
+        return {};
+    }
+    // D696: `@layout::align` on a static lands with statics layout (H4.3).
+    if (entry.space == "layout" && entry.name == "align" && target == Static) {
+        return "H4.3";
+    }
+    return entry.lands;
+}
+
 std::span<const Entry> entries() {
     return table;
 }
@@ -118,7 +130,7 @@ std::string capabilities_json() {
         out += "\",\"attaches\":\"";
         out += entry.attaches;
         out += "\",\"effective\":";
-        out += entry.effective ? "true" : "false";
+        out += entry.effective != 0 ? "true" : "false";
         if (!entry.choices.empty()) {
             out += ",\"choices\":[";
             for (size_t i = 0; i < entry.choices.size(); ++i) {

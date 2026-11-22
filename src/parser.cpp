@@ -817,10 +817,10 @@ class Parser {
         // D695: a valid directive whose engine has not landed is refused, never ignored.
         for (const auto& a : builtins) {
             const auto* entry = annotations::find(a.space, a.name);
-            if (!entry->effective) {
+            if (const auto step = annotations::pending(*entry, target); !step.empty()) {
                 s.fail("E0901",
                        "'" + directive_name(a) + "' parsed but has no layout effect yet (" +
-                           std::string(entry->lands) + ")",
+                           std::string(step) + ")",
                        a.span);
             }
         }

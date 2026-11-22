@@ -246,6 +246,9 @@ LLVMTypeRef LlvmSink::type(IrType ir) {
     case IrTypeNode::Array:
         built = api.LLVMArrayType2(type(node->element), node->length);
         break;
+    case IrTypeNode::Vector:
+        built = api.LLVMVectorType(type(node->element), static_cast<unsigned>(node->length));
+        break;
     case IrTypeNode::Struct:
         if (node->named) {
             // The body arrives with named_type (a recursive struct may name itself through a

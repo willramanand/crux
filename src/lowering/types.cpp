@@ -1,3 +1,4 @@
+#include "../layout.hpp" // src/layout.hpp (H3.1b engine), not lowering/layout.hpp
 #include "lowering/backend.hpp"
 #include "lowering/layout.hpp"
 
@@ -85,6 +86,12 @@ std::optional<IrType> named_body(IrTypes& types, const Program& program, std::st
             std::vector<IrType> fields;
             if (!fields_of(found->second->fields, fields)) {
                 return std::nullopt;
+            }
+            // H3.1b: an alignment above the natural one ends the body with a zero-byte marker
+            // (src/layout.hpp); at or below it (L2) the body is today's, no IR change.
+            const auto raise = layout::record_alignment(found->second->annotations);
+            if (raise > types.alignment(types.literal(fields, false))) {
+                fields.push_back(types.align_marker(raise));
             }
             return types.literal(fields, false);
         }

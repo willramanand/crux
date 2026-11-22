@@ -1783,6 +1783,7 @@ New stable codes (range E08xx was unused; envelope schema 1.0 unchanged):
 | E0836 | `&raw` operand is not a place |
 | E0841 | GPU buffer layout rule violated |
 | E0842 | Invalid bitfield width, type or constant value |
+| E0843 | Heap allocation of a type aligned above the allocator's 16 bytes (before R5 aligned allocation) |
 | E0850 | Invalid SIMD element type or lane count |
 | E0851 | Target-feature function used outside a context that enables its features |
 | E0852 | Shuffle index not constant or out of range |

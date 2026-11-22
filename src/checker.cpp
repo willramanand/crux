@@ -1,5 +1,6 @@
 #include "crux.hpp"
 #include "hash.hpp"
+#include "layout.hpp"
 #include "lowering/layout.hpp"
 #include "memory_ops.hpp"
 #include "stack.hpp"
@@ -1497,6 +1498,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         instance.module_name = structure->module_name;
         instance.span = structure->span;
         instance.public_symbol = structure->public_symbol;
+        instance.annotations = structure->annotations; // H3.1b: an instance keeps its layout
         instance.type = Type{name};
         instance.type.traits = std::make_shared<TypeTraits>();
         instance.type.traits->parametric = parametric;
@@ -2197,7 +2199,10 @@ Measured measure_layout(Program& program, std::set<std::string>& active, const T
         }
         result = finish_record(result);
     } else {
-        result = record(program.structures->at(type.name)->fields);
+        const auto& structure = *program.structures->at(type.name);
+        // H3.1b: `@layout::align(N)` raises the record (one engine rule, src/layout.cpp).
+        result = layout::aligned(record(structure.fields),
+                                 layout::record_alignment(structure.annotations));
     }
     check({result, depth});
     active.erase(type.name);
@@ -5911,6 +5916,16 @@ class Checker {
             validate_qualification(e->args[0]); // `new Pair<T> { .. }`: E0901 (R4c c1)
             auto type = literal_type(*e->args[0], {});
             expression(e->args[0], type);
+            // H3.1b (D-C55, L6): the allocator hands out 16-byte alignment until R5's aligned
+            // allocation, so an over-aligned payload is refused, never misaligned.
+            std::set<std::string> open;
+            if (const auto laid = layout_type(type, open);
+                laid && layout_types.alignment(*laid) > 16) {
+                s.fail("E0843",
+                       "type alignment " + std::to_string(layout_types.alignment(*laid)) +
+                           " exceeds the allocator's 16 (aligned allocation lands in R5)",
+                       e->span);
+            }
             e->type = Type::compose(Type::Owner, std::move(type));
             break;
         }
@@ -10495,9 +10510,24 @@ std::string interface_text(const Module& module) {
             << " public=" << structure.public_symbol << " copyable=" << structure.type.copyable()
             << " cleanup=" << structure.type.needs_cleanup()
             << " results=" << structure.type.contains_result()
-            << " destructor=" << (structure.destructor != nullptr) << " {";
+            << " destructor=" << (structure.destructor != nullptr);
+        // H3.1b (D693, L30): built-in directives change layout, private fields included.
+        const auto directives = [&](const std::vector<BuiltinAnnotation>& list) {
+            for (const auto& a : list) {
+                out << " @" << a.space << "::" << a.name;
+                if (a.number) {
+                    out << '(' << *a.number << ')';
+                } else if (a.text) {
+                    out << "(\"" << a.text->size() << ':' << *a.text << "\")";
+                }
+            }
+        };
+        directives(structure.annotations);
+        out << " {";
         for (const auto& field : structure.fields) {
-            out << field.name << ':' << field.type.name << " public=" << field.public_symbol << ';';
+            out << field.name << ':' << field.type.name << " public=" << field.public_symbol;
+            directives(field.annotations);
+            out << ';';
         }
         out << "}\n";
     }

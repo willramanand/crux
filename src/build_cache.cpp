@@ -125,7 +125,7 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                 *source_bytes_hashed += text.size();
             }
             Hasher hasher;
-            hasher.update("crux-cgu-unit-1\n");
+            hasher.update("crux-cgu-unit-2\n"); // 2: H3.1b directives in interface_text
             field(hasher, unit.source->path);
             field(hasher, unit.package_id);
             field(hasher, unit.runtime_path);

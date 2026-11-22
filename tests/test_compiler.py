@@ -7473,6 +7473,14 @@ fn main():i32{
         ("bool", "_Bool"),
         ("char", "unsigned"),
         ("i16", "short"),
+        # H3.1b: @layout::align twins = C _Alignas (L2 no-op, L3 round-up + stride, nested, L5).
+        ("Ab", "struct Ab"),
+        ("Ab[3]", "struct Ab[3]"),
+        ("Aw", "struct Aw"),
+        ("Ao", "struct Ao"),
+        ("Ag", "struct Ag"),
+        ("Ap<u8>", "struct Ap8"),
+        ("Ab?", "struct Aq"),
     ]
     # D669: offset_of twins (Crux type, path, C type, C member designator).
     OFFSET_TWINS = [
@@ -7484,6 +7492,9 @@ fn main():i32{
         ("P<u16>", ".v", "struct P16", "v"),
         ("P<f64>", ".v", "struct Pf", "v"),
         ("P<u128>", ".v", "struct Pw", "v"),
+        ("Aw", ".b", "struct Aw", "b"),
+        ("Ao", ".b", "struct Ao", "b"),
+        ("Ao", ".d", "struct Ao", "d"),
     ]
     LAYOUT_C = ("struct S{unsigned char a;unsigned long long b;unsigned short c;};"
                 "struct N{unsigned char x;struct S s;unsigned y[3];};"
@@ -7492,9 +7503,18 @@ fn main():i32{
                 "struct Pw{unsigned char x;unsigned __int128 v;};"
                 "struct O32{_Bool p;unsigned v;};"
                 "struct E{int tag;struct{unsigned char a;}one;struct{unsigned b;unsigned char c;}two;};"
-                "struct V{void*p;long long n;};")
+                "struct V{void*p;long long n;};"
+                "struct Ab{_Alignas(16) unsigned char x;};"
+                "struct Aw{unsigned char a;unsigned long long b;};"
+                "struct Ao{unsigned char c;struct Ab b;unsigned char d;};"
+                "struct Ag{_Alignas(64) int v;};"
+                "struct Ap8{_Alignas(32) unsigned char v;};"
+                "struct Aq{_Bool p;struct Ab v;};")
     LAYOUT_CRUX = ("module main; import std::memory; struct S{a:u8;b:u64;c:u16;}"
                    "struct N{x:u8;s:S;y:u32[3];} struct P<T>{x:u8;v:T;}"
+                   "@layout::align(16) struct Ab{x:u8;} @layout::align(1) struct Aw{a:u8;b:u64;}"
+                   "struct Ao{c:u8;b:Ab;d:u8;} @layout::align(64) struct Ag{v:i32;}"
+                   "@layout::align(32) struct Ap<T>{v:T;}"
                    "enum E{one{a:u8},two{b:u32,c:u8}}"
                    "fn sz<T>():usize{return memory::size_of<T>();}"
                    "fn al<T>():usize{return memory::align_of<T>();}"
@@ -10086,8 +10106,9 @@ fn main():i32{
         # H3.1a: every non-target directive goes through src/annotations.cpp. Before it all of
         # these were E0901 (only @target parsed). D695: a valid layout directive whose engine has
         # not landed is refused (E0901 naming the step), never accepted with no effect.
-        not_yet=[('@layout::align(16) struct S{x:i32;}','align','H3.1b'),
-                 ('struct S{ @layout::align(8) x:i32; }','align','H3.1b'),
+        # H3.1b: align is effective on struct; field (H3.1b2) and static (H4.3) stay refused.
+        not_yet=[('struct S{ @layout::align(8) x:i32; }','align','H3.1b2'),
+                 ('@layout::align(8) let X: i32 = 1;','align','H4.3'),
                  ('@layout::packed struct S{x:i32;}','packed','H3.2'),
                  ('@layout::packed(2) struct S{x:i32;}','packed','H3.2'),
                  ('struct S{ @layout::bits(3) y:u8; }','bits','H3.3a')]
@@ -10097,9 +10118,9 @@ fn main():i32{
                 self.assertEqual(data['diagnostics'][0]['code'],'E0901',data)
                 self.assertIn(f"'@layout::{name}' parsed but has no layout effect yet ({step})",
                               data['diagnostics'][0]['message'],data)
-        # Old binary accepted this and laid S out at align 4 (silent wrong ABI); now refused.
-        self.reject('module bad; @layout::align(16) struct S{x:i32;}'
-                    ' static_assert(memory::align_of<S>() == 4, "ignored"); fn main(){}','E0901','unsupported')
+        # H3.1a refused this (E0901); H3.1b lays S out at align 16 (the twins pin the bytes).
+        self.accept('module lay; import std::memory; @layout::align(16) struct S{x:i32;}'
+                    ' static_assert(memory::align_of<S>() == 16, "raised"); fn main(){}')
         # gpu / vec / cb_element have no attachable decl yet (c struct, H3.1b) -> E0801 rows below.
         # Target directives stay effective next to the registry.
         self.accept('module lay; @target::os("windows") struct T{a:u8;} fn main():i32{ return 0; }')
@@ -10136,15 +10157,77 @@ fn main():i32{
         self.assertEqual(data['diagnostics'][0]['code'],'E0801',data)
         # h3-1a nit: a static's directive is the D695 refusal (the parser's), pinned by message.
         data=self.reject('module bad; @layout::align(8) let X: i32 = 1; fn main(){}','E0901','unsupported')
-        self.assertIn("'@layout::align' parsed but has no layout effect yet (H3.1b)",
+        self.assertIn("'@layout::align' parsed but has no layout effect yet (H4.3)",
                       data['diagnostics'][0]['message'],data)
+        # h3-1a nit: a stacked declaration's span starts at its first `@` (old: at `@target`, 31).
+        data=self.reject('module bad; @layout::align(16) @target::os("windows") struct S{x:i32;}'
+                         ' @layout::align(16) @target::os("windows") struct S{x:i32;} fn main(){}','E0123')
+        self.assertEqual(data['diagnostics'][0]['related'][0]['span']['start_byte'],12,data)
         caps=json.loads(self.invoke('capabilities','--format','json').stdout)
         rows={row['name']:row for row in caps['builtin_annotations']}
         self.assertEqual(set(rows),{'target::os','target::arch','target::family','layout::align','layout::packed',
                                     'layout::bits','layout::gpu','layout::vec','layout::cb_element'})
         self.assertEqual(rows['layout::gpu']['choices'],['std140','std430','scalar','hlsl_cbuffer'])
         self.assertEqual({name for name,row in rows.items() if row['effective']},
-                         {'target::os','target::arch','target::family'})
+                         {'target::os','target::arch','target::family','layout::align'})
+
+    def test_layout_align_records(self):
+        # H3.1b (layout-control.md L5, L6, L30): the size / offset bytes are pinned against
+        # clang in test_layout_queries_vs_clang (Ab .. Ap). Old compilers: E0901 for every
+        # `@layout::align`.
+        # L5: an over-aligned local is 64-aligned at every frame depth (Windows stacks are 16-
+        # aligned, so this needs LLVM's stack realignment), O0 + O2; the type carries the marker.
+        program=('module main; @layout::align(64) struct Big{v:i32;}'
+                 'fn deep(n:i32,pad:u8):i32{ var big=Big{v:n}; let at:Big*=&raw mut big;'
+                 ' if(at.addr()%64!=0){return 100+n;} if(n==0){return big.v;}'
+                 ' return deep(n-1,pad+1); }'
+                 'fn main():i32{ return deep(9,0)+42; }')
+        for mode in ('debug','release'):
+            with self.subTest(mode=mode):
+                self.native(program,42,mode=mode)
+        source=self.fixture(program)
+        cache=source.parent/'cache'
+        output=source.parent/('big.exe' if os.name=='nt' else 'big')
+        data=self.envelope(self.invoke('build',source,'-o',output,'--cache-root',cache,'--format','json','--emit-llvm'))
+        self.assertEqual(data['status'],'success',data)
+        ir=''.join(path.read_text() for path in (cache/'cache').glob('*/ir/*.ll'))
+        self.assertRegex(ir,r'%crux_user_main\.Big = type \{i32, \[0 x <64 x i8>\]\}')
+        # L2: align at or below natural never lowers and adds no marker.
+        source=self.fixture('module main; @layout::align(1) struct W{a:u8;b:u64;} fn main():i32{ let w=W{a:1,b:2}; return w.a as i32; }')
+        cache=source.parent/'cache'
+        output=source.parent/('w.exe' if os.name=='nt' else 'w')
+        data=self.envelope(self.invoke('build',source,'-o',output,'--cache-root',cache,'--format','json','--emit-llvm'))
+        ir=''.join(path.read_text() for path in (cache/'cache').glob('*/ir/*.ll'))
+        self.assertIn('%crux_user_main.W = type {i8, i64}',ir)
+        # L6 (D-C55): `new` of a type aligned above 16 is refused until R5's aligned allocation;
+        # 16 itself is fine.
+        data=self.reject('module main; @layout::align(32) struct A{v:i32;} fn main(){ let a=new A{v:1}; }','E0843')
+        self.assertIn("type alignment 32 exceeds the allocator's 16",data['diagnostics'][0]['message'],data)
+        self.accept('module main; @layout::align(16) struct A{v:i32;} fn main(){ let a=new A{v:1}; }')
+
+    def test_layout_align_interface_cache(self):
+        # L30 (D693): a pub struct's `@layout::align` is in the module interface, so editing it
+        # changes the fingerprint, rebuilds the dependent module and the offsets follow. Old
+        # compilers: E0901 (align had no effect) / an unchanged fingerprint.
+        source=self.module_fixture({
+            'main.cx':'module app; import std::memory; import data;'
+                      ' struct Holder{c:u8;v:data::Value;}'
+                      ' fn main():i32{ return memory::offset_of<Holder>(.v) as i32 + memory::size_of<data::Value>() as i32; }',
+            'data.cx':'module data; @layout::align(16) pub struct Value{pub v:u8;}'})
+        dependency=source.parent/'data.cx'
+        executable=source.parent/('align.exe' if os.name=='nt' else 'align')
+        timing=source.parent/'timing.json'
+        def build(expected):
+            result=self.invoke('build',source,'-o',executable,'--timings',timing,'--format','json')
+            self.envelope(result); self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(subprocess.run([str(executable)]).returncode,expected)
+            metadata=next(json.loads(p.read_text()) for p in (WORK/'.crux/compiler/cache').glob('*/metadata.json') if json.loads(p.read_text())['output']==str(executable))
+            interface=next(m['public_interface_fingerprint'] for m in metadata['modules'] if m['name']=='data')
+            return json.loads(timing.read_text())['cache_hit'],interface
+        hit,original=build(32); self.assertFalse(hit)
+        self.assertEqual(build(32),(True,original))
+        dependency.write_text(dependency.read_text().replace('align(16)','align(32)'))
+        hit,raised=build(64); self.assertFalse(hit); self.assertNotEqual(raised,original)
 
     def test_target_overlapping_definitions_have_no_precedence(self):
         for first,second,target in [('family("posix")','os("linux")','linux-x64'),

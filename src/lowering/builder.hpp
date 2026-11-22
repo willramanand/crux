@@ -62,10 +62,11 @@ class IrType {
 };
 
 struct IrTypeNode {
-    enum Kind { Void, Int, Float, Double, Ptr, Struct, Array } kind = Void;
+    // Vector: only `<N x i8>` as the element of an H3.1b alignment marker `[0 x <N x i8>]`.
+    enum Kind { Void, Int, Float, Double, Ptr, Struct, Array, Vector } kind = Void;
     unsigned bits = 0;   // Int
-    uint64_t length = 0; // Array
-    IrType element;      // Array
+    uint64_t length = 0; // Array, Vector
+    IrType element;      // Array, Vector
     // Struct: a literal's fields, or a named struct's body once registered.
     std::vector<IrType> fields;
     bool named = false, has_body = false;
@@ -112,6 +113,10 @@ class IrTypes {
     // `{ a, b }` when spaced, else `{a, b}` (`{}` when empty).
     IrType literal(const std::vector<IrType>& fields, bool spaced);
     IrType array(uint64_t length, IrType element);
+    // H3.1b (layout-control.md "One layout engine"): `[0 x <N x i8>]`, zero bytes, alignment N
+    // (a power of two <= 2^32) under every datalayout of target.cpp (no vector entries there, so
+    // LLVM aligns a vector naturally = its size). A record ends with one to raise its alignment.
+    IrType align_marker(uint64_t alignment);
     // `%name`; field access needs set_body first. The first call for a name runs `on_named`.
     IrType named(const std::string& name);
     // Set by lowering, which defines each named struct on first use (fast-builds-p1c 12a: a CGU

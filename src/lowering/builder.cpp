@@ -255,6 +255,18 @@ IrType IrTypes::array(uint64_t length, IrType element) {
     }
     return intern({IrTypeNode::Array, 0, length, element, {}, false, false, std::move(spelling)});
 }
+IrType IrTypes::align_marker(uint64_t alignment) {
+    // `<N x i8>` up to 2^31 lanes; 2^32 (the cap) takes i16 lanes, as a lane count is 32-bit.
+    const IrType lane = alignment > (uint64_t{1} << 31U) ? integer(16) : i8();
+    const uint64_t lanes = alignment / alloc_size(lane);
+    auto spelling = "<" + std::to_string(lanes) + " x " + lane.text() + ">";
+    auto found = nodes.find(spelling);
+    const IrType vector =
+        found != nodes.end()
+            ? IrType(found->second.get())
+            : intern({IrTypeNode::Vector, 0, lanes, lane, {}, false, false, std::move(spelling)});
+    return array(0, vector);
+}
 std::string llvm_name(char sigil, const std::string& name) {
     const auto plain = [](unsigned char c) {
         return std::isalnum(c) != 0 || c == '-' || c == '$' || c == '.' || c == '_';
@@ -328,6 +340,8 @@ uint64_t IrTypes::alignment(IrType type) const {
         return 8;
     case IrTypeNode::Array:
         return alignment(type->element);
+    case IrTypeNode::Vector:
+        return type->length * alloc_size(type->element); // power-of-two lane bytes only
     case IrTypeNode::Struct: {
         const auto* body = fields(type);
         if (!body) {
@@ -358,6 +372,8 @@ std::vector<IrLeaf> IrTypes::leaves(IrType type) const {
             path.push_back(i);
             if (field->kind == IrTypeNode::Struct) {
                 self(self, field);
+            } else if (field->kind == IrTypeNode::Array && field->length == 0) {
+                // an H3.1b alignment marker: zero bytes, no leaf
             } else if (field->kind == IrTypeNode::Array || field->kind == IrTypeNode::Void) {
                 throw std::logic_error("internal error: IR type mismatch: no leaves for " +
                                        field.text());
