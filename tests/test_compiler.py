@@ -10599,6 +10599,8 @@ fn main():i32{
                  ('const P: usize = 0; @layout::align(P) struct S{x:u8;}','is 0'),
                  ('const P: f64 = 16.0; @layout::align(P) struct S{x:u8;}','non-negative integer'),
                  ('const P: i32 = -16; @layout::align(P) struct S{x:u8;}','non-negative integer'),
+                 ('import std::memory; const P: usize = memory::size_of<S>();'
+                  ' @layout::align(P) struct S{x:u8;}','is a cycle'),
                  ('@layout::align(Q) struct S{x:u8;}','names no visible const'),
                  ('fn Q():usize{return 8;} @layout::align(Q) struct S{x:u8;}','names no visible const'),
                  ('struct S{ @layout::align(memory::X) x:u8;}','names no visible const'),
