@@ -528,6 +528,29 @@ Verification: test_lsp `test_hints_last_good_per_declaration` (break fn A's body
   C batch 12 E0311 `/* */`, R2.C char const hover (StringView type-name hover left open).
   No D-ids (no open calls).
 
+### c-debt-batch3 (batch2 nits + grammar / editors rows)
+- Nits: rename `qualified()` steps back over comments found by a lexer-order forward scan
+  (`comment_holding`: `// see a */` is a line comment, line comments between segments step
+  too); owner-word hover params count parser tokens (comments skipped; a declaration list keeps
+  `>>` joined, so each leading `>` closes one level).
+- Grammar (one commit + Zed re-pin): tree-sitter `Vec<u8>::new()` / `m::Pair<u8, i32>::make(1)`
+  = `scoped_identifier` with a `generic_expression` path (hidden `_generic_scoped_identifier`,
+  only in expressions: widening `scoped_identifier` itself broke annotation paths);
+  `const T[N]*` (const_pointee takes an array) -> editor-grammars gate green again (2 raw-memory
+  fixtures were MISSING `*` on main). VS Code: `+%` / `-%` / `*%` one wrapping operator,
+  `+%=` one compound assignment. Corpus: generic path calls, const array pointee, generic struct
+  / enum `drop fn`. Scope test `wrapping.cx`.
+- Stale (ticked): static_assertion operands (3a29a944), raw scrutinee (803e765e; `if raw {` is
+  no Crux: conditions need parens), check-grammar 3 problems (0 on f804055e), runnables.scm
+  compiled (90 captures), tree-sitter / Zed wrapping ops.
+- Tools without install: tree-sitter CLI + vscode node_modules from the c-generic-editors
+  worktree; check-editor-grammars.py run through a wrapper that swaps `tree_sitter_binary`
+  (no `--vscode`: it needs node_modules in this worktree; check-grammar.mjs run directly).
+- Left: TextMate generic call regex one nesting level (row 518 rest), tree-sitter raw `"""`
+  N >= 6 (external scanner), `$"""` holes, `offset_of` bare import form, TextMate astral char,
+  is1-c12 tmLanguage nesting; plus batch2 list 3 (checker-owned, IS1 C3, unmeasured perf, HX).
+- No perf claims, no D-ids.
+
 ### c-debt-batch2 (c-debt-batch1 nits + lsp / editors / fmt rows)
 - Triage (hardening-debt.md open `lsp` / `editors` / `editor` / `fmt`, ~100 rows), ranked:
   1. wrong result, small LSP-only fix (done here): owner note nested bound `>`; raw `"""` hover cut at
