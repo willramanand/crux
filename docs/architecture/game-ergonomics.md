@@ -41,7 +41,7 @@ Rust on these shapes, not stricter; it does not yet have Rust's escape hatches (
 
 Each in `tests/ergonomics/<pattern>/`: `crux.cx` (builds today, self-checks, exit 0), optional
 `natural.cx` (the most natural Crux that fails today), `rust.rs` + `c.c` (reference twins),
-`NOTES.md` (score, exact diagnostic, fix row).
+NOTES.md (score, exact diagnostic, fix row).
 
 | # | Pattern | Dir | What it stresses |
 |---|---|---|---|
