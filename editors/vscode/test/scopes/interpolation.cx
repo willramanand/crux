@@ -13,5 +13,13 @@ fn main(): i32 {
     let r = $"""raw {n} "q" """;
 //          ^^^^^^^^^^^^^^^^^^^ string.interpolated.triple.crux
 //                  ^ meta.interpolation.crux
+    // c-debt-batch6: a `//` comment in a hole goes to the line end; the hole and its literal
+    // continue on the next line (old grammar ended both at the line end, `}!"` opened a text).
+    let c = $"{"z" // }"
+//                 ^^^^^ comment.line.double-slash.crux
+    }!";
+//  ^ punctuation.section.interpolation.end.crux
+//   ^ string.interpolated.crux
+//    ^ punctuation.definition.string.end.crux
     return 0;
 }

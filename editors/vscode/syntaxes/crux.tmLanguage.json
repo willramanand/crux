@@ -262,7 +262,16 @@
           "end": "\\}|(?=$)",
           "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.crux" } },
           "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.crux" } },
-          "patterns": [{ "include": "$self" }]
+          "patterns": [
+            {
+              "comment": "c-debt-batch6: a `//` comment inside a hole runs to the line end and the hole (and its literal) go on at the next line, as in the compiler (`$\"{x // }\"\\n}!\"`); the continuation stops before the closing `}`.",
+              "begin": "//.*$",
+              "end": "(?=\\})",
+              "beginCaptures": { "0": { "name": "comment.line.double-slash.crux" } },
+              "patterns": [{ "include": "$self" }]
+            },
+            { "include": "$self" }
+          ]
         }
       ]
     },

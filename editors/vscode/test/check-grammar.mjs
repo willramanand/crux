@@ -84,6 +84,8 @@ for (const file of files) {
     const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
     let stack = vsctm.INITIAL;
     let fileProblems = 0;
+    // c-debt-batch6: a hole continued past a `//` comment carries its literal to the next line.
+    let carried = 0;
     const report = (line, message) => {
         if (fileProblems++ < 5) problems.push(`${label}:${line + 1}: ${message}`);
     };
@@ -91,7 +93,8 @@ for (const file of files) {
         const text = lines[i];
         lineCount++;
         const result = grammar.tokenizeLine(text, stack);
-        let stringBalance = 0;
+        let stringBalance = carried;
+        carried = 0;
         for (const token of result.tokens) {
             const last = token.scopes.at(-1);
             // Raw `"""` text may span lines (D561); only single-line strings must balance.
@@ -111,6 +114,10 @@ for (const file of files) {
             }
         }
         stack = result.ruleStack;
+        if (stringBalance !== 0 && openScopes(grammar, stack).includes("meta.interpolation.crux")) {
+            carried = stringBalance;
+            continue;
+        }
         // The grammar ends an unterminated string at the line end; catch that here.
         if (stringBalance !== 0) {
             report(i, "string literal not closed on its line");
