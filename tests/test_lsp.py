@@ -5172,6 +5172,20 @@ class LspTests(unittest.TestCase):
         self.assertNotIn('main',items)
         self.assertEqual(client.stop(),0)
 
+    def test_plain_failure_reason_diagnostic(self):
+        # c-raw-mem-ed3 (D-C99): the E0832 diagnostic (shown on hover by editors) names why
+        # the instance is not Plain: here the padding gap of `Pad` at its bound use.
+        text=('module main;\nimport std::memory;\n\nstruct Pad {\n    a: u8;\n    b: u32;\n}\n\n'
+              'fn z<T: Plain>(): T { return memory::zeroed<T>(); }\n\n'
+              'fn main(): i32 {\n    let p = z<Pad>();\n    return 0;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        found=[d for d in errors(client.diagnostics(main)) if d.get('code')=='E0832']
+        self.assertEqual(len(found),1)
+        self.assertIn('padding at offset 1 (3 bytes before field `b`)',found[0]['message'])
+        self.assertEqual(client.stop(),0)
+
     def test_requirement_definition_lists_every_impl(self):
         # c-raw-mem-ed (ed4 nit): requirements take no default body (`fn f(..);` only, E0003 on
         # `{`), so every impl overrides and go-to-def lists the requirement + each impl method.

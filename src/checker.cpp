@@ -190,6 +190,97 @@ bool plain_type(const Program& program, const Type& t) {
     std::set<std::string> open;
     return plain_type(program, t, open);
 }
+// c-raw-mem-ed3 (D-C99): why `t` is not Plain, for the E0832 message (editors show it on
+// hover): the first failing rule of plain_type, one level into a struct (the field, its
+// padding gap or the destructor). Empty when the reason is not one of these (defensive).
+std::string plain_failure(const Program& program, const Type& t) {
+    const std::string shown = "`" + display_type(t) + "`";
+    switch (t.form) {
+    case Type::Parameter:
+        return shown + " has no `" + display_type(t) + ": Plain` bound";
+    case Type::Array:
+        if (t.length == Type::unsized) {
+            return "an unsized array view";
+        }
+        return "its element " + plain_failure(program, *t.element);
+    case Type::Pointer:
+    case Type::ConstPointer:
+        return shown + " is a pointer (not every address is valid)";
+    case Type::SharedReference:
+    case Type::MutableReference:
+        return shown + " is a reference";
+    case Type::Owner:
+        return shown + " is an owner";
+    case Type::Optional:
+        return shown + " is an optional (its tag has invalid bit patterns)";
+    case Type::Result:
+        return shown + " is a result";
+    case Type::Named:
+        break;
+    }
+    const std::string name = t.name.str();
+    if (name == "bool") {
+        return "`bool` has only 2 valid bit patterns";
+    }
+    if (name == "char") {
+        return "`char` bit patterns above 0x10FFFF or in the surrogate range are invalid";
+    }
+    if (name == "void") {
+        return "`void` has no bytes";
+    }
+    if (t.traits && t.traits->never_drops) {
+        return shown + " may hold uninitialized bytes until assume_init";
+    }
+    if (!program.structures || program.structures->find(name) == program.structures->end()) {
+        return shown + " is not a struct of Plain fields (enums, views and interfaces have "
+                       "invalid bit patterns)";
+    }
+    const auto& structure = *program.structures->find(name)->second;
+    if (structure.destructor) {
+        return shown + " has a destructor";
+    }
+    for (const auto& field : structure.fields) {
+        if (!plain_type(program, field.type)) {
+            const std::string inner = plain_failure(program, field.type);
+            return "field `" + field.name + ": " + display_type(field.type) + "`" +
+                   (inner.empty() ? std::string(" is not Plain") : ": " + inner);
+        }
+    }
+    lowering::IrTypes types;
+    std::set<std::string> layout_open;
+    const auto whole = laid_out(types, program, t, layout_open);
+    if (!whole) {
+        return shown + " has no layout here";
+    }
+    // Padding: walk the fields in offset order; the first gap is the reported one.
+    std::vector<std::pair<uint64_t, size_t>> placed;
+    for (size_t i = 0; i < structure.fields.size(); ++i) {
+        placed.emplace_back(lowering::field_offset(types, *whole, {i}), i);
+    }
+    std::sort(placed.begin(), placed.end());
+    uint64_t end = 0;
+    for (const auto& [offset, index] : placed) {
+        if (offset > end) {
+            return "padding at offset " + std::to_string(end) + " (" +
+                   std::to_string(offset - end) + " bytes before field `" +
+                   structure.fields[index].name + "`)";
+        }
+        std::set<std::string> field_open;
+        const auto laid = laid_out(types, program, structure.fields[index].type, field_open);
+        end = std::max(end, offset + (laid ? types.alloc_size(*laid) : 0));
+    }
+    const uint64_t size = types.alloc_size(*whole);
+    if (size > end) {
+        return "padding at offset " + std::to_string(end) + " (" + std::to_string(size - end) +
+               " trailing bytes)";
+    }
+    return "";
+}
+// The E0832 tail: ": <reason>" or nothing.
+std::string plain_failure_tail(const Program& program, const Type& t) {
+    const std::string reason = plain_failure(program, t);
+    return reason.empty() ? std::string() : ": " + reason;
+}
 // D671: `memory::size_of` / `align_of` / `offset_of` named by a call, else empty.
 std::optional<std::string> layout_query_name(Program& program, Unit& unit, const Expr& e) {
     if (e.kind != Expr::Call || e.text.find('.') == std::string::npos) {
@@ -953,11 +1044,12 @@ void check_instance_bounds(Program& program, const std::vector<GenericParam>& ge
             continue; // a parametric composite (`S<Opt<T>>`): checked per concrete instance
         }
         const auto unmet = [&](const std::string& bound_name, const char* code) {
-            use.source->fail(code,
-                             "type " + display_type(argument) + " does not implement " +
-                                 bound_name + ", required by the bound of '" + p.name + "' in " +
-                                 display_type(Type{name}),
-                             span);
+            use.source->fail(
+                code,
+                "type " + display_type(argument) + " does not implement " + bound_name +
+                    ", required by the bound of '" + p.name + "' in " + display_type(Type{name}) +
+                    (bound_name == "Plain" ? plain_failure_tail(program, argument) : std::string()),
+                span);
         };
         if (p.copy_bound &&
             !(declared ? declared->copy_bound || declared->plain_bound : argument.copyable())) {
@@ -3280,7 +3372,9 @@ class Checker {
                 // E0414 = no declared conformance (D568); `Copy` is no impl, so E0102 (D593).
                 s.fail(code,
                        "type " + display_type(argument) + " does not implement " + bound_name +
-                           ", required by the bound of '" + p.name + "' in '" + e->text + "'",
+                           ", required by the bound of '" + p.name + "' in '" + e->text + "'" +
+                           (bound_name == "Plain" ? plain_failure_tail(program, argument)
+                                                  : std::string()),
                        e->span);
             };
             if (p.copy_bound && !argument.copyable()) {
@@ -4280,7 +4374,7 @@ class Checker {
                    spelled +
                        " needs a Plain type (every bit pattern valid: integers, floats, "
                        "arrays and padding-free structs of them); `" +
-                       display_type(t) + "` is not Plain",
+                       display_type(t) + "` is not Plain" + plain_failure_tail(program, t),
                    span);
         };
         const auto sized = [&](const Type& t) -> std::optional<uint64_t> {

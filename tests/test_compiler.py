@@ -6751,6 +6751,32 @@ fn main():i32{
                     "if(w.a != 1 || w.b != 2){return 1;} return 42;}", 42)
         self.reject(generic + "fn main(){let z = memory::zeroed<Pd<u32>>();}", "E0832")
 
+    def test_plain_failure_reason(self):
+        # c-raw-mem-ed3 (D-C99): E0832 says why a type is not Plain (D672): the padding gap,
+        # the non-Plain field, bool / char / pointer, a destructor or a missing bound. Old: the
+        # message ended at "is not Plain" / the bound name.
+        prelude = ("module main; import std::memory; struct Pad{a:u8;b:u32;} "
+                   "struct Tail{a:u32;b:u8;} struct Ch{a:u32;c:char;} struct Pt{p:u32*;} "
+                   "struct D{a:u32;} drop fn D(self: &mut D) {} "
+                   "fn z<T: Plain>(): T { return memory::zeroed<T>(); } ")
+        for body, reason in [
+            ("let x = Pad{a:1,b:2}; let b = memory::bytes_of(&x);",
+             "padding at offset 1 (3 bytes before field `b`)"),
+            ("let t = memory::zeroed<Tail>();", "padding at offset 5 (3 trailing bytes)"),
+            ("let c = z<Ch>();", "field `c: char`: `char` bit patterns above 0x10FFFF"),
+            ("let p = memory::zeroed<Pt>();", "field `p: u32*`: `u32*` is a pointer"),
+            ("let q = memory::zeroed<bool>();", "`bool` has only 2 valid bit patterns"),
+            ("let d = memory::zeroed<D>();", "`main::D` has a destructor"),
+            ("let a = memory::zeroed<bool[2]>();", "its element `bool` has only 2"),
+        ]:
+            with self.subTest(body=body):
+                data = self.reject(prelude + "fn main(){" + body + "}", "E0832")
+                messages = [d["message"] for d in data["diagnostics"] if d["code"] == "E0832"]
+                self.assertTrue(any(reason in m for m in messages), messages)
+        data = self.reject(prelude + "fn y<T>(): T { return memory::zeroed<T>(); } fn main(){}",
+                           "E0832")
+        self.assertIn("`T` has no `T: Plain` bound", data["diagnostics"][0]["message"])
+
     def test_unsafe_checks(self):
         # H2.4a (raw-memory.md Unsafe checks, D581): --unsafe-checks=on|off, default on at O0
         # and off at O2; P0008 alignment before each raw access, zero address on pointer
