@@ -455,6 +455,21 @@ def run_shapes(crux, work, sequences, rng, checker):
             if ("E0414" in json.dumps(session.dump(main))) != code:
                 checker.failures += 1
                 print(f"FAIL shapes root {label}: E0414 expected={code}")
+        # IS1 A6 slice 2: a root qualified member `fn Tq.Tally.tally` meets the conformance
+        # and a bound call; removing it brings E0412 back on the root recheck (qualified keys
+        # and conformance_methods pruned with the root).
+        tally = ("interface Tally { fn tally(self: &Self): u64; }\n"
+                 "struct Tq impl Tally { t: u64; }\n"
+                 "fn need_tally<T: Tally>(x: &T): u64 { return x.tally(); }\n"
+                 "fn k(q: Tq): u64 { return need_tally(&q) + q.tally(); }\n")
+        member = "fn Tq.Tally.tally(self: &Tq): u64 { return self.t; }\n"
+        for label, text, code in (("qualified", tally + member, False), ("qualified removed", tally, True),
+                                  ("qualified back", tally + member, False)):
+            session.change(main, MAIN + "\n" + text)
+            checker.check(session, main, f"shapes root {label}", root_only=True, allowed=("shape",))
+            if ("E0412" in json.dumps(session.dump(main))) != code:
+                checker.failures += 1
+                print(f"FAIL shapes root {label}: E0412 expected={code}")
         for sequence in range(sequences):
             inserted = []
             session.change(main, MAIN)
