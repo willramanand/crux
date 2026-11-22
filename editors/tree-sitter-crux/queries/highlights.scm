@@ -9,7 +9,7 @@
 (type_identifier) @type
 
 ((type_identifier) @type.builtin
-  (#match? @type.builtin "^(bool|void|char|byte|u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64|c_[a-z_]+|Self|Slice|SliceMut|StringView)$"))
+  (#match? @type.builtin "^(bool|void|never|char|byte|u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64|c_[a-z_]+|Self|Slice|SliceMut|StringView)$"))
 
 ((identifier) @type.builtin
   (#eq? @type.builtin "Self"))
@@ -105,6 +105,11 @@
 (call_expression
   function: (member_expression
     member: (field_identifier) @function.method.call))
+
+(call_expression
+  function: (generic_expression
+    function: (member_expression
+      member: (field_identifier) @function.method.call)))
 
 ((call_expression
   function: (identifier) @function.builtin)
@@ -225,6 +230,7 @@
 
 (visibility_modifier) @keyword.modifier
 (mutable_specifier) @keyword.modifier
+(raw_specifier) @keyword.modifier
 (wildcard_pattern) @variable.builtin
 
 (struct_declaration layout: _ @keyword.modifier)
