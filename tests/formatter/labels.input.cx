@@ -1,0 +1,13 @@
+module fmt::labels;
+
+fn main(): i32 {
+    var n = 0;
+    outer:while(true){
+        inner :  for (var i = 0; i < 3; i += 1) {
+            n += 1;
+            if (n > 4) { break   outer; }
+            continue inner ;
+        }
+    }
+    return n;
+}

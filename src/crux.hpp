@@ -894,6 +894,9 @@ struct Stmt {
     } kind;
     Span span;
     std::string name, op;
+    // L5 (core-ergonomics.md section 5): `outer: while (...)` names its loop; `break outer;` /
+    // `continue outer;` name their target. The checker resolves a named jump to `loop_depth`.
+    std::string label;
     bool mutable_binding = false;
     // R4c c7 slice 4 (D736): an assignment whose place holds an `a.index_mut(i)` call: the right
     // side is evaluated before the place (Rust's order for `a[i] = v`), so the `&mut a` loan
@@ -904,6 +907,9 @@ struct Stmt {
     std::optional<Type> annotation;
     Type type;
     int symbol = -1;
+    // L5: a labeled `break` / `continue`: the index of its target loop in the enclosing-loop
+    // stack (0 = outermost loop of the function); -1 = the innermost loop.
+    int loop_depth = -1;
     E expr, condition, place;
     std::vector<std::unique_ptr<Stmt>> statements;
     std::unique_ptr<Stmt> body, otherwise, init, increment;

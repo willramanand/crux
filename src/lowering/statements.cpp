@@ -549,15 +549,15 @@ void Backend::lower_statement(const Stmt& st) {
         break;
     }
     case Stmt::Break:
+    case Stmt::Continue: {
+        // L5: a labeled jump leaves every scope inside its target loop (checker-resolved depth).
+        const size_t target =
+            st.loop_depth >= 0 ? static_cast<size_t>(st.loop_depth) : loops.size() - 1;
         flush_temporaries();
-        cleanup_from(loop_scopes.back());
-        jump(loops.back().first);
+        cleanup_from(loop_scopes[target]);
+        jump(st.kind == Stmt::Break ? loops[target].first : loops[target].second);
         break;
-    case Stmt::Continue:
-        flush_temporaries();
-        cleanup_from(loop_scopes.back());
-        jump(loops.back().second);
-        break;
+    }
     }
 }
 } // namespace crux::lowering

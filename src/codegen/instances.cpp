@@ -694,6 +694,8 @@ class Instantiator {
         c->span = s.span;
         c->name = s.name;
         c->op = s.op;
+        c->label = s.label;
+        c->loop_depth = s.loop_depth;
         c->mutable_binding = s.mutable_binding;
         c->unsafe_block = s.unsafe_block;
         c->value_first = s.value_first;

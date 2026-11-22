@@ -10,6 +10,12 @@ namespace {
 constexpr uint32_t entry_block = 0;
 constexpr uint32_t exit_block = 1;
 
+// L5: the loop a `break` / `continue` jumps to: the innermost, or the labeled one the checker
+// resolved (`loop_depth` indexes the same per-body loop stack).
+template <class Loop> const Loop& target_loop(const std::vector<Loop>& loops, const Stmt& st) {
+    return st.loop_depth >= 0 ? loops[static_cast<size_t>(st.loop_depth)] : loops.back();
+}
+
 // Lowers one body into blocks. Evaluation order is the old recursive liveness walk's, run
 // forwards: arguments left to right, then the expression itself; statements record their
 // Before point first and their After point last.
@@ -178,10 +184,10 @@ class Builder {
             jump(exit_block);
             break;
         case Stmt::Break:
-            jump(loops.back().exit);
+            jump(target_loop(loops, st).exit);
             break;
         case Stmt::Continue:
-            jump(loops.back().next);
+            jump(target_loop(loops, st).next);
             break;
         case Stmt::If:
         case Stmt::IfLet: {
@@ -385,10 +391,10 @@ class ForwardBuilder {
             current = block();
             return;
         case Stmt::Break:
-            jump(loops.back().exit, loops.back().level);
+            jump(target_loop(loops, st).exit, target_loop(loops, st).level);
             return;
         case Stmt::Continue:
-            jump(loops.back().next, loops.back().level);
+            jump(target_loop(loops, st).next, target_loop(loops, st).level);
             return;
         case Stmt::If:
         case Stmt::IfLet: {

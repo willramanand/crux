@@ -3674,6 +3674,43 @@ fn main():i32{
             with self.subTest(body=body):
                 self.reject('module tests::bad;\n'+body, code)
 
+    def test_labeled_break_continue(self):
+        # L5 (core-ergonomics.md section 5, D643): `name: while` / `name: for`, `break name;` /
+        # `continue name;` jump past / to the next iteration of the named loop, running the
+        # cleanup of every scope they leave (destructors innermost first), at O0 and O2.
+        nested = ("struct A{v:i32;} struct B{v:i32;} struct C{v:i32;} struct D{v:i32;} "
+                  "drop fn A(self:&mut A){} drop fn B(self:&mut B){} drop fn C(self:&mut C){} drop fn D(self:&mut D){} "
+                  "fn main():i32{var total=0;let a:A={v:14};"
+                  "outer: for(var i=0;i<3;i+=1){let b:B={v:2};"
+                  "middle: while(true){let c:C={v:3};"
+                  "for(var k=0;k<4;k+=1){let d:D={v:4};total+=1;"
+                  "if(i==1){break outer;} if(k==1){continue outer;}}"
+                  "break middle;}}"
+                  "return total*a.v;}")
+        drops = ["D", "D", "C", "B", "D", "C", "B", "A"]
+        loops = ("module labels; fn f():i32{outer: while(true){while(true){break outer;}} return 7;} "
+                 "fn g():i32{var n=0; rows: for(var r=0;r<3;r+=1){cols: for(var c=0;c<3;c+=1){"
+                 "if(c>r){continue rows;} n+=1; if(n>=5){break cols;}}} return n;} "
+                 "fn h(): i32{var n=0; outer: while(n<40){n+=1; while(true){continue outer;}} return n;} "
+                 "fn main():i32{return f()+g()+h()-12;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.resources(nested, drops=drops, mode=mode)
+                # f 7 + g (rows 0..2: 1 + 2 + 2 before cols breaks at n 5) 5 + h 40 - 12 = 40.
+                self.native(loops, exit_code=40, mode=mode)
+        cases = [
+            ("fn main(){while(true){break nope;}}", "E0910"),
+            ("fn main(){while(true){continue nope;}}", "E0910"),
+            ("fn main(){a: while(true){a: while(true){break a;}}}", "E0911"),
+            ("fn main(){a: while(false){}}", "E0912"),
+            ("fn main(){a: {}}", "E0913"),
+            ("fn main(){a: if(true){}}", "E0913"),
+            ("fn main(){break a;}", "E0105"),
+        ]
+        for body, code in cases:
+            with self.subTest(body=body):
+                self.reject('module tests::bad;\n'+body, code)
+
     def test_int128_helpers_link_and_run(self):
         # R1d step 2 (D45, D531): i128 / u128 div, rem and int <-> float casts lower to libcalls
         # (__divti3, __umodti3, __floattidf, __fixunssfti, ...) resolved by the embedded

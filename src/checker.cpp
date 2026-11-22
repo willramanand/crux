@@ -3006,8 +3006,14 @@ class Checker {
         }
         return next_id++;
     }
-    // One entry per enclosing loop: whether a `break` targets it.
-    std::vector<bool> loop_breaks;
+    // One entry per enclosing loop: whether a `break` targets it, its L5 label (empty = none)
+    // and whether a labeled jump names it.
+    struct LoopFrame {
+        bool broke = false;
+        bool label_used = false;
+        std::string_view label;
+    };
+    std::vector<LoopFrame> loop_breaks;
     bool constant_initializer = false;
     // The per-expression state a Stop can leave behind mid-expression, restored on scope exit
     // (a balanced expression already restored it, so restoring again is a no-op).
@@ -8306,13 +8312,29 @@ class Checker {
             if (st.condition) {
                 expression(st.condition, Type{"bool"});
             }
-            loop_breaks.push_back(false);
+            if (!st.label.empty()) {
+                for (const auto& frame : loop_breaks) {
+                    if (frame.label == st.label) {
+                        s.fail("E0911",
+                               "label '" + st.label + "' shadows the label of an enclosing loop",
+                               st.span);
+                    }
+                }
+            }
+            loop_breaks.push_back({false, false, st.label});
             statement(*st.body);
             if (st.increment) {
                 statement(*st.increment);
             }
-            const bool broke = loop_breaks.back();
+            const bool broke = loop_breaks.back().broke;
+            const bool used = loop_breaks.back().label_used;
             loop_breaks.pop_back();
+            if (!st.label.empty() && !used) {
+                s.fail("E0912",
+                       "label '" + st.label +
+                           "' is never used; remove it or name it in a 'break' / 'continue'",
+                       st.span);
+            }
             scopes.pop_back();
             // Only a literal `while (true)` (parentheses allowed) without a break targeting it
             // never completes normally; other constant conditions are not inferred.
@@ -8324,8 +8346,27 @@ class Checker {
             if (loop_breaks.empty()) {
                 s.fail("E0105", "break/continue requires an enclosing loop", st.span);
             }
-            if (st.kind == Stmt::Break) {
-                loop_breaks.back() = true;
+            if (st.label.empty()) {
+                st.loop_depth = -1;
+                if (st.kind == Stmt::Break) {
+                    loop_breaks.back().broke = true;
+                }
+                break;
+            }
+            {
+                size_t target = loop_breaks.size();
+                while (target > 0 && loop_breaks[target - 1].label != st.label) {
+                    --target;
+                }
+                if (target == 0) {
+                    s.fail("E0910", "no enclosing loop is labeled '" + st.label + "'", st.span);
+                }
+                auto& frame = loop_breaks[target - 1];
+                frame.label_used = true;
+                if (st.kind == Stmt::Break) {
+                    frame.broke = true;
+                }
+                st.loop_depth = static_cast<int>(target - 1);
             }
             break;
         }

@@ -409,6 +409,8 @@ fn handle_event(event: GameEvent) {
 
 Divergent loops: `while (true)` (literal `true`) with no `break` targeting it never completes normally, so code after it is unreachable and a missing return after it is not an error.
 
+Labeled loops: `name: while (...)` / `name: for (...)` names a loop; `break name;` leaves it and `continue name;` starts its next iteration from any loop nested inside, running the cleanup of every scope left, as a plain `break` does. Labels go on `while` / `for` only and live in their own namespace; an unknown, shadowing or unused label is an error. No labeled blocks or `break` with a value.
+
 ### `never` result
 
 `fn f(): never` never returns normally. `never` is valid only as a result type (including `extern <abi> fn` types).

@@ -90,6 +90,44 @@ fn main(): i32 {
 }
 ```
 
+A label names a loop, so a nested loop can leave it or start its next iteration directly:
+`name: while (...)` or `name: for (...)`, then `break name;` / `continue name;`. Every scope the jump
+leaves is cleaned up on the way out (`defer`s and destructors, innermost first), as for a plain
+`break`:
+
+```crux run expect-exit=7
+module tour::labels;
+
+fn main(): i32 {
+    var found = 0;
+    rows: for (var row = 0; row < 4; row += 1) {
+        for (var column = 0; column < 4; column += 1) {
+            if (column > row) {
+                continue rows;
+            }
+            if (row * column == 6) {
+                found = row + column + 2;
+                break rows;
+            }
+        }
+    }
+    return found;
+}
+```
+
+Labels go on `while` and `for` only (`E0913`). A `break` / `continue` naming no enclosing loop is
+`E0910`, a label reusing an enclosing loop's label is `E0911`, and a label nothing names is
+`E0912`:
+
+```crux expect-error=E0912
+module tour::unused_label;
+
+fn main() {
+    outer: while (false) {
+    }
+}
+```
+
 A condition must be a `bool`. There is no integer truthiness, so `if (count)` is rejected; write
 `if (count != 0)`:
 

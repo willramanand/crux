@@ -417,6 +417,10 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0894` | `@build::embed_text` file is not valid UTF-8 | [11](11-arrays-views.md) |
 | `E0901` | unsupported feature or target route; generics parsed, not checked yet | [12](12-targets.md), [4](04-structs-methods.md) |
 | `E0902` | analysis cannot prove a pattern safe (conservative ownership limit) | [6](06-borrowing.md), [14](14-unsafe-raw-memory.md) |
+| `E0910` | `break label` / `continue label` names no enclosing loop | [1](01-tour.md) |
+| `E0911` | loop label shadows the label of an enclosing loop | [1](01-tour.md) |
+| `E0912` | loop label never named by a `break` / `continue` | [1](01-tour.md) |
+| `E0913` | label on something other than a `while` / `for` loop | [1](01-tour.md) |
 | `W0700` | doc check: `pub` item without a `///` doc comment | 13 |
 | `E0700` | doc check: `W0700` in a `std` module (an error there) | 13 |
 | `W0701` | doc check: `///` block not directly above an item (blank line, `import`, after code) | 13 |

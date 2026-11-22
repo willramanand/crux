@@ -2023,6 +2023,16 @@ class Parser {
         }
         auto st = std::make_unique<Stmt>();
         st->span.start = peek().span.start;
+        // L5 (core-ergonomics.md section 5, D643): `name: while (...)` / `name: for (...)`.
+        if (!type_remainder && peek().kind == Token::Word && !reserved_word(peek().text) &&
+            pos + 1 < ts.size() && ts[pos + 1].text == ":") {
+            const auto label = take();
+            take();
+            if (!at("while") && !at("for")) {
+                s.fail("E0913", "a label must precede a 'while' or 'for' loop", label.span);
+            }
+            st->label = label.text;
+        }
         if (at("match")) {
             st->expr = expr(1, true, true);
             if (st->expr->kind == Expr::Match) {
@@ -2086,6 +2096,9 @@ class Parser {
             need(";");
         } else if (at("break") || at("continue")) {
             st->kind = take().text == "break" ? Stmt::Break : Stmt::Continue;
+            if (!at(";")) {
+                st->label = identifier().text;
+            }
             need(";");
         } else {
             static const std::set<std::string> later = {"unsafe",  "tasks", "match",
