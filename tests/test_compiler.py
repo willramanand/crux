@@ -6399,6 +6399,17 @@ fn main():i32{
         ("char", "unsigned"),
         ("i16", "short"),
     ]
+    # D669: offset_of twins (Crux type, path, C type, C member designator).
+    OFFSET_TWINS = [
+        ("S", ".b", "struct S", "b"),
+        ("S", ".c", "struct S", "c"),
+        ("N", ".s", "struct N", "s"),
+        ("N", ".s.c", "struct N", "s.c"),
+        ("N", ".y", "struct N", "y"),
+        ("P<u16>", ".v", "struct P16", "v"),
+        ("P<f64>", ".v", "struct Pf", "v"),
+        ("P<u128>", ".v", "struct Pw", "v"),
+    ]
     LAYOUT_C = ("struct S{unsigned char a;unsigned long long b;unsigned short c;};"
                 "struct N{unsigned char x;struct S s;unsigned y[3];};"
                 "struct P16{unsigned char x;unsigned short v;};"
@@ -6420,7 +6431,9 @@ fn main():i32{
         # pinned to clang's sizeof / _Alignof of a C twin under every target triple (6 layout
         # profiles), as module and block static_asserts; the generic sz<T>() / al<T>() path
         # (folded per instance in lowering) returns the same at run time, O0 + O2. st<T>() (D668)
-        # = the GEP stride LLVM's own DataLayout gives ir(T), so fold == clang == LLVM. Old
+        # = the GEP stride LLVM's own DataLayout gives ir(T), so fold == clang == LLVM.
+        # memory::offset_of<T>(.field.path) (D669) = clang __builtin_offsetof, nested paths and
+        # generic instances. Old
         # compilers: E0100 / E0110 (no memory::size_of).
         sys.path.insert(0, str(ROOT / "scripts"))
         import benchmark_compile
@@ -6437,14 +6450,18 @@ fn main():i32{
         c_source = folder / "twins.c"
         c_source.write_text(self.LAYOUT_C + "".join(
             f"unsigned long long s{i}=sizeof({c});unsigned long long a{i}=_Alignof({c});"
-            for i, (_, c) in enumerate(self.LAYOUT_TWINS)))
+            for i, (_, c) in enumerate(self.LAYOUT_TWINS)) + "".join(
+            f"unsigned long long o{i}=__builtin_offsetof({c},{m});"
+            for i, (_, _, c, m) in enumerate(self.OFFSET_TWINS)))
         answers = None
         for triple in targets:
             emitted = subprocess.run([clang, "-target", triple, "-x", "c", "-S", "-emit-llvm",
                                       "-o", "-", str(c_source)], capture_output=True, text=True)
             self.assertEqual(emitted.returncode, 0, emitted.stderr)
-            found = dict(re.findall(r"^@([sa]\d+) = .*global i64 (\d+)", emitted.stdout, re.M))
-            self.assertEqual(len(found), 2 * len(self.LAYOUT_TWINS), (triple, emitted.stdout))
+            found = dict(re.findall(r"^@([sao]\d+) = .*global i64 (\d+)", emitted.stdout,
+                                    re.M))
+            self.assertEqual(len(found), 2 * len(self.LAYOUT_TWINS) + len(self.OFFSET_TWINS),
+                             (triple, emitted.stdout))
             if answers is None:
                 answers = found
             self.assertEqual(found, answers, triple)  # one layout family (IrTypes)
@@ -6457,11 +6474,37 @@ fn main():i32{
             runtime += (f"if(sz<{crux}>()!={size}||al<{crux}>()!={align}){{return {i + 1};}}"
                         f"if(memory::size_of<{crux}>()!={size}){{return {i + 50};}}"
                         f"if(st<{crux}>()!={size}){{return {i + 100};}}")
+        for i, (crux, path, _, _) in enumerate(self.OFFSET_TWINS):
+            offset = answers[f"o{i}"]
+            module_asserts += (f'static_assert(memory::offset_of<{crux}>({path}) == {offset},'
+                               f' "o{i}");')
+            runtime += f"if(memory::offset_of<{crux}>({path})!={offset}){{return {i + 150};}}"
         program = (self.LAYOUT_CRUX + module_asserts + "fn main():i32{" + block_asserts +
                    runtime + "return 42;}")
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(program, 42, mode=mode)
+
+    def test_offset_of_paths(self):
+        # D669: offset_of<T>(.field.path) walks by-value struct fields only; any other step,
+        # unknown field, non-path operand or generic T is E0834. Old compilers: E0901 / E0100.
+        prelude = ("module main; import std::memory; struct S{a:u8;b:u32;} "
+                   "enum E{one{a:u8},two{b:u32}} struct Q{p:S*;e:E;y:S[2];s:S;} ")
+        self.accept(prelude + 'fn main(){let n=memory::offset_of<Q>(.s.b);'
+                    'static_assert(memory::offset_of<Q>(.s.b) == 40, "q");}')
+        for body in [
+            "let n=memory::offset_of<Q>(.p.a);",
+            "let n=memory::offset_of<Q>(.e.a);",
+            "let n=memory::offset_of<Q>(.y.a);",
+            "let n=memory::offset_of<Q>(.zz);",
+            "let n=memory::offset_of<Q>(.s.zz);",
+            "let n=memory::offset_of<u32>(.a);",
+            "let n=memory::offset_of<S>(1);",
+            "let n=memory::offset_of<S>();",
+        ]:
+            with self.subTest(body=body):
+                self.reject(prelude + "fn main(){" + body + "}", "E0834")
+        self.reject(prelude + "fn f<T>(){let n=memory::offset_of<T>(.a);} fn main(){}", "E0834")
 
     def test_static_assert(self):
         # H2.3a: static_assert(cond, "msg") as a module item and block statement; false or not

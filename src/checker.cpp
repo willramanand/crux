@@ -3861,6 +3861,74 @@ class Checker {
                                                  : layout_types.alignment(*laid));
         }
     }
+    // `memory::offset_of<T>(.field.path)` (spec section 13, D669): the byte offset of a nested
+    // struct field, a usize constant from the same layout walker (field_offset). The path is
+    // field names only, through by-value structs (generic instances too): a step into a
+    // reference, pointer, view, enum, array or scalar, an unknown field or a non-path operand
+    // is E0834; a private field is E0111 like `x.f`. A generic `T` is E0834 (no per-instance
+    // fold yet).
+    void offset_query(E& e) {
+        if (!e->type_args || e->type_args->size() != 1 || (*e->type_args)[0].value) {
+            s.fail("E0102", "memory::offset_of takes one type argument: memory::offset_of<T>(.f)",
+                   e->span);
+        }
+        if (e->args.size() != 1) {
+            s.fail("E0834", "memory::offset_of<T>(.field.path) takes one field path", e->span);
+        }
+        std::vector<std::pair<std::string, Span>> path;
+        const Expr* step = e->args[0].get();
+        while (step->kind == Expr::Member) {
+            path.emplace_back(step->text, step->span);
+            step = step->args[0].get();
+        }
+        if (step->kind != Expr::Variant || !step->text.starts_with('.') || !step->args.empty() ||
+            step->parenthesized) {
+            s.fail("E0834", "offset_of needs a field path `.field.path`", e->args[0]->span);
+        }
+        path.emplace_back(step->text.substr(1), step->span);
+        std::reverse(path.begin(), path.end());
+        const Type root = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
+        Type at = root;
+        std::vector<size_t> indices;
+        for (const auto& [name, span] : path) {
+            const auto found = at.form == Type::Named ? program.structures->find(at.name)
+                                                      : program.structures->end();
+            if (found == program.structures->end()) {
+                s.fail("E0834",
+                       "offset_of path steps into `" + display_type(at) +
+                           "`, which is not a struct; the path never goes through references, "
+                           "pointers, views, enums or arrays",
+                       span);
+            }
+            const auto& fields = found->second->fields;
+            if (std::none_of(fields.begin(), fields.end(),
+                             [&](const Field& f) { return f.name == name; })) {
+                s.fail("E0834",
+                       "offset_of path: unknown field '" + name + "' on " + display_type(at), span);
+            }
+            auto [f, index] = field(at, name, span);
+            indices.push_back(index);
+            at = f->type;
+        }
+        std::set<std::string> open;
+        const auto laid = layout_type(root, open);
+        if (!laid) {
+            s.fail("E0834",
+                   "offset_of needs a laid-out struct; `" + display_type(root) +
+                       "` is not one here (a generic parameter answers per instance "
+                       "only for size_of / align_of)",
+                   e->span);
+        }
+        const uint64_t offset = lowering::field_offset(layout_types, *laid, indices);
+        e->kind = Expr::Integer;
+        e->literal = Expr::Literal::Number;
+        e->text = std::to_string(offset);
+        e->type = Type{"usize"};
+        e->constant = Wide(offset);
+        e->args.clear();
+        e->type_args.reset();
+        e->is_place = false;
+    }
     // `static_assert(condition, "message");` (spec section 13): a section 5 constant bool;
     // false or not constant = E0835 with the message. A block statement becomes the constant
     // `true` (no code); a module item is checked after the bodies' signatures resolve.
@@ -3904,7 +3972,8 @@ class Checker {
                                                               "set_bytes",
                                                               "forget",
                                                               "size_of",
-                                                              "align_of"};
+                                                              "align_of",
+                                                              "offset_of"};
         if (!names.contains(selected->second)) {
             return std::nullopt;
         }
@@ -3918,6 +3987,10 @@ class Checker {
         const std::string& name = *found;
         if (name == "size_of" || name == "align_of") {
             layout_query(e, name);
+            return true;
+        }
+        if (name == "offset_of") {
+            offset_query(e);
             return true;
         }
         const bool maker = name == "with_exposed_provenance" || name == "without_provenance";
@@ -4137,7 +4210,7 @@ class Checker {
         if (e->kind == Expr::Call) {
             // H2.3a: layout queries are usize, so `size_of<S>() == 24` types the literal.
             if (const auto query = memory_intrinsic_name(e->text);
-                query && (*query == "size_of" || *query == "align_of")) {
+                query && (*query == "size_of" || *query == "align_of" || *query == "offset_of")) {
                 return Type{"usize"};
             }
         }
