@@ -326,16 +326,35 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
             const auto& text = analysis.source->text;
             size_t line = text.rfind('\n', at->span.start == 0 ? 0 : at->span.start - 1);
             line = line == std::string::npos ? 0 : line + 1;
-            bool own_line = text.find_first_not_of(" \t", line) == at->span.start;
+            // D-C109: the comments above the line holding the block, also when the block is an
+            // expression (`let v = unsafe {`); a `/* .. */` comment ending the line above counts.
             bool safety = false;
-            while (own_line && !safety && line > 0) {
+            while (!safety && line > 0) {
                 const size_t end = line - 1; // the '\n' ending the line above
                 size_t start = end == 0 ? 0 : text.rfind('\n', end - 1);
                 start = start == std::string::npos || end == 0 ? 0 : start + 1;
                 const auto first = text.find_first_not_of(" \t\r", start);
-                if (first == std::string::npos || first >= end ||
-                    text.compare(first, 2, "//") != 0) {
+                if (first == std::string::npos || first >= end) {
                     break;
+                }
+                if (text.compare(first, 2, "//") != 0) {
+                    const auto last = text.find_last_not_of(" \t\r", end - 1);
+                    const auto open = last != std::string::npos && last > first &&
+                                              text.compare(last - 1, 2, "*/") == 0
+                                          ? text.rfind("/*", last - 1)
+                                          : std::string::npos;
+                    if (open == std::string::npos || open + 2 > last - 1) {
+                        break;
+                    }
+                    size_t from = open == 0 ? 0 : text.rfind('\n', open - 1);
+                    from = from == std::string::npos ? 0 : from + 1;
+                    if (text.find_first_not_of(" \t", from) != open) {
+                        break; // code before the comment on its first line
+                    }
+                    safety =
+                        text.substr(open, last + 1 - open).find("SAFETY:") != std::string::npos;
+                    line = from;
+                    continue;
                 }
                 // D-C103: doc comments (`///`, `//!`) never count as the SAFETY comment; `////`
                 // is a plain comment (docs.cpp rule), so it still can be one.

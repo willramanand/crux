@@ -5066,6 +5066,25 @@ class LspTests(unittest.TestCase):
         self.assertTrue(tokens and tokens.get('data'))
         self.assertEqual(client.stop(),0)
 
+    def test_unsafe_safety_hint_block_comment_and_expression_block(self):
+        # c-debt-batch4 (D-C109): a `/* SAFETY: */` block comment right above counts, and so
+        # do the comment lines above the line of an expression block (`let v = unsafe {`).
+        text=('module main;\n\n'
+              'fn main(): i32 {\n    var a: i32 = 1;\n'
+              '    /* SAFETY: block\n       comment. */\n    unsafe {\n    }\n'
+              '    // SAFETY: line above the let.\n    let v = unsafe { a };\n'
+              '    let w = unsafe { a };\n'
+              '    return v + w;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        client.diagnostics(main)
+        hover=lambda *args,**kw: (self.hover_at(client,main,text,*args,**kw) or {}).get('contents',{}).get('value','')
+        self.assertIn('Its `// SAFETY:` comment says why they hold.',hover('unsafe {',inside=0))
+        self.assertIn('Its `// SAFETY:` comment says why they hold.',hover('unsafe {',occurrence=1,inside=0))
+        self.assertIn('No `// SAFETY:` comment above it',hover('unsafe {',occurrence=2,inside=0))
+        self.assertEqual(client.stop(),0)
+
     def test_unsafe_block_safety_hint_and_from_utf8_unchecked_hover(self):
         # c-unsafe-ed (H2.5 ch. 14): an `unsafe { }` hover says whether a `// SAFETY:` comment
         # sits right above it; `StringView.from_utf8_unchecked` (any alias) hovers its contract.
