@@ -121,7 +121,7 @@ static const DiagnosticCode diagnostic_codes[] = {
     {"E0411", "interface: legacy conformance list (`struct T: I`); use `impl I for T` (prints `E0901` today)", 39, 1},
     {"E0412", "interface: `impl` misses a required method or associated type (prints `E0102` today)", 40, 1},
     {"E0413", "interface: `impl` method or type does not match the requirement, or is not a requirement (prints `E0102` today)", 41, 1},
-    {"E0414", "interface: bound met by a type with no `impl` (not reported yet; R4c c3)", 42, 1},
+    {"E0414", "interface: bound met by a type with no `impl` (prints `E0102` today)", 42, 1},
     {"E0415", "interface: `impl` outside the interface's and the type's modules (prints `E0111` today)", 43, 1},
     {"E0416", "interface: `impl` method name already taken on the type (prints `E0101` today)", 44, 1},
     {"E0417", "interface: `impl` method of a `pub` interface on a `pub` type is not `pub` (prints `E0111` today)", 45, 1},
