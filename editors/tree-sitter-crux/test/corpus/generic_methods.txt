@@ -1,0 +1,267 @@
+================================================================================
+Methods on generic types (R4c c5 slice 3, D476)
+================================================================================
+
+struct Pair<A, B> { a: A; b: B; }
+fn Pair.swap(self: Pair<A, B>): Pair<B, A> { return Pair<B, A> { a: self.b, b: self.a }; }
+fn Pair.make(a: A, b: B): Self { return Self { a: a, b: b }; }
+fn main(): i32 {
+    let p = Pair<u8>.make(1, 2);
+    let q = m::Pair<u8, u64>.make(1, 2);
+    return p.swap().a as i32;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier))
+      (type_parameter
+        (type_identifier)))
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (type_identifier))
+      (field_declaration
+        (field_identifier)
+        (type_identifier))))
+  (function_declaration
+    (type_identifier)
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)
+            (type_identifier)))))
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier)
+        (type_identifier)))
+    (block
+      (return_statement
+        (struct_expression
+          (generic_expression
+            (identifier)
+            (type_arguments
+              (type_identifier)
+              (type_identifier)))
+          (initializer_list
+            (field_initializer
+              (field_identifier)
+              (member_expression
+                (identifier)
+                (field_identifier)))
+            (field_initializer
+              (field_identifier)
+              (member_expression
+                (identifier)
+                (field_identifier))))))))
+  (function_declaration
+    (type_identifier)
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_identifier))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (return_statement
+        (struct_expression
+          (identifier)
+          (initializer_list
+            (field_initializer
+              (field_identifier)
+              (identifier))
+            (field_initializer
+              (field_identifier)
+              (identifier)))))))
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (type_identifier)
+    (block
+      (let_declaration
+        (identifier)
+        (call_expression
+          (member_expression
+            (generic_expression
+              (identifier)
+              (type_arguments
+                (type_identifier)))
+            (field_identifier))
+          (arguments
+            (integer_literal)
+            (integer_literal))))
+      (let_declaration
+        (identifier)
+        (call_expression
+          (member_expression
+            (generic_expression
+              (scoped_identifier
+                (identifier)
+                (identifier))
+              (type_arguments
+                (type_identifier)
+                (type_identifier)))
+            (field_identifier))
+          (arguments
+            (integer_literal)
+            (integer_literal))))
+      (return_statement
+        (cast_expression
+          (member_expression
+            (call_expression
+              (member_expression
+                (identifier)
+                (field_identifier))
+              (arguments))
+            (field_identifier))
+          (type_identifier))))))
+
+================================================================================
+Alias literals and variant paths with type arguments (D477)
+================================================================================
+
+fn main() {
+    let t = Twin<u8> { a: 1, b: 2 };
+    let o = Opt<u8>.some { v: 1 };
+    let n = Opt<u8>.none;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (block
+      (let_declaration
+        (identifier)
+        (struct_expression
+          (generic_expression
+            (identifier)
+            (type_arguments
+              (type_identifier)))
+          (initializer_list
+            (field_initializer
+              (field_identifier)
+              (integer_literal))
+            (field_initializer
+              (field_identifier)
+              (integer_literal)))))
+      (let_declaration
+        (identifier)
+        (struct_expression
+          (member_expression
+            (generic_expression
+              (identifier)
+              (type_arguments
+                (type_identifier)))
+            (field_identifier))
+          (initializer_list
+            (field_initializer
+              (field_identifier)
+              (integer_literal)))))
+      (let_declaration
+        (identifier)
+        (member_expression
+          (generic_expression
+            (identifier)
+            (type_arguments
+              (type_identifier)))
+          (field_identifier))))))
+
+================================================================================
+Bounds on type params of structs and enums (D478)
+================================================================================
+
+struct S<T: Copy, U: Hash + Eq> { a: T; b: U; }
+enum E<T: Copy> { some { v: T }, none }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (type_bounds
+          (type_identifier)))
+      (type_parameter
+        (type_identifier)
+        (type_bounds
+          (type_identifier)
+          (type_identifier))))
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (type_identifier))
+      (field_declaration
+        (field_identifier)
+        (type_identifier))))
+  (enum_declaration
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (type_bounds
+          (type_identifier))))
+    (enum_variant_list
+      (enum_variant
+        (identifier)
+        (variant_field_list
+          (variant_field
+            (field_identifier)
+            (type_identifier))))
+      (enum_variant
+        (identifier)))))
+
+================================================================================
+Raw address token set: & and { are no raw operand (raw_address_follows)
+================================================================================
+
+fn main() {
+    let q = &raw &x;
+    let p = &raw { a: 1 };
+    let r = &raw mut x;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (block
+      (let_declaration
+        (identifier)
+        (binary_expression
+          (reference_expression
+            (identifier))
+          (identifier)))
+      (let_declaration
+        (identifier)
+        (reference_expression
+          (struct_expression
+            (identifier)
+            (initializer_list
+              (field_initializer
+                (field_identifier)
+                (integer_literal))))))
+      (let_declaration
+        (identifier)
+        (raw_address_expression
+          (raw_specifier)
+          (mutable_specifier)
+          (identifier))))))

@@ -481,32 +481,64 @@ std::optional<InstanceHover> instance_hover(const Analysis& analysis, size_t off
         (at[-1].text == "struct" || at[-1].text == "enum" || at[-1].text == "union")) {
         return out; // the template's own header `struct Pair<A, B>`: no instance
     }
-    // Nominal args are keyed qualified (`main.Pair<main.Opt<u8>, u32>`) but written bare:
-    // compare both with every module prefix dropped (c-fmt-generics2).
-    const auto unqualified = [](std::string_view text) {
+    // Nominal args are keyed qualified (`main.Pair<main.Opt<u8>, u32>`) but written bare or as
+    // `dep::Opt`: qualify the written args the way the checker keys them (current module's
+    // nominal -> `main.Opt`, imported symbol / `alias::Name` -> its unit's module), so `a.Opt`
+    // and `b.Opt` instances stay distinct (c-generic-methods; was prefixes dropped both sides).
+    const auto& program = *analysis.program;
+    const auto& unit = *program.units[0];
+    const auto module_of = [&](size_t index) -> const std::string* {
+        return index < program.units.size() ? &program.units[index]->module.name : nullptr;
+    };
+    const auto local_nominal = [&](std::string_view name) {
+        const auto named = [&](const auto& d) { return d.name == name && !d.instance_of; };
+        return std::ranges::any_of(unit.module.structures, named) ||
+               std::ranges::any_of(unit.module.enumerations, named);
+    };
+    const auto qualified = [&](std::string_view text) {
         std::string out;
-        size_t word = 0; // start of the current word in `out`
-        for (size_t i = 0; i < text.size(); ++i) {
-            if (text[i] == '.' || (text[i] == ':' && i + 1 < text.size() && text[i + 1] == ':')) {
-                out.resize(word); // `main.Opt` (checker key) / `dep::Opt` (source)
-                i += text[i] == ':' ? 1 : 0;
+        const auto word_char = [](char c) {
+            return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+        };
+        for (size_t i = 0; i < text.size();) {
+            if (!word_char(text[i])) {
+                out += text[i++];
                 continue;
             }
-            const char c = text[i];
-            if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_')) {
-                word = out.size() + 1;
+            size_t end = i;
+            while (end < text.size() && word_char(text[end])) {
+                ++end;
             }
-            out += c;
+            const std::string word(text.substr(i, end - i));
+            if (text.substr(end, 2) == "::") { // `dep::Opt`: the import alias's module
+                const auto alias = unit.imports.find(word);
+                const auto* name = alias != unit.imports.end() ? module_of(alias->second) : nullptr;
+                out += (name ? *name : word) + ".";
+                i = end + 2;
+                continue;
+            }
+            const bool member = !out.empty() && out.back() == '.';
+            if (const auto symbol = unit.imported_symbols.find(word);
+                !member && symbol != unit.imported_symbols.end() &&
+                (symbol->second.kind == Unit::ImportedSymbol::Structure ||
+                 symbol->second.kind == Unit::ImportedSymbol::Enumeration)) {
+                const auto* name = module_of(symbol->second.unit);
+                out += (name ? *name + "." : std::string()) + symbol->second.name;
+            } else if (!member && local_nominal(word)) {
+                out += unit.module.name + "." + word;
+            } else {
+                out += word;
+            }
+            i = end;
         }
         return out;
     };
-    const auto suffix = unqualified("<" + args + ">");
-    const auto& program = *analysis.program;
+    const auto suffix = qualified("<" + args + ">");
     const auto matches = [&](const std::string& key, Span template_span) {
         const auto open = key.find('<');
         return template_span.start <= found.declaration.start &&
                found.declaration.end <= template_span.end && open != std::string::npos &&
-               open > 0 && unqualified(std::string_view(key).substr(open)) == suffix;
+               open > 0 && std::string_view(key).substr(open) == suffix;
     };
     std::optional<std::string> key;
     if (found.kind == SymbolReference::Structure && program.structures) {
@@ -573,26 +605,37 @@ std::optional<GenericHit> generic_at(const Analysis& analysis, size_t offset) {
     }
     return std::nullopt;
 }
-// `T.Name` hover (c-fmt-generics2): the projection, the bound interface declaring `Name` and,
-// per impl of it in this module, the type the checker resolved `Name` to.
-std::string projection_hover(const Module& module, const GenericParam& param,
-                             std::string_view owner, const std::string& name) {
-    std::string text = "```crux\n" + param.name + "." + name + "\n```\n\nAssociated type `" + name +
-                       "` of type parameter `" + param.name + "` of `" + std::string(owner) + "`";
-    const Interface* bound = nullptr;
+// The bound interface of `param` (this module) declaring associated type `name`, and that
+// `type Name;` declaration; {nullptr, nullptr} = no bound declares it.
+std::pair<const Interface*, const AssociatedType*>
+bound_declaring(const Module& module, const GenericParam& param, std::string_view name) {
     for (const auto& interface : module.interfaces) {
-        const bool listed = std::ranges::find(param.bounds, interface.name) != param.bounds.end();
-        if (listed && std::ranges::any_of(interface.types, [&](const AssociatedType& t) {
-                return t.name == name;
-            })) {
-            bound = &interface;
-            break;
+        if (std::ranges::find(param.bounds, interface.name) == param.bounds.end()) {
+            continue;
+        }
+        for (const auto& type : interface.types) {
+            if (type.name == name) {
+                return {&interface, &type};
+            }
         }
     }
+    return {nullptr, nullptr};
+}
+// `T.Name` hover (c-fmt-generics2): the projection, the bound interface declaring `Name` and,
+// per impl of it in this module, the type the checker resolved `Name` to. A name no bound
+// declares (a typo `T.Itme`, a method) says so instead (c-generic-methods).
+std::string projection_hover(const Module& module, const GenericParam& param,
+                             std::string_view owner, const std::string& name) {
+    const std::string code = "```crux\n" + param.name + "." + name + "\n```\n\n";
+    const auto bound = bound_declaring(module, param, name).first;
     if (!bound) {
-        return text + (param.bounds.empty() ? " (no bound)." : ".");
+        return code + "Unknown associated type `" + name + "`: no bound of type parameter `" +
+               param.name + "` of `" + std::string(owner) + "` declares it" +
+               (param.bounds.empty() ? " (no bound)." : ".");
     }
-    text += ", declared by bound `" + bound->name + "`.";
+    std::string text = code + "Associated type `" + name + "` of type parameter `" + param.name +
+                       "` of `" + std::string(owner) + "`, declared by bound `" + bound->name +
+                       "`.";
     std::string instances;
     for (const auto& implementation : module.implementations) {
         if (display_type(implementation.interface_type) != bound->name) {
@@ -645,6 +688,134 @@ std::optional<std::pair<Span, std::string>> Server::generic_site(Analysis& analy
                                       (checked ? "`." : "`. Not checked yet (E0901)."));
     }
 }
+namespace {
+// The text between `<` at `open` and its matching `>` split at top-level commas (`u8, u64` ->
+// {"u8", "u64"}); empty when unbalanced.
+std::vector<std::string> split_type_args(std::string_view text, size_t open) {
+    std::vector<std::string> args;
+    std::string current;
+    int depth = 0;
+    for (size_t i = open; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c == '<' && depth++ == 0) {
+            continue;
+        }
+        if (c == '>' && --depth == 0) {
+            args.push_back(current);
+            return args;
+        }
+        if (c == ',' && depth == 1) {
+            args.push_back(current);
+            current.clear();
+            continue;
+        }
+        if (!(c == ' ' && current.empty())) {
+            current += c;
+        }
+    }
+    return {};
+}
+// `p.swap(..)` / `Pair<u8, u64>.make(..)` on a method of a generic struct (c5 slice 3, D476):
+// the signature with the receiver instance's args substituted for the template's params, as
+// `Pair<u8, u64>.swap(self: main::Pair<u8, u64>, x: u64): ...` (c-generic-methods). The args
+// come from the written `<..>` before `.m` or from the receiver local's / field's type.
+template <typename Resolve>
+std::optional<std::string> method_instance_note(const Analysis& analysis,
+                                                const SymbolReference& found, Resolve&& resolve) {
+    if ((found.kind != SymbolReference::Function && found.kind != SymbolReference::Method) ||
+        !analysis.program) {
+        return std::nullopt;
+    }
+    const auto line = found.detail.substr(found.detail.rfind('\n') + 1);
+    if (!line.starts_with("fn ")) {
+        return std::nullopt;
+    }
+    const auto name = line.substr(3, line.find('(') - 3);
+    const Function* method = nullptr;
+    for (const auto& unit : analysis.program->units) {
+        if (unit->source->path != found.target) {
+            continue;
+        }
+        for (const auto& function : unit->module.functions) {
+            if (function.owner_generics > 0 && function.name == name &&
+                function.span.start <= found.declaration.start &&
+                found.declaration.end <= function.span.end) {
+                method = &function;
+            }
+        }
+    }
+    if (!method || method->generics.size() < method->owner_generics) {
+        return std::nullopt;
+    }
+    const auto& tokens = analysis.layout.tokens;
+    auto at = std::partition_point(tokens.begin(), tokens.end(),
+                                   [&](const Token& t) { return t.span.end <= found.span.start; });
+    if (at == tokens.end() || at - tokens.begin() < 2 || at[-1].text != ".") {
+        return std::nullopt;
+    }
+    const auto& text = analysis.source->text;
+    std::vector<std::string> args;
+    if (at[-2].text == ">" || at[-2].text == ">>") {
+        int depth = 0; // walk back to the `<` matching the `>` before `.m`
+        for (auto t = at - 2;; --t) {
+            depth += t->text == ">" ? 1 : t->text == ">>" ? 2 : t->text == "<" ? -1 : 0;
+            if (depth == 0) {
+                args = split_type_args(text, t->span.start);
+                break;
+            }
+            if (t == tokens.begin() || t->text == ";" || t->text == "{") {
+                return std::nullopt;
+            }
+        }
+    } else if (at[-2].kind == Token::Word) {
+        const auto receiver = resolve(at[-2].span.start);
+        if (!receiver || (receiver->kind != SymbolReference::Local &&
+                          receiver->kind != SymbolReference::Field)) {
+            return std::nullopt;
+        }
+        const auto type_line = receiver->detail.substr(receiver->detail.rfind('\n') + 1);
+        const auto colon = type_line.find(": ");
+        const auto open = colon == std::string::npos ? colon : type_line.find('<', colon);
+        if (open != std::string::npos) {
+            args = split_type_args(type_line, open);
+        }
+    }
+    if (args.size() != method->owner_generics) {
+        return std::nullopt;
+    }
+    const auto is_word = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+    };
+    std::string signature;
+    const auto rest = line.substr(line.find('('));
+    for (size_t i = 0; i < rest.size();) {
+        if (!is_word(rest[i])) {
+            signature += rest[i++];
+            continue;
+        }
+        size_t end = i;
+        while (end < rest.size() && is_word(rest[end])) {
+            ++end;
+        }
+        const auto word = rest.substr(i, end - i);
+        const bool member = i > 0 && (rest[i - 1] == '.' || rest[i - 1] == ':');
+        std::string replaced = word;
+        for (size_t g = 0; g < method->owner_generics && !member; ++g) {
+            if (method->generics[g].name == word) {
+                replaced = args[g];
+            }
+        }
+        signature += replaced;
+        i = end;
+    }
+    const auto dot = name.rfind('.');
+    std::string owner = name.substr(0, dot) + "<";
+    for (size_t g = 0; g < args.size(); ++g) {
+        owner += (g ? ", " : "") + args[g];
+    }
+    return "At this call: `" + owner + ">" + name.substr(dot) + signature + "`";
+}
+} // namespace
 Json Server::hover(Document& document, const Json& params) {
     auto* analysis = current(document);
     if (!analysis) {
@@ -702,6 +873,9 @@ Json Server::hover(Document& document, const Json& params) {
                                  .set("value", Json::string(note)))
             .set("range", lines.range(at, utf8));
     }
+    // A method of a generic struct at a call site: the instance's signature (c-generic-methods).
+    const auto instance_call = method_instance_note(
+        *analysis, *found, [&](size_t at) { return resolve_at(*analysis, at); });
     auto detail = std::move(found->detail);
     // `///` lines above the declaration (D234), after the code block; not for a local.
     std::string documentation;
@@ -725,6 +899,9 @@ Json Server::hover(Document& document, const Json& params) {
         if (!instance->facts.empty()) {
             documentation = instance->facts + (documentation.empty() ? "" : "\n\n" + documentation);
         }
+    }
+    if (instance_call) {
+        documentation = *instance_call + (documentation.empty() ? "" : "\n\n" + documentation);
     }
     // The 64 KiB response cap covers the documentation too, so the code block gives way.
     if (explained) { // the error under the name: explain text after the symbol's own docs
@@ -762,11 +939,24 @@ Json Server::definition(Document& document, const Json& params) {
     auto found = resolve_at(*analysis, *offset);
     if (!found) {
         // A generic parameter use (fn / struct / enum / alias; `T` of `T.Name` too) -> its
-        // declaration in this file (c-fmt-generics2).
-        if (const auto hit = generic_at(*analysis, *offset); hit && !hit->projection) {
+        // declaration in this file (c-fmt-generics2); `Name` of `T.Name` -> the bound
+        // interface's `type Name;` (c-generic-methods).
+        if (const auto hit = generic_at(*analysis, *offset)) {
             Location where;
             where.file = analysis->source->path;
             where.bytes = hit->site.param->span;
+            if (hit->projection) {
+                const auto& text = analysis->source->text;
+                const auto name = std::string_view(text).substr(
+                    hit->projection->start, hit->projection->end - hit->projection->start);
+                const auto* type =
+                    bound_declaring(analysis->program->units[0]->module, *hit->site.param, name)
+                        .second;
+                if (!type) {
+                    return {};
+                }
+                where.bytes = type->span;
+            }
             return location(*analysis, where);
         }
         return {};

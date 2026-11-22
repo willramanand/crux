@@ -42,3 +42,9 @@ fn first<S: Seq>(s: &S): S.Item {
 fn keys<K, T: Seq>(m: Map<K, T.Item>, own_item: own T.Item) {}
 //                             ^^^^ entity.name.type.crux
 //                                                    ^^^^ entity.name.type.crux
+fn wide<T: Seq>(a:  T.Item, b:   T.Item, c: ?T.Item, d: [T.Item; 2], f: fn(T.Item): u8) {}
+//                    ^^^^ entity.name.type.crux
+//                                 ^^^^ entity.name.type.crux
+//                                             ^^^^ entity.name.type.crux
+//                                                         ^^^^ entity.name.type.crux
+//                                                                           ^^^^ entity.name.type.crux

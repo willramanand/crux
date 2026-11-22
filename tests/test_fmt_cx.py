@@ -338,6 +338,15 @@ LAYOUT_SNIPPETS = {
     # c-fmt-generics2: a requirement's `<T>` ends with its signature (C++ clears it too).
     "reject-requirement-param-dot": (b"module m;\ninterface I { fn f<T>(x: T): T.Out; }\n"
                                      b"struct S { a: T.Item; }\n"),
+    # c-generic-methods: c5 slice 3 forms (D476-D478) + `&` / `{` after `&raw` borrow `raw`.
+    "generic-type-methods": (b"module m;\nstruct Pair<A: Copy, B: Hash + Eq> { a: A; b: B; }\n"
+                             b"enum Opt<T: Copy> { some { v: T }, none }\n"
+                             b"fn Pair.swap(self: Self): Pair<B, A> { return Pair<B, A> { a: move self.b, b: move self.a }; }\n"
+                             b"fn Pair.make(a: A, b: B): Self { return Self { a: move a, b: move b }; }\n"
+                             b"fn f() {\n    let p = Pair<u8, u64>.make(1, 2); let q = m::Pair<u8>.make(1, 2);\n"
+                             b"    let t = Twin<u8> { a: 1, b: 2 }; let o = Opt<u8>.some { v: 1 }; let n = Opt<u8>.none;\n"
+                             b"    let s = p.swap();\n}\n"),
+    "raw-address-amp-brace": b"module m;\nfn f() {\n    let q = &raw &x; let p = &raw { a: 1 };\n}\n",
 }
 
 # Layout-only load cases (over `writer::max_items`, so not rendered): 5000 D560 `<` scans in one

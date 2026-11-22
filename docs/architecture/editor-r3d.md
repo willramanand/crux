@@ -222,6 +222,13 @@ D-C93 (c-fmt-generics2): the D-C92 rule fires in type slots only (after `:` `<` 
 D-C94 (c-fmt-generics2): `T.Name` hover lists the resolved type per impl of the bound interface in the
      current module (checker-resolved `type Name = X`), not per call-site instance (the LSP has no per-call
      instance map). User review.
+D-C95 (c-generic-methods): hover on a method of a generic struct at a call site keeps the template signature
+     in the code block and adds "At this call: `Pair<u8, u64>.swap(..)`" with the receiver's args substituted
+     word by word (args from the written `<..>` or the receiver local / field type; call-result receivers
+     get no line). User review.
+D-C96 (c-generic-methods): tree-sitter `&raw &x` = `(&raw) & x` and `&raw { a: 1 }` = borrow of an
+     initializer of a type `raw`, as the compiler's raw_address_follows reads them (a +2 dynamic precedence on
+     binary `&`, a `raw { .. }` struct-expression variant above postfix). User review.
 
 ## Notes (filled per step)
 ### R3d.1 slice 1 latency (D259, D270, D271)
@@ -358,3 +365,21 @@ Verification: test_lsp `test_hints_last_good_per_declaration` (break fn A's body
 - Tests: `test_projection_hover_and_generic_param_definition`; fmt-cx `reject-requirement-param-dot`; compiler
   `test_generic_associated_types` E0003 case; scope `generic_aliases.cx` (`Limits.MAX`, `Map<K, T.Item>`).
 - Left: tree-sitter `&raw &x` / `&raw {..}` (grammar untouched: no Zed re-pin); references on generic params.
+
+### c-generic-methods (c5 slice 3 editor coverage, review nits, D-C95-D-C96)
+- Nits: `T.Name` hover says "Unknown associated type" unless a bound declares it (`bound_declaring`); go-to-def
+  on `Name` -> the bound's `type Name;`; instance keys compared qualified (written args qualified like the
+  checker: local nominal -> `main.X`, imported symbol / `dep::X` -> its module); VS Code `T.Item` lookbehind
+  takes 0-4 spaces / tabs and `?` `[` `fn(`.
+- Tree-sitter (D-C96, Zed `rev` re-pinned in the next commit): `&raw &x` / `&raw {..}` per raw_address_follows.
+  Methods on generic types, `Pair<u8>.make()`, alias literal / variant paths, struct / enum bounds parsed
+  already; corpus `generic_methods.txt` pins them.
+- VS Code: leading-dot variant rule skipped a called name, so `Pair<u8>.make()` is a member call (was enum
+  member); scope test `generic_methods.cx`.
+- LSP: "At this call" hover line (D-C95, `method_instance_note`); checker `index_call` links the member after
+  `>` of on-type args (`on_type_member`), so go-to-def / hover reach `fn Pair.make` from `Pair<u8>.make()`.
+  Completion after `p.` and `fn Pair.m` nesting in document symbols already worked (pinned).
+- fmt-cx: fixtures `generic-type-methods`, `raw-address-amp-brace` byte-equal with C++ (no fmt-cx change).
+- Tests: `test_projection_unknown_name_definition_and_qualified_instances`, `test_generic_type_methods_navigation`.
+- Left: `T.Name` hover across imported modules (bounds match current-module interfaces only; `ImportedSymbol`
+  has no interface kind) -> debt row stays open.
