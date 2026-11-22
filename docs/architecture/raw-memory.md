@@ -489,8 +489,8 @@ defined neighbour.
   adding `expression()` would evaluate `ps[idx(move h)]` twice (false E0201). Two guard tests.
 - Checker `pointer_method`: the D658 E0901 pointee filter is gone (D663).
 - Lowering: memory-typed reads in `construct` (`Expr::PointerMethod`: `read` = `copy` from
-  `Addr::assume(p)`, unaligned / volatile = aggregate `load_access` + store); writes in
-  `pointer_method`: memory values `into` scratch, then `copy` (plain) or aggregate `store_access`;
+  `referent(p)`, unaligned / volatile = aggregate `load_access` + store); writes in
+  `pointer_method` (before the receiver, like drop_in_place: no new Addr escape, max 3 kept): memory values `into` scratch, then `copy` (plain) or aggregate `store_access`;
   every write `consume`s its value. `memory::forget` moved before the receiver `expression()`
   (a struct operand was lowered as SSA: internal error) and builds memory values in scratch.
 - Tests `test_raw_memory_aggregates`: struct / array / enum / `G<u32>` via generic `rd<T>` /

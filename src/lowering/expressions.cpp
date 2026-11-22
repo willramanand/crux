@@ -427,13 +427,15 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         if (e.text.starts_with("read")) {
             // H2.2b slice 2 (D663, A15): a bitwise copy out of `*p`; the pointee keeps its
             // bytes, so the caller owns the only live copy by contract.
-            const auto pointer = expression(*e.args[0]);
-            const auto type = ir(e.type);
+            // The pointer erases its pointee like a reference: the same referent Addr.
+            const auto source = referent(*e.args[0], e.type);
             if (e.text == "read") {
-                copy(dest, Addr::assume(pointer, type));
+                copy(dest, source);
             } else {
                 const unsigned align = e.text == "read_unaligned" ? 1 : 0;
-                fn.store(fn.raw_load(type, pointer, align, e.text == "read_volatile"), dest);
+                fn.store(
+                    fn.raw_load(ir(e.type), source.value(types), align, e.text == "read_volatile"),
+                    dest);
             }
             return;
         }
@@ -690,6 +692,22 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         drop_at(*e.args[0]->type.element, referent(*e.args[0], *e.args[0]->type.element));
         return {};
     }
+    if (op.starts_with("write") && memory(e.args[1]->type)) {
+        // H2.2b slice 2 (D663, A16): an aggregate write. The value is built in scratch first,
+        // so a value that reads `*p` sees the old bytes; the old value is never dropped.
+        const auto& value = *e.args[1];
+        const auto target = referent(*e.args[0], value.type);
+        auto staged = scratch(value.type);
+        into(value, staged);
+        if (op == "write") {
+            copy(target, staged);
+        } else {
+            fn.raw_store(fn.load(staged), target.value(types), op == "write_unaligned" ? 1 : 0,
+                         op == "write_volatile");
+        }
+        consume(value);
+        return {};
+    }
     // H2.2c (D573): a view's data pointer, and a view built from (pointer, length); the
     // anchor (D574) is evaluated for its effects only.
     if (op == "as_ptr" || op == "as_mut_ptr") {
@@ -752,20 +770,10 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         if (op.starts_with("read")) {
             return fn.raw_load(pointee, base, align, is_volatile); // memory reads: construct()
         }
-        // H2.2b slice 2 (D663, A16): the old value is overwritten, never dropped. An aggregate
-        // is built in scratch first, so a value that reads `*p` sees the old bytes.
+        // H2.2b slice 2 (D663, A16): the old value is overwritten, never dropped (memory
+        // values: lowered before `base`, above).
         const auto& value = *e.args[1];
-        if (memory(value.type)) {
-            auto staged = scratch(value.type);
-            into(value, staged);
-            if (align == 0 && !is_volatile) {
-                copy(Addr::assume(base, pointee), staged);
-            } else {
-                fn.raw_store(fn.load(staged), base, align, is_volatile);
-            }
-        } else {
-            fn.raw_store(expression(value), base, align, is_volatile);
-        }
+        fn.raw_store(expression(value), base, align, is_volatile);
         consume(value); // the pointee owns a written resource now
         return {};
     }
