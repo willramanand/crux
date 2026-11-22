@@ -319,6 +319,13 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      another module's generic type E0901. Inherent `fn Opt.m` on any enum (generic or not)
      works like a struct's. Alt: `impl<T> I for Box<T>` (explicit params, per-instance /
      conditional impls).
+480. D480 (c5 slice 5): `drop fn Box(self: &mut Self)` on a local generic struct names the
+     template bare; its params are implicit (as D476), the receiver is the parametric
+     `&mut Box<T>` (written `Self` or `Box<T>` with the template's params in order), and one
+     destructor covers every instance: each instance is not Copy, needs cleanup, and its drop
+     glue calls the destructor's instance for its args. A bare `Box` written in an impl
+     method (not `Self`) is the bare template (E0102), not the instance. Enum destructors
+     (generic or not) stay unsupported. Alt: `drop fn Box<T>(..)` with explicit params.
 559. D559 (c1): a type argument is a type, or an integer / char literal (optionally `-`) for a `const` parameter
      (`Mat<3, -4>`); a bare name (`Mat<R, C>`) parses as a type and the checker decides later whether it names a
      const parameter. Braced `{ expr }` const arguments wait for c6. Bounds are `+`-joined paths; no `where`.
@@ -896,4 +903,23 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   `Self` in generic-struct method bodies + `Twin<u8>.make()` via alias, const params on types
   (`struct Buf<const N: usize>`; spec check first), arg inference from literal field values
   (`Pair { a: 1u8, b: 2u64 }`), impls for another module's generic type, associated types in
+  generic impls.
+
+### c5 slice 5 (branch `r4c-c5e`; D480)
+- Done: slice 4 nits (comment placement; `Type::self_spelled` marks the parser's impl-method
+  `Self` substitution, so only it becomes `Box<T>` in `replace_self`; bare `Box` -> E0102).
+  Destructors on generic structs (D480): `adopt_owner_generics` takes the destructor's target as
+  owner, the declare check accepts the parametric receiver, instance traits start from
+  `traits.destructor` (`settle_traits`, set at make + in the traits fixpoint), lowering drop
+  glue calls `instance_link_name(template dtor, instance_args)`, `place_instances` roots every
+  concrete instance's destructor in every CGU (provider fold -> dtor body edit rebuilds the
+  dependent CGU). No new syntax; no crux-cgu bump (key shape unchanged).
+- Tests: `test_generic_type_destructors` (O0 + O2 drop trace: local, generic fn's moved param,
+  field of another instance; E0102 instance receiver / Copy bound; dtor body edit -> cgus
+  (2, 0)), `test_generic_type_impls` "bare target in impl" (E0102). `test_generic*` plain +
+  RECHECK_INSTANCES pass.
+- Slice 6 (next, in order): `Self` in generic-struct method bodies (literals, static calls) +
+  `Twin<u8>.make()` via alias; literal arg inference (`Pair { a: 1u8, b: 2u64 }`, variant
+  payloads `Opt.Some(3u8)`); const params on types (`struct Buf<const N: usize>`; spec check
+  first); enum destructors; impls for another module's generic type; associated types in
   generic impls.
