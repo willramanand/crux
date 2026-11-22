@@ -675,10 +675,10 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       volatile, copy, set_bytes, drop_in_place) + raw views (D573-D574). Slices: a arithmetic + provenance ([x] slice 1 `h2-2a-arith` pointer methods, D653-D654; [x] slice 2 `memory::with_exposed_provenance` / `without_provenance` `h2-2b-access`), b access ([x] slice 1 `h2-2b-access` scalar read / write / unaligned / volatile, drop_in_place, forget, copy family, D655-D658; [x] slice 2 `h2-2b2-agg` aggregate / owner access, A16 count, A15 / A17 ASan, D663-D664),
       c `from_raw_parts` + pNext fake ([x] `h2-2c-views` views + `as_ptr` + anchors + `&*p` / `&raw (*p).f` + pNext fake + forget Linear fix, D659-D662). Check: IR shape (`inbounds` only on add / sub / offset, `volatile`,
       `align 1`); O0 + O2 vs C twin; objdump: volatile accesses not merged
-- [ ] H2.3 [O] `size_of` / `align_of` / `offset_of`, `static_assert` (E0835), `Plain` (+ `T: Plain` bound D575),
+- [x] H2.3 [O] `size_of` / `align_of` / `offset_of`, `static_assert` (E0835), `Plain` (+ `T: Plain` bound D575),
       `bitcast` / `transmute` / `bytes_of` / `zeroed` / `read_from`, `Uninit<T>`. Slices: a layout queries (a1 done `h2-3a-layout`: size_of / align_of /
       static_assert; a2 done `h2-3a2-offset`: offset_of / E0834 / const + body array lengths + *p borrow soundness + one layout source, D667-D671), b Plain +
-      byte ops (done `h2-3b-plain`: Plain inference + `T: Plain` + bitcast / transmute / bytes_of[_mut] / zeroed / read_from, E0831 / E0832, D672-D677), c Uninit. Check: values = clang `sizeof` / `offsetof` twins on all 6 profiles (analysis) + Win /
+      byte ops (done `h2-3b-plain`: Plain inference + `T: Plain` + bitcast / transmute / bytes_of[_mut] / zeroed / read_from, E0831 / E0832, D672-D677), c Uninit (done `h2-3c-uninit`: `memory::Uninit<T>` new / write / as_ptr / as_mut_ptr / assume_init, T[N] placement, no drop, Linear write E0830, D678-D680). Check: values = clang `sizeof` / `offsetof` twins on all 6 profiles (analysis) + Win /
       Linux runs; E0831-E0834 tests
 - [ ] H2.4 [O] Unsafe checks (P0008): alignment, address overflow, overlap, zero address (+ D587); dev on, release
       opt-in. Slices: a flag + alignment + zero, b overflow + overlap + slice length. Check: each check fires O0 +

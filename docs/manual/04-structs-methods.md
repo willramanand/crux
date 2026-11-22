@@ -604,5 +604,62 @@ fn main() {
 }
 ```
 
+### `Uninit<T>`: memory before its value
+
+`memory::Uninit<T>` is a slot with the size and alignment of `T` that holds no value yet.
+`Uninit<T>.new()` stores nothing; `write(v)` stores a value without dropping the old
+contents; `as_ptr()` / `as_mut_ptr()` point at the contents (out-parameters, element-by-
+element array init); `assume_init()` takes the value out and needs `unsafe { }` (E0830):
+the contents must be fully written first. An `Uninit` is never dropped, so a value written
+into it only runs its destructor after `assume_init` takes it out. The contents are
+private (E0111); a `T: Linear` value needs `unsafe { }` to `write`.
+
+```crux run expect-exit=42
+module structs::uninit_fill;
+
+import std::memory;
+
+fn fill(out: u32*, n: u32): i32 {
+    unsafe {
+        out.write(n);
+    }
+    return 0;
+}
+
+fn main(): i32 {
+    var table = memory::Uninit<u32[8]>.new();
+    var i: usize = 0;
+    while (i < 8) {
+        let p = table.as_mut_ptr();
+        unsafe {
+            p.cast<u32>().add(i).write(i as u32 * 6);
+        }
+        i = i + 1;
+    }
+    var slot = memory::Uninit<u32>.new();
+    var got: u32 = 0;
+    unsafe {
+        if (fill(slot.as_mut_ptr(), 1) != 0) {
+            return 1;
+        }
+        got = slot.assume_init();
+        let values = table.assume_init();
+        got = got + values[7];
+    }
+    return got as i32 - 1;
+}
+```
+
+```crux expect-error=E0830
+module structs::uninit_read;
+
+import std::memory;
+
+fn main() {
+    var slot = memory::Uninit<u32>.new();
+    let v = slot.assume_init();
+}
+```
+
 Not yet: layout queries in struct field and signature array lengths, `bitcast` inside generic
 bodies (E0831: sizes unknown there), and the manual's own unsafe chapter (ROADMAP H2).

@@ -401,6 +401,21 @@ defined neighbour.
      non-Plain code), not E0414 / E0102 like other bounds: one code for "not Plain".
 677. D677 `T: Plain` implies copyable (every Plain type is): its values copy and it
      satisfies a callee's `U: Copy` bound; `T: Plain + Copy` stays legal.
+678. D678 [L] The keyword `new` is accepted as a member name after `.` (`Uninit<T>.new()`,
+     `fn Uninit.new`, `v.new()`): `new X` is prefix-only, so `.new` never allocates. Fields
+     and locals still cannot be named `new`.
+679. D679 [L] `assume_init(self: &mut Self): T` (not by-value `self`): a bitwise read out of
+     the slot, which stays (never dropped). Crux has no implicit receiver move, so a by-value
+     self would need `(move s).assume_init()` for non-Copy T and copy whole arrays; the cost:
+     a second `assume_init` of a non-Copy T duplicates it (UB-doc like A15, unsafe anyway).
+     Needs a `var` slot (the spec / H2-2 examples already use `var`).
+680. D680 `Uninit<T>` = a real generic `pub struct` in `std/memory.cx` with a private field
+     (outside access / literal = E0111, existing visibility rule); `new` = std::memory-internal
+     `uninit_value<T>()` (no store; poison in SSA). Instances carry `TypeTraits::never_drops`:
+     no cleanup whatever T holds, never Linear (holds_linear stops there), copyable iff T is.
+     Read before write: no checker rule (UB-doc A9); the only safe reads are none. An Uninit is never
+     Plain (plain_type: never_drops), so safe bitcast / bytes_of cannot read it (E0832). The D589
+     Linear-write check sits on the resolved `Uninit.write` call: method and path forms alike.
 
 ## Implementation notes
 ### H2.1a (branch `h2-1a-ptr`, D588-D592)
@@ -619,3 +634,24 @@ defined neighbour.
 - `T: Plain` gives the parameter a traits object (copyable, D677); Copy-bound check accepts
   a declared `plain_bound`.
 - Left: debt rows `h2-3b-plain` (cross-module late consts, generic bitcast, Linux, editors).
+### H2.3c (branch `h2-3c-uninit`, D678-D680)
+- First commit: h2-3b review nits (Plain + Linear -> E0102, byte_operation early return
+  for non-byte ops, generic Plain instance pass / padded fail tests).
+- `stdlib/std/memory.cx`: `pub struct Uninit<T> { value: T; }` + methods (new / as_ptr /
+  as_mut_ptr / write / unsafe assume_init) written in Crux over raw pointer ops; checker:
+  `uninit_value` intrinsic (memory_intrinsic, std.memory only), `never_drops` set in
+  make_instance and honored by settle_traits + holds_linear, Linear write E0830 at the
+  MethodCall dispatch (D589). Lowering: `uninit_value` = no store in into(), poison in SSA.
+  Parser: `member_name()` (D678).
+- Test `test_uninit`: each op O0 + O2, `Uninit<u32[64]>` placement, Rhift H2-2 out-param
+  (`create(.., d.as_mut_ptr())` then `assume_init` in one unsafe block), A9 happy path,
+  generic `wrap<T>`, destructor count (0 for an unread Uninit<D>, 1 after assume_init),
+  rejects (assume_init E0830, `.value` / literal E0111, wrong type, `let` slot E0104,
+  internal name E0901, Linear write E0830; unsafe Linear write + forget accepted). Fails on
+  old: E0003 (`.new`).
+- Soundness probes: copy (Uninit<T> copyable iff T; copying uninit bytes is a memcpy, reads
+  still need assume_init); return / struct field (no cleanup: a struct holding Uninit<D>
+  never drops D); field read / literal E0111; match (structs are not matched); closures
+  (not in the language yet, R4d); `as_ptr` from `&self` + `cast_mut` write = UB-doc (D586).
+- Left: debt rows `h2-3c-uninit` (chained `u.as_mut_ptr().cast<U>()`, struct-field drop test,
+  editors, Linux).
