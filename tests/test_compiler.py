@@ -8506,6 +8506,19 @@ fn main():i32{
         # void ok 0, direct ok 9-9, +1 = 33.
         self.native(program, 33)
         self.native(program, 33, mode="release")
+        # A cause owning a heap value moves into the wrap (alloc / free balanced by hand with
+        # --trace-resources: 2 / 2).
+        owned = ("module main; struct Item{v:i32;} enum IoError{bad{p: own Item},}"
+                 "enum LoadError{other, io wraps IoError,}"
+                 "fn read(n:i32):i32 fails IoError{ if (n < 0) {"
+                 " return err(IoError.bad{p: new Item{v: 40}}); } return ok(n); }"
+                 "fn load(n:i32):i32 fails LoadError{ let v = try read(n); return ok(v); }"
+                 "fn direct(n:i32):i32 fails LoadError => read(n);"
+                 "fn main():i32{ let a = match load(-1) { ok(v) => v, err(e) => match move e {"
+                 " .other => 0, .io{cause} => match move cause { .bad{p} => p.v, }, }, };"
+                 "let b = match direct(2) { ok(v) => v, err(e) => 100, };"
+                 "let c = match direct(-1) { ok(v) => 100, err(e) => 0, }; return a + b + c; }")
+        self.native(owned, 42)
         base = "module main; enum IoError{eof,} enum Other{x,} "
         for text, code in [
             # Two variants wrapping one type.
