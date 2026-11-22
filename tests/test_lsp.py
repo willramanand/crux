@@ -5573,9 +5573,11 @@ class LspTests(unittest.TestCase):
                 self.assertIn(f'conforms to `Show` ({form}).',got)
                 self.assertEqual(definition(needle)['range']['start'],interface)
         item=position(text,text.index('Item; fn get'),False)
-        for needle,shown in (('Item = i32','type main.Holder.Item = i32'),('Item = u8','type u32.Item = u8')):
+        # The head as spelled (is1-c3 review): no internal `main.` prefix, `.Show` qualifier kept.
+        for needle,shown in (('Item = i32','type Holder.Item = i32\n'),('Item = u8','type u32.Show.Item = u8\n')):
             with self.subTest(needle=needle):
                 got=(self.hover_at(client,main,text,needle) or {}).get('contents',{}).get('value','')
+                self.assertIn('```crux\n'+shown,got)
                 self.assertIn('for `Show`.',got)
                 self.assertEqual(definition(needle)['range']['start'],item)
         projection=(self.hover_at(client,main,text,'Item {',inside=0) or {}).get('contents',{}).get('value','')
@@ -5663,6 +5665,44 @@ class LspTests(unittest.TestCase):
         self.assertEqual([d.get('code') for d in self.recheck(client,main,missing,3)],['E0412'])
         got=self.actions(client,main,missing)
         self.assertIn('fn Pad.get(self: &Pad): Self.Item {\n}',self.applied(missing,got['Add `fn Pad.get` stub'][0]))
+        self.assertEqual(client.stop(),0)
+
+    def test_is1_c3_review_type_args_in_conformance_lists(self):
+        # is1-c3 review: `T` in `struct Wrap<T> impl Into<T>` hovers / goes to Wrap's `T` (the
+        # interface site covers the path only); the E0412 stub for a requirement named `f`
+        # lands after `fn` and substitutes the interface's arguments; completion inside an
+        # open `<` of a list item is no interface slot.
+        text=('module main;\n\n'
+              'interface Into<T> { fn f(self: &Self): T; }\n'
+              'interface Tag<T> { }\n'
+              'struct Wrap<T> impl Tag<T> { v: T; }\n'
+              'struct Pad impl Into<u8> { n: u8; }\n'
+              'fn main(): i32 { return 0; }\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        # E0100: the checker does not yet take a struct parameter in a list item's arguments.
+        self.assertEqual(sorted(d.get('code') for d in errors(client.diagnostics(main))),['E0100','E0412'])
+        at=text.index('Tag<T> {',text.index('struct Wrap'))+4
+        got=client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},'position':position(text,at,False)})
+        got=got[0] if isinstance(got,list) else got
+        self.assertEqual(got['range']['start'],position(text,text.index('T> impl'),False))
+        hover=client.result('textDocument/hover',{'textDocument':{'uri':uri(main)},'position':position(text,at,False)})
+        self.assertNotIn('interface Tag',(hover or {}).get('contents',{}).get('value',''))
+        # The interface path itself still hovers the interface.
+        hover=client.result('textDocument/hover',{'textDocument':{'uri':uri(main)},'position':position(text,at-3,False)})
+        self.assertIn('interface Tag',(hover or {}).get('contents',{}).get('value',''))
+        actions=self.actions(client,main,text)
+        self.assertIn('Add `fn Pad.f` stub',actions)
+        fixed=self.applied(text,actions['Add `fn Pad.f` stub'][0])
+        self.assertIn('struct Pad impl Into<u8> { n: u8; }\n\nfn Pad.f(self: &Pad): u8 {\n}\n',fixed)
+        slot=text.replace('fn main','struct B impl Into<u8, \nfn main')
+        offset=slot.index('Into<u8, ')+9
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(main),'version':2},
+                                                'contentChanges':[{'text':slot}]})
+        got=client.result('textDocument/completion',{'textDocument':{'uri':uri(main)},
+                                                     'position':position(slot,offset,False)})
+        self.assertNotIn('Tag',[i['label'] for i in (got or {}).get('items',[])])
         self.assertEqual(client.stop(),0)
 
     def test_static_assert_hover_cut_failing_and_focused_probe(self):

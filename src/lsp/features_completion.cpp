@@ -718,7 +718,15 @@ ConformanceSlot conformance_slot(const std::string& text, size_t start, std::str
         const auto from = line == std::string::npos ? 0 : line + 1;
         const auto head = std::string_view(text).substr(from, before - from);
         const auto impl = head.rfind(" impl ");
-        if (impl != std::string_view::npos &&
+        // A `<` still open (`impl Into<u8, |`) = a type argument, not a list item (is1-c3
+        // review).
+        int angles = 0;
+        if (impl != std::string_view::npos) {
+            for (const char c : head.substr(impl)) {
+                angles += c == '<' ? 1 : c == '>' && angles > 0 ? -1 : 0;
+            }
+        }
+        if (impl != std::string_view::npos && angles == 0 &&
             head.find_first_of("{}();=", impl) == std::string_view::npos) {
             return ConformanceSlot::Interface;
         }

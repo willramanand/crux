@@ -308,7 +308,9 @@ Json Server::rename(Document& document, const Json& params) {
         if (found == scans.end()) {
             found = scans.emplace(&text, scan_text(text)).first;
         }
-        return qualified(text, found->second, span);
+        // A truncated scan reads past-cut comments as code (is1-c3 review): not qualified,
+        // so the site counts as a collision and the rename refuses.
+        return !found->second.truncated && qualified(text, found->second, span);
     };
     for (const auto& reference : analysis.index.references) {
         const auto& key = key_of(reference.file);

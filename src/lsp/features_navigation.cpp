@@ -964,14 +964,21 @@ std::optional<ConformanceSite> conformance_site(const Analysis& analysis, size_t
         return where;
     };
     for (const auto& c : unit.module.conformances) {
-        if (!contains(c.interface_span)) {
+        // The interface path only (is1-c3 review): a type argument (`T` in `impl Into<T>`)
+        // is the generic site's / a type reference's, not the interface's.
+        Span path = c.interface_span;
+        if (const auto open = text.find('<', path.start);
+            open != std::string::npos && open < path.end) {
+            path.end = open;
+        }
+        if (!contains(path)) {
             continue;
         }
         const auto [interface, home] = interface_named(program, unit, c.interface_type.name);
         if (!interface) {
             return std::nullopt;
         }
-        ConformanceSite site{c.interface_span, interface_summary(*interface), {}};
+        ConformanceSite site{path, interface_summary(*interface), {}};
         site.note += "\n\n`" + display_type(c.target) + "` conforms to `" +
                      display_type(c.interface_type) + "`" +
                      (c.statement ? " (statement)." : " (declaration list).");
@@ -985,10 +992,19 @@ std::optional<ConformanceSite> conformance_site(const Analysis& analysis, size_t
         }
         const auto* interface = associated_interface(program, unit, definition);
         const auto resolved = definition.resolved ? definition.resolved : definition.type;
-        ConformanceSite site{name,
-                             "```crux\ntype " + display_type(definition.owner) + "." +
-                                 definition.name + " = " + display_type(*resolved) + "\n```",
-                             {}};
+        // The head as spelled (is1-c3 review): `Holder.Item`, `u32.Show.Item`, not the
+        // internal `main.Holder` nor a dropped `.I<A>` qualifier.
+        std::string head = definition.name;
+        if (const auto keyword = text.find("type", definition.span.start);
+            keyword != std::string::npos && keyword + 4 < name.start) {
+            auto from = keyword + 4;
+            while (from < name.start && std::isspace(static_cast<unsigned char>(text[from]))) {
+                ++from;
+            }
+            head = text.substr(from, name.end - from);
+        }
+        ConformanceSite site{
+            name, "```crux\ntype " + head + " = " + display_type(*resolved) + "\n```", {}};
         if (!interface) {
             site.note += "\n\nNo conformance of `" + display_type(definition.owner) +
                          "` declares `" + definition.name + "`.";

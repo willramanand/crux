@@ -623,11 +623,13 @@ Json Server::code_actions(Document& document, const Json& params) {
                 interface_name.erase(0, dot + 1);
             }
             const Function* requirement = nullptr;
+            const Interface* declared = nullptr;
             for (const auto& interface : home ? home->module.interfaces : root->module.interfaces) {
                 if (home && interface.name == interface_name) {
                     for (const auto& r : interface.requirements) {
                         if (r.name == *name) {
                             requirement = &r;
+                            declared = &interface;
                         }
                     }
                 }
@@ -642,21 +644,80 @@ Json Server::code_actions(Document& document, const Json& params) {
                 continue;
             }
             auto signature = their.substr(begin, end - begin);
-            const auto named = signature.find(*name);
-            if (named == std::string::npos) {
+            // The name right after `fn` + blanks (is1-c3 review: `find` hit `fn` itself for
+            // a requirement named `f` / `n`).
+            auto named = size_t{2};
+            while (named < signature.size() &&
+                   std::isspace(static_cast<unsigned char>(signature[named]))) {
+                ++named;
+            }
+            if (signature.compare(named, name->size(), *name) != 0 ||
+                (named + name->size() < signature.size() &&
+                 identifier_char(signature[named + name->size()]))) {
                 continue;
             }
             signature.insert(named, owner + ".");
-            for (auto self = signature.find("Self"); self != std::string::npos;
-                 self = signature.find("Self", self + 1)) {
-                const bool word_start = self == 0 || !identifier_char(signature[self - 1]);
-                const bool word_end =
-                    self + 4 >= signature.size() || !identifier_char(signature[self + 4]);
-                if (word_start && word_end &&
-                    (self + 4 >= signature.size() || signature[self + 4] != '.')) {
-                    signature.replace(self, 4, owner);
+            // Whole-word `from` -> `to` (`from.Name` projections kept when `keep_dotted`).
+            const auto substitute = [&](const std::string& from, const std::string& to,
+                                        bool keep_dotted) {
+                for (auto at = signature.find(from); at != std::string::npos;
+                     at = signature.find(from, at + 1)) {
+                    const auto after = at + from.size();
+                    const bool word_start = at == 0 || !identifier_char(signature[at - 1]);
+                    const bool word_end =
+                        after >= signature.size() || !identifier_char(signature[after]);
+                    if (word_start && word_end &&
+                        !(keep_dotted && after < signature.size() && signature[after] == '.')) {
+                        signature.replace(at, from.size(), to);
+                        at += to.size() - 1;
+                    }
+                }
+            };
+            // The interface's type parameters -> the conformance's arguments (is1-c3
+            // review: `Into<T>`'s stub kept `T`). The message names the bare interface, so
+            // the arguments come from the list item / statement as spelled; split at
+            // top-level commas.
+            std::string spelled = path;
+            for (const auto& c : root->module.conformances) {
+                if (c.interface_span.start <= span.start && span.start < c.interface_span.end &&
+                    c.interface_span.end <= text.size()) {
+                    spelled = text.substr(c.interface_span.start,
+                                          c.interface_span.end - c.interface_span.start);
                 }
             }
+            if (const auto open = spelled.find('<'); declared && !declared->generics.empty() &&
+                                                     open != std::string::npos &&
+                                                     spelled.back() == '>') {
+                const std::string_view list = spelled;
+                std::vector<std::string> arguments;
+                size_t depth = 0, from = open + 1;
+                for (size_t i = from; i + 1 < list.size(); ++i) {
+                    if (list[i] == '<' || list[i] == '(' || list[i] == '[') {
+                        ++depth;
+                    } else if ((list[i] == '>' || list[i] == ')' || list[i] == ']') && depth) {
+                        --depth;
+                    } else if (list[i] == ',' && depth == 0) {
+                        arguments.push_back(trimmed(list.substr(from, i - from)));
+                        from = i + 1;
+                    }
+                }
+                arguments.push_back(trimmed(list.substr(from, list.size() - 1 - from)));
+                if (arguments.size() == declared->generics.size()) {
+                    // Placeholders first so `<A, B>` -> `<B, A>` does not chain.
+                    for (size_t i = 0; i < arguments.size(); ++i) {
+                        substitute(declared->generics[i].name, "\x01" + std::to_string(i) + "\x02",
+                                   false);
+                    }
+                    for (size_t i = 0; i < arguments.size(); ++i) {
+                        const auto mark = "\x01" + std::to_string(i) + "\x02";
+                        for (auto at = signature.find(mark); at != std::string::npos;
+                             at = signature.find(mark, at + arguments[i].size())) {
+                            signature.replace(at, mark.size(), arguments[i]);
+                        }
+                    }
+                }
+            }
+            substitute("Self", owner, true);
             // After the struct / enum whose list holds the item, else after the statement.
             size_t at = std::string::npos;
             for (const auto& s : root->module.structures) {
