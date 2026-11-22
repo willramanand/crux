@@ -133,126 +133,119 @@ std::optional<lowering::IrType> laid_out(lowering::IrTypes& types, const Program
 // fields with no padding bytes and no destructor; a type parameter is Plain when bounded
 // `T: Plain`. Not Plain: bool, char, enums, pointers, references, owners, optionals, results,
 // views, void. Inferred from the layout the interface already carries (D673).
-bool plain_type(const Program& program, const Type& t, std::set<std::string>& open) {
+// c-raw-mem-ed4: the one rule list; with `why` set it also names the first failing rule for the
+// E0832 message (D-C99, editors show it on hover), so plain_type and plain_failure cannot drift.
+bool plain_rule(const Program& program, const Type& t, std::set<std::string>& open,
+                std::string* why) {
+    const auto fail = [&](std::string reason) {
+        if (why) {
+            *why = std::move(reason);
+        }
+        return false;
+    };
+    const std::string shown = "`" + display_type(t) + "`";
     switch (t.form) {
     case Type::Parameter:
         if (program.type_parameters) {
             for (const auto& p : *program.type_parameters) {
-                if (p.name == t.name) {
-                    return p.plain_bound;
+                if (p.name == t.name && p.plain_bound) {
+                    return true;
                 }
             }
         }
-        return false;
-    case Type::Array:
-        return t.length != Type::unsized && plain_type(program, *t.element, open);
+        return fail(shown + " has no `" + display_type(t) + ": Plain` bound");
+    case Type::Array: {
+        if (t.length == Type::unsized) {
+            return fail("an unsized array view");
+        }
+        std::string inner;
+        if (plain_rule(program, *t.element, open, why ? &inner : nullptr)) {
+            return true;
+        }
+        return fail("its element " + inner);
+    }
+    case Type::Pointer:
+    case Type::ConstPointer:
+        return fail(shown + " is a pointer (not every address is valid)");
+    case Type::SharedReference:
+    case Type::MutableReference:
+        return fail(shown + " is a reference");
+    case Type::Owner:
+        return fail(shown + " is an owner");
+    case Type::Optional:
+        return fail(shown + " is an optional (its tag has invalid bit patterns)");
+    case Type::Result:
+        return fail(shown + " is a result");
     case Type::Named:
         break;
-    default:
-        return false;
     }
     if (t.integer() || t.floating()) {
         return true;
     }
-    // D680: a never-dropped `Uninit<T>` holds poison until assume_init: never Plain, so safe
-    // bitcast / bytes_of cannot read it.
-    if (!program.structures || (t.traits && (t.traits->parametric || t.traits->never_drops))) {
-        return false;
-    }
-    const std::string name = t.name.str();
-    const auto found = program.structures->find(name);
-    if (found == program.structures->end() || found->second->destructor ||
-        !open.insert(name).second) {
-        return false;
-    }
-    lowering::IrTypes types;
-    uint64_t packed = 0;
-    bool plain = true;
-    for (const auto& field : found->second->fields) {
-        std::set<std::string> layout_open;
-        const auto laid = laid_out(types, program, field.type, layout_open);
-        if (!laid || !plain_type(program, field.type, open)) {
-            plain = false;
-            break;
-        }
-        packed += types.alloc_size(*laid);
-    }
-    open.erase(name);
-    if (!plain) {
-        return false;
-    }
-    // Padding: all-Plain fields have none inside, so any gap shows as a larger struct size.
-    std::set<std::string> layout_open;
-    const auto whole = laid_out(types, program, t, layout_open);
-    return whole && types.alloc_size(*whole) == packed;
-}
-bool plain_type(const Program& program, const Type& t) {
-    std::set<std::string> open;
-    return plain_type(program, t, open);
-}
-// c-raw-mem-ed3 (D-C99): why `t` is not Plain, for the E0832 message (editors show it on
-// hover): the first failing rule of plain_type, one level into a struct (the field, its
-// padding gap or the destructor). Empty when the reason is not one of these (defensive).
-std::string plain_failure(const Program& program, const Type& t) {
-    const std::string shown = "`" + display_type(t) + "`";
-    switch (t.form) {
-    case Type::Parameter:
-        return shown + " has no `" + display_type(t) + ": Plain` bound";
-    case Type::Array:
-        if (t.length == Type::unsized) {
-            return "an unsized array view";
-        }
-        return "its element " + plain_failure(program, *t.element);
-    case Type::Pointer:
-    case Type::ConstPointer:
-        return shown + " is a pointer (not every address is valid)";
-    case Type::SharedReference:
-    case Type::MutableReference:
-        return shown + " is a reference";
-    case Type::Owner:
-        return shown + " is an owner";
-    case Type::Optional:
-        return shown + " is an optional (its tag has invalid bit patterns)";
-    case Type::Result:
-        return shown + " is a result";
-    case Type::Named:
-        break;
-    }
     const std::string name = t.name.str();
     if (name == "bool") {
-        return "`bool` has only 2 valid bit patterns";
+        return fail("`bool` has only 2 valid bit patterns");
     }
     if (name == "char") {
-        return "`char` bit patterns above 0x10FFFF or in the surrogate range are invalid";
+        return fail("`char` bit patterns above 0x10FFFF or in the surrogate range are invalid");
     }
     if (name == "void") {
-        return "`void` has no bytes";
+        return fail("`void` has no bytes");
     }
+    // D680: a never-dropped `Uninit<T>` holds poison until assume_init: never Plain, so safe
+    // bitcast / bytes_of cannot read it.
     if (t.traits && t.traits->never_drops) {
-        return shown + " may hold uninitialized bytes until assume_init";
+        return fail(shown + " may hold uninitialized bytes until assume_init");
+    }
+    if (t.traits && t.traits->parametric) {
+        return fail(shown + " depends on a type parameter (only concrete instances can be "
+                            "Plain)");
     }
     if (!program.structures || program.structures->find(name) == program.structures->end()) {
-        return shown + " is not a struct of Plain fields (enums, views and interfaces have "
-                       "invalid bit patterns)";
+        return fail(shown + " is not a struct of Plain fields (enums, views and interfaces have "
+                            "invalid bit patterns)");
     }
     const auto& structure = *program.structures->find(name)->second;
     if (structure.destructor) {
-        return shown + " has a destructor";
+        return fail(shown + " has a destructor");
     }
-    for (const auto& field : structure.fields) {
-        if (!plain_type(program, field.type)) {
-            const std::string inner = plain_failure(program, field.type);
-            return "field `" + field.name + ": " + display_type(field.type) + "`" +
-                   (inner.empty() ? std::string(" is not Plain") : ": " + inner);
-        }
+    if (!open.insert(name).second) {
+        return fail(shown + " contains itself by value");
     }
     lowering::IrTypes types;
+    uint64_t packed = 0;
+    std::vector<uint64_t> sizes;
+    for (const auto& field : structure.fields) {
+        const std::string named = "field `" + field.name + ": " + display_type(field.type) + "`";
+        std::set<std::string> layout_open;
+        const auto laid = laid_out(types, program, field.type, layout_open);
+        std::string inner;
+        if (!plain_rule(program, field.type, open, why ? &inner : nullptr)) {
+            open.erase(name);
+            return fail(named + (inner.empty() ? std::string(" is not Plain") : ": " + inner));
+        }
+        if (!laid) {
+            open.erase(name);
+            return fail(named + " has no layout here");
+        }
+        sizes.push_back(types.alloc_size(*laid));
+        packed += sizes.back();
+    }
+    open.erase(name);
     std::set<std::string> layout_open;
     const auto whole = laid_out(types, program, t, layout_open);
     if (!whole) {
-        return shown + " has no layout here";
+        return fail(shown + " has no layout here");
     }
-    // Padding: walk the fields in offset order; the first gap is the reported one.
+    // Padding: all-Plain fields have none inside, so any gap shows as a larger struct size.
+    const uint64_t size = types.alloc_size(*whole);
+    if (size == packed) {
+        return true;
+    }
+    if (!why) {
+        return false;
+    }
+    // Walk the fields in offset order; the first gap is the reported one.
     std::vector<std::pair<uint64_t, size_t>> placed;
     for (size_t i = 0; i < structure.fields.size(); ++i) {
         placed.emplace_back(lowering::field_offset(types, *whole, {i}), i);
@@ -261,20 +254,25 @@ std::string plain_failure(const Program& program, const Type& t) {
     uint64_t end = 0;
     for (const auto& [offset, index] : placed) {
         if (offset > end) {
-            return "padding at offset " + std::to_string(end) + " (" +
-                   std::to_string(offset - end) + " bytes before field `" +
-                   structure.fields[index].name + "`)";
+            return fail("padding at offset " + std::to_string(end) + " (" +
+                        std::to_string(offset - end) + " bytes before field `" +
+                        structure.fields[index].name + "`)");
         }
-        std::set<std::string> field_open;
-        const auto laid = laid_out(types, program, structure.fields[index].type, field_open);
-        end = std::max(end, offset + (laid ? types.alloc_size(*laid) : 0));
+        end = std::max(end, offset + sizes[index]);
     }
-    const uint64_t size = types.alloc_size(*whole);
-    if (size > end) {
-        return "padding at offset " + std::to_string(end) + " (" + std::to_string(size - end) +
-               " trailing bytes)";
-    }
-    return "";
+    return fail("padding at offset " + std::to_string(end) + " (" + std::to_string(size - end) +
+                " trailing bytes)");
+}
+bool plain_type(const Program& program, const Type& t) {
+    std::set<std::string> open;
+    return plain_rule(program, t, open, nullptr);
+}
+// c-raw-mem-ed3 (D-C99): why `t` is not Plain, for the E0832 message; empty when it is Plain.
+std::string plain_failure(const Program& program, const Type& t) {
+    std::set<std::string> open;
+    std::string why;
+    plain_rule(program, t, open, &why);
+    return why;
 }
 // The E0832 tail: ": <reason>" or nothing.
 std::string plain_failure_tail(const Program& program, const Type& t) {
@@ -7522,7 +7520,8 @@ class Phases {
                     }
                     declare(f.name, f.span, f.placeholder);
                     refuse_generics(source, f.generics);
-                    // D479: a method of `impl I for Holder` takes Holder's params like `fn Holder.m`.
+                    // D479: a method of `impl I for Holder` takes Holder's params like `fn
+                    // Holder.m`.
                     adopt_owner_generics(unit->module, f);
                     if (f.owner_generics) {
                         declare_generics(source, f);

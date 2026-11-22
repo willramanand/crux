@@ -6914,6 +6914,12 @@ fn main():i32{
         data = self.reject(prelude + "fn y<T>(): T { return memory::zeroed<T>(); } fn main(){}",
                            "E0832")
         self.assertIn("`T` has no `T: Plain` bound", data["diagnostics"][0]["message"])
+        # c-raw-mem-ed4: plain_failure shares plain_type's rule list (plain_rule), so a
+        # parametric instance names its own rule. Old: fell to the field walk ("has no layout").
+        data = self.reject(prelude + "struct Holder<T>{v:T;} fn w<T: Plain>(): Holder<T> "
+                           "{ return memory::zeroed<Holder<T>>(); } fn main(){}", "E0832")
+        self.assertIn("`main::Holder<T>` depends on a type parameter",
+                      data["diagnostics"][0]["message"])
 
     def test_unsafe_checks(self):
         # H2.4a (raw-memory.md Unsafe checks, D581): --unsafe-checks=on|off, default on at O0
