@@ -1,8 +1,10 @@
+#include "annotations.hpp"
 #include "crux.hpp"
 #include "stack.hpp"
 
 #include <cctype>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <unordered_map>
 
@@ -441,6 +443,8 @@ class Parser {
         bool visible = false;
         std::vector<TargetPredicate> conditions;
     } pending;
+    // H3.1a: the current `@` stack's non-target directives until a declaration attaches them.
+    std::vector<BuiltinAnnotation> builtins;
     // A function whose signature parsed and whose body then failed at declaration level.
     std::optional<Function> partial;
     std::optional<Token> type_remainder;
@@ -610,6 +614,7 @@ class Parser {
         return i < ts.size() && ts[i].text == "impl";
     }
     void recover(size_t origin, bool declaration) {
+        builtins.clear(); // H3.1a: a failed declaration's stack is not "unattached" (E0801)
         const auto& code = s.diagnostics.back().code;
         if (code != "E0003" && code != "E0004" && code != "E0106" && code != "E0701") {
             throw Stop{};
@@ -675,6 +680,163 @@ class Parser {
         }
         return identifier();
     }
+    // H3.1a: an unsuffixed integer literal (`16`, `0x10`, `1_024`); nullopt otherwise.
+    static std::optional<unsigned long long> literal_number(const std::string& text) {
+        std::string digits;
+        for (const char c : text) {
+            if (c != '_') {
+                digits += c;
+            }
+        }
+        int base = 10;
+        if (digits.size() > 2 && digits[0] == '0' &&
+            std::isalpha(static_cast<unsigned char>(digits[1]))) {
+            base = digits[1] == 'x' ? 16 : digits[1] == 'o' ? 8 : digits[1] == 'b' ? 2 : 0;
+            digits.erase(0, 2);
+        }
+        if (base == 0 || digits.empty()) {
+            return std::nullopt;
+        }
+        unsigned long long value = 0;
+        for (const char c : digits) {
+            const int digit = std::isdigit(static_cast<unsigned char>(c)) ? c - '0'
+                              : std::isxdigit(static_cast<unsigned char>(c))
+                                  ? std::tolower(static_cast<unsigned char>(c)) - 'a' + 10
+                                  : base;
+            if (digit >= base || value > (std::numeric_limits<unsigned long long>::max() -
+                                          static_cast<unsigned>(digit)) /
+                                             static_cast<unsigned>(base)) {
+                return std::nullopt;
+            }
+            value = value * static_cast<unsigned>(base) + static_cast<unsigned>(digit);
+        }
+        return value;
+    }
+    static std::string directive_name(const BuiltinAnnotation& a) {
+        return "@" + a.space + "::" + a.name;
+    }
+    // H3.1a: `@ns::name[(arg)]` of a reserved non-target namespace against the registry.
+    // One literal argument at most (every schema takes <= 1), so no nesting reaches here.
+    void builtin_annotation(const Token& start, const Token& space) {
+        need("::");
+        auto name = identifier();
+        BuiltinAnnotation a{space.text, name.text, std::nullopt, std::nullopt, start.span};
+        const auto* entry = annotations::find(a.space, a.name);
+        if (!entry) {
+            s.fail("E0801", "unknown built-in annotation '" + directive_name(a) + "'", name.span);
+        }
+        for (const auto& seen : builtins) {
+            if (seen.space == a.space && seen.name == a.name) {
+                s.fail("E0803", "repeated directive '" + directive_name(a) + "'", start.span);
+            }
+        }
+        a.span.end = name.span.end;
+        bool parenthesized = false;
+        if (at("(")) {
+            parenthesized = true;
+            mark(take(), SyntaxLayout::Tight);
+            if (!at(")")) {
+                auto argument = take();
+                if (argument.kind == Token::Number) {
+                    a.number = literal_number(argument.text);
+                    if (!a.number) {
+                        s.fail("E0802", directive_name(a) + " takes an unsuffixed integer literal",
+                               argument.span);
+                    }
+                } else if (argument.kind == Token::Text) {
+                    a.text = decode_text(s, argument);
+                } else {
+                    s.fail("E0802",
+                           directive_name(a) +
+                               " takes a literal argument (named constants are not supported yet)",
+                           argument.span);
+                }
+                if (at(",")) {
+                    s.fail("E0802", directive_name(a) + " takes at most one argument", peek().span);
+                }
+            }
+            a.span.end = need(")").span.end;
+        }
+        auto bad = [&](const std::string& message) {
+            s.fail("E0802", directive_name(a) + " " + message, a.span);
+        };
+        auto power_of_two = [&] {
+            const auto n = a.number.value_or(0);
+            if (!a.number || n == 0 || (n & (n - 1)) != 0 || n > annotations::max_alignment) {
+                bad("takes a power of two from 1 to 2^32");
+            }
+        };
+        switch (entry->argument) {
+        case annotations::Argument::None:
+            if (parenthesized) {
+                bad("takes no argument");
+            }
+            break;
+        case annotations::Argument::PowerOfTwo:
+            power_of_two();
+            break;
+        case annotations::Argument::OptionalPowerOfTwo:
+            if (parenthesized) {
+                power_of_two();
+            }
+            break;
+        case annotations::Argument::BitWidth:
+            if (!a.number || *a.number == 0 || *a.number > 128) {
+                bad("takes a bit width from 1 to the field's width");
+            }
+            break;
+        case annotations::Argument::Choice: {
+            bool known = false;
+            for (const auto choice : entry->choices) {
+                known = known || (a.text && *a.text == choice);
+            }
+            if (!known) {
+                std::string list;
+                for (const auto choice : entry->choices) {
+                    list += (list.empty() ? "\"" : ", \"") + std::string(choice) + "\"";
+                }
+                bad("takes one of " + list);
+            }
+            break;
+        }
+        case annotations::Argument::TargetValue:
+            break; // `@target` never reaches here
+        }
+        builtins.push_back(std::move(a));
+    }
+    // H3.1a: hand the stack's directives to a declaration of kind `target`, or E0801.
+    void attach_builtins(std::vector<BuiltinAnnotation>& into, unsigned target) {
+        for (const auto& a : builtins) {
+            const auto* entry = annotations::find(a.space, a.name);
+            if ((entry->targets & target) == 0) {
+                s.fail("E0801", directive_name(a) + " attaches to " + std::string(entry->attaches),
+                       a.span);
+            }
+        }
+        into = std::move(builtins);
+        builtins.clear();
+    }
+    // Directives left when the next declaration starts: their declaration kind took none.
+    void refuse_unattached() {
+        if (!builtins.empty()) {
+            const auto& a = builtins.front();
+            s.fail("E0801",
+                   directive_name(a) + " does not attach to this declaration; it attaches to " +
+                       std::string(annotations::find(a.space, a.name)->attaches),
+                   a.span);
+        }
+    }
+    // A struct field's `@` stack: `@target` stays top-level only (E0122).
+    std::vector<BuiltinAnnotation> field_builtins() {
+        auto conditions = target_annotations();
+        if (!conditions.empty()) {
+            s.fail("E0122", "target annotations attach to top-level imports and declarations",
+                   conditions.front().span);
+        }
+        std::vector<BuiltinAnnotation> result;
+        attach_builtins(result, annotations::Field);
+        return result;
+    }
     std::vector<TargetPredicate> target_annotations() {
         std::vector<TargetPredicate> result;
         while (eat("@")) {
@@ -682,9 +844,13 @@ class Parser {
             mark(start, SyntaxLayout::Prefix);
             auto space = identifier();
             if (space.text != "target") {
-                s.fail("E0901",
-                       "user-defined annotations remain unsupported; no annotation is ignored",
-                       start.span);
+                if (!annotations::reserved_namespace(space.text)) {
+                    s.fail("E0901",
+                           "user-defined annotations remain unsupported; no annotation is ignored",
+                           start.span);
+                }
+                builtin_annotation(start, space);
+                continue;
             }
             need("::");
             auto predicate = identifier();
@@ -1761,6 +1927,7 @@ class Parser {
             pending = {};
             partial.reset();
             try {
+                refuse_unattached();
                 auto conditions = target_annotations();
                 auto declaration_start =
                     conditions.empty() ? peek().span.start : conditions.front().span.start;
@@ -1929,6 +2096,7 @@ class Parser {
                     structure.module_name = m.name;
                     structure.public_symbol = f.public_symbol;
                     structure.target_conditions = std::move(f.target_conditions);
+                    attach_builtins(structure.annotations, annotations::Struct);
                     structure.generics = generic_params();
                     if (at(":")) {
                         // IS1 A2 (D706, D712): the legacy-list code is retired; `:` after a
@@ -1943,6 +2111,7 @@ class Parser {
                     }
                     mark(need("{"), SyntaxLayout::Members);
                     while (!at("}") && peek().kind != Token::End) {
+                        auto field_annotations = field_builtins();
                         bool visible = visibility();
                         auto name = identifier();
                         need(":");
@@ -1950,6 +2119,7 @@ class Parser {
                         auto end = need(";");
                         structure.fields.push_back(
                             {name.text, field_type, {name.span.start, end.span.end}, visible});
+                        structure.fields.back().annotations = std::move(field_annotations);
                     }
                     structure.span.end = need("}").span.end;
                     m.structures.push_back(std::move(structure));
@@ -2032,6 +2202,7 @@ class Parser {
                         global.mutable_binding = take().text == "var";
                         global.public_symbol = f.public_symbol;
                         global.target_conditions = std::move(f.target_conditions);
+                        attach_builtins(global.annotations, annotations::Static);
                         global.name = identifier().text;
                         if (eat(":")) {
                             global.annotation = type();
@@ -2131,6 +2302,7 @@ class Parser {
                 keep_failed(m);
             }
         }
+        refuse_unattached();
         return m;
     }
     // `<generics>(params): R fails E from p` after a function name.

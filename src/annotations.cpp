@@ -1,0 +1,104 @@
+#include "annotations.hpp"
+
+#include <array>
+
+namespace crux::annotations {
+namespace {
+
+constexpr std::array<std::string_view, 6> namespaces = {"target",  "build",  "link",
+                                                        "codegen", "layout", "runtime"};
+constexpr std::array<std::string_view, 4> gpu_rules = {"std140", "std430", "scalar",
+                                                       "hlsl_cbuffer"};
+constexpr unsigned record = Struct | CStruct | CUnion;
+// Attachment table (layout-control.md, D-C52 [L]).
+constexpr std::array<Entry, 9> table = {{
+    {"target", "os", Declaration, Argument::TargetValue, {}, "imports and declarations"},
+    {"target", "arch", Declaration, Argument::TargetValue, {}, "imports and declarations"},
+    {"target", "family", Declaration, Argument::TargetValue, {}, "imports and declarations"},
+    {"layout",
+     "align",
+     record | Field | Static,
+     Argument::PowerOfTwo,
+     {},
+     "struct, c struct, c union, their fields, static"},
+    {"layout", "packed", Struct | CStruct, Argument::OptionalPowerOfTwo, {}, "struct, c struct"},
+    {"layout", "bits", Field, Argument::BitWidth, {}, "fields of struct, c struct"},
+    {"layout", "gpu", CStruct, Argument::Choice, gpu_rules, "c struct"},
+    {"layout", "vec", GpuField, Argument::None, {}, "fields of a @layout::gpu c struct"},
+    {"layout", "cb_element", CStruct, Argument::None, {}, "c struct"},
+}};
+
+std::string_view argument_name(Argument argument) {
+    switch (argument) {
+    case Argument::None:
+        return "none";
+    case Argument::TargetValue:
+        return "target_string";
+    case Argument::PowerOfTwo:
+        return "const_power_of_two";
+    case Argument::OptionalPowerOfTwo:
+        return "optional_const_power_of_two";
+    case Argument::BitWidth:
+        return "const_bit_width";
+    case Argument::Choice:
+        return "string_choice";
+    }
+    return "none";
+}
+
+} // namespace
+
+bool reserved_namespace(std::string_view space) {
+    for (const auto name : namespaces) {
+        if (name == space) {
+            return true;
+        }
+    }
+    return false;
+}
+
+const Entry* find(std::string_view space, std::string_view name) {
+    for (const auto& entry : table) {
+        if (entry.space == space && entry.name == name) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+std::span<const Entry> entries() {
+    return table;
+}
+
+std::string capabilities_json() {
+    // Names, argument kinds and choices are fixed identifiers: no JSON escaping needed.
+    std::string out = "[";
+    for (const auto& entry : table) {
+        if (out.size() > 1) {
+            out += ',';
+        }
+        out += "{\"name\":\"";
+        out += entry.space;
+        out += "::";
+        out += entry.name;
+        out += "\",\"argument\":\"";
+        out += argument_name(entry.argument);
+        out += "\",\"attaches\":\"";
+        out += entry.attaches;
+        out += '"';
+        if (!entry.choices.empty()) {
+            out += ",\"choices\":[";
+            for (size_t i = 0; i < entry.choices.size(); ++i) {
+                out += i == 0 ? "\"" : ",\"";
+                out += entry.choices[i];
+                out += '"';
+            }
+            out += ']';
+        }
+        out += '}';
+    }
+    out += ']';
+    return out;
+}
+
+} // namespace crux::annotations

@@ -392,6 +392,9 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0418` | interface: same interface declared twice for one type | 13 |
 | `E0419` | interface: a member definition repeats its generic owner's parameters (`fn Holder<T>.I<A>.m`) | [4](04-structs-methods.md) |
 | `E0501` | bad constant arithmetic (overflow, constant index) | [3](03-types.md), [11](11-arrays-views.md) |
+| `E0801` | unknown built-in annotation (`@layout::...`), or one on a declaration it does not attach to | 13 |
+| `E0802` | bad built-in annotation argument (`@layout::align(3)`: not a power of two) | 13 |
+| `E0803` | built-in directive repeated on one declaration | 13 |
 | `E0815` | a `never` function can reach its end or a `return` | [1](01-tour.md) |
 | `E0816` | sanitizer set not available for this compiler or target | [2](02-toolchain.md) |
 | `E0830` | call to an `unsafe fn` (or unsafe operation) outside an `unsafe { }` block | [14](14-unsafe-raw-memory.md) |

@@ -282,6 +282,14 @@ struct TargetPredicate {
     std::string predicate, value;
     Span span;
 };
+// H3.1a: one non-target built-in directive (`@layout::align(16)`), checked against the
+// src/annotations.hpp registry at parse; number / text = its literal argument, if any.
+struct BuiltinAnnotation {
+    std::string space, name;
+    std::optional<unsigned long long> number;
+    std::optional<std::string> text;
+    Span span;
+};
 struct Trivia {
     enum Kind { Whitespace, LineComment, BlockComment, ByteOrderMark } kind;
     Span span;
@@ -979,6 +987,7 @@ struct Field {
     Span span;
     bool public_symbol = false;
     Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
+    std::vector<BuiltinAnnotation> annotations = {};
 };
 struct Module;
 struct Structure {
@@ -1008,6 +1017,7 @@ struct Structure {
     // outside any phase: forget_root_checking then drops every instance (full check).
     bool root_made = false;
     std::vector<TargetPredicate> target_conditions = {};
+    std::vector<BuiltinAnnotation> annotations = {};
     bool poisoned = false;    // failed to check; uses abort silently (D201)
     bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)
     Span doc = {};            // `///` block directly above (doc::attach_doc_comments); empty = none
@@ -1059,6 +1069,7 @@ struct GlobalDeclaration {
     E initializer;
     bool mutable_binding = false, public_symbol = false;
     std::vector<TargetPredicate> target_conditions = {};
+    std::vector<BuiltinAnnotation> annotations = {};
     Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
 };
 // R4c c2 (spec 11): `type Name;` in an interface (no type) / `type Name = T;` in an impl.
