@@ -5521,6 +5521,73 @@ fn main():i32{
         self.native("module main; fn f(p:i32*):const i32*{return &raw *p;}"
                     "fn main():i32{var x:i32=42;let p=f(&raw mut x);unsafe{return *p;}}", 42)
 
+    def test_never_result(self):
+        # H2.1d (spec 7 "`never` result"): a call to a `never` fn ends the path (no E0108 after
+        # it, no maybe-moved join, no cleanup after it); a `never` body that can reach its end or
+        # a `return` is E0815. Old compilers refused `never` as an unknown type (E0101).
+        program = ("module main; struct Item{value:i32;} fn take(i:own Item){}"
+                   "fn stop(): never { while (true) {} }"
+                   "fn die(x: i32): never { let y = 10 / x; stop(); }"
+                   "fn pick(x: i32): i32 { if (x > 0) { return x; } die(0); }"
+                   "fn main(): i32 { let i = new Item{value:1};"
+                   "if (pick(1) != 1) { take(move i); die(0); }"
+                   "let v = i.value; take(move i); return pick(41 + v); }")
+        self.native(program, 42)
+        self.native(program, 42, mode="release")
+        abort = "module main; fn die(x: i32): never { let y = 10 / x; while (true) {} } " \
+                "fn main(): i32 { die(0); }"
+        self.native(abort, panic="P0002")
+        self.native(abort, panic="P0002", mode="release")
+        # Review fix: a never call's argument temporaries (a struct rvalue with an `own` field, an
+        # `own` allocation) are dropped from the pending list, not flushed: no ICE "statement slot
+        # released with a pending drop", and no stale drops on the next reachable statement.
+        temporaries = ("module main; struct Item{value:i32;} struct Box{item: own Item; n: i32;}"
+                       "fn make(): Box { return Box{item: new Item{value:1}, n: 7}; }"
+                       "fn die(x: i32): never { let y = 10 / x; while (true) {} }"
+                       "fn main(): i32 { let c = 0;"
+                       "if (c > 0) { die(make().n); }"
+                       "if (c > 1) { die(new Item{value:1}.value); }"
+                       "let v = make().n + new Item{value:35}.value; return v; }")
+        self.native(temporaries, 42)
+        self.native(temporaries, 42, mode="release")
+        # A never call as a statement `match` arm body ends only that arm: the join keeps going.
+        arm = ("module main; enum Choice{a,b,} fn die(x: i32): never { let y = 10 / x; while (true) {} }"
+               "fn read(c: Choice): i32 { let v = 42; match c { .a => { die(0); } .b => {} } return v; }"
+               "fn main(): i32 { return read(Choice.b); }")
+        self.native(arm, 42)
+        self.native(arm.replace("Choice.b", "Choice.a"), panic="P0002")
+        # Lowering: `noreturn` on the fn, the call is followed by `unreachable`.
+        source = self.fixture(program)
+        executable = source.parent / ("ir.exe" if os.name == "nt" else "ir")
+        result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(executable)]
+        self.assertTrue(records)
+        ir = slot_ir(records[0].parent)
+        define = re.search(r"define [^\n]*@crux_fn_main\$die\([^\n]*", ir)
+        self.assertIsNotNone(define, ir)
+        group = re.search(r"#\d+", define.group(0))
+        attributes = (re.search(r"attributes " + group.group(0) + r" = \{[^}]*\}", ir).group(0)
+                      if group else define.group(0))
+        self.assertIn("noreturn", attributes)
+        body = function_body(ir, "crux_fn_main$pick")
+        self.assertRegex(body, r"call void @crux_fn_main\$die\(i32 0\)[^\n]*\n\s*unreachable")
+        for text, code in [
+            ("fn f(): never {}", "E0815"),
+            ("fn f(x: bool): never { if (x) { while (true) {} } }", "E0815"),
+            ("fn f(): never { return; }", "E0815"),
+            ("fn f(): never { while (true) { break; } }", "E0815"),
+            ("fn f(x: never) {}", "E0102"),
+            ("fn f(): never? { while (true) {} }", "E0102"),
+            ("struct S{v:never;}", "E0102"),
+            ("fn g(): never { while (true) {} } fn f(): i32 { let x = g(); return 1; }", "E0102"),
+        ]:
+            with self.subTest(text=text):
+                self.reject("module main; " + text + " fn main(){}", code)
+        self.accept("module main; fn g(): never { while (true) {} }"
+                    "fn f(x: i32): i32 { if (x > 0) { return x; } g(); } fn main(){}")
+
     def test_unsupported_and_cli(self):
         # `unsafe {}` (R2 step 5) and string literals (R2 step 3) are implemented: still-future forms only.
         for body in ["fn f(x:(own i32)[2]){} fn main(){}", "async fn main(){}", "fn main(){let f=fn(){};}"]:

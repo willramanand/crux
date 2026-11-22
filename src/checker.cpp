@@ -607,6 +607,9 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
     if (type.bits() || type.name == "void") {
         return canonical_type(type.name);
     }
+    if (type.form == Type::Named && type.name == "never") {
+        unit.source->fail("E0102", "`never` is valid only as a function result type", span);
+    }
     if (type.name == Type::string_view_name || unit.builtin_types.contains(type.name.str())) {
         // `std::string::StringView` by qualified path or explicit import (spec section 5).
         return canonical_type(Type::string_view_name);
@@ -3514,6 +3517,8 @@ class Checker {
                                 (stores_borrow(result_type) && transient_input);
             e->type = result_type;
             e->kind = Expr::Call;
+            // H2.1d: a call to a `never` fn has no value (void) and ends reachability.
+            e->terminates = f.never_result;
             break;
         }
         case Expr::Cast: {
@@ -3789,7 +3794,8 @@ class Checker {
                        "a result must be handled, propagated, returned, or explicitly discarded",
                        st.span);
             }
-            break;
+            // H2.1d: a statement call to a `never` fn ends the path, like `while (true)`.
+            return st.expr->kind == Expr::Call && st.expr->terminates;
         case Stmt::Discard:
             expression(st.expr);
             break;
@@ -3845,6 +3851,9 @@ class Checker {
             break;
         }
         case Stmt::Return:
+            if (current_function && current_function->never_result) {
+                s.fail("E0815", "a `never` function cannot return", st.span);
+            }
             if (st.expr) {
                 expression(st.expr, result);
             } else if (result.name != "void") {
@@ -4394,6 +4403,12 @@ class Checker {
         }
         bool returns = statement(*f.body, false);
         current_function = nullptr;
+        if (f.never_result && !returns) {
+            s.fail("E0815",
+                   "a `never` function can reach the end of its body; end every path in a call to "
+                   "a `never` function or a literal while (true) without break",
+                   f.span);
+        }
         if (f.result.name != "void" && !returns) {
             s.fail("E0108",
                    "non-void function must return on every path (only a literal while "
@@ -4907,7 +4922,14 @@ class Phases {
                                                parameter.span);
                         }
                     }
-                    f.result = resolve_type(program, *unit, f.result, f.span);
+                    // H2.1d: `never` is a result marker only, not a type (spec 7).
+                    if (f.result.form == Type::Named && f.result.name == "never" &&
+                        !f.result.args) {
+                        f.never_result = true;
+                        f.result = canonical_type("void");
+                    } else {
+                        f.result = resolve_type(program, *unit, f.result, f.span);
+                    }
                     if (!f.destructor_target.empty()) {
                         auto found =
                             program.structures->find(unit->module.name + '.' + f.destructor_target);

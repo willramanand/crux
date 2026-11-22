@@ -143,6 +143,10 @@ class Builder {
         case Stmt::Defer:
         case Stmt::Discard:
             value(st.expr);
+            // H2.1d: a statement call to a `never` fn leaves like `return` (nothing live after).
+            if (st.kind == Stmt::Expression && st.expr->kind == Expr::Call && st.expr->terminates) {
+                jump(exit_block);
+            }
             break;
         case Stmt::Match:
             if (st.expr->args[0]->type.reference()) { // a borrowed scrutinee
@@ -358,6 +362,11 @@ class ForwardBuilder {
             emit({Step::Simple, 0, &st});
             temporaries(st.place);
             temporaries(st.expr);
+            // H2.1d: a `never` call ends the path; no return-time obligation checks run, the
+            // following code starts in a block without predecessors (unreachable).
+            if (st.kind == Stmt::Expression && st.expr->kind == Expr::Call && st.expr->terminates) {
+                current = block();
+            }
             return;
         case Stmt::Return:
             emit({Step::Return, 0, &st});

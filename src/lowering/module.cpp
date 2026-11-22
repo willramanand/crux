@@ -186,7 +186,7 @@ void Backend::run() {
         statement(*f.body);
         if (!fn.ended()) {
             cleanup_from(0);
-            if (f.result.name == "void") {
+            if (f.result.name == "void" && !f.never_result) {
                 fn.ret();
             } else {
                 fn.unreachable();

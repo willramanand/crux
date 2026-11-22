@@ -273,6 +273,7 @@ class Instantiator {
         f->span = g.span;
         f->receiver = g.receiver;
         f->unsafe_function = g.unsafe_function;
+        f->never_result = g.never_result;
         f->instance = true;
         // Fault injection (D466 test): the first instance keeps its generic result type.
         f->result = recheck_mode() == "fault" && index == 0 ? g.result : substitute(g.result);

@@ -22,6 +22,8 @@ const char* text(Attribute attribute) {
         return "inlinehint";
     case Attribute::NoInline:
         return "noinline";
+    case Attribute::NoReturn:
+        return "noreturn";
     }
     return "";
 }

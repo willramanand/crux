@@ -365,6 +365,14 @@ void Backend::lower_statement(const Stmt& st) {
     case Stmt::Expression:
     case Stmt::Discard:
         discard(*st.expr);
+        if (st.kind == Stmt::Expression && st.expr->kind == Expr::Call && st.expr->terminates) {
+            // H2.1d: a `never` call does not come back: no temporaries, cleanup or defers run, so
+            // the argument temporaries are dropped from the list, not flushed.
+            pending_temporaries.clear();
+            fn.unreachable();
+            fn.set_ended(true);
+            break;
+        }
         flush_temporaries();
         break;
     case Stmt::Match:

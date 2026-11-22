@@ -195,7 +195,7 @@ struct Arg {
 // An enum attribute lowering puts on a parameter, a result or a function (fast-builds-p1b D28):
 // structured, so a sink that builds LLVM objects never parses attribute text. text() is the
 // TextSink spelling.
-enum class Attribute { NoAlias, ReadOnly, CapturesNone, ZeroExt, InlineHint, NoInline };
+enum class Attribute { NoAlias, ReadOnly, CapturesNone, ZeroExt, InlineHint, NoInline, NoReturn };
 const char* text(Attribute attribute);
 
 // The attributes of one parameter, result or function: enum attributes in order, then string

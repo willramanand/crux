@@ -392,6 +392,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0417` | interface: `impl` method of a `pub` interface on a `pub` type is not `pub` | 13 |
 | `E0418` | interface: same interface implemented twice for one type | 13 |
 | `E0501` | bad constant arithmetic (overflow, constant index) | [3](03-types.md), [11](11-arrays-views.md) |
+| `E0815` | a `never` function can reach its end or a `return` | [1](01-tour.md) |
 | `E0816` | sanitizer set not available for this compiler or target | [2](02-toolchain.md) |
 | `E0830` | call to an `unsafe fn` (or unsafe operation) outside an `unsafe { }` block | [4](04-structs-methods.md) |
 | `E0836` | `&raw` operand is not a place | [4](04-structs-methods.md) |

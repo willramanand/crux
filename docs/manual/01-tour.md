@@ -105,6 +105,47 @@ fn main(): i32 {
 }
 ```
 
+A function whose result is `never` does not return. A call to it ends the path like a
+`while (true)` without `break`, so a function needing a value has no missing `return` after it,
+and nothing after the call (cleanup included) runs:
+
+```crux
+module tour::never_result;
+
+fn stop(): never {
+    while (true) {
+    }
+}
+
+fn checked(value: i32): i32 {
+    if (value >= 0) {
+        return value;
+    }
+    stop();
+}
+
+fn main(): i32 {
+    return checked(0);
+}
+```
+
+`never` is only a result type (not a parameter, field or local). A `never` body that can reach
+its end or a `return` is `E0815`:
+
+```crux expect-error=E0815
+module tour::never_returns;
+
+fn stop(flag: bool): never {
+    if (flag) {
+        while (true) {
+        }
+    }
+}
+
+fn main() {
+}
+```
+
 Not yet: a range `for` over collections (spec §7; the syntax is still open, ROADMAP "Open design questions").
 
 ## Constants

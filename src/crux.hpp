@@ -847,6 +847,9 @@ struct Function {
     bool receiver = false;
     // `unsafe fn` (D556): every call needs an `unsafe` block; the body is not one (spec 15).
     bool unsafe_function = false;
+    // H2.1d (spec 7 "`never` result"): written `: never`; `result` is then `void` (lowering
+    // and ABI see a void fn), calls end reachability, the body must not reach its end (E0815).
+    bool never_result = false;
     // R4c c4 (D116): a monomorphized clone of a generic fn (codegen::partition owns it).
     bool instance = false;
     std::vector<GenericParam> generics; // R4c c1: parsed only, E0901 in the checker
