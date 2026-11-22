@@ -428,13 +428,13 @@ void Backend::construct(const Expr& e, const Addr& dest) {
             // H2.2b slice 2 (D663, A15): a bitwise copy out of `*p`; the pointee keeps its
             // bytes, so the caller owns the only live copy by contract.
             // The pointer erases its pointee like a reference: the same referent Addr.
-            const auto source = referent(*e.args[0], e.type);
+            const auto pointee = referent(*e.args[0], e.type);
             if (e.text == "read") {
-                copy(dest, source);
+                copy(dest, pointee);
             } else {
                 const unsigned align = e.text == "read_unaligned" ? 1 : 0;
                 fn.store(
-                    fn.raw_load(ir(e.type), source.value(types), align, e.text == "read_volatile"),
+                    fn.raw_load(ir(e.type), pointee.value(types), align, e.text == "read_volatile"),
                     dest);
             }
             return;

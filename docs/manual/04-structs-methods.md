@@ -539,5 +539,5 @@ fn main() {
 }
 ```
 
-Not yet: `offset_of`, layout queries in `const` items and array lengths, and the manual's own
+Not yet: layout queries in struct field and signature array lengths, and the manual's own
 unsafe chapter (ROADMAP H2).

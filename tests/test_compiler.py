@@ -6502,6 +6502,17 @@ fn main():i32{
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(program, 42, mode=mode)
+        # A const naming a layout-query const (chain of 3) folds after it, also as an array
+        # length. Old compilers: E0901 / E0100 on B (checked before A resolved).
+        chain = ("module main; import std::memory; struct S{a:u8;b:u64;}"
+                 "const A: usize = memory::size_of<S>(); const B: usize = A * 2;"
+                 "const C: usize = B + 1;"
+                 'static_assert(C == 33, "chain");'
+                 "fn main():i32{var xs:u8[B / 8]=[1,2,3,4];if(C!=33){return 1;}"
+                 "if(xs[3]!=4){return 2;}return 42;}")
+        for mode in ("debug", "release"):
+            with self.subTest(chain=mode):
+                self.native(chain, 42, mode=mode)
         # Struct fields / signatures resolve before layouts: E0901 there, not a wrong value.
         self.reject("module main; import std::memory; struct S{a:u8;} "
                     "struct B{d:u8[memory::size_of<S>()];} fn main(){}", "E0901",

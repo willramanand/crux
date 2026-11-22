@@ -6020,6 +6020,7 @@ class Checker {
             // D671: a layout query needs struct fields resolved: checked after signatures.
             if (!c.placeholder && !c.poisoned && holds_layout_query(*c.expr)) {
                 late_constants.push_back(&c);
+                late_names.insert(c.name);
                 continue;
             }
             check_constant(c);
@@ -6046,8 +6047,12 @@ class Checker {
     // D671: const items whose initializer holds memory::size_of / align_of / offset_of, checked
     // once struct fields and instances resolve (array lengths and signatures cannot name them).
     std::vector<Constant*> late_constants;
+    // A const naming a late const is late too, kept in module order (forward const-to-const
+    // references stay unsupported), so a chain folds in dependency order.
+    std::unordered_set<std::string> late_names;
     bool holds_layout_query(const Expr& e) {
-        if (layout_query_name(program, unit, e)) {
+        if (layout_query_name(program, unit, e) ||
+            (e.kind == Expr::Name && late_names.contains(e.text))) {
             return true;
         }
         return std::any_of(e.args.begin(), e.args.end(),
