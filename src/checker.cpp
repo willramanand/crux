@@ -4355,6 +4355,17 @@ class Phases {
                     }
                 });
             }
+            // Requirement types resolve at the interface, implemented or not (c2 slice 3).
+            for (auto& interface : unit->module.interfaces) {
+                each(*unit->source, interface, [&] {
+                    for (const auto& r : interface.requirements) {
+                        for (const auto& parameter : r.parameters) {
+                            requirement_type(*unit, interface, parameter.type, parameter.span);
+                        }
+                        requirement_type(*unit, interface, r.result, r.span);
+                    }
+                });
+            }
             // Impl targets first: their methods' signatures need the implementing type.
             for (auto& impl : unit->module.implementations) {
                 each(*unit->source, impl, [&] {
@@ -4550,6 +4561,35 @@ class Phases {
     };
     // Whether requirement type `want` (unresolved, in the interface's unit) is `got` (resolved
     // impl type) once Self / Self.Name are the impl's.
+    // A requirement's written type: every non-Self part resolves, `Self.Name` names one of the
+    // interface's associated types.
+    void requirement_type(Unit& unit, const Interface& interface, const Type& t, Span span) {
+        if (!mentions_self(t)) {
+            resolve_type(program, unit, t, span);
+            return;
+        }
+        if (t.form == Type::Named) {
+            if (t.name == "Self") {
+                return;
+            }
+            const auto name = std::string(t.name).substr(5);
+            for (const auto& a : interface.types) {
+                if (a.name == name) {
+                    return;
+                }
+            }
+            unit.source->fail("E0102", "interface has no associated type '" + name + "'", span);
+        }
+        if (t.form == Type::Array) {
+            unit.source->fail("E0901", "arrays of Self in interfaces are not implemented", span);
+        }
+        if (t.error) {
+            requirement_type(unit, interface, *t.error, span);
+        }
+        if (t.element) {
+            requirement_type(unit, interface, *t.element, span);
+        }
+    }
     bool requirement_matches(const Type& want, const Type& got, Conformance& c, Span span) {
         if (!mentions_self(want)) {
             return resolve_type(program, *c.owner, want, span) == got;
@@ -4780,13 +4820,21 @@ class Phases {
                         same = requirement_matches(r->parameters[i].type, f.parameters[i].type, c,
                                                    r->parameters[i].span);
                     }
+                    // The returned borrow's source, explicit `from` or implicit (receiver, else
+                    // the one borrowed input), on the written types (Self never borrows).
                     auto from = [](const Function& g) -> std::optional<size_t> {
+                        std::optional<size_t> found;
                         for (size_t i = 0; i < g.parameters.size(); ++i) {
-                            if (g.parameters[i].name == g.borrow_from) {
-                                return i;
+                            const auto& p = g.parameters[i];
+                            if (!g.borrow_from.empty() ? p.name == g.borrow_from
+                                                       : p.type.contains_borrow() && !found) {
+                                found = i;
+                            }
+                            if (g.borrow_from.empty() && i == 0 && found && p.name == "self") {
+                                break;
                             }
                         }
-                        return std::nullopt;
+                        return g.result.contains_borrow() ? found : std::nullopt;
                     };
                     same = same && from(*r) == from(f);
                     if (!same) {

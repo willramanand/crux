@@ -4785,6 +4785,18 @@ fn main():i32{
                 data = self.reject(head + body + "\nfn main() {}\n", code)
                 self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
         self.accept(head + "impl Shape for Sq { " + ok + " }\nfn main() {}\n")
+        # c2 slice 3: requirement types resolve without any impl.
+        for body, code, message in [("interface Bad { fn f(self: &Self, x: Nope); }", "E0100", "unknown type 'Nope'"),
+                                    ("interface Bad { fn f(self: &Self): Self.Missing; }", "E0102", "no associated type 'Missing'")]:
+            with self.subTest(requirement=body):
+                data = self.reject("module tests::iface;\n" + body + "\nfn main() {}\n", code)
+                self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
+        # c2 slice 3: the implicit returned-borrow source (receiver) compares with an explicit one.
+        pick = "module tests::iface;\ninterface Pick { fn pick(self: &Self, o: &i32): &i32; }\nstruct Sq { side: i32; }\n"
+        self.accept(pick + "impl Pick for Sq { fn pick(self: &Sq, o: &i32): &i32 from self { return &self.side; } }\nfn main() {}\n")
+        self.accept(pick + "impl Pick for Sq { fn pick(self: &Sq, o: &i32): &i32 { return &self.side; } }\nfn main() {}\n")
+        data = self.reject(pick + "impl Pick for Sq { fn pick(self: &Sq, o: &i32): &i32 from o { return o; } }\nfn main() {}\n", "E0102")
+        self.assertTrue(any("does not match" in d["message"] for d in data["diagnostics"]), data)
         # Public interface + public type: the implementing method must be `pub`.
         data = self.reject("module tests::iface;\npub interface Shape { fn area(self: &Self): i32; }\n"
                            "pub struct Sq { side: i32; }\nimpl Shape for Sq { fn area(self: &Sq): i32 { return 1; } }\n"
