@@ -3244,7 +3244,9 @@ class LspTests(unittest.TestCase):
                 self.refused(self.rename(client,helper,text,'twice','answer'),"'answer' already names")
         # c-debt-batch2 (C batch 18 row): a block comment between path segments still reads as
         # the symbol import. Old: `import shared /*x*/ ::answer;` counted as qualified -> applied.
-        for spelled in ('import shared /*x*/ ::answer;','import shared:: /* y */ answer;'):
+        # c-debt-batch3: a line comment holding `*/` (old: read as a block-comment end -> applied).
+        for spelled in ('import shared /*x*/ ::answer;','import shared:: /* y */ answer;',
+                        'import shared // see a */\n::answer;','import shared:: // c\nanswer;'):
             with self.subTest(spelled=spelled):
                 text=bare.replace('import shared::answer;',spelled)
                 self.assertEqual(self.recheck(client,helper,text,version),[]); version+=1
@@ -4962,6 +4964,12 @@ class LspTests(unittest.TestCase):
         client.diagnostics(main)
         got=(self.hover_at(client,main,text,'Wrap(self') or {}).get('contents',{}).get('value','')
         self.assertIn('Destructor of generic `Wrap<T: Show<u8>>`',got)
+        # c-debt-batch3: a `>` inside a comment in the list is no closer (parser tokens).
+        # Old: `Wrap<T /* a >`.
+        commented=text.replace('Wrap<T: Show<u8>>','Wrap<T /* a > b */>')
+        self.assertEqual(self.recheck(client,main,commented,2),[])
+        got=(self.hover_at(client,main,commented,'Wrap(self') or {}).get('contents',{}).get('value','')
+        self.assertIn('Destructor of generic `Wrap<T /* a > b */>`',got)
         self.assertEqual(client.stop(),0)
 
     def test_generic_dtor_self_and_alias_call_navigation(self):

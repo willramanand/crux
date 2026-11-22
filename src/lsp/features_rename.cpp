@@ -56,21 +56,52 @@ bool in_comment(const std::string& text, size_t at) {
     }
     return false;
 }
+// The start of the `//` or `/* */` comment holding byte `at`, or npos (code or a text literal).
+// The same forward scan as in_comment (c-debt-batch3: a `*/` inside a line comment ends nothing).
+size_t comment_holding(const std::string& text, size_t at) {
+    size_t i = 0;
+    while (i <= at && i < text.size()) {
+        if (text.compare(i, 2, "//") == 0) {
+            const auto end = std::min(text.find('\n', i), text.size());
+            if (at < end) {
+                return i;
+            }
+            i = end;
+        } else if (text.compare(i, 2, "/*") == 0) {
+            const auto close = text.find("*/", i + 2);
+            const auto end = close == std::string::npos ? text.size() : close + 2;
+            if (at < end) {
+                return i;
+            }
+            i = end;
+        } else if (text[i] == '"') {
+            ++i;
+            while (i < text.size() && text[i] != '"' && text[i] != '\n') {
+                i += text[i] == '\\' ? 2 : 1;
+            }
+            if (i >= at) {
+                return std::string::npos;
+            }
+            ++i;
+        } else {
+            ++i;
+        }
+    }
+    return std::string::npos;
+}
 // `m::name`: the site's own qualifier picks its module, so the bare new name cannot capture it.
 // A symbol import (`import m::name;`) binds `name` in the module, so it stays a collision
 // unless an alias (`as other`) binds another name.
 bool qualified(const std::string& text, Span span) {
-    // Blanks and `/* */` comments before `at` (c-debt-batch2: `import a /*x*/ ::b`), stepping
-    // to the comment's `/*` (block comments do not nest). Line comments are not stepped over.
+    // Blanks and comments before `at` (c-debt-batch2: `import a /*x*/ ::b`), stepping to the
+    // comment's start. Lexer-order scan, so `// see a */` + newline is a line comment
+    // (c-debt-batch3), not the end of a block comment.
     const auto skip_back = [&](size_t& at) {
         while (true) {
             while (at > 0 && blank(text[at - 1])) {
                 --at;
             }
-            if (at < 4 || text.compare(at - 2, 2, "*/") != 0) {
-                return;
-            }
-            const auto open = text.rfind("/*", at - 4);
+            const auto open = at == 0 ? std::string::npos : comment_holding(text, at - 1);
             if (open == std::string::npos) {
                 return;
             }

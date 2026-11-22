@@ -1152,15 +1152,28 @@ Json Server::hover(Document& document, const Json& params) {
         if (found->target == analysis->source->path && found->declaration.end < text.size() &&
             text[found->declaration.end] == '<') {
             // The `>` matching the list's `<`: a nested bound (`<T: Show<u8>>`) keeps its
-            // own `>` (c-debt-batch2).
+            // own `>` (c-debt-batch2). Parser tokens (c-debt-batch3): comments are no tokens; a
+            // declaration list keeps a nested `>>` joined, so each leading `>` closes one level.
             auto close = std::string::npos;
             const auto limit = std::min(text.size(), found->declaration.end + 201);
-            for (size_t at = found->declaration.end, depth = 0; at < limit; ++at) {
-                if (text[at] == '<') {
+            const auto& lexed = analysis->layout.tokens;
+            size_t depth = 0;
+            for (auto t = std::partition_point(lexed.begin(), lexed.end(),
+                                               [&](const crux::Token& token) {
+                                                   return token.span.start < found->declaration.end;
+                                               });
+                 t != lexed.end() && t->span.start < limit && close == std::string::npos; ++t) {
+                if (t->kind != crux::Token::Symbol) {
+                    continue;
+                }
+                if (t->text == "<") {
                     ++depth;
-                } else if (text[at] == '>' && --depth == 0) {
-                    close = at;
-                    break;
+                }
+                for (size_t i = 0; i < t->text.size() && t->text[i] == '>' && depth > 0; ++i) {
+                    if (--depth == 0) {
+                        close = t->span.start + i;
+                        break;
+                    }
                 }
             }
             if (close != std::string::npos) {
