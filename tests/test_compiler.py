@@ -5193,17 +5193,17 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(head + main, exit_code=22, mode=mode)
         cases = {
-            "binding clash": ("fn g() { let x = Box.pick(1, true, false); }", "expected i32, found bool"),
-            "unsatisfied bound": ("fn g(b: &Box) { let x = b.add(&b); }", "does not implement Shape"),
-            "not generic": ("fn g(b: &Box) { let x = b.plain<i32>(); }", "is not generic"),
-            "wrong arity": ("fn g() { let x = Box.pick<i32, i32>(1, 2, true); }", "takes 1 type argument"),
+            "binding clash": ("fn g() { let x = Box.pick(1, true, false); }", "expected i32, found bool", "E0102"),
+            "unsatisfied bound": ("fn g(b: &Box) { let x = b.add(&b); }", "does not implement Shape", "E0414"),
+            "not generic": ("fn g(b: &Box) { let x = b.plain<i32>(); }", "is not generic", "E0102"),
+            "wrong arity": ("fn g() { let x = Box.pick<i32, i32>(1, 2, true); }", "takes 1 type argument", "E0102"),
             # Builtin array / StringView methods are not generic either (was accepted silently).
-            "builtin len": ("fn g() { let a: i32[3] = [1, 2, 3]; let n = a.len<i32>(); }", "is not generic"),
-            "builtin byte_len": ("fn g(s: std::string::StringView) { let n = s.byte_len<u8>(); }", "is not generic"),
+            "builtin len": ("fn g() { let a: i32[3] = [1, 2, 3]; let n = a.len<i32>(); }", "is not generic", "E0102"),
+            "builtin byte_len": ("fn g(s: std::string::StringView) { let n = s.byte_len<u8>(); }", "is not generic", "E0102"),
         }
-        for label, (body, message) in cases.items():
+        for label, (body, message, code) in cases.items():
             with self.subTest(rule=label):
-                data = self.reject(head + body + "\nfn main() {}\n", "E0102")
+                data = self.reject(head + body + "\nfn main() {}\n", code)
                 self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
         self.import_program({
             "main.cx": "module app; import sc; fn main(): i32 { let b = sc::Bag { n: 2 };"
