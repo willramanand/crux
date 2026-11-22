@@ -283,6 +283,19 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      drops every instance and falls back to a full check (`instances_forgotten`). The cache key needs no
      new shape: `interface_text` now spells the template's param names, and instance layouts come from
      the template's fields (already in the interface). Alt: per-root instance ownership.
+474. D474 (c5 slice 2): a generic alias `type Twin<T> = Pair<T, T>;` checks its target once with
+     the params opaque (cycles, unknown names) and expands per use: the written target re-resolves in
+     the alias's unit with the params bound (`Twin<u8>` IS `Pair<u8, u8>`, budgets spent as that
+     spelling). Bare use / wrong arity = E0102; bounds / const params stay E0901. Interface text spells
+     the params (`type Flip<A,B>=..`) since a swap keeps the parametric target name. Alt: memoize one
+     resolved type per (alias, args).
+475. D475 (c5 slice 2): `T.Name` (T bounded by an interface declaring `type Name;`) is an opaque
+     projection leaf (`Type::Parameter` named `T.Name`, move-only); a bound method's `Self.Name` on T
+     is `T.Name`. Generic calls and codegen clones map it through the argument's impl
+     (`Program::associated_types`), or to the caller's own projection in a generic body; it binds
+     nothing during inference. Unknown name / unbounded T = E0100. The parser takes `X.Name` in a type
+     only when X is a type param of the fn being parsed (else E0003 as before). Impl lines in interface
+     text spell their resolved associated types. Alt: `T::Name` / `<T as I>.Name` (explicit interface).
 559. D559 (c1): a type argument is a type, or an integer / char literal (optionally `-`) for a `const` parameter
      (`Mat<3, -4>`); a bare name (`Mat<R, C>`) parses as a type and the checker decides later whether it names a
      const parameter. Braced `{ expr }` const arguments wait for c6. Bounds are `+`-joined paths; no `where`.
@@ -798,6 +811,27 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   `test_generic*` pass with `CRUX_INTERNAL_RECHECK_INSTANCES=1`; `incremental_fuzz.py --generic` 15 seq 0 fail.
   G8 finding `bugprone-empty-catch` in `recheck_instance_borrows` -> NOLINT with reason (Stop follows a
   recorded diagnostic, read right after).
-- Slice 2 (next): associated types `T.Name` (`Self.Name` in requirements, E0901 today), args on the type
-  `Pair<u8>.make()` + methods / impls on generic types, generic aliases, bounds + const params on type
-  params (E0901 today), destructors on generic structs, arg inference from literal field values (D472 alt).
+- Slice 2 list (as planned): associated types `T.Name`, args on the type `Pair<u8>.make()` + methods /
+  impls on generic types, generic aliases, bounds + const params on type params, destructors on
+  generic structs, arg inference from literal field values (D472 alt).
+
+### c5 slice 2 (branch `r4c-c5b`; D474-D475)
+- Done: generic aliases (D474): `find_generic_alias` / `expand_generic_alias` (src/checker.cpp, via
+  `instantiate_type`), template check in `finish_alias` with the params in scope, declare via
+  `declare_type_generics`. Associated types (D475): `projection_type` / `projection_parts` /
+  `project_associated` (src/checker.cpp, declared in src/crux.hpp), `Program::associated_types` filled by
+  `check_implementations`, resolve in `resolve_type` (param scope), `bound_signature_type` `Self.Name`,
+  generic-call `parameter_index` / `unify` / `substitute`, codegen clone `substitute`
+  (src/codegen/instances.cpp), parser `type_parameter_names`. Commit 1 = slice 1 review nits (navigation
+  never makes an instance).
+- Tests: `test_generic_aliases` (O0 + O2 exit 88; E0102 arity / bare / per-use field, E0100, cycle
+  E0102), `test_generic_alias_cache` (param swap -> main CGU rebuilt; RED with params dropped from
+  interface text: main CGU reused, stale exit 300), `test_generic_associated_types` (O0 + O2 exit 42;
+  E0100 unknown / unbounded, E0102 opaque in body / mapped per instance), `test_generic_associated_type_cache`
+  (impl `type Item` u8 -> u16 rebuilds, overflow -> 300). RED for the impl-line text not separable: a pub
+  interface on a pub type needs pub methods, whose signatures already spell the resolved types.
+  No crux-cgu bump (key content, same shape).
+- Slice 3 (next): args on the type `Pair<u8>.make()` + methods / impls on generic types (syntax open:
+  default = the template's params in scope in `fn Pair.m(..)`, `Self` = `Pair<A, B>`; spec says nothing),
+  alias literal / variant paths (`Twin<u8> { .. }` E0901 today), bounds + const params on type params,
+  destructors on generic structs, arg inference from literal field values.
