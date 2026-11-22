@@ -794,3 +794,14 @@ defined neighbour.
   H2.6 G8 list was partial. Fixed here: instances.cpp reserve (`c struct` E0003 -> E0901 was
   fixed on main by lane A ec69fbe3 meanwhile). Left as debt rows (lane A / C): Program
   exception-escape, parser + lsp + lex_probe tidy, E0411 vs E0003 privacy test.
+
+### H2.6c (branch `h2-6c-g8`; G8 sweep across lanes, push blocker)
+- `check_cpp.py` tidy loop runs every source, then fails listing all red files (checked with a
+  fake clang-tidy failing two seeded files: both listed, exit 1).
+- Program / checker `Conformance` / `ResolvedInterface` / `ListConformance`: implicit move hits
+  MSVC's allocating std::set / std::map move (only bad_alloc escapes) -> NOLINTNEXTLINE + reason,
+  same as `Partition` (codegen/cgu.hpp). Not unique_ptr (debt row's idea): every use changes while
+  lane A edits checker.cpp; a noexcept wrapper would be flagged itself. No D-id (D689 still free).
+- Rest local: shadow renames (parser `depth` x3, checker `resolved`, lsp `params` / `pending` /
+  `from`), parser `Self.Name` / `T.Name` branch merge, `std::move(first)`, lex_probe strtol +
+  catching main. All 108 C++ files tidy clean on the tip.

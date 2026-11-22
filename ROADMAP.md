@@ -720,6 +720,8 @@ Lane C (tooling):
 - [x] H2.6 [O] Phase end: security review (unsafe boundary) + reviewer high + gates (done `h2-6-phase-end`, D688:
       seed E0401 -> E0830 amendment, copy / fill byte-count check, `test_unsafe_boundary_review`; raw-memory.md
       `### H2.6`)
+- [x] H2.6c G8 sweep across lanes (push blocker) + `check_cpp.py` lists every failing file (done `h2-6c-g8`;
+      raw-memory.md `### H2.6c`)
 - [ ] Sign-off (H2): automated (Windows) `pwsh -NoProfile -File scripts/gates.ps1 -Gates G1,G8,G2,G7,G3` and
       `python tests/test_compiler.py build/cruxc.exe build/test-work -k unsafe -k raw_memory -k supplied_seed
       -k plain -k uninit -k layout` green; Linux (WSL) `scripts/build-linux.sh` green (debt row: not run at H2.6).
