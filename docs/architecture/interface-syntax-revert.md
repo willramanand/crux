@@ -221,6 +221,10 @@ E0111, private methods via D569).
   only qualified defs give, for two or more interfaces -> E0416 "'Self.Name' is ambiguous ...
   write the type, or define the method as a qualified member". One qualified def + plain
   method stays unresolved (E0100). Alt: accept `Self.I<A>.Name` spelling. Next D723.
+- D723 (A5 default): E0701 collision resolved without moving a code: the doc check emits E0700 E0702
+  E0704 E0705 E0707 and the warning W0701, never promotes W0701 -> E0701, so E0701 is free for the
+  legacy block (D706 user choice); manual ch13 says so. Alt: move doc W0701 -> a free W07xx (touches
+  doc / LSP / tests in lane C). Next D724.
 
 ## Implementation notes
 
@@ -441,3 +445,30 @@ E0111, private methods via D569).
   two `Mul<A>` statements + multi-module foreign struct / enum / generic interface, O0 + O2),
   _qualified_self_name. CRUX_INTERNAL_RECHECK_INSTANCES=1 on is1 tests.
 - Left in A6: D720 / D721 alias spellings (HX), operator dispatch (c7).
+
+### A5 (branch `is1-a5-remove-impl`, slice 1)
+- First commit (is1-a6c review): implementation_structure's plain clash check skips an alias held by a
+  qualified member (plain wins either declaration order); E0416 `Self.Name` in a qualified member names
+  the missing `type T.I<A>.Name`. Test test_interface_is1_a6c_review_fixes (fails on old).
+- Second commit (debt :884): check_conformances resolves a list item's interface args with the
+  struct / enum's own generics in scope (TypeParameters) -> `struct Wrap<T> impl Tag<T>`, `enum Opt<T>
+  impl Mark<T>, Tag<T>` check + run O0 / O2. test_lsp is1_c3 review pin E0100 -> only E0412 (lane C file,
+  that expectation only). Bound dispatch untestable: bounds with interface args (`X: Tag<i32>`) do not
+  parse yet.
+- Parser: `impl` at item start -> skip head + balanced `{..}` (iterative depth count, any nesting) or
+  `;`, then E0701 "legacy implementation-block syntax; declare `struct T impl I` and define `fn T.m` at
+  module scope"; recover() treats E0701 like E0003 (resumes at the next item, later errors report).
+  `impl` stays reserved. No Implementation comes from the parser any more; statements still desugar
+  into Implementation (D715) -> checker legacy machinery kept for slice 2.
+- E0701 vs doc block: D723 (no code moves). Manual ch13 E0701 section + index row + regen; syntax case
+  `legacy_impl_block_rejected` (compile_error E0701) + capabilities + manifest re-pin.
+- Fixtures flipped (marked only): test_compiler 'A5 flips' (6 sites; syntax recovery test rewritten: the
+  impl-member recovery cases are gone, E0701 recovery cases: broken member, 3000-deep nesting, `pub`,
+  generic head, unclosed); test_lsp _lists_every_impl -> _legacy_impl_rejected (E0701 x2). test_fmt_cx
+  (lane C file, fmt-cx-render needs C++ parse): `shapes` + `render-options` legacy blocks -> new form.
+- Slice 2 (left): rehome desugar_statements / signature_matches / resolve_interface /
+  conformance_target off Implementation (D715 statement record), then delete Implementation /
+  implementations / check_implementations / implementation_* / D566 block / interface_text impl lines
+  (cache prefix crux-deep-6 if the text changes) / parser Self subst (self_target, self_types,
+  replace_self) / formatter.cpp impl handling; checker message `impl I for ` (checker.cpp ~8535) goes
+  with it; `grep -n implementations src` = 0.
