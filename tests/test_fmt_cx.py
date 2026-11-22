@@ -26,12 +26,15 @@ SKIP_DIRS = {".git", ".claude", "third_party"}
 
 
 def corpus():
+    # Git-tracked files only: untracked / ignored .cx (scratch, user work in progress) never count.
+    listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", "*.cx"],
+                            capture_output=True, check=True).stdout.decode("utf-8")
     files = []
-    for path in ROOT.rglob("*.cx"):
-        parts = path.relative_to(ROOT).parts
+    for name in filter(None, listed.split("\0")):
+        parts = pathlib.PurePosixPath(name).parts
         if SKIP_DIRS & set(parts) or parts[0].startswith("build"):
             continue
-        files.append(path)
+        files.append(ROOT / name)
     return sorted(files)
 
 
