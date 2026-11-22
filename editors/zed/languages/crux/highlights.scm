@@ -126,7 +126,7 @@
   "fn" "struct" "union" "enum" "interface" "impl" "distinct" "type"
   "let" "var" "const" "own" "unsafe" "extern" "export" "inline" "noinline" "reflect"
   "if" "else" "match" "for" "while" "break" "continue" "return"
-  "fails" "try" "async" "await" "spawn" "tasks"
+  "fails" "try" "wraps" "async" "await" "spawn" "tasks"
   "new" "move" "drop" "defer" "discard" "from" "static_assert"
 ] @keyword
 
