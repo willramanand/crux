@@ -3553,6 +3553,33 @@ class LspTests(unittest.TestCase):
                 client.notify('textDocument/didClose',{'textDocument':{'uri':uri(second)}})
         self.assertEqual(client.stop(),0)
 
+    def test_wrapping_operators_tokens_hover_completion(self):
+        # c-debt-batch9 (R1d.4 row): `+%` / `-%` / `*%` and `+%=` leave operand tokens, hover
+        # and completion intact; the operators themselves get no token / hover.
+        text=('module main;\n\nfn main(): i32 {\n    var a: u8 = 250;\n    let b: u8 = 9;\n'
+              '    a +%= b;\n    let c = a +% b -% b *% b;\n    return c as i32;\n}\n')
+        main=self.write('wrap.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        full=client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(main)}})
+        tokens=self.decoded(client,text,full['data'])
+        self.assertFalse([w for _,_,w,_,_ in tokens if '%' in w],tokens)
+        lines=text.split('\n')
+        for needle in ('    a +%= b;','    let c = a +% b -% b *% b;'):
+            row=lines.index(needle)
+            got=[(c,w) for l,c,w,_,_ in tokens if l==row]
+            expected=[(i,needle[i]) for i in range(len(needle)) if needle[i] in 'abc' and needle[i-1]==' '
+                      and (i+1==len(needle) or needle[i+1] in ' ;')]
+            self.assertEqual(got,expected,needle)
+        self.assertIn('u8',self.hover_at(client,main,text,'b -%',inside=0)['contents']['value'])
+        self.assertIsNone(self.hover_at(client,main,text,'+% b'))
+        at=text.index('a +% b')+5
+        got=client.result('textDocument/completion',{'textDocument':{'uri':uri(main)},
+                                                      'position':position(text,at,False)})
+        self.assertTrue({'a','b'}<={i['label'] for i in got['items']})
+        self.assertEqual(client.stop(),0)
+
     def test_semantic_tokens_full_golden(self):
         self.write('shapes/geometry.cx',self.FEATURE_LIBRARY)
         text=self.FEATURE_MAIN
