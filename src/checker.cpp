@@ -3912,10 +3912,10 @@ class Checker {
                 options +=
                     (options.empty() ? "call " : " or ") + qualified_member_name(*f) + "(..)";
             }
-            s.fail("E0416",
-                   "method '" + name + "' of " + type_name +
-                       " is ambiguous between conformances; " + options,
-                   span);
+            std::string message = "method '" + name + "' of " + type_name;
+            message += " is ambiguous between conformances; ";
+            message += options;
+            s.fail("E0416", message, span);
         }
         if (distinct.empty()) {
             if (poisoned) {
