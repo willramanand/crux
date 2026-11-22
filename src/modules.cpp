@@ -135,12 +135,14 @@ class Loader {
     // on stdlib/) has the std privileges its imported copy has (D556 primitive retypes). The
     // canonical path decides, so a user file that only declares `module std.x` gets none;
     // canonicalizing resolves symlinks and, on Windows, the real case of every existing component.
-    bool shipped_std_entry(const std::string& name) const {
+    // The logged probe puts the answer in the inputs log, so a retargeted link or junction
+    // invalidates a reused analysis instead of keeping a stale privilege decision.
+    bool shipped_std_entry(const std::string& name) {
         if (std_root().empty() || (name != "std" && !name.starts_with("std."))) {
             return false;
         }
         std::error_code error;
-        const auto path = fs::weakly_canonical(fs::path(entry.path), error);
+        const auto path = weakly_canonical(fs::path(entry.path), error);
         return !error && within_root(path, std_root());
     }
     static const fs::path& std_root() {
