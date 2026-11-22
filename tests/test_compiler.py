@@ -5287,6 +5287,23 @@ fn main():i32{
                            status="unsupported")
         self.assertIn("u32.Mul<f32>.mul", data["diagnostics"][0]["message"])
 
+    def test_interface_is1_qualified_call_caller_interface_shadows(self):
+        # is1-a7b review SHOULD (D726): the caller's own `interface Mul` names the qualifier;
+        # the owner's module reads it only when the caller names none (old: silently bound to
+        # vec::Mul's member).
+        vec = ("module vec;\npub interface Mul<R> { fn mul(self: Self, rhs: R): i32; }\n"
+               "pub struct Vec3 impl Mul<f32> { pub x: f32; }\n"
+               "pub fn Vec3.Mul<f32>.mul(self: Vec3, rhs: f32): i32 { return 7; }\n")
+        call = "fn main(): i32 { let v = m::Vec3 { x: 2.0 }; return m::Vec3.Mul<f32>.mul(v, 3.0); }\n"
+        self.import_program({"main.cx": "module app; import vec as m;\n" + call, "vec.cx": vec}, exit_code=7)
+        source = self.module_fixture({
+            "main.cx": "module app; import vec as m;\ninterface Mul<A> { fn mul(self: Self, a: A): i32; }\n" + call,
+            "vec.cx": vec})
+        result = self.invoke("check", source, "--format", "json")
+        data = self.envelope(result)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("E0901", [d["code"] for d in data["diagnostics"]], data)
+
     def test_interface_is1_a6b_review_fixes(self):
         # is1-a6b review SHOULD: `Holder<i32>.Score.score(&h)` puts the args on the owner type
         # (old: E0901 'explicit type arguments'); nit: a bound call on a generic instance

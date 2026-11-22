@@ -139,7 +139,8 @@ std::optional<std::string> spelling_key(Program& program, Unit& unit, const Type
         return std::nullopt; // an alias cycle; resolve_type reports it
     }
     if (type.form != Type::Named) {
-        std::string text = std::to_string(static_cast<int>(type.form)) + '(';
+        // A leaf form keeps its name (`T` / `U` of Type::Parameter differ).
+        std::string text = std::to_string(static_cast<int>(type.form)) + '(' + type.name.str();
         if (type.element) {
             auto element = spelling_key(program, unit, *type.element, depth + 1);
             if (!element) {
@@ -3303,17 +3304,32 @@ class Checker {
     // alias): the qualified member of this module or an import whose owner and qualifier
     // read the same once canonical. Returns the callee text find_function reads (the key,
     // behind the import's alias when foreign), or "" (the generic-call path).
+    // is1-a7b review: the caller's reading of the qualifier wins; the owner's module reads it
+    // only when the caller names no interface by it (a local `interface Mul` shadows). Members
+    // of one canonical owner + qualifier in two modules -> E0416.
     std::string resolved_qualified_call(const std::string& owner_text, const Type& qualifier,
-                                        const std::string& method) {
+                                        const std::string& method, Span span) {
         const auto owner = spelling_key(program, unit, Type{owner_text});
         if (!owner) {
             return {};
         }
         const auto wanted = spelling_key(program, unit, qualifier);
+        const bool caller_interface = [&] {
+            const std::string name = qualifier.name.str();
+            const Module* home = &unit.module;
+            std::string local = name;
+            if (auto member = module_member(program, unit, name)) {
+                home = member->first;
+                local = member->second;
+            }
+            return std::ranges::any_of(home->interfaces,
+                                       [&](const auto& i) { return i.name == local; });
+        }();
         // The qualifier may name an interface only the owner's module sees
         // (`m::Vec3.Mul<m::Vec3>`): its name read there, its args here.
         std::optional<std::string> wanted_there;
-        if (auto member = module_member(program, unit, owner_text)) {
+        if (auto member =
+                caller_interface ? std::nullopt : module_member(program, unit, owner_text)) {
             Unit* there = unit_of(program, *member->first);
             auto name =
                 there ? spelling_key(program, *there, Type{qualifier.name.str()}) : std::nullopt;
@@ -3334,21 +3350,36 @@ class Checker {
                     continue;
                 }
                 const auto q = spelling_key(program, u, *f.conformance_qualifier);
-                if (q && (q == wanted || q == wanted_there)) {
+                if (q && (q == wanted || (wanted_there && q == wanted_there))) {
                     return prefix + qualified_member_name(f);
                 }
             }
             return {};
         };
+        std::vector<std::pair<std::string, std::string>> hits; // (callee text, module)
         if (auto found = search(unit, ""); !found.empty()) {
-            return found;
+            hits.emplace_back(std::move(found), unit.module.name);
         }
         for (const auto& [alias, index] : unit.imports) {
-            if (auto found = search(*program.units[index], alias + '.'); !found.empty()) {
-                return found;
+            Unit& there = *program.units[index];
+            if (auto found = search(there, alias + '.'); !found.empty()) {
+                if (std::ranges::none_of(
+                        hits, [&](const auto& h) { return h.second == there.module.name; })) {
+                    hits.emplace_back(std::move(found), there.module.name);
+                }
             }
         }
-        return {};
+        if (hits.size() > 1) {
+            std::string modules;
+            for (const auto& h : hits) {
+                modules += (modules.empty() ? "" : " and ") + ("module " + h.second);
+            }
+            s.fail("E0416",
+                   "method '" + method + "' of " + owner_text +
+                       " is ambiguous between conformances; members in " + modules,
+                   span);
+        }
+        return hits.empty() ? std::string() : hits[0].first;
     }
     void qualified_member_call(const E& e) {
         if (e->kind != Expr::Call || !e->type_args || !e->type_args_on_type) {
@@ -3367,7 +3398,7 @@ class Checker {
         auto key = e->text.substr(0, mid + 1) + qualifier_text(qualifier) + e->text.substr(last);
         if (!functions.contains(key)) {
             key = resolved_qualified_call(e->text.substr(0, mid), qualifier,
-                                          e->text.substr(last + 1));
+                                          e->text.substr(last + 1), e->span);
             if (key.empty()) {
                 return;
             }
