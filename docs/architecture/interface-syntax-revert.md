@@ -1,0 +1,163 @@
+# IS1 Interface syntax revert: `struct T: I` + module-scope `fn T.m`
+
+## Problem
+- Spec §11 + compiler use `impl I for T { .. }`: D390 / D391 / D568 = agent calls, never approved. User 2026-11-22
+  approves addendum 0.3 form, overrides them. Very early project -> no compat period, no shim: `impl` -> E0701.
+- `stdlib/` has 0 interfaces / impls -> std rewrite = none. Cost = compiler, fixtures, tooling, docs.
+
+## Approach (syntax = user 2026-11-22; D-tagged = planner default)
+```
+interface Drawable { fn draw(self: &Self, canvas: &mut Canvas); }
+struct Sprite: Drawable, Debug { texture: Handle<Texture>; position: Vec2; }
+fn Sprite.draw(self: &Sprite, canvas: &mut Canvas) { ... }
+enum Shape: Drawable { circle, square }
+struct Holder<T: Score>: Score { item: T; }          // every instance; T bound-checked per instance (D478)
+fn Holder.score(self: &Self): i32 { return self.item.score(); }
+type Bytes.Item = u8;                                // assoc type, module scope
+struct Vec3: Mul<f32>, Mul<Vec3> { x: f32; y: f32; z: f32; }
+type Vec3.Mul<f32>.Output = Vec3;                    // qualified: two conformances declare Output
+fn Vec3.Mul<f32>.mul(self: Vec3, rhs: f32): Vec3 { .. }  // D701
+struct Foo: unsafe Share { p: u8*; }
+u32 impl Hash;                                       // statement (user 2026-11-22): D700 placement
+fn u32.hash(self: &u32): u64 { .. }
+```
+- Coherence = ONE rule, no exceptions (user 2026-11-22, D700): a conformance is declared in a module that defines
+  one of its parts: T, I, or a type named in I's arguments. In T's module = list on the declaration; elsewhere = bare
+  statement `T impl I<..>;` (`u32 impl Hash;` in Hash's module, `q::Sq impl Shape;` in Shape's, `f32 impl Mul<Vec3>;` in Vec3's ->
+  `2.0 * v` works). Module owning none of the parts -> E0415. At most one per (I, args, T) across all modules -> E0418.
+  A statement in T's own module -> E0415 "list it on the declaration" (D702, one spelling per place).
+- Methods: requirement `m` of (I, T) = `fn T.m` in the conformance's module. `fn u32.m` / `fn q::Sq.m` are legal only
+  where a statement names that type; otherwise the old E0003 message (D707).
+- Assoc types: `type T.Name = X;` in the conformance's module. Short form only if exactly one conformance of T declares
+  `Name`, else E0416 "qualify: type T.I<A>.Name". `Self.Name` in any `fn T.m` uses the same lookup.
+- `unsafe` before an interface: only `Share` / `Transfer`; both are E0901 "lands with atomics" until they exist; on any
+  other interface -> E0102 (D703). `c enum S: u32, Hash {}`: the first item is the representation (§14) (D704).
+- `pub` on a statement -> E0003. Exposure = I pub && T pub -> E0417 if a satisfying method is not `pub`.
+- Conditional conformance: none today (the impl grammar has no `<T>`; D479 = all instances). Later spelling, not
+  built: statement `Holder<T: X> impl I;` in Holder's module (D705).
+- Codes: E0701 = legacy `impl` block (user). E0412-E0418 keep their meanings, reworded impl -> conformance. E0416 =
+  same-named requirements incompatible / ambiguous assoc type or call. D566 "name taken" is gone: an inherent method
+  IS the implementation. E0411 retired (D706). Spec table renumbered to match (closes debt :289).
+
+## Matching (where `fn T.m` meets requirements)
+- Today: `check_implementations` (src/checker.cpp:7858) walks fns with `f.implementation == index`.
+- New `check_conformances(Unit&)` at the same seam (:7497): after the unit's signature pass, before
+  `instance_bounds_ready` (:7500). Per conformance: resolve I + args (lift :7866-7932 into a helper), coherence
+  (:7953-8005), E0418 map, assoc types from `AssociatedDefinition`s (`program.associated_types`, :1782 projections).
+  Then per requirement r: take qualified `fn T.I<A>.r`, else `fn T.r` from a per-unit owner -> methods index (built
+  once; today = O(impls x fns) scan, debt :561).
+- Compare: `requirement_matches` (:7692) + param count + `unsafe` + borrow `from` (:8070-8102). Mismatch E0413;
+  missing E0412 (related span = requirement); not pub E0417.
+- One method may satisfy several conformances (addendum §2:55). Same-named requirements that are incompatible after
+  Self / args substitution, with no qualified method -> E0416 naming both interfaces.
+- Output: `Program::conformance_methods[(Interface*, args, key)] -> Function*` per requirement, beside `conformances`
+  (crux.hpp:1292) and `associated_types` (:1296). Users: bound-call dispatch, LSP go-to-impl, R4d vtables.
+- `Function::implementation` (crux.hpp:917) is kept only for statement methods (foreign / primitive receiver) =
+  statement index. That keeps `impl_method` (checker :3420; codegen/instances.cpp:384) and the D569 import rule.
+
+## Inventory (@ebdf1a68; lines that need changes; grep function names if lines drift)
+| Area | Count | Where |
+| --- | --- | --- |
+| spec | 11 lines | Crux_Language_Spec.md 562 572 582 588 619 636 750 1787 1832 1862 1904 |
+| src | ~520 lines / 8 files | parser.cpp 1849-52, 1911-2010, Self subst 399/981/1412/2144; checker.cpp 3420-63, 3541, 7166-80, 7313-30, 7392-420, 7692-8121, 8713-21; crux.hpp 916, 978, 1034-77, 1106; codegen/instances.cpp 314-404; formatter.cpp 83; lsp/features_navigation.cpp 739-54, 1105-45; features_builtins.cpp 59 |
+| std | 0 | - |
+| tests | 128 lines | test_compiler.py 104 (~45 fixtures, 4738-5831, 6060-6111, 6725, 9435-86); test_lsp.py 11; test_fmt_cx.py 9; test_formatter.py 2; tests/formatter/interfaces.{input,expected}.cx 2+2 |
+| manual | 32 lines | ch13 27 (8 rule sections 116-335 + index rows 386-393); ch04 5 (248, 332-345, 598) |
+| editors | ~25 sites | tree-sitter grammar.js 148, 329-344 (struct list 252 exists); corpus 6 blocks / 4 files; queries highlights 174, tags 26; Zed highlights 92, outline 33; VS Code tmLanguage 188-191 + scopes/interfaces.cx; tools/fmt-cx/layout.cx 233, 670-694, 728 |
+| diagnostics | 8+8+11 | diagnostic_index.inc 128-135 (from ch13 via gen_diagnostic_index.py); syntax_adjustment_cases.json 7-8, 23-30, 11 cases; pin design_extensions_manifest.json 59-61 (test_compiler.py:7606) |
+| other docs | ~45 | hardening-debt open rows 283 288 289 537 548-564 714 727 739 760 779; architecture history kept + "superseded" lines |
+
+## Steps (each commit builds + passes fast tests alone; old `impl` path lives until A5)
+Lane A (compiler):
+- A0 [S] Spec §11 + §20 to the target: sample :553-567, assoc :572, coherence :582, conformance :588 (drop D390 note),
+  table :606-619 -> E0701 + E0412-E0418, operators :636 (`f32 * Vec3` via statement in Vec3's module, D700), Share :750 + E0863 :1787, grammar
+  :1832/:1862 -> `conformance_stmt`, `assoc_def`, struct/enum `[":" conf_item {"," conf_item}]`, function receiver
+  `type_path ["." iface_ref] "."`. Add "superseded (user 2026-11-22)" lines to docs-consolidation.md D390/D391 and
+  r4-foundations.md D566/D570/D571/D593. Check: G1,G2 (doc-links).
+- A1 [O] AST + parser. crux.hpp: `ConformanceDecl{interface_type, target, spans, unsafe_marker, statement,
+  target_conditions, resolved_target, poisoned}` in `Module::conformances`; `AssociatedDefinition{owner, interface?,
+  name, type, span, resolved}`; Function `receiver_path` + `conformance_qualifier`. parser.cpp: struct :1849 (list,
+  not E0411), enum after :1812 (+ c enum rule), dotted `type` :1790, statement branch before :2011 (type [args]
+  then keyword `impl`; no lookahead games), receiver :2050-2064. Checker reports E0411 on every new node (temporary gate; fixtures stay green).
+  Check: parse tests per form, recovery test on a broken list (progress, no loop); G1,G2.
+- A2 [O] Checker, list form (struct / enum / generic templates), assoc defs, `Self` / `Self.Name` in every `fn T.m`
+  (extend adopt_owner_generics :6792 to non-generic owners), `check_conformances`, interface_text `conform` lines with
+  args (:8626), prefix `crux-deep-4` (:8783), forget_root_checking (:8526) prune. Retire E0411: manual ch13 section +
+  index row + regen .inc; syntax case `legacy_conformance_list_rejected` -> pass + re-pin. Check: full tests (soundness):
+  each E0412-E0418 reject, bound met via list (E0414 gone), `Holder<T: Score>: Score` native O0+O2, one method / two
+  interfaces, LSP root recheck after removing `: Shape` -> E0414 (debt :555); G1,G2.
+- A3 [O] Statements: primitives + foreign struct / enum per D700 placement, `fn u32.m` / `fn q::Sq.m`, interface_methods fill
+  (logic from :7811), D569 import rule, link names (instances.cpp:363-404), prune root entries in interface_methods,
+  D700 placement rule (module defines T, I or a type in I's args). Check: ports of multi-module tests 4811-4870 /
+  4924-4952 native O0+O2; 4908 per D700; reject statement in a module owning no part (E0415); G1,G2.
+- A4 [S] Fixture migration to the new form: test_compiler.py (104 lines; new codes: `extra`, `clash`, `twice` -> accept;
+  `multiple_compatible_interfaces` -> run pass, reverses D593); syntax json header + meanings + 11 cases + re-pin;
+  manual ch13 E0412-E0418 code blocks + ch04 :332-345 (manual blocks are executed tests). Check: G1,G2 +
+  test_manual_selftest + test_supplied_seed_cases.
+- A5 [S] Remove `impl` (needs A4, C2, C3): parser :1911-2010 -> E0701 "legacy implementation-block syntax; declare
+  `struct T: I` and define `fn T.m` at module scope" + skip the balanced block. Delete Implementation, implementations,
+  check_implementations + implementation_* (:7749-8121), D566 block (:7166), interface_text impl lines, parser Self
+  subst, formatter.cpp:83. Keep `impl` reserved (parser.cpp:22, project.cpp:909). Manual E0701 section + row + regen;
+  syntax case `legacy_impl_block_rejected` + re-pin. Check: G1,G2; `grep implementations src` = 0.
+- A6 [O] Qualified members `fn Vec3.Mul<f32>.mul`: declare key = name + qualifier, link name with interface args;
+  bound-call dispatch via `conformance_methods` (instances.cpp :318/:354/:384, no name lookup); `v.mul(x)` ambiguous ->
+  E0416 "call Vec3.Mul<f32>.mul(v, x)" (D701). Check: two-instance native O0+O2, ambiguous call reject; G1,G2.
+
+Lane C (tooling):
+- C1 [S] (after A1) Grammars: tree-sitter list `unsafe` item, enum list + c-enum repr, `conformance_statement`, dotted
+  `associated_type_definition`, receiver path; regen src/; corpus -> new form + new cases; highlights / tags; Zed
+  highlights / outline; VS Code tmLanguage list / statement / `type T.N` + scopes/interfaces.cx. `impl_declaration`
+  stays until C4. Check: `tree-sitter test`, check-grammar.mjs; Zed `rev` bump (merge commit keeps it).
+- C2 [S] (after A1) Formatters: formatter.cpp :81-83 annotation_ends(conformances, associated_definitions); fmt-cx
+  layout.cx heads / statement / dotted type / receiver; tests/formatter/interfaces.*, test_fmt_cx.py, test_formatter.py
+  fixtures. Check: those tests + idempotence on every new form.
+- C3 [O] (after A3) LSP: go-to-impl (features_navigation.cpp:1105-1145) and "Per impl" hover (:739-754) read
+  conformance_methods + assoc defs; hover / def on list items, statements, `type T.Name`; completion after `struct S: `
+  (interfaces) and `fn S.` (unmet requirements first); test_lsp fixtures (4803-5196). Check: test_lsp targeted.
+- C4 [S] (after A5, A6) Drop impl_declaration (tree-sitter, Zed outline, VS Code, fmt-cx) + corpus `impl` = ERROR;
+  manual ch04 "Interfaces" section (list, methods, assoc, qualified, statement, unsafe, `Holder<T>`); ch13 prose;
+  IMPLEMENTATION.md; `crux capabilities` (debt :288). Check: tree-sitter test, test_manual_selftest, doc-links.
+
+Order: A0 > A1 > A2 > A3 > {A4, C1, C2 (A1 done), C3} > A5 > A6 > C4. Lane A holds c5 slice 7 impl items (foreign
+generic impls, assoc types in generic impls) until A5; their briefs are rewritten in the new syntax.
+
+## Risks
+- Generic + bounds: conformance key = template (conformance_key :990). `instance_bound_checks` wait (D478) at the same
+  seam. Interface args naming struct params (`struct Holder<T>: Conv<T>`) resolve under `TypeParameters` (pattern
+  :7778); if that fails -> E0901 + debt row.
+- Conditional conformance: D705 (later). `&I` dyn refs: still E0901 until R4d d1 (D594); conformance_methods = vtable
+  source; R4d brief in the new syntax.
+- Operators: std::ops not landed (c7, src/std_ops.cx, D118). A6 is needed for `Mul<f32>` + `Mul<Vec3>`; `2.0 * v` kept via
+  D700 statement in Vec3's module.
+- LSP cache: forget_root_checking (:8526) never prunes `conformances` (Interface* keys, debt :555), `associated_types`,
+  or non-root `Structure::interface_methods` (root Function*) -> stale accept / dangling pointer after a root edit.
+  A2/A3 prune entries whose interface, target or home module is the root (owner module stored in the value). The old
+  impl text line omits interface args (latent key bug) -> `conform` lines carry them. (fix-lsp-probe e5c90c45
+  already prunes root interface_methods + root conformance / assoc keys; A2/A3 extend to the new tables.)
+- `Self` in a non-generic `fn T.m`: today parser-only inside impl (:981, :1412) -> A2 moves it to the checker.
+- Perf: owner -> methods index per unit; matching = O(conformances x requirements).
+
+## Verification
+Per-step checks above. Phase end: G1 G8 G2 G7 G3 + editors live check (Zed + VS Code open a file with lists /
+statements). first_diag_parity old vs new: differences allowed only in interface cases, listed in the commit.
+
+## Format bump
+`crux-deep-3` -> `crux-deep-4` at A2 (interface text gains `conform` / assoc lines). No IR, cache-schema or JSON-schema
+change. syntax_adjustment_cases.json re-pinned at A2 / A4 / A5, reason in each commit.
+
+## Security review
+Untrusted parse (A1): lists / qualifiers go through existing type() depth bounds, no new count caps
+(no-arbitrary-limits), recovery always progresses (test). A2 / A3 = type-checker accepts -> full tests. Phase-end
+review, high effort: parser recovery + coherence / visibility holes (statement in a module owning no part, alias targets
+E0111, private methods via D569).
+
+## Calls (D700-D719 block; user review)
+- D700 (user 2026-11-22): one placement rule, no exceptions: module defines T, I or a type in I's arguments.
+- D701 (user 2026-11-22): qualified `fn T.I<A>.m` + E0416 on an ambiguous call.
+- D702: statement in T's own module -> E0415 (one spelling). D703: `unsafe` marker only for Share / Transfer.
+- D704: `c enum` representation first. D705: conditional conformance later as `Holder<T: X> impl I;`.
+- D706: E0701 for impl (user), E0412-E0418 kept, E0411 retired. Alt: full E0701-E0708 block (move doc-check
+  E0700/E0702/E0704/E0705/E0707 elsewhere).
+- D707: `fn u32.m` with no statement -> old E0003 message.
+- D708 (user 2026-11-22): standalone statement spelled `T impl I<..>;` (keyword, not bare `T: I;`); `impl I for T`
+  block stays E0701. Declarations keep `struct T: I`.
