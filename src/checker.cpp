@@ -259,15 +259,13 @@ void fold_directive_constants(Program& program, Unit& unit,
             *found->expr->constant > std::numeric_limits<uint64_t>::max()) {
             // A const folded from the annotated type's own layout (`const N = size_of<S>()` on
             // `S`'s directive) never folds: the layout waits on the directive (a cycle).
-            const std::string unfolded =
-                found->type.integer() && !found->expr->constant
-                    ? " (a const computed from the annotated type's own layout, like "
-                      "size_of<S>() on S, is a cycle and never folds)"
-                    : "";
-            source.fail("E0802",
-                        shown + " argument '" + *a.constant +
-                            "' must be a const item with a non-negative integer value" + unfolded,
-                        a.constant_span);
+            std::string message = shown + " argument '" + *a.constant +
+                                  "' must be a const item with a non-negative integer value";
+            if (found->type.integer() && !found->expr->constant) {
+                message += " (a const computed from the annotated type's own layout, like "
+                           "size_of<S>() on S, is a cycle and never folds)";
+            }
+            source.fail("E0802", message, a.constant_span);
         }
         const auto value = static_cast<uint64_t>(*found->expr->constant);
         const auto* entry = annotations::find(a.space, a.name);
