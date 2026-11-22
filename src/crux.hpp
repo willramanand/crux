@@ -1216,6 +1216,7 @@ struct Program {
                          phase_other = 4, phase_never = 5;
     bool phases_complete = false;
     bool borrows_checked = false;
+    bool instance_bounds_ready = false; // D478, see instance_bound_checks
     int checking_phase = phase_other;
     // R4c c5: instances made after traits_final (in a body) wait here for their layout until the
     // outermost one has all its fields resolved (`instance_nesting` counts the field resolutions
@@ -1224,8 +1225,8 @@ struct Program {
     std::vector<std::string> unsettled_instances;
     std::vector<DeferredStorageCheck> deferred_storage;
     // R4c c5 slice 3 (D478): concrete instances of a template with bounded params, written
-    // before every impl was seen, wait here (name, use unit, use span) for their bound check.
-    bool instance_bounds_ready = false;
+    // before every impl was seen (`instance_bounds_ready` false), wait here (name, use unit,
+    // use span) for their bound check.
     std::vector<std::tuple<std::string, Unit*, Span>> instance_bound_checks;
     // R4c c5: > 0 while a generic struct / enum template's own fields resolve (instances over
     // its parameters, `next: Opt<T>`, are check-only shapes there).

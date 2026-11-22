@@ -734,8 +734,8 @@ void check_instance_bounds(Program& program, const std::vector<GenericParam>& ge
         for (const auto& [_, interface] : p.interfaces) {
             bool met = false;
             if (declared) {
-                for (const auto& [__, have] : declared->interfaces) {
-                    met = met || have == interface;
+                for (const auto& have : declared->interfaces) {
+                    met = met || have.second == interface;
                 }
             } else {
                 met = program.conformances.contains({interface, argument.name});
