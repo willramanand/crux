@@ -688,8 +688,8 @@ Lane A (compiler):
 - [ ] A5 remove `impl` block -> E0701
 - [ ] A6 qualified members `fn Vec3.Mul<f32>.mul` + E0416 ambiguous call
 Lane C (tooling):
-- [ ] C1 grammars (tree-sitter, Zed, VS Code)
-- [ ] C2 formatters (formatter.cpp, fmt-cx)
+- [x] C1 grammars (tree-sitter, Zed, VS Code) (done is1-c12-tools)
+- [x] C2 formatters (formatter.cpp, fmt-cx) (done is1-c12-tools)
 - [ ] C3 LSP (go-to-impl, hover, completion on new forms)
 - [ ] C4 drop impl_declaration + manual ch04 Interfaces + IMPLEMENTATION.md
 
