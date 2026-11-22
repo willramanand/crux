@@ -985,6 +985,8 @@ struct Structure {
     const Structure* instance_of = nullptr;
     std::vector<Type> instance_args = {};
     size_t instance_depth = 0; // D481: instance nesting through args (`Holder<Holder<u8>>` = 2)
+    // An instance made while checking units[0] (or by no unit): a root recheck drops it.
+    bool root_made = false;
     std::vector<TargetPredicate> target_conditions = {};
     bool poisoned = false;    // failed to check; uses abort silently (D201)
     bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)
@@ -1009,6 +1011,8 @@ struct Enumeration {
     const Enumeration* instance_of = nullptr;
     std::vector<Type> instance_args = {};
     size_t instance_depth = 0; // D481: as Structure
+    // An instance made while checking units[0] (or by no unit): a root recheck drops it.
+    bool root_made = false;
     std::vector<TargetPredicate> target_conditions = {};
     bool poisoned = false;    // failed to check; uses abort silently (D201)
     bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)

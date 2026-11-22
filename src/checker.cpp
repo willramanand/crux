@@ -1123,16 +1123,26 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
     if (defer_bounds) {
         program.instance_bound_checks.emplace_back(name, use, use_span);
     }
+    // A root recheck reusing a parametric instance another unit made reads that unit's parameter
+    // leaves where a full check may have made it anew from the root's: check in full instead.
+    const auto reused = [&](const auto& instance) {
+        if (program.root_rechecking && !instance.root_made && instance.type.traits &&
+            instance.type.traits->parametric) {
+            program.reclaim_failed = true;
+        }
+    };
     if (auto s = program.structures->find(name); s != program.structures->end()) {
         if (s->second->poisoned && !program.navigating) {
             throw Poisoned{};
         }
+        reused(*s->second);
         return s->second->type;
     }
     if (auto e = program.enumerations->find(name); e != program.enumerations->end()) {
         if (e->second->poisoned && !program.navigating) {
             throw Poisoned{};
         }
+        reused(*e->second);
         return e->second->type;
     }
     // Navigation reads checker state only (like an unresolved alias): making an instance here
@@ -1176,6 +1186,8 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
                 "itself with ever larger arguments never ends",
             use ? use_span : (structure ? structure->span : enumeration->span));
     }
+    // A root recheck keeps only instances a unit other than the root made (forget_root_checking).
+    const bool root_made = !use || (!program.units.empty() && use == program.units[0].get());
     std::vector<GenericParam> bound = generics;
     for (size_t i = 0; i < bound.size(); ++i) {
         bound[i].type = args[i];
@@ -1236,6 +1248,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         instance.instance_of = structure;
         instance.instance_args = std::move(args);
         instance.instance_depth = depth;
+        instance.root_made = root_made;
         (*program.structures)[name] = &instance;
         program.structure_instances.push_back(std::move(made));
         build(
@@ -1271,6 +1284,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
     instance.instance_of = enumeration;
     instance.instance_args = std::move(args);
     instance.instance_depth = depth;
+    instance.root_made = root_made;
     (*program.enumerations)[name] = &instance;
     program.enumeration_instances.push_back(std::move(made));
     build(
@@ -8530,9 +8544,32 @@ void forget_root_checking(Program& program) {
     const auto& name = program.units[0]->module.name;
     std::vector<std::string> dropped;
     std::set<const Enumeration*> kept;
-    // R4c c5: instances may name root templates or root argument types; drop them all and let
-    // the recheck fall back to a full check (hardening-debt: keep non-root ones).
-    if (!program.structure_instances.empty() || !program.enumeration_instances.empty()) {
+    // R4c c5: an instance the root made may name root templates or root argument types. When
+    // any instance is the root's (or names the root module), drop them all and let the recheck
+    // fall back to a full check. Otherwise every instance is one the other units made (their
+    // templates and arguments; a full check makes them alike): they stay, so a root importing
+    // a module with generic code (std::memory's Uninit<T>) keeps its rechecks. A root lookup
+    // of a kept parametric one forces the full check (make_instance: its parameter leaves are
+    // another unit's).
+    const auto names_root = [&](std::string_view text) {
+        const std::string prefix = name + ".";
+        for (size_t at = text.find(prefix); at != std::string_view::npos;
+             at = text.find(prefix, at + 1)) {
+            const char before = at ? text[at - 1] : ' ';
+            if (!(std::isalnum(static_cast<unsigned char>(before)) || before == '_' ||
+                  before == '.')) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto rooted = [&](const auto& instance) {
+        return instance->root_made || names_root(instance->type.name.str());
+    };
+    if (std::any_of(program.structure_instances.begin(), program.structure_instances.end(),
+                    rooted) ||
+        std::any_of(program.enumeration_instances.begin(), program.enumeration_instances.end(),
+                    rooted)) {
         program.instances_forgotten = true;
         for (const auto& instance : program.structure_instances) {
             dropped.push_back(instance->type.name.str());

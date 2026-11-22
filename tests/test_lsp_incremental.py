@@ -60,6 +60,26 @@ pub fn keep(): u64 {
         err(e) => 0,
     };
 }
+
+pub struct Pair<A, B> {
+    pub a: A;
+    pub b: B;
+}
+
+pub enum Opt<T> { some { v: T }, none }
+
+pub struct Wrap<T> {
+    pub p: Pair<T, u8>;
+}
+
+pub struct Held {
+    pub p: Pair<u64, u32>;
+    pub o: Opt<u8>;
+}
+
+pub fn total(h: Held): u64 {
+    return h.p.a + h.p.b as u64;
+}
 """
 
 MAIN = """module main;
@@ -103,6 +123,14 @@ SHAPE_LINES = [
     "struct Z{n} {{ f: Result<u64[lib::N], lib::E>; }}",
     "fn m{n}(): u64 {{ let w: Result<u64[4], Mine> = true; return 0; }}",
     "fn p{n}(c: lib::Cells): u64 {{ let w: bool = c.r; return 0; }}",
+    # Generic instances: lib's own (kept by a root recheck) and root-made ones (full check).
+    "fn q{n}(h: lib::Held): u64 {{ return lib::total(h); }}",
+    "fn r{n}(h: lib::Held): u64 {{ return h.p.a; }}",
+    "struct G{n} {{ p: lib::Pair<u64, u32>; }}",
+    "struct H{n} {{ p: lib::Pair<Mine, u8>; }}",
+    "fn s{n}(o: lib::Opt<u16>): u64 {{ return 0; }}",
+    "fn t{n}<T>(w: &lib::Wrap<T>): u64 {{ return 0; }}",
+    "fn u{n}(h: lib::Held): u64 {{ let o: lib::Opt<u8> = h.o; let w: bool = o; return 0; }}",
 ]
 
 
@@ -372,6 +400,9 @@ def run_shapes(crux, work, sequences, rng, checker):
     try:
         session.open(main, MAIN)
         checker.check(session, main, "shapes open", root_only=False)
+        # lib's generic instances are lib's own: an edit using none stays a root recheck.
+        session.change(main, MAIN + "\n")
+        checker.check(session, main, "shapes lib instances kept", root_only=True)
         for sequence in range(sequences):
             inserted = []
             session.change(main, MAIN)
