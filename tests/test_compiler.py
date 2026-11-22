@@ -8464,6 +8464,18 @@ fn main():i32{
         # and a mismatched value is the same error a `return` gives.
         self.accept("module m; fn f(x: i32) => x + 1; fn main() {}")
         self.reject("module m; fn f(): i32 => true; fn main() {}", "E0102")
+        # b2 review nits: destructor, generic method and struct-literal bodies.
+        shapes = ("module main; struct P{hp:i32;} struct D{n:i32;} fn note(n:i32){}"
+                  "drop fn D(self:&mut D) => note(self.n);"
+                  "struct Box<T>{v:T;} fn Box.size(self:&Box<T>):i32 => 40;"
+                  "fn make(): P => P { hp: 2 };"
+                  "fn main():i32{ let d = D{n:1}; let b = Box<i32>{v:0};"
+                  "return b.size() + make().hp; }")
+        self.native(shapes, 42)
+        # A void alias result is not seen through by the parser: `=> g();` lowers to
+        # `return g();`, which a void fn accepts for a void call (pinned, b2 nit).
+        self.native("module main; type Unit = void; fn g(){} fn f(): Unit => g();"
+                    "fn main():i32{ f(); return 42; }", 42)
 
     def test_never_result(self):
         # H2.1d (spec 7 "`never` result"): a call to a `never` fn ends the path (no E0108 after
