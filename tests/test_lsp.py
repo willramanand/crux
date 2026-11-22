@@ -1344,7 +1344,8 @@ class LspTests(unittest.TestCase):
         # modules to qualify), never values or keywords; complete and mid-edit text alike.
         client,path=self.completion_client()
         top='fn main(): i32 {'
-        types={'Point','Kind','Crate','i32','bool','geo'}
+        # c-debt-batch9 (R1d.1 row): i128 / u128 complete as builtins too.
+        types={'Point','Kind','Crate','i32','bool','geo','i128','u128'}
         values={'count','add','local_limit','let','return','pt'}
         cases=(
             ('let x: |',None),('let x: |;',None),('let x: | = 1;',None),('var x: |',None),
