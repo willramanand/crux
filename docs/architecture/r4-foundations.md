@@ -263,6 +263,11 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 569. D569 (c2 slice 2): a method from an impl in the interface's module (foreign target) is callable only from
      modules importing that module (else E0102 naming it), so the caller's deep interface hash covers the impl.
      Alt: callable everywhere + fold every impl-providing module into dependents' keys (wider rebuilds).
+570. D570 (c2 slice 4): impls for enums + primitive scalars (ints, floats, bool, char). A primitive has no module,
+     so only the interface's module impls for it (generic interfaces later: also a type argument's module, spec 11
+     `impl Mul<Vec3> for f32`). Their methods have no table: lookup scans impl fns of this module, the enum's module
+     and this module's imports; two matches = E0101. Composite targets (`i32?`, `&T`, arrays) stay E0901.
+     Alt: per-type method table on Program (stale across editor root rechecks).
 
 ## Steps
 ### R4a borrow engine + M2

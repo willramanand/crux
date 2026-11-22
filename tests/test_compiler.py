@@ -4828,6 +4828,52 @@ fn main():i32{
         self.assertEqual(result.returncode, 0, self.envelope(result))
         self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
 
+    def test_interface_impl_enum_primitive(self):
+        # c2 slice 4 (D570): impls for an enum and a primitive; their methods come only from impls.
+        self.native(
+            "module tests::iface;\n"
+            "interface Score { fn score(self: &Self): i32; fn make(k: i32): Self; }\n"
+            "enum Color { red, green }\n"
+            "impl Score for Color {\n"
+            "    fn score(self: &Color): i32 { let c = *self; return match c { .red => 30, .green => 2, }; }\n"
+            "    fn make(k: i32): Self { return Color.green; }\n"
+            "}\n"
+            "impl Score for i32 { fn score(self: &i32): i32 { return *self + 1; } fn make(k: i32): Self { return k; } }\n"
+            "fn main(): i32 { let c = Color.red; let n: i32 = 9; let g = Color.make(0); return c.score() + n.score() + g.score(); }\n",
+            exit_code=42)
+        head = "module tests::iface;\ninterface Score { fn score(self: &Self): i32; }\n"
+        cases = {
+            "no impl": ("enum E { a } fn main() { let e = E.a; let x = e.score(); }", "E0102", "has no method 'score'"),
+            "alias": ("type Int = i32; impl Score for Int { fn score(self: &i32): i32 { return 1; } } fn main() {}", "E0111", "through an alias"),
+            "twice": ("interface Other { fn score(self: &Self): i32; } impl Score for bool { fn score(self: &bool): i32 { return 1; } } "
+                      "impl Other for bool { fn score(self: &bool): i32 { return 2; } } fn main() {}", "E0101", "already defined"),
+            "composite": ("impl Score for i32? { fn score(self: &i32?): i32 { return 1; } } fn main() {}", "E0901", "not implemented"),
+        }
+        for label, (body, code, message) in cases.items():
+            with self.subTest(rule=label):
+                data = self.reject(head + body + "\n", code, "unsupported" if code == "E0901" else "error")
+                self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
+        # Coherence (spec 11): a primitive has no module, so only the interface's module impls for it.
+        source = self.module_fixture({
+            "main.cx": "module app; import shapes as s; impl s::Shape for i32 { pub fn area(self: &i32): i32 { return 1; } } fn main() {}",
+            "shapes.cx": "module shapes; pub interface Shape { fn area(self: &Self): i32; }",
+        })
+        data = self.envelope(self.invoke("check", source, "--format", "json"))
+        self.assertTrue(any(d["code"] == "E0111" and "a primitive has no module" in d["message"]
+                            for d in data["diagnostics"]), data)
+        # The interface's module impls for a primitive and for a foreign enum; an importer calls both.
+        source = self.module_fixture({
+            "main.cx": "module app; import shapes as s; import colors as c; fn main(): i32 { let n: i32 = 30; let k = c::Color.blue; return n.area() + k.area(); }",
+            "shapes.cx": "module shapes; import colors as c; pub interface Shape { fn area(self: &Self): i32; } "
+                         "impl Shape for i32 { pub fn area(self: &i32): i32 { return *self + 2; } } "
+                         "impl Shape for c::Color { pub fn area(self: &c::Color): i32 { return 10; } }",
+            "colors.cx": "module colors; pub enum Color { blue }",
+        })
+        executable = source.parent / ("iface.exe" if os.name == "nt" else "iface")
+        result = self.invoke("build", source, "-o", executable, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
+
     def test_interface_impl_for_foreign_type(self):
         # Spec 11 coherence, c2 slice 2: the interface's module implements it for a foreign
         # struct; a third module calls the method through the struct's value.
