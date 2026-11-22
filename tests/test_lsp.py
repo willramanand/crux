@@ -2179,6 +2179,27 @@ class LspTests(unittest.TestCase):
             self.assertNotIn('///',hover('Point { x: 1'))
         self.assertEqual(client.stop(),0)
 
+    def test_hover_skips_four_slash_comments(self):
+        # c-debt-batch7 (crux-doc 4 row): `////` is a plain comment, never docs (src/lsp/docs.cpp);
+        # a `///` block above still shows.
+        text=('module main;\n\n'
+              '//// Plain note, not docs.\n'
+              'fn plain(): i32 { return 1; }\n'
+              '/// Real docs.\n'
+              'fn real(): i32 { return 2; }\n'
+              'fn main(): i32 { return plain() + real() - 3; }\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        client.diagnostics(main)
+        def hover(needle):
+            return client.result('textDocument/hover',{'textDocument':{'uri':uri(main)},
+                                                      'position':position(text,text.index(needle),False)})['contents']['value']
+        self.assertTrue(hover('plain() +').endswith('\n```'),hover('plain() +'))
+        self.assertNotIn('Plain note',hover('plain() +'))
+        self.assertTrue(hover('real() -').endswith('\n```\n\nReal docs.'),hover('real() -'))
+        self.assertEqual(client.stop(),0)
+
     @staticmethod
     def link_text(body):
         # The editor rendering of a JSON `doc` body (src/doc/editor.cpp link_text), fences kept.
