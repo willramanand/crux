@@ -914,8 +914,9 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 
 ## H9 Native-app interop (after H8, before G) — design: `docs/architecture/native-interop.md`, spec: amendment §8.2-8.5
 
-- [ ] H9.0 [O] Design doc: varargs ABI per target, dylib API, COM + ObjC binding-tool modes, Block ABI
-- [ ] H9.1 [O] C variadic imports (E0870 / E0871). Check: printf / snprintf twins Win (UCRT) + Linux (glibc)
+- [x] H9.0 [O] Design doc: varargs ABI per target, dylib API, COM + ObjC binding-tool modes, Block ABI (`h9-0-doc`,
+      D-C65-D-C77; slices H9.1a-H9.5b in native-interop.md Steps, Win / Linux first; Rhift H9-1..H9-4 answered)
+- [ ] H9.1 [O] C variadic imports (E0870 / E0871; = R6 V1, D-C65). Check: printf / snprintf twins Win (UCRT) + Linux (glibc)
 - [ ] H9.2 [O] `std::dylib` (unsafe open / symbol, loans, safe search, E0872). Check: symbol outliving library
       rejected; load / call / close; no current-directory search
 - [ ] H9.3 [O] COM: binding-tool COM mode, `Com<T>`, HRESULT -> `fails`, Crux-implemented interfaces. Check (Win):
@@ -924,10 +925,12 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       subclass method called by Foundation; stays open (never claimed) until a macOS host runs it
 - [ ] H9.5 [O] Blocks ABI (stack / global / heap from `own Fn`). Check (macOS): `dispatch_sync` + NSArray
       enumerate with captured state
-- [ ] H9.6 [O] Phase end: security review (dylib search, binding inputs) + reviewer high + gates
-- [ ] Rhift need H9-2: SAL annotations + vk.xml `len` / `optional` -> pointer contracts in the binding tool (rhift-design.md §7) **G1 gate**
-- [ ] Rhift need H9-3: library + symbols bundle (`Library.load_table<T>()` owning library + fn table) (rhift-design.md §7) **G1 gate**
-- [ ] Rhift need H9-4: per-interface Share / Transfer in COM mode output (`unsafe impl` with SDK citation) (rhift-design.md §7)
+- [ ] H9.6 [O] Win / Linux phase end (H9.1-H9.3; gate for HX2 / G1): security review (dylib search, binding
+      inputs) + reviewer high + gates
+- [ ] H9.7 [O] macOS phase end (H9.4-H9.5): reviewer high (ObjC / Block ABI) after a macOS host run
+- [ ] Rhift need H9-2: SAL annotations + vk.xml `len` / `optional` -> pointer contracts in the binding tool (rhift-design.md §7) **G1 gate** — native-interop.md D-C74, H9.3a
+- [ ] Rhift need H9-3: library + symbols bundle (`Library.load_table<T>()` owning library + fn table) (rhift-design.md §7) **G1 gate** — native-interop.md D-C69, H9.2b
+- [ ] Rhift need H9-4: per-interface Share / Transfer in COM mode output (`unsafe impl` with SDK citation) (rhift-design.md §7) — native-interop.md D-C75, H9.3c
 - Rhift G1 gate needs (P, already planned): H9-1 (rhift-design.md §7)
 
 ## HX Hardening passes (user 2026-11-20: one before each milestone prototype)
