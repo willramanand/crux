@@ -330,6 +330,21 @@ Each row: case — expected — test (step).
 - D700 (H3.1b2) Time-box split (FAST MODE): slice b2 = field align + `c struct` + twins + L30 private field;
   `c union` (decl, max size / align, unsafe member access E0612, one-member init), const-expr directive args
   (D692 leftover) and `--emit-layout` move to slice b3 before H3.1c.
+- D701 (H3.1b3, lane B) `c union`: spec form `c union N { members }` (spec section 15 C unions); members
+  C-compatible like a `c struct` (D699, E0609; also non-generic, no destructor, >= 1 member). Initializer
+  names exactly one member and is safe (E0103 otherwise); every member read / write / borrow outside
+  `unsafe { }` -> E0612, also in an `unsafe fn` body (actual unsafe ops stay marked). A member borrow is a
+  borrow of the whole union (members overlap; `&mut u.a` + `&u.b` -> E0202). Not Plain. Lowering body
+  `{iA, [S - A x i8]}` (A = align <= 16, marker above): integer head, so a by-value copy moves every byte;
+  members via `IrTypeNode::union_members` at the union's address.
+- D702 (H3.1b3) Const directive args = a const item name (`PAGE`, `m::PAGE`), folded by the checker before
+  struct fields resolve, same range rules as a literal, E0802 for unknown / private / non-integer /
+  negative / out of range; arithmetic expressions wait (debt, HX). Re-folded on every check.
+- D703 (H3.1b3) `--emit-layout PATH.json` (check + build, disables the no-op build): engine layout of
+  every non-generic struct / c struct / c union of the non-std modules, sorted by name, fields with
+  offset / size / align (union offsets 0). Text format = JSON (doc: oracle input), not a C header.
+- D704 (H3.1b3) The 2 pure-Crux c union seed cases of `docs/c_interop_cases.json` run against their
+  expected outcome (exit 7 / E0612); `supported_c_interop_seed_cases` stays empty (no mixed-language run).
 
 ## Implementation notes
 
@@ -389,3 +404,18 @@ Each row: case — expected — test (step).
   (spec `Vec2` + aligned field run O0 + O2, 10 reject rows); L30 private field in
   `test_layout_align_interface_cache` (24 -> 96 after align 8 -> 32, fingerprint changes, cache hit when
   unchanged); registry: field align accepted. fmt-cx reject snippet `c struct` -> `c union`.
+
+### H3.1b slice 3 (branch `h3-1b3-cunion`)
+- `c union`: parser `c union` -> `Structure::c_layout` + `c_union`, directives attach as `CUnion` (align
+  effective there); `layout::union_of` (max size rounded to max align); checker `measure_layout` union
+  branch, E0609 rows say `c union`, E0612 in `Expr::Member` (`Expr::union_member` -> borrowing keeps the
+  union's path), one-member initializer, not Plain, `offset_path` adds 0 at a union step; interface text
+  `u=`. Lowering `union_body` (types.cpp) + `IrTypes::set_union` / `union_members`, `FunctionBuilder::field`
+  returns the base address; debug info member offsets 0 (D701).
+- Const args: `BuiltinAnnotation::constant` (+ span) from the parser, `fold_directive_constants` pass
+  before field resolution (D702). `--emit-layout`: `layout_report` (checker.cpp), main.cpp flag (D703).
+- Tests: `test_c_union_decls` (run O0 + O2: read / write / borrow / by-value copy / nested, 13 rejects);
+  `test_layout_queries_vs_clang` + 6 size / align twins (Un Um Uo Ua Ub Uo[2]) and 5 offset twins (union in
+  struct, struct in union, 6 profiles, O0 + O2); `test_layout_directive_constants` (local + cross-module
+  const, generic field, O0 + O2, 9 rejects); `test_emit_layout` (check, build, repeat build, input guard);
+  c-interop seed cases (D704). fmt-cx reject snippet `c union` -> `c enum`.

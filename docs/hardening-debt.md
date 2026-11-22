@@ -975,12 +975,18 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] layout | H3.1b: align 2^32 marker `[0 x <2147483648 x i16>]` untested on LLVM (max-alignment edge); test or cap | src/lowering/builder.cpp align_marker | HX
 - [ ] layout | H3.1b: no explicit `align N` text on TextSink allocas (LLVM derives it from the marker type); L5 checked by runtime + IR type only, no asm `and rsp` check | src/lowering/text_sink.cpp frame_alloca | HX
 - [x] layout | H3.1b: L30 private-field directive case waits field align (b2) | tests/test_compiler.py test_layout_align_interface_cache | H3.1b2 (done h3-1b2-cstruct)
-- [ ] layout | H3.1b2: const-expr directive args (`@layout::align(PAGE)`, D692) not done (D700) | src/parser.cpp builtin_annotation | H3.1b3
-- [ ] layout | H3.1b2: `c union` decl + E0612 + `--emit-layout` not done (D700) | src/parser.cpp, src/checker.cpp | H3.1b3
+- [x] layout | H3.1b2: const-expr directive args (`@layout::align(PAGE)`, D692) not done (D700) | src/parser.cpp builtin_annotation | H3.1b3 (done h3-1b3-cunion: const names, D702)
+- [x] layout | H3.1b2: `c union` decl + E0612 + `--emit-layout` not done (D700) | src/parser.cpp, src/checker.cpp | H3.1b3 (done h3-1b3-cunion: D701, D703)
 - [ ] layout | H3.1b2 FAST: field-align debug info offsets (debug_types record) untested (no `-g` DWARF / PDB member-offset check) | src/lowering/debug_types.cpp record | HX
 - [ ] layout | H3.1b2 FAST: field markers + LLVM C API sink only run via default sink; no ir-sink-equivalence case with a field marker | tests/test_compiler.py | HX
 - [ ] interop | H3.1b2: `T*?` refused in `c struct` (16-byte `{flag, ptr}` layout, D699); null-niche optional raw pointer then allow + twin | src/checker.cpp c_compatible | R6a
 - [ ] fmt | H3.1b2: cx formatter / tree-sitter / VS Code / LSP know no `c struct` (C++ accepts it) -> grammar + round-trip | stdlib fmt, editors/ | lane C H3.5
+- [ ] layout | H3.1b3 FAST: directive args take a const name only (`PAGE`, `m::PAGE`), not a section 5 expression (`PAGE * 2`, `size_of<T>()`) -> fold an Expr with E0802 texts | src/parser.cpp builtin_annotation, src/checker.cpp fold_directive_constants | HX
+- [ ] interop | H3.1b3: `c union` lowers `{iA, [S-A x i8]}` -> by-value C ABI would classify INTEGER; float-only union (SysV SSE, AAPCS HFA) differs -> classify from members when extern C lands | src/lowering/types.cpp union_body, src/lowering/abi.cpp | H3.1c / R6a
+- [ ] layout | H3.1b3 FAST: debug info emits a `c union` as a struct with all members at offset 0, not DW_TAG_union_type / LF_UNION; no debugger check | src/lowering/debug_types.cpp | HX
+- [ ] layout | H3.1b3 FAST: `c union` untested in module statics / const initializers, struct patterns (`let U{a} = u`), generic args (`Box<U>`), `==`; E0612 only at Expr::Member | tests/test_compiler.py test_c_union_decls | HX
+- [ ] layout | H3.1b3 FAST: `--emit-layout` lists structs only (no enums / generic instances / bitfield bits) and no runner turns it into C twins yet (twins hand-written, D-C54) | src/checker.cpp layout_report | H3.3a
+- [ ] fmt | H3.1b3: cx formatter / grammars know no `c union` (C++ accepts it; fmt-cx reject snippet moved to `c enum`) | stdlib fmt, editors/ | lane C H3.5
 - [ ] layout | H3.1b: E0843 only at `new`; other heap paths (std containers, R5 allocator API) must pass alignment | src/checker.cpp Expr::New | R5
 - [ ] interior | GE.1b: Cell / InteriorMut not-Share is doc-only (no Share check before H4.1); add a rejection test (send to thread / static) with H4.1 | stdlib/std/cell.cx | H4.1
 - [ ] interior | GE.1b: `Cell.take` waits for an empty-value interface (Default-like); add with it | stdlib/std/cell.cx | R5

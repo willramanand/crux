@@ -783,8 +783,8 @@ Lane C (tooling):
       directives in interface hash + L30, `_Alignas` twins 6 profiles (layout-control.md `### H3.1b`, D696).
       [x] b2 `h3-1b2-cstruct`: field align (marker before field, D698), `c struct` decls + E0609 rules
       (D699), C twins 6 profiles, L30 private field (layout-control.md `### H3.1b slice 2`).
-      [ ] b3: `c union` decls + unsafe member access (E0612), const-expr directive args (D692), `--emit-layout`
-      (D700).
+      [x] b3 `h3-1b3-cunion`: `c union` decls + unsafe member access (E0612), const-name directive args
+      (D692), `--emit-layout` (D701-D704, layout-control.md `### H3.1b slice 3`).
 - [ ] H3.2 [O] `@layout::packed[(N)]` native + `c struct`, by-value unaligned access, E0833.
       Slices: a native + E0833, b `c struct` + C by value (after `extern C`).
       Check: oracle vs `packed` / `#pragma pack` twins; C round trip Win + Linux; rejection tests
