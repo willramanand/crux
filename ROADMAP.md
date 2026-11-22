@@ -833,8 +833,9 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
         `vendor-repro`: zlib-ng two cold builds under different parents -> archive + headers + notice
         byte-identical; cruxc release / O0 / debug exes + notices byte-identical (Windows debug: same-path
         cold rebuild, exe + PDB). Gate mirror fix first (`.crux-git-dir`, G4 editor-manifests).
-        Open (debt row `vendor | step 7 (D-C41)`): aws-lc (asm) / curl / nghttp2 / c-ares repro legs,
-        Windows debug across paths (PDB absolute paths), aarch64 when the target lands.
+        `vendor-repro-net` (slow): aws-lc (asm) + nghttp2 identical Win + Linux, c-ares + curl Win.
+        Open (debt rows `vendor | step 7 (D-C41)`): c-ares / curl Linux legs, Windows debug across
+        paths (PDB absolute paths), aarch64 when the target lands.
 - [ ] `P0007 stack overflow` runtime handler (Windows vectored handler, Linux sigaltstack), best-effort location;
       executables only, opt-in; never installed by a library
 - [ ] Error-return traces (spec §8): per-thread buffer on try/err paths, on in debug/fast-dev, printed by

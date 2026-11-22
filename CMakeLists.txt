@@ -586,9 +586,14 @@ if(BUILD_TESTING)
   set_tests_properties(vendor-repro PROPERTIES LABELS "vendor;network" TIMEOUT 900
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   # Same, archives only, for aws-lc (NASM asm path) + the net libs: ~2 min of cold builds -> slow.
+  # c-ares + curl have no Linux config yet (debt `c-ares + curl Linux builds missing`): Windows only.
+  set(CRUX_VENDOR_REPRO_NET aws-lc nghttp2)
+  if(WIN32)
+    list(APPEND CRUX_VENDOR_REPRO_NET c-ares curl)
+  endif()
   add_test(NAME vendor-repro-net COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/vendor/test_vendor_repro.py"
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-vendor-repro-net" "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache"
-    aws-lc nghttp2 c-ares curl)
+    ${CRUX_VENDOR_REPRO_NET})
   set_tests_properties(vendor-repro-net PROPERTIES LABELS "vendor;network;slow" TIMEOUT 1200
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   # AWS-LC (vendored-c.md step 4): libcrypto build + symbol check + C smoke + OpenSSL-named host stub clash.

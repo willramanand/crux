@@ -99,8 +99,9 @@ Choice per library still confirmed in its std module design doc (std-standards: 
    Still open (D-C40 deferred): data sections, `.llvm_addrsig`, reachable-only std emission.
 7. **Targets + reproducibility.** x86_64 windows-msvc + linux-gnu (aarch64 when the target lands); every
    archive built twice -> byte-identical. Check: hash compare ctest, G4 leg.
-   Done (`c-vendor-7`, D-C41): ctest `vendor-repro` (zlib-ng archives + cruxc exes, Notes `- step 7`).
-   Open: repro legs for aws-lc (asm) / curl / nghttp2 / c-ares, Windows debug across paths, aarch64.
+   Done (`c-vendor-7`, D-C41): ctest `vendor-repro` (zlib-ng archives + cruxc exes) + `vendor-repro-net`
+   (slow: aws-lc asm, nghttp2; + c-ares, curl on Windows), Notes `- step 7`.
+   Open: c-ares / curl Linux legs (no Linux config yet), Windows debug across paths, aarch64.
 8. **Supply chain.** `vendor_c.py update <lib> <tag>` (rewrites MANIFEST, regenerates prefix list),
    CVE / update policy section in `std-standards.md`, upstream suites in CI. Check: update dry run on
    zlib-ng changes only MANIFEST + prefix list.
@@ -504,4 +505,8 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   (ctest `vendor-repro`, parents `a/` vs `b/nested/`): zlib-ng 6 output files identical on
   Windows + Linux; cruxc exes identical release / O0 on both, debug on Linux; Windows debug exe
   differs by 20 bytes across paths (PDB GUID + timestamp hashed from a PDB holding absolute
-  paths), identical exe + PDB on a cold same-path rebuild (D-C41).
+  paths), identical exe + PDB on a cold same-path rebuild (D-C41). Review fix: ctest
+  `vendor-repro-net` (slow label, archive leg only, ~3 min Win / ~1 min Linux on a shared host):
+  aws-lc (96 files, both archives, NASM asm on Windows), nghttp2 (5) identical on Windows + Linux;
+  c-ares (9), curl (15) identical on Windows (Linux: no ares_config.h / curl_config.h yet, debt).
+  RED: dropping NASM `--reproducible` -> `aws-lc-5.12.0.a` differs, test fails (reverted).
