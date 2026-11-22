@@ -231,6 +231,12 @@ E0111, private methods via D569).
   `statement_record`. Lists keep check_conformances; one shared path for both = the D715 Alt,
   not taken: a merged record would share `poisoned` between the decl and its later checks, so a
   recheck would read a missing-method E0412 as a failed statement and poison its methods. Next D725.
+- D725 (A7 default): a statement naming one instance of a generic type (`Holder<u8> impl I;`) is
+  E0102 "a conformance covers every instance: write `Holder impl I;`" (was E0901 "not
+  implemented"): spec 11 / D479 say a conformance on a generic type covers every instance, and
+  instance-only conformance = specialization, not in Crux; conditional conformance stays D705.
+  Compound targets (`u8*`) keep E0901. Spec 11 says so. Alt: accept instance statements with an
+  instance-keyed conformance (needs specialization rules vs a list conformance). Next D726.
 
 ## Implementation notes
 
@@ -523,3 +529,28 @@ E0111, private methods via D569).
   sources 0 ERROR, 0 demoted; TextMate check 0 problems + scope tests pass; Zed pin check ok.
 - Left (C4 doc slice): manual ch04 Interfaces section, ch13 prose, IMPLEMENTATION.md,
   `crux capabilities` (debt :288).
+
+### A7 leftovers (branch `is1-a7-leftovers`, slice 1)
+- First commit (is1-a5b debt rows): E0416 texts 'another impl' -> 'another conformance' (no test
+  pinned them); legacy comment wording -> statement record / statement method;
+  ConformanceDecl::owner states its invariant + `assert` in check_conformances (name match).
+- Instance statement (D725): `Holder<u8> impl I;` -> E0102 naming `Holder impl I;`; compound
+  targets keep E0901. Pins in test_generic_type_impls / _statement_rules / _parse_recovery moved
+  E0901 -> E0102.
+- Compound generic assoc: project_associated maps every template parameter in the definition
+  (`Pair<T>`, `T*`, arrays, qualified `type Holder.Get<i32>.Item = Pair<T>`) via
+  substitute_instance_type (const_cast as instances.cpp substitute); E0901 refusal removed.
+  Tests in test_interface_is1_a2_review_fixes (bound pull + qualified members, O0 + O2, E0102
+  mismatch). interface_text unchanged -> prefix crux-deep-6 kept.
+- Foreign E0416 (debt :893): find_method collects interface_methods keys `I<A>.m` when the plain
+  alias is gone -> qualified_candidate (E0416 naming each call). Same-named structs of two
+  modules with one-name qualified members: already fine, now pinned
+  (test_interface_is1_foreign_qualified_ambiguous, O0 + O2).
+- CRUX_INTERNAL_RECHECK_INSTANCES=1 on is1|generic|interface tests: pass.
+- Left (slice 2, time box): D720 / D721 alias spellings (debt :874, :891): qualified call /
+  statement qualifier through an import alias or module path (`m::Vec3.Mul<f32>.mul`,
+  `fn u32.o::Mul<V>.mul` vs `u32 impl Mul<V>;`) -> resolve the qualifier as an interface and
+  compare resolved args instead of written text.
+- User question: `type Holder<T>.I<A>.Name` (params written on the owner) is not accepted; the
+  agreed spelling is `type Holder.I<A>.Name` with implicit params (D476), which now works for
+  compound types. Add the explicit-params spelling, or keep one spelling?
