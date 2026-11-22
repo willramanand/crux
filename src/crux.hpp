@@ -968,6 +968,9 @@ struct Function {
     // the body needed a resync; the signature checks and stays callable, the body is not checked.
     bool placeholder = false;
     bool partial_body = false;
+    // R4b b2 (spec 4): written `=> expr;`; `body` is the desugared `{ return expr; }` (or
+    // `{ expr; }` for a plain void result). Tooling only: semantics read `body`.
+    bool expression_body = false;
     // D110 partial moves: local symbol -> field paths (field indices from the local) that some
     // `move local.f..` in the body moves out, for fields that need cleanup. Recorded by the
     // checker for every such move, reachable or not; lowering gives each a drop flag. Sorted,

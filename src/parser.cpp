@@ -2408,7 +2408,7 @@ class Parser {
                 signature(f);
                 const size_t resyncs_before = resyncs;
                 try {
-                    f.body = block();
+                    f.body = at("=>") ? expression_body(f) : block();
                 } catch (const Stop&) {
                     type_parameter_names.clear();
                     if (f.destructor_target.empty()) {
@@ -2429,6 +2429,29 @@ class Parser {
         return m;
     }
     // `<generics>(params): R fails E from p` after a function name.
+    // R4b b2 (spec 4): `=> expr;` means exactly `{ return expr; }`, or `{ expr; }` for a plain
+    // void (or `never`) result; a `fails` fn returns its Result (`=> ok(v)`, `=> call()`).
+    S expression_body(Function& f) {
+        auto arrow = need("=>");
+        if (at("{")) {
+            s.fail("E0003", "an expression body cannot be a block; use a block body without '=>'",
+                   peek().span);
+        }
+        auto statement = std::make_unique<Stmt>();
+        statement->span.start = peek().span.start;
+        const bool plain_void = f.result.form == Type::Named && !f.result.args &&
+                                (f.result.name == "void" || f.result.name == "never");
+        statement->kind = plain_void ? Stmt::Expression : Stmt::Return;
+        statement->expr = expr();
+        auto end = need(";");
+        statement->span.end = end.span.end;
+        auto b = std::make_unique<Stmt>();
+        b->kind = Stmt::Block;
+        b->span = {arrow.span.start, end.span.end};
+        b->statements.push_back(std::move(statement));
+        f.expression_body = true;
+        return b;
+    }
     void signature(Function& f) {
         f.generics = generic_params();
         type_parameter_names.clear();

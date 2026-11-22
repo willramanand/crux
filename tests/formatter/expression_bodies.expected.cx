@@ -1,0 +1,16 @@
+module formatter::expression_bodies;
+enum E {
+    bad,
+}
+struct P {
+    hp: i32;
+}
+// R4b b2 (spec 4): `=> expr;` bodies keep their form.
+pub fn P.alive(self: &P): bool => self.hp > 0;
+fn add(a: i32, b: i32): i32 => a + b;
+fn set(p: &mut P, v: i32) {
+    p.hp = v;
+}
+fn bump(p: &mut P) => set(p, 1);
+fn get(x: i32): i32 fails E => ok(x);
+fn twice(x: i32): i32 fails E => get(add(x, x));

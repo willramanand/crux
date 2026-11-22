@@ -8419,6 +8419,29 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(program, 42, mode=mode)
 
+    def test_expression_bodies(self):
+        # R4b b2 (spec 4): `=> e;` is exactly `{ return e; }` (`{ e; }` for a plain void
+        # result); `fails` fns return their Result (`=> ok(v)`, `=> call()`). Old: E0003.
+        program = ("module main; enum E{bad,} struct P{hp:i32;}"
+                   "fn P.alive(self:&P):bool => self.hp > 0;"
+                   "fn add(a:i32,b:i32):i32 => a + b;"
+                   "fn set(p:&mut P, v:i32){ p.hp = v; }"
+                   "fn bump(p:&mut P) => set(p, 1);"
+                   "fn get(x:i32):i32 fails E => ok(x);"
+                   "fn twice(x:i32):i32 fails E => get(add(x, x));"
+                   "fn stop(): never => stop();"
+                   "fn main():i32{ var p = P{hp:0}; bump(&mut p); if (!p.alive()) { stop(); }"
+                   "return match twice(20) { ok(n) => n + p.hp + 1, err(_) => 0, }; }")
+        self.native(program, 42)
+        data = self.reject("module m; fn f(): i32 => { return 1; } fn main() {}", "E0003")
+        self.assertIn("use a block body", data["diagnostics"][0]["message"], data)
+        # No implicit returns: the body is one expression, so a statement form is E0003.
+        self.reject("module m; fn f(x: i32): i32 => return x; fn main() {}", "E0003")
+        # The return type is never inferred: a value body in a void fn is the plain statement,
+        # and a mismatched value is the same error a `return` gives.
+        self.accept("module m; fn f(x: i32) => x + 1; fn main() {}")
+        self.reject("module m; fn f(): i32 => true; fn main() {}", "E0102")
+
     def test_never_result(self):
         # H2.1d (spec 7 "`never` result"): a call to a `never` fn ends the path (no E0108 after
         # it, no maybe-moved join, no cleanup after it); a `never` body that can reach its end or
