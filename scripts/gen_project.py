@@ -41,7 +41,13 @@ plain op's bytes.
 Step 1b removed cruxc's program-size caps (128 modules, 16 MiB of module source), so 100k / 1M
 build as Crux too.
 
+`--generics` (R4c c8, G9) adds to each Crux module a generic `Cell{k}<T>` with `pack{k}` / `pick{k}`
+used at u64 and u32 (own module + each owned child: cross-module instances); `--generics mono` emits the
+same code hand-monomorphized (`Cell{k}U64`, `pack{k}U32`, ..). Both are identities on the result, so
+the twins and `expected_total` are unchanged; compare the two Crux trees for compile time + code size.
+
 Usage: python -I scripts/gen_project.py --size 10k --seed 1 --out DIR [--edit OP] [--salt N]
+       [--generics [generic|mono]]
 """
 import argparse
 import hashlib
@@ -881,11 +887,45 @@ def build_model(seed, lines, modules, packages):
 # Emission.
 
 
-def crux_module(module):
+GENERICS = ("generic", "mono")
+
+
+def crux_cells(k, generics):
+    """R4c c8 G9 (`--generics`): one generic cell + two generic fns per module (`generic`), or the
+    hand-monomorphized u64 / u32 twin of the same code (`mono`). Identity on the result."""
+    if generics == "generic":
+        return [f"pub struct Cell{k}<T> {{", "    pub value: T;", "    pub weight: u64;", "}", "",
+                f"pub fn pack{k}<T: Copy>(value: T, weight: u64): Cell{k}<T> {{",
+                f"    return Cell{k} {{ value: value, weight: weight }};", "}", "",
+                f"pub fn pick{k}<T: Copy>(cell: Cell{k}<T>, other: T): T {{",
+                "    if (cell.weight % 2 == 0) {", "        return cell.value;", "    }", "    return other;", "}",
+                ""]
+    out = []
+    for suffix, ty in (("U64", "u64"), ("U32", "u32")):
+        out += [f"pub struct Cell{k}{suffix} {{", f"    pub value: {ty};", "    pub weight: u64;", "}", "",
+                f"pub fn pack{k}{suffix}(value: {ty}, weight: u64): Cell{k}{suffix} {{",
+                f"    return Cell{k}{suffix} {{ value: value, weight: weight }};", "}", "",
+                f"pub fn pick{k}{suffix}(cell: Cell{k}{suffix}, other: {ty}): {ty} {{",
+                "    if (cell.weight % 2 == 0) {", "        return cell.value;", "    }", "    return other;", "}",
+                ""]
+    return out
+
+
+def crux_cell_uses(prefix, k, generics):
+    """Calls into module k's cells (own module: prefix ""; a child: "unitK::")."""
+    u64, u32 = ("", "") if generics == "generic" else ("U64", "U32")
+    return [f"    total = {prefix}pick{k}{u64}({prefix}pack{k}{u64}(total, 2), total);",
+            f"    let low{k}: u32 = {prefix}pick{k}{u32}({prefix}pack{k}{u32}((total % 1000) as u32, 4), 0);",
+            f"    total = total - total % 1000 + low{k} as u64;"]
+
+
+def crux_module(module, generics=None):
     k = module.index
     out = [f"module {module.name};", ""]
     if module.imports:
         out += [f"import {m.import_path(module)};" for m in module.imports] + [""]
+    if generics:
+        out += crux_cells(k, generics)
     out += [f"pub struct Record{k} {{"]
     out += [f"    pub {field}: {FIELD_TYPES[field][0]};" for field in module.fields]
     out += ["}", "", f"pub enum Mode{k} {{", "    idle,", "    scaled { pub factor: u64 },", "}", ""]
@@ -914,6 +954,10 @@ def crux_module(module):
                 f"gamma: {record['gamma']} }};",
                 f"    total = (total + {fn.name}(total, input{fn.slot}{extra})) % 1000003;"]
     out += [f"    total = (total + {c.name}::run{c.index}(total)) % 1000003;" for c in module.children]
+    if generics:
+        out += crux_cell_uses("", k, generics)
+        for c in module.children:
+            out += crux_cell_uses(f"{c.name}::", c.index, generics)
     out += ["    return total;", "}"]
     return "\n".join(out) + "\n"
 
@@ -1275,7 +1319,7 @@ def package_dir(package):
     return "app" if package.app else package.alias
 
 
-def emit(model):
+def emit(model, generics=None):
     """Returns {relative posix path: bytes} for the whole output tree except project.json."""
     files = {}
     rsp = []
@@ -1293,7 +1337,7 @@ def emit(model):
         files[f"{rust_root}/Cargo.toml"] = rust_manifest(package)
         files[f"{rust_root}/src/{'main' if package.app else 'lib'}.rs"] = rust_crate_root(package, model)
         for module in package.modules:
-            files[f"{root}/src/{module.name}.cx"] = crux_module(module)
+            files[f"{root}/src/{module.name}.cx"] = crux_module(module, generics)
             files[f"{croot}/{module.name}.h"] = c_header(module)
             files[f"{croot}/{module.name}.c"] = c_module(module)
             rsp.append(f"{package.alias}/{module.name}.c")
@@ -1370,7 +1414,7 @@ def pick_edit(model, op, salt=1):
 SALTED = ("body", "public", "leaf")
 
 
-def generate(seed, size, lines=None, modules=None, packages=None, edit="none", salt=1):
+def generate(seed, size, lines=None, modules=None, packages=None, edit="none", salt=1, generics=None):
     base_lines, base_modules, base_packages = SIZES[size]
     lines = base_lines if lines is None else lines
     modules = base_modules if modules is None else modules
@@ -1381,7 +1425,9 @@ def generate(seed, size, lines=None, modules=None, packages=None, edit="none", s
         raise ValueError(f"--salt must be >= 1 and only differs from 1 for {', '.join(SALTED)}")
     model = build_model(seed, lines, modules, packages)
     edit_info = pick_edit(model, edit, salt)
-    files = emit(model)
+    if generics not in (None, *GENERICS):
+        raise ValueError(f"--generics must be one of {', '.join(GENERICS)}")
+    files = emit(model, generics)
     exit_code, final_total, calls, reached = evaluate(model)
     crux_files = [data for path, data in files.items() if path.endswith(".cx")]
     crux_bytes = sum(len(data) for data in crux_files)
@@ -1408,6 +1454,8 @@ def generate(seed, size, lines=None, modules=None, packages=None, edit="none", s
         "dynamic_calls": calls,
         "functions_reached": reached,
     }
+    if generics:
+        info["generics"] = generics  # absent by default, so the base tree's bytes are unchanged
     files["project.json"] = (json.dumps(info, indent=2, sort_keys=True) + "\n").encode()
     return files, info
 
@@ -1465,11 +1513,13 @@ def main(argv=None):
     parser.add_argument("--packages", type=positive, help="override the size's package count")
     parser.add_argument("--salt", type=positive, default=1,
                         help="edit constant for body / leaf / public (1 = the plain op; see above)")
+    parser.add_argument("--generics", nargs="?", const="generic", choices=GENERICS,
+                        help="add generic cells to the Crux tree (G9); 'mono' = the hand-monomorphized twin")
     args = parser.parse_args(argv)
     sys.setrecursionlimit(10_000)
     try:
         files, info = generate(args.seed, args.size, args.lines, args.modules, args.packages, args.edit,
-                               args.salt)
+                               args.salt, args.generics)
     except ValueError as error:
         parser.error(str(error))
     existed = (Path(args.out) / "project.json").exists()

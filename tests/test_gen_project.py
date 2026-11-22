@@ -274,6 +274,33 @@ class GeneratorTests(unittest.TestCase):
                 self.assertEqual(reported["functions_reached"], reported["shape"]["functions"])
         self.build_and_run(project, "tiny-leaf")
 
+    def test_generics_trees(self):
+        # R4c c8 G9: `--generics` (generic cells) and `--generics mono` (its hand-monomorphized twin)
+        # touch only crux/ .cx sources, keep fmt-stable text and the evaluator's exit, and build + run.
+        shape = ("--lines", "400", "--modules", "6")
+        plain, _ = gen_project.generate(1, "10k", lines=400, modules=6)
+        for mode in gen_project.GENERICS:
+            with self.subTest(mode=mode):
+                files, info = gen_project.generate(1, "10k", lines=400, modules=6, generics=mode)
+                self.assertEqual(info["generics"], mode)
+                changed = sorted(p for p in files if p != "project.json" and files[p] != plain.get(p))
+                self.assertTrue(changed and all(p.startswith("crux/") and p.endswith(".cx") for p in changed),
+                                changed)
+                marker = b"pub struct Cell0<T>" if mode == "generic" else b"pub struct Cell0U64"
+                self.assertIn(marker, b"".join(files[p] for p in changed))
+                project = fresh(f"generics-{mode}")
+                reported = generate(project, *shape, "--generics", mode)
+                self.assertEqual(reported["expected_exit"], json.loads(plain["project.json"])["expected_exit"])
+                self.assert_formatted(project)
+                crux = bench.Crux("crux", TOOL)
+                crux.setup(project, WORK / "build" / f"generics-{mode}-crux", "O0")
+                run = subprocess.run(crux.command(), cwd=crux.cwd(), env=crux.env(), capture_output=True, text=True,
+                                     timeout=600)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertEqual(subprocess.run([str(crux.exe())], timeout=60).returncode, reported["expected_exit"])
+        with self.assertRaises(ValueError):
+            gen_project.generate(1, "10k", generics="poly")
+
     def test_edit_after_clock_step_rebuilds(self):
         # Regression (T1.2, WSL2 ext4): the wall clock stepped back between a twin build and the
         # next edit, the edited files got mtimes older than the objects, ninja did no work and the
