@@ -5852,7 +5852,9 @@ fn main():i32{
             "bound not forwarded": ("fn g<T>(x: &T): i32 { return area_of(x); }", "does not implement Shape"),
             "argument shape": ("fn g() { let x = area_of(3); }", "does not fit"),
             "not generic": ("fn k(x: i32) {} fn g() { k<i32>(1); }", "is not generic"),
-            "Copy + Linear": ("fn g<T: Copy + Linear>(x: T) {}", "both Copy and Linear"),
+            "linear + Copy": ("fn g<linear T: Copy>(x: T) {}", "both linear and Copy"),
+            # D-C130: the old bound spelling is an error naming the prefix fix.
+            "old Linear bound": ("fn g<T: Linear>(x: T) {}", "write the prefix `<linear T>`"),
         }
         for label, (body, message) in cases.items():
             with self.subTest(rule=label):
@@ -7310,12 +7312,12 @@ fn main():i32{
             ("fn f(p:void*){unsafe{let x=p.read();}}", "E0102"),
             ("fn f(a:usize){unsafe{let p=memory::with_exposed_provenance(a);}}", "E0102"),
             # A21 / D584: safe forget of a Linear value.
-            ("fn f<T: Linear>(v:T){memory::forget(v);}", "E0102"),
+            ("fn f<linear T>(v:T){memory::forget(v);}", "E0102"),
         ]:
             with self.subTest(body=body):
                 self.reject("module main; import std::memory; " + body + " fn main(){}", code)
         # A21: unsafe read / drop_in_place of a Linear T stay allowed (caller contract).
-        self.accept("module main; fn f<T: Linear>(p:T*){unsafe{p.drop_in_place();}} fn main(){}")
+        self.accept("module main; fn f<linear T>(p:T*){unsafe{p.drop_in_place();}} fn main(){}")
 
     def test_raw_memory_aggregates(self):
         # H2.2b slice 2 (D663, raw-memory.md A16): read / write / unaligned / volatile on struct,
@@ -7388,24 +7390,24 @@ fn main():i32{
         prelude = ("module main; import std::memory; struct W<T>{v:T;} struct P<T>{p:T*;n:u32;}"
                    "enum E<T>{some{v:T},none} struct O<V>{w:W<V>;n:u32;} ")
         for body in [
-            "fn f<U: Linear>(v:U){memory::forget(W<U>{v:move v});}",
-            "fn f<U: Linear>(v:W<U>){memory::forget(move v);}",
-            "fn f<U: Linear>(v:O<U>){memory::forget(move v);}",
-            "fn f<V: Linear>(v:W<W<V>>){memory::forget(move v);}",
-            "fn f<U: Linear>(v:E<U>){memory::forget(move v);}",
-            "fn f<U: Linear>(v:U?){memory::forget(move v);}",
+            "fn f<linear U>(v:U){memory::forget(W<U>{v:move v});}",
+            "fn f<linear U>(v:W<U>){memory::forget(move v);}",
+            "fn f<linear U>(v:O<U>){memory::forget(move v);}",
+            "fn f<linear V>(v:W<W<V>>){memory::forget(move v);}",
+            "fn f<linear U>(v:E<U>){memory::forget(move v);}",
+            "fn f<linear U>(v:U?){memory::forget(move v);}",
             # Two params, only the second Linear: the W<U> forget is the refused one.
-            "fn f<V, U: Linear>(a:W<V>,v:W<U>){memory::forget(move v);memory::forget(move a);}",
+            "fn f<V, linear U>(a:W<V>,v:W<U>){memory::forget(move v);memory::forget(move a);}",
         ]:
             with self.subTest(body=body):
                 self.reject(prelude + body + " fn main(){}", "E0102")
         # A pointer or a pointer-holding wrapper does not own the Linear value; plain T is fine.
         for body in [
-            "fn f<U: Linear>(p:U*){memory::forget(p);}",
-            "fn f<U: Linear>(v:P<U>){memory::forget(move v);}",
+            "fn f<linear U>(p:U*){memory::forget(p);}",
+            "fn f<linear U>(v:P<U>){memory::forget(move v);}",
             "fn f<U>(v:W<U>){memory::forget(move v);}",
             # The wrapper's own `T` is not the function's Linear `U`.
-            "fn f<V, U: Linear>(a:W<V>,v:&W<U>){memory::forget(move a);}",
+            "fn f<V, linear U>(a:W<V>,v:&W<U>){memory::forget(move a);}",
         ]:
             with self.subTest(body=body):
                 self.accept(prelude + body + " fn main(){}")
@@ -7842,9 +7844,9 @@ fn main():i32{
                     "fn main(){}", "E0204")
         # Review nits (h2-3c): Plain + Linear contradict (D677); generic instances infer Plain
         # per instance (D672): W<u16> is Plain, the padded Pd<u32> is not.
-        for bounds in ("Plain + Linear", "Linear + Plain"):
-            with self.subTest(bounds=bounds):
-                self.reject(prelude + "fn f<T: " + bounds + ">(v: T) {} fn main(){}", "E0102")
+        for params in ("linear T: Plain", "linear T: Copy + Plain"):
+            with self.subTest(params=params):
+                self.reject(prelude + "fn f<" + params + ">(v: T) {} fn main(){}", "E0102")
         generic = prelude + "struct W<T>{a:T;b:T;} struct Pd<T>{a:u8;b:T;} "
         self.native(generic + "fn main():i32{let x: u32 = 0x00020001; let w = memory::bitcast<W<u16>>(x);"
                     "if(w.a != 1 || w.b != 2){return 1;} return 42;}", 42)
@@ -8148,10 +8150,10 @@ fn main():i32{
         self.reject(prelude + "fn main(){let v = memory::uninit_value<u32>();}", "E0901",
                     status="unsupported")
         # D589: Uninit<Linear> is not Linear, but its safe write is unsafe; forget is fine.
-        self.reject(prelude + "fn f<T: Linear>(v: T){ var u = memory::Uninit<T>.new();"
+        self.reject(prelude + "fn f<linear T>(v: T){ var u = memory::Uninit<T>.new();"
                     " u.write(move v); } fn main(){}", "E0830")
         # The path form goes through the same check (no safe forget via `Uninit<T>.write`).
-        self.reject(prelude + "fn f<T: Linear>(v: T){ var u = memory::Uninit<T>.new();"
+        self.reject(prelude + "fn f<linear T>(v: T){ var u = memory::Uninit<T>.new();"
                     " memory::Uninit<T>.write(&mut u, move v); } fn main(){}", "E0830")
 
         # D680: an Uninit is never Plain: no safe bitcast / bytes_of read of poison.
@@ -8160,9 +8162,9 @@ fn main():i32{
                      "var s = memory::Uninit<u32>.new(); let b = memory::bytes_of_mut(&mut s);"):
             with self.subTest(body=body):
                 self.reject(prelude + "fn main(){" + body + "}", "E0832")
-        self.accept(prelude + "fn f<T: Linear>(v: T): T { var u = memory::Uninit<T>.new();"
+        self.accept(prelude + "fn f<linear T>(v: T): T { var u = memory::Uninit<T>.new();"
                     " unsafe { u.write(move v); return u.assume_init(); } }"
-                    "fn g<T: Linear>(){ let u = memory::Uninit<T>.new(); memory::forget(move u); }"
+                    "fn g<linear T>(){ let u = memory::Uninit<T>.new(); memory::forget(move u); }"
                     "fn main(){}")
 
     def test_std_swap(self):

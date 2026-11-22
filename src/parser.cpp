@@ -1150,7 +1150,14 @@ class Parser {
         }
         do {
             GenericParam param;
-            const bool constant = eat("const");
+            // D-C216: `<linear T>` admits linear arguments (a prefix, not a bound). `linear`
+            // followed by a name is the prefix; a lone `linear` is a parameter named linear.
+            if (at("linear") && !type_remainder && pos + 1 < ts.size() &&
+                ts[pos + 1].kind == Token::Word) {
+                take();
+                param.linear = true;
+            }
+            const bool constant = !param.linear && eat("const");
             auto name = identifier();
             param.name = name.text;
             param.span = name.span;

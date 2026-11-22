@@ -5204,7 +5204,7 @@ class Checker {
                                 Type::array(element, Type::unsized));
         e->is_place = false;
     }
-    // D584 / D659: whether a value of `t` owns a Linear value: a `T: Linear` parameter, or an
+    // D584 / D659: whether a value of `t` owns a Linear value: a `<linear T>` parameter, or an
     // aggregate (array, optional, result, `own`, struct field, enum payload) holding one.
     // Pointers and references never own their referent. `seen` stops recursive instances.
     bool holds_linear(const Type& t, std::unordered_set<std::string>& seen) const {
@@ -9130,9 +9130,17 @@ class Phases {
         auto& source = *unit.source;
         for (auto& p : generics) {
             p.interfaces.clear();
-            p.copy_bound = p.linear_bound = p.plain_bound = false;
+            p.copy_bound = p.plain_bound = false;
+            p.linear_bound = p.linear; // D-C216: `<linear T>` prefix
             p.type.traits = nullptr;
             for (const auto& path : p.bounds) {
+                // D-C130: the old bound spelling is an error whose fix is the prefix.
+                if (path == "Linear") {
+                    source.fail("E0102",
+                                "'Linear' is not a bound: write the prefix `<linear " + p.name +
+                                    ">` (linear admission is a parameter prefix, D-C216)",
+                                p.span);
+                }
                 // H2.3b (D575): `Plain` = builtin marker bound, satisfied exactly when the
                 // inferred property holds (plain_type); no impl can grant it.
                 if (path == "Plain") {
@@ -9147,18 +9155,16 @@ class Phases {
                     }
                     continue;
                 }
-                // D458: `Copy` / `Linear` are builtin marker bounds (std_ops.cx waits for c7).
-                if (path == "Copy" || path == "Linear") {
-                    bool& marker = path == "Copy" ? p.copy_bound : p.linear_bound;
-                    if (marker) {
+                // D458 / D121: `Copy` is the builtin marker bound (std_ops.cx names it).
+                if (path == "Copy") {
+                    if (p.copy_bound) {
                         source.fail("E0101", "duplicate bound '" + path + "'", p.span);
                     }
-                    marker = true;
-                    plain_linear(source, p);
-                    if (p.copy_bound && p.linear_bound) {
+                    p.copy_bound = true;
+                    if (p.linear_bound) {
                         source.fail("E0102",
                                     "type parameter '" + p.name +
-                                        "' cannot be both Copy and Linear (linear types are "
+                                        "' cannot be both linear and Copy (linear types are "
                                         "never copyable)",
                                     p.span);
                     }

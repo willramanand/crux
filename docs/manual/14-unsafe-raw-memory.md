@@ -474,7 +474,7 @@ contents; `as_ptr()` / `as_mut_ptr()` point at the contents (out-parameters, ele
 element array init); `assume_init()` takes the value out and needs `unsafe { }` (E0830):
 the contents must be fully written first. An `Uninit` is never dropped, so a value written
 into it only runs its destructor after `assume_init` takes it out. The contents are
-private (E0111); a `T: Linear` value needs `unsafe { }` to `write`.
+private (E0111); a `<linear T>` value needs `unsafe { }` to `write`.
 
 ```crux run expect-exit=42
 module raw::uninit_fill;

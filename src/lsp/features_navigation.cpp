@@ -1121,7 +1121,7 @@ std::optional<std::pair<Span, std::string>> Server::generic_site(Analysis& analy
         if (param.const_type) {
             code = "const " + param.name + ": " + display_type(*param.const_type);
         } else {
-            code = param.name;
+            code = (param.linear ? "linear " : "") + param.name; // D-C216 prefix
             for (size_t i = 0; i < param.bounds.size(); ++i) {
                 code += (i ? " + " : ": ") + param.bounds[i];
             }

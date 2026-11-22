@@ -1862,7 +1862,7 @@ modifiers   = [ "pub" ] [ ( "export" | "extern" ) abi ] [ "unsafe" ] [ "async" ]
               [ "const" ] ;
 receiver    = module_path [ "." iface_ref ] ;
 generic_params = "<" generic_param { "," generic_param } ">" ;
-generic_param  = identifier [ ":" bound { "+" bound } ] [ "=" type ]
+generic_param  = [ "linear" ] [ "ref" ] identifier [ ":" bound { "+" bound } ] [ "=" type ]
                | "const" identifier ":" type ;
 bound       = module_path [ "<" generic_arg { "," generic_arg } ">" ] | fn_interface ;
 generic_arg = type | const_expr ;

@@ -664,6 +664,7 @@ struct GenericParam {
     Span span;
     std::vector<std::string> bounds; // interface paths, `+`-joined in source
     std::optional<Type> const_type;  // set for `const N: T`
+    bool linear = false;             // D-C216: the `<linear T>` prefix
     // Checker (c3): the opaque Type::Parameter type, and each bound's interface + its unit.
     Type type = {};
     std::vector<std::pair<Unit*, const Interface*>> interfaces = {};
