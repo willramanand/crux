@@ -4938,6 +4938,33 @@ class LspTests(unittest.TestCase):
         self.assertEqual(got['uri'],uri(src))
         self.assertEqual(client.stop(),0)
 
+    def test_projection_bound_nested_module_and_interface_identity(self):
+        # c-static-assert-ed review nits: a `geo::Show` bound (alias of nested `shapes::geometry`)
+        # declares `T.Item` (was a `module.name + "."` compare); "Per impl" lists impls of that interface
+        # only, not of a same-named `Show` in another module (was a last-segment compare).
+        geo=self.write('shapes/geometry.cx','module shapes::geometry;\npub interface Show { type Item; fn get(self: &Self): Self.Item; }\n'
+                   'pub struct Box { pub v: i32; }\n'
+                   'impl Show for Box { type Item = i32; pub fn get(self: &Box): i32 { return self.v; } }\n')
+        self.write('other.cx','module other;\npub interface Show { type Item; fn get(self: &Self): Self.Item; }\n'
+                   'pub struct Thing { pub v: u8; }\n'
+                   'impl Show for Thing { type Item = u8; pub fn get(self: &Thing): u8 { return self.v; } }\n')
+        text=('module main;\nimport shapes::geometry as geo;\nimport other;\n\n'
+              'fn pull<T: geo::Show>(s: &T): T.Item { return s.get(); }\n'
+              'fn main(): i32 { return 0; }\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        item=(self.hover_at(client,main,text,'Item {',inside=0) or {}).get('contents',{}).get('value','')
+        self.assertIn('declared by bound `Show`',item)
+        self.assertIn('- `Box`: `i32`',item)
+        self.assertNotIn('Thing',item)
+        got=client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},
+            'position':position(text,text.index('Item {'),False)})
+        self.assertIsNotNone(got)
+        self.assertEqual(got['uri'],uri(geo))
+        self.assertEqual(client.stop(),0)
+
     def test_hover_long_text_literal_cut_before_escape(self):
         # The 77-byte cut of a long literal must not split `\u{1F600}` (would show `\u{1F6...`).
         literal='"'+'a'*72+'\\u{1F600}'+'b'*20+'"'
