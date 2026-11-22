@@ -173,17 +173,22 @@ def main():
     (work / "fixv.c").write_text(
         'const char* crux_fixture_used(void) { return "CRUX_MARKER_USED_6c"; }\n'
         'const char* crux_fixture_unused(void) { return "CRUX_MARKER_UNUSED_6c"; }\n', encoding="utf-8")
-    compile_c(clang, work / "fixv.c", work / "fixv.o", *vendor_c.SECTION_FLAGS)
-    archive = work / "fixv-1.0.a"
-    subprocess.run([ar, "rcs", str(archive), str(work / "fixv.o")], check=True)
     (work / "caller.c").write_text(
         "const char* crux_fixture_used(void);\n"
         "int main(void) { return crux_fixture_used()[0] == 'C' ? 0 : 1; }\n", encoding="utf-8")
-    compile_c(clang, work / "caller.c", work / "caller.o")
     debug_flags = ["/DEBUG"] if WINDOWS else []
     for label, extra in (("vendored", []), ("vendored-debug", debug_flags)):
+        # The debug leg's objects carry debug info (-g: DWARF sections on Linux, CodeView on
+        # Windows), so "GC stays on with debug info" is tested on both OS.
+        cflags = ["-g"] if label.endswith("debug") else []
+        fixv, caller = work / f"fixv-{label}.o", work / f"caller-{label}.o"
+        compile_c(clang, work / "fixv.c", fixv, *vendor_c.SECTION_FLAGS, *cflags)
+        archive = work / f"fixv-{label}" / "fixv-1.0.a"
+        archive.parent.mkdir(exist_ok=True)
+        subprocess.run([ar, "rcs", str(archive), str(fixv)], check=True)
+        compile_c(clang, work / "caller.c", caller, *cflags)
         out = work / (label + EXE)
-        linked = relink(line, work, [work / "caller.o", archive], out, extra)
+        linked = relink(line, work, [caller, archive], out, extra)
         if expect(f"{label}: links", linked.returncode == 0 and out.is_file(), linked.stdout + linked.stderr):
             data = out.read_bytes()
             expect(f"{label}: runs", subprocess.run([str(out)]).returncode == 0)

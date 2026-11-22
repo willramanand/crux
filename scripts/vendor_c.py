@@ -656,7 +656,7 @@ def boringssl_prefix_header(symbols):
 # --gc-sections drops the vendored functions a program never calls, not only unused archive
 # members. ctest link-size builds its fixture archive with these.
 SECTION_FLAGS = ("-ffunction-sections", "-fdata-sections")
-NASM_FALLBACK =Path.home() / "AppData" / "Local" / "bin" / "NASM" / "nasm.exe"  # per-user install (D-C18)
+NASM_FALLBACK = Path.home() / "AppData" / "Local" / "bin" / "NASM" / "nasm.exe"  # per-user install (D-C18)
 
 
 def find_nasm():
