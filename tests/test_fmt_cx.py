@@ -281,7 +281,12 @@ LAYOUT_SNIPPETS = {
                     b"    let r = match e { .a => 1, .b { x, y: z } => 2, ok(v) => 3, err() => 4,"
                     b" 1 | 2..=3 | -4 => { }, 'c' => 5, };\n"
                     b"    return $\"{x + 1}\";\n}\n"),
-    # Slice 5 statement ends: annotations (dropped on interfaces / method-less impls), nested
+    # D-C85: annotation `)` ends on interfaces and impls without methods break the line too.
+    "annotation-ends": (b"module m;\n@target::os(\"linux\") @target::arch(\"x86_64\") interface I"
+                        b" { fn f(); }\nstruct S { }\n@target::family(\"posix\") impl I for S { }\n"
+                        b"@target::os(\"windows\") pub interface K { }\n"
+                        b"@target::os(\"linux\") impl K for S { type T = i32; }\n"),
+    # Slice 5 statement ends: annotations (interfaces / method-less impls too, D-C85), nested
     # statement matches; `(a)` keeps the Name shape; method calls on members.
     "statement-ends": (b"module m;\n@target::os(\"windows\") import a;\n"
                        b"@target::os(\"linux\") @target::arch(\"x86_64\") struct S { }\n"
