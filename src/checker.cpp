@@ -4050,6 +4050,7 @@ class Checker {
         e->cast_type = t;
         e->type_args.reset();
         e->is_place = false;
+        e->layout_query = true;
         std::set<std::string> open;
         if (auto laid = layout_type(t, open)) {
             e->constant = Wide(name == "size_of" ? layout_types.alloc_size(*laid)
@@ -4075,6 +4076,7 @@ class Checker {
         e->args.clear();
         e->type_args.reset();
         e->is_place = false;
+        e->layout_query = true;
     }
     // `static_assert(condition, "message");` (spec section 13): a section 5 constant bool;
     // false or not constant = E0835 with the message. A block statement becomes the constant

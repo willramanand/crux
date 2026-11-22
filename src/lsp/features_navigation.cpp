@@ -944,13 +944,13 @@ std::optional<std::pair<Span, std::string>> Server::layout_site(Analysis& analys
             (best && best->span.end - best->span.start <= e.span.end - e.span.start)) {
             return;
         }
-        // offset_of folds to an Integer (args gone); size_of / align_of stay a PointerMethod
-        // (a generic `T` is answered per instance, no constant); a held assertion = `true`.
+        // The checker tags each folded query (layout_query): offset_of becomes an Integer
+        // (args gone); size_of / align_of stay a PointerMethod (a generic `T` is answered per
+        // instance, no constant); a held assertion = `true`.
         const bool match = assertion ? e.kind == Expr::Boolean && e.span.start == at->span.start
                            : word == "offset_of"
-                               ? e.kind == Expr::Integer && e.literal == Expr::Literal::Number &&
-                                     static_cast<bool>(e.constant)
-                               : e.kind == Expr::PointerMethod && e.text == word;
+                               ? e.layout_query && e.kind == Expr::Integer
+                               : e.layout_query && e.kind == Expr::PointerMethod && e.text == word;
         if (match) {
             best = &e;
         }
@@ -961,7 +961,13 @@ std::optional<std::pair<Span, std::string>> Server::layout_site(Analysis& analys
     const auto& text = analysis.source->text;
     auto code = text.substr(best->span.start, best->span.end - best->span.start);
     if (const auto newline = code.find('\n'); newline != std::string::npos || code.size() > 80) {
-        code = code.substr(0, std::min<size_t>(newline, 77)) + "...";
+        size_t cut = std::min<size_t>(newline, 77);
+        // Never inside a UTF-8 scalar (an identifier or message with multi-byte characters).
+        while (cut > 0 && cut < code.size() &&
+               (static_cast<unsigned char>(code[cut]) & 0xc0) == 0x80) {
+            --cut;
+        }
+        code = code.substr(0, cut) + "...";
     }
     std::string note;
     if (assertion) {

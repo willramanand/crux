@@ -4996,6 +4996,49 @@ class LspTests(unittest.TestCase):
         self.assertIn(('static_assert','"pair size"'),items)
         self.assertEqual(client.stop(),0)
 
+    def test_static_assert_hover_cut_failing_and_focused_probe(self):
+        # c-static-assert-ed4 (ed3 review nits): the snippet cut never splits a UTF-8 scalar; a
+        # failing / non-constant assertion hovers its E0835 only (no "holds"); a focused probe
+        # recheck (D270) skips module assertions and still answers.
+        message='a'*31+'é'*30
+        text=('module main;\nimport std::memory;\n\nstruct Pair {\n    a: u8;\n    b: u32;\n}\n\n'
+              'static_assert(memory::size_of<Pair>() == 8, "'+message+'");\n'
+              'static_assert(memory::size_of<Pair>() == 4, "pair is small");\n\n'
+              'fn other(n: i32): i32 {\n    static_assert(n == 1, "n fixed");\n    return n;\n}\n\n'
+              'fn main(): i32 {\n    let total = 1;\n    return total;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client(options={'crux':{'target':'windows-x64','testing':True}})
+        client.open(main,text)
+        codes=sorted(d.get('code') for d in errors(client.diagnostics(main)))
+        self.assertEqual(codes,['E0835','E0835'])
+        value=lambda needle:(self.hover_at(client,main,text,needle) or {}).get('contents',{}).get('value','')
+        cut=value('static_assert(memory::size_of<Pair>() == 8')
+        self.assertIn('"'+'a'*31+'...',cut)
+        self.assertIn('condition holds',cut)
+        # The keyword of a failing assertion has no "holds" note; its condition hovers E0835.
+        self.assertNotIn('holds',value('static_assert(memory::size_of<Pair>() == 4'))
+        failing=value('== 4')
+        self.assertNotIn('holds',failing)
+        self.assertIn('E0835',failing)
+        self.assertNotIn('holds',value('static_assert(n == 1'))
+        constant=value('== 1')
+        self.assertNotIn('holds',constant)
+        self.assertIn('E0835',constant)
+        before=client.result('crux/stats',{})
+        anchor=text.index('return total;')
+        for typed in ('t','to'):
+            client.version=getattr(client,'version',1)+1
+            edited=text[:anchor]+'let probe = '+typed+';\n    '+text[anchor:]
+            client.notify('textDocument/didChange',{'textDocument':{'uri':uri(main),'version':client.version},
+                                                    'contentChanges':[{'text':edited}]})
+            offset=anchor+len('let probe = '+typed)
+            items=client.result('textDocument/completion',{'textDocument':{'uri':uri(main)},
+                                                           'position':position(edited,offset,False)})['items']
+            self.assertIn('total',{i['label'] for i in items})
+        after=client.result('crux/stats',{})
+        self.assertGreaterEqual(after['probe_body_rechecks']-before['probe_body_rechecks'],1)
+        self.assertEqual(client.stop(),0)
+
     def test_hover_long_text_literal_cut_before_escape(self):
         # The 77-byte cut of a long literal must not split `\u{1F600}` (would show `\u{1F6...`).
         literal='"'+'a'*72+'\\u{1F600}'+'b'*20+'"'

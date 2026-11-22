@@ -803,6 +803,9 @@ struct Expr {
     // Binary `+` built from `$"..."` (string-format.md F0): folded or refused per D600 / D607.
     bool interpolation = false;
     bool result_constructor = false;
+    // The checker folded a `memory::size_of` / `align_of` / `offset_of` query here (the LSP
+    // hovers its value; an offset_of becomes a plain Integer, so the kind alone cannot tell).
+    bool layout_query = false;
     std::vector<std::string> field_names;
     std::vector<size_t> field_indices;
 };
