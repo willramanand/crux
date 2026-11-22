@@ -469,16 +469,16 @@ golden / differential checks show 0 diffs; swap behind a build flag; perf vs C++
   the C++ wire protocol.
 - **D-V12 Licensed animation data.** Default: the C++ project's rules carry over unchanged (no AI / ML training on the
   clips, no shipping before pak hardening).
-- **D-V14 [L] Baseline hardware (V0b, §10.1).** Default: keep the C++ min spec as the baseline tier: GTX 1060 /
+- **D-V14 [L, accepted user 2026-11-22] Baseline hardware (V0b, §10.1).** Default: keep the C++ min spec as the baseline tier: GTX 1060 /
   RX 580 / Intel Gen9 class (C3 Rhift T1 + T2 bits), 4 cores, 1080p 60 fps, so the parity gate (§4.2) runs on the
   same hardware the C++ game supports and no current player loses the game. Alternative: raise the baseline to the
   DirectX 12 Ultimate class (Turing / RDNA2 / Arc): mesh shaders, ray tracing and VRS become baseline, the compute
   cull and raster fallbacks go away, but GTX 10-series / RX 500-series players are dropped.
-- **D-V15 [L] Tier bundles (§10.1).** Default: three named bundles over Rhift's per-feature bits: baseline (above),
+- **D-V15 [L, accepted user 2026-11-22] Tier bundles (§10.1).** Default: three named bundles over Rhift's per-feature bits: baseline (above),
   high = DirectX 12 Ultimate class (mesh / task shaders, ray query, VRS, sampler feedback), ultra = Ada / RDNA3+
   (shader execution reordering, opacity micromaps, frame generation, work graphs later). The game picks bits, not
   bundles, at device open; a bundle is a preset. Alternative: two tiers only (baseline + everything).
-- **D-V16 [L] Upscalers + frame generation (§10.2 rows 6-7).** Default: own TAA (C++ plan D318 lessons) + AMD FSR
+- **D-V16 [L, accepted user 2026-11-22] Upscalers + frame generation (§10.2 rows 6-7).** Default: own TAA (C++ plan D318 lessons) + AMD FSR
   (MIT licence, source, every vendor) on baseline; NVIDIA DLSS (super resolution + ray reconstruction) and Intel XeSS
   on high through wrapped C SDKs in a separate `kiln_upscale` package, so Rhift and the kiln core never carry a
   proprietary binary and a game that does not use it links nothing (pay for what you use); frame generation
@@ -486,22 +486,22 @@ golden / differential checks show 0 diffs; swap behind a build flag; perf vs C++
   XeSS ship as vendor binaries under their own licences (NVIDIA RTX SDK licence, Intel XeSS licence): the licence
   text is checked again at the step that wraps them and before any public release. Alternatives: FSR only (no
   proprietary binaries at all), or one vendor-neutral bridge (NVIDIA Streamline / NRI extensions) instead of three wraps.
-- **D-V17 [L] Ray tracing optional (§10.2 row 4).** Default: hardware ray tracing is optional (high / ultra: RT
+- **D-V17 [L, accepted user 2026-11-22] Ray tracing optional (§10.2 row 4).** Default: hardware ray tracing is optional (high / ultra: RT
   shadows + AO first, reflections + GI on ultra), never required; baseline keeps cascaded shadow maps, screen-space
   AO and the voxel flood-fill light as GI (C++ choice, art direction). Alternative: RT required (needs the D-V14
   alternative baseline), which removes the raster shadow / GI fallbacks.
-- **D-V18 [L] Default backend on Windows (§10.2).** Default: D3D12 on Windows (PIX, DRED crash data, vendor SDKs
+- **D-V18 [L, accepted user 2026-11-22] Default backend on Windows (§10.2).** Default: D3D12 on Windows (PIX, DRED crash data, vendor SDKs
   ship there first, mature HDR swapchains, work graphs), Vulkan 1.3 on Linux and as a Windows option; both pass the
   same conformance + golden gates. macOS waits for MoltenVK / native Metal per Rhift R-G14 / RQ-OC10. Alternative:
   Vulkan everywhere (today's C++ choice; one backend to tune, weaker vendor SDK coverage).
-- **D-V19 Virtual geometry (§10.2 row 10).** Default: terrain uses a cluster LOD chain rebuilt per section on edit
+- **D-V19 Virtual geometry (§10.2 row 10) (accepted user 2026-11-22).** Default: terrain uses a cluster LOD chain rebuilt per section on edit
   (the C++ "Nanite lite" design, `PV/docs/architecture/voxel-lod-chain.md`: 8^3 brick x facing clusters, octree LOD
   nodes, border clusters, dither fade); a Nanite-style offline cluster DAG is for static props and imported meshes
   only (edits would invalidate the DAG), on high via mesh shaders.
-- **D-V20 Profiler.** Default: kiln owns the zone API (`kiln_core`) and an in-game overlay; dev builds stream zones
+- **D-V20 Profiler (accepted user 2026-11-22).** Default: kiln owns the zone API (`kiln_core`) and an in-game overlay; dev builds stream zones
   through a wrapped Tracy client (BSD-3, C interop) as the timeline viewer, with Rhift calibrated GPU timestamps
   merged in; ship builds compile the zones out unless opted in.
-- **D-V21 Fault injection.** Default: one harness switch `--fault <kind>@<n>` drives Rhift `Faulty<B>` (device lost,
+- **D-V21 Fault injection (accepted user 2026-11-22).** Default: one harness switch `--fault <kind>@<n>` drives Rhift `Faulty<B>` (device lost,
   create failure, out of memory), a VFS fault layer (latency, truncation, missing file), a failing allocator and
   job panics; every parity scenario also runs under a fixed fault set (§10.5).
 
