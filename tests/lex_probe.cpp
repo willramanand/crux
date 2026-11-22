@@ -4,6 +4,7 @@
 #include "crux.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 
@@ -25,7 +26,11 @@ int main(int argc, char** argv) {
                         token.span.end);
         }
     } catch (const crux::Stop&) {
-        std::fprintf(stderr, "lex error\n");
+        // `error <code number> <start> <end>`: the first diagnostic (E0007 -> 7) and its span.
+        const auto& error = source.diagnostics.front();
+        std::printf("error %d %zu %zu\n", std::atoi(error.code.c_str() + 1), error.span.start,
+                    error.span.end);
+        std::fprintf(stderr, "lex error %s\n", error.code.c_str());
         return 1;
     }
     return 0;
