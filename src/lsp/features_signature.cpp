@@ -74,8 +74,18 @@ std::string closed_call(const std::string& text, const TextScan& scan, int32_t f
     if (!in_body) {
         return {};
     }
+    // An open block above the call (`unsafe { poke(p, |` mid-edit: the file's last `}` closes
+    // the block, so the fn body stays open) gets its `}` at the text end (c-debt-batch2).
+    std::string tail;
+    for (auto at = frame; at >= 0; at = scan.frames[static_cast<size_t>(at)].parent) {
+        const auto& above = scan.frames[static_cast<size_t>(at)];
+        if (above.open == '{' && above.end == TextScan::unclosed) {
+            tail += "\n}";
+        }
+    }
     const auto line = text.find('\n', offset);
-    return head + closers + ";" + (line == std::string::npos ? std::string{} : text.substr(line));
+    return head + closers + ";" + (line == std::string::npos ? std::string{} : text.substr(line)) +
+           tail;
 }
 // UTF-16 code units of the UTF-8 text between two byte offsets, advanced incrementally
 // (label ranges come in order).

@@ -2079,6 +2079,9 @@ class LspTests(unittest.TestCase):
         for fragment,label,params,active in (
                 ('unsafe { poke(null, |); }',
                  'unsafe fn poke(p: u8*, v: u8)',['p: u8*','v: u8'],1),
+                # c-debt-batch2 (c-lsp-interp row): an open `unsafe {` mid-edit. Old: null.
+                ('unsafe { poke(null, |',
+                 'unsafe fn poke(p: u8*, v: u8)',['p: u8*','v: u8'],1),
                 ('stop(1, |','fn stop(code: i32, why: bool): never',['code: i32','why: bool'],1)):
             with self.subTest(fragment=fragment):
                 body=text.replace('//BODY',fragment.replace('|',''))
