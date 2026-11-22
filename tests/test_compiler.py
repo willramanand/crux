@@ -7489,6 +7489,12 @@ fn main():i32{
         ("Fg<u16>", "struct Fg16"),
         ("Fs", "struct Fs"),
         ("Fa[2]", "struct Fa[2]"),
+        # H3.1b2 (D-C57): `c struct` = the target C struct (natural C layout), align directives.
+        ("Ch", "struct Ch"),
+        ("Cm", "struct Cm"),
+        ("Cn", "struct Cn"),
+        ("Ca", "struct Ca"),
+        ("Cm[2]", "struct Cm[2]"),
     ]
     # D669: offset_of twins (Crux type, path, C type, C member designator).
     OFFSET_TWINS = [
@@ -7511,6 +7517,14 @@ fn main():i32{
         ("Fg<u16>", ".v", "struct Fg16", "v"),
         ("Fg<u16>", ".w", "struct Fg16", "w"),
         ("Fs", ".b", "struct Fs", "b"),
+        ("Cm", ".b", "struct Cm", "b"),
+        ("Cm", ".c", "struct Cm", "c"),
+        ("Cm", ".p", "struct Cm", "p"),
+        ("Cm", ".arr", "struct Cm", "arr"),
+        ("Cm", ".q", "struct Cm", "q"),
+        ("Cn", ".m.c", "struct Cn", "m.c"),
+        ("Cn", ".y", "struct Cn", "y"),
+        ("Cn", ".z", "struct Cn", "z"),
     ]
     LAYOUT_C = ("struct S{unsigned char a;unsigned long long b;unsigned short c;};"
                 "struct N{unsigned char x;struct S s;unsigned y[3];};"
@@ -7530,7 +7544,12 @@ fn main():i32{
                 "struct Fl{unsigned char a;unsigned long long b;};"
                 "struct Fn{unsigned char x;struct Fa f;_Alignas(32) unsigned short y;};"
                 "struct Fg16{unsigned char a;_Alignas(8) unsigned short v;unsigned char w;};"
-                "struct Fs{_Alignas(64) unsigned char a;unsigned char b;};")
+                "struct Fs{_Alignas(64) unsigned char a;unsigned char b;};"
+                "struct Ch{unsigned magic;unsigned count;};"
+                "struct Cm{unsigned char a;double b;unsigned short c;unsigned char*p;"
+                "unsigned short arr[3];const long long*q;float f;};"
+                "struct Ca{_Alignas(32) unsigned char a;};"
+                "struct Cn{signed char x;struct Cm m;_Alignas(16) unsigned y;struct Ca z;};")
     LAYOUT_CRUX = ("module main; import std::memory; struct S{a:u8;b:u64;c:u16;}"
                    "struct N{x:u8;s:S;y:u32[3];} struct P<T>{x:u8;v:T;}"
                    "@layout::align(16) struct Ab{x:u8;} @layout::align(1) struct Aw{a:u8;b:u64;}"
@@ -7541,6 +7560,10 @@ fn main():i32{
                    "struct Fn{x:u8; f:Fa; @layout::align(32) y:u16;}"
                    "struct Fg<T>{a:u8; @layout::align(8) v:T; w:u8;}"
                    "@layout::align(64) struct Fs{ @layout::align(32) a:u8; b:u8;}"
+                   "c struct Ch{magic:u32;count:u32;}"
+                   "pub c struct Cm{a:u8;b:f64;pub c:u16;p:u8*;arr:u16[3];q:const i64*;f:f32;}"
+                   "@layout::align(32) c struct Ca{a:u8;}"
+                   "c struct Cn{x:i8;m:Cm; @layout::align(16) y:u32;z:Ca;}"
                    "enum E{one{a:u8},two{b:u32,c:u8}}"
                    "fn sz<T>():usize{return memory::size_of<T>();}"
                    "fn al<T>():usize{return memory::align_of<T>();}"
@@ -10302,6 +10325,36 @@ fn main():i32{
         self.assertEqual(data['status'],'success',data)
         ir=''.join(path.read_text() for path in (cache/'cache').glob('*/ir/*.ll'))
         self.assertIn('%crux_user_main.Fa = type {i8, [0 x <16 x i8>], i8, i8}',ir)
+
+    def test_c_struct_decls(self):
+        # H3.1b2 (D-C57, D699): `c struct` decls (layout bytes pinned against clang in
+        # test_layout_queries_vs_clang Ch .. Cn). Old compilers: E0901 "declaration feature 'c'".
+        program=('module main; pub c struct Vec2{pub x:f32; pub y:f32;}'
+                 'c struct Pair{v:Vec2; @layout::align(16) n:u32; k:u8[3];}'
+                 'fn swap(v:Vec2):Vec2{ return Vec2{x:v.y,y:v.x}; }'
+                 'fn main():i32{ var p=Pair{v:Vec2{x:1.0,y:2.0},n:7,k:[1,2,3]};'
+                 ' p.v=swap(p.v); p.n=p.n+1;'
+                 ' if(p.v.x!=2.0||p.v.y!=1.0||p.n!=8){return 1;} return 42; }')
+        for mode in ('debug','release'):
+            with self.subTest(mode=mode):
+                self.native(program,42,mode=mode)
+        rejects=[('c struct S{b:bool;}','E0609','has no C layout'),
+                 ('c struct S{c:char;}','E0609','has no C layout'),
+                 ('struct N{x:i32;} c struct S{n:N;}','E0609','has no C layout'),
+                 ('c struct S{o:own i32;}','E0609','has no C layout'),
+                 ('c struct S{o:i32?;}','E0609','has no C layout'),
+                 ('c struct S{p:u8*?;}','E0609','has no C layout'),
+                 ('c struct S<T>{v:T;}','E0609','cannot be generic'),
+                 ('c struct S{v:u8;} drop fn S(self:&mut S){}','E0609','no custom destructor'),
+                 ('@layout::packed c struct S{v:u8;}','E0901','(H3.2)'),
+                 ('@layout::gpu("std140") c struct S{v:u8;}','E0901','(H3.4)'),
+                 ('c union U{a:u32;b:f32;}','E0901',"'c'")]
+        for text,code,needle in rejects:
+            with self.subTest(text=text):
+                data=self.reject('module bad; '+text+' fn main(){}',code,
+                                 'unsupported' if code=='E0901' else 'error')
+                self.assertEqual(data['diagnostics'][0]['code'],code,data)
+                self.assertIn(needle,data['diagnostics'][0]['message'],data)
 
     def test_layout_align_interface_cache(self):
         # L30 (D693): a pub struct's `@layout::align` is in the module interface, so editing it

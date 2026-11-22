@@ -848,7 +848,10 @@ class Parser {
             return false;
         }
         const auto& word = ts[at_token].text;
-        return word == "struct" || word == "let" || word == "var";
+        const bool c_record =
+            word == "c" && at_token + 1 < ts.size() &&
+            (ts[at_token + 1].text == "struct" || ts[at_token + 1].text == "union");
+        return word == "struct" || word == "let" || word == "var" || c_record;
     }
     // A struct field's `@` stack: `@target` stays top-level only (E0122).
     std::vector<BuiltinAnnotation> field_builtins() {
@@ -2114,8 +2117,16 @@ class Parser {
                     m.enumerations.push_back(std::move(enumeration));
                     continue;
                 }
+                // H3.1b2 (D-C57): `c struct` = a struct with target C layout; `c union` lands
+                // in H3.1b3 (E0901 below, with `c enum`).
+                const bool c_struct =
+                    at("c") && pos + 1 < ts.size() && ts[pos + 1].text == "struct";
+                if (c_struct) {
+                    take();
+                }
                 if (eat("struct")) {
                     Structure structure;
+                    structure.c_layout = c_struct;
                     structure.span.start = f.span.start;
                     const auto structure_name = identifier();
                     structure.name = structure_name.text;
@@ -2123,7 +2134,8 @@ class Parser {
                     structure.module_name = m.name;
                     structure.public_symbol = f.public_symbol;
                     structure.target_conditions = std::move(f.target_conditions);
-                    attach_builtins(structure.annotations, annotations::Struct);
+                    attach_builtins(structure.annotations,
+                                    c_struct ? annotations::CStruct : annotations::Struct);
                     structure.generics = generic_params();
                     if (at(":")) {
                         // IS1 A2 (D706, D712): the legacy-list code is retired; `:` after a

@@ -1021,6 +1021,9 @@ struct Structure {
     bool poisoned = false;    // failed to check; uses abort silently (D201)
     bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)
     Span doc = {};            // `///` block directly above (doc::attach_doc_comments); empty = none
+    // H3.1b2 (D-C57): `c struct`: target C layout (natural C = native order + natural
+    // alignment until packed / bits land), C-compatible fields only, no destructor (E0609).
+    bool c_layout = false;
 };
 struct Variant {
     std::string name;

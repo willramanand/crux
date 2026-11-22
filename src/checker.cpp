@@ -228,6 +228,31 @@ std::optional<lowering::IrType> laid_out(lowering::IrTypes& types, const Program
     };
     return lowering::ir_shape(types, t, named, true);
 }
+// H3.1b2 (spec section 15 C interop, D699): a `c struct` field type: fixed-width numbers, raw
+// pointers, sized arrays of those, other `c struct`s. Native bool / char / enums, views, owners,
+// references, results and native structs need a C-facing wrapper (E0609). `T*?` too for now:
+// it is still laid out {flag, pointer} (16 bytes), not the null pointer C expects.
+bool c_compatible(const Program& program, const Type& t) {
+    switch (t.form) {
+    case Type::Pointer:
+    case Type::ConstPointer:
+        return true;
+    case Type::Array:
+        return t.length != Type::unsized && c_compatible(program, *t.element);
+    case Type::Named: {
+        if (t.numeric()) {
+            return true;
+        }
+        if (!program.structures) {
+            return false;
+        }
+        const auto found = program.structures->find(t.name.str());
+        return found != program.structures->end() && found->second->c_layout;
+    }
+    default:
+        return false;
+    }
+}
 // H2.3b (spec section 15 Raw memory rule 7, D672): whether every bit pattern of `t` is a valid
 // value. Plain = integers, floats, sized arrays of Plain, structs (incl. instances) of all-Plain
 // fields with no padding bytes and no destructor; a type parameter is Plain when bounded
@@ -8243,6 +8268,9 @@ class Phases {
             for (auto& structure : unit->module.structures) {
                 each(*unit->source, structure, [&] {
                     TemplateFields scope(program, structure.generics);
+                    if (structure.c_layout && !structure.generics.empty()) {
+                        unit->source->fail("E0609", "a c struct cannot be generic", structure.span);
+                    }
                     std::set<std::string> fields;
                     for (auto& field : structure.fields) {
                         if (!fields.insert(field.name).second) {
@@ -8258,6 +8286,15 @@ class Phases {
                         if (field.type.name == "void") {
                             unit->source->fail("E0102", "struct fields cannot have type void",
                                                field.span);
+                        }
+                        if (structure.c_layout && !c_compatible(program, field.type)) {
+                            unit->source->fail(
+                                "E0609",
+                                "c struct field '" + field.name + "' has type " +
+                                    display_type(field.type) +
+                                    ", which has no C layout (use fixed-width numbers, raw "
+                                    "pointers, fixed arrays or another c struct)",
+                                field.span);
                         }
                     }
                 });
@@ -8402,6 +8439,12 @@ class Phases {
                         if (enumeration) {
                             enumeration->destructor = &f;
                         } else {
+                            if (found->second->c_layout) {
+                                unit->source->fail("E0609",
+                                                   "a c struct has no custom destructor (C "
+                                                   "frees it as plain bytes)",
+                                                   f.span);
+                            }
                             found->second->destructor = &f;
                         }
                         type.traits->destructor = true;
@@ -10512,7 +10555,8 @@ std::string interface_text(const Module& module) {
             << " public=" << structure.public_symbol << " copyable=" << structure.type.copyable()
             << " cleanup=" << structure.type.needs_cleanup()
             << " results=" << structure.type.contains_result()
-            << " destructor=" << (structure.destructor != nullptr);
+            << " destructor=" << (structure.destructor != nullptr)
+            << " c=" << structure.c_layout; // H3.1b2: C layout is part of the ABI
         // H3.1b (D693, L30): built-in directives change layout, private fields included.
         const auto directives = [&](const std::vector<BuiltinAnnotation>& list) {
             for (const auto& a : list) {

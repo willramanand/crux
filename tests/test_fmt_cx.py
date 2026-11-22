@@ -348,7 +348,9 @@ LAYOUT_SNIPPETS = {
     "reject-bound-dot": b"module m;\nfn f<S: Seq>(s: &S): Seq.Item { }\n",
     # c-debt-batch1 (is1-c12 nit): statements start at `Word {:: Word} [<..>] impl` only (C++
     # conformance_statement_start); other decl-start words keep the declaration path.
-    "reject-c-struct": b"module m;\nc struct S { x: i32; }\n",
+    # H3.1b2: `c struct` is a declaration now (C++ accepts it); `c union` keeps the reject case
+    # until H3.1b3 (the cx formatter learns both in lane C H3.5).
+    "reject-c-union": b"module m;\nc union S { x: i32; }\n",
     "reject-c-fn": b"module m;\nc fn f();\n",
     "reject-union": b"module m;\nunion U { x: i32; }\n",
     "reject-pointer-statement": b"module m;\nu8* impl Hash;\n",
