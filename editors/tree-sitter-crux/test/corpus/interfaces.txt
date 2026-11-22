@@ -253,3 +253,270 @@ interface Pick {
           (type_identifier))
         (from_clause
           (identifier))))))
+
+================================================================================
+IS1 conformance lists on struct and enum declarations
+================================================================================
+
+struct Sprite impl Drawable, Debug {
+    position: Vec2;
+}
+
+struct Holder<T: Score> impl Score {
+    item: T;
+}
+
+struct Foo impl unsafe Share, Mul<f32>, io::Write {
+    p: u8*;
+}
+
+enum Shape impl Drawable { circle, square }
+
+c enum Color: u32 impl Hash { red, green }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    (type_identifier)
+    (conformance_list
+      (conformance_item
+        (type_identifier))
+      (conformance_item
+        (type_identifier)))
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (type_identifier))))
+  (struct_declaration
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (type_bounds
+          (type_identifier))))
+    (conformance_list
+      (conformance_item
+        (type_identifier)))
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (type_identifier))))
+  (struct_declaration
+    (type_identifier)
+    (conformance_list
+      (conformance_item
+        (type_identifier))
+      (conformance_item
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier))))
+      (conformance_item
+        (scoped_type_identifier
+          (identifier)
+          (type_identifier))))
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (pointer_type
+          (type_identifier)))))
+  (enum_declaration
+    (type_identifier)
+    (conformance_list
+      (conformance_item
+        (type_identifier)))
+    (enum_variant_list
+      (enum_variant
+        (identifier))
+      (enum_variant
+        (identifier))))
+  (enum_declaration
+    (type_identifier)
+    (type_identifier)
+    (conformance_list
+      (conformance_item
+        (type_identifier)))
+    (enum_variant_list
+      (enum_variant
+        (identifier))
+      (enum_variant
+        (identifier)))))
+
+================================================================================
+IS1 conformance statements
+================================================================================
+
+u32 impl Hash;
+q::Sq impl Shape, Debug;
+f32 impl Mul<Vec3>;
+Holder<T> impl Score;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (conformance_statement
+    (type_identifier)
+    (conformance_list
+      (conformance_item
+        (type_identifier))))
+  (conformance_statement
+    (scoped_type_identifier
+      (identifier)
+      (type_identifier))
+    (conformance_list
+      (conformance_item
+        (type_identifier))
+      (conformance_item
+        (type_identifier))))
+  (conformance_statement
+    (type_identifier)
+    (conformance_list
+      (conformance_item
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier))))))
+  (conformance_statement
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier)))
+    (conformance_list
+      (conformance_item
+        (type_identifier)))))
+
+================================================================================
+IS1 associated type definitions
+================================================================================
+
+type Bytes.Item = u8;
+type Vec3.Mul<f32>.Output = Vec3;
+type q::Sq.Unit = i32;
+type Text = StringView;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (associated_type_definition
+    (type_identifier)
+    (type_identifier)
+    (type_identifier))
+  (associated_type_definition
+    (type_identifier)
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier)))
+    (type_identifier)
+    (type_identifier))
+  (associated_type_definition
+    (scoped_type_identifier
+      (identifier)
+      (type_identifier))
+    (type_identifier)
+    (type_identifier))
+  (type_alias_declaration
+    (type_identifier)
+    (type_identifier)))
+
+================================================================================
+IS1 qualified receivers and method generics
+================================================================================
+
+fn Holder.score(self: &Self): i32 {
+    return self.item.score();
+}
+
+fn q::Sq.area(self: &q::Sq): i32 {
+    return 1;
+}
+
+fn Vec3.Mul<f32>.mul(self: Vec3, rhs: f32): Vec3 {
+    return self;
+}
+
+fn Vec3.Debug.show(self: &Vec3) {}
+
+fn Pair.m<C>(self: &Pair, c: C) {}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (type_identifier)
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (reference_type
+          (type_identifier))))
+    (type_identifier)
+    (block
+      (return_statement
+        (call_expression
+          (member_expression
+            (member_expression
+              (identifier)
+              (field_identifier))
+            (field_identifier))
+          (arguments)))))
+  (function_declaration
+    (scoped_type_identifier
+      (identifier)
+      (type_identifier))
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (reference_type
+          (scoped_type_identifier
+            (identifier)
+            (type_identifier)))))
+    (type_identifier)
+    (block
+      (return_statement
+        (integer_literal))))
+  (function_declaration
+    (type_identifier)
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier)))
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_identifier))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (return_statement
+        (identifier))))
+  (function_declaration
+    (type_identifier)
+    (type_identifier)
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (reference_type
+          (type_identifier))))
+    (block))
+  (function_declaration
+    (type_identifier)
+    (identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)))
+    (parameter_list
+      (parameter
+        (identifier)
+        (reference_type
+          (type_identifier)))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (block)))

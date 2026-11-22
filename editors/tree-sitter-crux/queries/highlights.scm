@@ -60,6 +60,40 @@
 (function_declaration
   receiver: (type_identifier) @type)
 
+; IS1: `fn q::Sq.m`, `fn Vec3.Mul<f32>.mul`, `type T.Name = X;`, `struct S impl I, J`, `T impl I;`.
+(function_declaration
+  receiver: (scoped_type_identifier name: (type_identifier) @type))
+
+(function_declaration
+  interface: (type_identifier) @type)
+
+(function_declaration
+  interface: (generic_type type: (type_identifier) @type))
+
+(associated_type_definition
+  receiver: (type_identifier) @type)
+
+(associated_type_definition
+  interface: (type_identifier) @type)
+
+(associated_type_definition
+  interface: (generic_type type: (type_identifier) @type))
+
+(associated_type_definition
+  name: (type_identifier) @type.definition)
+
+(conformance_item
+  interface: (type_identifier) @type)
+
+(conformance_item
+  interface: (generic_type type: (type_identifier) @type))
+
+(conformance_item
+  interface: (scoped_type_identifier name: (type_identifier) @type))
+
+(conformance_statement
+  type: (type_identifier) @type)
+
 (struct_declaration
   name: (type_identifier) @type.definition)
 

@@ -458,9 +458,19 @@ fn render(src: Slice<u8>, f: &mut Format, begin: usize, end: usize, context: u32
     var has_previous = false;
     var previous: usize = 0;
     var i = begin;
+    // IS1 C2 (C++ `conformance_head`): `struct S impl A, B {` / `u32 impl A, B;` keep the list's
+    // commas on the head line.
+    var conformance_head = false;
     while (i < end && f.failed == 0) {
         let it = f.items[i];
         let start = it.start as usize;
+        if ((it.info & is_comment) == 0) {
+            if (is(src, it, "impl".bytes())) {
+                conformance_head = true;
+            } else if (is(src, it, ";".bytes()) || is(src, it, "{".bytes())) {
+                conformance_head = false;
+            }
+        }
         if (multi && i > 0 && starts_line(f)) {
             let before = f.items[i - 1].end as usize;
             if (newlines(src, before, start, 2)) {
@@ -556,7 +566,7 @@ fn render(src: Slice<u8>, f: &mut Format, begin: usize, end: usize, context: u32
                 line(f, 1);
             }
         } else if (is(src, it, ",".bytes())) {
-            if (multi && context != layout::control) {
+            if (multi && context != layout::control && conformance_head == false) {
                 line(f, 1);
             } else {
                 space(f);

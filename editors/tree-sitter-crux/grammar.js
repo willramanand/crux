@@ -87,6 +87,9 @@ module.exports = grammar({
     // (`&raw { a: 1 }`): GLR keeps both, the scrutinee drops the initializer.
     [$._scrutinee, $.struct_expression],
     [$._scrutinee, $.struct_expression, $.raw_address_expression],
+    // IS1: `fn T.m` vs `fn T.I.m` / `fn T.I<A>.m` vs method generics `fn T.m<C>(`: the token after
+    // the next `.` / `>` decides (GLR keeps both, as the compiler's qualifier_follows scan does).
+    [$._receiver_path],
   ],
 
   rules: {
@@ -146,6 +149,8 @@ module.exports = grammar({
       $.global_declaration,
       $.interface_declaration,
       $.impl_declaration,
+      $.conformance_statement,
+      $.associated_type_definition,
       $.distinct_declaration,
       $.type_alias_declaration,
       $.static_assertion,
@@ -186,7 +191,8 @@ module.exports = grammar({
       optional($.visibility_modifier),
       optional($.function_modifiers),
       'fn',
-      optional(seq(field('receiver', $._type_identifier), '.')),
+      // IS1 (spec section 11): `fn T.m`, `fn q::Sq.m`, `fn Vec3.Mul<f32>.mul` (qualified member).
+      optional(seq($._receiver_path, '.')),
       field('name', $.identifier),
       optional(field('type_parameters', $.type_parameters)),
       field('parameters', $.parameter_list),
@@ -249,11 +255,47 @@ module.exports = grammar({
       choice('struct', 'union'),
       field('name', $._type_identifier),
       optional(field('type_parameters', $.type_parameters)),
-      optional(field('interfaces', $.interface_list)),
+      optional(field('interfaces', $.conformance_list)),
       field('body', $.field_declaration_list),
     ),
 
-    interface_list: $ => seq(':', sep1($._type, ',')),
+    // IS1 (spec section 11): `struct Sprite impl Drawable, Debug`, `impl unsafe Share`, `impl Mul<f32>`.
+    conformance_list: $ => seq('impl', sep1($.conformance_item, ',')),
+
+    conformance_item: $ => seq(
+      optional(field('unsafe', 'unsafe')),
+      field('interface', $._interface_ref),
+    ),
+
+    _interface_ref: $ => choice($._type_identifier, $.scoped_type_identifier, $.generic_type),
+
+    // The receiver of `fn T.m` / `type T.Name`: a type path, optionally qualified by one of its
+    // conformances (`Vec3.Mul<f32>`, D701).
+    _receiver_path: $ => seq(
+      field('receiver', choice($._type_identifier, $.scoped_type_identifier)),
+      optional(seq('.', field('interface', $._interface_ref))),
+    ),
+
+    // IS1 (D700): `u32 impl Hash;`, `q::Sq impl Shape;`, `Holder<T> impl Score;` outside T's module.
+    // D710: the target starts at a non-reserved word (a type path, no prefix types).
+    conformance_statement: $ => seq(
+      optional($.annotations),
+      field('type', choice($._type_identifier, $.scoped_type_identifier, $.generic_type)),
+      field('interfaces', $.conformance_list),
+      ';',
+    ),
+
+    // IS1: `type Bytes.Item = u8;`, `type Vec3.Mul<f32>.Output = Vec3;` (module scope).
+    associated_type_definition: $ => seq(
+      optional($.annotations),
+      'type',
+      $._receiver_path,
+      '.',
+      field('name', $._type_identifier),
+      '=',
+      field('type', $._type),
+      ';',
+    ),
 
     field_declaration_list: $ => seq('{', repeat($.field_declaration), '}'),
 
@@ -274,6 +316,8 @@ module.exports = grammar({
       optional(field('type_parameters', $.type_parameters)),
       // `c enum Status: u32 { ok = 0, failed = 1 }`
       optional(seq(':', field('representation', $._type))),
+      // `enum Shape impl Drawable { .. }`, `c enum Color: u32 impl Hash { .. }` (D709).
+      optional(field('interfaces', $.conformance_list)),
       field('body', $.enum_variant_list),
     ),
 

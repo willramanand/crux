@@ -296,6 +296,16 @@ LAYOUT_SNIPPETS = {
                        b"fn f() {\n    match x { _ => { match y { _ => { } } } }\n"
                        b"    let q = (a) { v: 1 }; let r = (a).b(1); let s = f().g(2).h(3);\n"
                        b"    let t = a[0].m(1); let u = match z { _ => 1, }.n();\n}\n"),
+    # IS1 C2: conformance lists / statements (annotated), `type T.Name`, qualified receivers; a
+    # `>>` closing a qualifier splits; `fn Pair.m<C>(` keeps method generics.
+    "is1-conformance": (b"module m;\nstruct S<T: A> impl unsafe Share, Mul<Holder<f32>>, io::W { a: T; }\n"
+                        b"enum E impl A { x, y }\n@target::os(\"linux\") u32 impl Hash, A<i32>;\n"
+                        b"q::Sq impl Shape;\nHolder<T> impl Score;\n"
+                        b"@target::os(\"linux\") type Vec3.Mul<Holder<f32>>.Output = Vec3;\n"
+                        b"type q::Sq.Unit = i32;\ntype B.Item = u8;\n"
+                        b"fn Vec3.Mul<Holder<f32>>.mul(self: Vec3, r: f32): Vec3 { return self; }\n"
+                        b"fn Vec3.Debug.show(self: &Vec3) { }\nfn q::Sq.area(self: &q::Sq) { }\n"
+                        b"fn Pair.m<C>(self: &Pair, c: C) { }\n"),
     "statement-match": (b"module m;\nfn f(): i32 {\n    match x { .a => { return 1; } _ => { } }\n"
                         b"    match y { _ => 2, };\n    return 0;\n}\n"),
     # `*=` after a pointer type splits into `*` Suffix + `=` (H2.1a review); `as (T*)` parses `*`.

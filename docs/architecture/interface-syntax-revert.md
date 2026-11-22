@@ -168,6 +168,11 @@ E0111, private methods via D569).
 - D710 (A1 default): `pub type T.Name = X;` -> E0003 like `pub` on a statement (grammar `assoc_def` has no `pub`;
   exposure follows the conformance). A statement starts with a non-reserved word only (`u32`, `q::Sq`, `Holder<u8>`);
   tuple / reference targets (`(A, B) impl I;`) stay E0003 until a use needs them.
+- D-C104 (C1 default): the editor grammars drop the legacy `struct T: I, J` list (tree-sitter `interface_list` ->
+  `conformance_list` / `conformance_item`), since the compiler rejects it (E0411); `struct T: I` now shows as a
+  parse ERROR in Zed. Alt: keep both until A4 migrates fixtures.
+- D-C105 (C2 default): a conformance list stays on its head line (no width wrap: `struct S impl A, B, .. {`),
+  like a generic parameter list; both formatters agree. Alt: wrap long lists one per line.
 
 ## Implementation notes
 
@@ -202,3 +207,30 @@ E0111, private methods via D569).
 - Tests: test_compiler `test_interface_is1_forms_parse` (all forms + spans, method generics stay generics, `pub`
   E0003, legacy colon E0411), `test_interface_is1_parse_recovery` (broken lists / statements resync, 100k nesting
   -> E0002 via type() depth).
+
+### C1 (branch `is1-c12-tools`)
+- First commit: c-unsafe-ed nits: SAFETY scan stops at `///` / `//!` (D-C103); the from_utf8_unchecked contract
+  hover needs a receiver naming StringView (import alias of `std.string.StringView`, `std::string::StringView`,
+  `<string alias>::StringView`). test_lsp `test_unsafe_block_safety_hint_and_from_utf8_unchecked_hover` extended,
+  failed on old code.
+- tree-sitter: `conformance_list` (`impl` + `conformance_item` = optional `unsafe` + `_interface_ref`: name, scoped,
+  generic) on struct / enum (after c enum `: repr`), `conformance_statement` (target = name / scoped / generic, D710),
+  `associated_type_definition` (`type` `_receiver_path` `.` name `=` type `;`), function `_receiver_path` (fields
+  `receiver` + `interface`). GLR conflict `[_receiver_path]` decides `fn T.m` / `fn T.I.m` / `fn T.I<A>.m` /
+  `fn T.m<C>(`. `impl_declaration` kept (C4). Corpus: 4 IS1 cases in interfaces.txt, declarations.txt -> `impl` list.
+- Queries: highlights (receiver path, qualifier, list items, statement target, assoc def name), tags (any receiver
+  = method, statements, assoc defs); Zed highlights + outline (statements named by target, assoc defs with receiver
+  context); Zed `rev` = the grammar commit (re-pin after any rebase that rewrites it).
+- VS Code: `fn` rule takes `q::` paths + `.I<A>.` qualifier (capture patterns for args), new `type T[.I<A>].Name =`
+  rule, `unsafe` in impl heads; scopes/interfaces.cx asserts every form.
+- Checks: `tree-sitter test` 62/62 (CLI from a sibling worktree's node_modules, no install), check-grammar.mjs 0
+  problems, vscode-tmgrammar-test pass, editor-grammars + editor-manifests pass.
+
+### C2 (branch `is1-c12-tools`)
+- formatter.cpp: annotation ends for conformance statements (list items share the struct's) + associated
+  definitions; `conformance_head` (from `impl` to `{` / `;`) keeps list commas on the line (D-C105). lex_probe
+  mirrors the ends.
+- fmt-cx: layout.cx `conformance_list`, `qualifier_follows`, `receiver_tail`, struct / enum lists, statement branch
+  (non-reserved word, not after `inline`), dotted `type`; writer.cx `conformance_head`.
+- Tests: tests/formatter/interfaces.* (every form, golden = idempotent via `stable`), fmt-cx snippet
+  `is1-conformance` (layout roles + render bytes equal C++). Parse path only (checker E0411 until A2).

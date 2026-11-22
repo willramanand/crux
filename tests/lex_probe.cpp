@@ -73,6 +73,15 @@ std::vector<size_t> module_ends(const crux::Module& module) {
     annotation_ends(module.aliases);
     annotation_ends(module.interfaces);
     annotation_ends(module.implementations);
+    // IS1 C2: conformance statements + `type T.Name` items (list items repeat their struct's).
+    for (const auto& conformance : module.conformances) {
+        if (conformance.statement) {
+            for (const auto& condition : conformance.target_conditions) {
+                ends.push_back(condition.span.end);
+            }
+        }
+    }
+    annotation_ends(module.associated_definitions);
     annotation_ends(module.static_asserts);
     for (const auto& global : module.globals) {
         expression_ends(*global.initializer, ends);

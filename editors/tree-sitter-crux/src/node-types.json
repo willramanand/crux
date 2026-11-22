@@ -4,6 +4,14 @@
     "named": true,
     "subtypes": [
       {
+        "type": "associated_type_definition",
+        "named": true
+      },
+      {
+        "type": "conformance_statement",
+        "named": true
+      },
+      {
         "type": "const_declaration",
         "named": true
       },
@@ -650,6 +658,74 @@
     }
   },
   {
+    "type": "associated_type_definition",
+    "named": true,
+    "fields": {
+      "interface": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "generic_type",
+            "named": true
+          },
+          {
+            "type": "scoped_type_identifier",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      },
+      "receiver": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "scoped_type_identifier",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      },
+      "type": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_type",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "annotations",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "associated_type_path",
     "named": true,
     "fields": {
@@ -989,6 +1065,99 @@
       "types": [
         {
           "type": "_expression",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "conformance_item",
+    "named": true,
+    "fields": {
+      "interface": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "generic_type",
+            "named": true
+          },
+          {
+            "type": "scoped_type_identifier",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      },
+      "unsafe": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "unsafe",
+            "named": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "conformance_list",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "conformance_item",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "conformance_statement",
+    "named": true,
+    "fields": {
+      "interfaces": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "conformance_list",
+            "named": true
+          }
+        ]
+      },
+      "type": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "generic_type",
+            "named": true
+          },
+          {
+            "type": "scoped_type_identifier",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "annotations",
           "named": true
         }
       ]
@@ -1373,6 +1542,16 @@
           }
         ]
       },
+      "interfaces": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "conformance_list",
+            "named": true
+          }
+        ]
+      },
       "layout": {
         "multiple": false,
         "required": false,
@@ -1748,6 +1927,24 @@
           }
         ]
       },
+      "interface": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "generic_type",
+            "named": true
+          },
+          {
+            "type": "scoped_type_identifier",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      },
       "name": {
         "multiple": false,
         "required": true,
@@ -1772,6 +1969,10 @@
         "multiple": false,
         "required": false,
         "types": [
+          {
+            "type": "scoped_type_identifier",
+            "named": true
+          },
           {
             "type": "type_identifier",
             "named": true
@@ -2224,21 +2425,6 @@
         },
         {
           "type": "visibility_modifier",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
-    "type": "interface_list",
-    "named": true,
-    "fields": {},
-    "children": {
-      "multiple": true,
-      "required": true,
-      "types": [
-        {
-          "type": "_type",
           "named": true
         }
       ]
@@ -3363,10 +3549,6 @@
         "required": true,
         "types": [
           {
-            "type": "raw_string_literal",
-            "named": true
-          },
-          {
             "type": "string_literal",
             "named": true
           }
@@ -3422,7 +3604,7 @@
         "required": false,
         "types": [
           {
-            "type": "interface_list",
+            "type": "conformance_list",
             "named": true
           }
         ]

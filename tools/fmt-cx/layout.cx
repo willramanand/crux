@@ -616,9 +616,78 @@ fn variant_fields(src: Slice<u8>, p: &mut Layout) {
     }
 }
 
+// IS1 C2 (C++ `conformance_list`): `[unsafe] I<..> {, [unsafe] I<..>}` after `impl`.
+fn conformance_list(src: Slice<u8>, p: &mut Layout) {
+    while (p.failed == 0) {
+        eat(src, p, "unsafe".bytes());
+        parse_type(src, p);
+        if (eat(src, p, ",".bytes()) == false) {
+            break;
+        }
+    }
+}
+
+// C++ `qualifier_follows`: at a `<` after a receiver segment, true when its matching `>` is
+// followed by `.` (`fn Vec3.Mul<f32>.mul`), false for a method's generics (`fn Pair.m<C>(`).
+fn qualifier_follows(src: Slice<u8>, p: &mut Layout): bool {
+    var depth: i64 = 0;
+    var t = p.tok;
+    while (true) {
+        let kind = lex::code(t.kind);
+        if (kind == 4 || kind == 7 || is(src, t, "(".bytes()) || is(src, t, ")".bytes()) ||
+            is(src, t, "{".bytes()) || is(src, t, "}".bytes()) || is(src, t, ";".bytes()) ||
+            is(src, t, "=".bytes())) {
+            return false;
+        }
+        if (is(src, t, "<".bytes())) {
+            depth += 1;
+        } else if (kind == 3 && src[t.start] == b'>') {
+            var j = t.start;
+            while (j < t.end && src[j] == b'>') {
+                j += 1;
+            }
+            if (j != t.end) {
+                return false;
+            }
+            depth -= (t.end - t.start) as i64;
+            if (depth < 0) {
+                return false;
+            }
+            if (depth == 0) {
+                return is(src, lex::next(src, t.end), ".".bytes());
+            }
+        }
+        t = lex::next(src, t.end);
+    }
+    return false;
+}
+
+// C++ `receiver_tail`: `. [iface_ref .] name` after a receiver path.
+fn receiver_tail(src: Slice<u8>, p: &mut Layout) {
+    need(src, p, ".".bytes());
+    member_name(src, p);
+    var module_qualified = false;
+    while (p.failed == 0 && eat(src, p, "::".bytes())) {
+        identifier(src, p);
+        module_qualified = true;
+    }
+    if (module_qualified == false && at(src, p, ".".bytes()) == false &&
+        (at(src, p, "<".bytes()) == false || qualifier_follows(src, p) == false)) {
+        return;
+    }
+    if (at(src, p, "<".bytes())) {
+        type_arguments(src, p);
+    }
+    need(src, p, ".".bytes());
+    member_name(src, p);
+}
+
 fn enum_declaration(src: Slice<u8>, p: &mut Layout) {
     identifier(src, p);
     generic_params(src, p);
+    if (eat(src, p, "impl".bytes())) {
+        conformance_list(src, p);
+    }
     mark_need(src, p, "{".bytes(), enumeration);
     while (p.failed == 0 && at(src, p, "}".bytes()) == false) {
         identifier(src, p);
@@ -638,6 +707,9 @@ fn enum_declaration(src: Slice<u8>, p: &mut Layout) {
 fn struct_declaration(src: Slice<u8>, p: &mut Layout) {
     identifier(src, p);
     generic_params(src, p);
+    if (eat(src, p, "impl".bytes())) {
+        conformance_list(src, p);
+    }
     mark_need(src, p, "{".bytes(), members);
     while (p.failed == 0 && at(src, p, "}".bytes()) == false) {
         eat(src, p, "pub".bytes());
@@ -693,8 +765,10 @@ fn impl_declaration(src: Slice<u8>, p: &mut Layout) {
 // One declaration after its annotations and `pub` (C++ `Parser::module` loop body). Every
 // declaration keeps its annotation ends (D-C85: interfaces + impls without methods too).
 fn declaration(src: Slice<u8>, p: &mut Layout) {
+    var inlined = false;
     if (at(src, p, "inline".bytes()) || at(src, p, "noinline".bytes())) {
         take(src, p);
+        inlined = true;
     }
     if (eat(src, p, "const".bytes())) {
         identifier(src, p);
@@ -707,6 +781,17 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
     }
     if (eat(src, p, "type".bytes())) {
         identifier(src, p);
+        if (at(src, p, ".".bytes()) || at(src, p, "::".bytes())) {
+            // IS1 C2: `type T.Name = X;`, `type T.I<A>.Name = X;`, `type q::Sq.Name = X;`.
+            while (p.failed == 0 && eat(src, p, "::".bytes())) {
+                identifier(src, p);
+            }
+            receiver_tail(src, p);
+            need(src, p, "=".bytes());
+            parse_type(src, p);
+            need(src, p, ";".bytes());
+            return;
+        }
         generic_params(src, p);
         need(src, p, "=".bytes());
         parse_type(src, p);
@@ -739,12 +824,20 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
         need(src, p, ";".bytes());
         return;
     }
+    if (inlined == false && lex::code(p.tok.kind) == 0 && reserved(src, p) == false) {
+        // IS1 C2 (C++ `conformance_stmt`): `u32 impl Hash;`, `q::Sq impl Shape, Debug;`.
+        parse_type(src, p);
+        need(src, p, "impl".bytes());
+        conformance_list(src, p);
+        need(src, p, ";".bytes());
+        return;
+    }
     eat(src, p, "drop".bytes());
     eat(src, p, "unsafe".bytes());
     need(src, p, "fn".bytes());
     path(src, p);
-    if (eat(src, p, ".".bytes())) {
-        member_name(src, p);
+    if (at(src, p, ".".bytes())) {
+        receiver_tail(src, p);
     }
     signature(src, p);
     block_stmt(src, p);

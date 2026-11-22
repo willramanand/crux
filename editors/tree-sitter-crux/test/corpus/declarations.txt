@@ -443,7 +443,7 @@ interface Drawable {
     fn draw(self: &Self, canvas: &mut Canvas);
 }
 
-struct Sprite: Drawable, Serializable {
+struct Sprite impl Drawable, Serializable {
     image: Image;
 }
 
@@ -482,9 +482,11 @@ async fn load_texture(path: StringView): Texture fails LoadError;
               (type_identifier)))))))
   (struct_declaration
     (type_identifier)
-    (interface_list
-      (type_identifier)
-      (type_identifier))
+    (conformance_list
+      (conformance_item
+        (type_identifier))
+      (conformance_item
+        (type_identifier)))
     (field_declaration_list
       (field_declaration
         (field_identifier)

@@ -4972,6 +4972,18 @@ class LspTests(unittest.TestCase):
         self.assertIn('unsafe fn StringView.from_utf8_unchecked(bytes: Slice<u8>): StringView',got)
         self.assertIn('Contract: `bytes` is well-formed UTF-8',got)
         self.assertIn('14-unsafe-raw-memory.md#views-from-raw-parts',got)
+        # D-C103 nit: a `/// SAFETY:` doc comment is not the SAFETY comment; a receiver that is
+        # not StringView (a plain value) gets no contract hover.
+        other=('module main;\n\nfn main(): i32 {\n    var bytes: u8[2] = [72, 105];\n'
+               '    /// SAFETY: doc comment only.\n    unsafe {\n'
+               '        let n = bytes.from_utf8_unchecked(bytes);\n    }\n    return 0;\n}\n')
+        second=self.write('other.cx',other)
+        client.open(second,other)
+        client.diagnostics(second)
+        self.assertIn('No `// SAFETY:` comment above it',
+                      (self.hover_at(client,second,other,'unsafe {',inside=0) or {}).get('contents',{}).get('value',''))
+        self.assertNotIn('Contract:',
+                         (self.hover_at(client,second,other,'from_utf8_unchecked') or {}).get('contents',{}).get('value',''))
         self.assertEqual(client.stop(),0)
 
     def test_unsafe_block_snippet_completion(self):

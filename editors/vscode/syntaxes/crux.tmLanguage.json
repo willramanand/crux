@@ -158,13 +158,17 @@
           }
         },
         {
-          "comment": "`fn name(`, `fn Type.method(`, generic `fn name<T>(`",
-          "match": "\\b(fn)\\s+(?:([A-Za-z_][A-Za-z0-9_]*)\\s*(\\.)\\s*)?([A-Za-z_][A-Za-z0-9_]*)",
+          "comment": "`fn name(`, `fn Type.method(`, generic `fn name<T>(`; IS1 receivers `fn q::Sq.m(`, `fn Vec3.Mul<f32>.mul(`.",
+          "match": "\\b(fn)\\s+(?:((?:[A-Za-z_][A-Za-z0-9_]*\\s*::\\s*)*)([A-Za-z_][A-Za-z0-9_]*)\\s*(\\.)\\s*(?:([A-Za-z_][A-Za-z0-9_]*)\\s*(<(?:[^<>]|<[^<>]*>)*>)?\\s*(\\.)\\s*)?)?([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": { "name": "storage.type.function.crux" },
-            "2": { "name": "entity.name.type.crux" },
-            "3": { "name": "punctuation.accessor.crux" },
-            "4": { "name": "entity.name.function.crux" }
+            "2": { "patterns": [{ "include": "#types" }] },
+            "3": { "name": "entity.name.type.crux" },
+            "4": { "name": "punctuation.accessor.crux" },
+            "5": { "name": "entity.name.type.crux" },
+            "6": { "patterns": [{ "include": "#generic-parameters" }, { "include": "#types" }, { "include": "#operators" }, { "include": "#punctuation" }] },
+            "7": { "name": "punctuation.accessor.crux" },
+            "8": { "name": "entity.name.function.crux" }
           }
         },
         {
@@ -177,6 +181,20 @@
           }
         },
         {
+          "comment": "IS1 associated type definitions: `type Bytes.Item = u8;`, `type Vec3.Mul<f32>.Output = Vec3;`, `type q::Sq.Unit = i32;`.",
+          "match": "\\b(type)\\s+((?:[A-Za-z_][A-Za-z0-9_]*\\s*::\\s*)*)([A-Za-z_][A-Za-z0-9_]*)\\s*(\\.)\\s*(?:([A-Za-z_][A-Za-z0-9_]*)\\s*(<(?:[^<>]|<[^<>]*>)*>)?\\s*(\\.)\\s*)?([A-Za-z_][A-Za-z0-9_]*)(?=\\s*=)",
+          "captures": {
+            "1": { "name": "storage.type.type.crux" },
+            "2": { "patterns": [{ "include": "#types" }] },
+            "3": { "name": "entity.name.type.crux" },
+            "4": { "name": "punctuation.accessor.crux" },
+            "5": { "name": "entity.name.type.crux" },
+            "6": { "patterns": [{ "include": "#generic-parameters" }, { "include": "#types" }, { "include": "#operators" }, { "include": "#punctuation" }] },
+            "7": { "name": "punctuation.accessor.crux" },
+            "8": { "name": "entity.name.type.crux" }
+          }
+        },
+        {
           "comment": "`type Al = T;`, `distinct Id: u32`, and the interface requirement `type Unit;` (no `=`).",
           "match": "\\b(distinct|type)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*(?:<[^=;]*>)?\\s*[=;])",
           "captures": {
@@ -185,13 +203,14 @@
           }
         },
         {
-          "comment": "`impl I for T {` / `impl I<u32> for T {`: head up to the body brace; `for` here is not the loop keyword.",
+          "comment": "`impl I for T {` / `impl I<u32> for T {`: head up to the body brace; `for` here is not the loop keyword. IS1: also the conformance list `struct S impl unsafe Share, Mul<f32> {` and statement `u32 impl Hash;`.",
           "begin": "\\b(impl)\\b",
           "beginCaptures": { "1": { "name": "storage.type.impl.crux" } },
           "end": "(?=\\{)|(?=;)|(?=\\b(?:fn|struct|enum|interface|union|impl|type|const|let|import|pub|module)\\b)",
           "patterns": [
             { "include": "#comments" },
             { "name": "keyword.other.for.crux", "match": "\\bfor\\b" },
+            { "name": "storage.modifier.crux", "match": "\\bunsafe\\b" },
             { "include": "#generic-parameters" },
             { "include": "#types" },
             { "include": "#operators" },

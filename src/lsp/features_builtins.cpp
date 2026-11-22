@@ -277,10 +277,35 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
         }
     }
     // c-unsafe-ed (H2.5, D687): the builtin `StringView.from_utf8_unchecked` (any alias of
-    // StringView before the `.`; a user method of that name resolves first, never here).
+    // StringView before the `.`; a user method of that name resolves first, never here). The
+    // receiver must name StringView: an import alias of `std.string.StringView`, or the path
+    // `<m>::StringView` where `m` is `std::string` or an alias of the std.string module.
+    const auto names_string_view = [&](const Token* receiver) {
+        if (receiver->kind != Token::Word) {
+            return false;
+        }
+        const bool qualified = receiver != &tokens.front() && (receiver - 1)->text == "::" &&
+                               receiver - 1 != &tokens.front();
+        if (!qualified) {
+            const auto bound = analysis.import_aliases.find(receiver->text);
+            return bound != analysis.import_aliases.end() &&
+                   bound->second == "std.string.StringView";
+        }
+        if (receiver->text != "StringView") {
+            return false;
+        }
+        const auto* module = receiver - 2;
+        const bool module_bare = module == &tokens.front() || (module - 1)->text != "::";
+        if (module_bare) {
+            const auto bound = analysis.import_aliases.find(module->text);
+            return bound != analysis.import_aliases.end() && bound->second == "std.string";
+        }
+        return module->text == "string" && module - 1 != &tokens.front() &&
+               (module - 2)->text == "std";
+    };
     if (const auto* dot = previous(at); at->text == "from_utf8_unchecked" && dot &&
                                         dot->text == "." && dot != &tokens.front() &&
-                                        (dot - 1)->kind == Token::Word) {
+                                        names_string_view(dot - 1)) {
         return answer("unsafe fn StringView.from_utf8_unchecked(bytes: Slice<u8>): StringView",
                       "Views `bytes` as text without checking it. Contract: `bytes` is "
                       "well-formed UTF-8. Needs `unsafe { }` (E0830); binding or returning the "
@@ -311,6 +336,10 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
                 const auto first = text.find_first_not_of(" \t\r", start);
                 if (first == std::string::npos || first >= end ||
                     text.compare(first, 2, "//") != 0) {
+                    break;
+                }
+                // D-C103: doc comments (`///`, `//!`) never count as the SAFETY comment.
+                if (first + 2 < end && (text[first + 2] == '/' || text[first + 2] == '!')) {
                     break;
                 }
                 safety = text.substr(first, end - first).find("SAFETY:") != std::string::npos;
