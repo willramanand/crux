@@ -78,9 +78,8 @@ Syntax syntax(Source& source) {
     annotation_ends(module.constants);
     annotation_ends(module.globals);
     annotation_ends(module.aliases);
-    // D-C85: interfaces and impls too (an impl without methods has no function to carry them).
+    // D-C85: interfaces too (an interface without methods has no function to carry them).
     annotation_ends(module.interfaces);
-    annotation_ends(module.implementations);
     // IS1 C2: `@target::os(..) u32 impl Hash;` and `type T.Name = X;` items. List items share
     // their struct's annotations (already ended above), so only statements add theirs.
     for (const auto& conformance : module.conformances) {

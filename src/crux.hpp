@@ -918,8 +918,9 @@ struct Function {
     // parameters as its first `owner_generics` generics (copied in at declare).
     size_t owner_generics = 0;
     std::optional<Type> method_type;
-    // R4c c2: a method of `impl I for T` (index in Module::implementations).
-    std::optional<size_t> implementation;
+    // IS1 A3 / A5: a method meeting a statement `T impl I;` (index in
+    // Module::statement_records; desugar_statements).
+    std::optional<size_t> conformance_statement;
     // IS1 A6 (spec 11): further statements of the same target whose interface also requires
     // this name; one `fn T.m` meets every same-named requirement, like the list form.
     std::vector<size_t> also_implements;
@@ -1081,8 +1082,6 @@ struct Interface {
     bool placeholder = false;
     Span doc = {};
 };
-// `impl I for T { .. }`: the methods are ordinary `T.m` functions in Module::functions
-// (Function::implementation = index here), so method lookup finds them like inherent ones.
 // A module-level `static_assert(cond, "msg");` item: expr = the Call; span = annotations through
 // `;`. `@target::..` conditions gate it like any item (c-static-assert-ed4: were dropped).
 struct StaticAssertion {
@@ -1090,23 +1089,23 @@ struct StaticAssertion {
     Span span;
     std::vector<TargetPredicate> target_conditions = {};
 };
-struct Implementation {
+// IS1 A3 / A5 (D715, D724): the checker's record of one statement `T impl I;`
+// (desugar_statements makes it once per parse; ConformanceDecl::statement_record). The
+// module's `fn T.m` methods are ordinary functions in Module::functions
+// (Function::conformance_statement = index here), so method lookup finds them like inherent
+// ones; `types` = its `type T.Name = X;` definitions (checked in check_statements).
+struct StatementRecord {
     Type interface_type, target;
     Span span, interface_span, target_span;
     std::vector<AssociatedType> types;
     std::vector<TargetPredicate> target_conditions = {};
     std::optional<Type> resolved_target; // set by the checker's signature pass
     bool poisoned = false;
-    bool placeholder = false;
-    // A member failed before its name parsed: no "missing method / type" report (D227).
-    bool unnamed_failure = false;
-    // IS1 A3: made by the checker from a statement `T impl I;` (desugar_statements).
-    bool statement = false;
 };
 // IS1 A1 (spec 11 / 20 `conf_list`, `conformance_stmt`): one `impl [unsafe] I<..>` item of a
 // struct / enum head (`struct T impl I, J { .. }`) or of a module-scope statement
 // (`u32 impl Hash;`, statement = true). A2 checks list items (check_conformances); A3 checks
-// a statement as an Implementation (desugar_statements, D700 placement).
+// a statement through a StatementRecord (desugar_statements, D700 placement).
 struct ConformanceDecl {
     Type interface_type, target;
     Span span, interface_span, target_span;
@@ -1114,8 +1113,8 @@ struct ConformanceDecl {
     bool statement = false;
     std::vector<TargetPredicate> target_conditions = {};
     std::optional<Type> resolved_target = {}; // checker (A2)
-    // IS1 A3: a statement's Module::implementations index (checker, once per parse).
-    std::optional<size_t> implementation = {};
+    // IS1 A3: a statement's Module::statement_records index (checker, once per parse).
+    std::optional<size_t> statement_record = {};
     // is1-a5 nit: a list item's declaration (index in Module::structures, or enumerations when
     // owner_enumeration); its generics (`struct Wrap<T> impl Tag<T>`) are in scope in the
     // interface arguments. Unset for statements.
@@ -1133,7 +1132,7 @@ struct AssociatedDefinition {
     Span span;
     std::vector<TargetPredicate> target_conditions = {};
     std::optional<Type> resolved = {}; // checker (A2)
-    // IS1 A3: copied into a statement's Implementation::types (checked there).
+    // IS1 A3: copied into a statement's StatementRecord::types (checked there).
     bool statement = false;
     bool poisoned = false;
 };
@@ -1167,7 +1166,7 @@ struct Module {
     std::vector<Enumeration> enumerations;
     std::vector<GlobalDeclaration> globals;
     std::vector<Interface> interfaces;
-    std::vector<Implementation> implementations;
+    std::vector<StatementRecord> statement_records;
     // IS1 A1: conformance list items + statements, and module-scope `type T.Name = X;`.
     std::vector<ConformanceDecl> conformances;
     std::vector<AssociatedDefinition> associated_definitions;
@@ -1585,7 +1584,7 @@ std::filesystem::path failed_ir_path(const std::filesystem::path& slot);
 void save_failed_ir(const std::filesystem::path& staged, const std::filesystem::path& dump);
 std::string interface_text(const Module& module);
 // The unit's public interface folded with those of everything it imports, transitively (P1c 14a):
-// BLAKE3("crux-deep-5\n" + <interface_text byte count> + "\n" + interface_text + the deep hash
+// BLAKE3("crux-deep-6\n" + <interface_text byte count> + "\n" + interface_text + the deep hash
 // of each distinct direct import, in deep_import_order), 64 hex digits. Equal deep hashes = the
 // unit's own interface and every interface it can observe are unchanged, so dependents need no
 // rebuild. Independent of unit indices (adding an unrelated module shifts them, not the hash).

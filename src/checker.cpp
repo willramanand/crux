@@ -3843,7 +3843,7 @@ class Checker {
         const Module* qualified_home = nullptr;
         for (auto* home : homes) {
             for (auto& g : home->functions) {
-                if (!g.implementation || !g.method_type || *g.method_type != type ||
+                if (!g.conformance_statement || !g.method_type || *g.method_type != type ||
                     g.name.substr(g.name.rfind('.') + 1) != name || &g == match) {
                     continue;
                 }
@@ -3895,7 +3895,8 @@ class Checker {
             std::vector<Function*> qualified;
             for (auto& f : target->module.functions) {
                 // An instance also takes its template's impl methods (local only, D479).
-                if ((f.implementation && !e->second->instance_of) || f.name != qualified_name) {
+                if ((f.conformance_statement && !e->second->instance_of) ||
+                    f.name != qualified_name) {
                     continue;
                 }
                 if (e->second->module_name != module.name && !e->second->public_symbol) {
@@ -7368,7 +7369,7 @@ class Phases {
                              *t.args, [&](const auto& a) { return mentions_self(a.type, name); });
     }
     static void adopt_owner_generics(Module& module, Function& f, Source* source = nullptr) {
-        const auto dot = f.implementation ? f.name.rfind('.') : f.name.find('.');
+        const auto dot = f.conformance_statement ? f.name.rfind('.') : f.name.find('.');
         // c5 slice 5: `drop fn Holder(self: &mut Self)` on a generic struct takes its params too.
         if (dot == std::string::npos && f.destructor_target.empty()) {
             return;
@@ -7394,12 +7395,6 @@ class Phases {
         // and fails to resolve).
         std::map<std::string, Type> associated;
         std::set<std::string> ambiguous;
-        // A legacy `impl I for T` method keeps the impl block's own `type Name` (parser). A
-        // method of a statement `T impl I;` is a plain `fn T.m` (no parser substitution ran).
-        const Implementation* statement_impl =
-            f.implementation && module.implementations[*f.implementation].statement
-                ? &module.implementations[*f.implementation]
-                : nullptr;
         // IS1 A6 slice 3 (D722): a qualified member `fn T.I<A>.m` reads `Self.Name` from
         // `type T.I<A>.Name` first; a Name only qualified defs give, for two or more
         // interfaces, is ambiguous in any other method -> E0416.
@@ -7408,7 +7403,7 @@ class Phases {
         const auto qualifier =
             f.conformance_qualifier ? qualifier_text(*f.conformance_qualifier) : std::string();
         for (const auto& d : module.associated_definitions) {
-            if ((f.implementation && !statement_impl) || d.owner.name != owner) {
+            if (d.owner.name != owner) {
                 continue;
             }
             if (d.interface) {
@@ -7464,13 +7459,12 @@ class Phases {
         }
         const SelfAssociated scope_associated(associated);
         if (!owner_params) {
-            // IS1 A2: `Self` in a non-generic `fn T.m` names T (the parser substitutes only
-            // inside a legacy impl block, which is already done here).
-            // A statement's method names a foreign or primitive owner: `Self` is the
-            // statement's written target.
-            if ((statement_impl || (local_owner && !f.implementation)) &&
-                f.destructor_target.empty()) {
-                const Type with = statement_impl ? statement_impl->target : Type{owner};
+            // IS1 A2: `Self` in a non-generic `fn T.m` names T. A statement's method names a
+            // foreign or primitive owner: `Self` is the statement's written target.
+            if ((f.conformance_statement || local_owner) && f.destructor_target.empty()) {
+                const Type with = f.conformance_statement
+                                      ? module.statement_records[*f.conformance_statement].target
+                                      : Type{owner};
                 for (auto& parameter : f.parameters) {
                     replace_self(parameter.type, with);
                 }
@@ -7858,9 +7852,9 @@ class Phases {
             // impl machinery before the methods declare; lists and other `type T.Name` are
             // check_conformances' (A2).
             desugar_statements(*unit);
-            // Impl methods after inherent ones: a clash names the impl (D566).
+            // Statement methods after inherent ones: a clash names the statement (D566).
             for (auto& f : unit->module.functions) {
-                if (f.implementation) {
+                if (f.conformance_statement) {
                     continue;
                 }
                 if (f.conformance_qualifier &&
@@ -7908,7 +7902,7 @@ class Phases {
                 });
             }
             for (auto& f : unit->module.functions) {
-                if (!f.implementation) {
+                if (!f.conformance_statement) {
                     continue;
                 }
                 enter(source, f, [&] {
@@ -7924,7 +7918,7 @@ class Phases {
                     }
                     declare(key, f.span, f.placeholder);
                     refuse_generics(source, f.generics);
-                    // D479: a method of `impl I for Holder` takes Holder's params like `fn
+                    // D479: a method of a statement for Holder takes Holder's params like `fn
                     // Holder.m`.
                     adopt_owner_generics(unit->module, f, &source);
                     if (f.owner_generics) {
@@ -8062,9 +8056,9 @@ class Phases {
                 });
             }
             // Impl targets first: their methods' signatures need the implementing type.
-            for (auto& impl : unit->module.implementations) {
+            for (auto& impl : unit->module.statement_records) {
                 each(*unit->source, impl,
-                     [&] { impl.resolved_target = implementation_target(*unit, impl); });
+                     [&] { impl.resolved_target = statement_target(*unit, impl); });
             }
             for (auto& f : unit->module.functions) {
                 each(*unit->source, f, [&] {
@@ -8154,25 +8148,25 @@ class Phases {
                         type.traits->destructor = true;
                         return;
                     }
-                    auto dot = f.implementation ? f.name.rfind('.') : f.name.find('.');
+                    auto dot = f.conformance_statement ? f.name.rfind('.') : f.name.find('.');
                     if (dot != std::string::npos) {
                         auto owner = f.name.substr(0, dot), method = f.name.substr(dot + 1);
                         auto found = program.structures->find(unit->module.name + '.' + owner);
                         // c5 slice 4: inherent methods on an enum (generic or not) in its module.
                         const Enumeration* enumeration = nullptr;
                         static const std::vector<Field> no_fields;
-                        if (!f.implementation && found == program.structures->end()) {
+                        if (!f.conformance_statement && found == program.structures->end()) {
                             if (auto e =
                                     program.enumerations->find(unit->module.name + '.' + owner);
                                 e != program.enumerations->end()) {
                                 enumeration = e->second;
                             }
                         }
-                        if (f.implementation) {
-                            if (auto target = implementation_other(*unit, f, method)) {
+                        if (f.conformance_statement) {
+                            if (auto target = statement_method_type(*unit, f, method)) {
                                 f.method_type = *target;
                             } else {
-                                found = implementation_structure(*unit, f, owner, method);
+                                found = statement_structure(*unit, f, owner, method);
                             }
                         } else if (method.find('.') != std::string::npos ||
                                    (found == program.structures->end() && !enumeration)) {
@@ -8269,7 +8263,7 @@ class Phases {
                     }
                 });
             }
-            check_implementations(*unit);
+            check_statements(*unit);
             check_conformances(*unit);
         }
         // D478: every conformance is known now; instances written before it check their bounds.
@@ -8520,7 +8514,7 @@ class Phases {
     }
     // An impl method on an enum or a primitive (D570): no method table, find_method scans impl
     // functions. One method name per type in a module. A struct target -> nullopt; an
-    // unsupported target poisons quietly (check_implementations names the impl).
+    // unsupported target poisons quietly (check_statements names the impl).
     // c5 slice 4 (D479): `impl I for Holder` on a local generic struct / enum targets the
     // template; its params are implicit (as for `fn Holder.m`, D476), so the resolved target is
     // the parametric shape `Holder<T>`. Args on the target (one instance) are E0102; a generic
@@ -8540,10 +8534,10 @@ class Phases {
         }
         if (written.args) {
             unit.source->fail("E0102",
-                              "an impl for a generic type names the template bare (impl I for " +
+                              "a conformance for a generic type names the template bare (" +
                                   written.name.str() +
-                                  "); its type parameters are implicit, one impl for every "
-                                  "instance",
+                                  " impl I); its type parameters are implicit, one "
+                                  "conformance for every instance",
                               written_span);
         }
         const auto& generics = structure ? structure->generics : enumeration->generics;
@@ -8556,11 +8550,11 @@ class Phases {
         const TypeParameters scope(program, generics);
         return resolve_type(program, unit, shape, written_span);
     }
-    Type implementation_target(Unit& unit, const Implementation& impl) {
+    Type statement_target(Unit& unit, const StatementRecord& impl) {
         return conformance_target(unit, impl.target, impl.target_span);
     }
-    std::optional<Type> implementation_other(Unit& unit, Function& f, const std::string& method) {
-        auto& impl = unit.module.implementations[*f.implementation];
+    std::optional<Type> statement_method_type(Unit& unit, Function& f, const std::string& method) {
+        auto& impl = unit.module.statement_records[*f.conformance_statement];
         if (impl.poisoned || !impl.resolved_target) {
             throw Poisoned{};
         }
@@ -8573,7 +8567,7 @@ class Phases {
         }
         for (const auto& g : unit.module.functions) {
             // IS1 A6 slice 3: qualified members key apart (D719); same keys are E0101.
-            if (&g != &f && g.implementation && g.method_type && *g.method_type == target &&
+            if (&g != &f && g.conformance_statement && g.method_type && *g.method_type == target &&
                 !g.conformance_qualifier && !f.conformance_qualifier &&
                 g.name.substr(g.name.rfind('.') + 1) == method) {
                 unit.source->fail("E0416",
@@ -8587,13 +8581,13 @@ class Phases {
         return target;
     }
     // The struct an impl method belongs to. A failing case poisons the method quietly:
-    // check_implementations names the impl (non-struct target, alias, self-qualified path).
+    // check_statements names the impl (non-struct target, alias, self-qualified path).
     // A foreign target (local interface, type elsewhere) registers the method on the struct,
     // one name per type (D566).
-    std::map<std::string, Structure*>::iterator
-    implementation_structure(Unit& unit, Function& f, const std::string& owner,
-                             const std::string& method) {
-        auto& impl = unit.module.implementations[*f.implementation];
+    std::map<std::string, Structure*>::iterator statement_structure(Unit& unit, Function& f,
+                                                                    const std::string& owner,
+                                                                    const std::string& method) {
+        auto& impl = unit.module.statement_records[*f.conformance_statement];
         if (impl.poisoned || !impl.resolved_target) {
             throw Poisoned{};
         }
@@ -8609,7 +8603,7 @@ class Phases {
             return found;
         }
         if (!names_struct(unit, owner, structure)) {
-            throw Poisoned{}; // check_implementations reports the alias
+            throw Poisoned{}; // check_statements reports the alias
         }
         if (!structure.interface_methods) {
             structure.interface_methods =
@@ -8795,9 +8789,9 @@ class Phases {
         return same;
     }
     // IS1 A3 (spec 11, D700): a statement `T impl I<..>;` is checked like an impl: it becomes
-    // one Implementation (statement = true) and the module's `fn T.m` / `fn q::Sq.m` /
+    // one StatementRecord (statement = true) and the module's `fn T.m` / `fn q::Sq.m` /
     // `type T.Name` naming T join the statement whose interface declares that name (the first
-    // statement for T when none does; check_implementations then reports E0413). The decl
+    // statement for T when none does; check_statements then reports E0413). The decl
     // keeps its implementation index, so a recheck does not add it again.
     const Interface* written_interface(Unit& unit, const Type& written) {
         const std::string path = written.name;
@@ -8850,8 +8844,8 @@ class Phases {
                 continue;
             }
             const std::string target = decl.target.name.str();
-            if (decl.implementation) {
-                made.emplace_back(target, *decl.implementation);
+            if (decl.statement_record) {
+                made.emplace_back(target, *decl.statement_record);
                 continue;
             }
             each(source, decl, [&] {
@@ -8889,17 +8883,16 @@ class Phases {
                                 "type is not implemented; name a primitive, struct or enum",
                                 decl.target_span);
                 }
-                Implementation impl;
+                StatementRecord impl;
                 impl.interface_type = decl.interface_type;
                 impl.target = decl.target;
                 impl.span = decl.span;
                 impl.interface_span = decl.interface_span;
                 impl.target_span = decl.target_span;
                 impl.target_conditions = decl.target_conditions;
-                impl.statement = true;
-                decl.implementation = module.implementations.size();
-                module.implementations.push_back(std::move(impl));
-                made.emplace_back(target, *decl.implementation);
+                decl.statement_record = module.statement_records.size();
+                module.statement_records.push_back(std::move(impl));
+                made.emplace_back(target, *decl.statement_record);
             });
             if (decl.poisoned) {
                 failed.insert(target);
@@ -8921,7 +8914,7 @@ class Phases {
                 }
                 first = first ? first : index;
                 const auto* interface =
-                    written_interface(unit, module.implementations[index].interface_type);
+                    written_interface(unit, module.statement_records[index].interface_type);
                 if (interface &&
                     (type ? std::ranges::any_of(interface->types,
                                                 [&](const auto& a) { return a.name == name; })
@@ -8945,7 +8938,7 @@ class Phases {
         // (written spelling, like D720); none -> left to the declare pass's E0413.
         std::set<std::pair<size_t, std::string>> claimed; // (statement, method)
         for (auto& f : module.functions) {
-            if (f.implementation || !f.conformance_qualifier) {
+            if (f.conformance_statement || !f.conformance_qualifier) {
                 continue;
             }
             const auto dot = f.name.rfind('.');
@@ -8957,17 +8950,17 @@ class Phases {
             const auto* wanted = written_interface(unit, *f.conformance_qualifier);
             const auto text = qualifier_text(*f.conformance_qualifier);
             for (const auto& [spelled, index] : made) {
-                const auto& written = module.implementations[index].interface_type;
+                const auto& written = module.statement_records[index].interface_type;
                 if (spelled == target && wanted && written_interface(unit, written) == wanted &&
                     qualifier_text(written) == text) {
-                    f.implementation = index;
+                    f.conformance_statement = index;
                     claimed.emplace(index, f.name.substr(dot + 1));
                     break;
                 }
             }
         }
         for (auto& f : module.functions) {
-            if (f.implementation || f.conformance_qualifier) {
+            if (f.conformance_statement || f.conformance_qualifier) {
                 continue;
             }
             const auto dot = f.name.rfind('.');
@@ -8995,7 +8988,7 @@ class Phases {
                 continue;
             }
             if (!owners.empty()) {
-                f.implementation = owners.front();
+                f.conformance_statement = owners.front();
                 f.also_implements.assign(owners.begin() + 1, owners.end());
             }
         }
@@ -9012,7 +9005,7 @@ class Phases {
             if (d.interface) {
                 for (const auto& [spelled, made_index] : made) {
                     if (spelled == target &&
-                        module.implementations[made_index].interface_type.name ==
+                        module.statement_records[made_index].interface_type.name ==
                             d.interface->name) {
                         index = made_index;
                     }
@@ -9022,17 +9015,17 @@ class Phases {
             }
             if (index) {
                 d.statement = true;
-                module.implementations[*index].types.push_back(
+                module.statement_records[*index].types.push_back(
                     AssociatedType{d.name, d.type, d.span});
             }
         }
     }
-    void check_implementations(Unit& unit) {
+    void check_statements(Unit& unit) {
         auto& module = unit.module;
         auto& source = *unit.source;
         declared.clear();
-        for (size_t index = 0; index < module.implementations.size(); ++index) {
-            auto& impl = module.implementations[index];
+        for (size_t index = 0; index < module.statement_records.size(); ++index) {
+            auto& impl = module.statement_records[index];
             each(source, impl, [&] {
                 const std::string path = impl.interface_type.name;
                 auto resolved = resolve_interface(unit, impl.interface_type, impl.interface_span);
@@ -9044,11 +9037,8 @@ class Phases {
                 auto& instance_arguments = resolved.instance_arguments;
                 const bool local_argument = resolved.local_argument;
                 const auto& target = *impl.resolved_target;
-                // A statement reads in its own spelling (`u32 impl Hash`, D715); the legacy
-                // block keeps `impl I for T` until A5 removes it.
-                const std::string what = impl.statement
-                                             ? display_type(target) + " impl " + path
-                                             : "impl " + path + " for " + display_type(target);
+                // A statement reads in its own spelling (`u32 impl Hash`, D715).
+                const std::string what = display_type(target) + " impl " + path;
                 auto structure = program.structures->find(target.name);
                 auto enumeration = program.enumerations->find(target.name);
                 const bool primitive = structure == program.structures->end() &&
@@ -9076,7 +9066,7 @@ class Phases {
                 // I's arguments (`f32 impl Mul<Vec3>;` lives in Vec3's module).
                 if (foreign && home != &module && !local_argument) {
                     source.fail("E0415",
-                                (impl.statement ? "conformance " : "") + what +
+                                "conformance " + what +
                                     " must be in the module defining one of its parts: "
                                     "the interface (" +
                                     home->name + ")" +
@@ -9155,7 +9145,7 @@ class Phases {
                     }
                 }
                 for (const auto& r : interface->types) {
-                    if (!c.types.contains(r.name) && !impl.unnamed_failure) {
+                    if (!c.types.contains(r.name)) {
                         source.fail("E0412", what + " is missing associated type '" + r.name + "'",
                                     impl.span);
                     }
@@ -9169,7 +9159,7 @@ class Phases {
                 const bool exposed = interface->public_symbol && type_public;
                 std::set<std::string> implemented;
                 for (auto& f : module.functions) {
-                    if (f.implementation != index &&
+                    if (f.conformance_statement != index &&
                         std::ranges::find(f.also_implements, index) == f.also_implements.end()) {
                         continue;
                     }
@@ -9209,13 +9199,11 @@ class Phases {
                     }
                     // IS1 A6 slice 3: bound dispatch reaches a statement's method by key
                     // (a qualified member has no `T.m` link name).
-                    if (impl.statement) {
-                        program.conformance_methods[{interface, key, arguments_text, method}] = {
-                            &f, &module};
-                    }
+                    program.conformance_methods[{interface, key, arguments_text, method}] = {
+                        &f, &module};
                 }
                 for (const auto& r : interface->requirements) {
-                    if (!implemented.contains(r.name) && !impl.unnamed_failure) {
+                    if (!implemented.contains(r.name)) {
                         source.fail("E0412", what + " is missing method '" + r.name + "'",
                                     impl.span);
                     }
@@ -9241,7 +9229,7 @@ class Phases {
         std::map<std::string, std::map<std::string, Function*>> methods;
         for (auto& f : module.functions) {
             const auto dot = f.name.find('.');
-            if (!f.implementation && !f.receiver_path && dot != std::string::npos) {
+            if (!f.conformance_statement && !f.receiver_path && dot != std::string::npos) {
                 methods[f.name.substr(0, dot)].emplace(f.name.substr(dot + 1), &f);
             }
         }
@@ -9250,7 +9238,7 @@ class Phases {
             qualified;
         std::set<const Function*> qualified_used;
         for (auto& f : module.functions) {
-            if (!f.conformance_qualifier || f.poisoned || f.implementation ||
+            if (!f.conformance_qualifier || f.poisoned || f.conformance_statement ||
                 f.receiver_path->name.str().find('.') != std::string::npos) {
                 continue;
             }
@@ -9343,7 +9331,7 @@ class Phases {
         std::set<std::pair<std::string, std::string>> failed_definitions;
         for (auto& d : module.associated_definitions) {
             if (d.statement) {
-                continue; // a statement's (check_implementations)
+                continue; // a statement's (check_statements)
             }
             each(source, d, [&] {
                 std::optional<ResolvedInterface> qualifier;
@@ -10220,15 +10208,6 @@ std::string interface_text(const Module& module) {
         }
         out << "}\n";
     }
-    for (const auto& impl : module.implementations) {
-        out << "impl " << impl.interface_type.name << " for " << impl.target.name;
-        // D475: a generic instance elsewhere maps `T.Name` through these, so a changed
-        // associated type must change the key (an impl without types keeps its text).
-        for (const auto& a : impl.types) {
-            out << " type " << a.name << '=' << (a.resolved ? a.resolved->name.str() : "?") << ';';
-        }
-        out << '\n';
-    }
     // IS1 A2: list conformances WITH interface args (`Into<A>` vs `Into<B>` differ) and the
     // module-scope associated types they map through (D475).
     const auto spell = [](const auto& self, std::ostringstream& to, const Type& t) -> void {
@@ -10253,7 +10232,19 @@ std::string interface_text(const Module& module) {
         written(out, c.interface_type);
         out << " for ";
         written(out, c.target);
-        out << (c.statement ? " stmt\n" : "\n");
+        if (c.statement) {
+            out << " stmt";
+            // D475: a generic instance elsewhere maps `T.Name` through a statement's resolved
+            // associated types, so a changed one must change the key (IS1 A5: was the
+            // legacy `impl` line).
+            if (c.statement_record && *c.statement_record < module.statement_records.size()) {
+                for (const auto& a : module.statement_records[*c.statement_record].types) {
+                    out << " type " << a.name << '=' << (a.resolved ? a.resolved->name.str() : "?")
+                        << ';';
+                }
+            }
+        }
+        out << '\n';
     }
     for (const auto& d : module.associated_definitions) {
         out << "assoc " << d.owner.name << '.';
@@ -10325,7 +10316,7 @@ const std::string& deep_interface_hash(const Program& program, size_t unit) {
         }
         const auto text = interface_text(program.units[at]->module);
         Hasher hasher;
-        hasher.update("crux-deep-5\n").update(std::to_string(text.size()) + '\n').update(text);
+        hasher.update("crux-deep-6\n").update(std::to_string(text.size()) + '\n').update(text);
         for (auto import : imports) {
             if (memo[import].empty()) {
                 // Unreachable: every import was pushed above this unit, so it is hashed first.

@@ -72,7 +72,6 @@ std::vector<size_t> module_ends(const crux::Module& module) {
     annotation_ends(module.globals);
     annotation_ends(module.aliases);
     annotation_ends(module.interfaces);
-    annotation_ends(module.implementations);
     // IS1 C2: conformance statements + `type T.Name` items (list items repeat their struct's).
     for (const auto& conformance : module.conformances) {
         if (conformance.statement) {

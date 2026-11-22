@@ -856,8 +856,8 @@ const Interface* associated_interface(const Program& program, const Unit& unit,
     }
     return nullptr;
 }
-// The `fn T.m` methods meeting requirement `requirement` of `owner` in every unit: legacy
-// `impl I for X` and statement (`u32 impl I;`, D715) methods through Function::implementation,
+// The `fn T.m` methods meeting requirement `requirement` of `owner` in every unit: statement
+// (`u32 impl I;`, D715) methods through Function::conformance_statement,
 // list conformances (`struct S impl I`) through Program::conformance_methods (IS1 C3).
 std::vector<Location> requirement_methods(const Program& program, const Interface& owner,
                                           const Function& requirement) {
@@ -876,13 +876,12 @@ std::vector<Location> requirement_methods(const Program& program, const Interfac
     const auto suffix = "." + requirement.name;
     for (const auto& unit : program.units) {
         for (const auto& function : unit->module.functions) {
-            if (!function.implementation || !function.name.ends_with(suffix) ||
-                *function.implementation >= unit->module.implementations.size()) {
+            if (!function.conformance_statement || !function.name.ends_with(suffix) ||
+                *function.conformance_statement >= unit->module.statement_records.size()) {
                 continue;
             }
-            const auto& implementation = unit->module.implementations[*function.implementation];
-            if (interface_named(program, *unit, implementation.interface_type.name).first ==
-                &owner) {
+            const auto& record = unit->module.statement_records[*function.conformance_statement];
+            if (interface_named(program, *unit, record.interface_type.name).first == &owner) {
                 add(*unit, function);
             }
         }
@@ -903,14 +902,15 @@ std::vector<Location> requirement_methods(const Program& program, const Interfac
     return out;
 }
 // IS1 C3: the requirement(s) `function` meets, as `Drawable.draw` texts: a list conformance's
-// method (Program::conformance_methods) or a statement / legacy impl method.
+// method (Program::conformance_methods) or a statement method.
 std::vector<std::string> satisfied_requirements(const Program& program, const Unit& unit,
                                                 const Function& function) {
     std::vector<std::string> out;
-    if (function.implementation && *function.implementation < unit.module.implementations.size()) {
-        const auto& implementation = unit.module.implementations[*function.implementation];
+    if (function.conformance_statement &&
+        *function.conformance_statement < unit.module.statement_records.size()) {
+        const auto& record = unit.module.statement_records[*function.conformance_statement];
         if (const auto* interface =
-                interface_named(program, unit, implementation.interface_type.name).first) {
+                interface_named(program, unit, record.interface_type.name).first) {
             out.push_back(interface->name + "." +
                           function.name.substr(function.name.rfind('.') + 1));
         }
@@ -1066,16 +1066,15 @@ std::string projection_hover(const Program& program, const Unit& declaring,
                        "`.";
     std::string instances;
     for (const auto& unit : program.units) {
-        for (const auto& implementation : unit->module.implementations) {
+        for (const auto& record : unit->module.statement_records) {
             // Same interface, not just the same last name (c-static-assert-ed review nit).
-            if (interface_named(program, *unit, implementation.interface_type.name).first !=
-                bound) {
+            if (interface_named(program, *unit, record.interface_type.name).first != bound) {
                 continue;
             }
-            for (const auto& type : implementation.types) {
+            for (const auto& type : record.types) {
                 const auto& resolved = type.resolved ? type.resolved : type.type;
                 if (type.name == name && resolved) {
-                    instances += "\n- `" + display_type(implementation.target) + "`: `" +
+                    instances += "\n- `" + display_type(record.target) + "`: `" +
                                  display_type(*resolved) + "`";
                 }
             }

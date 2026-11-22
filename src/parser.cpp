@@ -394,10 +394,6 @@ class Parser {
     Source& s;
     const std::vector<Token>& ts;
     SyntaxLayout* layout;
-    // While an impl method body parses: the impl's target and associated types, so `Self` /
-    // `Self.Name` in the body name them (R4c c2 slice 2). Null elsewhere.
-    const Type* self_target = nullptr;
-    const std::vector<AssociatedType>* self_types = nullptr;
     void mark(const Token& token, SyntaxLayout::Role role) {
         if (layout) {
             layout->mark(token.span.start, role);
@@ -1035,10 +1031,6 @@ class Parser {
         if (at("<")) {
             result.args = type_arguments();
         }
-        if (self_target && !result.args && (name == "Self" || name.starts_with("Self."))) {
-            // R4c c2 slice 2: `Self` / `Self.Name` in an impl method body.
-            return replace_self(result, *self_target, *self_types);
-        }
         return result;
     }
     Type type() {
@@ -1466,13 +1458,6 @@ class Parser {
             } else if (t.kind == Token::Word) {
                 validate_identifier(t);
                 left->kind = Expr::Name;
-                if (self_target && t.text == "Self" && !at("::")) {
-                    // R4c c2 slice 2: `Self { .. }` / `Self.f()` in an impl method body.
-                    left->text = self_target->name;
-                    left->self_spelled = true;
-                    left->module_segments = static_cast<decltype(left->module_segments)>(
-                        std::count(left->text.begin(), left->text.end(), '.'));
-                }
                 while (eat("::")) {
                     left->text += '.' + identifier().text;
                     ++left->module_segments;
@@ -2264,35 +2249,6 @@ class Parser {
         need(".");
         tail.name = member_name();
         return tail;
-    }
-    // R4c c2: `Self` -> the impl target, `Self.Name` -> the impl's associated type, in impl
-    // method signatures (spec 11). Unresolved trees: plain copies, never interned.
-    static Type replace_self(const Type& t, const Type& target,
-                             const std::vector<AssociatedType>& types) {
-        if (t.form == Type::Named) {
-            if (t.name == "Self") {
-                Type spelled = target;
-                spelled.self_spelled = true;
-                return spelled;
-            }
-            const std::string& name = t.name;
-            if (name.starts_with("Self.")) {
-                for (const auto& a : types) {
-                    if (name.substr(5) == a.name && a.type) {
-                        return *a.type;
-                    }
-                }
-            }
-            return t;
-        }
-        Type copy = t;
-        if (t.element) {
-            copy.element = std::make_shared<const Type>(replace_self(*t.element, target, types));
-        }
-        if (t.error) {
-            copy.error = std::make_shared<const Type>(replace_self(*t.error, target, types));
-        }
-        return copy;
     }
     void expect(Pending::Kind kind, const std::string& name) {
         pending.kind = kind;
