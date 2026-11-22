@@ -194,6 +194,11 @@ E0111, private methods via D569).
 - D718 (A4 default): manual E0416 example = two interfaces requiring `area` with different signatures on one
   list (an inherent method is the implementation now, so the old "name taken" example accepts); E0418 example =
   `struct Square impl Shape, Shape`; E0415 = third-module statement. Heading "Interface and conformance errors".
+- D719 (A6 default): a qualified member keeps `T.m` as its Function name (Self / method type) and declares, keys
+  (checker `functions`) and links as `T.I<A>.m` (written spelling). `v.m()` with exactly one qualified candidate and
+  no plain `fn T.m` calls it; two -> E0416 listing each `T.I<A>.m(..)`. Bad qualifier: not an interface -> E0003,
+  interface with no listed conformance (or other args) -> E0413. Alt: refuse `v.m()` whenever any member is qualified.
+  D719 ends the D700-D719 block; next lane A id D720 (continues past the block).
 
 ## Implementation notes
 
@@ -316,3 +321,23 @@ E0111, private methods via D569).
   test asserts the wording (fails on the A3 binary).
 - Not done (time box): debt rows 847 (generic instance statement), 850 (cross-module E0418), 851 (compound
   generic assoc); examples / std / tools .cx had no legacy blocks; lane C test files listed in debt.
+
+### A6 (branch `is1-a6-qualified`, slice 1)
+- First commit: is1-a4 review shoulds + nit. desugar_statements `owners_of` hands one `fn T.m` to every statement
+  of T whose interface requires the name (`Function::also_implements`; check_implementations matches either);
+  `written_interface` already resolves through `exact_module` like resolve_interface (import aliases; no interface
+  aliases / re-exports exist). signature_matches compares the method's own type parameter count (past
+  owner_generics) -> generic `fn S.get<T>` vs non-generic requirement = E0413. Statement `Pad impl Plain;` -> E0832
+  before D702. Tests `test_interface_is1_a4_review_fixes` (bool + two statements native O0 + O2), each failed on old.
+- Qualified members (D719): `qualified_member_name(f)` = `T.I<A>.m` from the written qualifier; declare pass lifts
+  the D711 E0901 gate for local receivers (statement targets stay E0901), `functions` map + link name use it, so
+  `Mul<f32>` / `Mul<Vec3>` members coexist. check_conformances: qualified index (owner, Interface*, resolved args
+  text, method) taken before `fn T.m`; unused qualified -> E0413; non-interface qualifier -> E0003; a qualified
+  member with the wrong signature -> E0413 (no E0416 cross-conformance message). find_method: one qualified
+  candidate answers `v.m()`, two -> E0416 "call Vec3.Mul<f32>.mul(..) or Vec3.Mul<Vec3>.mul(..)".
+- LSP: no interface_text format change (qualifier lives in link names / conformance_methods keys) -> prefix kept.
+- Tests: `test_interface_is1_qualified_members` (two-instance accept, single qualified native O0 + O2, ambiguous
+  E0416, bad qualifier E0003 / E0413, wrong signature E0413); `forms_parse` line 8 E0901 -> E0003 (gate lifted);
+  CRUX_INTERNAL_RECHECK_INSTANCES=1 is1 pass. Accepts fail on the A5-era binary by construction (gate refused all).
+- Not done (time box, debt rows): qualified call syntax, bound dispatch via conformance_methods, operator dispatch
+  (no operator overloading in the compiler yet), statement-target qualifiers, lsp-incremental qualified recheck.
