@@ -1076,6 +1076,8 @@ struct Module {
     std::vector<GlobalDeclaration> globals;
     std::vector<Interface> interfaces;
     std::vector<Implementation> implementations;
+    // H2.3a: module-level `static_assert(cond, "msg");` items, each a Call the checker folds.
+    std::vector<E> static_asserts;
     // Name -> position in `constants` / `aliases`, filled by the checker's declare pass so
     // lookups stay logarithmic on large (untrusted) modules. Boxed: Module moves stay noexcept.
     std::unique_ptr<std::map<std::string, size_t>> constant_index, alias_index;

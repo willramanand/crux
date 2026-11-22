@@ -350,6 +350,14 @@ defined neighbour.
      `unsafe` and D660 / D662 give the scoped forms (`&*p`, anchored views); Rust's unbounded
      `ptr.read()` lifetime is not offered. Writes of a borrow stay allowed (the loan cannot come
      back out by `read`). `ref struct` pointees join when `ref struct` lands.
+666. D666 (H2.3a slice 1) `memory::size_of<T>()` / `align_of<T>()` = the alloc size / ABI
+     alignment of the IR shape lowering gives `T` (IrTypes, one layout family on all 6 targets,
+     pinned by clang twins). Folded in the checker when `T` is concrete (static_assert, `==`
+     folding); a generic `T` answers per instance in lowering, so it is not a constant inside the
+     generic body (static_assert there = E0835). Enum layout = {i32 tag, one record per variant}
+     (not a union) as lowered today. `const` items / array lengths keep E0901 / E0501 until slice 2
+     (constants check before struct fields resolve). Expression type args accept postfix `*` and
+     `const` (`size_of<const u8*>()`).
 
 ## Implementation notes
 ### H2.1a (branch `h2-1a-ptr`, D588-D592)
@@ -507,3 +515,25 @@ defined neighbour.
   `sanitize-address`: A15 + A17 (D664). Manual ch. 4: run fence `structs::raw_aggregate`.
 - Left (debt): A17 block-scope form (no lifetime markers), volatile aggregate per-field
   sequences, `import std::memory::forget;` item import (E0110).
+
+### H2.3a slice 1 (branch `h2-3a-layout`, D665-D666)
+- First commit (H2.2b s2 review SHOULD, soundness): `p.read*` of a pointee holding a borrow =
+  E0102 in checker `pointer_method` + per instance in `codegen/instances.cpp` clone (D665);
+  `stores_borrow` moved to `crux.hpp`. Test `test_raw_memory_read_borrow_pointee` (refused:
+  `&u32`, `&mut S`, Slice, `(&u32)?`, StringView, `rd<&u32>` / `rd<SliceMut>` at build;
+  accepted: plain struct, `G<u32*>`, `u32*`, array, `rd<G<S>>`, borrow write), fails on old.
+- Checker `layout_type` mirrors `lowering/types.cpp` (`ir_type` + `define_named`) into IrTypes
+  literals; `layout_query` rewrites the call to Expr::PointerMethod `size_of` / `align_of`
+  (cast_type = T, constant when laid out); `hint()` types it usize. `static_assertion`: E0102
+  shape, E0835 false / not constant, then the call becomes the constant `true`. Module items
+  (`Module::static_asserts`, parsed in the item loop) check after the bodies.
+- Lowering `pointer_method`: unfolded (generic) queries = `alloc_size` / `alignment` of
+  `ir(cast_type)` per instance.
+- Parser `scan_type_arguments`: postfix `*` (next token `>`, `,`, `*`, `?`, `[`, `)`) and
+  `const` after `<` / `,` / `(`.
+- Tests: `test_layout_queries_vs_clang` (13 twins x 6 triples, module + block asserts, generic
+  `sz<T>` / `al<T>` run O0 + O2), `test_static_assert` (E0835 x4 with message, E0102 x3).
+  Manual ch. 4: run fence `structs::layout`, E0835 fence `structs::layout_wrong`.
+- Left (slice 2): `offset_of<T>(.field.path)` + E0834, layout queries in `const` items and
+  array lengths (pass order), Linux run of the twins, LSP / fmt-cx / tree-sitter for
+  `static_assert` items.

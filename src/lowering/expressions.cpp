@@ -708,6 +708,13 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         consume(value);
         return {};
     }
+    // H2.3a: a layout query the checker could not fold (`T` a generic parameter, substituted
+    // per instance into cast_type).
+    if (op == "size_of" || op == "align_of") {
+        const auto laid = ir(e.cast_type);
+        return fn.integer(ir(e.type), std::to_string(op == "size_of" ? types.alloc_size(laid)
+                                                                     : types.alignment(laid)));
+    }
     // H2.2c (D573): a view's data pointer, and a view built from (pointer, length); the
     // anchor (D574) is evaluated for its effects only.
     if (op == "as_ptr" || op == "as_mut_ptr") {

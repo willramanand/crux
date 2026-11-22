@@ -1,5 +1,6 @@
 #include "crux.hpp"
 #include "hash.hpp"
+#include "lowering/builder.hpp"
 #include "stack.hpp"
 
 #include <cctype>
@@ -3766,6 +3767,156 @@ class Checker {
         }
         return false;
     }
+    // H2.3a (D666): the IR shape lowering gives `t` (lowering/types.cpp ir_type + define_named,
+    // named structs / enums expanded to their literal bodies), so IrTypes answers LLVM's alloc
+    // size and ABI alignment (one datalayout family, tests/layout_probe.cpp). Empty when the
+    // type is not laid out yet: a generic parameter (lowering answers per instance), void, an
+    // unsized array or an unknown name.
+    lowering::IrTypes layout_types;
+    std::optional<lowering::IrType> layout_type(const Type& t, std::set<std::string>& open) {
+        auto& types = layout_types;
+        auto part = [&](const Type& inner) { return layout_type(inner, open); };
+        if (t.form == Type::Result) {
+            std::vector<lowering::IrType> ok;
+            if (t.element->name != "void") {
+                auto value = part(*t.element);
+                if (!value) {
+                    return std::nullopt;
+                }
+                ok.push_back(*value);
+            }
+            auto error = part(*t.error);
+            if (!error) {
+                return std::nullopt;
+            }
+            return types.literal(
+                {types.i32(), types.literal(ok, false), types.literal({*error}, false)}, true);
+        }
+        if (t.slice() || t.string_view()) {
+            return types.literal({types.ptr(), types.i64()}, true);
+        }
+        if (t.reference() || t.form == Type::Owner || t.pointer()) {
+            return types.ptr();
+        }
+        if (t.form == Type::Array || t.form == Type::Optional) {
+            if (t.form == Type::Array && t.length == Type::unsized) {
+                return std::nullopt;
+            }
+            auto element = part(*t.element);
+            if (!element) {
+                return std::nullopt;
+            }
+            return t.form == Type::Array ? types.array(t.length, *element)
+                                         : types.literal({types.i1(), *element}, true);
+        }
+        if (t.form != Type::Named || t.name == "void") {
+            return std::nullopt;
+        }
+        if (t.name == "f32") {
+            return types.f32();
+        }
+        if (t.name == "f64") {
+            return types.f64();
+        }
+        if (const int bits = t.bits()) {
+            return types.integer(static_cast<unsigned>(bits));
+        }
+        const std::string name = t.name.str();
+        if (!open.insert(name).second) {
+            return std::nullopt; // a by-value cycle is refused where the type is declared
+        }
+        std::optional<lowering::IrType> laid;
+        std::vector<lowering::IrType> fields;
+        auto fields_of = [&](const auto& list) {
+            for (const auto& field : list) {
+                auto value = part(field.type);
+                if (!value) {
+                    return false;
+                }
+                fields.push_back(*value);
+            }
+            return true;
+        };
+        if (auto enumeration = program.enumerations->find(t.name);
+            enumeration != program.enumerations->end()) {
+            fields.push_back(types.i32());
+            bool complete = true;
+            for (const auto& variant : enumeration->second->variants) {
+                const size_t at = fields.size();
+                if (!fields_of(variant.fields)) {
+                    complete = false;
+                    break;
+                }
+                std::vector<lowering::IrType> payload(fields.begin() + static_cast<ptrdiff_t>(at),
+                                                      fields.end());
+                fields.resize(at);
+                fields.push_back(types.literal(payload, false));
+            }
+            if (complete) {
+                laid = types.literal(fields, true);
+            }
+        } else if (auto structure = program.structures->find(t.name);
+                   structure != program.structures->end()) {
+            if (fields_of(structure->second->fields)) {
+                laid = types.literal(fields, false);
+            }
+        }
+        open.erase(name);
+        return laid;
+    }
+    // `memory::size_of<T>()` / `memory::align_of<T>()` (spec section 13 Static assertions and
+    // layout queries): a usize constant when `T` is laid out here, else (a generic `T`) the
+    // PointerMethod lowering answers per instance (cast_type = T). No unsafe needed.
+    void layout_query(E& e, const std::string& name) {
+        const std::string spelled = "memory::" + name;
+        if (!e->args.empty()) {
+            s.fail("E0102", spelled + "<T>() takes no arguments", e->span);
+        }
+        if (!e->type_args || e->type_args->size() != 1 || (*e->type_args)[0].value) {
+            s.fail("E0102", spelled + " takes one type argument: " + spelled + "<T>()", e->span);
+        }
+        const Type t = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
+        if (t == Type{"void"} || (t.form == Type::Array && t.length == Type::unsized)) {
+            s.fail("E0102", spelled + " needs a sized type; `" + display_type(t) + "` has no size",
+                   e->span);
+        }
+        e->kind = Expr::PointerMethod;
+        e->text = name;
+        e->type = Type{"usize"};
+        e->cast_type = t;
+        e->type_args.reset();
+        e->is_place = false;
+        std::set<std::string> open;
+        if (auto laid = layout_type(t, open)) {
+            e->constant = Wide(name == "size_of" ? layout_types.alloc_size(*laid)
+                                                 : layout_types.alignment(*laid));
+        }
+    }
+    // `static_assert(condition, "message");` (spec section 13): a section 5 constant bool;
+    // false or not constant = E0835 with the message. A block statement becomes the constant
+    // `true` (no code); a module item is checked after the bodies' signatures resolve.
+    void static_assertion(E& e) {
+        if (e->args.size() != 2 || e->args[1]->literal != Expr::Literal::Text ||
+            e->args[1]->kind != Expr::Integer) {
+            s.fail("E0102", "static_assert takes a condition and a string literal message",
+                   e->span);
+        }
+        expression(e->args[0], Type{"bool"});
+        const std::string& message = e->args[1]->text;
+        if (!e->args[0]->constant) {
+            s.fail("E0835", "static_assert condition is not a constant: " + message,
+                   e->args[0]->span);
+        }
+        if (*e->args[0]->constant == 0) {
+            s.fail("E0835", "static_assert failed: " + message, e->args[0]->span);
+        }
+        e->kind = Expr::Boolean;
+        e->text = "true";
+        e->args.clear();
+        e->type = Type{"bool"};
+        e->constant = Wide(1);
+        e->is_place = false;
+    }
     // H2.2a slice 2 + H2.2b: the compiler-provided `std::memory` functions (raw-memory.md
     // Unsafe operations rows 5 / 6, Provenance lowering). Rewritten to Expr::PointerMethod
     // (text = the function name, args as written); false for any other call.
@@ -3777,9 +3928,14 @@ class Checker {
         if (!selected || selected->first->name != "std.memory") {
             return std::nullopt;
         }
-        static const std::set<std::string, std::less<>> names{
-            "with_exposed_provenance", "without_provenance", "copy",
-            "copy_nonoverlapping",     "set_bytes",          "forget"};
+        static const std::set<std::string, std::less<>> names{"with_exposed_provenance",
+                                                              "without_provenance",
+                                                              "copy",
+                                                              "copy_nonoverlapping",
+                                                              "set_bytes",
+                                                              "forget",
+                                                              "size_of",
+                                                              "align_of"};
         if (!names.contains(selected->second)) {
             return std::nullopt;
         }
@@ -3791,6 +3947,10 @@ class Checker {
             return false;
         }
         const std::string& name = *found;
+        if (name == "size_of" || name == "align_of") {
+            layout_query(e, name);
+            return true;
+        }
         const bool maker = name == "with_exposed_provenance" || name == "without_provenance";
         const std::string spelled = "memory::" + name;
         if (name != "forget" && unsafe_depth == 0) {
@@ -4004,6 +4164,13 @@ class Checker {
         }
         if (e->kind == Expr::Call && e->text == "char.from_u32" && !local_root(e->text)) {
             return Type::compose(Type::Optional, Type{"char"});
+        }
+        if (e->kind == Expr::Call) {
+            // H2.3a: layout queries are usize, so `size_of<S>() == 24` types the literal.
+            if (const auto query = memory_intrinsic_name(e->text);
+                query && (*query == "size_of" || *query == "align_of")) {
+                return Type{"usize"};
+            }
         }
         if (retype_primitive(*e)) {
             return canonical_type(Type::string_view_name);
@@ -4716,6 +4883,11 @@ class Checker {
                 break;
             }
             if (e->kind == Expr::Call && memory_intrinsic(e)) {
+                break;
+            }
+            if (e->kind == Expr::Call && e->text == "static_assert" && !local_root(e->text) &&
+                !functions.contains(e->text)) {
+                static_assertion(e);
                 break;
             }
             if (raw_view_call(*e)) {
@@ -5735,6 +5907,12 @@ class Checker {
             }
             const Unwind restore(*this);
             recover(s, [&] { body(f); });
+        }
+        if (!focused) {
+            for (auto& assertion : module.static_asserts) {
+                const Unwind restore(*this);
+                recover(s, [&] { static_assertion(assertion); });
+            }
         }
     }
     void body(Function& f) {

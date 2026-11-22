@@ -896,8 +896,18 @@ class Parser {
                 if ((before != "<" && before != ",") || ts[i + 1].kind != Token::Number) {
                     fail_all();
                 }
+            } else if (x == "*") {
+                // H2.3a: a postfix pointer (`size_of<u8*>()`, `T*?`), never `b * c`: the next
+                // token must end or continue a type, not start an operand.
+                const auto& next = ts[i + 1].text;
+                if (!(next == ">" || next == ">>" || next == "," || next == "*" || next == "?" ||
+                      next == "[" || next == ")")) {
+                    fail_all();
+                }
             } else if (t.kind == Token::Word) {
-                if (reserved_word(x) && x != "mut" && x != "own") {
+                const bool pointee =
+                    x == "const" && (before == "<" || before == "," || before == "(");
+                if (reserved_word(x) && x != "mut" && x != "own" && !pointee) {
                     fail_all();
                 }
             } else if (t.kind != Token::Number && t.kind != Token::Char && x != "::" && x != "," &&
@@ -1727,6 +1737,17 @@ class Parser {
                     continue;
                 }
                 declarations_started = true;
+                if (at("static_assert")) {
+                    // H2.3a (spec section 13): parsed as the call the block statement form is.
+                    auto assertion = expr();
+                    need(";");
+                    if (assertion->kind != Expr::Call) {
+                        s.fail("E0003", "expected static_assert(condition, \"message\");",
+                               assertion->span);
+                    }
+                    m.static_asserts.push_back(std::move(assertion));
+                    continue;
+                }
                 Function f;
                 f.span = peek().span;
                 f.span.start = declaration_start;

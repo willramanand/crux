@@ -6337,6 +6337,109 @@ fn main():i32{
             with self.subTest(body=body):
                 self.accept(prelude + body + " fn main(){}")
 
+    # H2.3a layout twins: (Crux type, C twin). Enums lower to {i32 tag, one record per variant}
+    # (not a union), optionals to {i1, T}, views to {ptr, i64}; no empty C structs (MSVC C
+    # sizes them 4).
+    LAYOUT_TWINS = [
+        ("S", "struct S"),
+        ("N", "struct N"),
+        ("P<u16>", "struct P16"),
+        ("P<f64>", "struct Pf"),
+        ("P<u128>", "struct Pw"),
+        ("u8*", "unsigned char*"),
+        ("S[2]", "struct S[2]"),
+        ("u32?", "struct O32"),
+        ("E", "struct E"),
+        ("Slice<u8>", "struct V"),
+        ("bool", "_Bool"),
+        ("char", "unsigned"),
+        ("i16", "short"),
+    ]
+    LAYOUT_C = ("struct S{unsigned char a;unsigned long long b;unsigned short c;};"
+                "struct N{unsigned char x;struct S s;unsigned y[3];};"
+                "struct P16{unsigned char x;unsigned short v;};"
+                "struct Pf{unsigned char x;double v;};"
+                "struct Pw{unsigned char x;unsigned __int128 v;};"
+                "struct O32{_Bool p;unsigned v;};"
+                "struct E{int tag;struct{unsigned char a;}one;struct{unsigned b;unsigned char c;}two;};"
+                "struct V{void*p;long long n;};")
+    LAYOUT_CRUX = ("module main; import std::memory; struct S{a:u8;b:u64;c:u16;}"
+                   "struct N{x:u8;s:S;y:u32[3];} struct P<T>{x:u8;v:T;}"
+                   "enum E{one{a:u8},two{b:u32,c:u8}}"
+                   "fn sz<T>():usize{return memory::size_of<T>();}"
+                   "fn al<T>():usize{return memory::align_of<T>();}")
+
+    def test_layout_queries_vs_clang(self):
+        # H2.3a (D666): memory::size_of / align_of fold to the sizes lowering gives each type,
+        # pinned to clang's sizeof / _Alignof of a C twin under every target triple (6 layout
+        # profiles), as module and block static_asserts; the generic sz<T>() / al<T>() path
+        # (folded per instance in lowering) returns the same at run time, O0 + O2. Old
+        # compilers: E0100 / E0110 (no memory::size_of).
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import benchmark_compile
+        clang = benchmark_compile.cache_values(COMPILER.parent).get("CRUX_CLANG")
+        if not clang:
+            self.skipTest("compiler build has no CMakeCache.txt naming CRUX_CLANG")
+        probe = COMPILER.parent / ("crux-layout-probe.exe" if os.name == "nt"
+                                   else "crux-layout-probe")
+        targets = re.findall(r"^target (\S+) ", subprocess.run(
+            [str(probe)], capture_output=True, text=True, check=True).stdout, re.M)
+        self.assertEqual(len(targets), 6, targets)
+        folder = RUN / "layout_twins"
+        folder.mkdir(exist_ok=True)
+        c_source = folder / "twins.c"
+        c_source.write_text(self.LAYOUT_C + "".join(
+            f"unsigned long long s{i}=sizeof({c});unsigned long long a{i}=_Alignof({c});"
+            for i, (_, c) in enumerate(self.LAYOUT_TWINS)))
+        answers = None
+        for triple in targets:
+            emitted = subprocess.run([clang, "-target", triple, "-x", "c", "-S", "-emit-llvm",
+                                      "-o", "-", str(c_source)], capture_output=True, text=True)
+            self.assertEqual(emitted.returncode, 0, emitted.stderr)
+            found = dict(re.findall(r"^@([sa]\d+) = .*global i64 (\d+)", emitted.stdout, re.M))
+            self.assertEqual(len(found), 2 * len(self.LAYOUT_TWINS), (triple, emitted.stdout))
+            if answers is None:
+                answers = found
+            self.assertEqual(found, answers, triple)  # one layout family (IrTypes)
+        module_asserts, block_asserts, runtime = "", "", ""
+        for i, (crux, _) in enumerate(self.LAYOUT_TWINS):
+            size, align = answers[f"s{i}"], answers[f"a{i}"]
+            module_asserts += (f'static_assert(memory::size_of<{crux}>() == {size}, "s{i}");'
+                               f'static_assert(memory::align_of<{crux}>() == {align}, "a{i}");')
+            block_asserts += f'static_assert(memory::size_of<{crux}>() == {size}, "b{i}");'
+            runtime += (f"if(sz<{crux}>()!={size}||al<{crux}>()!={align}){{return {i + 1};}}"
+                        f"if(memory::size_of<{crux}>()!={size}){{return {i + 50};}}")
+        program = (self.LAYOUT_CRUX + module_asserts + "fn main():i32{" + block_asserts +
+                   runtime + "return 42;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
+    def test_static_assert(self):
+        # H2.3a: static_assert(cond, "msg") as a module item and block statement; false or not
+        # constant = E0835 with the message. Old compilers: E0003 (item) / E0100 (call).
+        prelude = "module main; import std::memory; struct S{a:u8;b:u32;} "
+        self.accept(prelude + 'static_assert(true, "t"); const K: u32 = 3;'
+                    'static_assert(K * 2 == 6, "k"); fn main(){static_assert(1 < 2, "b");}')
+        for body, needle in [
+            ('static_assert(memory::size_of<S>() == 5, "S is 8 bytes"); fn main(){}',
+             "S is 8 bytes"),
+            ('fn main(){static_assert(false, "block");}', "block"),
+            ('fn f(x:u32){static_assert(x == 1, "not const");} fn main(){}', "not a constant"),
+            ('fn f<T>(){static_assert(memory::size_of<T>() == 1, "generic");} fn main(){}',
+             "not a constant"),
+        ]:
+            with self.subTest(body=body):
+                data = self.reject(prelude + body, "E0835")
+                self.assertIn(needle, data["diagnostics"][0]["message"])
+        for body in [
+            'static_assert(true); fn main(){}',
+            'fn main(){let n=memory::size_of<void>();}',
+            'fn main(){let n=memory::size_of<S>(1);}',
+        ]:
+            with self.subTest(body=body):
+                self.reject(prelude + body, "E0102")
+
     def test_raw_views(self):
         # H2.2c (D573, D574, D660): unsafe `Slice.from_raw_parts` / `SliceMut.from_raw_parts_mut`
         # build a {ptr, len} view; safe `as_ptr()` / `as_mut_ptr()` give its data back. The

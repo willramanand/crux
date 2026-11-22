@@ -469,4 +469,52 @@ fn main() {
 }
 ```
 
-Not yet: aggregate reads and writes, and the manual's own unsafe chapter (ROADMAP H2).
+### Layout queries and `static_assert`
+
+`memory::size_of<T>()` and `memory::align_of<T>()` give a type's size and alignment as `usize`
+constants (no `unsafe` needed). `static_assert(condition, "message");` checks a constant `bool`
+at compile time, as a module item or a statement; a false or non-constant condition is E0835
+with the message. Inside a generic function `size_of<T>()` is a run-time value (one per
+instance), so it cannot feed a `static_assert` there.
+
+```crux run expect-exit=42
+module structs::layout;
+
+import std::memory;
+
+struct Header {
+    tag: u8;
+    length: u32;
+}
+
+static_assert(memory::size_of<Header>() == 8, "Header is the on-disk layout");
+static_assert(memory::align_of<Header>() == 4, "Header aligns to u32");
+
+fn bytes<T>(): usize {
+    return memory::size_of<T>();
+}
+
+fn main(): i32 {
+    static_assert(memory::size_of<u8*>() == 8, "64-bit pointers");
+    return (bytes<Header>() + memory::size_of<u32[8]>()) as i32 + 2;
+}
+```
+
+```crux expect-error=E0835
+module structs::layout_wrong;
+
+import std::memory;
+
+struct Header {
+    tag: u8;
+    length: u32;
+}
+
+static_assert(memory::size_of<Header>() == 5, "Header is packed");
+
+fn main() {
+}
+```
+
+Not yet: `offset_of`, layout queries in `const` items and array lengths, and the manual's own
+unsafe chapter (ROADMAP H2).
