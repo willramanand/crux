@@ -436,7 +436,7 @@ type Transform = extern C fn(value: u32): u32;
       (type_identifier))))
 
 ================================================================================
-Interfaces, generics and implementations (IS1 C4 flips: legacy impl block)
+Interfaces, generics and conformance methods
 ================================================================================
 
 interface Drawable {
@@ -456,9 +456,7 @@ fn draw_one<T: Drawable>(value: &T, canvas: &mut Canvas) {
     value.draw(canvas);
 }
 
-impl Drawable for Sprite {
-    fn draw(self: &Sprite, canvas: &mut Canvas) {}
-}
+fn Sprite.draw(self: &Sprite, canvas: &mut Canvas) {}
 
 async fn load_texture(path: StringView): Texture fails LoadError;
 
@@ -528,23 +526,20 @@ async fn load_texture(path: StringView): Texture fails LoadError;
             (field_identifier))
           (arguments
             (identifier))))))
-  (impl_declaration
+  (function_declaration
     (type_identifier)
-    (type_identifier)
-    (declaration_list
-      (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
         (identifier)
-        (parameter_list
-          (parameter
-            (identifier)
-            (reference_type
-              (type_identifier)))
-          (parameter
-            (identifier)
-            (reference_type
-              (mutable_specifier)
-              (type_identifier))))
-        (block))))
+        (reference_type
+          (type_identifier)))
+      (parameter
+        (identifier)
+        (reference_type
+          (mutable_specifier)
+          (type_identifier))))
+    (block))
   (function_declaration
     (function_modifiers)
     (identifier)

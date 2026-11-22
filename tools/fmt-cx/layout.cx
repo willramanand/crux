@@ -73,7 +73,7 @@ pub struct Layout {
     pub in_cast: bool;
     pub const_pointer: bool;
     /// Byte range of the current fn's `<..>` generic parameter list (C++ `type_parameter_names`:
-    /// set by each signature, cleared after a fn / impl method body); empty = none.
+    /// set by each signature, cleared after a fn body); empty = none.
     pub params_start: usize;
     pub params_end: usize;
 }
@@ -813,31 +813,10 @@ fn interface_declaration(src: Slice<u8>, p: &mut Layout) {
     need(src, p, "}".bytes());
 }
 
-fn impl_declaration(src: Slice<u8>, p: &mut Layout) {
-    parse_type(src, p);
-    need(src, p, "for".bytes());
-    parse_type(src, p);
-    mark_need(src, p, "{".bytes(), members);
-    while (p.failed == 0 && at(src, p, "}".bytes()) == false) {
-        if (eat(src, p, "type".bytes())) {
-            identifier(src, p);
-            need(src, p, "=".bytes());
-            parse_type(src, p);
-            need(src, p, ";".bytes());
-        } else {
-            eat(src, p, "pub".bytes());
-            need(src, p, "fn".bytes());
-            identifier(src, p);
-            signature(src, p);
-            block_stmt(src, p);
-            p.params_end = 0;
-        }
-    }
-    need(src, p, "}".bytes());
-}
-
 // One declaration after its annotations and `pub` (C++ `Parser::module` loop body). Every
-// declaration keeps its annotation ends (D-C85: interfaces + impls without methods too).
+// declaration keeps its annotation ends (D-C85: interfaces + conformance statements too).
+// IS1 C4: a legacy `impl I for T { .. }` block (C++ E0701) is no declaration: `impl` is
+// reserved, so it falls to the `fn` path and fails like C++ refuses it.
 fn declaration(src: Slice<u8>, p: &mut Layout) {
     var inlined = false;
     if (at(src, p, "inline".bytes()) || at(src, p, "noinline".bytes())) {
@@ -882,10 +861,6 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
     }
     if (eat(src, p, "interface".bytes())) {
         interface_declaration(src, p);
-        return;
-    }
-    if (eat(src, p, "impl".bytes())) {
-        impl_declaration(src, p);
         return;
     }
     if (eat(src, p, "var".bytes()) || eat(src, p, "let".bytes())) {

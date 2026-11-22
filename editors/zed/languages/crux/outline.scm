@@ -31,10 +31,6 @@
   "interface" @context
   name: (type_identifier) @name) @item
 
-(impl_declaration
-  "impl" @context
-  interface: (_) @name) @item
-
 ; IS1: `q::Sq impl Shape;` (named by its target) and `type Vec3.Mul<f32>.Output = Vec3;`.
 (conformance_statement
   type: (_) @name

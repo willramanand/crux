@@ -5,7 +5,7 @@
  * compiler parser (src/parser.cpp) and the representative grammar in
  * docs/Crux_Language_Spec.md section 20, and also accepts approved forward syntax
  * that the compiler still rejects as unsupported (generic arguments, pointer and array
- * types, array literals, indexing, interfaces, `impl`, closures, `extern C`/`export C`,
+ * types, array literals, indexing, interfaces, conformances, closures, `extern C`/`export C`,
  * `unsafe`, `tasks`/`await`/`spawn`). Accepting a form here never means the compiler
  * accepts it.
  *
@@ -148,7 +148,6 @@ module.exports = grammar({
       $.const_declaration,
       $.global_declaration,
       $.interface_declaration,
-      $.impl_declaration,
       $.conformance_statement,
       $.associated_type_definition,
       $.distinct_declaration,
@@ -370,26 +369,17 @@ module.exports = grammar({
       field('body', $.declaration_list),
     ),
 
-    impl_declaration: $ => seq(
-      optional($.annotations),
-      'impl',
-      optional(field('type_parameters', $.type_parameters)),
-      field('interface', $._type),
-      optional(seq('for', field('type', $._type))),
-      field('body', $.declaration_list),
-    ),
-
     declaration_list: $ => seq(
       '{',
       repeat(choice($.function_declaration, $.associated_type_declaration)),
       '}',
     ),
 
-    // R4c c2: `type Unit;` in an interface (a requirement), `type Unit = i32;` in an impl.
+    // R4c c2: `type Unit;` in an interface (a requirement). IS1 C4: the legacy impl block and
+    // its `type Unit = i32;` are gone (compiler E0701); a definition is `type T.Unit = i32;`.
     associated_type_declaration: $ => seq(
       'type',
       field('name', $._type_identifier),
-      optional(seq('=', field('type', $._type))),
       ';',
     ),
 
@@ -458,7 +448,7 @@ module.exports = grammar({
       $.function_type,
     ),
 
-    // `Self.Unit`: an associated type of the implementing type (interface / impl bodies).
+    // `Self.Unit`: an associated type of the conforming type (interfaces, `fn T.m` bodies).
     associated_type_path: $ => prec.dynamic(-1, seq(
       field('base', $._type_identifier),
       '.',

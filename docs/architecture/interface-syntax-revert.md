@@ -503,3 +503,23 @@ E0111, private methods via D569).
 - Tests: formatter E0701 refusal case (test_formatter invalid-input list); stray-brace recovery case.
 - Perf: `cruxc check` child CPU, 3000 structs `impl Shape, Tag<i32>` + 6000 methods, paired x5:
   main 2.891 s -> 2.469 s median (0.854; the owner-index nit drops the per-item type scan).
+
+### C4 (branch `is1-c4-grammar`, grammar slice)
+- First commit: lane C debt rows. SAFETY hint scan runs up to the `unsafe` block, so a block
+  comment closing on the block's line (`/* SAFETY: ..\n */ unsafe {`) counts (test fails on old);
+  projection hover header `Per conformance:`; comments name `X impl I` / `fn X.m`; fmt-cx layout
+  snippet statement target = owner; `WorkspaceIndex::degraded` kept (D-C113); clang-tidy 0 findings.
+- tree-sitter: `impl_declaration` + its `type Unit = X;` member form gone (interface bodies take
+  `type Unit;` only, spec section 20); `impl` stays a keyword (lists / statements); regenerated.
+  Corpus: 4 "IS1 C4 flips" cases rewritten to `fn T.m` / `T impl I;` / `type T.Name` / lists, one
+  pin case `Legacy impl block is an ERROR` (ERROR head, the `fn` member parses, ERROR `}`).
+  tags.scm + Zed outline entries dropped; Zed `rev` = the grammar commit (re-pin after a rebase).
+- VS Code: impl head rule keeps `impl` / `unsafe` / types, drops the `for` scope; scope test drops
+  the legacy blocks, keeps an unfinished conformance head stopping at `let`.
+- fmt-cx: `impl_declaration` + its `declaration` branch deleted; a legacy block falls to the `fn`
+  path and fails (snippet `reject-legacy-impl`: C++ E0701, Crux refuses; old fmt-cx laid it out).
+- LSP: no legacy-only path left (outline / semantic tokens / folding read the new nodes only).
+- Checks: tree-sitter test 66/66 (ERROR only in the pin), check-editor-grammars `--compiler` 1222
+  sources 0 ERROR, 0 demoted; TextMate check 0 problems + scope tests pass; Zed pin check ok.
+- Left (C4 doc slice): manual ch04 Interfaces section, ch13 prose, IMPLEMENTATION.md,
+  `crux capabilities` (debt :288).

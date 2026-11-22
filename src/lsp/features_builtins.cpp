@@ -335,8 +335,29 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
             // inside a block comment, a line comment or a text (`see src/*.c */`) opens nothing.
             // c-debt-batch5 nit: only the text before the block's line is scanned (bounded work
             // per hover); a truncated scan has not seen the comments above -> no SAFETY claim.
-            const auto scan = scan_text(text.substr(0, line));
+            // c-fmt-newline nit: the scan runs up to the block itself, so a block comment
+            // closing on the block's own line (`/* SAFETY: ..\n */ unsafe {`) is seen closed and
+            // judged like a comment on the line above (it must start its first line).
+            const auto scan = scan_text(text.substr(0, at->span.start));
             bool safety = false;
+            if (!scan.truncated && !scan.tokens.empty()) {
+                const auto& comment = scan.tokens.back();
+                if (comment.kind == ScanToken::BlockComment && comment.closed &&
+                    comment.span.end > line &&
+                    text.find_first_not_of(" \t", comment.span.end) == at->span.start) {
+                    size_t from =
+                        comment.span.start == 0 ? 0 : text.rfind('\n', comment.span.start - 1);
+                    from = from == std::string::npos ? 0 : from + 1;
+                    if (text.find_first_not_of(" \t", from) == comment.span.start) {
+                        safety =
+                            text.substr(comment.span.start, comment.span.end - comment.span.start)
+                                .find("SAFETY:") != std::string::npos;
+                        line = from;
+                    } else {
+                        line = 0; // code before the comment: no comment lines above count
+                    }
+                }
+            }
             while (!scan.truncated && !safety && line > 0) {
                 // The last byte before the '\n' ending the line above, past trailing blanks.
                 auto last = line - 1;
