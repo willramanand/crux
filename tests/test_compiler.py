@@ -8506,6 +8506,25 @@ fn main():i32{
         # void ok 0, direct ok 9-9, +1 = 33.
         self.native(program, 33)
         self.native(program, 33, mode="release")
+        # Round-1 fix: a generic fn / method keeps the wrap variant in every instance (`try`,
+        # `return r;` and `=>` all lower to a wrapping `try`). Old: E9000 memcpy type mismatch.
+        generic = ("module main; enum IoError{eof,} enum LoadError{other{a:i64,b:i64}, io wraps IoError,}"
+                   "struct Box<T>{v:T;}"
+                   "fn read(n:i32):i32 fails IoError{ if (n < 0) { return err(IoError.eof); }"
+                   " return ok(n); }"
+                   "fn load<T>(x:T,n:i32):i32 fails LoadError{ let v = try read(n); return ok(v); }"
+                   "fn keep<T>(x:T,n:i32):i32 fails LoadError{ let r = read(n); return r; }"
+                   "fn arrow<T>(x:T,n:i32):i32 fails LoadError => read(n);"
+                   "fn Box.go(self:&Box<T>,n:i32):i32 fails LoadError{ let v = try read(n);"
+                   " return ok(v); }"
+                   "fn Box.back(self:&Box<T>,n:i32):i32 fails LoadError{ return read(n); }"
+                   "fn code(r: Result<i32, LoadError>): i32 { return match r { ok(v) => v,"
+                   " err(e) => match e { .other{a,b} => 0, .io{cause} => 10, }, }; }"
+                   "fn main():i32{ let b = Box<i32>{v:0};"
+                   " return code(load<i32>(1,-1)) + code(keep<i32>(1,-1)) + code(arrow<i32>(1,-1))"
+                   " + code(b.go(-1)) + code(b.back(-1)) + code(load<i32>(1,2)) - 10; }")
+        self.native(generic, 42)
+        self.native(generic, 42, mode="release")
         # A cause owning a heap value moves into the wrap (alloc / free balanced by hand with
         # --trace-resources: 2 / 2).
         owned = ("module main; struct Item{v:i32;} enum IoError{bad{p: own Item},}"
