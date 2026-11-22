@@ -7135,7 +7135,30 @@ class Phases {
     // (bounds included) as its leading generics; `Self` in its signature is `Pair<A, B>`.
     // An impl method's `Self` reaches here as the parser's substitution (the written target,
     // D479, marked `self_spelled`); a bare written `Holder` stays bare (E0102 needs type args).
+    // IS1 A2: the owner's short-form associated types while adopt_owner_generics rewrites one
+    // method (declare pass, one thread).
+    static const std::map<std::string, Type>*& self_associated() {
+        static thread_local const std::map<std::string, Type>* current = nullptr;
+        return current;
+    }
+    struct SelfAssociated {
+        const std::map<std::string, Type>* saved;
+        explicit SelfAssociated(const std::map<std::string, Type>& map)
+            : saved(std::exchange(self_associated(), &map)) {}
+        ~SelfAssociated() {
+            self_associated() = saved;
+        }
+        SelfAssociated(const SelfAssociated&) = delete;
+        SelfAssociated& operator=(const SelfAssociated&) = delete;
+    };
     static void replace_self(Type& t, const Type& with) {
+        if (t.form == Type::Named && t.name.starts_with("Self.") && !t.args && self_associated()) {
+            if (auto found = self_associated()->find(t.name.str().substr(5));
+                found != self_associated()->end()) {
+                t = found->second;
+                return;
+            }
+        }
         if (t.form == Type::Named && (t.name == "Self" || t.self_spelled) && !t.args) {
             t = with;
             return;
@@ -7167,17 +7190,47 @@ class Phases {
         const auto owner =
             f.destructor_target.empty() ? f.name.substr(0, dot) : f.destructor_target;
         const std::vector<GenericParam>* owner_params = nullptr;
+        bool local_owner = false;
         for (const auto& s : module.structures) {
+            local_owner = local_owner || s.name == owner;
             if (s.name == owner && !s.generics.empty()) {
                 owner_params = &s.generics;
             }
         }
         for (const auto& e : module.enumerations) {
+            local_owner = local_owner || e.name == owner;
             if (e.name == owner && !e.generics.empty()) {
                 owner_params = &e.generics; // c5 slice 4: methods on `enum Opt<T>`
             }
         }
+        // IS1 A2: `Self.Name` in any `fn T.m` is T's module-scope `type T.Name = X;` (short
+        // form, one definition of Name for T; an ambiguous or unknown one stays `Self.Name`
+        // and fails to resolve).
+        std::map<std::string, Type> associated;
+        std::set<std::string> ambiguous;
+        for (const auto& d : module.associated_definitions) {
+            if (d.owner.name == owner && !d.interface &&
+                !associated.emplace(d.name, d.type).second) {
+                ambiguous.insert(d.name);
+            }
+        }
+        for (const auto& name : ambiguous) {
+            associated.erase(name);
+        }
+        const SelfAssociated scope_associated(associated);
         if (!owner_params) {
+            // IS1 A2: `Self` in a non-generic `fn T.m` names T (the parser substitutes only
+            // inside a legacy impl block, which is already done here).
+            if (local_owner && !f.implementation && f.destructor_target.empty()) {
+                const Type with{owner};
+                for (auto& parameter : f.parameters) {
+                    replace_self(parameter.type, with);
+                }
+                replace_self(f.result, with);
+                if (f.body) {
+                    replace_self_in_body(*f.body, owner, with);
+                }
+            }
             return;
         }
         if (f.owner_generics) {
@@ -7553,25 +7606,18 @@ class Phases {
                     }
                 });
             }
-            // IS1 A1 temporary gate (E0411 until A2 / A3 / A6 check them): the new conformance
-            // forms parse into the tree for tools but are refused here, each at its own span.
+            // IS1 temporary gate (E0901 until A3 / A6 check them): statements parse into the
+            // tree for tools but are refused here, each at its own span. List conformances and
+            // `type T.Name` are checked by check_conformances (A2).
             for (auto& c : unit->module.conformances) {
-                each(source, c, [&] {
-                    source.fail("E0411",
-                                c.statement ? "conformance statement `T impl I;` is not checked "
-                                              "yet; use `impl I for T { .. }` (IS1 A3)"
-                                            : "conformance list `impl I` is not checked yet; use "
-                                              "`impl I for T { .. }` (IS1 A2)",
-                                c.span);
-                });
-            }
-            for (auto& d : unit->module.associated_definitions) {
-                each(source, d, [&] {
-                    source.fail("E0411",
-                                "module-scope associated type `type T.Name = X;` is not checked "
-                                "yet; define it inside `impl I for T { .. }` (IS1 A2)",
-                                d.span);
-                });
+                if (c.statement) {
+                    each(source, c, [&] {
+                        source.fail("E0901",
+                                    "conformance statement `T impl I;` is not checked yet; use "
+                                    "`struct T impl I` in T's module (IS1 A3)",
+                                    c.span);
+                    });
+                }
             }
             // Impl methods after inherent ones: a clash names the impl (D566).
             for (auto& f : unit->module.functions) {
@@ -7580,12 +7626,17 @@ class Phases {
                 }
                 if (f.receiver_path) {
                     enter(source, f, [&] {
-                        source.fail("E0411",
-                                    f.conformance_qualifier
-                                        ? "qualified member `fn T.I<A>.m` is not checked yet "
-                                          "(IS1 A6)"
-                                        : "module-qualified receiver `fn m::T.f` is not checked "
-                                          "yet (IS1 A3)",
+                        if (f.conformance_qualifier) {
+                            source.fail("E0901",
+                                        "qualified member `fn T.I<A>.m` is not checked yet "
+                                        "(IS1 A6)",
+                                        f.span);
+                        }
+                        // D707: legal only where a statement names the type (A3); with none,
+                        // the pre-IS1 message.
+                        source.fail("E0003",
+                                    "define functions inside their module; members use "
+                                    "'Type.member'",
                                     f.span);
                     });
                     continue;
@@ -7946,6 +7997,7 @@ class Phases {
                 });
             }
             check_implementations(*unit);
+            check_conformances(*unit);
         }
         // D478: every conformance is known now; instances written before it check their bounds.
         program.instance_bounds_ready = true;
@@ -8197,37 +8249,39 @@ class Phases {
     // template; its params are implicit (as for `fn Holder.m`, D476), so the resolved target is
     // the parametric shape `Holder<T>`. Args on the target (one instance) are E0102; a generic
     // type from another module is E0901 for now.
-    Type implementation_target(Unit& unit, const Implementation& impl) {
+    Type conformance_target(Unit& unit, const Type& written, Span written_span) {
         Module* owner = nullptr;
         auto [structure, enumeration] =
-            impl.target.form == Type::Named
-                ? find_template(program, unit, impl.target.name.str(), &owner)
-                : std::pair<Structure*, Enumeration*>{};
+            written.form == Type::Named ? find_template(program, unit, written.name.str(), &owner)
+                                        : std::pair<Structure*, Enumeration*>{};
         if (!structure && !enumeration) {
-            return resolve_type(program, unit, impl.target, impl.target_span);
+            return resolve_type(program, unit, written, written_span);
         }
         if (owner != &unit.module) {
             unit.source->fail("E0901",
                               "impls for a generic type of another module are not implemented",
-                              impl.target_span);
+                              written_span);
         }
-        if (impl.target.args) {
+        if (written.args) {
             unit.source->fail("E0102",
                               "an impl for a generic type names the template bare (impl I for " +
-                                  impl.target.name.str() +
+                                  written.name.str() +
                                   "); its type parameters are implicit, one impl for every "
                                   "instance",
-                              impl.target_span);
+                              written_span);
         }
         const auto& generics = structure ? structure->generics : enumeration->generics;
-        Type shape{impl.target.name};
+        Type shape{written.name};
         auto args = std::make_shared<std::vector<TypeArgument>>();
         for (const auto& p : generics) {
             args->push_back(TypeArgument{Type{p.name}, nullptr, p.span});
         }
         shape.args = std::move(args);
         const TypeParameters scope(program, generics);
-        return resolve_type(program, unit, shape, impl.target_span);
+        return resolve_type(program, unit, shape, written_span);
+    }
+    Type implementation_target(Unit& unit, const Implementation& impl) {
+        return conformance_target(unit, impl.target, impl.target_span);
     }
     std::optional<Type> implementation_other(Unit& unit, Function& f, const std::string& method) {
         auto& impl = unit.module.implementations[*f.implementation];
@@ -8306,91 +8360,149 @@ class Phases {
         (*structure.interface_methods)[method] = {&f, &unit.module};
         return found;
     }
+    // An interface reference (`I`, `m::I`, `I<A>`) of an impl or a conformance item: the
+    // interface, its module and unit, and its resolved type arguments (D571).
+    struct ResolvedInterface {
+        Interface* interface = nullptr;
+        Module* home = nullptr;
+        Unit* owner = nullptr;
+        std::string instance;
+        std::map<std::string, Type> arguments;
+        std::vector<Type> instance_arguments;
+        bool local_argument = false;
+    };
+    ResolvedInterface resolve_interface(Unit& unit, const Type& written, Span span) {
+        auto& module = unit.module;
+        auto& source = *unit.source;
+        const std::string path = written.name;
+        if (written.form != Type::Named) {
+            source.fail("E0102", "an impl names an interface", span);
+        }
+        Module* home = &module;
+        std::string name = path;
+        if (auto dot = path.rfind('.'); dot != std::string::npos) {
+            home = exact_module(program, unit, path.substr(0, dot));
+            name = path.substr(dot + 1);
+            if (!home) {
+                source.fail("E0102", "unknown interface '" + path + "'", span);
+            }
+        }
+        Interface* interface = nullptr;
+        for (auto& candidate : home->interfaces) {
+            if (candidate.name == name) {
+                interface = &candidate;
+            }
+        }
+        if (!interface && path == "Plain") {
+            // D575: Plain holds exactly when inferred (spec section 15 rule 7).
+            source.fail("E0832",
+                        "'Plain' is inferred from the type's layout and cannot be "
+                        "implemented",
+                        span);
+        }
+        if (!interface) {
+            source.fail("E0102", "unknown interface '" + path + "'", span);
+        }
+        if (interface->poisoned) {
+            throw Poisoned{};
+        }
+        // D571: `impl I<A, B> for T` binds each interface parameter to a resolved type.
+        std::map<std::string, Type> arguments;
+        const std::string instance = home->name + '.' + interface->name;
+        // Resolved types compare structurally, so `I<i32?>` and `I<u8?>` stay apart.
+        std::vector<Type> instance_arguments;
+        bool local_argument = false;
+        const size_t given = written.args ? written.args->size() : 0;
+        if (given != interface->generics.size()) {
+            source.fail("E0102",
+                        "interface " + path + " takes " +
+                            std::to_string(interface->generics.size()) + " type argument(s), " +
+                            std::to_string(given) + " given",
+                        span);
+        }
+        for (size_t i = 0; i < given; ++i) {
+            const auto& argument = (*written.args)[i];
+            if (argument.value) {
+                source.fail("E0102", "interface type arguments are types", span);
+            }
+            auto resolved = resolve_type(program, unit, argument.type, span);
+            instance_arguments.push_back(resolved);
+            if (auto s = program.structures->find(resolved.name); s != program.structures->end()) {
+                local_argument = local_argument || s->second->module_name == module.name;
+            }
+            if (auto e = program.enumerations->find(resolved.name);
+                e != program.enumerations->end()) {
+                local_argument = local_argument || e->second->module_name == module.name;
+            }
+            arguments.emplace(interface->generics[i].name, std::move(resolved));
+        }
+        if (home != &module && !interface->public_symbol) {
+            source.fail("E0111", "interface '" + path + "' is private to module " + home->name,
+                        span);
+        }
+        Unit* owner = nullptr;
+        for (auto& u : program.units) {
+            if (&u->module == home) {
+                owner = u.get();
+            }
+        }
+        return {interface,
+                home,
+                owner,
+                instance,
+                std::move(arguments),
+                std::move(instance_arguments),
+                local_argument};
+    }
+    // A method meets requirement r of conformance c: parameter count, `unsafe`, every
+    // parameter / result type once Self / Self.Name / interface args are c's, and the
+    // returned borrow's source (spec 11).
+    // (interface module.name, target) -> the type argument lists declared in the unit being
+    // checked, by its impls and its list conformances alike (one conformance each, E0418).
+    std::map<std::pair<std::string, std::string>, std::vector<std::vector<Type>>> declared;
+    bool signature_matches(const Function& r, const Function& f, Conformance& c) {
+        bool same = r.parameters.size() == f.parameters.size() &&
+                    r.unsafe_function == f.unsafe_function &&
+                    requirement_matches(r.result, f.result, c, r.span);
+        for (size_t i = 0; same && i < f.parameters.size(); ++i) {
+            same = requirement_matches(r.parameters[i].type, f.parameters[i].type, c,
+                                       r.parameters[i].span);
+        }
+        // The returned borrow's source, explicit `from` or implicit (receiver, else
+        // the one borrowed input), on the written types (Self never borrows).
+        auto from = [](const Function& g) -> std::optional<size_t> {
+            std::optional<size_t> found;
+            for (size_t i = 0; i < g.parameters.size(); ++i) {
+                const auto& p = g.parameters[i];
+                if (!g.borrow_from.empty() ? p.name == g.borrow_from
+                                           : p.type.contains_borrow() && !found) {
+                    found = i;
+                }
+                if (g.borrow_from.empty() && i == 0 && found && p.name == "self") {
+                    break;
+                }
+            }
+            return g.result.contains_borrow() ? found : std::nullopt;
+        };
+        same = same && from(r) == from(f);
+        return same;
+    }
     void check_implementations(Unit& unit) {
         auto& module = unit.module;
         auto& source = *unit.source;
-        // (interface module.name, target) -> the type argument lists declared (one impl each).
-        std::map<std::pair<std::string, std::string>, std::vector<std::vector<Type>>> declared;
+        declared.clear();
         for (size_t index = 0; index < module.implementations.size(); ++index) {
             auto& impl = module.implementations[index];
             each(source, impl, [&] {
                 const std::string path = impl.interface_type.name;
-                if (impl.interface_type.form != Type::Named) {
-                    source.fail("E0102", "an impl names an interface", impl.interface_span);
-                }
-                Module* home = &module;
-                std::string name = path;
-                if (auto dot = path.rfind('.'); dot != std::string::npos) {
-                    home = exact_module(program, unit, path.substr(0, dot));
-                    name = path.substr(dot + 1);
-                    if (!home) {
-                        source.fail("E0102", "unknown interface '" + path + "'",
-                                    impl.interface_span);
-                    }
-                }
-                Interface* interface = nullptr;
-                for (auto& candidate : home->interfaces) {
-                    if (candidate.name == name) {
-                        interface = &candidate;
-                    }
-                }
-                if (!interface && path == "Plain") {
-                    // D575: Plain holds exactly when inferred (spec section 15 rule 7).
-                    source.fail("E0832",
-                                "'Plain' is inferred from the type's layout and cannot be "
-                                "implemented",
-                                impl.interface_span);
-                }
-                if (!interface) {
-                    source.fail("E0102", "unknown interface '" + path + "'", impl.interface_span);
-                }
-                if (interface->poisoned) {
-                    throw Poisoned{};
-                }
-                // D571: `impl I<A, B> for T` binds each interface parameter to a resolved type.
-                std::map<std::string, Type> arguments;
-                const std::string instance = home->name + '.' + interface->name;
-                // Resolved types compare structurally, so `I<i32?>` and `I<u8?>` stay apart.
-                std::vector<Type> instance_arguments;
-                bool local_argument = false;
-                const size_t given =
-                    impl.interface_type.args ? impl.interface_type.args->size() : 0;
-                if (given != interface->generics.size()) {
-                    source.fail("E0102",
-                                "interface " + path + " takes " +
-                                    std::to_string(interface->generics.size()) +
-                                    " type argument(s), " + std::to_string(given) + " given",
-                                impl.interface_span);
-                }
-                for (size_t i = 0; i < given; ++i) {
-                    const auto& argument = (*impl.interface_type.args)[i];
-                    if (argument.value) {
-                        source.fail("E0102", "interface type arguments are types",
-                                    impl.interface_span);
-                    }
-                    auto resolved = resolve_type(program, unit, argument.type, impl.interface_span);
-                    instance_arguments.push_back(resolved);
-                    if (auto s = program.structures->find(resolved.name);
-                        s != program.structures->end()) {
-                        local_argument = local_argument || s->second->module_name == module.name;
-                    }
-                    if (auto e = program.enumerations->find(resolved.name);
-                        e != program.enumerations->end()) {
-                        local_argument = local_argument || e->second->module_name == module.name;
-                    }
-                    arguments.emplace(interface->generics[i].name, std::move(resolved));
-                }
-                if (home != &module && !interface->public_symbol) {
-                    source.fail("E0111",
-                                "interface '" + path + "' is private to module " + home->name,
-                                impl.interface_span);
-                }
-                Unit* owner = nullptr;
-                for (auto& u : program.units) {
-                    if (&u->module == home) {
-                        owner = u.get();
-                    }
-                }
+                auto resolved = resolve_interface(unit, impl.interface_type, impl.interface_span);
+                Interface* interface = resolved.interface;
+                Module* home = resolved.home;
+                Unit* owner = resolved.owner;
+                const std::string& instance = resolved.instance;
+                auto& arguments = resolved.arguments;
+                auto& instance_arguments = resolved.instance_arguments;
+                const bool local_argument = resolved.local_argument;
                 const auto& target = *impl.resolved_target;
                 auto structure = program.structures->find(target.name);
                 auto enumeration = program.enumerations->find(target.name);
@@ -8525,30 +8637,7 @@ class Phases {
                         message += path;
                         source.fail("E0413", std::move(message), f.span);
                     }
-                    bool same = r->parameters.size() == f.parameters.size() &&
-                                r->unsafe_function == f.unsafe_function &&
-                                requirement_matches(r->result, f.result, c, r->span);
-                    for (size_t i = 0; same && i < f.parameters.size(); ++i) {
-                        same = requirement_matches(r->parameters[i].type, f.parameters[i].type, c,
-                                                   r->parameters[i].span);
-                    }
-                    // The returned borrow's source, explicit `from` or implicit (receiver, else
-                    // the one borrowed input), on the written types (Self never borrows).
-                    auto from = [](const Function& g) -> std::optional<size_t> {
-                        std::optional<size_t> found;
-                        for (size_t i = 0; i < g.parameters.size(); ++i) {
-                            const auto& p = g.parameters[i];
-                            if (!g.borrow_from.empty() ? p.name == g.borrow_from
-                                                       : p.type.contains_borrow() && !found) {
-                                found = i;
-                            }
-                            if (g.borrow_from.empty() && i == 0 && found && p.name == "self") {
-                                break;
-                            }
-                        }
-                        return g.result.contains_borrow() ? found : std::nullopt;
-                    };
-                    same = same && from(*r) == from(f);
+                    bool same = signature_matches(*r, f, c);
                     if (!same) {
                         std::string message = "'" + method;
                         message += "' does not match the signature ";
@@ -8573,6 +8662,235 @@ class Phases {
                                         " is missing method '" + r.name + "'",
                                     impl.span);
                     }
+                }
+            });
+        }
+    }
+    // IS1 A2 (spec 11): list conformances `struct T impl I, J` / `enum E impl I` (T's module by
+    // construction, so coherence holds) and module-scope `type T.Name = X;`. Requirement `m`
+    // of (I, T) is the inherent `fn T.m`; one method may meet several interfaces. Runs after
+    // the unit's signature pass, before instance bounds are checked (D478).
+    struct ListConformance {
+        ConformanceDecl* decl;
+        ResolvedInterface interface;
+        Conformance c;
+        std::string key, arguments;
+    };
+    void check_conformances(Unit& unit) {
+        auto& module = unit.module;
+        auto& source = *unit.source;
+        // Owner -> its module-scope methods, built once (no impls x fns scan).
+        std::map<std::string, std::map<std::string, Function*>> methods;
+        for (auto& f : module.functions) {
+            const auto dot = f.name.find('.');
+            if (!f.implementation && !f.receiver_path && dot != std::string::npos) {
+                methods[f.name.substr(0, dot)].emplace(f.name.substr(dot + 1), &f);
+            }
+        }
+        std::vector<ListConformance> list;
+        list.reserve(module.conformances.size());
+        for (auto& decl : module.conformances) {
+            if (decl.statement) {
+                continue; // IS1 A3
+            }
+            each(source, decl, [&] {
+                const std::string path = decl.interface_type.name;
+                if (decl.unsafe_marker) {
+                    if (path == "Share" || path == "Transfer") {
+                        source.fail("E0901",
+                                    "'unsafe " + path + "' lands with atomics (not implemented)",
+                                    decl.span);
+                    }
+                    source.fail("E0102",
+                                "'unsafe' marks only a Share / Transfer conformance (D703)",
+                                decl.span);
+                }
+                auto resolved = resolve_interface(unit, decl.interface_type, decl.interface_span);
+                decl.resolved_target = conformance_target(unit, decl.target, decl.target_span);
+                const auto& target = *decl.resolved_target;
+                auto& lists = declared[{resolved.instance, target.name.str()}];
+                if (std::ranges::find(lists, resolved.instance_arguments) != lists.end()) {
+                    source.fail("E0418",
+                                "interface " + path + " is already declared for " +
+                                    display_type(target),
+                                decl.span);
+                }
+                lists.push_back(resolved.instance_arguments);
+                const auto key = conformance_key(program, target); // D479: template's name
+                if (program.conformances.emplace(resolved.interface, key).second &&
+                    &unit == program.units[0].get()) {
+                    program.root_conformances.emplace(resolved.interface, key);
+                }
+                std::string arguments;
+                for (const auto& a : resolved.instance_arguments) {
+                    arguments += display_type(a) + ',';
+                }
+                Conformance c{resolved.owner, &target, {}, resolved.interface, resolved.arguments};
+                list.push_back({&decl, std::move(resolved), std::move(c), key, arguments});
+            });
+        }
+        // `type T.Name = X;` / `type T.I<A>.Name = X;`: the short form belongs to the one
+        // conformance of T whose interface declares Name (E0416 when several do).
+        for (auto& d : module.associated_definitions) {
+            each(source, d, [&] {
+                if (d.owner.name.str().find('.') != std::string::npos) {
+                    source.fail("E0901",
+                                "an associated type of another module's type is not checked "
+                                "yet (IS1 A3)",
+                                d.span);
+                }
+                std::optional<ResolvedInterface> qualifier;
+                if (d.interface) {
+                    qualifier = resolve_interface(unit, *d.interface, d.span);
+                }
+                std::vector<ListConformance*> found;
+                for (auto& entry : list) {
+                    if (entry.decl->poisoned || entry.decl->target.name != d.owner.name) {
+                        continue;
+                    }
+                    if (qualifier ? entry.interface.interface == qualifier->interface &&
+                                        entry.interface.instance_arguments ==
+                                            qualifier->instance_arguments
+                                  : std::ranges::any_of(
+                                        entry.interface.interface->types,
+                                        [&](const auto& a) { return a.name == d.name; })) {
+                        found.push_back(&entry);
+                    }
+                }
+                if (found.empty()) {
+                    source.fail("E0413",
+                                "'" + d.name + "' is not an associated type of " +
+                                    (qualifier
+                                         ? "interface " + d.interface->name.str() +
+                                               " as declared for " + d.owner.name.str()
+                                         : "any interface " + d.owner.name.str() + " declares"),
+                                d.span);
+                }
+                if (found.size() > 1) {
+                    source.fail("E0416",
+                                "associated type '" + d.name +
+                                    "' is declared by several "
+                                    "conformances of " +
+                                    d.owner.name.str() + "; qualify: type " + d.owner.name.str() +
+                                    ".I<A>." + d.name,
+                                d.span);
+                }
+                auto& entry = *found.front();
+                if (!entry.interface.interface->types.empty() &&
+                    !std::ranges::any_of(entry.interface.interface->types,
+                                         [&](const auto& a) { return a.name == d.name; })) {
+                    source.fail("E0413",
+                                "'" + d.name + "' is not an associated type of " +
+                                    entry.decl->interface_type.name.str(),
+                                d.span);
+                }
+                Module* home = nullptr;
+                auto [structure, enumeration] =
+                    find_template(program, unit, d.owner.name.str(), &home);
+                const std::vector<GenericParam> none;
+                const TypeParameters scope(
+                    program,
+                    structure ? structure->generics : (enumeration ? enumeration->generics : none));
+                d.resolved = resolve_type(program, unit, d.type, d.span);
+                if (!entry.c.types.emplace(d.name, *d.resolved).second) {
+                    source.fail("E0101", "duplicate associated type '" + d.name + "'", d.span);
+                }
+            });
+        }
+        for (auto& entry : list) {
+            auto& decl = *entry.decl;
+            if (decl.poisoned) {
+                continue;
+            }
+            each(source, decl, [&] {
+                const Interface& interface = *entry.interface.interface;
+                const auto& target = *decl.resolved_target;
+                const std::string path = decl.interface_type.name;
+                auto requirement_site = [&](Diagnostic d, Span span, const char* what) {
+                    if (entry.interface.owner) {
+                        d.related.push_back({entry.interface.owner->source->locate(span), what});
+                    }
+                    source.fail(std::move(d));
+                };
+                for (const auto& r : interface.types) {
+                    if (!entry.c.types.contains(r.name)) {
+                        requirement_site({"E0412",
+                                          display_type(target) + " impl " + path +
+                                              " is missing associated type '" + r.name +
+                                              "'; add `type " + decl.target.name.str() + '.' +
+                                              r.name + " = ..;`",
+                                          decl.span, source.locate(decl.span)},
+                                         r.span, "associated type declared here");
+                    }
+                }
+                if (&unit == program.units[0].get() &&
+                    !program.associated_types.contains({&interface, target.name.str()})) {
+                    program.root_associated_types.emplace(&interface, target.name.str());
+                }
+                program.associated_types[{&interface, target.name.str()}] = entry.c.types;
+                bool type_public = true;
+                if (auto s = program.structures->find(target.name);
+                    s != program.structures->end()) {
+                    type_public = s->second->public_symbol;
+                } else if (auto e = program.enumerations->find(target.name);
+                           e != program.enumerations->end()) {
+                    type_public = e->second->public_symbol;
+                }
+                const bool exposed = interface.public_symbol && type_public;
+                const auto owned = methods.find(decl.target.name.str());
+                for (const auto& r : interface.requirements) {
+                    Function* f = nullptr;
+                    if (owned != methods.end()) {
+                        if (auto m = owned->second.find(r.name); m != owned->second.end()) {
+                            f = m->second;
+                        }
+                    }
+                    if (!f) {
+                        requirement_site({"E0412",
+                                          display_type(target) + " impl " + path +
+                                              " is missing method '" + r.name + "'; define `fn " +
+                                              decl.target.name.str() + '.' + r.name + "`",
+                                          decl.span, source.locate(decl.span)},
+                                         r.span, "requirement declared here");
+                    }
+                    if (f->poisoned) {
+                        throw Poisoned{}; // its own error is reported
+                    }
+                    if (!signature_matches(r, *f, entry.c)) {
+                        // Another conformance of T requiring the same name: one method can
+                        // not meet both (spec 11, E0416).
+                        for (const auto& other : list) {
+                            if (&other == &entry || other.decl->target.name != decl.target.name ||
+                                !other.interface.interface) {
+                                continue;
+                            }
+                            for (const auto& o : other.interface.interface->requirements) {
+                                if (o.name == r.name) {
+                                    source.fail(
+                                        "E0416",
+                                        "'" + r.name + "' is required by " + path + " and " +
+                                            other.decl->interface_type.name.str() +
+                                            " with incompatible signatures for " +
+                                            display_type(target) + "; one method cannot meet both",
+                                        f->span);
+                                }
+                            }
+                        }
+                        requirement_site({"E0413",
+                                          "'" + r.name + "' does not match the signature " + path +
+                                              " requires (after Self = " + display_type(target) +
+                                              ')',
+                                          f->span, source.locate(f->span)},
+                                         r.span, "requirement declared here");
+                    }
+                    if (exposed && !f->public_symbol) {
+                        source.fail("E0417",
+                                    "'" + r.name + "' implements public interface " + path +
+                                        " for a public type, so it must be 'pub'",
+                                    f->span);
+                    }
+                    program.conformance_methods[{&interface, entry.key, entry.arguments, r.name}] =
+                        {f, &module};
                 }
             });
         }
@@ -9057,6 +9375,26 @@ void forget_root_checking(Program& program) {
         program.associated_types.erase(key);
     }
     program.root_associated_types.clear();
+    // IS1 A2 (debt :555): entries naming a root interface (its address dies with the old
+    // root), a root target, or made by the root's conformances go too, whoever added them.
+    std::set<const Interface*> root_interfaces;
+    for (const auto& interface : root_module->interfaces) {
+        root_interfaces.insert(&interface);
+    }
+    const auto root_key = [&](const Interface* interface, std::string_view target) {
+        const auto dot = target.rfind('.');
+        return root_interfaces.contains(interface) ||
+               (dot != std::string_view::npos && target.substr(0, dot) == name);
+    };
+    std::erase_if(program.conformances,
+                  [&](const auto& key) { return root_key(key.first, key.second); });
+    std::erase_if(program.associated_types, [&](const auto& entry) {
+        return root_key(entry.first.first, entry.first.second);
+    });
+    std::erase_if(program.conformance_methods, [&](const auto& entry) {
+        return root_key(std::get<0>(entry.first), std::get<1>(entry.first)) ||
+               entry.second.second == root_module;
+    });
     std::erase_if(program.result_shapes, [&](const std::unique_ptr<Enumeration>& shape) {
         shape->root_seen = false;
         if (shape->module_name != name) {
@@ -9230,6 +9568,40 @@ std::string interface_text(const Module& module) {
         }
         out << '\n';
     }
+    // IS1 A2: list conformances WITH interface args (`Into<A>` vs `Into<B>` differ) and the
+    // module-scope associated types they map through (D475).
+    const auto spell = [](const auto& self, std::ostringstream& to, const Type& t) -> void {
+        to << t.name << '/' << static_cast<int>(t.form);
+        if (t.element) {
+            to << '[';
+            self(self, to, *t.element);
+            to << ']';
+        }
+        if (t.args) {
+            to << '<';
+            for (const auto& a : *t.args) {
+                self(self, to, a.type);
+                to << ',';
+            }
+            to << '>';
+        }
+    };
+    const auto written = [&](std::ostringstream& to, const Type& t) { spell(spell, to, t); };
+    for (const auto& c : module.conformances) {
+        out << "conform " << (c.unsafe_marker ? "unsafe " : "");
+        written(out, c.interface_type);
+        out << " for ";
+        written(out, c.target);
+        out << (c.statement ? " stmt\n" : "\n");
+    }
+    for (const auto& d : module.associated_definitions) {
+        out << "assoc " << d.owner.name << '.';
+        if (d.interface) {
+            written(out, *d.interface);
+            out << '.';
+        }
+        out << d.name << '=' << (d.resolved ? d.resolved->name.str() : "?") << '\n';
+    }
     for (const auto& f : module.functions) {
         if (f.public_symbol) {
             out << "fn " << f.name << '(';
@@ -9291,7 +9663,7 @@ const std::string& deep_interface_hash(const Program& program, size_t unit) {
         }
         const auto text = interface_text(program.units[at]->module);
         Hasher hasher;
-        hasher.update("crux-deep-3\n").update(std::to_string(text.size()) + '\n').update(text);
+        hasher.update("crux-deep-4\n").update(std::to_string(text.size()) + '\n').update(text);
         for (auto import : imports) {
             if (memo[import].empty()) {
                 // Unreachable: every import was pushed above this unit, so it is hashed first.

@@ -920,7 +920,7 @@ struct Function {
     std::optional<size_t> implementation;
     // IS1 A1 (spec 20 `receiver`): `fn q::Sq.m` keeps the module-qualified receiver path
     // (`q.Sq`); `fn Vec3.Mul<f32>.mul` keeps the interface qualifier. Plain `fn T.m` sets
-    // neither. Parsed only; the checker rejects both forms (E0411) until A3 / A6.
+    // neither. Parsed only; the checker rejects both forms (E0901) until A3 / A6.
     std::optional<Type> receiver_path;
     std::optional<Type> conformance_qualifier;
     Type result;
@@ -1094,7 +1094,8 @@ struct Implementation {
 };
 // IS1 A1 (spec 11 / 20 `conf_list`, `conformance_stmt`): one `impl [unsafe] I<..>` item of a
 // struct / enum head (`struct T impl I, J { .. }`) or of a module-scope statement
-// (`u32 impl Hash;`, statement = true). Parsed only; the checker rejects it (E0411) until A2.
+// (`u32 impl Hash;`, statement = true). A2 checks list items (check_conformances); a
+// statement stays E0901 until A3.
 struct ConformanceDecl {
     Type interface_type, target;
     Span span, interface_span, target_span;
@@ -1346,6 +1347,13 @@ struct Program {
     // through these once T is concrete).
     std::map<std::pair<const Interface*, std::string>, std::map<std::string, Type>>
         associated_types;
+    // IS1 A2: the method that meets each requirement of a list-form conformance, keyed by
+    // (interface, target key, interface type arguments as written-resolved text, requirement);
+    // the value keeps the conformance's module so a root recheck can drop its entries. Users:
+    // bound-call dispatch (A6), LSP go-to-impl (C3), R4d vtables.
+    std::map<std::tuple<const Interface*, std::string, std::string, std::string>,
+             std::pair<Function*, const Module*>>
+        conformance_methods;
     bool executable_build = false;
     // Bounds for untrusted source (see resolve_type): resolve_type frames in progress, and the
     // deepest alias chain referenced by the alias being resolved.
@@ -1549,7 +1557,7 @@ std::filesystem::path failed_ir_path(const std::filesystem::path& slot);
 void save_failed_ir(const std::filesystem::path& staged, const std::filesystem::path& dump);
 std::string interface_text(const Module& module);
 // The unit's public interface folded with those of everything it imports, transitively (P1c 14a):
-// BLAKE3("crux-deep-3\n" + <interface_text byte count> + "\n" + interface_text + the deep hash
+// BLAKE3("crux-deep-4\n" + <interface_text byte count> + "\n" + interface_text + the deep hash
 // of each distinct direct import, in deep_import_order), 64 hex digits. Equal deep hashes = the
 // unit's own interface and every interface it can observe are unchanged, so dependents need no
 // rebuild. Independent of unit indices (adding an unrelated module shifts them, not the hash).

@@ -4750,13 +4750,19 @@ fn main():i32{
         self.assertEqual(result.returncode, 0, self.envelope(result))
 
     def _is1_spans(self, text):
-        data = self.reject(text, "E0411")
+        # Any refusal status: the IS1 gates are E0901 (unsupported) beside ordinary errors.
+        source = self.fixture(text)
+        result = self.invoke("check", source, "--format", "json")
+        data = self.envelope(result)
+        self.assertNotEqual(result.returncode, 0)
         return [(d["code"], d["primary_span"]["start_line"], d["primary_span"]["start_column"])
                 for d in data["diagnostics"]]
 
     def test_interface_is1_forms_parse(self):
-        # IS1 A1: every new conformance form parses; the checker's temporary gate refuses each
-        # node with E0411 at its own span (A2 / A3 / A6 check them).
+        # IS1 A1: every new conformance form parses. A2 checks lists + `type T.Name` (here:
+        # missing methods E0412, no such associated type E0413, unknown interface E0102); the
+        # temporary gate refuses statements / qualified receivers / `unsafe Share` with E0901,
+        # each at its own span (A3 / A6).
         spans = self._is1_spans(
             "module tests::is1;\n"
             "interface Score { fn score(self: &Self): i32; }\n"
@@ -4768,9 +4774,10 @@ fn main():i32{
             "fn Vec3.Mul<f32>.mul(self: i32): i32 { return self; }\n"
             "fn q::Sq.m(self: i32) {}\n"
             "fn main() {}\n")
-        self.assertEqual(spans, [("E0411", 3, 30), ("E0411", 3, 37), ("E0411", 4, 17),
-                                 ("E0411", 5, 10), ("E0411", 6, 1), ("E0411", 7, 1),
-                                 ("E0411", 8, 1), ("E0411", 9, 1)])
+        self.assertEqual(sorted(spans, key=lambda s: (s[1], s[2])),
+                         [("E0412", 3, 30), ("E0901", 3, 37), ("E0412", 4, 17),
+                          ("E0901", 5, 10), ("E0413", 6, 1), ("E0102", 7, 1),
+                          ("E0901", 8, 1), ("E0003", 9, 1)])
         # A method's own generics stay generics (`<C>` is followed by `(`, not `.`).
         self.accept("module tests::is1; struct Pair { a: i32; }\n"
                     "fn Pair.m<C>(self: &Pair, x: C): i32 { return self.a; }\n"
@@ -4778,8 +4785,8 @@ fn main():i32{
         # `pub` has no meaning on a statement or a module-scope associated type (spec 11).
         self.reject("module tests::is1; interface I {} pub u32 impl I; fn main() {}", "E0003")
         self.reject("module tests::is1; pub type T.N = u8; fn main() {}", "E0003")
-        # The legacy colon list keeps its own refusal.
-        self.reject("module tests::is1; interface I {} struct X: I {} fn main() {}", "E0411")
+        # The legacy colon list keeps its own refusal (E0003 since E0411 retired, D706).
+        self.reject("module tests::is1; interface I {} struct X: I {} fn main() {}", "E0003")
 
     def test_interface_is1_parse_recovery(self):
         # IS1 A1 security (untrusted parse): broken lists / statements resync and the parse
@@ -4797,8 +4804,8 @@ fn main():i32{
             "u16 impl Score;\n"
             "fn main() {}\n")
         self.assertIn(("E0003", 3, 15), spans)
-        self.assertIn(("E0411", 4, 15), spans)   # struct B after the broken list
-        self.assertIn(("E0411", 10, 10), spans)  # statement after the broken struct C
+        self.assertIn(("E0412", 4, 15), spans)   # struct B after the broken list
+        self.assertIn(("E0901", 10, 10), spans)  # statement after the broken struct C
         # Hostile nesting goes through type()'s depth bound (no new count caps).
         n = 100000
         self.reject("module tests::is1;\nu8 impl " + "I<" * n + "u8" + ">" * n + ";\nfn main() {}\n",
@@ -4813,8 +4820,86 @@ fn main():i32{
             "struct B impl , {}\n"
             "m::T impl J;\n"
             "fn main() {}\n")
-        self.assertIn(("E0411", 3, 15), spans)
-        self.assertIn(("E0411", 5, 11), spans)
+        self.assertIn(("E0901", 3, 15), spans)
+        self.assertIn(("E0901", 5, 11), spans)
+
+    def test_interface_is1_list_conformance_runs(self):
+        # IS1 A2: `struct T impl I` + inherent `fn T.m` meet the requirements; `Self` /
+        # `Self.Name` in a non-generic `fn T.m`; a bound `T: Score` met via the list; one
+        # method meets two interfaces; generic template `Holder<T: Score> impl Score`.
+        text = (
+            "module tests::is1;\n"
+            "interface Score { fn score(self: &Self): i32; }\n"
+            "interface Rank { fn score(self: &Self): i32; }\n"
+            "interface Shape { type Unit; fn area(self: &Self): Self.Unit; fn scaled(self: &Self, k: i32): Self; }\n"
+            "struct Sq impl Shape, Score, Rank { side: i32; }\n"
+            "type Sq.Unit = i32;\n"
+            "fn Sq.area(self: &Self): Self.Unit { let u: Self.Unit = self.side * self.side; return u; }\n"
+            "fn Sq.scaled(self: &Self, k: i32): Self { return Self { side: self.side * k }; }\n"
+            "fn Sq.score(self: &Sq): i32 { return self.side; }\n"
+            "enum Coin impl Score { heads, tails }\n"
+            "fn Coin.score(self: &Coin): i32 { return 2; }\n"
+            "struct Holder<T: Score> impl Score { item: T; }\n"
+            "fn Holder.score(self: &Self): i32 { return self.item.score() + 100; }\n"
+            "fn total<T: Score>(x: &T): i32 { return x.score(); }\n"
+            "fn rank<T: Rank>(x: &T): i32 { return x.score(); }\n"
+            "fn main(): i32 {\n"
+            "    let s = Sq { side: 3 };\n"
+            "    let t = s.scaled(2);\n"
+            "    let h = Holder<Sq> { item: s };\n"
+            "    let c = Coin.heads;\n"
+            "    return t.area() + total(&h) + rank(&t) + total(&c) - 140;\n"
+            "}\n")
+        # 36 + 103 + 6 + 2 - 140 = 7
+        self.native(text, exit_code=7)
+        self.native(text, exit_code=7, mode="release")
+
+    def test_interface_is1_list_conformance_rules(self):
+        # IS1 A2: one reject per rule (E0412-E0418) for the list form.
+        head = ("module tests::is1;\n"
+                "pub interface Shape { type Unit; fn area(self: &Self): i32; }\n")
+        ok = "type Sq.Unit = i32;\npub fn Sq.area(self: &Sq): i32 { return 1; }\n"
+        cases = {
+            "missing method": ("pub struct Sq impl Shape { side: i32; }\ntype Sq.Unit = i32;\n",
+                               "E0412", "missing method 'area'"),
+            "missing type": ("pub struct Sq impl Shape { side: i32; }\npub fn Sq.area(self: &Sq): i32 { return 1; }\n",
+                             "E0412", "missing associated type 'Unit'"),
+            "mismatch": ("pub struct Sq impl Shape { side: i32; }\ntype Sq.Unit = i32;\npub fn Sq.area(self: &Sq): u8 { return 1; }\n",
+                         "E0413", "does not match the signature"),
+            "extra type": ("pub struct Sq impl Shape { side: i32; }\n" + ok + "type Sq.Other = u8;\n",
+                           "E0413", "'Other' is not an associated type"),
+            "unbound": ("fn f<T: Shape>(x: &T) {}\npub struct Sq { side: i32; }\nfn main() { f(&Sq { side: 1 }); }\n",
+                        "E0414", "does not implement Shape"),
+            "incompatible": ("interface Area { fn area(self: &Self): u8; }\n"
+                             "pub struct Sq impl Shape, Area { side: i32; }\n" + ok,
+                             "E0416", "incompatible signatures"),
+            "ambiguous type": ("interface Other { type Unit; }\n"
+                               "pub struct Sq impl Shape, Other { side: i32; }\n" + ok,
+                               "E0416", "qualify"),
+            "not pub": ("pub struct Sq impl Shape { side: i32; }\ntype Sq.Unit = i32;\nfn Sq.area(self: &Sq): i32 { return 1; }\n",
+                        "E0417", "must be 'pub'"),
+            "twice": ("pub struct Sq impl Shape, Shape { side: i32; }\n" + ok,
+                      "E0418", "already declared"),
+            "twice with impl": ("pub struct Sq impl Shape { side: i32; }\n" + ok +
+                                "impl Shape for Sq { type Unit = i32; fn area(self: &Sq): i32 { return 1; } }\n",
+                                "E0418", "already"),
+            "unsafe marker": ("pub struct Sq impl unsafe Shape { side: i32; }\n" + ok,
+                              "E0102", "Share / Transfer"),
+        }
+        for name, (body, code, message) in cases.items():
+            with self.subTest(name=name):
+                text = head + body + ("" if "fn main" in body else "fn main() {}\n")
+                data = self.reject(text, code)
+                messages = [d["message"] for d in data["diagnostics"] if d["code"] == code]
+                self.assertTrue(any(message in m for m in messages), (name, messages))
+        # The missing-requirement diagnostic points at the requirement too.
+        data = self.reject(head + "pub struct Sq impl Shape { side: i32; }\ntype Sq.Unit = i32;\nfn main() {}\n",
+                           "E0412")
+        related = data["diagnostics"][0].get("related", [])
+        self.assertTrue(related, data["diagnostics"][0])
+        # Legacy colon list: E0411 retired (D706) -> E0003 naming the new form.
+        data = self.reject("module tests::is1; interface I {} struct X: I {} fn main() {}", "E0003")
+        self.assertIn("struct T impl I", data["diagnostics"][0]["message"])
 
     def test_interface_is1_later_words_keep_e0901(self):
         # is1-a1 review SHOULD: the statement branch needs `T [args] impl`, so a `later`
@@ -5922,13 +6007,14 @@ fn main():i32{
             "alias arity": ("struct Pair<A, B> { a: A; b: B; } type Twin<T> = Pair<T, T>;\n"
                             "fn Pair.make(a: A, b: B): Self { return Self { a: move a, b: move b }; }\n"
                             "fn main() { let t = Twin<u8, u8>.make(3, 4); }", "E0102", "takes 1 type argument"),
-            "non-generic owner": ("struct P { a: i32; } fn P.make(): P { let p: Self = P { a: 1 }; return p; }\n"
-                                  "fn main() {}", "E0100", "unknown type 'Self'"),
         }
         for label, (body, code, message) in cases.items():
             with self.subTest(rule=label):
                 data = self.reject("module tests::gselfbad;\n" + body, code)
                 self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
+        # IS1 A2 (plan): `Self` in a non-generic `fn T.m` names T (was E0100 unknown 'Self').
+        self.accept("module tests::gselfbad;\nstruct P { a: i32; } fn P.make(): P { let p: Self = P { a: 1 }; return p; }\n"
+                    "fn main() {}")
 
     def test_generic_self_in_impl_bodies(self):
         # c5 slice 7: `Self` in an impl method body on a generic type is the parametric
@@ -7516,8 +7602,9 @@ fn main():i32{
         # `unsafe {}` (R2 step 5) and string literals (R2 step 3) are implemented: still-future forms only.
         for body in ["fn f(x:(own i32)[2]){} fn main(){}", "async fn main(){}", "fn main(){let f=fn(){};}"]:
             self.reject('module tests::future;\n'+body, "E0901", "unsupported")
-        # The legacy conformance list is refused for good (E0411), not unsupported.
-        self.reject('module tests::future;\nstruct X:Interface{}', "E0411")
+        # The legacy conformance list is refused for good (E0003 since E0411 retired, D706),
+        # not unsupported.
+        self.reject('module tests::future;\nstruct X:Interface{}', "E0003")
         self.envelope(self.invoke("build", "--format", "json"))
         self.envelope(self.invoke("check", WORK/"nonexistent.cx", "--format", "json"))
         source = self.fixture("module x; fn main(){}")

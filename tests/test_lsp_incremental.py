@@ -10,6 +10,7 @@ neither the document's imports nor an imported module must be a root recheck: on
 Usage: test_lsp_incremental.py <crux> <work dir> [--sequences N] [--seed N]
 """
 import argparse
+import json
 import os
 from pathlib import Path
 import random
@@ -425,6 +426,20 @@ def run_shapes(crux, work, sequences, rng, checker):
                             ("impl back", show + impl + call), ("interface deleted", call)):
             session.change(main, MAIN + "\n" + text)
             checker.check(session, main, f"shapes root {label}", root_only=True, allowed=("shape",))
+        # IS1 A2 (debt :555): a root list conformance meets a bound; removing `impl Area` must
+        # bring E0414 back on the root recheck (the root's conformances are pruned).
+        area = ("interface Area { fn area(self: &Self): u64; }\n"
+                "fn need<T: Area>(x: &T): u64 { return x.area(); }\n"
+                "fn Sq.area(self: &Sq): u64 { return self.s; }\n"
+                "fn g(q: Sq): u64 { return need(&q); }\n")
+        listed, bare = "struct Sq impl Area { s: u64; }\n", "struct Sq { s: u64; }\n"
+        for label, text, code in (("list", listed, False), ("list removed", bare, True),
+                                  ("list back", listed, False)):
+            session.change(main, MAIN + "\n" + text + area)
+            checker.check(session, main, f"shapes root {label}", root_only=True, allowed=("shape",))
+            if ("E0414" in json.dumps(session.dump(main))) != code:
+                checker.failures += 1
+                print(f"FAIL shapes root {label}: E0414 expected={code}")
         for sequence in range(sequences):
             inserted = []
             session.change(main, MAIN)

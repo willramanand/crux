@@ -1921,7 +1921,9 @@ class Parser {
                     structure.target_conditions = std::move(f.target_conditions);
                     structure.generics = generic_params();
                     if (at(":")) {
-                        s.fail("E0411",
+                        // IS1 A2 (D706, D712): the legacy-list code is retired; `:` after a
+                        // type name is only a c enum representation.
+                        s.fail("E0003",
                                "legacy conformance list (`struct T: I`); write `struct T impl I`",
                                peek().span);
                     }

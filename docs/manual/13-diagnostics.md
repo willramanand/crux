@@ -113,26 +113,8 @@ fn main(): i32 {
 }
 ```
 
-The rules below carry the block `E0411`-`E0418` (D568).
-
-**`E0411`, legacy conformance list.** A type does not list interfaces in its head (`struct Square: Shape`).
-Conformance is a separate `impl Shape for Square { ... }` block.
-
-```crux expect-error=E0411
-module diagnostics::legacy_form;
-
-interface Shape {
-    fn area(self: &Self): i32;
-}
-
-struct Square: Shape {
-    side: i32;
-}
-
-fn main(): i32 {
-    return 0;
-}
-```
+The rules below carry the block `E0412`-`E0418` (D568; `E0411` retired, D706: the head
+list `struct T impl I` is the conformance form, a legacy `struct T: I` is a syntax error).
 
 **`E0412`, missing requirement.** The `impl` leaves out a method or an associated type the interface declares.
 Add it.
@@ -383,7 +365,6 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0310` | non-exhaustive `match` (enum variants, integer / char values) | [8](08-optionals-enums.md) |
 | `E0311` | duplicate, overlapping or unreachable `match` arm | [8](08-optionals-enums.md) |
 | `E0312` | empty range pattern (`5..=3`) | [8](08-optionals-enums.md) |
-| `E0411` | interface: legacy conformance list (`struct T: I`); use `impl I for T` | 13 |
 | `E0412` | interface: `impl` misses a required method or associated type | 13 |
 | `E0413` | interface: `impl` method or type does not match the requirement, or is not a requirement | 13 |
 | `E0414` | interface: bound met by a type with no `impl` | 13 |

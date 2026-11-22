@@ -147,11 +147,11 @@
       "id": "legacy_conformance_list_rejected",
       "minimum_stage": "M4",
       "files": {
-        "main.crn": "module tests.legacy_conformance;\ninterface Scored { fn score(self: &Self): u32; }\nstruct Player: Scored { points: u32; }\nfn Player.score(self: &Player): u32 { return self.points; }\nfn main() { }\n"
+        "main.crn": "module tests.legacy_conformance;\ninterface Scored { fn score(self: &Self): u32; }\nstruct Player impl Scored { points: u32; }\nfn Player.score(self: &Player): u32 { return self.points; }\nfn main(): i32 {\n    let player = Player { points: 7 };\n    return player.score() as i32;\n}\n"
       },
       "expected": {
-        "status": "compile_error",
-        "diagnostic_code": "E0411"
+        "status": "run_success",
+        "exit_code": 7
       }
     },
     {
