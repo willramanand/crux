@@ -3,7 +3,7 @@
 Roadmap: `ROADMAP.md`. Spec: `docs/Crux_Language_Spec.md` (one file, D3 done; sources in `docs/archive/spec/`). Std bar: `docs/architecture/std-standards.md`.
 
 ## Current
-**IN FLIGHT (2026-11-22 session 837ae89b):** A c7 slice 2 `r4c-c7b-ops`, C L3 `l3-test-decls` (old-session workflows, journals `f9164b79-.../subagents/workflows`), B H3.2b `h3-2b-cpacked` (wf_834ff198-695), fix `fix-distinct-eq` (wf_bf0cbf49-93b). Push BLOCKED: G3 on 3bd947a3 red = test_distinct_types E0102 (distinct `==` vs c7 ops dispatch; conformance + ir-sink-equivalence) -> merge fix, rerun G3 on new tip, push. H3.2a merged ccfc720d. Merge: `merge_lane.sh <branch> <A|B|C>`; L3 / c7b may touch tree-sitter -> re-pin Zed rev (`check_zed_grammar_pin.py`). Next after merges: A next R4c row, C L4 `@embed` (security review).
+**IN FLIGHT (2026-11-22 session 837ae89b):** A c7 slice 4 Index `r4c-c7d-index` (wf_26c1037c-f9f), B H3.3a bits `h3-3a-bits` (wf_cb19585c-6a0), C L4 `l4-embed` = verifier PASS, format fix + gates G1 G8 G2 G7 rerun by sonnet agent -> merge, then C L5. Pushed 163ca904 (G1 G8 G2 G7 G3 green). Pre-push hook runs check-cpp on main tree HEAD: fix-round code skips clang-format -> run clang-format before push. Merge: `merge_lane.sh <branch> <A|B|C>`; grammar change -> re-pin Zed (`check_zed_grammar_pin.py`). D ranges: A D736-D809, B D810+, C D-C232+.
 - R1-R1c done (0.3.10), rename pushed (ea4b7ed; `scripts/rename_to_crux.py` on old branches before merge). P1a done
   (0.3.11); follow-ups: `src/project.cpp:992` wrong path; `:892`/`:968` dangling `.cx`.
 - P1b done (0.3.12; `fast-builds-p1b-plan.md`): in-process LLVM C API codegen (`src/codegen/llvm_api.*` append to
