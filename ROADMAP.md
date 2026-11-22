@@ -673,6 +673,21 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
 - [ ] Rhift need R4-14: multi-source returned borrows `from a, b` (`core.map(&mut buf)`, U9) (rhift-design.md §7) **G1 gate** — spec amendment slice (R4c / R4d): short spec design note -> user review before build
 - Rhift G1 gate needs (P, already planned): R4-7 (rhift-design.md §7)
 
+## IS1 Interface syntax revert (user 2026-11-22; in R4) — design: `docs/architecture/interface-syntax-revert.md` (D700-D709)
+Lane A (compiler):
+- [x] A0 spec §11 + grammar to `struct T impl I`, `T impl I;`, `type T.Name`, `fn T.I<A>.m`; c5 slice 7 debt (done is1-a0-spec)
+- [ ] A1 AST + parser (lists, statements, dotted assoc defs, receiver paths; E0411 gate on new nodes)
+- [ ] A2 checker list form, assoc defs, `Self` in every `fn T.m`, `check_conformances`, `crux-deep-4`, E0411 retired
+- [ ] A3 statements (primitives, foreign types, D700 placement, D569 import rule, link names)
+- [ ] A4 fixture migration (test_compiler, syntax cases, manual ch13 / ch04)
+- [ ] A5 remove `impl` block -> E0701
+- [ ] A6 qualified members `fn Vec3.Mul<f32>.mul` + E0416 ambiguous call
+Lane C (tooling):
+- [ ] C1 grammars (tree-sitter, Zed, VS Code)
+- [ ] C2 formatters (formatter.cpp, fmt-cx)
+- [ ] C3 LSP (go-to-impl, hover, completion on new forms)
+- [ ] C4 drop impl_declaration + manual ch04 Interfaces + IMPLEMENTATION.md
+
 ## H2 Raw memory + unsafe (right after R4) — design: `docs/architecture/raw-memory.md`, spec: amendment §0 + §3
 
 - [x] H2.0 [O] Design doc: provenance lowering (`with_addr` -> GEP, expose -> ptrtoint), attribute audit vs

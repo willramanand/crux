@@ -165,3 +165,16 @@ E0111, private methods via D569).
 - D709 (user 2026-11-22): declarations use the same keyword: `struct T impl I, J { }`, `enum E impl I { }`,
   `struct Foo impl unsafe Share`. `:` after a type name only for c enum representation. One spelling `X impl I`
   everywhere; bounds stay `T: Score` (requirement vs promise).
+
+## Implementation notes
+
+### A0 (branch `is1-a0-spec`)
+- Spec §11 sample / assoc types / coherence (D700) / conformance paragraph (user 2026-11-22, D390 note gone) /
+  diagnostics table (E0701 + E0412-E0418) / operators (`f32 impl Mul<Vec3>;`, `fn Vec3.Mul<f32>.mul`); §12 Share item
+  `struct T impl unsafe Share` + E0863 row; §14 `c enum Status: u32 impl Hash`; §20 EBNF: `conf_list`, `conf_item`,
+  `iface_ref`, `conformance_stmt`, `assoc_def`, `receiver = module_path ["." iface_ref]` (covers `fn q::Sq.m`).
+- IMPLEMENTATION.md item 11: spec ahead of compiler until A1-A5. Superseded lines on D390 / D391 / D566 / D570 /
+  D571 / D593 (history kept).
+- E0701 still shared with the doc-check block (D391 collision) until A5 moves one side (D706 alt).
+- First commit: c5 slice 7 review rows: template placeholder arithmetic (`u8[N - 2]`) folds per instance
+  (`fold_placeholder`, checker fold_length_value); dead Expr::Initializer enum-inference branch removed.
