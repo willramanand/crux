@@ -1,15 +1,9 @@
 # double_buffer: read `buffers[cur]`, write `buffers[1 - cur]`, flip
 
-- Natural: no. Workarounds: 1, kind = two named fields + a direction flag, each direction spelled
-  out once (the step call is duplicated).
-- unsafe: no. Lines natural / crux / rust / c: 23 / 47 / 17 / 15.
-- Rust: same error (E0502); idiomatic Rust uses two fields + `std::mem::swap`. Crux has no
-  `swap` for places yet, so the flag version is used.
-- Fix row: GE.1 `get_two_mut` / `split_at_mut` (index form) and a std `swap(&mut a, &mut b)`.
-
-natural-fails: E0202
-
-```
-natural.cx:23:33: error E0202: access conflicts with shared loan at 23:14
-natural.cx:23:14: note: shared loan taken here
-```
+- Natural: yes (GE.1a). The natural form is the Rust idiom: two named states, one `step` call,
+  then `memory::swap(&mut front, &mut back)`. Workarounds: 0.
+- unsafe: no (the swap's raw read / write lives inside std). Lines crux / rust / c: 31 / 23 / 20.
+- History (GE.0): the index form `step(&buffers[current], &mut buffers[1 - current])` failed
+  E0202 (as in Rust, E0502); the workaround was two fields + a direction flag with the step call
+  duplicated (47 lines). The index form itself still waits for GE.1a slice 2 `get_two_mut` /
+  `split_at_mut` (needs `ref struct`, R4b b6-b7).

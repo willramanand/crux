@@ -22,7 +22,8 @@ Crux already avoids part of that (spec section 6):
 
 Remaining risk, by spec rule:
 - Dynamic indices conservatively overlap unless a checked library op splits them (spec :327).
-  No such op exists yet -> pairwise and double-buffer code fails.
+  No such op exists yet -> pairwise and double-buffer code fails (GE.1a: `memory::swap` makes
+  double buffering natural; index splits wait for slice 2, D-C124).
 - No shared interior mutability (spec section 21 later gate "shared interior mutability", :1925):
   no `Cell` / `RefCell`; fan-in (events, caches touched from many systems) must thread `&mut`.
 - `ref struct` loans share one scope (spec :365): a context holding three borrows keeps all three
@@ -83,10 +84,10 @@ Per pattern (NOTES.md first lines):
 | particle_pool | yes | - | 0 | 1 | - / 67 / 36 / 38 | same unsafe | lane B `Uninit.assume_init_mut` |
 | asset_cache | yes | - | 0 (`move found` spelling) | 0 | - / 40 / 19 / 24 | Rust rejects (E0499) | lane A implicit move nit |
 | callback_registry | no | E0003 | 1 enum + match dispatch | 0 | 33 / 47 / 19 / 18 | Rust needs copy-out too | R4d fn types / closures |
-| double_buffer | no | E0202 | 1 two fields + flag, call duplicated | 0 | 23 / 47 / 17 / 15 | yes E0502 (has `mem::swap`) | GE.1 split ops + std `swap` |
+| double_buffer | yes (GE.1a) | - | 0 (`memory::swap`; GE.0: two fields + flag) | 0 | - / 31 / 23 / 20 | Rust idiom same (`mem::swap`) | index form: GE.1a slice 2 |
 | three_borrows | no | E0003 | 1 three params per call | 0 | 54 / 46 / 28 / 25 | Rust needs `<'a>` | `ref struct` (lane A), then GE.3 |
 
-Totals: natural 3/10; 7 workarounds, 1 `unsafe` block; 0 patterns where Crux is stricter than Rust
+Totals (GE.1a: double_buffer flipped; GE.0 was 3/10, 7 workarounds): natural 4/10; 6 workarounds, 1 `unsafe` block; 0 patterns where Crux is stricter than Rust
 on the same shape; 1 where Crux is looser (asset_cache).
 
 ## Fix rows (each friction -> roadmap row)
@@ -142,6 +143,19 @@ on the same shape; 1 where Crux is looser (asset_cache).
 - D-C121 three_borrows one-scope friction is unmeasurable before `ref struct` builds; GE.3 starts
   by adding the split-read natural version, not with a design note.
 - D-C122 Line counts are code lines in each language's usual style; trend only, not a cost model.
+- D-C123 GE.1a names: place swap = `memory::swap<T>(a: &mut T, b: &mut T)` (beside `Uninit`, like
+  Rust `mem::swap`; any `T`, bitwise move); element swap = `slice::swap<T: Copy>(view, i, j)` in new
+  module `std::slice` (Rust `slice::swap`). `T: Copy` because arrays of non-Copy elements are
+  E0901 today, so the safe body indexes; drop the bound when such arrays land.
+- D-C124 `get_two_mut` / `split_at_mut` blocked (slice 2): both return two borrows of one source,
+  and today there is no type to return them in (`ref struct` = R4b b6-b7, tuples = L2) and no way,
+  even in `unsafe`, to make two live views of one anchor (two `SliceMut.from_raw_parts_mut(view,
+  ..)` = E0202). Minimal compiler change: (1) `ref struct` with `&mut T` / `SliceMut<T>` fields,
+  generic; (2) a compiler-known `view.split_at_mut(mid)` view primitive (spec :540 list, like
+  `slice`) whose two results carry disjoint loans of the operand (index-range sub-paths, as struct
+  fields are disjoint today). `get_two_mut(i, j)` is then std on top of (2). Error model then:
+  panic on i == j / out of range (spec section 8 programmer error) plus an optional-returning
+  `try_get_two_mut`; std has no message-carrying panic call yet, so i == j needs one too.
 
 ## Implementation notes (GE.0)
 
@@ -153,3 +167,19 @@ on the same shape; 1 where Crux is looser (asset_cache).
   `diagnostics[].code`, which the runner reads.
 - Not tried: a user-written generic `Store<T>` (generic methods need `fn Store.m` spelling and
   generic calls are partly E0901, see friction-log S1 slice 3); revisit with R5.
+
+## Implementation notes (GE.1a)
+
+- Landed: `memory::swap<T>` (`stdlib/std/memory.cx`, raw read / write in `unsafe` behind the
+  safe two-`&mut` signature: the caller's borrows already prove disjointness) and
+  `slice::swap<T: Copy>(view, i, j)` (`stdlib/std/slice.cx`, safe body; checked indexes give
+  P0006 out of range; `i == j` is a no-op). D-C123. No compiler change.
+- Tests: `test_compiler.py` `test_std_swap` (O0 + O2 values, drop type swapped without early
+  drop, P0006, E0202 for `swap(&mut a, &mut a)` / `swap(&mut arr[0], &mut arr[1])` / source used
+  while a view is live). Corpus: double_buffer promoted (natural = two states + `memory::swap`).
+- Friction found: a generic `SliceMut<T>` parameter does not take `&mut array` / `arr.slice(..)`
+  without an explicit type argument (`slice::swap<i32>(&mut arr, 0, 1)`; inferred form = E0102,
+  `slice` then gives `Slice<T>`). Debt row in hardening-debt.md.
+- Not landed (slice 2, D-C124): `get_two_mut`, `split_at_mut`, pair / chunk iteration ->
+  pairwise_collision stays E0202. ASan run skipped (no new raw-pointer arithmetic: swap reads /
+  writes two valid `&mut` targets).
