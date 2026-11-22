@@ -353,6 +353,14 @@ void IrTypes::set_packed(IrType named_type, std::vector<IrTypeNode::PackedMember
     }
     node.packed_members = std::move(members);
 }
+void IrTypes::set_bits(IrType named_type, std::vector<IrTypeNode::BitMember> members) {
+    auto& node = *nodes.at(named_type.text());
+    if (!node.named || !node.has_body) {
+        throw std::logic_error("internal error: IR type mismatch: bit members for " +
+                               node.spelling);
+    }
+    node.bit_members = std::move(members);
+}
 const std::vector<IrType>* IrTypes::union_members(IrType type) {
     return type->union_members.empty() ? nullptr : &type->union_members;
 }
@@ -759,9 +767,74 @@ Value FunctionBuilder::argument(const std::string& argument_name) {
     return {found->second, sink.parameter(argument_name)};
 }
 
+namespace {
+// H3.3a: the bytes covering a bitfield place, as one integer (`span` bits, align 1).
+unsigned bit_span(const Addr& place) {
+    return (place.bit_offset + place.bit_width + 7) / 8 * 8;
+}
+// `~(((1 << width) - 1) << offset)` in a `span`-bit integer, as signed decimal digits.
+std::string keep_mask(unsigned span, unsigned offset, unsigned width) {
+    using Bits = unsigned _BitInt(256);
+    const Bits ones = ((Bits{1} << width) - 1) << offset;
+    const Bits full = (Bits{1} << span) - 1;
+    Bits keep = full & ~ones;
+    const bool negative = ((keep >> (span - 1)) & 1) != 0;
+    if (negative) {
+        keep = (full - keep) + 1; // two's complement magnitude
+    }
+    std::string digits;
+    do {
+        digits += static_cast<char>('0' + static_cast<int>(keep % 10));
+        keep /= 10;
+    } while (keep != 0);
+    if (negative) {
+        digits += '-';
+    }
+    return {digits.rbegin(), digits.rend()};
+}
+} // namespace
+Value FunctionBuilder::bit_load(const Addr& from) {
+    const unsigned span = bit_span(from);
+    const auto unit = types.integer(span);
+    Value word{unit, emit().load_access(unit, from.ptr, 1, false)};
+    if (from.bit_offset != 0) {
+        word = binary(BinOp::LShr, word, integer(unit, std::to_string(from.bit_offset)));
+    }
+    const auto field = from.pointee;
+    if (from.bit_width < field->bits) {
+        if (span > from.bit_width) {
+            word = cast(CastOp::Trunc, word, types.integer(from.bit_width));
+        }
+        return cast(from.bit_signed ? CastOp::Sext : CastOp::Zext, word, field);
+    }
+    return span > field->bits ? cast(CastOp::Trunc, word, field) : word;
+}
+void FunctionBuilder::bit_store(const Value& value, const Addr& dest) {
+    const unsigned span = bit_span(dest);
+    const auto unit = types.integer(span);
+    Value bits = value;
+    if (value.type->bits > dest.bit_width) {
+        bits = cast(CastOp::Trunc, bits, types.integer(dest.bit_width));
+    }
+    if (span > dest.bit_width) {
+        bits = cast(CastOp::Zext, bits, unit);
+        if (dest.bit_offset != 0) {
+            bits = binary(BinOp::Shl, bits, integer(unit, std::to_string(dest.bit_offset)));
+        }
+        // Read-modify-write: the neighbours' bits in the covering bytes stay.
+        Value old{unit, emit().load_access(unit, dest.ptr, 1, false)};
+        old = binary(BinOp::And, old,
+                     integer(unit, keep_mask(span, dest.bit_offset, dest.bit_width)));
+        bits = binary(BinOp::Or, old, bits);
+    }
+    emit().store_access(unit, bits.ref, dest.ptr, 1, false);
+}
 Value FunctionBuilder::load(const Addr& from) {
     if (from.pointee->kind == IrTypeNode::Void) {
         mismatch("load", "a sized type", from.pointee);
+    }
+    if (from.bit_width != 0) {
+        return bit_load(from);
     }
     if (from.align != 0) {
         // H3.2a: an under-aligned packed place.
@@ -772,6 +845,10 @@ Value FunctionBuilder::load(const Addr& from) {
 }
 void FunctionBuilder::store(const Value& value, const Addr& dest) {
     expect("store", dest.pointee, value.type);
+    if (dest.bit_width != 0) {
+        bit_store(value, dest);
+        return;
+    }
     if (dest.align != 0) {
         emit().store_access(value.type, value.ref, dest.ptr, static_cast<unsigned>(dest.align),
                             false);
@@ -823,6 +900,24 @@ Addr FunctionBuilder::field(const Addr& base, size_t logical, std::optional<size
         }
         return {base.ptr, (*members)[logical], base.root,
                 inner_align(types, base.align, 0, (*members)[logical])};
+    }
+    if (!base.pointee->bit_members.empty()) {
+        // H3.3a: a bitfield record's field sits at its engine byte (`gep i8`).
+        if (logical >= base.pointee->bit_members.size() || inner) {
+            mismatch("bitfield record field " + std::to_string(logical), "a field of the record",
+                     base.pointee);
+        }
+        const auto& member = base.pointee->bit_members[logical];
+        Addr place{emit().gep(types.i8(), base.ptr,
+                              {{types.i64(),
+                                sink.integer(types.i64(), std::to_string(member.byte_offset))}},
+                              true),
+                   member.shape, base.root,
+                   member.width != 0 ? 0 : inner_align(types, base.align, 0, member.shape)};
+        place.bit_offset = member.bit_offset;
+        place.bit_width = member.width;
+        place.bit_signed = member.is_signed;
+        return place;
     }
     const auto* outer = types.fields(base.pointee);
     if (!outer) {

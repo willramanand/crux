@@ -11357,11 +11357,7 @@ fn main():i32{
                    ('import std::memory; c struct S{@layout::bits(2) flags:u8;}'
                     ' const O: usize = memory::offset_of<S>(.flags);', 'E0834', 'bitfield'),
                    ('c struct S{@layout::align(4) @layout::bits(2) f:u8;}', 'E0901',
-                    'not modelled'),  # clang rounds to the explicit align after the straddle test
-                   ('c struct S{@layout::bits(2) flags:u8; n:u8;}'
-                    ' fn f(s:S):u8{ return s.n; }', 'E0901', 'slice 2'),
-                   ('c struct S{@layout::bits(2) flags:u8;} fn f():S{ return S{flags:1}; }',
-                    'E0901', 'slice 2')]
+                    'not modelled')]  # clang rounds to the explicit align after the straddle test
         for decl, code, text in rejects:
             with self.subTest(reject=decl):
                 data = self.reject("module main; " + decl + " fn main(){}", code,
@@ -11383,6 +11379,112 @@ fn main():i32{
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(program, 42, mode=mode)
+
+    # (record, initializer values in field order) for test_layout_bitfields_access: signed
+    # min / max, all-ones, sign bits; field names come from C_BITS_TWINS.
+    C_BITS_VALUES = [
+        ('L16', ['15', '5']),
+        ('L17', ['0x2AAAAAAA', '9']),
+        ('Mx', ['1', '-4', '4095', '7', '0xFFFFFFFFFF', '0x2AAAAAAA', '9']),
+        ('Sg', ['-16', '-4294967296', '1']),
+        ('St', ['0xABC', '0x2A', '0xFFFFF', '0x5A']),
+        ('Ra', ['0x7F', '0x55', '0xDEADBEEF']),
+    ]
+
+    def test_layout_bitfields_access(self):
+        # H3.3a slice 2 (layout-control.md "Bitfields", L18 / L19): bitfield reads shift / mask
+        # / sign-extend, writes read-modify-write the covering bytes, initializers start from
+        # zero bytes. Byte image of each initialized C_BITS_TWINS record = clang's (memset 0,
+        # then field stores; folded per byte at -O2) on the host profile, O0 + O2; writes,
+        # compound assign and signed edges read back; P0004 on an out-of-range run-time
+        # store; E0842 for a constant; E0833 for `&` / `&mut` / `&raw`. Old compilers: E0901
+        # "H3.3a slice 2" on any member access / initializer of a bitfield record.
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import benchmark_compile
+        clang = benchmark_compile.cache_values(COMPILER.parent).get("CRUX_CLANG")
+        if not clang:
+            self.skipTest("compiler build has no CMakeCache.txt naming CRUX_CLANG")
+        if (os.environ.get("PROCESSOR_ARCHITECTURE", "") if os.name == "nt"
+                else os.uname().machine).lower() not in ("amd64", "x86_64"):
+            self.skipTest("byte images pinned for x64 hosts")
+        profile = 'windows-x64' if os.name == 'nt' else (
+            'macos-x64' if sys.platform == 'darwin' else 'linux-x64')
+        twins = {name: (crux, c, whole + bits) for crux, c, name, whole, bits in self.C_BITS_TWINS}
+        # Field order = declaration order: re-read it from the Crux decl.
+        order = {name: re.findall(r"(\w+):\w+;", crux) for name, (crux, _, _) in twins.items()}
+        folder = RUN / "c_bits_access"
+        folder.mkdir(exist_ok=True)
+        c_source = folder / "bytes.c"
+        c_text = "".join(c for _, (_, c, _) in twins.items())
+        for name, values in self.C_BITS_VALUES:
+            stores = "".join(f"u.s.{f}={v};" for f, v in zip(order[name], values))
+            c_text += f"unsigned long long size_{name}=sizeof(struct {name});\n"
+            for k in range(32):
+                c_text += (f"unsigned char q_{name}_{k}(void){{union{{struct {name} s;"
+                           f"unsigned char b[sizeof(struct {name})];}}u;"
+                           f"__builtin_memset(&u,0,sizeof u);{stores}"
+                           f"return {k}<sizeof u?u.b[{k}]:0;}}\n")
+        c_source.write_text(c_text)
+        emitted = subprocess.run([clang, "-target", self.C_PACKED_PROFILES[profile], "-x", "c",
+                                  "-O2", "-S", "-emit-llvm", "-o", "-", str(c_source)],
+                                 capture_output=True, text=True)
+        self.assertEqual(emitted.returncode, 0, emitted.stderr)
+        sizes = {n: int(v) for n, v in
+                 re.findall(r"^@size_(\w+) = .*global i64 (\d+)", emitted.stdout, re.M)}
+        folded = {(n, int(k)): int(v) & 0xFF for n, k, v in
+                  re.findall(r"@q_(\w+?)_(\d+)\(\)[^{]*\{\s*(?:\w+:\s*)?ret i8 (-?\d+)",
+                             emitted.stdout)}
+        checks = []
+        for name, values in self.C_BITS_VALUES:
+            init = ",".join(f"{f}:{v}" for f, v in zip(order[name], values))
+            image = [folded[(name, k)] for k in range(sizes[name])]
+            checks.append(f"{{let r={name}{{{init}}};let p=(&raw r).cast<u8>();unsafe{{" +
+                          "".join(f"if(p.add({k}).read()!={b}){{return {len(checks) + 1};}}"
+                                  for k, b in enumerate(image)) + "}}")
+            checks.append(f"{{let r={name}{{{init}}};if(" + "||".join(
+                f"r.{f}!={v}" for f, v in zip(order[name], values)) +
+                f"){{return {len(checks) + 1};}}}}")
+        decls = "".join(crux for _, (crux, _, _) in twins.items())
+        program = ("module main; import std::memory;" + decls +
+                   "fn bump(m:&mut Mx){ m.t+=1; m.w+=1; m.s=m.s+7; }"
+                   "fn get(): Sg { return Sg{a:15,b:4294967295,c:0}; }"
+                   "fn main():i32{" + "".join(checks) +
+                   # Writes keep neighbours; compound assign; signed max / min; rvalue base.
+                   "var m=Mx{x:1,s:-4,t:4094,y:7,w:0xFFFFFFFFFE,v:5,z:9}; bump(&mut m);"
+                   "if(m.s!=3||m.t!=4095||m.w!=0xFFFFFFFFFF||m.x!=1||m.y!=7||m.v!=5||m.z!=9)"
+                   "{return 90;}"
+                   "m.v=0x3FFFFFFF; m.s=-1; if(m.v!=0x3FFFFFFF||m.w!=0xFFFFFFFFFF||m.s!=-1)"
+                   "{return 91;}"
+                   "if(get().a!=15||get().b!=4294967295||get().c!=0){return 92;}"
+                   "var l=L16{a:0,b:0}; l.b=15; l.a+=3; if(l.a!=3||l.b!=15){return 93;}"
+                   "return 42; }")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        # L18: a run-time out-of-range store traps; constants are checked statically.
+        trap = ("module main; c struct B{@layout::bits(3) s:i8; @layout::bits(4) u:u8;}"
+                "fn put(b:&mut B, v:i8){ b.s=v; }"
+                "fn main():i32{ var b=B{s:-4,u:15}; put(&mut b,-4); put(&mut b,4); return 0; }")
+        self.native(trap, panic="P0004")
+        compound = ("module main; c struct B{@layout::bits(4) u:u8;}"
+                    "fn main():i32{ var b=B{u:15}; b.u+=1; return 0; }")
+        self.native(compound, panic="P0004")
+        b = 'c struct B{@layout::bits(3) s:i8; @layout::bits(4) u:u8; n:u8;} '
+        rejects = [(b + 'fn f(){ let x=B{s:4,u:0,n:0}; }', 'E0842', 'range -4 to 3'),
+                   (b + 'fn f(){ var x=B{s:0,u:0,n:0}; x.u=16; }', 'E0842', 'range 0 to 15'),
+                   (b + 'fn f(){ var x=B{s:-5,u:0,n:0}; }', 'E0842', 'range -4 to 3'),
+                   (b + 'fn f(){ let x=B{s:0,u:0,n:0}; let r=&x.s; }', 'E0833', "bitfield 's'"),
+                   (b + 'fn f(){ var x=B{s:0,u:0,n:0}; let r=&mut x.u; }', 'E0833',
+                    "bitfield 'u'"),
+                   (b + 'fn f(){ let x=B{s:0,u:0,n:0}; let r=&raw x.s; }', 'E0833',
+                    "bitfield 's'")]
+        for decl, code, text in rejects:
+            with self.subTest(reject=decl):
+                data = self.reject("module main; " + decl + " fn main(){}", code)
+                self.assertIn(text, json.dumps(data["diagnostics"]), data)
+        # A whole field of a bitfield record borrows normally.
+        self.native("module main; " + b + "fn main():i32{ var x=B{s:0,u:0,n:5};"
+                    " let r=&mut x.n; *r=42; return x.n as i32; }", 42)
 
     def test_c_struct_decls(self):
         # H3.1b2 (D-C57, D699): `c struct` decls (layout bytes pinned against clang in

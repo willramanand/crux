@@ -111,6 +111,8 @@ class Backend {
     void begin(const std::string& name);
     void jump(const std::string& target);
     void guard(const Value& failure, const std::string& category, Span span);
+    // H3.3a: P0004 when `value` does not fit the bitfield place `dest` (no-op elsewhere).
+    void bit_range(const Value& value, const Addr& dest, Span span);
     // H2.4a (D581): P0008 checks, emitted only with options.unsafe_checks. `aligned` panics when
     // `pointer` is not aligned for `pointee` (no IR when its alignment is 1); `nonzero` when the
     // address is 0 (pointer makers into `T*`).

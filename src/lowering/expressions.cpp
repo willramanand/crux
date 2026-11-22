@@ -298,7 +298,9 @@ void Backend::into(const Expr& e, const Addr& dest) {
     const ValueScope value_scope(raw_place); // H2.4a nit: a value is never a `&raw` operand
     const DebugRestore at(*this, e.span.start);
     if (!memory(e.type)) {
-        fn.store(expression(e), dest);
+        auto value = expression(e);
+        bit_range(value, dest, e.span);
+        fn.store(value, dest);
     } else if (e.is_place || e.type.needs_cleanup()) {
         copy(dest, view(e));
     } else {
@@ -368,6 +370,11 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         if (e.args.empty()) {
             zero(dest);
             return;
+        }
+        if (!dest.pointee->bit_members.empty()) {
+            // H3.3a: bitfield writes read-modify-write their bytes: start from zero bytes
+            // (padding bits too).
+            zero(dest);
         }
         for (size_t i = 0; i < e.args.size(); ++i) {
             into(*e.args[i], fn.field(dest, e.field_indices[i]));

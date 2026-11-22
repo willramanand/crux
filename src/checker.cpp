@@ -2839,7 +2839,9 @@ bool nominal_contains_array(const Program& program, const std::string& name, boo
     } else if (auto found = program.structures->find(name); found != program.structures->end()) {
         // H3.2a: a packed body holds `[S x i8]` stand-ins, so it moves through memory
         // (Passing::Indirect), never leaf by leaf.
-        found_array = layout::packed_cap(found->second->annotations) != 0;
+        // H3.3a: so does a bitfield record (engine bytes `{iA, [n x i8]}`).
+        found_array = layout::packed_cap(found->second->annotations) != 0 ||
+                      (!found->second->c_union && layout::has_bitfields(*found->second));
         for (const auto& field : found->second->fields) {
             found_array = found_array || contains_array(program, field.type);
         }
@@ -4807,17 +4809,35 @@ class Checker {
         const auto laid = layout_type(type, open);
         return laid ? layout_types.alignment(*laid) : 1;
     }
-    // H3.3a slice 1: bitfield records lay out (size_of / align_of / offset_of, by-value
-    // storage); initializers and field reads / writes lower in slice 2.
-    void refuse_bitfield_access(const Structure& record, Span span) {
-        if (!record.c_union && layout::has_bitfields(record)) {
-            s.fail("E0901",
-                   "field access and initializers of bitfield record " + record.name +
-                       " land in H3.3a slice 2 (layout queries work now)",
-                   span);
+    // H3.3a (layout-control.md "Bitfields", L18): a constant written to a `@layout::bits(W)`
+    // field must fit W bits (run-time values: P0004 in lowering).
+    void bit_constant(uint64_t width, const Type& field, const Expr& value) {
+        if (width == 0 || !value.constant || !field.integer() || width >= field.bits()) {
+            return;
+        }
+        const bool is_signed = field.signed_int();
+        const Wide low = is_signed ? -(Wide{1} << (width - 1)) : Wide{0};
+        const Wide high = is_signed ? (Wide{1} << (width - 1)) - 1 : (Wide{1} << width) - 1;
+        if (*value.constant < low || *value.constant > high) {
+            s.fail("E0842",
+                   "constant " + wide_decimal(*value.constant) + " does not fit bitfield " +
+                       field.name + " bits(" + std::to_string(width) + ") (range " +
+                       wide_decimal(low) + " to " + wide_decimal(high) + ")",
+                   value.span);
+        }
+    }
+    // H3.3a (L19): a bitfield shares its storage unit's bytes, so it has no address.
+    void refuse_bitfield_borrow(const Expr& place, const std::string& what) {
+        if (place.bit_width != 0) {
+            s.fail("E0833",
+                   "cannot take " + what + " of bitfield '" + place.text +
+                       "': it has no address of its own; copy the field out (`let v = s." +
+                       place.text + ";`)",
+                   place.span);
         }
     }
     void refuse_packed_borrow(const Expr& place, const std::string& what) {
+        refuse_bitfield_borrow(place, what);
         if (place.packed_align == 0) {
             return;
         }
@@ -7325,6 +7345,7 @@ class Checker {
             if (!place.is_place) {
                 s.fail("E0836", "`&raw` operand is not a place", e->span);
             }
+            refuse_bitfield_borrow(place, "`" + e->text + "`");
             const bool writable = e->text == "&raw mut";
             if (writable && !place.mutable_place && !mutable_index(*e->args[0])) {
                 s.fail("E0104", "`&raw mut` requires a mutable place", e->span);
@@ -7467,7 +7488,6 @@ class Checker {
                 s.fail("E0102", "initializer requires a nominal struct type", e->span);
             }
             const auto& structure = *found->second;
-            refuse_bitfield_access(structure, e->span);
             index_initializer(*e);
             std::set<size_t> seen;
             for (size_t i = 0; i < e->args.size(); ++i) {
@@ -7482,6 +7502,9 @@ class Checker {
                     coerce(e->args[i], f->type);
                 } else {
                     expression(e->args[i], f->type);
+                }
+                if (!structure.c_union) {
+                    bit_constant(layout::bit_width(*f), f->type, *e->args[i]); // L18
                 }
             }
             if (structure.c_union) {
@@ -7510,11 +7533,8 @@ class Checker {
             }
             dereference(e->args[0]);
             auto [f, index] = field(e->args[0]->type, e->text, e->span);
-            if (e->args[0]->type.form == Type::Named) {
-                if (auto record = program.structures->find(e->args[0]->type.name);
-                    record != program.structures->end()) {
-                    refuse_bitfield_access(*record->second, e->span);
-                }
+            if (!c_union_type(program, e->args[0]->type)) {
+                e->bit_width = layout::bit_width(*f); // H3.3a: a bitfield place
             }
             index_member(*e, *f);
             // H3.1b3 (spec section 15 C unions): a member read / write / borrow is unsafe;
@@ -8235,6 +8255,7 @@ class Checker {
             if (st.value_first && st.op != "=" && st.expr->kind == Expr::Call) {
                 st.expr->operands_first = true; // `a[i] op= v` on a user type: v before the place
             }
+            bit_constant(st.place->bit_width, st.type, *st.expr);
             break;
         }
         case Stmt::Return:

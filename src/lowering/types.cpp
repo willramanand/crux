@@ -328,6 +328,31 @@ void Backend::define_named(IrType named) {
             }
             types.set_packed(named, std::move(members));
         }
+        // H3.3a slice 2: a bitfield record's fields at the engine's byte / bit places.
+        if (found != program.structures->end() && !found->second->c_union &&
+            layout::has_bitfields(*found->second)) {
+            const auto& record = *found->second;
+            std::vector<StorageLayout> own;
+            std::vector<IrType> shapes;
+            own.reserve(record.fields.size());
+            shapes.reserve(record.fields.size());
+            for (const auto& member : record.fields) {
+                shapes.push_back(ir(member.type));
+                own.push_back(layout::field_layout(
+                    {types.alloc_size(shapes.back()), types.alignment(shapes.back())}, record,
+                    member, *program.target));
+            }
+            const auto places = layout::c_struct_places(record, own, *program.target);
+            std::vector<IrTypeNode::BitMember> members;
+            members.reserve(record.fields.size());
+            for (size_t i = 0; i < record.fields.size(); ++i) {
+                const auto& at = places.fields[i];
+                members.push_back({shapes[i], at.byte_offset, static_cast<unsigned>(at.bit_offset),
+                                   static_cast<unsigned>(at.bit_width),
+                                   record.fields[i].type.signed_int()});
+            }
+            types.set_bits(named, std::move(members));
+        }
     }
 }
 namespace {

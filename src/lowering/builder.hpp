@@ -84,6 +84,16 @@ struct IrTypeNode {
         uint64_t align;
     };
     std::vector<PackedMember> packed_members = {};
+    // Named struct of a bitfield `c struct` (H3.3a; body = engine bytes): source field i has
+    // shape bit_members[i].shape at byte byte_offset; a bitfield (width != 0) holds bits
+    // [bit_offset, bit_offset + width) from that byte (FunctionBuilder::load / store).
+    struct BitMember {
+        IrType shape;
+        uint64_t byte_offset = 0;
+        unsigned bit_offset = 0, width = 0;
+        bool is_signed = false;
+    };
+    std::vector<BitMember> bit_members = {};
 };
 
 // A scalar inside a struct and the field indices that reach it.
@@ -147,6 +157,7 @@ class IrTypes {
     // H3.1b3: registers the member shapes of named `c union` struct `named` (after set_body).
     void set_union(IrType named, std::vector<IrType> members);
     void set_packed(IrType named, std::vector<IrTypeNode::PackedMember> members);
+    void set_bits(IrType named, std::vector<IrTypeNode::BitMember> members);
     // The member shapes of a `c union` named struct; nullptr for every other type.
     static const std::vector<IrType>* union_members(IrType type);
     static bool is_align_marker(IrType type);
@@ -199,6 +210,11 @@ struct Addr {
     // H3.2a: the place's guaranteed alignment when below the pointee's natural one (a field of a
     // packed record, or inside one); loads / stores then carry `align N`. 0 = natural.
     uint64_t align = 0;
+    // H3.3a: a bitfield place: `bit_width` bits from bit `bit_offset` of the byte at `ptr`
+    // (0 = a whole place). load / store read / read-modify-write the covering bytes and
+    // zero- / sign-extend (`bit_signed`) or truncate to the field.
+    unsigned bit_offset = 0, bit_width = 0;
+    bool bit_signed = false;
     // Escape hatch (counted by scripts/check_lowering_escapes.py): a pointer whose pointee the IR
     // erases by design, such as slice data, allocation results and references. Its root is
     // itself.
@@ -472,6 +488,9 @@ class FunctionBuilder {
     // Memory.
     Value load(const Addr& from);
     void store(const Value& value, const Addr& dest);
+    // H3.3a: load / store of a bitfield place (Addr::bit_width != 0).
+    Value bit_load(const Addr& from);
+    void bit_store(const Value& value, const Addr& dest);
     void memcpy(const Addr& dest, const Addr& from);
     void memset0(const Addr& dest);
     // `getelementptr T, ptr base, i32 0, i32 index[, i32 inner]`.

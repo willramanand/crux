@@ -388,6 +388,7 @@ void Backend::lower_statement(const Stmt& st) {
         if (in_memory) {
             copy(target, built);
         } else {
+            bit_range(value, target, st.expr->span);
             fn.store(value, target);
         }
         flush_temporaries();

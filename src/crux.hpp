@@ -850,6 +850,9 @@ struct Expr {
     // H3.2a: a place inside a packed record whose guaranteed alignment is below its type's
     // natural one (0 = naturally aligned); a reference to it is E0833.
     uint64_t packed_align = 0;
+    // H3.3a: a Member naming a `@layout::bits(W)` field: its W (0 = not a bitfield); no
+    // `&` / `&mut` / `&raw` (E0833).
+    uint64_t bit_width = 0;
     bool terminates = false;
     bool statement_match = false;
     // R4c c7 slice 4 (D736): a call whose arguments after the first are evaluated before the

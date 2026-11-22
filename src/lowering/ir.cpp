@@ -94,6 +94,15 @@ void Backend::guard(const Value& failure, const std::string& category, Span span
     }
     fn.guard(failure, found->second, source_global, ln, col);
 }
+void Backend::bit_range(const Value& value, const Addr& dest, Span span) {
+    if (dest.bit_width == 0 || dest.bit_width >= value.type->bits) {
+        return;
+    }
+    // Fits iff narrowing to the width and widening back (sign by field) is the identity.
+    const auto narrow = fn.cast(CastOp::Trunc, value, types.integer(dest.bit_width));
+    const auto back = fn.cast(dest.bit_signed ? CastOp::Sext : CastOp::Zext, narrow, value.type);
+    guard(fn.icmp(Pred::Ne, back, value), "P0004", span);
+}
 void Backend::aligned(const Value& pointer, const Type& pointee, Span span) {
     if (!options.unsafe_checks || pointee.name == "void") {
         return;
