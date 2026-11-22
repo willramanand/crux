@@ -61,6 +61,8 @@ void help() {
                  "[--remap-path-prefix=FROM=TO]...\n"
                  "  cruxc build|run FILE.cx [--sanitize=address|fuzzer|address,fuzzer] "
                  "[--fuzz-target=FN]\n"
+                 "  cruxc build|run FILE.cx [--unsafe-checks=on|off] (P0008 raw pointer checks; "
+                 "default on, off with --release)\n"
                  "  cruxc capabilities [--format json]\n"
                  "Options: --module-root DIRECTORY or --source-plan INPUTS.toml, --cache-root "
                  "DIRECTORY, --target "
@@ -186,6 +188,9 @@ void capabilities(const TargetDescription& selected) {
         << sanitizers_json(selected)
         // H1.7: the --debug= levels (H1.1-H1.3; DWARF on ELF, CodeView + PDB on Windows).
         << ",\"debug_info\":[\"none\",\"lines\",\"full\"],"
+           // H2.4a (D581): --unsafe-checks settings and which P0008 checks they cover.
+           "\"unsafe_checks\":{\"settings\":[\"on\",\"off\"],\"default\":{\"O0\":\"on\",\"O2\":"
+           "\"off\"},\"checks\":[\"alignment\",\"zero_address\"]},"
            "\"ownership_analysis\":\"intraprocedural_loans_resource_moves_and_cleanup\","
            "\"conservative_analysis_diagnostic\":\"E0902\",\"parser_recovery\":\"statements_and_"
            "declarations\",\"semantic_recovery\":\"declarations\",\"cache_scope\":\"whole_local_"
@@ -405,6 +410,8 @@ static int run_compiler(int argc, char** argv) {
     auto debug_level = LoweringOptions::Debug::None;
     // H1.5: `--sanitize=` set (empty = off); slice 5d: `--fuzz-target=` (fuzzer sets only).
     std::string sanitize, fuzz_target;
+    // H2.4a (D581): `--unsafe-checks=on|off`; unset = on at O0, off at O2 (--release).
+    std::optional<bool> unsafe_checks_flag;
     std::vector<std::pair<std::string, std::string>> remap;
     // Detect JSON preference even if an earlier argument is invalid.
     for (int i = 2; i + 1 < argc; ++i) {
@@ -465,6 +472,12 @@ static int run_compiler(int argc, char** argv) {
                                 {0, 0});
                 }
                 sanitize = *set;
+            } else if (arg.starts_with("--unsafe-checks=")) {
+                const auto setting = arg.substr(16);
+                if (setting != "on" && setting != "off") {
+                    source.fail("E0005", "--unsafe-checks must be on or off", {0, 0});
+                }
+                unsafe_checks_flag = setting == "on";
             } else if (arg.starts_with("--fuzz-target=")) {
                 fuzz_target = arg.substr(14);
                 if (fuzz_target.empty()) {
@@ -623,6 +636,12 @@ static int run_compiler(int argc, char** argv) {
         // build's shim calls its target, so the target is part of it (D516).
         const std::string sanitize_key =
             fuzz_target.empty() ? sanitize : sanitize + " target=" + fuzz_target;
+        // H2.4a (D581): the checks shape every CGU's object, so a setting other than the
+        // optimization level's default is keyed (CGU keys + no-op manifest); the default keeps
+        // the keys it always had.
+        const bool unsafe_checks = unsafe_checks_flag.value_or(!release);
+        const std::string unsafe_checks_key =
+            unsafe_checks == !release ? std::string() : (unsafe_checks ? "on" : "off");
         std::string_view runtime_bytes, int128_bytes;
         if (command != "check") {
             runtime_bytes = embedded_runtime(selected->llvm_triple, release, trace_resources,
@@ -724,6 +743,7 @@ static int run_compiler(int argc, char** argv) {
         request.debug = debug_name;
         request.remap = remap_text;
         request.sanitize = sanitize_key;
+        request.unsafe_checks = unsafe_checks_key;
         request.jobs = jobs;
         request.borrow_work_scale = borrow_work_scale();
         const auto request_slot = slot_for(request.requested_output);
@@ -1025,7 +1045,7 @@ static int run_compiler(int argc, char** argv) {
             keys = cgu_keys(secret,
                             {compiler_identity, llvm_identity, target_description_json(*selected),
                              triple, release, trace_resources, emit_llvm, debug_name, remap_text,
-                             sanitize_key},
+                             sanitize_key, unsafe_checks_key},
                             program, cgus, &timings.counters.bytes_hashed);
             if (use_store) {
                 manifest = read_manifest(secret, manifest_file, manifest_read_entries(cgu_count));
@@ -1090,7 +1110,8 @@ static int run_compiler(int argc, char** argv) {
                 debug_level,
                 remap,
                 address_sanitizer,
-                fuzzer ? fuzz_target_function(program, fuzz_target)->link_name : std::string()};
+                fuzzer ? fuzz_target_function(program, fuzz_target)->link_name : std::string(),
+                unsafe_checks};
             const bool check_sinks_enabled =
                 environment_value("CRUX_INTERNAL_SINK_CHECK") == std::optional<std::string>("1");
             // A module LLVM rejects is a compiler bug (E9000): reported with a bounded excerpt,

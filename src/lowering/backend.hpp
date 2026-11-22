@@ -109,6 +109,13 @@ class Backend {
     void begin(const std::string& name);
     void jump(const std::string& target);
     void guard(const Value& failure, const std::string& category, Span span);
+    // H2.4a (D581): P0008 checks, emitted only with options.unsafe_checks. `aligned` panics when
+    // `pointer` is not aligned for `pointee` (no IR when its alignment is 1); `nonzero` when the
+    // address is 0 (pointer makers into `T*`).
+    void aligned(const Value& pointer, const Type& pointee, Span span);
+    void nonzero(const Value& pointer, Span span);
+    // Set while lowering a `&raw` operand: no access, so `*p` there is not alignment-checked.
+    bool raw_place = false;
     // Debug info (H1.1): the instructions that follow come from the byte `at`; a no-op when
     // debug is off. Returns the position it replaced (restore with locate()).
     std::pair<size_t, size_t> locate_at(size_t at);

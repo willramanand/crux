@@ -198,6 +198,10 @@ std::vector<std::string> noop_context_fields(const NoopRequest& request) {
         // H1.5 (D509): appended only when set, so sanitize-off manifests stay valid.
         fields.push_back("sanitize=" + request.sanitize);
     }
+    if (!request.unsafe_checks.empty()) {
+        // H2.4a (D581): appended only when not the default, so existing manifests stay valid.
+        fields.push_back("unsafe-checks=" + request.unsafe_checks);
+    }
     // D-C37: the test-only vendored metadata / root overrides change the link; appended only
     // when set, so manifests written without them stay valid.
     for (const char* name : {"CRUX_INTERNAL_VENDOR_LINKS", "CRUX_INTERNAL_VENDOR_ROOT"}) {

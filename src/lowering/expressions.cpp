@@ -12,15 +12,27 @@ Addr Backend::address(const Expr& e) {
     switch (e.kind) {
     case Expr::Name:
         return e.link_name.empty() ? place(e.symbol) : constant(e.link_name);
-    case Expr::Dereference:
-        return referent(*e.args[0], e.type);
+    case Expr::Dereference: {
+        // The pointer operand is a value (loads in it are accesses, checked).
+        const bool skip = raw_place;
+        raw_place = false;
+        auto target = referent(*e.args[0], e.type);
+        raw_place = skip;
+        if (e.args[0]->type.pointer() && !skip) {
+            aligned(target.value(types), e.type, e.span); // H2.4a: `*p` accesses the pointee
+        }
+        return target;
+    }
     case Expr::Member: {
         auto base = address(*e.args[0]);
         return fn.field(base, e.field_indices[0]);
     }
     case Expr::Index: {
         auto [pointer, length] = array_storage(*e.args[0]);
+        const bool skip = raw_place;
+        raw_place = false; // the index is a value
         const auto index = expression(*e.args[1]);
+        raw_place = skip;
         auto outside = fn.icmp(Pred::Uge, index, length);
         guard(outside, "P0006", e.span);
         if (e.args[0]->type.length == Type::unsized) {
@@ -405,6 +417,16 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         }
         return;
     case Expr::Present:
+        if (const auto& inner = *e.args[0];
+            inner.kind == Expr::PointerMethod &&
+            (inner.text == "with_exposed_provenance" || inner.text == "without_provenance")) {
+            // A14 / D588: a pointer maker into `T*?` is None at address 0 (no P0008 check).
+            Value present;
+            auto pointer = pointer_method(inner, &present);
+            fn.store(present, fn.field(dest, 0));
+            fn.store(pointer, fn.field(dest, 1));
+            return;
+        }
         fn.store(fn.boolean(true), fn.field(dest, 0));
         into(*e.args[0], fn.field(dest, 1));
         consume(*e.args[0]);
@@ -436,6 +458,9 @@ void Backend::construct(const Expr& e, const Addr& dest) {
             // bytes, so the caller owns the only live copy by contract.
             // The pointer erases its pointee like a reference: the same referent Addr.
             const auto pointee = referent(*e.args[0], e.type);
+            if (e.text != "read_unaligned") {
+                aligned(pointee.value(types), e.type, e.span);
+            }
             if (e.text == "read") {
                 copy(dest, pointee);
             } else {
@@ -598,9 +623,15 @@ Value Backend::expression_value(const Expr& e) {
             return fn.insert(view, length, 1);
         }
         return address(*e.args[0]).value(types);
-    case Expr::RawAddress:
-        // The place's address, no load (raw-memory.md Provenance lowering).
-        return address(*e.args[0]).value(types);
+    case Expr::RawAddress: {
+        // The place's address, no load (raw-memory.md Provenance lowering); no access, so no
+        // alignment check on a `*p` inside it (H2.4a). Index bounds checks still run.
+        const bool outer = raw_place;
+        raw_place = true;
+        auto place = address(*e.args[0]).value(types);
+        raw_place = outer;
+        return place;
+    }
     case Expr::Index:
         return fn.load(address(e));
     case Expr::Length:
@@ -737,7 +768,11 @@ std::optional<Value> Backend::byte_operation(const Expr& e) {
             fn.store(expression(value), slot);
         }
         consume(value);
-        return fn.raw_load(target, slot.value(types), 1, false);
+        auto result = fn.raw_load(target, slot.value(types), 1, false);
+        if (op == "transmute" && e.cast_type.pointer()) {
+            nonzero(result, e.span); // H2.4a (D587): a direct `T*` target only
+        }
+        return result;
     }
     return std::nullopt;
 }
@@ -748,7 +783,10 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
     }
     if (op == "drop_in_place") {
         // A raw pointer erases its pointee like a reference: the same referent Addr.
-        drop_at(*e.args[0]->type.element, referent(*e.args[0], *e.args[0]->type.element));
+        const auto& pointee = *e.args[0]->type.element;
+        const auto target = referent(*e.args[0], pointee);
+        aligned(target.value(types), pointee, e.span);
+        drop_at(pointee, target);
         return {};
     }
     if (op.starts_with("write") && memory(e.args[1]->type)) {
@@ -758,6 +796,9 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         const auto target = referent(*e.args[0], value.type);
         auto staged = scratch(value.type);
         into(value, staged);
+        if (op != "write_unaligned") {
+            aligned(target.value(types), value.type, e.span);
+        }
         if (op == "write") {
             copy(target, staged);
         } else {
@@ -786,6 +827,7 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         }
         auto data = expression(*e.args[first]);
         auto length = expression(*e.args[first + 1]);
+        aligned(data, *e.args[first]->type.element, e.span); // H2.4a; null / length = H2.4b
         auto view = fn.insert(fn.poison(ir(e.type)), data, 0);
         return fn.insert(view, length, 1);
     }
@@ -808,11 +850,17 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
     const auto i64 = types.i64();
     // `std::memory` (H2.2a slice 2): `inttoptr` only here; without_provenance is a byte GEP
     // from null (no provenance, no inttoptr).
-    if (op == "with_exposed_provenance") {
-        return fn.cast(CastOp::IntToPtr, base, types.ptr());
-    }
-    if (op == "without_provenance") {
-        return fn.pointer_offset(fn.null_pointer(), types.i8(), base, false);
+    if (op == "with_exposed_provenance" || op == "without_provenance") {
+        auto made = op == "with_exposed_provenance"
+                        ? fn.cast(CastOp::IntToPtr, base, types.ptr())
+                        : fn.pointer_offset(fn.null_pointer(), types.i8(), base, false);
+        if (present) {
+            // Into `T*?` (A14): address 0 = None, no check.
+            *present = fn.icmp(Pred::Ne, base, fn.integer(i64, "0"));
+        } else {
+            nonzero(made, e.span); // H2.4a: a `T*` is never null (D588)
+        }
+        return made;
     }
     if (op == "copy" || op == "copy_nonoverlapping" || op == "set_bytes") {
         const bool fill = op == "set_bytes";
@@ -820,6 +868,11 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         auto count = expression(*e.args[2]);
         const auto element = ir(fill ? *e.args[0]->type.element : *e.args[1]->type.element);
         auto bytes = fn.binary(BinOp::Mul, count, fn.size_of(element));
+        const auto& pointee = fill ? *e.args[0]->type.element : *e.args[1]->type.element;
+        aligned(base, pointee, e.span);
+        if (!fill) {
+            aligned(second, pointee, e.span);
+        }
         if (fill) {
             fn.raw_memory("llvm.memset.p0.i64", base, second, bytes);
         } else {
@@ -833,6 +886,9 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         const auto pointee = ir(*e.args[0]->type.element);
         const unsigned align = op.ends_with("_unaligned") ? 1 : 0;
         const bool is_volatile = op.ends_with("_volatile");
+        if (!align) {
+            aligned(base, *e.args[0]->type.element, e.span); // H2.4a (A1)
+        }
         if (op.starts_with("read")) {
             return fn.raw_load(pointee, base, align, is_volatile); // memory reads: construct()
         }

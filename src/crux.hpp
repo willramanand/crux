@@ -1439,6 +1439,9 @@ struct LoweringOptions {
     // H1.5 slice 5d (D83): link name of the `fn(data: Slice<u8>)` fuzz target; set, the entry CGU
     // defines `LLVMFuzzerTestOneInput` calling it instead of `main` (libFuzzer brings its own).
     std::string fuzz_target = {};
+    // H2.4a (D581): `--unsafe-checks=on|off` (default on at O0, off at O2): P0008 checks before
+    // raw pointer accesses (alignment) and pointer makers (zero address). Off = no IR at all.
+    bool unsafe_checks = false;
 };
 // `path` with the last `remap` prefix that matches on a component boundary replaced (or
 // unchanged). Windows: `/` and `\` equal, ASCII case-insensitive.

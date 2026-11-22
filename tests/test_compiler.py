@@ -6686,6 +6686,88 @@ fn main():i32{
                     "if(w.a != 1 || w.b != 2){return 1;} return 42;}", 42)
         self.reject(generic + "fn main(){let z = memory::zeroed<Pd<u32>>();}", "E0832")
 
+    def test_unsafe_checks(self):
+        # H2.4a (raw-memory.md Unsafe checks, D581): --unsafe-checks=on|off, default on at O0
+        # and off at O2; P0008 alignment before each raw access, zero address on pointer
+        # makers into `T*` (A1, A14). Old: no check (exit 0 / 7) and E0005 on the flag.
+        def run(body, *flags):
+            source = self.fixture("module main; import std::memory; struct S{a:u32;b:u32;} "
+                                  "fn main():i32{var a:u32[4]=[0,0,0,0];let base=&raw mut a[0];"
+                                  "unsafe{let p=base.cast<u8>().add(1).cast<u32>();"
+                                  + body + "}return 7;}")
+            executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+            result = self.invoke("build", source, "-o", executable, "--format", "json", *flags)
+            self.assertEqual(result.returncode, 0, self.envelope(result))
+            return subprocess.run([str(executable)], capture_output=True, text=True,
+                                  timeout=10 * SCALE)
+        alignment = "P0008: unsafe precondition violated: alignment"
+        zero = "P0008: unsafe precondition violated: zero address"
+        checked = [
+            ("let v=p.read();", alignment),  # A1
+            ("let v=*p;", alignment),
+            ("*p=1;", alignment),
+            ("p.write(1);", alignment),
+            ("let v=p.read_volatile();", alignment),
+            ("p.write_volatile(1);", alignment),
+            ("p.drop_in_place();", alignment),
+            ("p.cast<S>().write(S{a:1,b:2});", alignment),
+            ("let s=p.cast<S>().read();", alignment),
+            ("memory::copy(p.cast_const(),base,1);", alignment),
+            ("memory::copy_nonoverlapping(base.cast_const(),p,1);", alignment),
+            ("memory::set_bytes(p,0,1);", alignment),
+            ("let c=p.cast_const();let s=Slice.from_raw_parts(c,1);", alignment),
+            ("let q=memory::with_exposed_provenance<u32>(0);", zero),  # A14
+            ("let q=memory::without_provenance<u32>(0);", zero),
+            ("let q=memory::transmute<u32*>(0 as usize);", zero),
+        ]
+        for body, message in checked:
+            for flags in ((), ("--release", "--unsafe-checks=on")):
+                with self.subTest(body=body, flags=flags):
+                    out = run(body, *flags)
+                    self.assertNotEqual(out.returncode, 0, out.stderr)
+                    self.assertIn(message, out.stderr)
+                    self.assertIn("main.cx:", out.stderr)
+            for flags in (("--release",), ("--unsafe-checks=off",)):
+                with self.subTest(body=body, flags=flags):
+                    self.assertNotIn("P0008", run(body, *flags).stderr)
+        # Not UB, no check: unaligned ops, `&raw` of `*p`, aligned access, `T*?` maker at 0 (A14).
+        for body in ("let v=p.read_unaligned();", "p.write_unaligned(3);", "let r=&raw mut *p;",
+                     "let v=base.read(); *base=v+1;",
+                     "let q:u32*?=memory::with_exposed_provenance<u32>(0);if(q!=null){return 1;}",
+                     "let q:u32*?=memory::without_provenance<u32>(0);if(q!=null){return 1;}"):
+            with self.subTest(body=body):
+                out = run(body)
+                self.assertEqual(out.returncode, 7, out.stderr)
+        # Release IR has no check; O0 does; the setting is part of the cache key (same output,
+        # same cache: a stale object with / without checks must not be reused).
+        source = self.fixture("module main; fn main():i32{var a:u32[2]=[0,0];"
+                              "let b=&raw mut a[0];"
+                              "unsafe{let p=b.cast<u8>().add(1).cast<u32>();return p.read() as i32;}}")
+        executable = source.parent / ("ir.exe" if os.name == "nt" else "ir")
+        def build_ir(*flags):
+            result = self.invoke("build", source, "-o", executable, "--emit-llvm", "--format",
+                                 "json", *flags)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            slots = [path.parent for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                     if json.loads(path.read_text())["output"] == str(executable)]
+            return "".join(slot_ir(slot) for slot in slots)
+        self.assertNotIn("P0008", build_ir("--release"))
+        self.assertIn("P0008", build_ir())
+        self.assertNotIn("P0008", build_ir("--unsafe-checks=off"))
+        for flags, panics in (((), True), (("--unsafe-checks=off",), False), ((), True),
+                              (("--release",), False), (("--release", "--unsafe-checks=on"), True)):
+            with self.subTest(cache=flags):
+                result = self.invoke("build", source, "-o", executable, "--format", "json", *flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                out = subprocess.run([str(executable)], capture_output=True, text=True,
+                                     timeout=10 * SCALE)
+                self.assertEqual("P0008" in out.stderr, panics, out.stderr)
+        result = self.invoke("build", source, "--unsafe-checks=maybe", "--format", "json")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("E0005", result.stdout + result.stderr)
+        caps = json.loads(self.invoke("capabilities", "--format", "json").stdout)
+        self.assertEqual(caps["unsafe_checks"]["default"], {"O0": "on", "O2": "off"})
+
     def test_uninit(self):
         # H2.3c (spec section 15 Raw memory rule 8, D678-D680): memory::Uninit<T> new / write /
         # as_ptr / as_mut_ptr / assume_init, T[N] placement, A9 happy path, Rhift H2-2

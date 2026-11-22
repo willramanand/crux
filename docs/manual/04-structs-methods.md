@@ -382,6 +382,29 @@ fn main(): i32 {
 }
 ```
 
+Unsafe checks catch some broken contracts at run time. `cruxc build|run --unsafe-checks=on|off`
+(default `on`, `off` with `--release`) checks, before each access through a raw pointer (`*p`,
+`read` / `write`, the volatile forms, `drop_in_place`, `memory::copy*`, `memory::set_bytes`,
+`from_raw_parts`), that the address is aligned for the pointee, and that
+`memory::with_exposed_provenance` / `without_provenance` / `transmute` into a `T*` do not make
+address 0. A failure stops the program with `P0008: unsafe precondition violated: alignment` (or
+`zero address`) and its location. The `_unaligned` forms and `&raw *p` are never alignment-checked,
+and a maker into `T*?` gives `null` at address 0 instead. Other undefined behavior (use after free,
+out-of-allocation offsets, uninitialized reads) is not checked; see the debug sanitizers.
+
+```crux run expect-panic="unsafe precondition violated: alignment"
+module structs::raw_misaligned;
+
+fn main(): i32 {
+    var xs: u32[2] = [0, 0];
+    let base = &raw mut xs[0];
+    unsafe {
+        let odd = base.cast<u8>().add(1).cast<u32>();
+        return odd.read() as i32;
+    }
+}
+```
+
 ```crux run expect-exit=42
 module structs::raw_aggregate;
 

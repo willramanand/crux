@@ -46,9 +46,13 @@ void Backend::jump(const std::string& target) {
 // The fixed text of each runtime check category (P0005 lives in the runtime allocator).
 static const char* panic_text(const std::string& category) {
     static const std::map<std::string, const char*> texts{
-        {"P0001", "integer overflow"},         {"P0002", "division by zero"},
-        {"P0003", "shift count out of range"}, {"P0004", "conversion out of range"},
+        {"P0001", "integer overflow"},
+        {"P0002", "division by zero"},
+        {"P0003", "shift count out of range"},
+        {"P0004", "conversion out of range"},
         {"P0006", "index out of bounds"},
+        {"P0008.alignment", "unsafe precondition violated: alignment"},
+        {"P0008.zero", "unsafe precondition violated: zero address"},
     };
     auto found = texts.find(category);
     if (found == texts.end()) {
@@ -76,13 +80,36 @@ void Backend::guard(const Value& failure, const std::string& category, Span span
     const DebugRestore at(*this, span.start);
     auto found = panic_messages.find(category);
     if (found == panic_messages.end()) {
-        const std::string message = category + ": " + panic_text(category);
+        // `P0008.alignment` -> "P0008: unsafe precondition violated: alignment".
+        const std::string message = category.substr(0, 5) + ": " + panic_text(category);
         auto global =
             module.global("@.panic." + category, "private unnamed_addr constant",
                           types.array(message.size() + 1, types.i8()), Init::bytes(message));
         found = panic_messages.emplace(category, global).first;
     }
     fn.guard(failure, found->second, source_global, ln, col);
+}
+void Backend::aligned(const Value& pointer, const Type& pointee, Span span) {
+    if (!options.unsafe_checks || pointee.name == "void") {
+        return;
+    }
+    const auto align = types.alignment(ir(pointee));
+    if (align <= 1) {
+        return; // always aligned (u8, ZST, packed): no IR
+    }
+    // `ptrtoaddr & (align - 1) != 0` (raw-memory.md Unsafe checks).
+    const auto i64 = types.i64();
+    const auto address = fn.cast(CastOp::PtrToAddr, pointer, i64);
+    const auto low = fn.binary(BinOp::And, address, fn.integer(i64, std::to_string(align - 1)));
+    guard(fn.icmp(Pred::Ne, low, fn.integer(i64, "0")), "P0008.alignment", span);
+}
+void Backend::nonzero(const Value& pointer, Span span) {
+    if (!options.unsafe_checks) {
+        return;
+    }
+    const auto i64 = types.i64();
+    const auto address = fn.cast(CastOp::PtrToAddr, pointer, i64);
+    guard(fn.icmp(Pred::Eq, address, fn.integer(i64, "0")), "P0008.zero", span);
 }
 void Backend::copy(const Addr& dest, const Addr& from) {
     fn.memcpy(dest, from);

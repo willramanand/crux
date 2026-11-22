@@ -158,6 +158,9 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
     if (!context.sanitize.empty()) {
         field(base, "sanitize=" + context.sanitize);
     }
+    if (!context.unsafe_checks.empty()) {
+        field(base, "unsafe-checks=" + context.unsafe_checks);
+    }
     std::vector<Digest> keys;
     keys.reserve(cgus.cgus.size());
     for (const auto& cgu : cgus.cgus) {

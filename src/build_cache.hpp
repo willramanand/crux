@@ -57,6 +57,9 @@ struct CguKeyContext {
     std::string remap = {};
     // H1.5 (D509): the sanitizer set (`address`); empty = off and keyed exactly as before.
     std::string sanitize = {};
+    // H2.4a (D581): `on` / `off` when --unsafe-checks differs from the level's default; empty =
+    // default and keyed exactly as before.
+    std::string unsafe_checks = {};
 };
 // One key per CGU of `cgus`, in CGU order: keyed BLAKE3 under `secret` of "crux-cgu-3", the
 // context, and per unit the CGU lowers (one, or every unit for the whole-program CGU) its source
