@@ -602,3 +602,22 @@ E0111, private methods via D569).
   legacy block only as removed E0701.
 - `cruxc capabilities`: D-C114 (editor-r3d.md Calls); test fails on old.
 - Checks: manual-doctest 130 pass / 0 fail, manual-doctest-selftest OK, doc links 0 dead.
+
+### A8 (branch `is1-a8-spelling`, based on `is1-a7b-aliases`)
+- First commit (is1-a7b review rows): resolved_qualified_call reads the qualifier in the
+  owner's module only when the caller names no interface by it (`caller_interface`); hits
+  collected across this module + imports, two modules -> E0416 (unreachable while imports
+  stay acyclic + E0415 placement: debt row); spelling_key keeps a leaf form's name.
+  test_interface_is1_qualified_call_caller_interface_shadows (failed on old: bound to vec::Mul).
+- D727: Parser `skip_owner_args` (bounded lookahead, depth <= 64) after the owner of
+  `fn X..` / `type X..` member heads; `Module::explicit_owner_args` records (owner as written,
+  suggestion, `<..>` span). Checker `reject_explicit_owner_args` runs before
+  desugar_statements and reads the owner's declaration in its module's own lists (an import's
+  types are not registered yet then). LSP: one E0419 branch in features_actions.cpp.
+  test_interface_is1_explicit_owner_params_one_spelling (type / fn / nested `>>>` / non-generic /
+  foreign two-param owner / depth-70 -> E0003; failed on old: E0003 + E0412),
+  test_lsp test_code_action_drops_explicit_owner_params. interface_text unchanged -> crux-deep-6
+  kept. Seed cases: none supplied.
+- Checks on tip: RECHECK_INSTANCES=1 interface|is1|generic 77 pass; full test_compiler 391 OK
+  (5 skipped); lsp-incremental 300 seq 0 failures; G1 / G8 (108 files) / G2 98/98 pass
+  (fuzz-replay-parser + manual-doctest-selftest inside G2).
