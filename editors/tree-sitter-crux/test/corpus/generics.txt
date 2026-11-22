@@ -349,7 +349,7 @@ interface Seq {
 
 struct Pair<A, B> { a: A; b: B; }
 type Twin<T> = Pair<T, T>;
-pub type Grid<T> = Pair<T*, const T*?>;
+pub type Grid<T> = Pair<T*, (const T*)?>;
 
 fn first<S: Seq>(s: &S): S.Item {
     let t: Twin<u8> = Pair<u8, u8> { a: 1, b: 2 };
@@ -414,9 +414,10 @@ fn first<S: Seq>(s: &S): S.Item {
         (pointer_type
           (type_identifier))
         (optional_type
-          (pointer_type
-            (const_pointee
-              (type_identifier)))))))
+          (parenthesized_type
+            (pointer_type
+              (const_pointee
+                (type_identifier))))))))
   (function_declaration
     (identifier)
     (type_parameters
