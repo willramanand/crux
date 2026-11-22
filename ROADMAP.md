@@ -417,6 +417,9 @@ Design doc: `docs/architecture/r2-text.md` (steps 1-7, lane split, D534-D543).
 - [x] Lane C fmt-cx generics slice 2: review nits (requirement `<T>` scope in parser + fmt-cx, fmt-cx param depth,
       VS Code `T.Item` type slots), `T.Name` hover, generic param go-to-def, qualified instance keys (done
       `c-fmt-generics2`, D-C93-D-C94); tree-sitter `&raw &x` / `&raw {..}` left
+- [x] Lane C generic methods: c-fmt-generics2 nits, editor coverage for c5 slice 3 (methods on generic types,
+      `Pair<u8>.make()`, bounds; tree-sitter + VS Code + LSP call-site hover / go-to-def + fmt-cx fixtures),
+      tree-sitter `&raw &x` / `&raw {..}` (done `c-generic-methods`, D-C95-D-C96)
 - [ ] F0 text syntax (`docs/architecture/string-format.md` F0): `$"..."` / raw `"""` / `$"""` lexing (`$$` deferred, D626) +
       AST, const `+` + const interpolation folding (D601, D607), runtime holes = error until R5 (D600),
       formatter + grammars + LSP inside holes. Check: string-format.md verification (lexer tables, fold IR)
