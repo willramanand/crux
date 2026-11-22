@@ -687,20 +687,21 @@ struct Expr {
     // (borrowing, liveness, lowering) never evaluate it.
     std::shared_ptr<const Expr> count;
     Type type, cast_type;
-    // D557: a StringView (or a borrow made from one) that may view borrowed bytes the borrow
-    // engine does not track (`utf8::view`). Only a call argument, `byte_len()` receiver or
-    // `try` operand may consume it, so it never outlives the call that made it.
-    bool transient_view = false;
     WideConstant constant;
     std::optional<double> floating_constant;
     int symbol = -1;
-    size_t tree_depth = 1;
+    // D557: a StringView (or a borrow made from one) that may view borrowed bytes the borrow
+    // engine does not track (`utf8::view`). Only a call argument, `byte_len()` receiver or
+    // `try` operand may consume it, so it never outlives the call that made it.
+    // (Small fields sit beside `symbol` so Expr carries no padding hole: clang-analyzer Padding.)
+    bool transient_view = false;
     bool parenthesized = false;
     // Integer spelled as a char literal (`'a'`: char) or byte literal (`b'a'`: u8); `text` is
     // then the decimal scalar value.
     // Text: a string literal (`"..."`, R2 step 3) typed `StringView`; `text` holds the decoded
     // UTF-8 bytes and there is no integer constant.
     enum class Literal : uint8_t { Number, Char, Byte, Text } literal = Literal::Number;
+    size_t tree_depth = 1;
     size_t module_segments = 0;
     // `size_of<T>()`, `ArrayList<u8>.create()`: explicit type arguments on a Name (spec section
     // 11 expression rule, D560); refused by the checker (E0901) until generics are checked.
