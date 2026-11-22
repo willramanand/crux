@@ -249,8 +249,8 @@ StagedLink staged_link_output(const fs::path& output) {
         if (status.type() == fs::file_type::not_found) {
             return true;
         }
-        return !error && status.type() == fs::file_type::regular &&
-               fs::remove(path, error) && !error;
+        return !error && status.type() == fs::file_type::regular && fs::remove(path, error) &&
+               !error;
     };
     if (clear(fixed.executable) && clear(fixed.pdb)) {
         return fixed;
