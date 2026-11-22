@@ -137,45 +137,51 @@ std::optional<lowering::IrType> laid_out(lowering::IrTypes& types, const Program
 // E0832 message (D-C99, editors show it on hover), so plain_type and plain_failure cannot drift.
 bool plain_rule(const Program& program, const Type& t, std::set<std::string>& open,
                 std::string* why) {
-    const auto fail = [&](std::string reason) {
+    // Reason text is built only when asked (plain_type runs on hot paths with why == nullptr).
+    const auto fail = [&](auto&& reason) {
         if (why) {
-            *why = std::move(reason);
+            *why = reason();
         }
         return false;
     };
-    const std::string shown = "`" + display_type(t) + "`";
+    const auto shown = [&] { return "`" + display_type(t) + "`"; };
     switch (t.form) {
     case Type::Parameter:
+        // The param `t` resolved to: the first non-const one of its name (resolve_type_shape's
+        // rule), not any same-name param with the bound.
         if (program.type_parameters) {
             for (const auto& p : *program.type_parameters) {
-                if (p.name == t.name && p.plain_bound) {
-                    return true;
+                if (p.name == t.name && !p.const_type) {
+                    if (p.plain_bound) {
+                        return true;
+                    }
+                    break;
                 }
             }
         }
-        return fail(shown + " has no `" + display_type(t) + ": Plain` bound");
+        return fail([&] { return shown() + " has no `" + display_type(t) + ": Plain` bound"; });
     case Type::Array: {
         if (t.length == Type::unsized) {
-            return fail("an unsized array view");
+            return fail([&] { return "an unsized array view"; });
         }
         std::string inner;
         if (plain_rule(program, *t.element, open, why ? &inner : nullptr)) {
             return true;
         }
-        return fail("its element " + inner);
+        return fail([&] { return "its element " + inner; });
     }
     case Type::Pointer:
     case Type::ConstPointer:
-        return fail(shown + " is a pointer (not every address is valid)");
+        return fail([&] { return shown() + " is a pointer (not every address is valid)"; });
     case Type::SharedReference:
     case Type::MutableReference:
-        return fail(shown + " is a reference");
+        return fail([&] { return shown() + " is a reference"; });
     case Type::Owner:
-        return fail(shown + " is an owner");
+        return fail([&] { return shown() + " is an owner"; });
     case Type::Optional:
-        return fail(shown + " is an optional (its tag has invalid bit patterns)");
+        return fail([&] { return shown() + " is an optional (its tag has invalid bit patterns)"; });
     case Type::Result:
-        return fail(shown + " is a result");
+        return fail([&] { return shown() + " is a result"; });
     case Type::Named:
         break;
     }
@@ -184,49 +190,59 @@ bool plain_rule(const Program& program, const Type& t, std::set<std::string>& op
     }
     const std::string name = t.name.str();
     if (name == "bool") {
-        return fail("`bool` has only 2 valid bit patterns");
+        return fail([&] { return "`bool` has only 2 valid bit patterns"; });
     }
     if (name == "char") {
-        return fail("`char` bit patterns above 0x10FFFF or in the surrogate range are invalid");
+        return fail([&] {
+            return "`char` bit patterns above 0x10FFFF or in the surrogate range are invalid";
+        });
     }
     if (name == "void") {
-        return fail("`void` has no bytes");
+        return fail([&] { return "`void` has no bytes"; });
     }
     // D680: a never-dropped `Uninit<T>` holds poison until assume_init: never Plain, so safe
     // bitcast / bytes_of cannot read it.
     if (t.traits && t.traits->never_drops) {
-        return fail(shown + " may hold uninitialized bytes until assume_init");
+        return fail([&] { return shown() + " may hold uninitialized bytes until assume_init"; });
     }
     if (t.traits && t.traits->parametric) {
-        return fail(shown + " depends on a type parameter (only concrete instances can be "
-                            "Plain)");
+        return fail([&] {
+            return shown() + " depends on a type parameter (only concrete instances can be "
+                             "Plain)";
+        });
     }
     if (!program.structures || program.structures->find(name) == program.structures->end()) {
-        return fail(shown + " is not a struct of Plain fields (enums, views and interfaces have "
-                            "invalid bit patterns)");
+        return fail([&] {
+            return shown() + " is not a struct of Plain fields (enums, views and interfaces have "
+                             "invalid bit patterns)";
+        });
     }
     const auto& structure = *program.structures->find(name)->second;
     if (structure.destructor) {
-        return fail(shown + " has a destructor");
+        return fail([&] { return shown() + " has a destructor"; });
     }
     if (!open.insert(name).second) {
-        return fail(shown + " contains itself by value");
+        return fail([&] { return shown() + " contains itself by value"; });
     }
     lowering::IrTypes types;
     uint64_t packed = 0;
     std::vector<uint64_t> sizes;
     for (const auto& field : structure.fields) {
-        const std::string named = "field `" + field.name + ": " + display_type(field.type) + "`";
+        const auto named = [&] {
+            return "field `" + field.name + ": " + display_type(field.type) + "`";
+        };
         std::set<std::string> layout_open;
         const auto laid = laid_out(types, program, field.type, layout_open);
         std::string inner;
         if (!plain_rule(program, field.type, open, why ? &inner : nullptr)) {
             open.erase(name);
-            return fail(named + (inner.empty() ? std::string(" is not Plain") : ": " + inner));
+            return fail([&] {
+                return named() + (inner.empty() ? std::string(" is not Plain") : ": " + inner);
+            });
         }
         if (!laid) {
             open.erase(name);
-            return fail(named + " has no layout here");
+            return fail([&] { return named() + " has no layout here"; });
         }
         sizes.push_back(types.alloc_size(*laid));
         packed += sizes.back();
@@ -235,7 +251,7 @@ bool plain_rule(const Program& program, const Type& t, std::set<std::string>& op
     std::set<std::string> layout_open;
     const auto whole = laid_out(types, program, t, layout_open);
     if (!whole) {
-        return fail(shown + " has no layout here");
+        return fail([&] { return shown() + " has no layout here"; });
     }
     // Padding: all-Plain fields have none inside, so any gap shows as a larger struct size.
     const uint64_t size = types.alloc_size(*whole);
@@ -254,14 +270,18 @@ bool plain_rule(const Program& program, const Type& t, std::set<std::string>& op
     uint64_t end = 0;
     for (const auto& [offset, index] : placed) {
         if (offset > end) {
-            return fail("padding at offset " + std::to_string(end) + " (" +
-                        std::to_string(offset - end) + " bytes before field `" +
-                        structure.fields[index].name + "`)");
+            return fail([&] {
+                return "padding at offset " + std::to_string(end) + " (" +
+                       std::to_string(offset - end) + " bytes before field `" +
+                       structure.fields[index].name + "`)";
+            });
         }
         end = std::max(end, offset + sizes[index]);
     }
-    return fail("padding at offset " + std::to_string(end) + " (" + std::to_string(size - end) +
-                " trailing bytes)");
+    return fail([&] {
+        return "padding at offset " + std::to_string(end) + " (" + std::to_string(size - end) +
+               " trailing bytes)";
+    });
 }
 bool plain_type(const Program& program, const Type& t) {
     std::set<std::string> open;
@@ -6455,8 +6475,10 @@ class Checker {
         }
         for (size_t i = 0; i < parts.size(); ++i) {
             const auto& segment = segments[i];
-            // c-raw-mem-ed4: `Self.make(..)` / `Self { .. }` in a method were rewritten to the
-            // owner (D482); the `Self` segment links to it.
+            // c-raw-mem-ed4: `Self.make(..)` in a method was rewritten to the owner (D482); the
+            // `Self` segment links to it. A single-segment `Self { .. }` literal never gets here
+            // (a lone `Self` segment is refused by the `i + 1 == parts.size()` rule below); it is
+            // linked outside index_qualifiers.
             if ((segment.end - segment.start != parts[i].size() ||
                  s.text.compare(segment.start, segment.end - segment.start, parts[i]) != 0) &&
                 (i + 1 == parts.size() ||

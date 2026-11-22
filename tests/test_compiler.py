@@ -6871,6 +6871,12 @@ fn main():i32{
         self.reject(prelude + "fn z<T>(): T { return memory::zeroed<T>(); } fn main(){}",
                     "E0832")
         self.reject(prelude + "impl Plain for Pad {} fn main(){}", "E0832")
+        # c-c5g-ed: plain_rule resolves the exact param; a same-name later `T: Plain` (or a
+        # method param shadowing its type's) is refused before it could lend its bound.
+        self.reject(prelude + "fn z<T, T: Plain>(): T { return memory::zeroed<T>(); } fn main(){}",
+                    "E0101")
+        self.reject(prelude + "struct W<T>{v:T;} fn W.z<T: Plain>(self: &Self): T {"
+                    " return memory::zeroed<T>(); } fn main(){}", "E0101")
         # D677: `T: Plain` values copy and satisfy `Copy` bounds. Old: E0205 / E0102.
         self.accept(prelude + "fn c<U: Copy>(u: U) {} fn twice<T: Plain>(v: T): T {"
                     "let a = v; c<T>(v); return v; } fn main(){let x = twice<u32>(3);}")
