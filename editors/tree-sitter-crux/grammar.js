@@ -612,11 +612,19 @@ module.exports = grammar({
     // `Player { ... }`, `graphics::Texture { ... }`, `Event.count { ... }`.
     // In `match`/`if let` scrutinees the compiler never reads `{` as an initializer;
     // GLR keeps both readings and the negative dynamic precedence drops this one there.
-    struct_expression: $ => prec.dynamic(-1, seq(
-      field('type', choice($.identifier, $.scoped_identifier, $.member_expression,
-        $.generic_expression)),
-      field('body', $.initializer_list),
-    )),
+    struct_expression: $ => choice(
+      prec.dynamic(-1, seq(
+        field('type', choice($.identifier, $.scoped_identifier, $.member_expression,
+          $.generic_expression)),
+        field('body', $.initializer_list),
+      )),
+      // `&raw { a: 1 }` = a borrow of the initializer of a type `raw` (compiler
+      // raw_address_follows: `{` is no raw operand): +1 beats the raw reading's -1.
+      prec(PREC.postfix + 1, seq(
+        field('type', alias($.raw_specifier, $.identifier)),
+        field('body', $.initializer_list),
+      )),
+    ),
 
     // `.quit`, `.invalid` in `err(.invalid)`.
     // prec.dynamic(-2): see raw_address_expression.
@@ -723,12 +731,15 @@ module.exports = grammar({
           field('operator', '??'),
           field('right', $._expression),
         )),
-        ...table.map(([precedence, operator]) => prec.left(precedence, seq(
-          field('left', $._expression),
-          // @ts-ignore
-          field('operator', operator),
-          field('right', $._expression),
-        ))),
+        // `&raw &x` = `(&raw) & x` (compiler raw_address_follows: `&` is no raw operand): the
+        // +2 on `&` outweighs the raw reading's +1; no other GLR conflict reaches it.
+        ...table.map(([precedence, operator]) => prec.dynamic(operator === '&' ? 2 : 0,
+          prec.left(precedence, seq(
+            field('left', $._expression),
+            // @ts-ignore
+            field('operator', operator),
+            field('right', $._expression),
+          )))),
       );
     },
 
