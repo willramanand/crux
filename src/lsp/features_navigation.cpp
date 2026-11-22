@@ -1424,7 +1424,7 @@ Json Server::hover(Document& document, const Json& params) {
         word && found->span.start == word->span.start &&
         (found->kind == SymbolReference::Structure ||
          found->kind == SymbolReference::Enumeration)) {
-        std::string params;
+        std::string owner_params;
         const auto& text = analysis->source->text;
         if (found->target == analysis->source->path && found->declaration.end < text.size() &&
             text[found->declaration.end] == '<') {
@@ -1458,10 +1458,11 @@ Json Server::hover(Document& document, const Json& params) {
                 }
             }
             if (close != std::string::npos) {
-                params = text.substr(found->declaration.end, close + 1 - found->declaration.end);
+                owner_params =
+                    text.substr(found->declaration.end, close + 1 - found->declaration.end);
             }
         }
-        const auto note = owner_word_note(*word, params);
+        const auto note = owner_word_note(*word, owner_params);
         documentation = note + (documentation.empty() ? "" : "\n\n" + documentation);
     }
     // IS1 C3: `fn T.m` meeting a requirement says which (`satisfies Drawable.draw`).

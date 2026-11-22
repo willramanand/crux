@@ -125,15 +125,18 @@ int dump_roles(crux::Source& source) {
             return 2;
         }
         const auto& error = source.diagnostics.front();
-        std::printf("error %d %zu %zu\n", std::atoi(error.code.c_str() + 1), error.span.start,
-                    error.span.end);
+        std::printf("error %d %zu %zu\n",
+                    static_cast<int>(std::strtol(error.code.c_str() + 1, nullptr, 10)),
+                    error.span.start, error.span.end);
         return 1;
     }
     return 0;
 }
 } // namespace
 
-int main(int argc, char** argv) {
+// A throw (iostream, allocation) is a clean failure, never an escaped exception
+// (clang-tidy bugprone-exception-escape).
+int main(int argc, char** argv) try {
     const bool roles = argc == 3 && std::string_view(argv[1]) == "--roles";
     if (argc != 2 && !roles) {
         std::fprintf(stderr, "usage: crux-lex-probe [--roles] <file.cx>\n");
@@ -172,10 +175,17 @@ int main(int argc, char** argv) {
             return 2;
         }
         const auto& error = source.diagnostics.front();
-        std::printf("error %d %zu %zu\n", std::atoi(error.code.c_str() + 1), error.span.start,
-                    error.span.end);
+        std::printf("error %d %zu %zu\n",
+                    static_cast<int>(std::strtol(error.code.c_str() + 1, nullptr, 10)),
+                    error.span.start, error.span.end);
         std::fprintf(stderr, "lex error %s\n", error.code.c_str());
         return 1;
     }
     return 0;
+} catch (const std::exception& error) {
+    std::fprintf(stderr, "crux-lex-probe: %s\n", error.what());
+    return 2;
+} catch (...) {
+    std::fprintf(stderr, "crux-lex-probe: unknown exception\n");
+    return 2;
 }

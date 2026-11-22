@@ -226,7 +226,7 @@ std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, s
     // inside a hole are strings and nested `$"` literals split the same way (a work list, not
     // recursion: nesting is bounded only by the parser's stack-derived limit).
     std::unique_ptr<Source> scratch;
-    std::vector<Span> pending;
+    std::vector<Span> literals;
     for (const auto& token : analysis->layout.tokens) {
         if (token.kind != crux::Token::Text || token.span.end > text.size()) {
             continue;
@@ -241,10 +241,10 @@ std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, s
             scratch = std::make_unique<Source>();
             scratch->text = text; // scans report into a Source: never the analysis' own
         }
-        pending.push_back(token.span);
-        while (!pending.empty()) {
-            const auto literal = pending.back();
-            pending.pop_back();
+        literals.push_back(token.span);
+        while (!literals.empty()) {
+            const auto literal = literals.back();
+            literals.pop_back();
             std::vector<InterpolationHole> holes;
             try {
                 holes = interpolation_holes(*scratch, literal.start);
@@ -253,9 +253,9 @@ std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, s
                 string_lines(literal.start, literal.end);
                 continue;
             }
-            auto from = literal.start;
+            auto hole_from = literal.start;
             for (const auto& hole : holes) {
-                string_lines(from, hole.open);
+                string_lines(hole_from, hole.open);
                 std::vector<crux::Token> inner;
                 try {
                     inner = lex_interpolation_hole(*scratch, hole.open + 1, hole.split);
@@ -267,14 +267,14 @@ std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, s
                         continue;
                     }
                     if (part.text.starts_with('$')) {
-                        pending.push_back(part.span);
+                        literals.push_back(part.span);
                     } else {
                         string_lines(part.span.start, part.span.end);
                     }
                 }
-                from = hole.close + 1;
+                hole_from = hole.close + 1;
             }
-            string_lines(from, literal.end);
+            string_lines(hole_from, literal.end);
         }
     }
     // Sorted, one token per identifier: the first recorded wins at a start, overlaps dropped.
