@@ -1686,3 +1686,15 @@ Build, fast ctest, full Win Debug on tip. borrow-diff `--oracle` fast + slow (CM
   10k: 0.97 -> 1.22 s (1.26x, includes lane B frontend growth since base). D451: R4a+ closes with the miss
   recorded; small-body constant factor -> R4a+ perf carry (Risks: D177 fallback = loop-free bodies dense, or
   cheaper per-body setup), measured Release vs a Release base build first. Alt: hold R4a+ open until <= 1.05x.
+- Gates (rebased on main 3257e397; Windows Debug, shared host, not perf-sensitive). Final tip 386051b7: G1 PASS,
+  G8 PASS 105 files, G2 PASS 94/94, G7 PASS 1/1. Tip 7c480032 (before the four G8 fixes, which touch only
+  src/main.cpp staged-link formatting / move and test harnesses): G3 PASS 116/116 (1593 s, incl. slow
+  borrow-model / borrow-scaling / borrow-diff / loop-rounds), G4 Linux 110/111: only `editor-manifests` (Zed pin
+  check needs git history; the WSL mirror has none; main's 0053f62e, debt line, Windows passes). G8 on main
+  failed on four pre-existing files (aws_lc_test_data.cc not in compile_commands, main.cpp format + no-move,
+  fuzz_utf8 + vendor_link exception escape): fixed in their own commits. G5 / G6 / G10 not run.
+- Fuzz: Windows `ctest -R ^fuzz-` 12/12 (borrowdiff replays 38 inputs); Linux libFuzzer (ASan + UBSan, 120 s
+  each, seeds examples + regressions + text): borrow 113338 runs, borrowdiff 57035 runs, 0 crashes / diffs.
+  The long borrowdiff campaign stays HX debt (sp7g line).
+- Review nit: `test_borrow_work_ceiling` fast pin now 266 KB (~3 s, still pins 8M); 1 MB case
+  `test_borrow_work_ceiling_slow` in the borrow-scaling ctest.
