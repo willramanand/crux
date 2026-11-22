@@ -875,7 +875,8 @@ struct Structure {
     Function* destructor = nullptr;
     // R4c c2 slice 2: methods from `impl I for T` in I's module (not T's), by method name, with
     // the module that defines them (for visibility). The checker's signature pass fills it.
-    std::map<std::string, std::pair<Function*, const Module*>> interface_methods;
+    // Allocated on first use: a map member would make Structure's moves throwing.
+    std::unique_ptr<std::map<std::string, std::pair<Function*, const Module*>>> interface_methods;
     std::vector<Field> fields;
     std::vector<GenericParam> generics; // R4c c1: parsed only, E0901 in the checker
     std::vector<TargetPredicate> target_conditions = {};

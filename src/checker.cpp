@@ -1808,8 +1808,11 @@ class Checker {
             }
         }
         // An impl of an interface for this type in the interface's module (R4c c2 slice 2).
-        if (auto found = structure->second->interface_methods.find(name);
-            found != structure->second->interface_methods.end()) {
+        const auto* methods = structure->second->interface_methods.get();
+        if (!methods) {
+            return nullptr;
+        }
+        if (auto found = methods->find(name); found != methods->end()) {
             auto [f, home] = found->second;
             if (home != &module && !f->public_symbol) {
                 s.fail("E0111", "method '" + structure->second->name + '.' + name + "' is private",
@@ -4601,7 +4604,11 @@ class Phases {
         if (owner.find('.') == std::string::npos) {
             throw Poisoned{};
         }
-        bool clash = structure.interface_methods.contains(method);
+        if (!structure.interface_methods) {
+            structure.interface_methods =
+                std::make_unique<std::map<std::string, std::pair<Function*, const Module*>>>();
+        }
+        bool clash = structure.interface_methods->contains(method);
         for (const auto& other : program.units) {
             if (other->module.name != structure.module_name) {
                 continue;
@@ -4621,7 +4628,7 @@ class Phases {
                                   "method name need distinct methods or an adapter type",
                               f.span);
         }
-        structure.interface_methods[method] = {&f, &unit.module};
+        (*structure.interface_methods)[method] = {&f, &unit.module};
         return found;
     }
     void check_implementations(Unit& unit) {
