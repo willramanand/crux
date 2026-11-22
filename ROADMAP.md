@@ -81,6 +81,7 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
   at once. Cycle (user 2026-11-20): fast features -> hardening phase (clear `docs/hardening-debt.md` + full
   tests) -> milestone prototype -> next features. HX1 before S1 fmt (all lanes join), HX2 before G1 Rhift triangle.
 - Later: H5, H6, P2, R6b, H8, R7-R9. Lane B items that touch lowering rebase on lane A per step.
+- Proposal (pending user call D-V6, `docs/architecture/vortex-rewrite.md` §9): V redesign moves ahead of the old "after G4" slot: V2-V6 headless world prototype once R5 collections land (any lane with room), V7+ engine slice after R6a + H9 + G2.
 - R6a = minimum for fmt + compiler: files, dirs, args, env, process spawn / exit codes, C interop M3a-c. R6b = rest.
 - Dogfood: from R4 generics, new std code (R5, R6a wrappers) is written in Crux, not C++; pain -> `docs/friction-log.md`.
 - Review weight: language / feature steps reviewer medium; high + verifier only for cache / security / net / file
@@ -1157,27 +1158,29 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
 - [ ] Small game loop demo on Rhift (input, timing, arena/frame allocators); perf vs C on game-like workload
 - [ ] Hot reload of game module (shared library swap via `std::dylib`, H9) for fast iteration
 
-## V Vortex adoption (backlog, user 2026-11-20; after G4 + the prerequisites per item; design doc first)
+## V Vortex rewrite in Crux (REDESIGN per user 2026-11-22; replaces "V Vortex adoption" of 2026-11-20) — design: `docs/architecture/vortex-rewrite.md` (D-V1-D-V12)
 
-ProjectVortex (`C:/repos/ProjectVortex`, C++) modules -> Crux, one leaf at a time behind its existing C++ seam.
-Ranking from line counts only (2026-11-20); V0 checks the real include / dependency graph before any port.
-Rule per port: C++ module stays as the reference until golden / differential checks show 0 diffs; swap behind a
-build flag; perf vs C++ on Vortex's own scenarios.
-- [ ] V0 Design doc: dependency graph per candidate (true leaves?), C ABI seam per module, CMake integration of a Crux
-      library, mixed C++ / Crux debug info, verification per module
-- [ ] V1 Pilot `VortexGlyphRaster` (~1.8k): pure, pixel-exact golden compare. Needs R6 C interop, H3, R5 buffers
-- [ ] V2 `VortexVFS` (~1.4k): untrusted paths + file I/O on the R6a OS layer
-- [ ] V3 `VortexNetProto` (~28k): untrusted packet parsing; differential fuzz C++ vs Crux; flag swap (wire format
-      risk). Needs H4 / R8 if buffers cross threads
-- [ ] V4 `VortexWorldGen` (~44k): deterministic seed -> chunk, golden by seed; perf showcase. Needs H7 SIMD; start
-      with one noise / biome pass
-- [ ] V5 Later: `VortexAI` + `VortexNavigation`, then `VortexPhysics` (determinism parity is the hard part)
-- [ ] V6 RHI / Renderer = Rhift (user plan): once Rhift passes G3 parity + G4 C ABI, `VortexRHI` (~0.8k, thin)
-      becomes Rhift via its C ABI; then `VortexRenderer` (~69k) moves onto Rhift natively, ported to Crux pass by
-      pass (frame-image compare per pass)
-- Avoid early: `VortexMath` / `VortexVoxelDef` (hot inlined code; the language boundary blocks inlining until
-  cross-language LTO, P2 era); `VortexServerWorld` (~312k), `VortexUI` (~119k), `VortexClientWorld` (central,
-  high churn) last
+Side-by-side ground-up reimplementation of ProjectVortex (`C:/repos/ProjectVortex`, C++) in Crux; C++ Vortex =
+baseline for behavior / perf / visuals, never linked or transliterated. Layers: general engine (working name `kiln`,
+no voxel / building / world-format assumptions) <- voxel world package (`strata`: field, meshing, edits, streaming)
+<- Vortex game; edges enforced by package manifests + CI edge check + non-voxel engine samples. World rethink:
+hybrid density-field terrain (surface nets, 1/8 m facets) + cell pieces / face parts for building (decided by
+experiments X1-X6). Old module-port plan: doc Appendix A. Position (pending user call D-V6): V2-V6 headless prototype
+after R5 collections (before G1 / G4); V7+ engine slice after R6a + H9 + G2.
+- [x] V0 Design doc `vortex-rewrite.md` (evidence, layers, world options, strategy, steps, Calls D-V1-D-V12)
+- [ ] V1 Repo skeleton + layer check (after D-V1 / D-V2 / D-V3 calls); doc §5
+- [ ] V2 Field core headless (after R5): sections, density, palettes, brushes, op + inverse; doc §5
+- [ ] V3 Meshing bake-off X1 + X2 (surface nets / DC / C++ greedy), OBJ dumps, user look call; doc §3.4
+- [ ] V4 Collision X3: `ShapeSource` field + pieces, capsule motor subset, Win / Linux digests; doc §3.4
+- [ ] V5 X4-X6: edit latency, bytes, LOD seams -> confirm D-V4; doc §3.4
+- [ ] V6 Built matter: shape tables + face parts on one `CellGeometry` source; doc §3.2
+- [ ] V7 Engine slice 1 (after R6a + H9 + G2): window / input / clock + Rhift device + camera; doc §5
+- [ ] V8 Engine slice 2: mesh pool, drawables, glTF `samples/orbit` golden; doc §2.3
+- [ ] V9 World on GPU: strata pages in a kiln mesh pool, streaming ring; doc §5
+- [ ] V10 Build sandbox: aim / place / break / shape / undo, terrain + pieces + parts; doc §5
+- [ ] V11+ Engine breadth, multiplayer, game systems: one phase per area, own design docs, rows added when V10 lands
+- Crux gaps found (doc §6.3): package-internal visibility, workspaces, Git deps, owned interface values for hooks,
+  QUIC wrap in R9, `crux api` snapshot
 
 ## R7 Applications
 
