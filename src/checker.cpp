@@ -359,6 +359,49 @@ uint64_t offset_path(const Program& program, const Unit& unit, const Type& root,
     }
     return lowering::field_offset(types, *laid, indices);
 }
+// c5 slice 7 (D484): a const argument of a generic type's instance (`Buf<u8, 4>`) is kept in
+// the instance's args as a Named type spelled by its decimal value (no type name starts with
+// a digit or '-'), so names, link names and lookups treat it like any other argument.
+bool const_argument(const Type& t) {
+    if (t.form != Type::Named) {
+        return false;
+    }
+    const auto& n = t.name;
+    return !n.empty() && (n[0] == '-' || (n[0] >= '0' && n[0] <= '9'));
+}
+Wide const_argument_value(const Type& t) {
+    const std::string text = t.name.str();
+    const bool negative = text[0] == '-';
+    Wide value = 0;
+    for (size_t i = negative ? 1 : 0; i < text.size(); ++i) {
+        value = value * 10 + (text[i] - '0');
+    }
+    return negative ? -value : value;
+}
+std::string const_argument_text(Wide value) {
+    const bool negative = value < 0;
+    if (negative) {
+        value = -value;
+    }
+    std::string digits;
+    do {
+        digits.insert(digits.begin(), static_cast<char>('0' + static_cast<int>(value % 10)));
+        value /= 10;
+    } while (value != 0);
+    return negative ? "-" + digits : digits;
+}
+// The const parameter `name` in scope (a generic type's own fields or an instance's), if any.
+const GenericParam* const_parameter(const Program& program, std::string_view name) {
+    if (!program.type_parameters) {
+        return nullptr;
+    }
+    for (const auto& p : *program.type_parameters) {
+        if (p.const_type && p.name == name) {
+            return &p;
+        }
+    }
+    return nullptr;
+}
 // Folds an array length: integer literals, integer const items, layout queries (D671) and
 // + - * / with parentheses. Every operand and intermediate stays in [0, 2^64); recursion is
 // bounded by the parser's expression depth limit.
@@ -411,6 +454,18 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
         return value;
     }
     case Expr::Name: {
+        if (const auto* p = const_parameter(program, e.text)) {
+            // D484: an instance's const argument; the template's own field check (a parametric
+            // leaf) folds a placeholder 1 so `T[N]` checks its element type once.
+            if (!const_argument(p->type)) {
+                return 1;
+            }
+            const Wide value = const_argument_value(p->type);
+            if (value < 0) {
+                invalid("const parameter '" + e.text + "' is negative");
+            }
+            return value;
+        }
         const auto root = e.text.substr(0, e.text.find('.'));
         if (locals && (*locals)(root)) {
             source.fail("E0102",
@@ -872,6 +927,50 @@ class InstanceNesting {
         --program.instance_nesting;
     }
 };
+// D484: the argument for `const N: usize`: an integer literal (optionally `-`), folded like an
+// array length and range-checked against N's type, or an enclosing const parameter (`Buf<T, N>`
+// in Buf's own fields). A type there is E0102.
+Type const_type_argument(Program& program, Unit& unit, const GenericParam& param,
+                         const std::string& owner, const TypeArgument& written,
+                         const LocalNames* locals) {
+    auto& source = *unit.source;
+    if (!written.value) {
+        const auto& t = written.type;
+        if (t.form == Type::Named && !t.args) {
+            if (const auto* enclosing = const_parameter(program, t.name.str())) {
+                if (enclosing->const_type->name != param.const_type->name) {
+                    source.fail("E0102",
+                                "const parameter '" + param.name + "' of '" + owner +
+                                    "' has type " + param.const_type->name + ", got '" +
+                                    enclosing->name + "' of type " + enclosing->const_type->name,
+                                written.span);
+                }
+                return enclosing->type;
+            }
+        }
+        source.fail("E0102",
+                    "const parameter '" + param.name + "' of '" + owner +
+                        "' takes an integer constant, not a type",
+                    written.span);
+    }
+    const Expr& e = *written.value;
+    const bool negative = e.kind == Expr::Unary && e.text == "-";
+    Wide value = fold_length_value(program, unit, negative ? *e.args[0] : e, locals);
+    if (negative) {
+        value = -value;
+    }
+    const Type& want = *param.const_type;
+    const auto bits = static_cast<int>(want.bits());
+    const Wide low = want.signed_int() ? -(Wide{1} << (bits - 1)) : Wide{0};
+    const Wide high = want.signed_int() ? (Wide{1} << (bits - 1)) - 1 : (Wide{1} << bits) - 1;
+    if (value < low || value > high) {
+        source.fail("E0102",
+                    "const argument " + const_argument_text(value) + " is out of range for '" +
+                        param.name + ": " + want.name + "' of '" + owner + "'",
+                    written.span);
+    }
+    return Type{const_argument_text(value)};
+}
 Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
                       const LocalNames* locals) {
     const auto& written = *type.args;
@@ -919,8 +1018,16 @@ Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
     }
     std::vector<Type> args;
     for (size_t i = 0; i < written.size(); ++i) {
+        const auto& param = generics[i];
+        if (param.const_type) {
+            args.push_back(
+                const_type_argument(program, unit, param, type.name.str(), written[i], locals));
+            continue;
+        }
         if (written[i].value) {
-            unit.source->fail("E0901", "const generic arguments are not checked yet",
+            unit.source->fail("E0102",
+                              "type parameter '" + param.name + "' of '" + type.name +
+                                  "' takes a type, not a constant",
                               written[i].span);
         }
         auto arg = resolve_type(program, unit, written[i].type, written[i].span, locals);
@@ -6948,8 +7055,17 @@ class Phases {
                                       bool bounds = true) {
         std::set<std::string> names;
         for (auto& p : generics) {
-            if (p.const_type) {
-                source.fail("E0901", "const generic parameters are not checked yet", p.span);
+            // D484: struct / enum const params take integer types; alias ones wait (c6).
+            if (p.const_type && !bounds) {
+                source.fail("E0901", "const parameters on generic aliases are not checked yet",
+                            p.span);
+            }
+            if (p.const_type && (p.const_type->form != Type::Named || p.const_type->args ||
+                                 !p.const_type->integer())) {
+                source.fail("E0102",
+                            "const parameter '" + p.name + "' needs an integer type (`const " +
+                                p.name + ": usize`)",
+                            p.span);
             }
             // D478: struct / enum param bounds resolve in the signature pass; alias ones wait.
             if (!bounds && !p.bounds.empty()) {

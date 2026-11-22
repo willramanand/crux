@@ -5350,8 +5350,10 @@ fn main():i32{
         for name, (body, code) in cases.items():
             with self.subTest(case=name):
                 self.reject(prelude + body, code)
-        # Bounds on struct params check since c5 slice 3 (test_generic_type_bounds).
-        for body in ("struct S<const N: usize> { a: u8; } fn main() {}",
+        # Bounds on struct params check since c5 slice 3 (test_generic_type_bounds); const params
+        # on struct / enum types since c5 slice 7 (test_generic_type_const_params); methods on
+        # a const-generic type wait for c6.
+        for body in ("struct S<const N: usize> { a: u8; } fn S.m(self: &Self) {} fn main() {}",
                      "struct Holder { a: u8; } fn main() { let b = new Holder<u8> { a: 1 }; }"):
             with self.subTest(body=body):
                 self.reject("module tests::gbad;\n" + body, "E0901", "unsupported")
@@ -5814,6 +5816,42 @@ fn main():i32{
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(text, exit_code=13, mode=mode)
+
+    def test_generic_type_const_params(self):
+        # c5 slice 7 (D484): `const N: usize` on a generic struct / enum: `T[N]` fields, nested
+        # `Buf<T, N>` in another template, per-instance layout (size_of / offset_of), distinct
+        # instances per value; kind / range / type mismatches E0102; O0 + O2.
+        text = ("module tests::gconst; import std::memory;\n"
+                "struct Buf<T, const N: usize> { items: T[N]; used: usize; }\n"
+                "struct Wrap<T, const N: usize> { inner: Buf<T, N>; tag: u8; }\n"
+                "enum Opt<const N: usize> { some { v: u8[N] }, none }\n"
+                "fn main(): i32 { let a = Buf<u8, 4> { items: [1, 2, 3, 4], used: 4 };"
+                " let b = Buf<u8, 5> { items: [0; 5], used: 0 };"
+                " let w = Wrap<u16, 3> { inner: Buf<u16, 3> { items: [7, 8, 9], used: 3 }, tag: 1 };"
+                " let o = Opt<2>.some { v: [5, 6] }; var k: i32 = 0;\n"
+                " match (o) { .some { v } => { k = v[1] as i32; } .none => {} }\n"
+                " let s4 = memory::size_of<Buf<u8, 4>>() as i32; let s9 = memory::size_of<Buf<u8, 9>>() as i32;"
+                " let off = memory::offset_of<Buf<u32, 3>>(.used) as i32;\n"
+                " return (a.items[3] as i32) + (b.items[4] as i32) + (w.inner.items[2] as i32) + k + s4 + s9 + off; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(text, exit_code=75, mode=mode)
+        prelude = "module tests::gcbad; struct Buf<T, const N: usize> { items: T[N]; }\n"
+        cases = {
+            "type for const": ("fn main() { let b: Buf<u8, u8>? = null; }", "E0102", "takes an integer constant, not a type"),
+            "const for type": ("fn main() { let b: Buf<4, 4>? = null; }", "E0102", "takes a type, not a constant"),
+            "non-integer type": ("struct S<const N: bool> { a: u8; } fn main() {}", "E0102", "needs an integer type"),
+            "negative": ("fn main() { let b: Buf<u8, -1>? = null; }", "E0102", "-1 is out of range for 'N: usize'"),
+            "u8 range": ("struct S<const N: u8> { a: u8[N]; } fn main() { let s: S<300>? = null; }", "E0102", "300 is out of range"),
+            "enclosing type": ("struct S<const N: u8> { b: Buf<u8, N>; } fn main() {}", "E0102", "has type usize, got 'N' of type u8"),
+            "distinct": ("fn main() { let a = Buf<u8, 4> { items: [1, 2, 3, 4] }; let c: Buf<u8, 5> = a; }", "E0102",
+                         "expected tests::gcbad::Buf<u8, 5>, found tests::gcbad::Buf<u8, 4>"),
+            "alias": ("type A<const N: usize> = Buf<u8, N>; fn main() {}", "E0901", "generic aliases"),
+        }
+        for label, (body, code, message) in cases.items():
+            with self.subTest(rule=label):
+                data = self.reject(prelude + body, code, "unsupported" if code == "E0901" else "error")
+                self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
 
     def test_generic_instance_depth_limit(self):
         # c5 slice 6 (D481): self-growing instantiation through struct args (a generic fn
