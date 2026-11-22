@@ -609,6 +609,14 @@ LLVMMetadataRef LlvmSink::debug_type(const lowering::DebugType& type) {
         std::vector<LLVMMetadataRef> members;
         members.reserve(type.members.size());
         for (const auto& member : type.members) {
+            if (member.bit_size != 0) {
+                // H3.3a: DW_TAG_member with DW_AT_bit_size / CodeView LF_BITFIELD.
+                members.push_back(api.LLVMDIBuilderCreateBitFieldMemberType(
+                    di, di_file, member.name.data(), member.name.size(), di_file, 0,
+                    member.bit_size, member.offset_bits, member.storage_offset_bits, LLVMDIFlagZero,
+                    debug_type(*member.type)));
+                continue;
+            }
             members.push_back(api.LLVMDIBuilderCreateMemberType(
                 di, di_file, member.name.data(), member.name.size(), di_file, 0,
                 member.type->size_bits, member.type->align_bits, member.offset_bits, LLVMDIFlagZero,

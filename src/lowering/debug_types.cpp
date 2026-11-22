@@ -94,8 +94,16 @@ std::shared_ptr<const DebugType> Backend::debug_type(const Type& type) {
             const auto places = layout::c_struct_places(*owner, own, *program.target);
             for (size_t i = 0; i < fields.size(); ++i) {
                 const auto& at = places.fields[i];
-                into.members.push_back({fields[i].name, at.byte_offset * 8 + at.bit_offset,
-                                        debug_type(fields[i].type)});
+                const uint64_t bit = at.byte_offset * 8 + at.bit_offset;
+                auto member_type = debug_type(fields[i].type);
+                uint64_t storage = 0;
+                if (at.bit_width != 0) {
+                    // Itanium + MSVC never straddle an aligned unit of the declared type.
+                    const uint64_t unit = std::max<uint64_t>(member_type->size_bits, 8);
+                    storage = bit / unit * unit;
+                }
+                into.members.push_back(
+                    {fields[i].name, bit, std::move(member_type), at.bit_width, storage});
             }
             const auto whole =
                 layout::aligned(places.whole, layout::record_alignment(owner->annotations));

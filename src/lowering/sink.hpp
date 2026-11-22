@@ -46,6 +46,9 @@ struct DebugType {
         std::string name;
         uint64_t offset_bits = 0;
         std::shared_ptr<const DebugType> type;
+        // H3.3a: a bitfield's width (0 = whole member) and the bit offset of its storage unit
+        // (the aligned unit of the declared type holding it, as clang emits).
+        uint64_t bit_size = 0, storage_offset_bits = 0;
     };
     std::vector<Member> members;             // Struct
     std::shared_ptr<const DebugType> target; // Reference, Typedef, Pointer, Array

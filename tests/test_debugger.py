@@ -164,8 +164,29 @@ def check_names(cruxc: str, llvm_bin: Path, work: Path) -> int:
         failures += fail("names: no Optional<Optional<i32>> type")
     if "Optional<i32?>" in text:
         failures += fail("names: mixed Optional<i32?> name")
+    # H3.3a: bitfield members are bitfields in the debug info (bit size + bit offset), not
+    # whole u32 members at a bit offset.
+    bits_exe = root / f"bitfields{EXE}"
+    build(cruxc, HERE / "debugger" / "bitfields.cx", bits_exe, root / "cache", "--debug=full")
+    bits_target = bits_exe.with_suffix(".pdb") if os.name == "nt" else bits_exe
+    bits = subprocess.run([str(tool), *args, str(bits_target)], capture_output=True, text=True,
+                          check=True).stdout
+    if os.name == "nt":
+        found = True
+        for name, offset, size in (("low", 0, 3), ("high", 3, 29)):
+            member = re.search(r"LF_MEMBER \[name = `" + name + r"`, Type = (0x[0-9A-F]+)", bits)
+            found = found and member is not None and re.search(
+                member.group(1) + r" \| LF_BITFIELD [^\n]*\n\s*type = [^\n]*, bit offset = " +
+                f"{offset}, # bits = {size}", bits) is not None
+    else:
+        found = (re.search(r"DW_AT_name\s+\(\"low\"\)(?:(?!DW_TAG).)*DW_AT_bit_size\s+\(0x0*3\)",
+                           bits, re.S) is not None and
+                 re.search(r"DW_AT_name\s+\(\"high\"\)(?:(?!DW_TAG).)*DW_AT_bit_size\s+\(0x0*1d\)",
+                           bits, re.S) is not None)
+    if not found:
+        failures += fail("names: bitfield members lack their bit sizes")
     if not failures:
-        print("names: nested optional named Optional<Optional<i32>>")
+        print("names: nested optional named Optional<Optional<i32>>; bitfield bit sizes")
     return failures
 
 
