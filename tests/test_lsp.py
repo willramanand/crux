@@ -4914,6 +4914,30 @@ class LspTests(unittest.TestCase):
         self.assertTrue({'a','b','swap'}<=labels,labels)
         self.assertEqual(client.stop(),0)
 
+    def test_generic_method_own_params_and_imported_bound(self):
+        # c-static-assert-ed (c-generic-methods review nits): `fn Pair.map<U>` keeps its "At this
+        # call" line (name lookup strips `<U>`); `T.Item` with an imported bound hovers the bound
+        # and goes to its `type Item;` in the other file (was units[0] only -> null).
+        src=self.write('src.cx','module src;\npub interface Source { type Item; fn get(self: &Self): Self.Item; }\n')
+        text=('module main;\nimport src;\n\nstruct Pair<A, B> { a: A; b: B; }\n'
+              'fn Pair.map<U>(self: Self, u: U): U { return move u; }\n'
+              'fn pull<T: src::Source>(s: &T): T.Item { return s.get(); }\n'
+              'fn main(): i32 {\n    let p = Pair<u8, u64> { a: 1, b: 2 };\n'
+              '    let n: i32 = 3;\n    return p.map(n);\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        value=lambda *args,**kw: (self.hover_at(client,main,text,*args,**kw) or {}).get('contents',{}).get('value','')
+        mapped=value('map(n')
+        self.assertIn('At this call: `Pair<u8, u64>.map(self: main::Pair<u8, u64>, u: U): U`',mapped)
+        self.assertIn('declared by bound `Source`',value('Item {',inside=0))
+        got=client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},
+            'position':position(text,text.index('Item {'),False)})
+        self.assertIsNotNone(got)
+        self.assertEqual(got['uri'],uri(src))
+        self.assertEqual(client.stop(),0)
+
     def test_hover_long_text_literal_cut_before_escape(self):
         # The 77-byte cut of a long literal must not split `\u{1F600}` (would show `\u{1F6...`).
         literal='"'+'a'*72+'\\u{1F600}'+'b'*20+'"'
