@@ -94,7 +94,7 @@ fn f() {
                 (integer_literal)))))))))
 
 ================================================================================
-Never result and unsafe members
+Never result and unsafe members (IS1 C4 flips: legacy impl block)
 ================================================================================
 
 fn fail(): never {

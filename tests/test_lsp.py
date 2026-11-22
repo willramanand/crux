@@ -4893,8 +4893,9 @@ class LspTests(unittest.TestCase):
         # impl resolves it to; go-to-def on a generic param use (fn / struct / enum / alias)
         # lands on the param's declaration.
         text=('module main;\n\ninterface Source { type Item; fn get(self: &Self): Self.Item; }\n'
-              'struct Bytes { v: u8; }\n'
-              'impl Source for Bytes { type Item = u8; fn get(self: &Bytes): u8 { return self.v; } }\n'
+              'struct Bytes impl Source { v: u8; }\n'
+              'type Bytes.Item = u8;\n'
+              'fn Bytes.get(self: &Bytes): u8 { return self.v; }\n'
               'fn pull<T: Source>(s: &T): T.Item { return s.get(); }\n'
               'struct Pair<A, B> { a: A; b: B; }\n'
               'enum Opt<E> { some { v: E }, none }\n'
@@ -5226,11 +5227,13 @@ class LspTests(unittest.TestCase):
         # declares `T.Item` (was a `module.name + "."` compare); "Per impl" lists impls of that interface
         # only, not of a same-named `Show` in another module (was a last-segment compare).
         geo=self.write('shapes/geometry.cx','module shapes::geometry;\npub interface Show { type Item; fn get(self: &Self): Self.Item; }\n'
-                   'pub struct Holder { pub v: i32; }\n'
-                   'impl Show for Holder { type Item = i32; pub fn get(self: &Holder): i32 { return self.v; } }\n')
+                   'pub struct Holder impl Show { pub v: i32; }\n'
+                   'type Holder.Item = i32;\n'
+                   'pub fn Holder.get(self: &Holder): i32 { return self.v; }\n')
         self.write('other.cx','module other;\npub interface Show { type Item; fn get(self: &Self): Self.Item; }\n'
-                   'pub struct Thing { pub v: u8; }\n'
-                   'impl Show for Thing { type Item = u8; pub fn get(self: &Thing): u8 { return self.v; } }\n')
+                   'pub struct Thing impl Show { pub v: u8; }\n'
+                   'type Thing.Item = u8;\n'
+                   'pub fn Thing.get(self: &Thing): u8 { return self.v; }\n')
         text=('module main;\nimport shapes::geometry as geo;\nimport other;\n\n'
               'fn pull<T: geo::Show>(s: &T): T.Item { return s.get(); }\n'
               'fn main(): i32 { return 0; }\n')
@@ -5284,13 +5287,13 @@ class LspTests(unittest.TestCase):
 
     def test_offset_of_path_and_generic_impl_definition(self):
         # c-static-assert-ed4: each `.f` of an offset_of path goes to its field; a method call on
-        # a generic struct instance (`b.score()`, `impl Score for Holder`) goes to the impl method.
+        # a generic struct instance (`b.score()`, `struct Holder<T> impl Score`) goes to `fn Holder.score`.
         text=('module main;\nimport std::memory;\n\n'
               'interface Score { fn score(self: &Self): i32; }\n'
               'struct Pair {\n    a: u8;\n    b: u32;\n}\n\n'
               'struct Outer {\n    p: Pair;\n    c: u64;\n}\n\n'
-              'struct Holder<T> { item: T; n: i32; }\n'
-              'impl Score for Holder { fn score(self: &Self): i32 { return self.n; } }\n\n'
+              'struct Holder<T> impl Score { item: T; n: i32; }\n'
+              'fn Holder.score(self: &Self): i32 { return self.n; }\n\n'
               'static_assert(memory::offset_of<Outer>(.c) == 8, "c offset");\n\n'
               'fn total<T: Score>(x: &T): i32 { return x.score(); }\n'
               'fn main(): i32 {\n    let o = memory::offset_of<Outer>(.p.b);\n'
@@ -5472,7 +5475,7 @@ class LspTests(unittest.TestCase):
         self.assertIn('padding at offset 1 (3 bytes before field `b`)',found[0]['message'])
         self.assertEqual(client.stop(),0)
 
-    def test_requirement_definition_lists_every_impl(self):
+    def test_requirement_definition_lists_every_impl(self):  # IS1 A5/C4 flips: legacy `impl I for T` block kept on purpose (twin: _is1_forms below)
         # c-raw-mem-ed (ed4 nit): requirements take no default body (`fn f(..);` only, E0003 on
         # `{`), so every impl overrides and go-to-def lists the requirement + each impl method.
         text=('module main;\n\n'

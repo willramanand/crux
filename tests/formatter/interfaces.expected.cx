@@ -1,6 +1,6 @@
 module interfaces;
 
-// R4c c2: interface declarations and impl blocks format like structs and methods.
+// R4c c2: interface declarations and conformances format like structs and methods.
 pub interface Shape {
     type Unit;
     fn area(self: &Self): Self.Unit;
@@ -9,22 +9,18 @@ pub interface Shape {
 interface Pick {
     fn pick(self: &Self, o: &i32): &i32 from self;
 }
-struct Square {
+struct Square impl Shape, Pick {
     side: i32;
 }
-impl Shape for Square {
-    type Unit = i32;
-    pub fn area(self: &Square): i32 {
-        return self.side * self.side;
-    }
-    fn scaled(self: &Self, k: i32): Self {
-        return Self { side: self.side * k };
-    }
+type Square.Unit = i32;
+pub fn Square.area(self: &Square): i32 {
+    return self.side * self.side;
 }
-impl Pick for Square {
-    fn pick(self: &Square, o: &i32): &i32 from self {
-        return &self.side;
-    }
+fn Square.scaled(self: &Self, k: i32): Self {
+    return Self { side: self.side * k };
+}
+fn Square.pick(self: &Square, o: &i32): &i32 from self {
+    return &self.side;
 }
 
 fn main(): i32 {

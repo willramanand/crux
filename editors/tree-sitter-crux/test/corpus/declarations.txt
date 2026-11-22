@@ -436,7 +436,7 @@ type Transform = extern C fn(value: u32): u32;
       (type_identifier))))
 
 ================================================================================
-Interfaces, generics and implementations
+Interfaces, generics and implementations (IS1 C4 flips: legacy impl block)
 ================================================================================
 
 interface Drawable {

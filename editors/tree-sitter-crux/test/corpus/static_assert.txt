@@ -154,7 +154,7 @@ fn f(raw: bool) {
               (arguments))))))))
 
 ================================================================================
-Impl on a generic type with implicit params
+Impl on a generic type with implicit params (IS1 C4 flips: legacy impl block)
 ================================================================================
 
 struct Deep<T: Score> {

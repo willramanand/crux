@@ -281,18 +281,18 @@ LAYOUT_SNIPPETS = {
                     b"    let r = match e { .a => 1, .b { x, y: z } => 2, ok(v) => 3, err() => 4,"
                     b" 1 | 2..=3 | -4 => { }, 'c' => 5, };\n"
                     b"    return $\"{x + 1}\";\n}\n"),
-    # D-C85: annotation `)` ends on interfaces and impls without methods break the line too.
+    # D-C85: annotation `)` ends on interfaces and conformance statements break the line too.
     "annotation-ends": (b"module m;\n@target::os(\"linux\") @target::arch(\"x86_64\") interface I"
-                        b" { fn f(); }\nstruct S { }\n@target::family(\"posix\") impl I for S { }\n"
+                        b" { fn f(); }\nstruct S { }\n@target::family(\"posix\") S impl I;\n"
                         b"@target::os(\"windows\") pub interface K { }\n"
-                        b"@target::os(\"linux\") impl K for S { type T = i32; }\n"),
-    # Slice 5 statement ends: annotations (interfaces / method-less impls too, D-C85), nested
+                        b"@target::os(\"linux\") S impl K;\n@target::os(\"linux\") type S.T = i32;\n"),
+    # Slice 5 statement ends: annotations (interfaces / conformance statements too, D-C85), nested
     # statement matches; `(a)` keeps the Name shape; method calls on members.
     "statement-ends": (b"module m;\n@target::os(\"windows\") import a;\n"
                        b"@target::os(\"linux\") @target::arch(\"x86_64\") struct S { }\n"
                        b"@target::os(\"linux\") interface I { fn f(); }\n"
-                       b"@target::os(\"linux\") impl I for S { }\n"
-                       b"@target::os(\"linux\") impl J for S { fn g() { } fn h() { } }\n"
+                       b"@target::os(\"linux\") S impl I;\n"
+                       b"@target::os(\"linux\") S impl J; fn S.g() { } fn S.h() { }\n"
                        b"fn f() {\n    match x { _ => { match y { _ => { } } } }\n"
                        b"    let q = (a) { v: 1 }; let r = (a).b(1); let s = f().g(2).h(3);\n"
                        b"    let t = a[0].m(1); let u = match z { _ => 1, }.n();\n}\n"),
@@ -339,7 +339,7 @@ LAYOUT_SNIPPETS = {
                            b"    let i = &raw move x; let j = &raw - 1; let k = &raw[0]; let l = &raw.f;\n"
                            b"    let m = &raw (*p).f; let q = &raw(x); let n = &raw as u8; let o = &raw;\n}\n"),
     "associated-types": (b"module m;\nfn f<const N: usize, S: Seq>(s: &S): S.Item { let x: S.Item = s.get(); }\n"
-                         b"impl Seq for P { type Item = u8; fn get<T>(self: &Self): T.Out { } }\n"),
+                         b"struct P impl Seq { }\ntype P.Item = u8;\nfn P.get<T>(self: &Self): T.Out { }\n"),
     "reject-raw-float": b"module m;\nfn f() { let a = &raw 1.5; }\n",
     "reject-raw-keyword": b"module m;\nfn f() { let a = &raw if; }\n",
     "reject-bound-dot": b"module m;\nfn f<S: Seq>(s: &S): Seq.Item { }\n",
@@ -384,7 +384,7 @@ LAYOUT_SNIPPETS = {
                                 b"@target::os(\"linux\")\n@target::arch(\"x86_64\")   static_assert(true, \"l\");\n"
                                 b"fn f() {}\n"),
     "generic-impl-bound": (b"module m;\ninterface Show { fn show(self: &Self): i32; }\n"
-                           b"struct Holder<T> { v: T; }\nimpl Show for Holder { fn show(self: &Self): i32 { return 1; } }\n"
+                           b"struct Holder<T> impl Show { v: T; }\nfn Holder.show(self: &Self): i32 { return 1; }\n"
                            b"fn f() { let b = Holder<u8> { v: 1 }; let n = b.show(); }\n"),
 }
 
@@ -408,7 +408,7 @@ RENDER_SNIPPETS = {
     "cap-items": b"module m;\n" + b"const a: i32 = 1;\n" * 3000,
     "cap-output": b"module m;\n//" + b"x" * 140000 + b"\n",
     # Slice 6 option shapes: multiline commas (enum, list ending in a comment, nested closer,
-    # repeat literal), preserve wrapping (broken vs flat call), next-line braces on match / impl.
+    # repeat literal), preserve wrapping (broken vs flat call), next-line braces on match / impl.  # IS1 A5/C4 flips: legacy `impl I for T` block kept on purpose
     "render-options": (b"module m;\nenum E { a, b { x: i32 } }\nfn f() {\n"
                        b"    g(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb,\n"
                        b"      h(cccccccccccccccccccccc, ddddddddddddddddd) // tail\n    );\n"

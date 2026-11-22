@@ -40,7 +40,7 @@ pub interface Shape {
         (type_identifier)))))
 
 ================================================================================
-Impl with associated type, pub method and Self in the body
+Impl with associated type, pub method and Self in the body (IS1 C4 flips: legacy impl block)
 ================================================================================
 
 impl Shape for Square {
@@ -113,7 +113,7 @@ impl Shape for Square {
                     (identifier)))))))))))
 
 ================================================================================
-Generic interface head and generic impl
+Generic interface head and generic impl (IS1 C4 flips: legacy impl block)
 ================================================================================
 
 interface Conv<T> {

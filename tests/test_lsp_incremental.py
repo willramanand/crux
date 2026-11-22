@@ -417,10 +417,10 @@ def run_shapes(crux, work, sequences, rng, checker):
             session.change(main, MAIN + "\n\n")
             checker.check(session, main, f"shapes alias use dropped {line}", root_only=True,
                           allowed=("shape",))
-        # A root impl of a root interface for a lib struct registers its method on lib's
-        # struct; deleting the impl must take the method away (full check: E0100).
+        # A root statement of a root interface for a lib struct registers its method on lib's
+        # struct; deleting the statement + method must take the method away (full check: E0100).
         show = "interface Show { fn show(self: &Self): u64; }\n"
-        impl = "impl Show for lib::Held { pub fn show(self: &lib::Held): u64 { return 1; } }\n"
+        impl = "lib::Held impl Show;\nfn lib::Held.show(self: &lib::Held): u64 { return 1; }\n"
         call = "fn f(h: lib::Held): u64 { return h.show(); }\n"
         for label, text in (("impl", show + impl + call), ("impl deleted", show + call),
                             ("impl back", show + impl + call), ("interface deleted", call)):

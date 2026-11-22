@@ -71,14 +71,15 @@ class FormatterTests(unittest.TestCase):
         self.assertIn(b'@target::os("macos")\nvar unavailable',formatted)
 
     def test_target_annotations_break_on_interfaces_and_impls(self):
-        # D-C85: interfaces and impls without methods carry annotation ends too.
+        # D-C85: interfaces and conformance statements carry annotation ends too.
         source=('module targets;@target::os("linux") interface I{fn f();}'
-                'struct S{}@target::os("linux") impl I for S{}'
-                '@target::os("linux") impl J for S{fn g(){}}')
+                'struct S{}@target::os("linux") S impl I;'
+                '@target::os("linux") S impl J;@target::os("linux") type S.T=i32;')
         formatted=self.stable(source)
         self.assertIn(b'@target::os("linux")\ninterface I',formatted)
-        self.assertIn(b'@target::os("linux")\nimpl I for S',formatted)
-        self.assertIn(b'@target::os("linux")\nimpl J for S',formatted)
+        self.assertIn(b'@target::os("linux")\nS impl I;',formatted)
+        self.assertIn(b'@target::os("linux")\nS impl J;',formatted)
+        self.assertIn(b'@target::os("linux")\ntype S.T = i32;',formatted)
 
     def test_target_annotations_break_on_static_assert(self):
         # c-static-assert-ed4: an annotated module static_assert breaks after its annotation like
