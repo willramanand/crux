@@ -301,6 +301,21 @@ D-C116 (c-debt-batch7): TextMate: the D-C115 continuation also stops before a li
      at the next line's end and accept a broken multi-comment hole. User review.
 
 ## Notes (filled per step)
+### c-debt-batch11 (branch `c-debt-batch11`, base `main`)
+- First commit (batch10 nits): spelled `std::string::StringView` type hover needs an import from
+  std.string (or the shipped std), like `std::memory::name`; fails on old. E0110 comment now
+  scoped to the `.from_utf8_unchecked` receiver. Alias walk-back steps over a `{` after `::` /
+  `.` (brace import lists are E0003 today, no subtest); begin() was already examined.
+- `let p: Po;` (no initializer) completion: cause = parser E0901 (uninitialized locals) is not a
+  recoverable code, so every probe text failed to load. The type-slot probe text appends ` = 0`
+  to such a `let` / `var` (textual statement scan); test fails on old.
+- Test-only: `memory::` completion (Uninit + compiler byte ops), `Uninit<u32>.new`; Plain /
+  Uninit editor rows closed (corpus / scopes / formatter fixtures + hovers existed).
+- clang-tidy 0 findings on features_builtins / features_completion .cpp. No grammar edits.
+- Left (batch 12): auto-import probe fallback / `#` `@` labels, VS Code `T.Name` heuristic rows
+  (705 / 716 / 730), tree-sitter bare `offset_of` (744), `new T {` type-name hover + block
+  static_assert / offset_of links (need checker.cpp, lane A/B), c-lsp-interp nested scans
+  (parser.cpp), IS1 C3 requirement references / completion probe.
 ### c-debt-batch10 (branch `c-debt-batch10`, base `main`)
 - First commit (batch9 nits): StringView type hover skips the alias name an import declares
   (`import .. as Text;` -> walk back from `as` to `import` before `;` `{` `}`; fails on old); a
