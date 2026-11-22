@@ -2051,8 +2051,17 @@
             "type": "FIELD",
             "name": "type",
             "content": {
-              "type": "SYMBOL",
-              "name": "_postfix_type"
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "_postfix_type"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "const_pointee"
+                }
+              ]
             }
           },
           {
@@ -2061,6 +2070,23 @@
           }
         ]
       }
+    },
+    "const_pointee": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "const"
+        },
+        {
+          "type": "FIELD",
+          "name": "type",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_atom_type"
+          }
+        }
+      ]
     },
     "array_type": {
       "type": "PREC",
@@ -3145,6 +3171,10 @@
         },
         {
           "type": "SYMBOL",
+          "name": "raw_address_expression"
+        },
+        {
+          "type": "SYMBOL",
           "name": "dereference_expression"
         },
         {
@@ -3238,6 +3268,10 @@
                 {
                   "type": "SYMBOL",
                   "name": "scoped_identifier"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "member_expression"
                 }
               ]
             }
@@ -3816,12 +3850,67 @@
             "type": "FIELD",
             "name": "value",
             "content": {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "_expression"
+                },
+                {
+                  "type": "ALIAS",
+                  "content": {
+                    "type": "SYMBOL",
+                    "name": "raw_specifier"
+                  },
+                  "named": true,
+                  "value": "identifier"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "raw_address_expression": {
+      "type": "PREC",
+      "value": 12,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "STRING",
+            "value": "&"
+          },
+          {
+            "type": "SYMBOL",
+            "name": "raw_specifier"
+          },
+          {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "mutable_specifier"
+              },
+              {
+                "type": "BLANK"
+              }
+            ]
+          },
+          {
+            "type": "FIELD",
+            "name": "value",
+            "content": {
               "type": "SYMBOL",
               "name": "_expression"
             }
           }
         ]
       }
+    },
+    "raw_specifier": {
+      "type": "STRING",
+      "value": "raw"
     },
     "dereference_expression": {
       "type": "PREC",
@@ -5588,6 +5677,10 @@
     [
       "_atom_type",
       "associated_type_path"
+    ],
+    [
+      "reference_expression",
+      "raw_address_expression"
     ]
   ],
   "precedences": [],

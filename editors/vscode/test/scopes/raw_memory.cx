@@ -1,0 +1,32 @@
+// SYNTAX TEST "source.crux" "raw pointers, &raw, never, unsafe members, generic methods"
+fn fail(): never {
+//         ^^^^^ storage.type.primitive.crux
+    abort();
+}
+
+interface Io {
+    unsafe fn poke(p: u8*, v: u8);
+//  ^^^^^^ storage.modifier.crux
+}
+
+fn f(a: const u8*, b: i32*?) {
+//      ^^^^^ storage.modifier.const.crux
+//            ^^ storage.type.primitive.crux
+    var x: i32 = 1;
+    let p: i32* = &raw mut x;
+//                 ^^^ storage.modifier.raw.crux
+//                     ^^^ storage.modifier.crux
+    let q: const i32* = &raw x;
+//         ^^^^^ storage.modifier.const.crux
+//                       ^^^ storage.modifier.raw.crux
+    let r = &raw;
+//           ^^^ - storage.modifier.raw.crux
+    unsafe { *p = *q + 1; }
+//  ^^^^^^ storage.modifier.crux
+    let y = S.pick<i32>(3);
+//            ^^^^ entity.name.function.member.crux
+    let z = v.get<u8>(0);
+//            ^^^ entity.name.function.member.crux
+    let c = v.n < m;
+//            ^ variable.other.property.crux
+}

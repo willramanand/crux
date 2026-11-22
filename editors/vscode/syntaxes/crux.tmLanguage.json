@@ -10,6 +10,7 @@
     { "include": "#module" },
     { "include": "#imports" },
     { "include": "#generic-parameters" },
+    { "include": "#raw-memory" },
     { "include": "#declarations" },
     { "include": "#keywords" },
     { "include": "#constants" },
@@ -332,7 +333,7 @@
       "patterns": [
         {
           "name": "storage.type.primitive.crux",
-          "match": "\\b(bool|void|char|byte|u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64|c_[a-z_]+)\\b"
+          "match": "\\b(bool|void|never|char|byte|u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64|c_[a-z_]+)\\b"
         },
         {
           "comment": "Compiler-known views `Slice<T>` and `SliceMut<T>` (R1c).",
@@ -384,8 +385,30 @@
         }
       ]
     },
+    "raw-memory": {
+      "patterns": [
+        {
+          "comment": "`const T*` in a type slot: `const` qualifies the raw pointee (H2.1a).",
+          "match": "(?<=[:<,(])\\s*(const)\\b(?=\\s+[A-Za-z_])",
+          "captures": { "1": { "name": "storage.modifier.const.crux" } }
+        },
+        {
+          "comment": "`&raw x` / `&raw mut x` (D595: `raw` is contextual right after `&` when an operand follows).",
+          "match": "(?<=&)\\s*(raw)\\b(?=\\s+[A-Za-z_0-9\"']|\\s*\\*)",
+          "captures": { "1": { "name": "storage.modifier.raw.crux" } }
+        }
+      ]
+    },
     "members": {
       "patterns": [
+        {
+          "comment": "Generic method call `v.m<T>(..)` / `S.m<T>(..)` (R4c c3), one nesting level.",
+          "match": "(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)(?=\\s*<(?:[^<>()]|<[^<>()]*>)*>\\s*\\()",
+          "captures": {
+            "1": { "name": "punctuation.accessor.crux" },
+            "2": { "name": "entity.name.function.member.crux" }
+          }
+        },
         {
           "match": "(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)(?=\\s*\\()",
           "captures": {

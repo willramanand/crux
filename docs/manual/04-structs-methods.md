@@ -266,6 +266,19 @@ fn main() {
 }
 ```
 
+```crux expect-error=E0104
+module structs::raw_const_write;
+
+fn clear(p: const i32*) {
+    unsafe {
+        *p = 0;
+    }
+}
+
+fn main() {
+}
+```
+
 Pointer arithmetic is a method, never an operator: `p.add(n)` / `p.sub(n)` (`usize`) and
 `p.offset(n)` (`isize`) move by whole elements and are unsafe (the result must stay inside one
 allocation, or one past its end); `q.diff(p)` counts the elements between two pointers into one
@@ -304,6 +317,37 @@ fn next(p: i32*): i32* {
 }
 
 fn main() {
+}
+```
+
+An `unsafe fn` requirement and its impl method both say `unsafe`; calls go in `unsafe { }`, and
+the method body is not an `unsafe` block itself:
+
+```crux run expect-exit=9
+module structs::unsafe_member;
+
+interface Poke {
+    unsafe fn poke(self: &Self, p: i32*);
+}
+
+struct Nine {
+}
+
+impl Poke for Nine {
+    unsafe fn poke(self: &Self, p: i32*) {
+        unsafe {
+            *p = 9;
+        }
+    }
+}
+
+fn main(): i32 {
+    var x: i32 = 0;
+    let n = Nine {};
+    unsafe {
+        n.poke(&raw mut x);
+    }
+    return x;
 }
 ```
 

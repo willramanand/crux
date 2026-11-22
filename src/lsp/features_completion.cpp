@@ -41,9 +41,9 @@ struct Candidate {
     size_t import_at = 0;
     std::string insert{}; // non-empty: plain insertText (module already imported: `m::x`)
 };
-constexpr std::array<std::string_view, 19> body_keywords = {
+constexpr std::array<std::string_view, 20> body_keywords = {
     "let",  "var",   "if",  "else", "while", "return", "break",   "continue", "true", "false",
-    "null", "match", "try", "move", "new",   "defer",  "discard", "drop",     "as"};
+    "null", "match", "try", "move", "new",   "defer",  "discard", "drop",     "as",   "unsafe"};
 constexpr std::array<std::string_view, 7> item_keywords = {"fn",     "pub",  "const", "type",
                                                            "struct", "enum", "import"};
 constexpr std::array<std::string_view, 15> builtin_types = {

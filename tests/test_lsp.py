@@ -767,6 +767,24 @@ class LspTests(unittest.TestCase):
         client.alive()
         self.assertEqual(client.stop(),0)
 
+    def test_hover_shows_unsafe_and_never(self):
+        # H2.1d rewrites a `never` result to void and D556 marks `unsafe fn`: hover shows the spelling.
+        text=('module main;\n\nunsafe fn poke(p: u8*, v: u8) {\n    unsafe { *p = v; }\n}\n\n'
+              'fn stop(): never {\n    while (true) {\n    }\n}\n\n'
+              'fn main() {\n    var b: u8 = 0;\n    unsafe { poke(&raw mut b, 1); }\n    stop();\n}\n')
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        self.assertEqual(errors(client.diagnostics(path)),[])
+        def hover(needle):
+            at=text.rindex(needle)+1
+            return client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                                                      'position':position(text,at,False)})['contents']['value']
+        self.assertIn('unsafe fn poke(p: u8*, v: u8)',hover('poke('))
+        self.assertIn('fn stop(): never',hover('stop('))
+        self.assertNotIn('void',hover('stop('))
+        self.assertEqual(client.stop(),0)
+
     def test_navigation_reaches_a_type_with_a_field_error(self):
         # A poisoned type (D201) gates checking only: hover and go-to-definition still reach it.
         text='module main;\n\nstruct Bad {\n    v: Missing;\n}\n\nfn use(b: &Bad) {\n}\n\nfn main() {\n}\n'

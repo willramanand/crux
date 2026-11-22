@@ -78,6 +78,8 @@ module.exports = grammar({
     [$._scrutinee, $.generic_expression],
     // `x as T.name` is a cast then a member access; `Self.Unit` in a type slot is an associated type.
     [$._atom_type, $.associated_type_path],
+    // `&raw;` borrows a name `raw`; `&raw x` takes a raw address (D595).
+    [$.reference_expression, $.raw_address_expression],
   ],
 
   rules: {
@@ -366,7 +368,11 @@ module.exports = grammar({
 
     _postfix_type: $ => choice($.pointer_type, $.array_type, $._atom_type),
 
-    pointer_type: $ => prec(-1, seq(field('type', $._postfix_type), '*')),
+    // H2.1a raw pointers: `u8*`, `const u8*` (pointee read-only), `u8**`, `u8*?` (nullable).
+    pointer_type: $ => prec(-1, seq(field('type', choice($._postfix_type, $.const_pointee)), '*')),
+
+    // `const` qualifies only the pointee of a raw pointer; `const T` alone is not a type.
+    const_pointee: $ => seq('const', field('type', $._atom_type)),
 
     array_type: $ => prec(1, seq(
       field('element', $._postfix_type),
@@ -546,6 +552,7 @@ module.exports = grammar({
       $.index_expression,
       $.unary_expression,
       $.reference_expression,
+      $.raw_address_expression,
       $.dereference_expression,
       $.move_expression,
       $.try_expression,
@@ -568,7 +575,8 @@ module.exports = grammar({
     // `<` as type arguments iff the matching `>` is followed by `(`, `.`, `::` or `{`; GLR keeps
     // both readings here and the dynamic precedence prefers this one).
     generic_expression: $ => prec.dynamic(1, seq(
-      field('function', choice($.identifier, $.scoped_identifier)),
+      // R4c c3: generic methods with explicit args, `S.m<T>(..)` / `v.m<T>(..)`.
+      field('function', choice($.identifier, $.scoped_identifier, $.member_expression)),
       field('type_arguments', $.type_arguments),
     )),
 
@@ -646,8 +654,19 @@ module.exports = grammar({
     reference_expression: $ => prec(PREC.unary, seq(
       '&',
       optional($.mutable_specifier),
+      // A bare `&raw` borrows a name `raw` (D595); `&raw.f` / `&raw(x)` are not covered.
+      field('value', choice($._expression, alias($.raw_specifier, $.identifier))),
+    )),
+
+    // `&raw x` / `&raw mut x` (H2.1b, D595: `raw` is contextual right after `&`).
+    raw_address_expression: $ => prec(PREC.unary, seq(
+      '&',
+      $.raw_specifier,
+      optional($.mutable_specifier),
       field('value', $._expression),
     )),
+
+    raw_specifier: _ => 'raw',
 
     dereference_expression: $ => prec(PREC.unary, seq('*', field('value', $._expression))),
 

@@ -1,0 +1,9 @@
+// SYNTAX TEST "source.crux" "an unclosed interpolation hole ends at its line"
+fn main(): i32 {
+    let bad = $"{open
+//               ^^^^ meta.interpolation.crux
+    let after = 1;
+//  ^^^ storage.type.binding.crux
+//  ^^^ - meta.interpolation.crux
+    return 0;
+}

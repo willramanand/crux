@@ -1,0 +1,225 @@
+================================================================================
+Raw pointer types
+================================================================================
+
+fn f(a: u8*, b: const u8*, c: i32*?, d: const u8**, e: own Node*) {}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (pointer_type
+          (type_identifier)))
+      (parameter
+        (identifier)
+        (pointer_type
+          (const_pointee
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (optional_type
+          (pointer_type
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (pointer_type
+          (pointer_type
+            (const_pointee
+              (type_identifier)))))
+      (parameter
+        (identifier)
+        (owned_type
+          (pointer_type
+            (type_identifier)))))
+    (block)))
+
+================================================================================
+Raw addresses and dereference places
+================================================================================
+
+fn f() {
+    var x: i32 = 1;
+    let p: i32* = &raw mut x;
+    let q: const i32* = &raw x;
+    let r = &raw;
+    unsafe {
+        *p = *q + 1;
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (block
+      (let_declaration
+        (identifier)
+        (type_identifier)
+        (integer_literal))
+      (let_declaration
+        (identifier)
+        (pointer_type
+          (type_identifier))
+        (raw_address_expression
+          (raw_specifier)
+          (mutable_specifier)
+          (identifier)))
+      (let_declaration
+        (identifier)
+        (pointer_type
+          (const_pointee
+            (type_identifier)))
+        (raw_address_expression
+          (raw_specifier)
+          (identifier)))
+      (let_declaration
+        (identifier)
+        (reference_expression
+          (identifier)))
+      (unsafe_block
+        (block
+          (expression_statement
+            (assignment_expression
+              (dereference_expression
+                (identifier))
+              (binary_expression
+                (dereference_expression
+                  (identifier))
+                (integer_literal)))))))))
+
+================================================================================
+Never result and unsafe members
+================================================================================
+
+fn fail(): never {
+    abort();
+}
+
+interface Io {
+    unsafe fn poke(p: u8*, v: u8);
+}
+
+impl Io for Dev {
+    unsafe fn poke(p: u8*, v: u8) {
+        unsafe { *p = v; }
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (type_identifier)
+    (block
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments)))))
+  (interface_declaration
+    (type_identifier)
+    (declaration_list
+      (function_declaration
+        (function_modifiers)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (pointer_type
+              (type_identifier)))
+          (parameter
+            (identifier)
+            (type_identifier))))))
+  (impl_declaration
+    (type_identifier)
+    (type_identifier)
+    (declaration_list
+      (function_declaration
+        (function_modifiers)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (pointer_type
+              (type_identifier)))
+          (parameter
+            (identifier)
+            (type_identifier)))
+        (block
+          (unsafe_block
+            (block
+              (expression_statement
+                (assignment_expression
+                  (dereference_expression
+                    (identifier))
+                  (identifier))))))))))
+
+================================================================================
+Generic methods with explicit type arguments
+================================================================================
+
+fn S.pick<T>(x: T): T {
+    return x;
+}
+
+fn g() {
+    let y = S.pick<i32>(3);
+    let z = v.get<u8>(0);
+    let w = a < b;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (type_identifier)
+    (identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)))
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (return_statement
+        (identifier))))
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (block
+      (let_declaration
+        (identifier)
+        (call_expression
+          (generic_expression
+            (member_expression
+              (identifier)
+              (field_identifier))
+            (type_arguments
+              (type_identifier)))
+          (arguments
+            (integer_literal))))
+      (let_declaration
+        (identifier)
+        (call_expression
+          (generic_expression
+            (member_expression
+              (identifier)
+              (field_identifier))
+            (type_arguments
+              (type_identifier)))
+          (arguments
+            (integer_literal))))
+      (let_declaration
+        (identifier)
+        (binary_expression
+          (identifier)
+          (identifier))))))
