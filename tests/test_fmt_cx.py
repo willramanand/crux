@@ -3,7 +3,8 @@
 span each, End included) on every .cx file in the repo, and fail where the C++ lexer fails with
 the same code + span (corpus files C++ rejects + the SNIPPETS below).
 
-Usage: test_fmt_cx.py <cruxc> <crux-lex-probe> <workdir> [file.cx ...]
+Usage: test_fmt_cx.py [--layout] <cruxc> <crux-lex-probe> <workdir> [file.cx ...]
+(`--layout`: slice 3 layout parser roles vs `crux-lex-probe --roles`, see LAYOUT_PROGRAM.)
 
 Today Crux has no file / stdin I/O (R6a), so each file is embedded: the harness writes one
 program per input holding the source bytes and the C++ triples (from crux-lex-probe) as array
@@ -22,6 +23,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LEXER = ROOT / "tools" / "fmt-cx" / "lex.cx"
+LAYOUT = ROOT / "tools" / "fmt-cx" / "layout.cx"
 SKIP_DIRS = {".git", ".claude", "third_party"}
 
 
@@ -146,8 +148,131 @@ fn main(): i32 {{
 """
 
 
+# `--layout` (slice 3): `layout::parse` roles + logical splits == C++ `SyntaxLayout` (from
+# `crux-lex-probe --roles`) outside the ranges part 1 skips (bodies, initializers, array lengths).
+# Exit: 6 Crux parse error, 7 table overflow, 20 + index (capped 210) first role mismatch among
+# the C++ roles outside skips, 8 Crux has extra roles, 9 split mismatch.
+LAYOUT_PROGRAM = """module fmt_cx_check;
+import lex;
+import layout;
+fn main(): i32 {{
+    var src: u8[{n}] = [{src}];
+    var roles: u32[{m}] = [{roles}];
+    var splits: u32[{k}] = [{splits}];
+    var p = layout::empty();
+    layout::parse(&src, &mut p);
+    if (p.failed != 0) {{
+        return (5 + p.failed) as i32;
+    }}
+    var mine: usize = 0;
+    var i: usize = 0;
+    while (i + 2 < roles.len()) {{
+        let at = roles[i] as usize;
+        if (layout::skipped(&p, at) == false) {{
+            if (mine >= p.mark_count || p.marks[mine].at != at || p.marks[mine].role != roles[i + 1]) {{
+                if (mine > 190) {{
+                    return 210;
+                }}
+                return (20 + mine) as i32;
+            }}
+            mine += 1;
+        }}
+        i += 2;
+    }}
+    if (mine != p.mark_count) {{
+        return 8;
+    }}
+    mine = 0;
+    i = 0;
+    while (i + 1 < splits.len()) {{
+        let at = splits[i] as usize;
+        if (layout::skipped(&p, at) == false) {{
+            if (mine >= p.split_count || p.splits[mine] != at) {{
+                return 9;
+            }}
+            mine += 1;
+        }}
+        i += 1;
+    }}
+    if (mine != p.split_count) {{
+        return 9;
+    }}
+    return 0;
+}}
+"""
+
+
+# Declaration shapes the corpus lacks (layout mode only; all must parse in C++).
+LAYOUT_SNIPPETS = {
+    "nested-generics": b"module m;\ntype A = Box<Box<i32>>;\ntype B = Result<Slice<u8>, Map<K, Box<V>>>;\n",
+    "split-ge": b"module m;\nconst a: Box<Box<i32>>= 1;\nvar g: Box<i32>= 2;\n",
+    "const-args": b"module m;\ntype V = Vec<i32, -4>;\ntype W = Vec<char, 'x'>;\n",
+    "shapes": (b"module m;\n@target::os(\"windows\") import a::b as c;\n"
+               b"pub struct S<T: A + B, const N: usize> { pub a: &mut T?; b: own u8[N * 2][3]; }\n"
+               b"enum E { a, b { x: i32, y: Slice<u8> }, }\n"
+               b"interface I<T> { type Item; fn get(self: &Self): Self.Item?; }\n"
+               b"impl I<i32> for S { type Item = i32; pub fn get(self: &Self): i32 { return 1; } }\n"
+               b"inline fn f<T>(var a: T, b: (i32)): i32 fails E from a { return 0; }\n"
+               b"drop fn S(self: &mut S) { }\n"),
+    # Hostile type nesting: C++ E0002, Crux `failed` (depth cap), never a stack overflow.
+    "deep-type": b"module m;\ntype A = " + b"& " * 3000 + b"i32;\n",
+}
+
+DEEP_PROGRAM = """module fmt_cx_check;
+import lex;
+import layout;
+fn main(): i32 {{
+    var src: u8[{n}] = [{src}];
+    var p = layout::empty();
+    layout::parse(&src, &mut p);
+    if (p.failed == 0) {{
+        return 1;
+    }}
+    return 0;
+}}
+"""
+
+
+def check_layout(cruxc, probe, work, index, path):
+    probe_run = subprocess.run([probe, "--roles", str(path)], capture_output=True, text=True)
+    deep = probe_run.returncode == 1 and probe_run.stdout.split()[:2] == ["error", "2"]
+    if probe_run.returncode == 1 and not deep:
+        return f"skip {path.name}: C++ rejects ({probe_run.stdout.strip()})", True, 0
+    if probe_run.returncode != 0 and not deep:
+        return f"FAIL {path.name}: probe {probe_run.returncode} {probe_run.stderr.strip()}", False, 0
+    roles, splits = [], []
+    for line in probe_run.stdout.splitlines() if not deep else []:
+        fields = line.split()
+        if fields[0] == "r":
+            roles += [int(fields[1]), int(fields[2])]
+        else:
+            splits.append(int(fields[1]))
+    folder = work / f"{index:03d}_{path.stem}"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    data = path.read_bytes()
+    if deep:
+        # C++ E0002 (nesting over its limit): Crux must refuse too (any `failed`), not crash.
+        program = DEEP_PROGRAM.format(n=len(data), src=", ".join(str(b) for b in data))
+        status, detail = build_and_run(cruxc, folder, program)
+        if status != 0:
+            return f"FAIL {path.name}: deep input exit {status} {detail}", False, 0
+        return f"ok {path.name}: refused (C++ E0002)", True, 0
+    # A trailing sentinel keeps every array literal non-empty; the loops stop before it.
+    status, detail = build_and_run(cruxc, folder, LAYOUT_PROGRAM.format(
+        n=len(data), src=", ".join(str(b) for b in data), m=len(roles) + 2,
+        roles=", ".join(str(v) for v in roles + [0, 0]), k=len(splits) + 1,
+        splits=", ".join(str(v) for v in splits + [0])))
+    if status is None:
+        return f"FAIL {path.name}: {detail}", False, 0
+    if status != 0:
+        return f"FAIL {path.name}: exit {status}", False, 0
+    return f"ok {path.name}: {len(roles) // 2} C++ roles", True, len(roles) // 2
+
+
 def build_and_run(cruxc, folder, program):
     shutil.copy(LEXER, folder / "lex.cx")
+    shutil.copy(LAYOUT, folder / "layout.cx")
     main = folder / "main.cx"
     main.write_text(program, encoding="utf-8")
     exe = folder / ("check.exe" if os.name == "nt" else "check")
@@ -202,12 +327,37 @@ def check(cruxc, probe, work, index, path):
 
 
 def main():
-    if len(sys.argv) < 4:
+    args = sys.argv[1:]
+    layout = bool(args) and args[0] == "--layout"
+    if layout:
+        args = args[1:]
+    if len(args) < 3:
         print(__doc__)
         return 2
-    cruxc, probe, work = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3])
+    cruxc, probe, work = args[0], args[1], pathlib.Path(args[2])
     work.mkdir(parents=True, exist_ok=True)
-    files = [pathlib.Path(p) for p in sys.argv[4:]]
+    files = [pathlib.Path(p) for p in args[3:]]
+    if layout:
+        if not files:
+            files = corpus()
+            snippets = work / "layout-snippets"
+            snippets.mkdir(exist_ok=True)
+            for name, data in LAYOUT_SNIPPETS.items():
+                case = snippets / f"{name}.cx"
+                case.write_bytes(data)
+                files.append(case)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+            results = list(pool.map(lambda job: check_layout(cruxc, probe, work, *job),
+                                    enumerate(files)))
+        failed = sum(1 for _, passed, _ in results if not passed)
+        for line, _, _ in results:
+            print(line)
+        checked = sum(1 for line, _, _ in results if line.startswith("ok"))
+        roles = sum(count for _, _, count in results)
+        print(f"fmt-cx layout: {checked} files match ({roles} C++ roles), {failed} failed")
+        if failed == 0:
+            shutil.rmtree(work, ignore_errors=True)
+        return 1 if failed or checked == 0 else 0
     if not files:
         files = corpus()
         snippets = work / "snippets"

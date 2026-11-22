@@ -1,0 +1,597 @@
+/// Syntax-shape parser for the Crux formatter, part 1 (S1 slice 3, docs/architecture/crux-fmt-s1.md,
+/// D-C44): the declaration grammar of `src/parser.cpp` (`Parser::module` / `signature` / `type` /
+/// `generic_params` / `type_arguments` / `target_annotations`) without semantics or AST. It records
+/// what the C++ parser feeds `SyntaxLayout`: a role per token start byte (sorted, a later mark on
+/// the same byte wins) and the logical token splits (`>>` / `>=` closers of nested generics split
+/// into `>` + rest; a split = the byte where the rest starts).
+///
+/// Part 1 does not parse expressions or statements: function bodies, constant / global
+/// initializers and array lengths are skipped by bracket depth and recorded as `skips`
+/// (half-open byte ranges); the roles the C++ parser marks inside them come with part 2.
+module layout;
+import lex;
+
+// Roles as the C++ `SyntaxLayout::Role` numbers.
+pub const prefix: u32 = 1;
+pub const suffix: u32 = 2;
+pub const angle_open: u32 = 3;
+pub const angle_close: u32 = 4;
+pub const block: u32 = 5;
+pub const members: u32 = 6;
+pub const enumeration: u32 = 7;
+pub const list: u32 = 9;
+pub const tight: u32 = 11;
+
+/// Table capacities (fixed until R5 collections; overflow = `failed`, never a wrong table).
+pub const max_marks: usize = 8192;
+pub const max_splits: usize = 512;
+pub const max_skips: usize = 2048;
+/// Deepest type nesting (every type recursion passes `type_head`): hostile input fails with
+/// `failed` 3 instead of overflowing the stack (C++ fails E0002 at its stack-derived limit).
+pub const max_depth: usize = 256;
+
+/// One role mark: token start byte + role number.
+pub struct Mark {
+    pub at: usize;
+    pub role: u32;
+}
+
+/// A skipped byte range [start, end) (part 2 parses it).
+pub struct Skip {
+    pub start: usize;
+    pub end: usize;
+}
+
+/// Parser state + result tables. `tok` = the current token (`peek`); after a split it starts one
+/// byte later (C++ `type_remainder`). `failed` != 0 = parse error (1), table overflow (2) or
+/// nesting over `max_depth` (3).
+pub struct Layout {
+    pub tok: lex::Token;
+    pub failed: u32;
+    pub marks: Mark[max_marks];
+    pub mark_count: usize;
+    pub splits: usize[max_splits];
+    pub split_count: usize;
+    pub skips: Skip[max_skips];
+    pub skip_count: usize;
+    pub depth: usize;
+}
+
+/// Empty tables, ready for `parse`.
+pub fn empty(): Layout {
+    return Layout {
+        tok: lex::Token { kind: .end, start: 0, end: 0, error: 0 },
+        failed: 0,
+        marks: [Mark { at: 0, role: 0 }; max_marks],
+        mark_count: 0,
+        splits: [0; max_splits],
+        split_count: 0,
+        skips: [Skip { start: 0, end: 0 }; max_skips],
+        skip_count: 0,
+        depth: 0,
+    };
+}
+
+fn fail(p: &mut Layout) {
+    if (p.failed == 0) {
+        p.failed = 1;
+    }
+}
+
+// `SyntaxLayout::mark`: append when past the last byte, else replace / insert sorted.
+fn mark(p: &mut Layout, at: usize, role: u32) {
+    if (p.mark_count == max_marks) {
+        p.failed = 2;
+        return;
+    }
+    var i = p.mark_count;
+    while (i > 0 && p.marks[i - 1].at > at) {
+        i -= 1;
+    }
+    if (i > 0 && p.marks[i - 1].at == at) {
+        p.marks[i - 1].role = role;
+        return;
+    }
+    var j = p.mark_count;
+    while (j > i) {
+        p.marks[j] = p.marks[j - 1];
+        j -= 1;
+    }
+    p.marks[i] = Mark { at: at, role: role };
+    p.mark_count += 1;
+}
+
+// Marks the current token. (`mark(p, p.tok.start, ..)` is E0202: the `&mut` argument loan
+// covers the later field read; friction-log.)
+fn mark_here(p: &mut Layout, role: u32) {
+    let at = p.tok.start;
+    mark(p, at, role);
+}
+
+// `mark(need(word), role)`.
+fn mark_need(src: Slice<u8>, p: &mut Layout, word: Slice<u8>, role: u32) {
+    let at = need(src, p, word);
+    mark(p, at, role);
+}
+
+fn skip_range(p: &mut Layout, start: usize, end: usize) {
+    if (p.skip_count == max_skips) {
+        p.failed = 2;
+        return;
+    }
+    p.skips[p.skip_count] = Skip { start: start, end: end };
+    p.skip_count += 1;
+}
+
+fn ended(p: &mut Layout): bool {
+    return lex::code(p.tok.kind) == 4 || p.failed != 0;
+}
+
+// True when the current token's text is exactly `word`.
+fn at(src: Slice<u8>, p: &mut Layout, word: Slice<u8>): bool {
+    let t = p.tok;
+    if (t.end - t.start != word.len() || lex::code(t.kind) == 4) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < word.len()) {
+        if (src[t.start + i] != word[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn take(src: Slice<u8>, p: &mut Layout) {
+    if (lex::code(p.tok.kind) == 4) {
+        return;
+    }
+    p.tok = lex::next(src, p.tok.end);
+    if (lex::code(p.tok.kind) == 7) {
+        fail(p);
+    }
+}
+
+fn eat(src: Slice<u8>, p: &mut Layout, word: Slice<u8>): bool {
+    if (at(src, p, word)) {
+        take(src, p);
+        return true;
+    }
+    return false;
+}
+
+// `need`: the token start, or a parse failure.
+fn need(src: Slice<u8>, p: &mut Layout, word: Slice<u8>): usize {
+    let start = p.tok.start;
+    if (eat(src, p, word) == false) {
+        fail(p);
+    }
+    return start;
+}
+
+fn identifier(src: Slice<u8>, p: &mut Layout) {
+    if (lex::code(p.tok.kind) != 0) {
+        fail(p);
+        return;
+    }
+    take(src, p);
+}
+
+fn path(src: Slice<u8>, p: &mut Layout) {
+    identifier(src, p);
+    while (p.failed == 0 && eat(src, p, "::".bytes())) {
+        identifier(src, p);
+    }
+}
+
+fn opens(src: Slice<u8>, p: &mut Layout): bool {
+    return at(src, p, "(".bytes()) || at(src, p, "[".bytes()) || at(src, p, "{".bytes());
+}
+
+fn closes(src: Slice<u8>, p: &mut Layout): bool {
+    return at(src, p, ")".bytes()) || at(src, p, "]".bytes()) || at(src, p, "}".bytes());
+}
+
+// Skips an expression up to (not including) `stop` at bracket depth 0; records the range.
+fn skip_expression(src: Slice<u8>, p: &mut Layout, stop: Slice<u8>) {
+    let start = p.tok.start;
+    var depth: usize = 0;
+    while (ended(p) == false) {
+        if (depth == 0 && at(src, p, stop)) {
+            break;
+        }
+        if (opens(src, p)) {
+            depth += 1;
+        } else if (closes(src, p)) {
+            if (depth == 0) {
+                fail(p);
+                return;
+            }
+            depth -= 1;
+        }
+        take(src, p);
+    }
+    let end = p.tok.start;
+    skip_range(p, start, end);
+}
+
+// `block()` for part 1: marks the `{` (Block), skips to its matching `}` and takes it.
+fn body(src: Slice<u8>, p: &mut Layout) {
+    if (at(src, p, "{".bytes()) == false) {
+        fail(p);
+        return;
+    }
+    mark_here(p, block);
+    take(src, p);
+    skip_expression(src, p, "}".bytes());
+    need(src, p, "}".bytes());
+}
+
+// `close_angle`: one closing angle, splitting `>>` / `>=` / `>>=` into `>` + rest.
+fn close_angle(src: Slice<u8>, p: &mut Layout) {
+    let t = p.tok;
+    if (lex::code(t.kind) == 3 && t.end - t.start > 1 && src[t.start] == b'>') {
+        mark(p, t.start, angle_close);
+        if (p.split_count == max_splits) {
+            p.failed = 2;
+            return;
+        }
+        p.splits[p.split_count] = t.start + 1;
+        p.split_count += 1;
+        p.tok.start = t.start + 1;
+        return;
+    }
+    mark_need(src, p, ">".bytes(), angle_close);
+}
+
+fn literal_argument(src: Slice<u8>, p: &mut Layout): bool {
+    let kind = lex::code(p.tok.kind);
+    return kind == 1 || kind == 6 || at(src, p, "-".bytes());
+}
+
+// `type_arguments`: `<A, B>`; a number / char literal (optionally negated) for a const parameter.
+fn type_arguments(src: Slice<u8>, p: &mut Layout) {
+    mark_need(src, p, "<".bytes(), angle_open);
+    while (p.failed == 0) {
+        if (literal_argument(src, p)) {
+            if (at(src, p, "-".bytes())) {
+                mark_here(p, prefix);
+                take(src, p);
+            }
+            take(src, p);
+        } else {
+            parse_type(src, p);
+        }
+        if (eat(src, p, ",".bytes()) == false || at(src, p, ">".bytes())) {
+            break;
+        }
+    }
+    close_angle(src, p);
+}
+
+fn generic_params(src: Slice<u8>, p: &mut Layout) {
+    if (at(src, p, "<".bytes()) == false) {
+        return;
+    }
+    mark_here(p, angle_open);
+    take(src, p);
+    while (p.failed == 0) {
+        let constant = eat(src, p, "const".bytes());
+        identifier(src, p);
+        if (constant) {
+            need(src, p, ":".bytes());
+            parse_type(src, p);
+        } else if (eat(src, p, ":".bytes())) {
+            path(src, p);
+            while (p.failed == 0 && eat(src, p, "+".bytes())) {
+                path(src, p);
+            }
+        }
+        if (eat(src, p, ",".bytes()) == false || at(src, p, ">".bytes())) {
+            break;
+        }
+    }
+    close_angle(src, p);
+}
+
+fn type_atom(src: Slice<u8>, p: &mut Layout) {
+    if (eat(src, p, "(".bytes())) {
+        parse_type(src, p);
+        need(src, p, ")".bytes());
+        return;
+    }
+    let result = at(src, p, "Result".bytes());
+    let slice = at(src, p, "Slice".bytes()) || at(src, p, "SliceMut".bytes());
+    let self_type = at(src, p, "Self".bytes());
+    path(src, p);
+    if (self_type && eat(src, p, ".".bytes())) {
+        identifier(src, p);
+    }
+    if (result || slice) {
+        mark_need(src, p, "<".bytes(), angle_open);
+        parse_type(src, p);
+        if (result) {
+            need(src, p, ",".bytes());
+            parse_type(src, p);
+        }
+        close_angle(src, p);
+        return;
+    }
+    if (at(src, p, "<".bytes())) {
+        type_arguments(src, p);
+    }
+}
+
+// One nesting level of a type: `type_level` with the depth cap around it.
+fn type_head(src: Slice<u8>, p: &mut Layout) {
+    if (p.depth == max_depth) {
+        p.failed = 3;
+        return;
+    }
+    p.depth += 1;
+    type_level(src, p);
+    p.depth -= 1;
+}
+
+fn type_level(src: Slice<u8>, p: &mut Layout) {
+    if (at(src, p, "&".bytes())) {
+        mark_here(p, prefix);
+        take(src, p);
+        eat(src, p, "mut".bytes());
+        type_head(src, p);
+        return;
+    }
+    if (eat(src, p, "own".bytes())) {
+        type_head(src, p);
+        return;
+    }
+    type_atom(src, p);
+    while (p.failed == 0 && at(src, p, "[".bytes())) {
+        mark_here(p, tight);
+        take(src, p);
+        skip_expression(src, p, "]".bytes());
+        need(src, p, "]".bytes());
+    }
+}
+
+/// `Parser::type`: head + optional `?` (Suffix).
+fn parse_type(src: Slice<u8>, p: &mut Layout) {
+    if (p.failed != 0) {
+        return;
+    }
+    type_head(src, p);
+    if (at(src, p, "?".bytes())) {
+        mark_here(p, suffix);
+        take(src, p);
+    }
+}
+
+// `@target::os("x")` annotations: `@` Prefix, `(` Tight.
+fn annotations(src: Slice<u8>, p: &mut Layout) {
+    while (p.failed == 0 && at(src, p, "@".bytes())) {
+        mark_here(p, prefix);
+        take(src, p);
+        identifier(src, p);
+        need(src, p, "::".bytes());
+        identifier(src, p);
+        mark_need(src, p, "(".bytes(), tight);
+        take(src, p);
+        need(src, p, ")".bytes());
+    }
+}
+
+fn signature(src: Slice<u8>, p: &mut Layout) {
+    generic_params(src, p);
+    mark_need(src, p, "(".bytes(), list);
+    if (at(src, p, ")".bytes()) == false) {
+        while (p.failed == 0) {
+            eat(src, p, "var".bytes());
+            identifier(src, p);
+            need(src, p, ":".bytes());
+            parse_type(src, p);
+            if (eat(src, p, ",".bytes()) == false || at(src, p, ")".bytes())) {
+                break;
+            }
+        }
+    }
+    need(src, p, ")".bytes());
+    if (eat(src, p, ":".bytes())) {
+        parse_type(src, p);
+    }
+    if (eat(src, p, "fails".bytes())) {
+        parse_type(src, p);
+    }
+    if (eat(src, p, "from".bytes())) {
+        identifier(src, p);
+    }
+}
+
+// `name: type` fields separated by `,` up to `}` (enum variant payloads).
+fn variant_fields(src: Slice<u8>, p: &mut Layout) {
+    if (at(src, p, "}".bytes())) {
+        return;
+    }
+    while (p.failed == 0) {
+        eat(src, p, "pub".bytes());
+        identifier(src, p);
+        need(src, p, ":".bytes());
+        parse_type(src, p);
+        if (eat(src, p, ",".bytes()) == false || at(src, p, "}".bytes())) {
+            break;
+        }
+    }
+}
+
+fn enum_declaration(src: Slice<u8>, p: &mut Layout) {
+    identifier(src, p);
+    generic_params(src, p);
+    mark_need(src, p, "{".bytes(), enumeration);
+    while (p.failed == 0 && at(src, p, "}".bytes()) == false) {
+        identifier(src, p);
+        if (at(src, p, "{".bytes())) {
+            mark_here(p, list);
+            take(src, p);
+            variant_fields(src, p);
+            need(src, p, "}".bytes());
+        }
+        if (eat(src, p, ",".bytes()) == false) {
+            break;
+        }
+    }
+    need(src, p, "}".bytes());
+}
+
+fn struct_declaration(src: Slice<u8>, p: &mut Layout) {
+    identifier(src, p);
+    generic_params(src, p);
+    mark_need(src, p, "{".bytes(), members);
+    while (p.failed == 0 && at(src, p, "}".bytes()) == false) {
+        eat(src, p, "pub".bytes());
+        identifier(src, p);
+        need(src, p, ":".bytes());
+        parse_type(src, p);
+        need(src, p, ";".bytes());
+    }
+    need(src, p, "}".bytes());
+}
+
+fn interface_declaration(src: Slice<u8>, p: &mut Layout) {
+    identifier(src, p);
+    generic_params(src, p);
+    mark_need(src, p, "{".bytes(), members);
+    while (p.failed == 0 && at(src, p, "}".bytes()) == false) {
+        if (eat(src, p, "type".bytes())) {
+            identifier(src, p);
+        } else {
+            need(src, p, "fn".bytes());
+            identifier(src, p);
+            signature(src, p);
+        }
+        need(src, p, ";".bytes());
+    }
+    need(src, p, "}".bytes());
+}
+
+fn impl_declaration(src: Slice<u8>, p: &mut Layout) {
+    parse_type(src, p);
+    need(src, p, "for".bytes());
+    parse_type(src, p);
+    mark_need(src, p, "{".bytes(), members);
+    while (p.failed == 0 && at(src, p, "}".bytes()) == false) {
+        if (eat(src, p, "type".bytes())) {
+            identifier(src, p);
+            need(src, p, "=".bytes());
+            parse_type(src, p);
+            need(src, p, ";".bytes());
+        } else {
+            eat(src, p, "pub".bytes());
+            need(src, p, "fn".bytes());
+            identifier(src, p);
+            signature(src, p);
+            body(src, p);
+        }
+    }
+    need(src, p, "}".bytes());
+}
+
+// One declaration after its annotations and `pub` (C++ `Parser::module` loop body).
+fn declaration(src: Slice<u8>, p: &mut Layout) {
+    if (at(src, p, "inline".bytes()) || at(src, p, "noinline".bytes())) {
+        take(src, p);
+    }
+    if (eat(src, p, "const".bytes())) {
+        identifier(src, p);
+        need(src, p, ":".bytes());
+        parse_type(src, p);
+        need(src, p, "=".bytes());
+        skip_expression(src, p, ";".bytes());
+        need(src, p, ";".bytes());
+        return;
+    }
+    if (eat(src, p, "type".bytes())) {
+        identifier(src, p);
+        generic_params(src, p);
+        need(src, p, "=".bytes());
+        parse_type(src, p);
+        need(src, p, ";".bytes());
+        return;
+    }
+    if (eat(src, p, "enum".bytes())) {
+        enum_declaration(src, p);
+        return;
+    }
+    if (eat(src, p, "struct".bytes())) {
+        struct_declaration(src, p);
+        return;
+    }
+    if (eat(src, p, "interface".bytes())) {
+        interface_declaration(src, p);
+        return;
+    }
+    if (eat(src, p, "impl".bytes())) {
+        impl_declaration(src, p);
+        return;
+    }
+    if (eat(src, p, "var".bytes()) || eat(src, p, "let".bytes())) {
+        identifier(src, p);
+        if (eat(src, p, ":".bytes())) {
+            parse_type(src, p);
+        }
+        need(src, p, "=".bytes());
+        skip_expression(src, p, ";".bytes());
+        need(src, p, ";".bytes());
+        return;
+    }
+    eat(src, p, "drop".bytes());
+    eat(src, p, "unsafe".bytes());
+    need(src, p, "fn".bytes());
+    path(src, p);
+    if (eat(src, p, ".".bytes())) {
+        identifier(src, p);
+    }
+    signature(src, p);
+    body(src, p);
+}
+
+/// Parses a whole module into `p` (C++ `Parser::module`). `p.failed` != 0 on a parse error or a
+/// table overflow; the tables then hold what was parsed so far.
+pub fn parse(src: Slice<u8>, p: &mut Layout) {
+    p.failed = 0;
+    p.mark_count = 0;
+    p.split_count = 0;
+    p.skip_count = 0;
+    p.depth = 0;
+    p.tok = lex::next(src, lex::first(src));
+    if (lex::code(p.tok.kind) == 7) {
+        fail(p);
+    }
+    need(src, p, "module".bytes());
+    path(src, p);
+    need(src, p, ";".bytes());
+    while (ended(p) == false) {
+        annotations(src, p);
+        if (eat(src, p, "import".bytes())) {
+            path(src, p);
+            if (eat(src, p, "as".bytes())) {
+                identifier(src, p);
+            }
+            need(src, p, ";".bytes());
+        } else {
+            eat(src, p, "pub".bytes());
+            declaration(src, p);
+        }
+    }
+}
+
+/// True when byte `at` lies in a skipped range (a role there belongs to part 2).
+pub fn skipped(p: &Layout, at: usize): bool {
+    var i: usize = 0;
+    while (i < p.skip_count) {
+        if (p.skips[i].start <= at && at < p.skips[i].end) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}

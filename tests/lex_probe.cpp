@@ -8,19 +8,64 @@
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <string_view>
 #include <vector>
 
+namespace {
+// `--roles` (S1 slice 3): the parser's SyntaxLayout as `r <byte> <role>` lines (roles sorted by
+// byte), then `s <byte>` per logical token split (a logical token starting where no lexer token
+// does: the rest of a split `>>` / `>=`). A lex or parse error: `error <code> <start> <end>`.
+int dump_roles(crux::Source& source) {
+    try {
+        source.validate();
+        const auto tokens = crux::lex(source);
+        crux::SyntaxLayout layout;
+        crux::parse(source, tokens, &layout);
+        if (!source.diagnostics.empty()) {
+            throw crux::Stop{};
+        }
+        for (const auto& [byte, role] : layout.roles) {
+            std::printf("r %zu %d\n", byte, static_cast<int>(role));
+        }
+        size_t lexed = 0;
+        for (const auto& token : layout.tokens) {
+            while (lexed < tokens.size() && tokens[lexed].span.start < token.span.start) {
+                ++lexed;
+            }
+            if (lexed == tokens.size() || tokens[lexed].span.start != token.span.start) {
+                std::printf("s %zu\n", token.span.start);
+            }
+        }
+    } catch (const crux::Stop&) {
+        if (source.diagnostics.empty()) {
+            std::fprintf(stderr, "parse stopped without a diagnostic\n");
+            return 2;
+        }
+        const auto& error = source.diagnostics.front();
+        std::printf("error %d %zu %zu\n", std::atoi(error.code.c_str() + 1), error.span.start,
+                    error.span.end);
+        return 1;
+    }
+    return 0;
+}
+} // namespace
+
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::fprintf(stderr, "usage: crux-lex-probe <file.cx>\n");
+    const bool roles = argc == 3 && std::string_view(argv[1]) == "--roles";
+    if (argc != 2 && !roles) {
+        std::fprintf(stderr, "usage: crux-lex-probe [--roles] <file.cx>\n");
         return 2;
     }
-    std::ifstream in(argv[1], std::ios::binary);
+    const char* file = argv[argc - 1];
+    std::ifstream in(file, std::ios::binary);
     if (!in) {
-        std::fprintf(stderr, "cannot read %s\n", argv[1]);
+        std::fprintf(stderr, "cannot read %s\n", file);
         return 2;
     }
-    crux::Source source{argv[1], std::string(std::istreambuf_iterator<char>(in), {}), {}};
+    crux::Source source{file, std::string(std::istreambuf_iterator<char>(in), {}), {}};
+    if (roles) {
+        return dump_roles(source);
+    }
     try {
         source.validate();
         // Tokens and trivia merged in source order; trivia kind = 8 + Trivia::Kind.
