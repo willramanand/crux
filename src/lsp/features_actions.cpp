@@ -656,21 +656,37 @@ Json Server::code_actions(Document& document, const Json& params) {
                  identifier_char(signature[named + name->size()]))) {
                 continue;
             }
-            signature.insert(named, owner + ".");
-            // Whole-word `from` -> `to` (`from.Name` projections kept when `keep_dotted`).
-            const auto substitute = [&](const std::string& from, const std::string& to,
-                                        bool keep_dotted) {
-                for (auto at = signature.find(from); at != std::string::npos;
-                     at = signature.find(from, at + 1)) {
+            // The generics substitute on the part after the name, before `owner.` goes in
+            // (is1-c3b review: a struct named `T` + `interface Into<T>` gave `fn u8.f`).
+            auto tail = signature.substr(named + name->size());
+            signature.resize(named + name->size());
+            // Whole-word `from` -> `to` in `in` (`from.Name` projections kept when
+            // `keep_dotted`). `types_only` skips a parameter name (word then `:` not `::`)
+            // and a member after `.`.
+            const auto substitute = [&](std::string& in, const std::string& from,
+                                        const std::string& to, bool keep_dotted, bool types_only) {
+                for (auto at = in.find(from); at != std::string::npos; at = in.find(from, at + 1)) {
                     const auto after = at + from.size();
-                    const bool word_start = at == 0 || !identifier_char(signature[at - 1]);
-                    const bool word_end =
-                        after >= signature.size() || !identifier_char(signature[after]);
-                    if (word_start && word_end &&
-                        !(keep_dotted && after < signature.size() && signature[after] == '.')) {
-                        signature.replace(at, from.size(), to);
-                        at += to.size() - 1;
+                    const bool word_start = at == 0 || !identifier_char(in[at - 1]);
+                    const bool word_end = after >= in.size() || !identifier_char(in[after]);
+                    if (!word_start || !word_end ||
+                        (keep_dotted && after < in.size() && in[after] == '.')) {
+                        continue;
                     }
+                    if (types_only) {
+                        auto next = after;
+                        while (next < in.size() &&
+                               std::isspace(static_cast<unsigned char>(in[next]))) {
+                            ++next;
+                        }
+                        const bool parameter = next < in.size() && in[next] == ':' &&
+                                               (next + 1 >= in.size() || in[next + 1] != ':');
+                        if (parameter || (at > 0 && in[at - 1] == '.')) {
+                            continue;
+                        }
+                    }
+                    in.replace(at, from.size(), to);
+                    at += to.size() - 1;
                 }
             };
             // The interface's type parameters -> the conformance's arguments (is1-c3
@@ -678,8 +694,11 @@ Json Server::code_actions(Document& document, const Json& params) {
             // the arguments come from the list item / statement as spelled; split at
             // top-level commas.
             std::string spelled = path;
+            // The item holding the diagnostic (its span starts at `unsafe` for an
+            // `unsafe I<A>` item, so match on c.span; is1-c3b review).
             for (const auto& c : root->module.conformances) {
-                if (c.interface_span.start <= span.start && span.start < c.interface_span.end &&
+                if (c.span.start <= span.start && span.start < c.span.end &&
+                    c.interface_span.start <= c.interface_span.end &&
                     c.interface_span.end <= text.size()) {
                     spelled = text.substr(c.interface_span.start,
                                           c.interface_span.end - c.interface_span.start);
@@ -705,19 +724,21 @@ Json Server::code_actions(Document& document, const Json& params) {
                 if (arguments.size() == declared->generics.size()) {
                     // Placeholders first so `<A, B>` -> `<B, A>` does not chain.
                     for (size_t i = 0; i < arguments.size(); ++i) {
-                        substitute(declared->generics[i].name, "\x01" + std::to_string(i) + "\x02",
-                                   false);
+                        substitute(tail, declared->generics[i].name,
+                                   "\x01" + std::to_string(i) + "\x02", false, true);
                     }
                     for (size_t i = 0; i < arguments.size(); ++i) {
                         const auto mark = "\x01" + std::to_string(i) + "\x02";
-                        for (auto at = signature.find(mark); at != std::string::npos;
-                             at = signature.find(mark, at + arguments[i].size())) {
-                            signature.replace(at, mark.size(), arguments[i]);
+                        for (auto at = tail.find(mark); at != std::string::npos;
+                             at = tail.find(mark, at + arguments[i].size())) {
+                            tail.replace(at, mark.size(), arguments[i]);
                         }
                     }
                 }
             }
-            substitute("Self", owner, true);
+            signature.insert(named, owner + ".");
+            signature += tail;
+            substitute(signature, "Self", owner, true, false);
             // After the struct / enum whose list holds the item, else after the statement.
             size_t at = std::string::npos;
             for (const auto& s : root->module.structures) {

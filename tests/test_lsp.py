@@ -5708,6 +5708,29 @@ class LspTests(unittest.TestCase):
         self.assertNotIn('Tag',[i['label'] for i in (got or {}).get('items',[])])
         self.assertEqual(client.stop(),0)
 
+    def test_is1_c3b_stub_generic_named_like_struct(self):
+        # is1-c3b review nits: a struct named like the interface parameter keeps its name
+        # (substitution before `owner.`), and a parameter named like the generic keeps its
+        # name (type positions only). An `unsafe I<A>` item never reaches E0412 today (E0102
+        # first, D703), so its c.span match has no LSP test.
+        text=('module main;\n\n'
+              'interface Into<T> { fn f(self: &Self, T: T): T; }\n'
+              'struct T impl Into<u8> { n: u8; }\n'
+              'struct Pad impl Into<i64> { n: u8; }\n'
+              'fn main(): i32 { return 0; }\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertIn('E0412',[d.get('code') for d in errors(client.diagnostics(main))])
+        got=self.actions(client,main,text)
+        self.assertIn('Add `fn T.f` stub',got)
+        self.assertIn('struct T impl Into<u8> { n: u8; }\n\nfn T.f(self: &T, T: u8): u8 {\n}\n',
+                      self.applied(text,got['Add `fn T.f` stub'][0]))
+        self.assertIn('Add `fn Pad.f` stub',got)
+        self.assertIn('fn Pad.f(self: &Pad, T: i64): i64 {\n}\n',
+                      self.applied(text,got['Add `fn Pad.f` stub'][0]))
+        self.assertEqual(client.stop(),0)
+
     def test_static_assert_hover_cut_failing_and_focused_probe(self):
         # c-static-assert-ed4 (ed3 review nits): the snippet cut never splits a UTF-8 scalar; a
         # failing / non-constant assertion hovers its E0835 only (no "holds"); a focused probe
