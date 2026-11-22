@@ -301,6 +301,24 @@ D-C116 (c-debt-batch7): TextMate: the D-C115 continuation also stops before a li
      at the next line's end and accept a broken multi-comment hole. User review.
 
 ## Notes (filled per step)
+### c-debt-batch8 (branch `c-debt-batch8`, base `c-debt-batch7`)
+- First commit (c-debt-batch7 nits, rows copied from main): E0412 statement stub needs the text
+  before its target to end a line or an item (`;`, `}`, `*/`), not the target to start its line:
+  `interface Hash {..} u32 impl Hash;` gets `fn u32.hash` (fails on old); recovered tails
+  (`[4]u8` -> `u8`) still none; an annotation on the same line (`@..(..) u32 impl I;`) gets none
+  (conservative). `a :: B impl Hash;` -> `fn a::B.hash` pinned.
+- Docs::entry: parses at most 2x max_completion_doc_bytes of the block (UTF-8 cut, "..." kept);
+  seam = crux-doc-tests links src/lsp/docs.cpp, huge_doc_line_is_bounded fails on old (body
+  500001 bytes).
+- check_cpp.py: tidy loop -> tidy_files(command, ..); tests/test_check_cpp.py (ctest
+  check-cpp-tests, fast) with a fake tidy, 2 seeded failures both named.
+- Test-only: inlay 5000 cut + warning, inlay / code action UTF-16 positions after U+1F600.
+- clang-tidy 0 findings on features_actions.cpp, docs.cpp, tests/doc_comment.cpp. Slice-range
+  fmt row rechecked: `t[1..3]` still E0003.
+- Left (batch 9): c-lsp-interp nested scans (parser.cpp), IS1 C3 requirement references /
+  completion probe, VS Code `T.Name` heuristic rows (705 / 716 / 730), Plain / Uninit editor
+  coverage, static_assert / offset_of editor rows, code action refusal outside roots / range
+  filter / 20-candidate cap tests.
 ### c-debt-batch7 (branch `c-debt-batch7`, base `is1-c4b-docs`)
 - First commits (is1-c4b nits): E0412 statement stub only for a plain / `a::B` path target that
   starts its line (blanks dropped); `[4]u8 impl Hash;` parses as E0003 + a recovered `u8`

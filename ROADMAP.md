@@ -696,6 +696,7 @@ Lane C (tooling):
 - [x] C4 drop impl_declaration (tree-sitter, Zed, VS Code, fmt-cx; `is1-c4-grammar`)
 - [x] C4 slice 2: manual ch04 Interfaces + ch13 prose + IMPLEMENTATION.md + `crux capabilities` (done is1-c4b-docs)
 - [x] Lane C tooling debt batch 7: is1-c4b nits (E0412 statement stub, TextMate unclosed hole D-C116), capabilities generics, `////` hover + astral char pins (done c-debt-batch7)
+- [x] Lane C tooling debt batch 8: batch7 nits (E0412 stub after code on its line, `a::B` path stub), Docs huge `///` line bound, check_cpp.py all-failures test, inlay cap + multibyte pins (done c-debt-batch8)
 
 ## H2 Raw memory + unsafe (right after R4) — design: `docs/architecture/raw-memory.md`, spec: amendment §0 + §3
 
