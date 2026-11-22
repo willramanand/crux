@@ -8929,12 +8929,15 @@ class Phases {
                     // D725: a conformance covers every instance of a generic type (spec 11,
                     // D479); one instance cannot conform alone (no specialization).
                     const std::string bare = decl.target.name.str();
-                    source.fail("E0102",
-                                "a conformance statement names one instance of generic type '" +
-                                    bare + "'; a conformance covers every instance: write `" +
-                                    bare + " impl " + path +
-                                    ";` (conditional conformance is a later addition, D705)",
-                                decl.target_span);
+                    std::string message = "a conformance statement names one instance of "
+                                          "generic type '";
+                    message += bare;
+                    message += "'; a conformance covers every instance: write `";
+                    message += bare;
+                    message += " impl ";
+                    message += path;
+                    message += ";` (conditional conformance is a later addition, D705)";
+                    source.fail("E0102", message, decl.target_span);
                 }
                 if (decl.target.form != Type::Named) {
                     source.fail("E0901",
