@@ -282,12 +282,15 @@ struct CalleeTarget {
 // The function a resolved reference declares (signature help, inlay hints).
 std::optional<CalleeTarget> function_at(const Program& program, const SymbolReference& reference);
 // R4c c1 (D559): the generic parameters a module declares (fn / struct / enum / alias), each
-// with its owner's name. Parsed only: the checker stops at them (E0901), so no references exist.
+// with its owner's name. A fn's parameters are checked (c3, D468): `scope_end` = its body's end,
+// and `generic_uses` finds the parameter's uses in its signature and body by token.
 struct GenericSite {
     const GenericParam* param;
     std::string_view owner;
+    size_t scope_end = 0;
 };
 std::vector<GenericSite> generic_sites(const Module& module);
+std::vector<Span> generic_uses(const std::vector<Token>& tokens, const GenericSite& site);
 // Where an added `import` line goes (code actions, auto-import completion; D253): after the last
 // import line, else after the `module` line, else at the very top.
 struct ImportInsertion {

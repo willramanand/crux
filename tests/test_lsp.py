@@ -4571,6 +4571,25 @@ class LspTests(unittest.TestCase):
         self.assertEqual(params,[('T',['declaration']),('N',['declaration','readonly'])])
         self.assertEqual(client.stop(),0)
 
+    def test_generic_parameter_uses_hover_and_tokens(self):
+        # c3 slice 3 (D468): uses of a checked fn's type parameter (signature + body) hover like
+        # the declaration and get typeParameter tokens; a member named like it does not.
+        text=('module main;\n\nstruct S { T: i32; }\n'
+              'fn id<T>(x: T, s: &S): T { let y: T = move x; let n = s.T; return move y; }\n'
+              'fn main(): i32 { return 0; }\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual([d.get('code') for d in client.diagnostics(main)['diagnostics']],[])
+        value=lambda *args,**kw: self.hover_at(client,main,text,*args,**kw)['contents']['value']
+        self.assertIn('Type parameter of `id`.',value('T = move',inside=0))
+        self.assertNotIn('E0901',value('T = move',inside=0))
+        full=client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(main)}})
+        params=[(word,mods) for _,_,word,kind,mods in self.decoded(client,text,full['data'])
+                if kind=='typeParameter']
+        self.assertEqual(params,[('T',['declaration']),('T',[]),('T',[]),('T',[])])
+        self.assertEqual(client.stop(),0)
+
     def test_hover_long_text_literal_cut_before_escape(self):
         # The 77-byte cut of a long literal must not split `\u{1F600}` (would show `\u{1F6...`).
         literal='"'+'a'*72+'\\u{1F600}'+'b'*20+'"'

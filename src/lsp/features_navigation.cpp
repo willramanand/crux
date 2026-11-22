@@ -207,13 +207,14 @@ std::optional<std::pair<Span, std::string>> Server::literal_site(Analysis& analy
 }
 std::vector<GenericSite> generic_sites(const Module& module) {
     std::vector<GenericSite> sites;
-    const auto add = [&](const std::vector<GenericParam>& params, std::string_view owner) {
+    const auto add = [&](const std::vector<GenericParam>& params, std::string_view owner,
+                         size_t scope_end = 0) {
         for (const auto& param : params) {
-            sites.push_back({&param, owner});
+            sites.push_back({&param, owner, scope_end});
         }
     };
     for (const auto& function : module.functions) {
-        add(function.generics, function.name);
+        add(function.generics, function.name, function.body ? function.body->span.end : 0);
     }
     for (const auto& structure : module.structures) {
         add(structure.generics, structure.name);
@@ -226,7 +227,28 @@ std::vector<GenericSite> generic_sites(const Module& module) {
     }
     return sites;
 }
-// A generic parameter's name (D559): `T: Hash + Eq` / `const N: usize` and its status.
+// Word tokens spelling the parameter after its declaration and up to the fn body's end, not
+// after a `.` (a member of that name). Shadowing is impossible: a local cannot be named like
+// a type parameter in type position, and value names are lowercase by convention only, so a
+// value named `T` would also match (rare; accepted).
+std::vector<Span> generic_uses(const std::vector<Token>& tokens, const GenericSite& site) {
+    std::vector<Span> uses;
+    const auto& param = *site.param;
+    if (site.scope_end == 0 || param.const_type) {
+        return uses;
+    }
+    auto at = std::lower_bound(tokens.begin(), tokens.end(), param.span.end,
+                               [](const Token& t, size_t offset) { return t.span.start < offset; });
+    for (; at != tokens.end() && at->span.end <= site.scope_end; ++at) {
+        if (at->kind == Token::Word && at->text == param.name &&
+            (at == tokens.begin() || std::prev(at)->text != ".")) {
+            uses.push_back(at->span);
+        }
+    }
+    return uses;
+}
+// A generic parameter's name (D559): `T: Hash + Eq` / `const N: usize` and its status; a use
+// inside its fn hovers the same (D468).
 std::optional<std::pair<Span, std::string>> Server::generic_site(Analysis& analysis,
                                                                  size_t offset) {
     if (!analysis.program || analysis.program->units.empty()) {
@@ -234,8 +256,18 @@ std::optional<std::pair<Span, std::string>> Server::generic_site(Analysis& analy
     }
     for (const auto& site : generic_sites(analysis.program->units[0]->module)) {
         const auto& param = *site.param;
-        if (param.span.start > offset || offset >= param.span.end) {
-            continue;
+        const auto inside = [&](Span span) { return span.start <= offset && offset < span.end; };
+        Span at = param.span;
+        if (!inside(at)) {
+            if (offset < param.span.end || offset >= site.scope_end) {
+                continue;
+            }
+            const auto uses = generic_uses(analysis.layout.tokens, site);
+            const auto use = std::find_if(uses.begin(), uses.end(), inside);
+            if (use == uses.end()) {
+                continue;
+            }
+            at = *use;
         }
         std::string code;
         if (param.const_type) {
@@ -246,11 +278,11 @@ std::optional<std::pair<Span, std::string>> Server::generic_site(Analysis& analy
                 code += (i ? " + " : ": ") + param.bounds[i];
             }
         }
-        return std::make_pair(param.span,
-                              "```crux\n" + code + "\n```\n\n" +
-                                  (param.const_type ? "Const parameter" : "Type parameter") +
-                                  " of `" + std::string(site.owner) +
-                                  "`. Generics are parsed but not checked yet (E0901).");
+        const bool checked = site.scope_end != 0 && !param.const_type;
+        return std::make_pair(at, "```crux\n" + code + "\n```\n\n" +
+                                      (param.const_type ? "Const parameter" : "Type parameter") +
+                                      " of `" + std::string(site.owner) +
+                                      (checked ? "`." : "`. Not checked yet (E0901)."));
     }
     return std::nullopt;
 }

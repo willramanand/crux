@@ -205,6 +205,11 @@ std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, s
             }
             tokens.push_back({span.start, span.end, TypeParameter,
                               Declaration | (site.param->const_type ? Readonly : 0u)});
+            for (const auto& use : generic_uses(analysis->layout.tokens, site)) {
+                if (use.end <= text.size()) {
+                    tokens.push_back({use.start, use.end, TypeParameter, 0u});
+                }
+            }
         }
     }
     // Raw `"""` text (D561) may span lines: one string token per line piece (no client is
