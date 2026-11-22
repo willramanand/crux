@@ -735,6 +735,7 @@ void LlvmSink::test_entry_point(const std::vector<lowering::Callee>& tests, cons
         return variable;
     };
     std::vector<LLVMValueRef> functions;
+    functions.reserve(tests.size());
     for (const auto& test : tests) {
         functions.push_back(function(test));
     }
