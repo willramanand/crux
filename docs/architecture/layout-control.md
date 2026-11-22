@@ -200,8 +200,8 @@ Each row: case — expected — test (step).
   dependent module rebuilds, offsets follow), Win / Linux run.
 - H3.1c `distinct D: T` decl + D-C63 conversions + ABI = T. Tests: C twin param / result / field / aggregate Win +
   Linux (after `extern C`; before: IR diff vs T, L31, L32), Rhift `VkBuffer` / `VkDevice` shapes.
-- H3.2a `@layout::packed[(N)]` native: engine cap, unaligned load / store, E0833 (borrow, receiver, cleanup,
-  nested). Tests: L9-L12, O0 + O2 run.
+- [x] H3.2a `@layout::packed[(N)]` native: engine cap, unaligned load / store, E0833 (borrow, receiver, cleanup,
+  nested). Tests: L9-L12, O0 + O2 run. (`h3-2a-packed`, `### H3.2a`, D708-D709)
 - H3.2b packed / `pack(N)` `c struct`: clang rule incl. L13; by-value C round trip L14 (after `extern C`). Tests:
   `_Static_assert` twins 6 profiles; Win + Linux run.
 - H3.3a `@layout::bits(W)` engine Itanium + MSVC, read / write lowering, P0004 / E0842 / E0833 / E0834. Tests:
@@ -352,6 +352,17 @@ Each row: case — expected — test (step).
   E0901 until moves through `from_repr` / `repr` and drop glue land. Directives on `distinct` = E0801.
 - D707 (H3.1c) Mismatch / operator codes reuse E0102 (no new code); debug info = D's own name as a
   one-member record (`repr` at 0), not a DWARF typedef.
+- D708 (H3.2a, lane B) Packed lowering = an ordinary LLVM struct body, not the `<{..}>` literal of "One
+  layout engine": a field above the cap becomes a `[S x i8]` stand-in after a `[0 x <cap x i8>]` marker
+  (cap > 1); `IrTypes::set_packed` keeps each field's shape + place alignment, `Addr::align` puts
+  `align N` on its loads / stores. The body's alignment stays min(N, max natural), so a `packed(N)`
+  record nested in a native struct lands at the engine's offset with no outer rewrite; field numbers
+  never move (markers remapped by `physical`).
+- D709 (H3.2a) Packed records pass through memory (Passing::Indirect, counted as array-holding) in
+  Crux calls. E0833 sites: explicit `&` / `&mut`, a method's implicit `&self` / `&mut self`, and any
+  place inside a packed place (nested struct field, array element) whose type needs more alignment;
+  `&raw` and copy-out stay legal. Cleanup-free = no `own T`, no field type with cleanup, no `drop fn`
+  on the packed struct (E0833); `String` is not a type yet (E0901), so L11 uses a drop struct.
 
 ## Implementation notes
 
@@ -439,3 +450,21 @@ Each row: case — expected — test (step).
   15 rejects), `test_distinct_interface_cache` (u32 -> u64 changes the fingerprint, dependent rebuilds).
 - Left (hardening-debt.md H3.1c rows): C twins Win + Linux + aapcs64 HFA (L31) after `extern C`, non-Copy T,
   const-item `from_repr`.
+
+### H3.2a (branch `h3-2a-packed`)
+- Engine: `layout::packed_cap` (0 / 1 bare / N) + `layout::capped` (align = min(natural, cap)), applied
+  before a field `@layout::align` in checker `measure_layout`, `layout_report` (`--emit-layout`) and debug
+  info member offsets. Registry: packed effective on `struct`, `c struct` pending H3.2b (E0901 "(H3.2b)").
+- Lowering (D708): `named_body` stand-ins + markers; `define_type` registers `IrTypes::set_packed`;
+  `FunctionBuilder::field` returns the field shape + `Addr::align`, `at` / `element` / union members
+  inherit a base's under-alignment (`inner_align`), `load` / `store` use `load_access` / `store_access`
+  with that align. `nominal_contains_array` is true for packed records (D709: memory passing).
+- Checker: `Expr::packed_align` set in `Expr::Member` (packed base or under-aligned base) and
+  `Expr::Index` (element of an under-aligned array); `refuse_packed_borrow` at `Expr::Borrow` and the
+  receiver auto-borrow (E0833 + fix text); traits pass refuses cleanup fields / `drop fn` (E0833).
+- Tests: `test_layout_packed_records` (run O0 + O2: P / packed(2) Q / nested N / Q inside native Outer /
+  array of P / by-value pass / `&self` method copy-out; IR bodies + `align 1` / `align 2` access;
+  `--emit-layout` offsets = clang pack; L9-L12 + drop rejects); registry / c struct rows now "(H3.2b)".
+  Manual ch. 14 "Packed records" (run + E0833 doctest), ch. 13 index E0833.
+- Left (hardening-debt.md H3.2a rows): native packed `_Static_assert` twins (6 profiles), generic packed
+  instance cleanup check, implicit borrows outside `&` / receivers (pattern by-ref, format args).

@@ -1021,3 +1021,6 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] layout | H3.1c (D706): non-Copy representation + `drop fn D` refused E0901; needs move through `from_repr` / `repr` + drop glue = T's | src/checker.cpp traits() distinct loop | H3 later
 - [ ] layout | H3.1c: `from_repr` / `repr` not const-evaluable yet (const item of type D = E0901 "function evaluation"); D-C63 says const-evaluable | src/checker.cpp distinct_conversion | HX
 - [ ] layout | H3.1c: user `fn D.repr` / `fn D.from_repr` silently shadowed by the built-ins (no decl error); directive before `distinct` gives E0801 via attach, not directive_attachable | src/checker.cpp distinct_conversion, src/parser.cpp:945 | HX
+- [ ] layout | H3.2a: native packed / packed(N) offsets pinned by `--emit-layout` values only; no `_Static_assert` clang twins on 6 profiles yet | tests/test_compiler.py test_layout_packed_records | H3.2b
+- [ ] layout | H3.2a: generic packed struct: cleanup-free check runs on declarations only, not on instances (`@layout::packed struct G<T>{v:T;}` with `T = own u32`) | src/checker.cpp traits() packed loop | HX
+- [ ] layout | H3.2a: E0833 audited at `&` / `&mut` / method receivers only; other implicit references to a packed place (match by-ref bindings, format args, compound ops through refs) not audited | src/checker.cpp refuse_packed_borrow | HX

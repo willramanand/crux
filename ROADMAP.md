@@ -788,6 +788,8 @@ Lane C (tooling):
       (D705-D707, layout-control.md `### H3.1c`); C twins wait for `extern C` (hardening-debt.md H3.1c).
 - [ ] H3.2 [O] `@layout::packed[(N)]` native + `c struct`, by-value unaligned access, E0833.
       Slices: a native + E0833, b `c struct` + C by value (after `extern C`).
+      [x] a `h3-2a-packed`: engine cap, stand-in lowering + unaligned `align N` access, E0833 (borrow,
+      receiver, nested, cleanup), L9-L12 O0 + O2 (D708-D709, layout-control.md `### H3.2a`).
       Check: oracle vs `packed` / `#pragma pack` twins; C round trip Win + Linux; rejection tests
 - [ ] H3.3 [O] Bitfields `@layout::bits(W)` (`c struct` = target C rule, MSVC + Itanium), P0004 writes, E0842.
       Slices: a engine + access + codes, b native + Vulkan / page-table twins.
