@@ -3803,6 +3803,46 @@ class LspTests(unittest.TestCase):
         self.assertEqual(bad['error']['code'],-32602)
         self.assertEqual(client.stop(),0)
 
+    def test_inlay_hints_multibyte_line_positions(self):
+        # c-debt-batch8 (R3c.5b row "no multibyte case"): an astral char + `é` before the call on
+        # its line -> hint positions in UTF-16 units (default encoding), labels unchanged.
+        text=('module main;\n\nfn add(left: i32, right: i32): i32 {\n    return left + right;\n}\n\n'
+              'fn main(): i32 {\n    let s = "\U0001F600é"; let v = add(1, 2);\n'
+              '    return v;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        got=client.result('textDocument/inlayHint',{'textDocument':{'uri':uri(main)},
+            'range':{'start':position(text,0,False),'end':position(text,len(text),False)}})
+        by_label={h['label']:h['position'] for h in got}
+        self.assertEqual(by_label.get('left:'),position(text,text.index('1, 2'),False),got)
+        self.assertEqual(by_label.get('right:'),position(text,text.index('2);'),False),got)
+        self.assertEqual(by_label.get(': i32'),position(text,text.index(' = add'),False),got)
+        self.assertEqual(client.stop(),0)
+
+    def test_inlay_hints_cut_at_the_cap(self):
+        # c-debt-batch8 (R3c.5b row): max_inlay_hints (5000) cut untested. 1700 lines of
+        # `let vN = add(1, 2);` = 5100 hints (type + 2 parameter names) -> first 5000 in document
+        # order + one warning naming the cap.
+        body=''.join(f'    let v{i} = add(1, 2);\n' for i in range(1700))
+        text=('module main;\n\nfn add(left: i32, right: i32): i32 {\n    return left + right;\n}\n\n'
+              'fn main(): i32 {\n'+body+'    return 0;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        got=client.result('textDocument/inlayHint',{'textDocument':{'uri':uri(main)},
+            'range':{'start':position(text,0,False),'end':position(text,len(text),False)}})
+        self.assertEqual(len(got),5000)
+        last=text.index('    let v1666 = ')
+        # 1666 full lines (4998 hints), then line 1666's type + `left:`.
+        self.assertEqual(got[-1]['label'],'left:')
+        self.assertEqual(got[-1]['position']['line'],position(text,last,False)['line'])
+        message=client.wait(lambda m: m.get('method')=='window/showMessage')
+        self.assertIn('inlay hints cut at 5000',message['params']['message'])
+        self.assertEqual(client.stop(),0)
+
     def test_inlay_hints_range_visits_only_nearby_references(self):
         # D367: a range near the end looks at the references ending inside it plus the calls
         # whose arguments reach into it, not every reference before the range end.
@@ -4183,6 +4223,26 @@ class LspTests(unittest.TestCase):
             start=offset(edit['range']['start']); end=offset(edit['range']['end'])
             text=text[:start]+edit['newText']+text[end:]
         return text
+
+    def test_code_action_edit_after_astral_char_on_its_line(self):
+        # c-debt-batch8 (R3c.6 row "multibyte positions"): the E0102 `as` fix sits after a
+        # U+1F600 literal on the same line -> its edit range is in UTF-16 units and lands on `n`.
+        text=('module main;\n\nfn main(): i32 {\n    let n: i32 = 7;\n'
+              '    let s = "\U0001F600"; let x: u8 = n;\n    return 0;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual([d.get('code') for d in errors(client.diagnostics(main))],['E0102'])
+        change=self.actions(client,main,text)["Convert to u8 with 'as'"][0]
+        lines=text.split('\n')
+        def offset(p):
+            line=lines[p['line']].encode('utf-16-le')[:2*p['character']].decode('utf-16-le')
+            return sum(len(l)+1 for l in lines[:p['line']])+len(line)
+        fixed=text
+        for edit in sorted(change['edits'],key=lambda e:offset(e['range']['start']),reverse=True):
+            fixed=fixed[:offset(edit['range']['start'])]+edit['newText']+fixed[offset(edit['range']['end']):]
+        self.assertIn('    let s = "\U0001F600"; let x: u8 = n as u8;\n',fixed)
+        self.assertEqual(client.stop(),0)
 
     def test_doc_check_findings_publish_as_warnings(self):
         # D347: the open file's doc checks publish as warnings with their codes (E07xx too);
