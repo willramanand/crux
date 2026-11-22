@@ -18,12 +18,13 @@ compiles it; d5 runs all of them as `tests/r4_paper/*.cx`.
 | --- | --- | --- |
 | `T` | move, borrow, store in owned sites, drop implicitly | owned; not linear; no `Result` inside; no loans |
 | `T: Copy` | + copy | + must be copyable (spec §5 Copy and move) |
-| `T: Linear` | - implicit drop / overwrite / `discard` | + linear, + result-bearing |
+| `<linear T>` (D-C216) | - implicit drop / overwrite / `discard` | + linear, + result-bearing |
 | `ref T` (Q3) | - owned storage; opaque loans held to drop | + borrowed: refs, views, ref structs, closures, `&I` |
 | `F: Fn..` | as `ref F` + call | non-linear closures, fn pointers, named fns |
-| `F: Linear + FnOnce..` | as `F: FnOnce..` - implicit drop (must call) | + linear closures |
+| `<linear F: FnOnce..>` | as `F: FnOnce..` - implicit drop (must call) | + linear closures |
 
-- Interface bounds add body powers; `Linear` / `ref` admit more args and remove powers. An `Fn..` bound is both by
+- Interface bounds add body powers; the prefixes `linear` / `ref` admit more args and remove powers (D-C216:
+  capabilities that admit more are prefixes, like `linear struct` / `ref struct`; bounds after `:` only add powers). An `Fn..` bound is both by
   definition (call power + implied `ref`). The call site checks args, the body checks powers -> an instance never
   needs something the body lacked (D126).
 - Interfaces add only their methods (D118). Associated types carry their declaration's capability (D124).
@@ -34,14 +35,17 @@ compiles it; d5 runs all of them as `tests/r4_paper/*.cx`.
      it: checker.cpp:2076-2080). Borrowed, linear and `Result`-holding args -> bound error at the call. So `ArrayList<T>`,
      `Map`, `Shared<T>` reject ref structs, linear values and results (answers D113, spec §6 Borrowed structs (`ref struct`) / §9 Linear types (must finish); `Shared`
      cycles can never leak a linear value). Alt: plain `T` = any type; rejected: every body would carry all limits.
-121. D121: `Copy` and `Linear` are compiler-implemented marker interfaces in `src/std_ops.cx`. A user `impl` of
-     either -> E04xx; `Copy + Linear` -> E04xx. `T: Linear`: every `T` is consumed on each success exit (E0208,
+121. D121 (amended SR-b, D-C216 / D-C130): `Copy` is a compiler-implemented marker interface in `src/std_ops.cx`; a
+     user `impl` of it -> E04xx. Linear admission is the parameter prefix `linear` (`<linear T>`, `<linear F:
+     FnOnce(..)>`), not an interface: there is no `Linear` interface to implement or name. `<linear T: Copy>` ->
+     E04xx (was `Copy + Linear`). `<linear T>`: every `T` is consumed on each success exit (E0208,
      names consumers); never `discard`ed or overwritten; error exits clean up normally (§9 Linear types (must finish)). A result may be
      `discard`ed (§8 Errors and panics), a linear value may not (§9 Linear types (must finish)) -> they differ, but result-bearing implies the linear flag
-     for admission only: a result-bearing arg needs a `Linear` slot, whose body never drops or discards it, which is
+     for admission only: a result-bearing arg needs a `linear` slot, whose body never drops or discards it, which is
      legal for both. c2 interface flags = {copy, linear, result-bearing, ref}. A generic aggregate's flags come from
      its fields under the bounds, published per param ("copyable when K, V copyable").
-122. D122: `ref T` / `ref type X;` (spelling Q3). A value of `T` carries an opaque loan set: storage limited to the
+122. D122: `<ref T>` / `ref type X;` (spelling Q3; D-C216 makes `linear` the same kind of prefix; both together =
+     `<linear ref T>`, the order of `linear ref struct`, D-C131). A value of `T` carries an opaque loan set: storage limited to the
      ref-struct sites (§6 Borrowed structs (`ref struct`)); an aggregate with a `T` field must be a `ref struct` (E0204). Moves carry the set.
      Dropck: an instance may have a destructor (§6 Borrowed structs (`ref struct`)) -> dropping any value whose type contains a `ref` param, a
      call-bound param (`F: Fn..`) or a `ref` associated type (transitively: fields, optionals, arrays, closure
@@ -53,7 +57,7 @@ compiles it; d5 runs all of them as `tests/r4_paper/*.cx`.
      implication). Before c5: a borrowed arg to a generic param -> E04xx "needs a `ref` parameter".
 123. D123: `from` defaults in generic signatures = §6 Returned borrows and readable dependency contracts unchanged. Borrowed inputs = `Type::contains_borrow`
      (crux.hpp:404) extended to `ref`-capable / call-bound params and `ref` associated types; plain `T`, `Copy`,
-     `Linear` and plain `T.X` never count. Computed once on the generic signature (checker.cpp:3116-3150); instances
+     `linear T` and plain `T.X` never count. Computed once on the generic signature (checker.cpp:3116-3150); instances
      inherit it. Substitution never adds an input. `ref T := u32` keeps a superset contract (conservative, sound).
      `fn first<T>(s: Slice<T>): &T?` -> from `s`; `fn max_by<T, F: Fn(&T, &T): Ordering>(s: Slice<T>, c: F): &T?`
      needs `from s` (two inputs). Tests c3.
@@ -74,15 +78,15 @@ compiles it; d5 runs all of them as `tests/r4_paper/*.cx`.
      types are written (§11 Closures and callable types) -> no signature inference. A closure result may borrow only from its params (§6 Returned borrows and readable dependency contracts
      default), never from captures (E0204). Copyable iff every capture is copyable and none is `&mut` (§6 Borrowed structs (`ref struct`)).
      Linear iff a `[move x]` capture is linear or result-bearing (aggregate rule §9 Linear types (must finish) on §11 Closures and callable types); in a generic body
-     a `[move t]` capture of a `T: Linear` param counts as linear (an instance may be), so `fn g<T: Linear>(t: T)
+     a `[move t]` capture of a `linear T` param counts as linear (an instance may be), so `fn g<linear T>(t: T)
      { run(fn [move t]() { .. }); }` with plain `run<F: FnOnce()>` -> bound error at the call (K19). Such a closure
      implements only FnOnce, never Fn / FnMut (the call-by-value of Fn / FnMut would be the body's only way to
-     consume the closure, leaving the capture unconsumed): only `Linear + FnOnce..` params admit it; plain
+     consume the closure, leaving the capture unconsumed): only `<linear F: FnOnce..>` params admit it; plain
      `F: Fn..` / `FnOnce..` -> bound error at the call. Its body is checked as the owner of `self` and must consume
      each such capture on every success exit, else E0208 at the closure (so `[move cb]() { cb.peek(); }` fails
      there, not at the call). `new` of a linear closure -> E04xx (`own Fn..` is
      never linear, so it fits plain `T` slots, P5); same rule for future `own I`. `new` requires all captures owned,
-     checked where `new` is written -> capturing a `ref T` or `T: Linear` value in `new fn` fails in the body, once.
+     checked where `new` is written -> capturing a `ref T` or `linear T` value in `new fn` fails in the body, once.
 126. D126: check-once scope: an accepted generic body -> no instance adds a type / ownership / borrow / result /
      linear diagnostic or a hole. An instantiation reports only (a) bound failures at the instantiating call, or
      (b) E0002 representation limits (D117). Required: no implied bounds (each fn restates bounds); method resolution
@@ -146,9 +150,9 @@ compiles it; d5 runs all of them as `tests/r4_paper/*.cx`.
 - K17 instance-only errors: `T := Result<..>` (D120 bound), `N - 1` at N = 0 (runtime trap), polymorphic recursion
   (E0002, D117), two bounds giving one method name (E0405, D118). c3-c6.
 - K19 linear closure: `[move cb]` (cb linear / a result) passed to plain `F: FnOnce` / `F: Fn` or put in `new` ->
-  E04xx / bound error (D125); `Linear + FnOnce` body dropping `f` uncalled -> E0208; closure with a linear capture
+  E04xx / bound error (D125); `<linear F: FnOnce>` body dropping `f` uncalled -> E0208; closure with a linear capture
   whose body only reads it (`fn [move cb]() { cb.peek(); }`, never Fn / FnMut) -> E0208 at the closure. Generic:
-  `fn g<T: Linear>(t: T) { run(fn [move t]() { .. }); }` (plain `F: FnOnce`) -> bound error (D125). d3 / d4; c4
+  `fn g<linear T>(t: T) { run(fn [move t]() { .. }); }` (plain `F: FnOnce`) -> bound error (D125). d3 / d4; c4
   generator case.
 - K20 dropck, generic: `let t = make(&buf); use(&t); buf.clear();` with `ref T` -> E0202 (D122); also `let w: W<T> =
   { t: make(&buf) }; use(&w); buf.clear();` (`ref struct W<ref T> { t: T; }`) and a `[move t]` closure, same E0202.
@@ -235,7 +239,7 @@ fn plan(parts: SliceMut<Part>, weight: Slice<u32>) {
 }
 // rejected: sort_by(&mut list, fn(a: &Part, b: &Part): Ordering => a.cost.compare(&list[0].cost)) -> E0202
 
-// P4 Rhift-style linear command buffer. b5 (linear), c3 (T: Linear), d3 (FnOnce). Run: d5.
+// P4 Rhift-style linear command buffer. b5 (linear), c3 (`<linear T>`), d3 (FnOnce). Run: d5.
 linear struct CommandBuffer { raw: u64; }
 struct Queue { raw: u64; }
 struct Mesh { id: u32; }
@@ -251,7 +255,7 @@ fn record<F: FnOnce(&mut Pass)>(cb: &mut CommandBuffer, body: F) {
     var pass: Pass = { cb: &mut *cb };
     body(&mut pass);                                 // pass ends before cb's loan does
 }
-fn submit_both<T: Linear + Finish>(a: T, b: T, queue: &mut Queue) fails GpuError {
+fn submit_both<linear T: Finish>(a: T, b: T, queue: &mut Queue) fails GpuError {
     try (move a).finish(queue);                      // error exit: b is cleaned up normally (§9 Linear types (must finish))
     return (move b).finish(queue);
 }
@@ -260,7 +264,7 @@ fn frame(queue: &mut Queue, mesh: &Mesh) fails GpuError {
     record(&mut cb, fn(p: &mut Pass) { p.draw(mesh); });    // borrows `mesh`: ref-struct closure, not linear
     return (move cb).finish(queue);                          // drop this line -> E0208
 }
-// rejected: fn hold<T>(x: T) {} with CommandBuffer (bound, D120); fn lose<T: Linear>(x: T) {} (E0208 once);
+// rejected: fn hold<T>(x: T) {} with CommandBuffer (bound, D120); fn lose<linear T>(x: T) {} (E0208 once);
 //           record(&mut other, fn [move cb](p: &mut Pass) { .. }) (linear closure into plain FnOnce, K19)
 
 // P5 Ptah-style stored handlers. d4. Run: d5.
@@ -274,7 +278,7 @@ fn wrap<T>(state: T, apply: fn(&mut T, &Event)): own FnMut(&Event) {
 }
 fn setup(bus: &mut Bus) { bus.on(wrap(Counter { hits: 0 }, Counter.record)); }
 // rejected: fn tap(bus: &mut Bus, hits: &mut u32) { bus.on(new fn(e: &Event) { *hits += 1; }); } -> E04xx (§11 Closures and callable types)
-//           wrap with `ref T` or `T: Linear` -> E04xx in wrap's body (D125)
+//           wrap with `ref T` or `linear T` -> E04xx in wrap's body (D125)
 ```
 
 ## Open questions (spec gaps; default taken, no extra syntax built)
@@ -282,7 +286,8 @@ fn setup(bus: &mut Bus) { bus.on(wrap(Counter { hits: 0 }, Counter.record)); }
 - Q2 generic method / impl spelling (spec shows neither): default `fn Items.next<T>(self: &mut Items<T>)` and
   `impl<T> I for Items<T>`. Alt `fn Items<T>.next`. P2 repeats bounds per method -> d5 friction entry.
 - Q3 `ref` capability spelling: default `<ref T>` / `ref type Item;` (mirrors `ref struct`, §6 Borrowed structs (`ref struct`)). c5.
-- Q4 `Linear` reads as "is linear" but means "may be linear": default keep ROADMAP name.
+- Q4 `Linear` reads as "is linear" but means "may be linear": resolved by D-C216, `<linear T>` reads like `<ref T>`
+  ("may be linear"), so the prefix mirrors `linear struct` without claiming every instance is linear.
 - Q5 spec §11 Closures and callable types `a.cost.cmp(b.cost)` vs table §11 Operators `compare(self: &Self, other: &Self)`: default `compare(&x)`; c7.
 - Q6 `[null; N]` with a noncopyable payload (E0102, checker.cpp:1966): default allow (fresh constant per slot). c6.
 - Q7 `SliceMut<T>.swap(i, j)`, compiler-known like `slice` (only safe path to sort noncopyable `T`): add at c3.
@@ -297,7 +302,7 @@ fn setup(bus: &mut Bus) { bus.on(wrap(Counter { hits: 0 }, Counter.record)); }
 - A "no destructor" bound that lets `ref T` loans end at last use (D122). Non-overlapping specific impls (D127).
 - Const arithmetic in types (D126). Associated-type equality / bounds (Q8). Qualified calls for E0405.
 - Generic methods behind `&I`. Blanket impls: only for interfaces declared after the lift (else coherence breaks).
-- Not liftable: the meaning of plain `T`, `Copy`, `Linear`, `ref` incl. its drop rule (D120-D122). Fixed here.
+- Not liftable: the meaning of plain `T`, `Copy`, `linear`, `ref` incl. its drop rule (D120-D122). Fixed here.
 
 ## Steps (no new steps; R4c stays 8, R4d stays 6; additions to r4-foundations steps)
 - a1 [O] this doc. Check: reviewer high: each D + K row has a home step + test, each paper block a tag, cites match.

@@ -990,3 +990,5 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] docs | sr-a review nit: §5 D-C218 bullet + next bullet both say saturating = library op -> drop duplicate | docs/Crux_Language_Spec.md:174-175 | SR-b first commit
 - [x] docs | sr-a review nit: L-simplicity row says 'SR-a: steps 1, 2, 3, 4, 5, 8' -> '1, 3, 4, 5, 8' (step 2 = user calls) | ROADMAP.md:894 | SR-b first commit
 - [x] docs | sr-a review nit: D-C221 note says spec `if let` grammar amended with L8 / L1 but spec grammar line has no forward note -> add one | docs/architecture/core-ergonomics.md:232-233, spec grammar | SR-b first commit
+- [ ] docs | sr-b: generics-borrowing.md paper code P4 `impl Finish for CommandBuffer` + Q2 `impl<T> I for ..` still pre-IS1 spelling (`struct T impl I`) | docs/architecture/generics-borrowing.md P4, Q2 | lane C docs batch
+- [ ] docs | sr-b: spec §11 grammar `generic_param` lacks `linear` / `ref` prefixes (D-C216, D122) -> add with the lane A migration slice | docs/Crux_Language_Spec.md:1865 | lane A c7

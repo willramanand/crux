@@ -387,9 +387,9 @@ Doc-only phase SR (lane C). The restrictions become text in the owning design do
 - D-C211 wrapping on any Result at return / `=>` / try. Default: adopt.
 - D-C212 errdefer args copyable only. Default: adopt.
 - D-C213 no linear owned by deferred actions. Default: adopt.
-- D-C214 `MainThread` closure API + re-entry trap. Default: adopt; safety review.
-- D-C215 `Cell` take / replace / swap. Default: adopt.
-- D-C216 `<linear T>` prefix. Default: adopt (amends D121).
+- D-C214 `MainThread` closure API + re-entry trap. Default: adopt; safety review. SR-b: written into game-ergonomics.md `### GE.1 interior mutability` (D-C128, D-C129), spec §4 amended.
+- D-C215 `Cell` take / replace / swap. Default: adopt. Landed GE.1b except `take` (R5).
+- D-C216 `<linear T>` prefix. Default: adopt (amends D121). SR-b: generics-borrowing.md D121 / D122 / table / K19 / P4 respelled; migration = lane A (impact note below).
 - D-C217 `@build::embed`. Default: adopt. Part 2 [L] `@codegen::inline`: **user 2026-11-22: keep keywords**, reword §13 :825 to list keyword exceptions.
 - D-C218 drop library wrapping ops. Default: adopt.
 - D-C219 keep C-for + lint. Default: adopt.
@@ -399,6 +399,10 @@ Doc-only phase SR (lane C). The restrictions become text in the owning design do
 - D-C223 patterns mirror initializers. Default: adopt.
 - D-C224 L7 two-default ambiguity = E0416. Default: adopt.
 - D-C225 API diff flags short-name ambiguity. Default: adopt.
+- D-C130 (SR-b) The old bound `T: Linear` is not kept as an alias (no compat): it is an error (bound-error family) whose
+  fix rewrites it to `<linear T>`; LSP offers the same quick fix. `F: Linear + FnOnce(..)` -> `<linear F: FnOnce(..)>`.
+- D-C131 (SR-b) Both prefixes on one parameter = `<linear ref T>`, the order of `linear ref struct` (spec grammar
+  `struct`); the other order is a parse error with a fix. Not built before `<ref T>` (c5 `ref`) exists.
 
 ## Implementation notes (SR-a)
 
@@ -426,3 +430,30 @@ Branch `sr-a-docs`, docs only. Steps 1, 3, 4, 5, 8 (step 2 = user calls in §12)
 Files: `docs/Crux_Language_Spec.md`, `docs/architecture/core-ergonomics.md`, `docs/architecture/variadics.md`,
 `docs/architecture/r4-foundations.md`, `docs/architecture/simplicity-review.md`, `docs/manual/README.md`,
 `ROADMAP.md`, `STATE.md`.
+
+## Implementation notes (SR-b)
+
+Branch `sr-b-docs`, docs only. Steps 6, 7 + the three sr-a review nits (first commit). New ids D-C128-D-C131.
+
+- Step 6 (D-C214 / D-C215): GE.1b had already landed `InteriorMut` + `Cell` (new / get / set / replace / swap /
+  into_inner) + manual ch 15 table, so nothing was duplicated. game-ergonomics.md `### GE.1 interior mutability`
+  records the Cell soundness argument and the MainThread decision: `with<R, F: FnOnce(&mut T): R>` only accessor
+  (D-C128), thread check before the flag (D-C129), six rules why at most one `&mut T` is live, two items NOT
+  claimed sound (task / thread hand-off of `&mut T` vs main-thread affinity; library-host main thread) -> R8
+  safety review. Spec §4 "checked per access" replaced by the closure form. ROADMAP GE.1 / GE.2 / R8 Globals rows
+  state the one-flag rule. event_queue NOTES: planned `Shared<Cell<ArrayList<Event>>>` take / set sketch (the
+  nested-emit lost-event case is a logic bug, noted, not UB).
+- Step 7 (D-C216): generics-borrowing.md table, approach bullet, D121 (no `Linear` interface; `Copy` alone in
+  `std_ops.cx`), D122 (combined order, D-C131), D123, D125, K19, paper P4 / P5, Q4 (resolved), not-liftable line
+  respelled to `<linear T>` / `<linear F: FnOnce..>`.
+- Impact on lane A (c2-c5): the plan is no longer a plan, c2-c5 are built. `T: Linear` is live code: c3 slice 2
+  (D458) marker bound at `src/checker.cpp:8670`, ~20 source uses in `tests/test_compiler.py` + `stdlib`, manual
+  ch 14 :477; spec grammar `generic_param` (:1865) has neither prefix yet. So D-C216 = one small lane A migration
+  slice, not a re-plan: parser prefix `linear` on `generic_param` -> `linear_bound`; `T: Linear` -> error + fix
+  (D-C130); respell tests / manual / std comments; spec §11 grammar gains `[ "linear" ] [ "ref" ]`. Best home =
+  first commit of c7 (operator interfaces), because c7 creates `std_ops.cx`, where D121 now puts only `Copy`.
+  d3 (`Linear + FnOnce`) is not built: spell it `<linear F: FnOnce..>` from the start. Lane C editor carry after
+  the migration: tree-sitter / VS Code / Zed highlight the `linear` generic prefix. STATE NEXT A tail cites D-C216.
+- Not changed (user-stated forms checked): `struct T impl I`, `fn T.m`, explicit `return`, field-scoped receivers,
+  Cell API. generics-borrowing.md paper code still shows `impl Finish for CommandBuffer` / Q2 `impl<T> I for ..`
+  (pre-IS1 spelling): debt row, not respelled here (outside D-C216).

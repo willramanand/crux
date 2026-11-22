@@ -883,7 +883,7 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [ ] L8 `match` guards + or-patterns + range patterns + slice patterns
 - [ ] Sign-off "L": IR checks show zero-cost lowering per feature; manual chapter examples run; concept ledger
       check (D-C222): each L row's concepts added / retired, net count vs simplicity-review.md §4
-- [ ] L-simplicity review (user 2026-11-22, before R5 builds std on L): list every way to write the same thing across
+- [x] L-simplicity review (user 2026-11-22, before R5 builds std on L): list every way to write the same thing across
       L + R4b + V0 (default / named args x `params` variadics x overloads-free calls, `=>` vs block bodies, tuples vs
       structs, `wraps` vs manual enum, `errdefer` vs `defer`, ownership kinds `own` / `&` / `ref struct` / `linear` /
       `Store` / `Shared` / `InteriorMut` / raw) -> doc `docs/architecture/simplicity-review.md` with interaction
@@ -891,7 +891,8 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       [x] review doc (D-C200-D-C225; ~149 concepts vs Rust ~112 / C ~37; MainThread<T> re-entry soundness hole D-C214).
       Steps SR1-SR8 in the doc `## 9. Steps` -> lane C after GE.1b, before R4b b2 (SR5 sets `wraps` / errdefer rules
       b2-b3 build on). User 2026-11-22: D-C200 cut L6 yes; D-C201 no (keep inference + (a)-(c)); D-C217 part 2 no (keep keywords)
-      [x] SR-a: steps 1, 3, 4, 5, 8 (step 2 = user calls; doc `## Implementation notes (SR-a)`); [ ] SR-b: steps 6, 7
+      [x] SR-a: steps 1, 3, 4, 5, 8 (step 2 = user calls; doc `## Implementation notes (SR-a)`); [x] SR-b: steps 6, 7
+      (doc `## Implementation notes (SR-b)`; D-C216 migration -> lane A c7 first commit)
 - [ ] Rhift need L-3: test skip with reason (`std::test::skip(reason)`, reported as skipped, skip != pass) (rhift-design.md §7)
 - [ ] Rhift need L-6: native flag sets (`Flags<E>` over a fieldless enum with `BitOr`) (rhift-design.md §7)
 - [ ] Rhift need L-7: `const fn` v1 (struct literals, calls, `offset_of` / `size_of`) + `reflect` descriptors v1 (rhift-design.md §7)
