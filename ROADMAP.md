@@ -780,6 +780,12 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
         hello world <= C twin (same toolchain, same CRT) + llvm-nm symbol list pinned (no std / vendored
         extras); zlib-using program: unused vendored fns absent; debug info still valid, perf-gate counters,
         no runtime regression.
+        [x] slice 1 (`c-vendor-6c`, D-C38 carry, D-C39): measured: linker GC was already on (explicit
+        /OPT:REF beats /DEBUG's NOREF; Linux --gc-sections), runtime + vendored already per-function
+        sections; hello world = C twin 114688 B, only `main` from Crux. Pinned: explicit /OPT:ICF,
+        Linux --icf=safe, ctest `link-size` (symbols via map, size <= twin, unused vendored fn out).
+        [ ] slice 2: Crux codegen function / data sections + internal linkage + addrsig, reachable-only
+        std emission, multi-function size case (`vendored-c.md` Steps 6c)
 - [ ] `P0007 stack overflow` runtime handler (Windows vectored handler, Linux sigaltstack), best-effort location;
       executables only, opt-in; never installed by a library
 - [ ] Error-return traces (spec §8): per-thread buffer on try/err paths, on in debug/fast-dev, printed by

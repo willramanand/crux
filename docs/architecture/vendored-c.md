@@ -87,6 +87,14 @@ Choice per library still confirmed in its std module design doc (std-standards: 
    `module_vendor_links` (`src/modules.cpp`), `<out>.THIRD_PARTY_NOTICES.txt`, non-vendored line
    unchanged (ctest `vendor-cruxc-link`, fixture module). Open: first std module binding vendored C
    (needs extern C, M3) -> table entry + a run check on a vendored result (crc32).
+6c. **Dead code out (pay for what you use).** Hello world = `main` + minimal runtime, no vendored C,
+   no unused std; a used vendored lib contributes only the functions reached. Check: ctest
+   `link-size` (hello world symbols pinned via the linker map, size <= C twin on the same captured
+   line, unused vendored fn absent, release + debug), H1 debug-info tests, perf-gate counters.
+   Slice 1 done (`c-vendor-6c`, D-C39): measured, flags pinned, size gate (Notes `- 6c slice 1`).
+   Slice 2: Crux codegen function / data sections (COFF COMDAT + ELF `.text.<fn>`), internal linkage
+   for non-exported fns, `.llvm_addrsig` (so `--icf=safe` can fold Crux code), reachable-only std
+   emission (compile time too), then a multi-function size case (unused Crux fn absent).
 7. **Targets + reproducibility.** x86_64 windows-msvc + linux-gnu (aarch64 when the target lands); every
    archive built twice -> byte-identical. Check: hash compare ctest, G4 leg.
 8. **Supply chain.** `vendor_c.py update <lib> <tag>` (rewrites MANIFEST, regenerates prefix list),
@@ -273,6 +281,14 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   notices file (path, size, keyed digest, as extra `files` entries: no format change), so an
   unchanged vendored build takes the D42 no-op; any change / deletion -> slow path. Unreadable at
   write time -> no manifest (as before). User review.
+- D-C39 (6c slice 1): dead-section GC stays on in every build, debug included (Windows explicit
+  `/OPT:REF` beats the `/OPT:NOREF` that `/DEBUG` implies; `/OPT:ICF` now explicit, was lld-link's
+  implied default with REF; Linux `--gc-sections` + `--icf=safe` when ld.lld is selected). ICF in
+  debug builds may fold identical C functions (traces name one of them); Crux code is never
+  folded on ELF (no addrsig) and ICF on COFF was already on. Hello world size gate = C twin
+  linked by the same captured line (same CRT, static libcmt), not a tiny-CRT build (no-libc runtime
+  = own roadmap item). Alt: `/OPT:NOICF` for `--debug` builds (exact traces, bigger debug exes).
+  User review.
 
 ## Notes
 
@@ -417,3 +433,23 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   `CRUX_INTERNAL_VENDOR_LINKS` -> relink with the new archive set. The hit predicate (main.cpp
   `artifact_validation`) and the input-manifest write both read `vendor_needed`, now computed
   before the hit check; the no-op context lives in `src/noop.cpp noop_context_fields`.
+- 6c carry (`c-vendor-6c`, D-C38): vendored builds now write the input manifest (vendored files as
+  extra `files` entries: `vendor_noop_inputs`, src/codegen/link.cpp); `vendor-cruxc-link` checks
+  unchanged = no-op (`--timings` phases = {input_manifest}), changed NOTICE.txt = no no-op.
+- 6c slice 1 (`c-vendor-6c`, D-C39), measured on main b5e1e51 (Windows, clang 23 / lld-link,
+  static libcmt): the roadmap premise was partly stale. Captured Win line already had `/OPT:REF`
+  (explicit, so `/DEBUG` keeps GC; ICF implied), Linux line `--gc-sections`; `panic.c` runtime
+  variants and vendored C (`vendor_c.py`) already compile with `-ffunction-sections
+  -fdata-sections` (GNU-driver spelling of clang-cl `/Gy /Gw`, COMDAT on COFF), so no archive
+  rebuild. Hello world (`fn main(): i32 { return 0; }`; no print builtin yet): O0 / O2 / debug exe
+  114688 B = C twin 114688 B (same line; .text 0xf4a9 vs twin 0xf4c1, .rdata +0x28, .pdata +0x18),
+  imports 70 = twin 70 (all CRT). Linker map: from Crux inputs only `main` survives (+ O0 body
+  `crux_fn_hello$main` in debug) plus UCRT inline `__local_stdio_printf_options` (+ its static),
+  which the CRT links anyway (panic.o's COMDAT copy wins as first definition). Nothing else from
+  panic.o / int128.a. Slice 1 = pin + guard: explicit `/OPT:ICF`, Linux `--icf=safe` (ld.lld
+  only), `vendor_c.SECTION_FLAGS`, test-only `CRUX_INTERNAL_LINK_MAP`, ctest `link-size`.
+  Link A/B gen 10k debug (Windows, paired interleaved x10, host CPU ~10 %): old line 76.1 ms
+  median, new 76.8 ms (noise); exe sections identical, 20 bytes differ (Brepro hash + PDB GUID:
+  the PDB records the link command). Hello exe bytes identical old vs new (O0, O2).
+  Remaining dead weight is all slice 2: Crux objects are one `.text` per CGU (a CGU's unused fn
+  stays), no internal linkage, whole std source compiled.
