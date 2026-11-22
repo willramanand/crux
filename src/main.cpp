@@ -316,7 +316,8 @@ const Function* fuzz_target_function(const Program& program, std::string_view na
         name = name.substr(split + 2);
     }
     for (const auto& f : root.functions) {
-        if (f.name != name) {
+        // A generic fn has no body of its own to call until c4 lowers instances (D115).
+        if (f.name != name || !f.generics.empty()) {
             continue;
         }
         const bool takes_bytes = f.parameters.size() == 1 && f.parameters[0].type.slice() &&

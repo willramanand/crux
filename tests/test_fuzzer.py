@@ -48,6 +48,10 @@ fn wrong(data: Slice<u8>): i32 {
     return 0;
 }
 
+fn generic<T>(data: Slice<u8>) {
+    discard data.len();
+}
+
 fn main(): i32 {
     return 0;
 }
@@ -174,6 +178,7 @@ def main() -> int:
                         ((f"--sanitize={probe}", "--fuzz-target=missing"), "E0005"),
                         ((f"--sanitize={probe}", "--fuzz-target=wrong"), "E0005"),
                         ((f"--sanitize={probe}", "--fuzz-target=main"), "E0005"),
+                        ((f"--sanitize={probe}", "--fuzz-target=generic"), "E0005"),
                         ((f"--sanitize={probe}", "--fuzz-target="), "E0005")):
         if not sets and len(flags) == 2:
             continue  # no fuzzer set here: E0816 comes first
