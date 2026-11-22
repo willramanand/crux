@@ -6337,6 +6337,50 @@ fn main():i32{
             with self.subTest(body=body):
                 self.accept(prelude + body + " fn main(){}")
 
+    def test_raw_memory_deref_borrow_pointee(self):
+        # D667 (h2-3a-layout soundness row): `let r = *p` copies the pointee out with no loan,
+        # like `p.read()` (D665), so a value read of a raw-rooted place holding a borrow is
+        # E0102, also per generic instance. Old compilers accepted every shape.
+        prelude = ("module main; import std::string::StringView; struct S{a:u32;b:u64;} "
+                   "struct G<T>{v:T;} ")
+        for body in [
+            "fn f(p:const (&u32)*){unsafe{let r=*p;}}",
+            "fn f(p:const (&mut S)*){unsafe{let r=*p;}}",
+            "fn f(p:const Slice<u32>*){unsafe{let r=*p;}}",
+            "fn f(p:const ((&u32)?)*){unsafe{let r=*p;}}",
+            "fn f(p:const StringView*){unsafe{let r=*p;}}",
+            "fn g(x:&u32){} fn f(p:const (&u32)*){unsafe{g(*p);}}",
+        ]:
+            with self.subTest(body=body):
+                self.reject(prelude + body + " fn main(){}", "E0102")
+        dr = "fn dr<T: Copy>(p:const T*):T{unsafe{return *p;}} "
+        for body in [
+            dr + "fn main(){var x:u32=1;var r=&x;let p=&raw r;let s=dr<&u32>(p);}",
+            dr + "fn main(){var xs:u8[2]=[1,2];var v=xs.slice(0,2);let p=&raw v;"
+            "let s=dr(p);}",
+        ]:
+            with self.subTest(generic=body):
+                source = self.fixture(prelude + body)
+                self.accept(source.read_text())
+                result = self.invoke("build", source, "-o", source.parent / "dr.exe",
+                                     "--format", "json")
+                data = self.envelope(result)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0102"], data)
+                self.assertIn("D667", data["diagnostics"][0]["message"])
+        # Plain pointees, plain fields / elements of any pointee, writes of a borrow and
+        # generic instances over plain types stay accepted.
+        for body in [
+            "fn f(p:const S*){unsafe{let r=*p;let a=(*p).a;}}",
+            "fn f(p:const G<u32*>*){unsafe{let r=*p;}}",
+            "fn f(p:const u32[4]*){unsafe{let r=(*p)[2];}}",
+            "fn f(p:(&u32)*,x:&u32){unsafe{*p=x;}}",
+            "fn f(p:S*){unsafe{(*p).a=1;(*p).a+=2;let q=&raw (*p).b;let r=&(*p).a;}}",
+            dr + "fn f(p:const G<S>*){let r=dr(p);}",
+        ]:
+            with self.subTest(body=body):
+                self.accept(prelude + body + " fn main(){}")
+
     # H2.3a layout twins: (Crux type, C twin). Enums lower to {i32 tag, one record per variant}
     # (not a union), optionals to {i1, T}, views to {ptr, i64}; no empty C structs (MSVC C
     # sizes them 4).

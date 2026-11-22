@@ -458,6 +458,16 @@ class Instantiator {
                      "pointee holding a borrow (D665)",
                  e.span);
         }
+        // D667: `*p` (or `(*p)[i]`, `(*p).f`) read as a value with T = a borrow copies a loan
+        // out of raw memory, like `p.read()` above.
+        if (e.raw_value_read && stores_borrow(c->type)) {
+            fail(current_unit, "E0102",
+                 "`*p` copies `" + display_type(c->type) +
+                     "` out of raw memory with no lifetime; this generic instance reads a "
+                     "pointee holding a borrow by value (D667)",
+                 e.span);
+        }
+        c->raw_value_read = e.raw_value_read;
         c->constant = e.constant;
         c->floating_constant = e.floating_constant;
         c->symbol = e.symbol;

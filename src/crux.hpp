@@ -699,7 +699,7 @@ inline bool pointer_arithmetic_method(std::string_view name) {
 }
 // D665: `p.read*` copies the pointee out with no loan, so a pointee holding a borrow
 // (`&T`, `&mut T`, a view, StringView, or an optional / result / array of one) is E0102: the
-// copy would be a reference with no lifetime tie. Struct fields and generic type type
+// copy would be a reference with no lifetime tie. Struct fields and generic type
 // arguments never hold borrows (no `ref struct` yet, E0204), so the element chain is the
 // whole walk; generic fns are re-checked per instance (codegen/instances.cpp clone).
 inline bool pointer_read_method(std::string_view name) {
@@ -773,6 +773,9 @@ struct Expr {
     // (Small fields sit beside `symbol` so Expr carries no padding hole: clang-analyzer Padding.)
     bool transient_view = false;
     bool parenthesized = false;
+    // D667: a value read of a place rooted at a raw `*p` (`let r = *p`, `(*p)[i]` as a value);
+    // a generic instance re-checks that the copied type holds no borrow.
+    bool raw_value_read = false;
     // Integer spelled as a char literal (`'a'`: char) or byte literal (`b'a'`: u8); `text` is
     // then the decimal scalar value.
     // Text: a string literal (`"..."`, R2 step 3) typed `StringView`; `text` holds the decoded

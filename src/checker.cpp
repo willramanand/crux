@@ -1888,6 +1888,46 @@ class Checker {
     size_t unsafe_depth = 0;
     // `*p` nodes that are the projected root of a `&raw` operand: address only, no access.
     std::unordered_set<const Expr*> raw_operands;
+    // D667: places checked as places, not read as values (assignment targets, borrow / `&raw`
+    // operands, member / index bases); any other place rooted at a raw `*p` is a value read.
+    std::unordered_set<const Expr*> place_operands;
+    struct PlaceMark {
+        std::unordered_set<const Expr*>& set;
+        const Expr* expr;
+        PlaceMark(std::unordered_set<const Expr*>& marks, const Expr* marked)
+            : set(marks), expr(marked) {
+            set.insert(expr);
+        }
+        PlaceMark(const PlaceMark&) = delete;
+        PlaceMark& operator=(const PlaceMark&) = delete;
+        ~PlaceMark() {
+            set.erase(expr);
+        }
+    };
+    // D667: `let r = *p` copies the pointee out with no loan, like `p.read()` (D665): a value
+    // read of a raw-rooted place whose type holds a borrow is E0102; `&*p` (D662) and writes
+    // stay places. Generic instances re-check through `raw_value_read`.
+    void raw_value_check(Expr& e) {
+        if (place_operands.contains(&e)) {
+            return;
+        }
+        const Expr* root = &e;
+        while ((root->kind == Expr::Member || root->kind == Expr::Index) &&
+               !root->args[0]->type.reference()) {
+            root = root->args[0].get();
+        }
+        if (root->kind != Expr::Dereference || !root->args[0]->type.pointer()) {
+            return;
+        }
+        e.raw_value_read = true;
+        if (stores_borrow(e.type)) {
+            s.fail("E0102",
+                   "`*p` copies `" + display_type(e.type) +
+                       "` out of raw memory with no lifetime; a pointee holding a borrow cannot "
+                       "be read by value (D667); reborrow a field with `&(*p).f` instead",
+                   e.span);
+        }
+    }
     struct DepthRestore {
         size_t& depth;
         size_t saved;
@@ -4562,7 +4602,10 @@ class Checker {
             break;
         }
         case Expr::Index: {
-            array_base(e->args[0]);
+            {
+                PlaceMark base{place_operands, e->args[0].get()};
+                array_base(e->args[0]);
+            }
             expression(e->args[1], Type{"usize"});
             const auto& base = e->args[0]->type;
             if (e->args[1]->constant && base.length != Type::unsized &&
@@ -4573,6 +4616,7 @@ class Checker {
             e->type = *base.element;
             e->is_place = true;
             e->mutable_place = e->args[0]->mutable_place;
+            raw_value_check(*e);
             break;
         }
         case Expr::Length:
@@ -4618,7 +4662,10 @@ class Checker {
             throw std::logic_error("internal error: a receiver temporary was checked twice");
         case Expr::Borrow:
             allow_unsized = true;
-            expression(e->args[0]);
+            {
+                PlaceMark operand{place_operands, e->args[0].get()};
+                expression(e->args[0]);
+            }
             allow_unsized = false;
             if (expected && expected->reference() && e->args[0]->type.form == Type::Owner &&
                 *expected->element == *e->args[0]->type.element) {
@@ -4667,6 +4714,7 @@ class Checker {
                         }
                     }
                 } unmark{raw_operands, projected, marked};
+                PlaceMark operand{place_operands, e->args[0].get()};
                 expression(e->args[0]);
             }
             const auto& place = *e->args[0];
@@ -4691,8 +4739,11 @@ class Checker {
             }
             break;
         }
-        case Expr::Dereference:
+        case Expr::Dereference: {
+            // `**p` reads through the reference stored at `*p`; no loan is copied out.
+            PlaceMark operand{place_operands, e->args[0].get()};
             expression(e->args[0]);
+        }
             if (e->args[0]->type.pointer()) {
                 // Spec 15 Raw memory rule 3 / raw-memory.md op 2: `*p` as a place (read, write,
                 // projection) is unsafe; `&raw *p` (and `&raw (*p).f`) only computes an address.
@@ -4705,6 +4756,7 @@ class Checker {
                 e->type = *e->args[0]->type.element;
                 e->is_place = true;
                 e->mutable_place = e->args[0]->type.form == Type::Pointer;
+                raw_value_check(*e);
                 break;
             }
             if (!e->args[0]->type.reference() && e->args[0]->type.form != Type::Owner) {
@@ -4822,7 +4874,10 @@ class Checker {
             break;
         }
         case Expr::Member: {
-            expression(e->args[0]);
+            {
+                PlaceMark base{place_operands, e->args[0].get()};
+                expression(e->args[0]);
+            }
             dereference(e->args[0]);
             auto [f, index] = field(e->args[0]->type, e->text, e->span);
             index_member(*e, *f);
@@ -4830,6 +4885,7 @@ class Checker {
             e->field_indices.push_back(index);
             e->is_place = e->args[0]->is_place;
             e->mutable_place = e->args[0]->mutable_place;
+            raw_value_check(*e);
             break;
         }
         case Expr::Call:
@@ -5335,7 +5391,10 @@ class Checker {
             }
             break;
         case Stmt::Assign: {
-            expression(st.place);
+            {
+                PlaceMark target{place_operands, st.place.get()};
+                expression(st.place);
+            }
             if (!st.place->is_place) {
                 s.fail("E0106", "assignment requires an addressable place", st.place->span);
             }
