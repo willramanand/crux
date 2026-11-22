@@ -64,7 +64,7 @@ TIMED_SCENARIOS = "noop,one-body,cold"
 MAX_RATIO = round(1 + benchmark_builds.CPU_NOISE, 2)
 SAMPLES = 15
 COUNTERS = ("functions_lowered", "ir_instructions", "cgus_built", "cgus_reused", "processes_spawned",
-            "bytes_hashed", "borrow_work")
+            "bytes_hashed", "borrow_work", "instances")
 DEFAULT_EXPECTED = ROOT / "benchmarks" / "perf-gate" / "expected.json"
 EXE = benchmark_builds.EXE
 
