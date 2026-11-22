@@ -827,10 +827,22 @@ class Parser {
                     }
                 } else if (argument.kind == Token::Text) {
                     a.text = decode_text(s, argument);
+                } else if (argument.kind == Token::Word) {
+                    // H3.1b3 (D702): a const item name, `m::NAME` across modules; the checker
+                    // folds it (and checks its range) before layouts.
+                    std::string constant = argument.text;
+                    Span constant_span = argument.span;
+                    while (at("::")) {
+                        take();
+                        const auto part = identifier();
+                        constant += "." + part.text;
+                        constant_span.end = part.span.end;
+                    }
+                    a.constant = std::move(constant);
+                    a.constant_span = constant_span;
                 } else {
                     s.fail("E0802",
-                           directive_name(a) +
-                               " takes a literal argument (named constants are not supported yet)",
+                           directive_name(a) + " takes an integer literal, a const name or a text",
                            argument.span);
                 }
                 if (at(",")) {
@@ -842,6 +854,16 @@ class Parser {
         auto bad = [&](const std::string& message) {
             s.fail("E0802", directive_name(a) + " " + message, a.span);
         };
+        const bool numeric = entry->argument == annotations::Argument::PowerOfTwo ||
+                             entry->argument == annotations::Argument::OptionalPowerOfTwo ||
+                             entry->argument == annotations::Argument::BitWidth;
+        if (a.constant) {
+            if (!numeric) {
+                bad("takes no const name");
+            }
+            builtins.push_back(std::move(a)); // range checked when the checker folds it
+            return;
+        }
         auto power_of_two = [&] {
             const auto n = a.number.value_or(0);
             if (!a.number || n == 0 || (n & (n - 1)) != 0 || n > annotations::max_alignment) {

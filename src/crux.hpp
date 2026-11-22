@@ -289,6 +289,10 @@ struct BuiltinAnnotation {
     std::optional<unsigned long long> number;
     std::optional<std::string> text;
     Span span;
+    // H3.1b3 (D692 leftover): a named const argument (`PAGE`, `m.PAGE`), folded into `number`
+    // by the checker before any layout reads it (E0802 when it is no fitting const).
+    std::optional<std::string> constant = std::nullopt;
+    Span constant_span = {};
 };
 struct Trivia {
     enum Kind { Whitespace, LineComment, BlockComment, ByteOrderMark } kind;
@@ -1483,6 +1487,10 @@ const Unit* exact_unit(const Program& program, const Unit& unit, const std::stri
 // Natural storage of a checked value type, as lowering lays it out (64-bit targets). Sizes
 // saturate just above `storage_limit`, so oversized nested arrays cannot overflow.
 StorageLayout storage_layout(const Program& program, const Type& type);
+// H3.1b3 (D703, layout oracle D-C54): `--emit-layout` JSON of the layout engine's result for
+// every laid-out non-generic struct / c struct / c union of the non-std modules, sorted by
+// name: {"records":[{name, kind, size, align, fields:[{name, offset, size, align}]}]}.
+std::string layout_report(const Program& program);
 // Whether `type` holds a sized array by value; valid once traits are final.
 bool contains_array(const Program& program, const Type& type);
 // Fills the memos lowering reads through `const Program&` (contains_array's per-nominal-type

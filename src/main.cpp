@@ -68,7 +68,8 @@ void help() {
                  "Options: --module-root DIRECTORY or --source-plan INPUTS.toml, --cache-root "
                  "DIRECTORY, --target "
               << host
-              << ", --timings PATH.json, --trace-resources, --emit-llvm (keep the cache slot's "
+              << ", --timings PATH.json, --emit-layout PATH.json (record layouts), "
+                 "--trace-resources, --emit-llvm (keep the cache slot's "
                  "ir/<cgu>.ll), --error-limit N (per-file parser "
                  "errors, default "
               << default_error_limit
@@ -411,7 +412,8 @@ static int run_compiler(int argc, char** argv) {
     bool json = false, release = false, trace_resources = false, emit_llvm = false,
          doc_check = false;
     std::string command = argc > 1 ? argv[1] : "help", target = host;
-    fs::path input, output, timings_path, module_root, source_plan_path, doc_out, std_root;
+    fs::path input, output, timings_path, module_root, source_plan_path, doc_out, std_root,
+        layout_path;
     bool human_format = false, html_format = false, doc_command = false;
     fs::path cache_root = fs::path(".crux") / "compiler";
     Source source{"<command>", "", {}};
@@ -508,6 +510,8 @@ static int run_compiler(int argc, char** argv) {
                 output = value();
             } else if (arg == "--timings") {
                 timings_path = value();
+            } else if (arg == "--emit-layout") {
+                layout_path = value(); // H3.1b3 (D703): layout oracle input (D-C54)
             } else if (arg == "--module-root") {
                 module_root = value();
             } else if (arg == "--std-root") {
@@ -766,8 +770,8 @@ static int run_compiler(int argc, char** argv) {
         // builds take the no-op too and a level change is a miss.
         std::optional<BoundedRead> entry_read; // the fast path's read, reused by the frontend
         // --emit-llvm builds never use the store (D59), nor this; the rest is noop_allowed.
-        const bool input_fast_path =
-            command != "check" && !emit_llvm && fault == IrFault::None && noop_allowed(request);
+        const bool input_fast_path = command != "check" && !emit_llvm && layout_path.empty() &&
+                                     fault == IrFault::None && noop_allowed(request);
         const auto input_hit =
             input_fast_path ? check_noop(request, timings, secret_value, entry_read) : std::nullopt;
         if (input_hit) {
@@ -836,6 +840,9 @@ static int run_compiler(int argc, char** argv) {
         if (!timings_path.empty() && protects_input(timings_path)) {
             source.fail("E0005", "timings must not overwrite an input source", {0, 0});
         }
+        if (!layout_path.empty() && protects_input(layout_path)) {
+            source.fail("E0005", "layout report must not overwrite an input source", {0, 0});
+        }
         active = "types";
         timings.measure("resolve_and_typecheck", [&] { check(program, command != "check"); });
         if (syntax_failed) {
@@ -867,6 +874,9 @@ static int run_compiler(int argc, char** argv) {
         });
         checks[active] = "passed";
         active.clear();
+        if (!layout_path.empty()) {
+            write_file(layout_path, layout_report(program));
+        }
         if (doc_check) {
             // Opt-in (D309): plain checks and builds never build doc data.
             active = "docs";

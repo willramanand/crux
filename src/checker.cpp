@@ -1,3 +1,4 @@
+#include "annotations.hpp"
 #include "crux.hpp"
 #include "hash.hpp"
 #include "layout.hpp"
@@ -232,6 +233,55 @@ std::optional<lowering::IrType> laid_out(lowering::IrTypes& types, const Program
 // pointers, sized arrays of those, other `c struct`s. Native bool / char / enums, views, owners,
 // references, results and native structs need a C-facing wrapper (E0609). `T*?` too for now:
 // it is still laid out {flag, pointer} (16 bytes), not the null pointer C expects.
+// H3.1b3 (D702, D692 leftover): folds the named const arguments of `directives` (`@layout::
+// align(PAGE)`) into `number` with the parser's literal range rules; E0802 when the name is no
+// folded non-negative integer const of the argument's range. Constants are checked first.
+void fold_directive_constants(Program& program, Unit& unit,
+                              std::vector<BuiltinAnnotation>& directives) {
+    for (auto& a : directives) {
+        if (!a.constant) {
+            continue; // a literal; a named one folds again on every check (its const may change)
+        }
+        auto& source = *unit.source;
+        const std::string shown = "@" + a.space + "::" + a.name;
+        Module* target = &unit.module;
+        std::string member = *a.constant;
+        if (auto selected = module_member(program, unit, member)) {
+            target = selected->first;
+            member = selected->second;
+        }
+        const Constant* found = find_constant(*target, member);
+        if (!found || (target != &unit.module && !found->public_symbol)) {
+            source.fail("E0802",
+                        shown + " argument '" + *a.constant + "' names no visible const item",
+                        a.constant_span);
+        }
+        if (found->poisoned) {
+            throw Poisoned{};
+        }
+        if (!found->type.integer() || !found->expr->constant || *found->expr->constant < 0 ||
+            *found->expr->constant > std::numeric_limits<uint64_t>::max()) {
+            source.fail("E0802",
+                        shown + " argument '" + *a.constant +
+                            "' must be a const item with a non-negative integer value",
+                        a.constant_span);
+        }
+        const auto value = static_cast<uint64_t>(*found->expr->constant);
+        const auto* entry = annotations::find(a.space, a.name);
+        if (entry && entry->argument == annotations::Argument::BitWidth) {
+            if (value == 0 || value > 128) {
+                source.fail("E0802", shown + " takes a bit width from 1 to the field's width",
+                            a.constant_span);
+            }
+        } else if (value == 0 || (value & (value - 1)) != 0 || value > annotations::max_alignment) {
+            source.fail("E0802",
+                        shown + " takes a power of two from 1 to 2^32; '" + *a.constant + "' is " +
+                            std::to_string(value),
+                        a.constant_span);
+        }
+        a.number = value;
+    }
+}
 // H3.1b3: whether `t` names a `c union` (member access unsafe, E0612).
 bool c_union_type(const Program& program, const Type& t) {
     if (t.form != Type::Named || !program.structures) {
@@ -2288,6 +2338,55 @@ Measured measure_layout(Program& program, std::set<std::string>& active, const T
 StorageLayout storage_layout(const Program& program, const Type& type) {
     return layout_with(type,
                        [&](const Type& named) { return program.nominal_layouts->at(named.name); });
+}
+std::string layout_report(const Program& program) {
+    std::map<std::string, std::string> records;
+    for (const auto& unit : program.units) {
+        const auto& module = unit->module;
+        if (module.name == "std" || module.name.starts_with("std::") ||
+            module.name.starts_with("std.")) {
+            continue;
+        }
+        for (const auto& structure : module.structures) {
+            const std::string key = structure.type.name.str();
+            if (!structure.generics.empty() || structure.poisoned || !program.nominal_layouts ||
+                !program.nominal_layouts->contains(key)) {
+                continue;
+            }
+            const auto whole = program.nominal_layouts->at(key);
+            std::string fields;
+            StorageLayout running;
+            for (const auto& field : structure.fields) {
+                const auto own = layout::field_aligned(storage_layout(program, field.type),
+                                                       layout::record_alignment(field.annotations));
+                uint64_t offset = 0;
+                if (!structure.c_union) {
+                    const auto align = std::max<uint64_t>(own.align, 1);
+                    offset = (running.size + align - 1) / align * align;
+                    append_field(running, own);
+                }
+                fields += std::string(fields.empty() ? "" : ",") +
+                          "{\"name\":" + json_string(field.name) +
+                          ",\"offset\":" + std::to_string(offset) +
+                          ",\"size\":" + std::to_string(own.size) +
+                          ",\"align\":" + std::to_string(own.align) + "}";
+            }
+            const char* kind = structure.c_union    ? "c union"
+                               : structure.c_layout ? "c struct"
+                                                    : "struct";
+            records[key] = "{\"name\":" + json_string(key) + ",\"kind\":\"" + kind +
+                           "\",\"size\":" + std::to_string(whole.size) +
+                           ",\"align\":" + std::to_string(whole.align) + ",\"fields\":[" + fields +
+                           "]}";
+        }
+    }
+    std::string out = "{\"records\":[";
+    bool first = true;
+    for (const auto& [name, record] : records) {
+        out += (first ? "" : ",") + record;
+        first = false;
+    }
+    return out + "]}\n";
 }
 namespace {
 // Trait-dependent facts of one distinct type, built from its parts' memoized facts so a deep
@@ -8364,6 +8463,20 @@ class Phases {
                     each(*unit->source, enumeration,
                          [&] { resolve_bounds(*unit, enumeration.generics); });
                 }
+            }
+        }
+        // H3.1b3 (D702): named const directive arguments, before any field resolves (a generic
+        // instance copies its template's directives then).
+        for (size_t index : units_in_index_order()) {
+            const Visiting visiting(program, program.units[index].get());
+            auto& unit = program.units[index];
+            for (auto& structure : unit->module.structures) {
+                each(*unit->source, structure, [&] {
+                    fold_directive_constants(program, *unit, structure.annotations);
+                    for (auto& field : structure.fields) {
+                        fold_directive_constants(program, *unit, field.annotations);
+                    }
+                });
             }
         }
         for (size_t index : units_in_index_order()) {

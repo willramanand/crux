@@ -10574,6 +10574,79 @@ fn main():i32{
                 self.assertEqual(data['diagnostics'][0]['code'],code,data)
                 self.assertIn(needle,data['diagnostics'][0]['message'],data)
 
+    def test_layout_directive_constants(self):
+        # H3.1b3 (D702, D692 leftover): a directive argument may name a const item (this
+        # module or `m::NAME`), folded before layouts with the literal's range rules, O0 + O2.
+        # Old compilers: E0802 "named constants are not supported yet".
+        source=self.module_fixture({
+            'main.cx':('module main; import std::memory; import data as d;'
+                       'const PAGE: usize = 64;'
+                       '@layout::align(PAGE) struct A{x:u8;}'
+                       'c union U{a:u8; @layout::align(d::LINE) b:u16;}'
+                       'struct G<T>{ @layout::align(PAGE) v:T; }'
+                       'static_assert(memory::align_of<A>()==64 && memory::size_of<U>()==32,"k");'
+                       'static_assert(memory::offset_of<G<u8>>(.v)==0 && memory::align_of<G<u8>>()==64,"g");'
+                       'fn main():i32{ var xs:A[2]=[A{x:1},A{x:2}];'
+                       ' if(xs[1].x!=2||memory::size_of<A[2]>()!=128){return 1;} return 42; }'),
+            'data.cx':'module data; pub const LINE: u32 = 32; const HIDDEN: u32 = 8;'})
+        executable=source.parent/('dc.exe' if os.name=='nt' else 'dc')
+        for flags in ([],['--release']):
+            with self.subTest(flags=flags):
+                result=self.invoke('build',source,'-o',executable,'--format','json',*flags)
+                self.assertEqual(result.returncode,0,self.envelope(result))
+                self.assertEqual(subprocess.run([str(executable)]).returncode,42)
+        rejects=[('const P: usize = 24; @layout::align(P) struct S{x:u8;}','is 24'),
+                 ('const P: usize = 0; @layout::align(P) struct S{x:u8;}','is 0'),
+                 ('const P: f64 = 16.0; @layout::align(P) struct S{x:u8;}','non-negative integer'),
+                 ('const P: i32 = -16; @layout::align(P) struct S{x:u8;}','non-negative integer'),
+                 ('@layout::align(Q) struct S{x:u8;}','names no visible const'),
+                 ('fn Q():usize{return 8;} @layout::align(Q) struct S{x:u8;}','names no visible const'),
+                 ('struct S{ @layout::align(memory::X) x:u8;}','names no visible const'),
+                 ('const G: usize = 4; @layout::gpu(G) c struct S{x:u8;}','takes no const name')]
+        for text,needle in rejects:
+            with self.subTest(text=text):
+                data=self.reject('module bad; '+text+' fn main(){}','E0802')
+                self.assertEqual(data['diagnostics'][0]['code'],'E0802',data)
+                self.assertIn(needle,data['diagnostics'][0]['message'],data)
+        # A private const of another module is not visible either.
+        source.write_text('module main; import data as d; @layout::align(d::HIDDEN) struct S{x:u8;}'
+                          ' fn main(){}')
+        data=self.envelope(self.invoke('check',source,'--format','json'))
+        self.assertEqual(data['diagnostics'][0]['code'],'E0802',data)
+
+    def test_emit_layout(self):
+        # H3.1b3 (D703, D-C54 oracle input): `--emit-layout PATH` writes the engine's record
+        # layouts (non-generic structs / c structs / c unions of non-std modules, sorted by
+        # name) on check and on build (a no-op build still writes it). Old compilers: E0005
+        # unknown option.
+        program=('module main; c struct Pt{x:u8;y:u32;} c union Mix{p:Pt;w:u64;b:u8[3];}'
+                 'struct Outer{tag:u8;m:Mix; @layout::align(16) z:u16;} struct G<T>{v:T;}'
+                 'fn main():i32{ return 42; }')
+        source=self.fixture(program)
+        report=source.parent/'layout.json'
+        expected={'records':[
+            {'name':'main.Mix','kind':'c union','size':8,'align':8,'fields':[
+                {'name':'p','offset':0,'size':8,'align':4},{'name':'w','offset':0,'size':8,'align':8},
+                {'name':'b','offset':0,'size':3,'align':1}]},
+            {'name':'main.Outer','kind':'struct','size':32,'align':16,'fields':[
+                {'name':'tag','offset':0,'size':1,'align':1},{'name':'m','offset':8,'size':8,'align':8},
+                {'name':'z','offset':16,'size':2,'align':16}]},
+            {'name':'main.Pt','kind':'c struct','size':8,'align':4,'fields':[
+                {'name':'x','offset':0,'size':1,'align':1},{'name':'y','offset':4,'size':4,'align':4}]}]}
+        result=self.invoke('check',source,'--emit-layout',report,'--format','json')
+        self.assertEqual(result.returncode,0,self.envelope(result))
+        self.assertEqual(json.loads(report.read_text()),expected)
+        executable=source.parent/('el.exe' if os.name=='nt' else 'el')
+        cache=source.parent/'cache'
+        for _ in range(2):  # the second build is a no-op candidate: the report still appears
+            report.unlink()
+            result=self.invoke('build',source,'-o',executable,'--cache-root',cache,
+                               '--emit-layout',report,'--format','json')
+            self.assertEqual(result.returncode,0,self.envelope(result))
+            self.assertEqual(json.loads(report.read_text()),expected)
+        self.assertEqual(self.invoke('check',source,'--emit-layout',source,'--format','json')
+                         .returncode!=0,True)
+
     def test_layout_align_interface_cache(self):
         # L30 (D693): a pub struct's `@layout::align` is in the module interface, so editing it
         # changes the fingerprint, rebuilds the dependent module and the offsets follow. Old
