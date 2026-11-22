@@ -294,6 +294,13 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      type argument's module (spec 11 operator rule `impl Mul<Vec3> for f32`). Two instances on one type that
      share a method name still clash (E0101) until operator dispatch by argument type (c2 leftover).
      Alt: allow the type-argument module exception for every target, not only primitives.
+593. D593 (c2 slice 5): the E0411-E0418 swap (D568) gives E0414 to an unmet interface bound only; an unmet `Copy`
+     bound stays E0102 (Copy is a property, never an `impl`). `syntax_adjustment_cases.json` interface fixtures move
+     to `impl` form + E041x and run as supported; `multiple_compatible_interfaces` flips from run to E0416 (spec 11:
+     one method name per type). Alt: E0414 for Copy too.
+594. D594 (c2 slice 5): an interface named where a type goes (`value: &Scored`) is E0901 "used as a type (dynamic
+     dispatch) is not implemented" until R4d d1, not E0100 unknown type; the `&Scored` seed case carries
+     `pending_step: "R4d d1"` and stays unsupported.
 
 ## Steps
 ### R4a borrow engine + M2
@@ -662,6 +669,18 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   by argument type, `impl Mul<f32> for V` + `impl Mul<V> for V`) = E0101 today; bounds / const params on interface
   params; `T.Name` / `Self.Name` of generic-interface params; static `i32.make()` call syntax on primitives
   untested; std ops interfaces (`std_ops.cx`) generic form waits lane A c3 slice 2.
+### c2 slice 5 (branch `r4c-c2e`; D593-D594)
+- H2.1a parser carries: `*=` after a type splits (`split_first`, shared with `>>`), `CastTypeScope` RAII for
+  `in_cast_type` (cleared inside parenthesized types, so `x as (u8*)` hits the checker refusal).
+- Codes: parser E0411; checker `check_implementations` E0412 / E0413 / E0415 / E0417 / E0418, `impl_method` +
+  declare-pass clash E0416, `generic_call` unmet() E0414 (Copy E0102, D593); interface as type E0901 (D594).
+  Manual ch. 13 fences + index rows flipped, `diagnostic_index.inc` regenerated.
+- Seed fixtures in `impl` form, 11 M4 cases advertised in `crux capabilities`; test checks M1/M2/M4 minus
+  `pending_step`.
+- Review nits: `declared` key compares resolved type args structurally; an impl member failing before its name
+  sets `Implementation::unnamed_failure` (no missing-requirement cascade).
+- Leftovers: operator dispatch by argument type (`impl Mul<f32> for V` + `impl Mul<V> for V` = E0416 today);
+  spec §11 table still E070x (debt); capabilities "interfaces" unsupported entry (debt).
 ### c3 (branch `r4c-c3`; D454-D457)
 - Slice 1 done: free generic fns check once (D115). `declare_generics` (declare pass) gives each parameter its
   opaque `Type::Parameter` (D454); `resolve_bounds` (signature pass) binds bounds to interfaces;
