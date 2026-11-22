@@ -728,6 +728,9 @@ class Parser {
             const auto& t = ts[i];
             const auto& x = t.text;
             const auto& before = i > from ? ts[i - 1].text : std::string();
+            // The catch-all `else` below fails the same way but must stay last (it tests what the
+            // earlier branches did not match), so the two cannot merge.
+            // NOLINTNEXTLINE(bugprone-branch-clone)
             if (t.kind == Token::End) {
                 fail_all();
             } else if (x == "<") {
