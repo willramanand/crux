@@ -198,8 +198,11 @@ module.exports = grammar({
       optional(seq(':', field('return_type', $._type))),
       optional(field('fails', $.fails_clause)),
       optional(field('borrow_source', $.from_clause)),
-      choice(field('body', $.block), ';'),
+      choice(field('body', $.block), field('body', $.expression_body), ';'),
     ),
+
+    // R4b b2 (spec section 4): `=> expression;` means exactly `{ return expression; }`.
+    expression_body: $ => seq('=>', field('value', $._expression), ';'),
 
     fails_clause: $ => seq('fails', field('error', $._type)),
 

@@ -580,3 +580,60 @@ drop fn Opt(self: &mut Self) { }
           (mutable_specifier)
           (type_identifier))))
     (block)))
+
+================================================================================
+Expression bodies (R4b b2, spec section 4)
+================================================================================
+
+fn P.alive(self: &P): bool => self.hp > 0;
+
+fn bump(p: &mut P) => set(p, 1);
+
+fn get(x: i32): i32 fails E => ok(x);
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (type_identifier)
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (reference_type
+          (type_identifier))))
+    (type_identifier)
+    (expression_body
+      (binary_expression
+        (member_expression
+          (identifier)
+          (field_identifier))
+        (integer_literal))))
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (reference_type
+          (mutable_specifier)
+          (type_identifier))))
+    (expression_body
+      (call_expression
+        (identifier)
+        (arguments
+          (identifier)
+          (integer_literal)))))
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (fails_clause
+      (type_identifier))
+    (expression_body
+      (call_expression
+        (identifier)
+        (arguments
+          (identifier))))))

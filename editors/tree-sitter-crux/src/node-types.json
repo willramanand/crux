@@ -1650,6 +1650,22 @@
     }
   },
   {
+    "type": "expression_body",
+    "named": true,
+    "fields": {
+      "value": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "expression_statement",
     "named": true,
     "fields": {},
@@ -1893,6 +1909,10 @@
         "types": [
           {
             "type": "block",
+            "named": true
+          },
+          {
+            "type": "expression_body",
             "named": true
           }
         ]
