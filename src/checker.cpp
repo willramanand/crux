@@ -4388,6 +4388,16 @@ class Phases {
                                     ") or the type (" + structure->second->module_name + ")",
                                 impl.span);
                 }
+                // The parser names each method after the written target; only the bare local
+                // struct name finds its struct in the signature pass (an alias or a path through
+                // the module's own name poisons the methods quietly).
+                if (module.name + '.' + impl.target.name != target.name) {
+                    source.fail("E0111",
+                                "conformance through an alias or a qualified path is not "
+                                "supported; name the struct '" +
+                                    target.name.substr(module.name.size() + 1) + "'",
+                                impl.target_span);
+                }
                 if (!declared.insert({home->name + '.' + interface->name, target.name}).second) {
                     source.fail("E0101",
                                 "interface " + path + " is already implemented for " +
