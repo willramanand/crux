@@ -359,7 +359,7 @@ CXX_SYMBOL = re.compile(r"^(_Z|\?|__cxa_|__gxx_personality|_Unwind_Resume$|_CxxT
 # A library needing more names lists them in its recipe `allowed_undefined` (D-C31 review carry):
 # each library may only import what it needs, so a curl-only name still fails for zlib-ng.
 ALLOWED_UNDEFINED = frozenset("""
-abort calloc free malloc realloc memchr memcmp memcpy memmove memset strchr strcmp strlen strncmp
+abort calloc free malloc realloc memchr memcmp bcmp memcpy memmove memset strchr strcmp strlen strncmp
 strncpy strrchr strstr strtol strtoul snprintf vsnprintf fprintf printf fputs fwrite fflush stderr
 errno __errno_location _errno getenv qsort time clock_gettime gettimeofday posix_memalign
 aligned_alloc _aligned_malloc _aligned_free __stack_chk_fail __stack_chk_guard _fltused __chkstk
