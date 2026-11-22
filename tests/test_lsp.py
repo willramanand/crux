@@ -4965,6 +4965,37 @@ class LspTests(unittest.TestCase):
         self.assertEqual(got['uri'],uri(geo))
         self.assertEqual(client.stop(),0)
 
+    def test_layout_query_hover_and_static_assert_symbols(self):
+        # c-static-assert-ed3: size_of / align_of / offset_of hover the folded usize for the
+        # target; static_assert hovers that it held; module static_asserts are outline items.
+        text=('module main;\nimport std::memory;\n\nstruct Pair {\n    a: u8;\n    b: u32;\n}\n\n'
+              'struct Outer {\n    p: Pair;\n    c: u64;\n}\n\n'
+              'static_assert(memory::size_of<Pair>() == 8, "pair size");\n\n'
+              'fn sz<T>(): usize {\n    return memory::size_of<T>();\n}\n\n'
+              'fn main(): i32 {\n    let n = memory::align_of<Outer>();\n'
+              '    let o = memory::offset_of<Outer>(.p.b);\n'
+              '    static_assert(memory::offset_of<Outer>(.c) == 8, "c offset");\n'
+              '    return (n + o + sz<Pair>()) as i32;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client(options={'crux':{'target':'windows-x64'}})
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        value=lambda needle,occurrence=0:(self.hover_at(client,main,text,needle,occurrence=occurrence) or {}).get('contents',{}).get('value','')
+        size=value('size_of<Pair>')
+        self.assertIn('memory::size_of<Pair>()',size)
+        self.assertIn('**8**',size)
+        self.assertIn("windows-x64",size)
+        self.assertIn('**8**',value('align_of<Outer>'))
+        self.assertIn('**4**',value('offset_of<Outer>(.p.b)'))
+        self.assertIn('per instance',value('size_of<T>'))
+        held=value('static_assert(memory::size_of')
+        self.assertIn('condition holds',held)
+        self.assertIn('condition holds',value('static_assert(memory::offset_of'))
+        symbols=client.result('textDocument/documentSymbol',{'textDocument':{'uri':uri(main)}})
+        items=[(s['name'],s.get('detail')) for s in symbols[0]['children']]
+        self.assertIn(('static_assert','"pair size"'),items)
+        self.assertEqual(client.stop(),0)
+
     def test_hover_long_text_literal_cut_before_escape(self):
         # The 77-byte cut of a long literal must not split `\u{1F600}` (would show `\u{1F6...`).
         literal='"'+'a'*72+'\\u{1F600}'+'b'*20+'"'

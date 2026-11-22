@@ -185,6 +185,70 @@ const Expr* folded_text(const Module& module, Span span) {
     }
     return nullptr;
 }
+// Every checked expression of `module` (bodies, constants, globals, module static_asserts),
+// outer before inner. Iterative: bodies nest deeply.
+void each_expr(const Module& module, const std::function<void(const Expr&)>& visit) {
+    std::vector<const Expr*> exprs;
+    std::vector<const Stmt*> stmts;
+    for (const auto& function : module.functions) {
+        if (function.body) {
+            stmts.push_back(function.body.get());
+        }
+    }
+    for (const auto& constant : module.constants) {
+        if (constant.expr) {
+            exprs.push_back(constant.expr.get());
+        }
+    }
+    for (const auto& global : module.globals) {
+        if (global.initializer) {
+            exprs.push_back(global.initializer.get());
+        }
+    }
+    for (const auto& assertion : module.static_asserts) {
+        if (assertion) {
+            exprs.push_back(assertion.get());
+        }
+    }
+    while (!exprs.empty() || !stmts.empty()) {
+        if (!stmts.empty()) {
+            const auto* stmt = stmts.back();
+            stmts.pop_back();
+            for (const auto* e : {&stmt->expr, &stmt->condition, &stmt->place}) {
+                if (*e) {
+                    exprs.push_back(e->get());
+                }
+            }
+            for (const auto& child : stmt->statements) {
+                if (child) {
+                    stmts.push_back(child.get());
+                }
+            }
+            for (const auto* s : {&stmt->body, &stmt->otherwise, &stmt->init, &stmt->increment}) {
+                if (*s) {
+                    stmts.push_back(s->get());
+                }
+            }
+            continue;
+        }
+        const auto* e = exprs.back();
+        exprs.pop_back();
+        visit(*e);
+        for (const auto& arg : e->args) {
+            if (arg) {
+                exprs.push_back(arg.get());
+            }
+        }
+        for (const auto& arm : e->arms) {
+            if (arm && arm->expr) {
+                exprs.push_back(arm->expr.get());
+            }
+            if (arm && arm->body) {
+                stmts.push_back(arm->body.get());
+            }
+        }
+    }
+}
 // A folded value as one short quoted line: escapes for quotes / backslashes / controls, cut
 // on a UTF-8 boundary past 77 bytes.
 std::string quoted_value(const std::string& value) {
@@ -856,6 +920,66 @@ std::optional<std::string> method_instance_note(const Analysis& analysis,
     return "At this call: `" + owner + ">" + name.substr(dot) + signature + "`";
 }
 } // namespace
+// c-static-assert-ed3: `memory::size_of<T>()` / `align_of<T>()` / `offset_of<T>(.f)` hover the
+// usize the checker folded for the current target (one layout walker, D666); `static_assert`
+// hovers that its condition held (a failing one shows its E0835 diagnostic instead).
+std::optional<std::pair<Span, std::string>> Server::layout_site(Analysis& analysis, size_t offset) {
+    if (!analysis.program || analysis.program->units.empty()) {
+        return std::nullopt;
+    }
+    const auto& tokens = analysis.layout.tokens;
+    const auto at = std::partition_point(
+        tokens.begin(), tokens.end(), [&](const Token& token) { return token.span.end <= offset; });
+    if (at == tokens.end() || at->span.start > offset || at->kind != Token::Word) {
+        return std::nullopt;
+    }
+    const auto& word = at->text;
+    const bool assertion = word == "static_assert";
+    if (!assertion && word != "size_of" && word != "align_of" && word != "offset_of") {
+        return std::nullopt;
+    }
+    const Expr* best = nullptr;
+    each_expr(analysis.program->units[0]->module, [&](const Expr& e) {
+        if (e.span.start > at->span.start || e.span.end < at->span.end ||
+            (best && best->span.end - best->span.start <= e.span.end - e.span.start)) {
+            return;
+        }
+        // offset_of folds to an Integer (args gone); size_of / align_of stay a PointerMethod
+        // (a generic `T` is answered per instance, no constant); a held assertion = `true`.
+        const bool match = assertion ? e.kind == Expr::Boolean && e.span.start == at->span.start
+                           : word == "offset_of"
+                               ? e.kind == Expr::Integer && e.literal == Expr::Literal::Number &&
+                                     static_cast<bool>(e.constant)
+                               : e.kind == Expr::PointerMethod && e.text == word;
+        if (match) {
+            best = &e;
+        }
+    });
+    if (!best) {
+        return std::nullopt;
+    }
+    const auto& text = analysis.source->text;
+    auto code = text.substr(best->span.start, best->span.end - best->span.start);
+    if (const auto newline = code.find('\n'); newline != std::string::npos || code.size() > 80) {
+        code = code.substr(0, std::min<size_t>(newline, 77)) + "...";
+    }
+    std::string note;
+    if (assertion) {
+        note = "Static assertion: the condition holds for target '" + analysis.target +
+               "' (checked at compile time, no code).";
+    } else if (best->constant) {
+        note = "`usize` constant **" + std::to_string(static_cast<uint64_t>(*best->constant)) +
+               "** for target '" + analysis.target + "' (" +
+               (word == "size_of"    ? "alloc size"
+                : word == "align_of" ? "ABI alignment"
+                                     : "byte offset of the field path") +
+               ").";
+    } else {
+        note = "`usize`: answered per instance (the type is a generic parameter; each "
+               "instance is laid out when lowered).";
+    }
+    return std::make_pair(best->span, "```crux\n" + code + "\n```\n\n" + note);
+}
 Json Server::hover(Document& document, const Json& params) {
     auto* analysis = current(document);
     if (!analysis) {
@@ -886,6 +1010,9 @@ Json Server::hover(Document& document, const Json& params) {
         } else if (explained) {
             at = explained->first;
             note = explained->second;
+        } else if (const auto layout = layout_site(*analysis, *offset); layout) {
+            at = layout->first;
+            note = layout->second;
         } else if (const auto site = new_site(*analysis, *offset); site) {
             at = site->first;
             note = site->second;

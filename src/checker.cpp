@@ -4074,7 +4074,9 @@ class Checker {
     // `static_assert(condition, "message");` (spec section 13): a section 5 constant bool;
     // false or not constant = E0835 with the message. A block statement becomes the constant
     // `true` (no code); a module item is checked after the bodies' signatures resolve.
-    void static_assertion(E& e) {
+    // keep_operands: a module item (never lowered) keeps its checked condition so the LSP can
+    // hover the folded layout queries inside it (c-static-assert-ed3).
+    void static_assertion(E& e, bool keep_operands = false) {
         if (e->args.size() != 2 || e->args[1]->literal != Expr::Literal::Text ||
             e->args[1]->kind != Expr::Integer) {
             s.fail("E0102", "static_assert takes a condition and a string literal message",
@@ -4091,7 +4093,9 @@ class Checker {
         }
         e->kind = Expr::Boolean;
         e->text = "true";
-        e->args.clear();
+        if (!keep_operands) {
+            e->args.clear();
+        }
         e->type = Type{"bool"};
         e->constant = Wide(1);
         e->is_place = false;
@@ -6331,7 +6335,7 @@ class Checker {
         if (!focused) {
             for (auto& assertion : module.static_asserts) {
                 const Unwind restore(*this);
-                recover(s, [&] { static_assertion(assertion); });
+                recover(s, [&] { static_assertion(assertion, true); });
             }
         }
     }

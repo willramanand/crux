@@ -97,6 +97,22 @@ Json Server::document_symbols(Document& document) const {
         symbols.push(symbol(constant.name, 14, display_type(constant.type), lines, constant.span,
                             names.empty() ? Span{} : names.front(), utf8));
     }
+    // c-static-assert-ed3: module-level `static_assert(cond, "message");` items, named by their
+    // message (the condition is often long), kind Constant like a const item.
+    for (const auto& assertion : module.static_asserts) {
+        if (!assertion) {
+            continue;
+        }
+        std::string detail;
+        if (assertion->args.size() == 2 && assertion->args[1] &&
+            assertion->args[1]->literal == Expr::Literal::Text) {
+            detail = "\"" + assertion->args[1]->text + "\"";
+        }
+        const auto start = assertion->span.start;
+        const Span keyword = text.compare(start, 13, "static_assert") == 0 ? Span{start, start + 13}
+                                                                           : Span{start, start};
+        symbols.push(symbol("static_assert", 14, detail, lines, assertion->span, keyword, utf8));
+    }
     for (const auto& name : structure_order) {
         symbols.push(std::move(structures.at(name)));
     }
