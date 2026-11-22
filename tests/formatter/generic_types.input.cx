@@ -1,0 +1,22 @@
+module generic_types;
+
+// c-fmt-generics: raw pointers, `never`, generic aliases, instance types, associated types.
+interface Seq{ type Item; fn get(self:&Self):Self.Item; }
+struct Pair<A,B>{ a:A; b:B; }
+type Twin<T>=Pair<T,T>;
+pub type Ptrs<T>=Pair<T*,(const T*)?>;
+type Raw=const u8*;
+type Grid< T >=Pair< Twin<T> , T* >;
+
+fn first<S:Seq>(s:&S):S.Item{ let x:S.Item=s.get(); return x; }
+fn stop():never{ while(true){ } }
+fn peek(p:const i32*,q:i32*?):i32{ return 0; }
+
+fn main(){
+    let v:i32=1;
+    let a=&raw v;
+    let b=&raw mut v;
+    let c:const i32* = &raw v;
+    let t:Twin<u8>=Pair<u8,u8>{ a:1, b:2 };
+    let g:Grid<u8>*?=null;
+}
