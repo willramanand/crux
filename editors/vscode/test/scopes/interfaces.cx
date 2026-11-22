@@ -41,3 +41,47 @@ for (var i = 0; i < 3; i += 1) {
 impl Shape for Unfinished
 let limit = 1;
 // <--- storage.type.binding.crux
+// IS1 (spec section 11): conformance lists, statements, `type T.Name`, qualified receivers.
+struct Foo impl unsafe Share, Mul<f32> {
+//     ^^^ entity.name.type.crux
+//         ^^^^ storage.type.impl.crux
+//              ^^^^^^ storage.modifier.crux
+//                     ^^^^^ entity.name.type.crux
+//                            ^^^ entity.name.type.crux
+//                                ^^^ storage.type.primitive.crux
+    p: u8*;
+}
+enum Shape impl Drawable { circle, square }
+//         ^^^^ storage.type.impl.crux
+//              ^^^^^^^^ entity.name.type.crux
+u32 impl Hash;
+// <--- storage.type.primitive.crux
+//  ^^^^ storage.type.impl.crux
+//       ^^^^ entity.name.type.crux
+type Vec3.Mul<f32>.Output = Vec3;
+// <---- storage.type.type.crux
+//   ^^^^ entity.name.type.crux
+//       ^ punctuation.accessor.crux
+//        ^^^ entity.name.type.crux
+//            ^^^ storage.type.primitive.crux
+//                ^ punctuation.accessor.crux
+//                 ^^^^^^ entity.name.type.crux
+type Bytes.Item = u8;
+//   ^^^^^ entity.name.type.crux
+//         ^^^^ entity.name.type.crux
+fn Vec3.Mul<f32>.mul(self: Vec3, rhs: f32): Vec3 {
+//^ - entity.name.function.crux
+// ^^^^ entity.name.type.crux
+//      ^^^ entity.name.type.crux
+//          ^^^ storage.type.primitive.crux
+//               ^^^ entity.name.function.crux
+    return self;
+}
+fn q::Sq.area(self: &q::Sq): i32 {
+//    ^^ entity.name.type.crux
+//       ^^^^ entity.name.function.crux
+    return 1;
+}
+fn Pair.m<C>(self: &Pair, c: C) {}
+// ^^^^ entity.name.type.crux
+//      ^ entity.name.function.crux

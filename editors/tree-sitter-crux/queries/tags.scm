@@ -4,7 +4,7 @@
   path: (module_path) @name) @definition.module
 
 (function_declaration
-  receiver: (type_identifier)
+  receiver: (_)
   name: (identifier) @name) @definition.method
 
 (function_declaration
@@ -25,6 +25,13 @@
 
 (impl_declaration
   interface: (_) @name) @definition.class
+
+; IS1: `T impl I, J;` (named by its target) and `type T.Name = X;`.
+(conformance_statement
+  type: (_) @name) @definition.class
+
+(associated_type_definition
+  name: (type_identifier) @name) @definition.type
 
 (distinct_declaration
   name: (type_identifier) @name) @definition.type
