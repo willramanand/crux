@@ -3828,24 +3828,71 @@ class Checker {
             if (target->module.name != named->module_name) {
                 continue;
             }
+            std::vector<Function*> qualified;
             for (auto& f : target->module.functions) {
                 // An instance also takes its template's impl methods (local only, D479).
-                // A qualified member (IS1 A6) is reached through its qualified call only.
-                if ((f.implementation && !e->second->instance_of) || f.name != qualified_name ||
-                    f.conformance_qualifier) {
+                if ((f.implementation && !e->second->instance_of) || f.name != qualified_name) {
                     continue;
                 }
                 if (e->second->module_name != module.name && !e->second->public_symbol) {
                     s.fail("E0111", "containing type is private to module " + named->module_name,
                            span);
                 }
+                // A qualified member (IS1 A6) answers `v.m()` like find_method's (D719).
+                if (f.conformance_qualifier) {
+                    qualified.push_back(&f);
+                    continue;
+                }
                 if (&target->module != &module && !f.public_symbol) {
                     s.fail("E0111", "method '" + qualified_name + "' is private", span);
                 }
                 return usable(&f);
             }
+            if (auto* f = qualified_candidate(qualified, target->module, named->name, name, span)) {
+                return f;
+            }
         }
         return nullptr;
+    }
+    // IS1 A6 (D719): the qualified members `fn T.I<A>.m` named `T.m` answer `v.m()` when one
+    // distinct key is left (poisoned / duplicate-key members skipped); several -> E0416 naming
+    // each qualified call. nullptr when there is none.
+    Function* qualified_candidate(const std::vector<Function*>& qualified, const Module& owner,
+                                  const std::string& type_name, const std::string& name,
+                                  Span span) {
+        std::vector<Function*> distinct;
+        std::set<std::string> keys;
+        bool poisoned = false;
+        for (auto* f : qualified) {
+            if (f->poisoned) {
+                poisoned = true;
+                continue;
+            }
+            if (keys.insert(qualified_member_name(*f)).second) {
+                distinct.push_back(f);
+            }
+        }
+        if (distinct.size() > 1) {
+            std::string options;
+            for (const auto* f : distinct) {
+                options +=
+                    (options.empty() ? "call " : " or ") + qualified_member_name(*f) + "(..)";
+            }
+            s.fail("E0416",
+                   "method '" + name + "' of " + type_name +
+                       " is ambiguous between conformances; " + options,
+                   span);
+        }
+        if (distinct.empty()) {
+            if (poisoned) {
+                throw Poisoned{};
+            }
+            return nullptr;
+        }
+        if (&owner != &module && !distinct[0]->public_symbol) {
+            s.fail("E0111", "method '" + type_name + '.' + name + "' is private", span);
+        }
+        return distinct[0];
     }
     Function* find_method(Type type, const std::string& name, Span span) {
         while (type.reference() || type.form == Type::Owner) {
@@ -3895,22 +3942,8 @@ class Checker {
                 }
                 return usable(&f);
             }
-            if (qualified.size() > 1) {
-                std::string options;
-                for (const auto* f : qualified) {
-                    options +=
-                        (options.empty() ? "call " : " or ") + qualified_member_name(*f) + "(..)";
-                }
-                s.fail("E0416",
-                       "method '" + name + "' of " + named->name +
-                           " is ambiguous between conformances; " + options,
-                       span);
-            }
-            if (qualified.size() == 1) {
-                if (&target->module != &module && !qualified[0]->public_symbol) {
-                    s.fail("E0111", "method '" + qualified_name + "' is private", span);
-                }
-                return usable(qualified[0]);
+            if (auto* f = qualified_candidate(qualified, target->module, named->name, name, span)) {
+                return f;
             }
             for (const auto& f : structure->second->fields) {
                 if (f.name == name) {

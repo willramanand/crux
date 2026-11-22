@@ -5074,6 +5074,32 @@ fn main():i32{
         self.reject(head.replace("rhs: f32): Vec3 { return Vec3 { x: self.x * rhs }; }",
                                  "rhs: i32): Vec3 { return self; }"), "E0413")
 
+    def test_interface_is1_a6_review_fixes(self):
+        # is1-a6 review SHOULD (BUG): an enum's sole qualified member answers `E.a.score()`
+        # like a struct's (old: E0102 'has no method'); two -> E0416 (native O0 + O2).
+        enum = ("module tests::is1;\ninterface Score { fn score(self: &Self): i32; }\n"
+                "enum Coin impl Score { heads, tails }\n"
+                "fn Coin.Score.score(self: &Coin): i32 { return 9; }\n"
+                "fn main(): i32 { let c = Coin.tails; return c.score(); }\n")
+        self.native(enum, exit_code=9)
+        self.native(enum, exit_code=9, mode="release")
+        two = ("module tests::is1;\ninterface Mul<R> { fn mul(self: Self, rhs: R): i32; }\n"
+               "enum Coin impl Mul<i32>, Mul<u8> { heads }\n"
+               "fn Coin.Mul<i32>.mul(self: Coin, rhs: i32): i32 { return rhs; }\n"
+               "fn Coin.Mul<u8>.mul(self: Coin, rhs: u8): i32 { return 1; }\n"
+               "fn main() { let c = Coin.heads; let x = c.mul(2); }\n")
+        data = self.reject(two, "E0416")
+        self.assertIn("call Coin.Mul<i32>.mul(..) or Coin.Mul<u8>.mul(..)",
+                      data["diagnostics"][0]["message"])
+        # nit: a duplicate qualified member -> E0101 only, no follow-on E0416 listing it twice.
+        dup = ("module tests::is1;\ninterface Score { fn score(self: &Self): i32; }\n"
+               "struct Sq impl Score { v: i32; }\n"
+               "fn Sq.Score.score(self: &Sq): i32 { return 1; }\n"
+               "fn Sq.Score.score(self: &Sq): i32 { return 2; }\n"
+               "fn main() { let s = Sq { v: 1 }; let x = s.score(); }\n")
+        data = self.reject(dup, "E0101")
+        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0101"], data)
+
     def test_interface_is1_later_words_keep_e0901(self):
         # is1-a1 review SHOULD: the statement branch needs `T [args] impl`, so a `later`
         # declaration word (non-reserved `c` included) keeps its E0901, not E0003.
