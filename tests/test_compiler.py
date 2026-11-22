@@ -2822,13 +2822,9 @@ class CompilerTests(unittest.TestCase):
                 result=self.envelope(self.invoke("check",source,"--format","json","--borrow-work-scale",bad))
                 self.assertIn("E0005",[d["code"] for d in result["diagnostics"]],result)
 
-    def test_borrow_work_ceiling(self):
-        # D449 (sp8, D87 DoS bound): a 1 MB superlinear body (live borrowers, n = 21000) is
-        # refused at the 8M ceiling, not k x bytes (32 x 1.03 MB = 33M, ~12 s Debug before the
-        # cap), within D87's 10 s Debug CPU.
-        n=21000
+    def check_borrow_work_ceiling(self, n, min_bytes):
         text="module budget_ceiling; "+shapes.live_borrowers(n)+" fn main() {}"
-        self.assertGreater(len(text),1_000_000)
+        self.assertGreater(len(text),min_bytes)
         data=self.reject(text,"E0002")
         self.assertLess(self.last_cpu,10*CPU_FACTOR)
         messages=[d["message"] for d in data["diagnostics"] if d["code"]=="E0002"]
@@ -2839,6 +2835,18 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(budget,8_000_000)
         self.assertGreater(32*nbytes,budget)
         self.assertLess(units,budget+budget//100)
+
+    def test_borrow_work_ceiling(self):
+        # D449 (sp8, D87 DoS bound) fast pin: the smallest body the ceiling caps (32 x 266 KB =
+        # 8.5M > 8M; live borrowers, n = 5600) refuses at 8M, not k x bytes. ~3 s Debug: the
+        # refusal spends the whole ceiling at any size; the 1 MB case is test_borrow_work_ceiling_slow.
+        self.check_borrow_work_ceiling(5600,260_000)
+
+    @unittest.skipUnless(os.environ.get("CRUX_SLOW_TESTS"),"slow: its own ctest (borrow-scaling)")
+    def test_borrow_work_ceiling_slow(self):
+        # D449: a 1 MB superlinear body (n = 21000) is refused at the 8M ceiling, not k x bytes
+        # (32 x 1.03 MB = 33M, ~12 s Debug before the cap), within D87's 10 s Debug CPU.
+        self.check_borrow_work_ceiling(21000,1_000_000)
 
     def test_borrow_work_scale_joins_noop_key(self):
         # D53: --borrow-work-scale joins the input-manifest context, so a build accepted with the
