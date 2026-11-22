@@ -4867,6 +4867,16 @@ fn main():i32{
         self.assertIn("dynamic_interfaces", caps["unsupported"])
         self.assertIn("E0701", caps["unsupported_details"]["dynamic_interfaces"])
 
+    def test_capabilities_list_generics_as_supported(self):
+        # c-debt-batch7 (debt is1-c4b-docs): generic fns / structs / enums + bounds run, so only
+        # const parameters on aliases / fns wait (old output listed "generics" as unsupported).
+        caps = json.loads(self.invoke("capabilities", "--format", "json").stdout)
+        for feature in ("generic_functions", "generic_structs", "generic_enums", "interface_bounds"):
+            self.assertIn(feature, caps["features"])
+        self.assertNotIn("generics", caps["unsupported"])
+        self.assertIn("generic_const_parameters", caps["unsupported"])
+        self.assertIn("const parameters", caps["unsupported_details"]["generic_const_parameters"])
+
     def test_interface_is1_list_conformance_rules(self):
         # IS1 A2: one reject per rule (E0412-E0418) for the list form.
         head = ("module tests::is1;\n"
