@@ -6602,6 +6602,67 @@ fn main():i32{
                     "if(w.a != 1 || w.b != 2){return 1;} return 42;}", 42)
         self.reject(generic + "fn main(){let z = memory::zeroed<Pd<u32>>();}", "E0832")
 
+    def test_uninit(self):
+        # H2.3c (spec section 15 Raw memory rule 8, D678-D680): memory::Uninit<T> new / write /
+        # as_ptr / as_mut_ptr / assume_init, T[N] placement, A9 happy path, Rhift H2-2
+        # out-param, generic T, no drop until assume_init; O0 + O2. Old: E0100 / E0003.
+        prelude = ("module main; import std::memory; struct D{n:i32;c:i32*;} "
+                   "drop fn D(self: &mut D) { unsafe { *self.c = *self.c + self.n; } } "
+                   "struct Dev{id:u32;q:u32;} "
+                   "fn create(id: u32, out: Dev*): i32 { unsafe { out.write(Dev{id:id,q:7}); } return 0; } "
+                   "fn wrap<T>(v: T): T { var u = memory::Uninit<T>.new(); u.write(move v);"
+                   " unsafe { return u.assume_init(); } } ")
+        program = prelude + (
+            "fn main():i32{ var drops: i32 = 0; let c = &raw mut drops;"
+            "var s = memory::Uninit<u32>.new(); s.write(41);"
+            "unsafe { *s.as_mut_ptr() = *s.as_ptr() + 1; }"
+            "var x: u32 = 0; unsafe { x = s.assume_init(); } if(x != 42){return 1;}"
+            "var a = memory::Uninit<u32[64]>.new(); var i: usize = 0;"
+            "while(i < 64){ let p = a.as_mut_ptr(); unsafe { p.cast<u32>().add(i).write(i as u32 * 3); } i = i + 1; }"
+            "var arr: u32[64] = [0; 64]; unsafe { arr = a.assume_init(); }"
+            "if(arr[0] != 0 || arr[63] != 189){return 2;}"
+            "var d = memory::Uninit<Dev>.new();"
+            "unsafe { if(create(5, d.as_mut_ptr()) != 0){return 3;} let dev = d.assume_init();"
+            " if(dev.id != 5 || dev.q != 7){return 4;} }"
+            "let w64: u64 = wrap<u64>(9); if(w64 != 9){return 5;}"
+            "{ var k = memory::Uninit<D>.new(); k.write(D{n:100,c:c}); }"
+            "if(drops != 0){return 6;}"
+            "{ var k = memory::Uninit<D>.new(); k.write(D{n:1,c:c}); unsafe { let v = k.assume_init(); } }"
+            "if(drops != 1){return 7;}"
+            "let w = wrap<D>(D{n:10,c:c}); if(w.n != 10){return 8;}"
+            "return 42;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        for body, code in [
+            ("var s = memory::Uninit<u32>.new(); let v = s.assume_init();", "E0830"),
+            ("var s = memory::Uninit<u32>.new(); let v = s.value;", "E0111"),
+            ("let s = memory::Uninit<u32>{value: 1};", "E0111"),
+            ("var s = memory::Uninit<u32>.new(); s.write(true);", "E0102"),
+            ("let s = memory::Uninit<u32>.new(); s.write(1);", "E0104"),
+        ]:
+            with self.subTest(body=body):
+                self.reject(prelude + "fn main(){" + body + "}", code)
+        # `uninit_value` is std::memory-internal (Uninit.new's body): unknown elsewhere.
+        self.reject(prelude + "fn main(){let v = memory::uninit_value<u32>();}", "E0901",
+                    status="unsupported")
+        # D589: Uninit<Linear> is not Linear, but its safe write is unsafe; forget is fine.
+        self.reject(prelude + "fn f<T: Linear>(v: T){ var u = memory::Uninit<T>.new();"
+                    " u.write(move v); } fn main(){}", "E0830")
+        # The path form goes through the same check (no safe forget via `Uninit<T>.write`).
+        self.reject(prelude + "fn f<T: Linear>(v: T){ var u = memory::Uninit<T>.new();"
+                    " memory::Uninit<T>.write(&mut u, move v); } fn main(){}", "E0830")
+        # D680: an Uninit is never Plain: no safe bitcast / bytes_of read of poison.
+        for body in ("let s = memory::Uninit<u32>.new(); let x = memory::bitcast<u32>(s);",
+                     "let s = memory::Uninit<u32>.new(); let b = memory::bytes_of(&s);",
+                     "var s = memory::Uninit<u32>.new(); let b = memory::bytes_of_mut(&mut s);"):
+            with self.subTest(body=body):
+                self.reject(prelude + "fn main(){" + body + "}", "E0832")
+        self.accept(prelude + "fn f<T: Linear>(v: T): T { var u = memory::Uninit<T>.new();"
+                    " unsafe { u.write(move v); return u.assume_init(); } }"
+                    "fn g<T: Linear>(){ let u = memory::Uninit<T>.new(); memory::forget(move u); }"
+                    "fn main(){}")
+
     def test_offset_of_paths(self):
         # D669: offset_of<T>(.field.path) walks by-value struct fields only; any other step,
         # unknown field, non-path operand or generic T is E0834. Old compilers: E0901 / E0100.

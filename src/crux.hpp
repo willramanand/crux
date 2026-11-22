@@ -346,6 +346,9 @@ struct TypeTraits {
     bool results = false;
     // R4c c5: a generic struct / enum instance over type parameters (check-only shape).
     bool parametric = false;
+    // H2.3c (spec 15 Raw memory rule 8): a `std::memory::Uninit<T>` instance: never dropped
+    // (no cleanup whatever T holds) and never Linear (D589).
+    bool never_drops = false;
 };
 struct Expr;
 // Immutable, shared spelling of a type. A resolved name spells the whole type tree, so a chain

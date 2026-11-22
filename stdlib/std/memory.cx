@@ -1,5 +1,5 @@
 /// Raw memory (spec section 15 Raw memory). The functions below are compiler-provided; this
-/// module documents them and later holds `Uninit<T>` (H2.3c).
+/// module documents them and holds `Uninit<T>` (H2.3c).
 ///
 /// - `unsafe` `with_exposed_provenance<T>(address: usize): T*` - integer to pointer
 ///   (`inttoptr`); the address must belong to an exposed allocation or to non-Crux memory.
@@ -11,3 +11,41 @@
 /// - `forget<T>(value: T)` - ends `value` without running its destructor (safe; rejects a
 ///   Linear `T`, D584).
 module std::memory;
+
+/// A slot with the size and alignment of `T` that may hold no value yet (spec section 15
+/// Raw memory rule 8). It is never dropped, so a written value leaks unless `assume_init`
+/// takes it out. Its contents are private: write them with `write` or through
+/// `as_mut_ptr()`, read them only with `assume_init`.
+pub struct Uninit<T> {
+    value: T;
+}
+
+/// A fresh slot; nothing is stored.
+pub fn Uninit.new(): Self {
+    return uninit_value<Uninit<T>>();
+}
+
+/// A pointer to the (possibly uninitialized) contents; reading through it needs a write first.
+pub fn Uninit.as_ptr(self: &Self): const T* {
+    return &raw self.value;
+}
+
+/// A writable pointer to the contents, for out-parameters and in-place array init.
+pub fn Uninit.as_mut_ptr(self: &mut Self): T* {
+    return &raw mut self.value;
+}
+
+/// Stores `value` without dropping what was there before (unsafe when `T` is Linear, D589).
+pub fn Uninit.write(self: &mut Self, value: T) {
+    unsafe {
+        (&raw mut self.value).write(move value);
+    }
+}
+
+/// Takes the value out (a bitwise move; the slot stays, still never dropped). Unsafe: the
+/// contents must be fully initialized, and taking a non-Copy value twice duplicates it (D679).
+pub unsafe fn Uninit.assume_init(self: &mut Self): T {
+    unsafe {
+        return (&raw self.value).read();
+    }
+}

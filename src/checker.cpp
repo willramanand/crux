@@ -153,7 +153,9 @@ bool plain_type(const Program& program, const Type& t, std::set<std::string>& op
     if (t.integer() || t.floating()) {
         return true;
     }
-    if (!program.structures || (t.traits && t.traits->parametric)) {
+    // D680: a never-dropped `Uninit<T>` holds poison until assume_init: never Plain, so safe
+    // bitcast / bytes_of cannot read it.
+    if (!program.structures || (t.traits && (t.traits->parametric || t.traits->never_drops))) {
         return false;
     }
     const std::string name = t.name.str();
@@ -732,7 +734,7 @@ template <typename Fields> void settle_traits(TypeTraits& traits, const Fields& 
     traits.cleanup = traits.results = false;
     each_field([&](const Type& t) {
         traits.copyable = traits.copyable && t.copyable();
-        traits.cleanup = traits.cleanup || t.needs_cleanup();
+        traits.cleanup = traits.cleanup || (!traits.never_drops && t.needs_cleanup());
         traits.results = traits.results || t.contains_result();
     });
 }
@@ -1090,6 +1092,8 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         instance.type = Type{name};
         instance.type.traits = std::make_shared<TypeTraits>();
         instance.type.traits->parametric = parametric;
+        instance.type.traits->never_drops =
+            structure->module_name == "std.memory" && structure->name == "Uninit";
         instance.instance_of = structure;
         instance.instance_args = std::move(args);
         (*program.structures)[name] = &instance;
@@ -3994,7 +3998,8 @@ class Checker {
             (t.error && holds_linear(*t.error, seen))) {
             return true;
         }
-        if (t.form != Type::Named || !t.traits || !t.traits->parametric ||
+        // D589: Uninit<Linear> is not Linear (the obligation returns at assume_init).
+        if (t.form != Type::Named || !t.traits || !t.traits->parametric || t.traits->never_drops ||
             !seen.insert(t.name.str()).second) {
             return false;
         }
@@ -4220,6 +4225,10 @@ class Checker {
     // Unsafe operations rows 5 / 6, Provenance lowering). Rewritten to Expr::PointerMethod
     // (text = the function name, args as written); false for any other call.
     std::optional<std::string> memory_intrinsic_name(const std::string& text) {
+        // H2.3c: `uninit_value<T>()` = a T with no store (Uninit.new's body); std::memory only.
+        if (text == "uninit_value" && module.name == "std.memory") {
+            return text;
+        }
         if (text.find('.') == std::string::npos || local_root(text)) {
             return std::nullopt;
         }
@@ -4263,6 +4272,18 @@ class Checker {
         }
         if (byte_operation_names.contains(name)) {
             byte_operation(e, name);
+            return true;
+        }
+        if (name == "uninit_value") {
+            if (!e->args.empty() || !e->type_args || e->type_args->size() != 1 ||
+                (*e->type_args)[0].value) {
+                s.fail("E0102", "uninit_value<T>() takes one type argument", e->span);
+            }
+            e->kind = Expr::PointerMethod;
+            e->type = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
+            e->cast_type = e->type;
+            e->type_args.reset();
+            e->is_place = false;
             return true;
         }
         const bool maker = name == "with_exposed_provenance" || name == "without_provenance";
@@ -5363,6 +5384,25 @@ class Checker {
                     } else {
                         consume_view(e->args[i], f.parameters[i].type);
                     }
+                }
+            }
+            if (f.name == "Uninit.write" && unsafe_depth == 0 && !e->args.empty()) {
+                // D589: a safe write of a Linear value into a never-dropped Uninit would be a
+                // safe forget (D584). Checked on the resolved function, so the method form
+                // (`u.write(v)`) and the path form (`Uninit<T>.write(&mut u, v)`) both hit it.
+                auto base = e->args[0]->type;
+                while (base.reference() || base.form == Type::Owner) {
+                    base = Type(*base.element);
+                }
+                std::unordered_set<std::string> seen;
+                if (auto u = program.structures->find(base.name);
+                    u != program.structures->end() && base.traits && base.traits->never_drops &&
+                    u->second->instance_args.size() == 1 &&
+                    holds_linear(u->second->instance_args[0], seen)) {
+                    s.fail("E0830",
+                           "'Uninit.write' of a Linear value requires an `unsafe { }` block "
+                           "(the Uninit never drops it; assume_init must take it out, D589)",
+                           e->span);
                 }
             }
             // D557: a returned StringView made from a borrowed argument (or any borrow made

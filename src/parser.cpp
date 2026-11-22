@@ -612,6 +612,14 @@ class Parser {
         validate_identifier(peek());
         return take();
     }
+    // D678: a member after `.` may be the keyword `new` (`Uninit<T>.new()`, `fn Uninit.new`):
+    // `new X` is prefix-only, so `.new` is never a heap allocation.
+    Token member_name() {
+        if (peek().kind == Token::Word && peek().text == "new") {
+            return take();
+        }
+        return identifier();
+    }
     std::vector<TargetPredicate> target_annotations() {
         std::vector<TargetPredicate> result;
         while (eat("@")) {
@@ -1471,7 +1479,7 @@ class Parser {
             if (at(".") && left->kind == Expr::Name) {
                 take();
                 left->type_args_on_type = left->type_args_on_type || left->type_args != nullptr;
-                left->text += '.' + identifier().text;
+                left->text += '.' + member_name().text;
                 left->span.end = ts[pos - 1].span.end;
                 // The checker expands a local-rooted dotted name into one Member node per
                 // segment, and every later pass recurses through that chain: charge it as
@@ -1495,7 +1503,7 @@ class Parser {
                 take();
                 auto member = std::make_unique<Expr>();
                 member->kind = Expr::Member;
-                member->text = identifier().text;
+                member->text = member_name().text;
                 // `p.f().cast<u8>()`: a generic method's explicit args after a call result
                 // (H2.2a debt), same rule as the dotted-name path above.
                 if (type_arguments_follow()) {
@@ -2047,7 +2055,7 @@ class Parser {
                            {f.span.start, ts[pos - 1].span.end});
                 }
                 if (eat(".")) {
-                    f.name += '.' + identifier().text;
+                    f.name += '.' + member_name().text;
                 }
                 if (at(".") || at("::")) {
                     s.fail("E0003", "define a member with 'fn Type.member', inside its module",

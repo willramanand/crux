@@ -424,6 +424,9 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         fn.store(fn.boolean(false), fn.field(dest, 0));
         return;
     case Expr::PointerMethod: {
+        if (e.text == "uninit_value") {
+            return; // H2.3c: Uninit.new leaves the slot unwritten (no store at all)
+        }
         if (auto bytes = byte_operation(e)) {
             fn.store(*bytes, dest); // an aggregate target (Plain array / struct)
             return;
@@ -696,6 +699,9 @@ std::optional<Value> Backend::byte_operation(const Expr& e) {
         auto data = expression(*e.args[0]);
         auto view = fn.insert(fn.poison(ir(e.type)), data, 0);
         return fn.insert(view, fn.size_of(ir(e.cast_type)), 1);
+    }
+    if (op == "uninit_value") {
+        return fn.poison(ir(e.cast_type)); // H2.3c: an SSA Uninit<T> starts as poison
     }
     if (op != "read_from" && op != "zeroed" && op != "bitcast" && op != "transmute") {
         return std::nullopt; // not a byte op: no cast_type to lower
