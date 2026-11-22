@@ -121,6 +121,82 @@ std::optional<std::pair<Module*, std::string>> module_member(Program& program, U
     }
     return {};
 }
+Unit* unit_of(Program& program, const Module& module) {
+    for (auto& u : program.units) {
+        if (&u->module == &module) {
+            return u.get();
+        }
+    }
+    return nullptr;
+}
+// IS1 A7 slice 2 (D726): one spelling-independent text per written type, so a qualifier
+// read through an import alias, a module path or a type alias (`o::Mul<F>`, `m::Vec3`)
+// compares equal to its declaration's (`Mul<f32>`). Unresolved names keep their text; a
+// const value argument has no canonical text (nullopt: only the written spelling matches).
+std::optional<std::string> spelling_key(Program& program, Unit& unit, const Type& type,
+                                        int depth = 0) {
+    if (depth > 64) {
+        return std::nullopt; // an alias cycle; resolve_type reports it
+    }
+    if (type.form != Type::Named) {
+        std::string text = std::to_string(static_cast<int>(type.form)) + '(';
+        if (type.element) {
+            auto element = spelling_key(program, unit, *type.element, depth + 1);
+            if (!element) {
+                return std::nullopt;
+            }
+            text += *element;
+        }
+        if (type.error) {
+            auto error = spelling_key(program, unit, *type.error, depth + 1);
+            if (!error) {
+                return std::nullopt;
+            }
+            text += ',' + *error;
+        }
+        if (type.form == Type::Array) {
+            text += '[' +
+                    (type.length_text.empty() ? std::to_string(type.length) : type.length_text) +
+                    ']';
+        }
+        return text + ')';
+    }
+    std::string args;
+    if (type.args) {
+        for (const auto& a : *type.args) {
+            if (a.value) {
+                return std::nullopt;
+            }
+            auto text = spelling_key(program, unit, a.type, depth + 1);
+            if (!text) {
+                return std::nullopt;
+            }
+            args += (args.empty() ? "<" : ",") + *text;
+        }
+        args += args.empty() ? "" : ">";
+    }
+    const std::string name = type.name.str();
+    Module* home = &unit.module;
+    std::string local = name;
+    if (auto member = module_member(program, unit, name)) {
+        home = member->first;
+        local = member->second;
+    }
+    for (const auto& alias : home->aliases) {
+        if (alias.name == local && alias.generics.empty() && !type.args) {
+            Unit* owner = unit_of(program, *home);
+            return owner ? spelling_key(program, *owner, alias.target, depth + 1) : std::nullopt;
+        }
+    }
+    const bool declared =
+        std::ranges::any_of(home->structures, [&](const auto& s) { return s.name == local; }) ||
+        std::ranges::any_of(home->enumerations, [&](const auto& e) { return e.name == local; }) ||
+        std::ranges::any_of(home->interfaces, [&](const auto& i) { return i.name == local; });
+    if (declared || home != &unit.module) {
+        return home->name + "::" + local + args;
+    }
+    return name + args; // a primitive or an unknown name
+}
 void validate_array_storage(const Program& program, Source& source, const Type& type, Span span);
 void charge_nominal_results(Program& program, Source& source, const Type& type, Span span);
 // Answers whether a plain name is a local binding where a type is resolved inside a body.
@@ -3223,6 +3299,57 @@ class Checker {
     // `Vec3.Mul<f32>.mul` (the parser leaves `Vec3.Mul.mul` with the args on the type; a
     // non-generic qualifier `Sq.Score.score(s)` is already its key). The written spelling must
     // match the declaration's (D719); anything else keeps the generic-call path.
+    // D726: `m::Vec3.Mul<f32>.mul`, `Vec3.Mul<F>.mul` (module path, import alias, type
+    // alias): the qualified member of this module or an import whose owner and qualifier
+    // read the same once canonical. Returns the callee text find_function reads (the key,
+    // behind the import's alias when foreign), or "" (the generic-call path).
+    std::string resolved_qualified_call(const std::string& owner_text, const Type& qualifier,
+                                        const std::string& method) {
+        const auto owner = spelling_key(program, unit, Type{owner_text});
+        if (!owner) {
+            return {};
+        }
+        const auto wanted = spelling_key(program, unit, qualifier);
+        // The qualifier may name an interface only the owner's module sees
+        // (`m::Vec3.Mul<m::Vec3>`): its name read there, its args here.
+        std::optional<std::string> wanted_there;
+        if (auto member = module_member(program, unit, owner_text)) {
+            Unit* there = unit_of(program, *member->first);
+            auto name =
+                there ? spelling_key(program, *there, Type{qualifier.name.str()}) : std::nullopt;
+            auto args = spelling_key(program, unit, qualifier);
+            const auto open = args ? args->find('<') : std::string::npos;
+            if (name && args) {
+                wanted_there = *name + (open == std::string::npos ? "" : args->substr(open));
+            }
+        }
+        const auto search = [&](Unit& u, const std::string& prefix) -> std::string {
+            for (const auto& f : u.module.functions) {
+                if (!f.conformance_qualifier || f.poisoned) {
+                    continue;
+                }
+                const auto dot = f.name.rfind('.');
+                if (dot == std::string::npos || f.name.substr(dot + 1) != method ||
+                    spelling_key(program, u, Type{f.name.substr(0, dot)}) != owner) {
+                    continue;
+                }
+                const auto q = spelling_key(program, u, *f.conformance_qualifier);
+                if (q && (q == wanted || q == wanted_there)) {
+                    return prefix + qualified_member_name(f);
+                }
+            }
+            return {};
+        };
+        if (auto found = search(unit, ""); !found.empty()) {
+            return found;
+        }
+        for (const auto& [alias, index] : unit.imports) {
+            if (auto found = search(*program.units[index], alias + '.'); !found.empty()) {
+                return found;
+            }
+        }
+        return {};
+    }
     void qualified_member_call(const E& e) {
         if (e->kind != Expr::Call || !e->type_args || !e->type_args_on_type) {
             return;
@@ -3239,7 +3366,11 @@ class Checker {
         qualifier.args = e->type_args;
         auto key = e->text.substr(0, mid + 1) + qualifier_text(qualifier) + e->text.substr(last);
         if (!functions.contains(key)) {
-            return;
+            key = resolved_qualified_call(e->text.substr(0, mid), qualifier,
+                                          e->text.substr(last + 1));
+            if (key.empty()) {
+                return;
+            }
         }
         e->text = std::move(key);
         e->type_args = nullptr;
@@ -3414,11 +3545,22 @@ class Checker {
             }
         }
         auto [target, member] = qualified(name, span);
+        // D726: a foreign qualified member by its key (`m::Vec3.Mul<f32>.mul`); the owner
+        // type is the text before the qualifier.
+        const Function* keyed = nullptr;
+        for (const auto& f : target->functions) {
+            if (f.conformance_qualifier && qualified_member_name(f) == member) {
+                keyed = &f;
+            }
+        }
         if (member.find('.') != std::string::npos) {
             // A generic struct's method (`m::Pair<u8>.make()`, D476): the bare template is no
             // type, so only its visibility checks (the method's own E0111 below).
             Module* owner = nullptr;
-            const auto prefix = name.substr(0, name.find_last_of('.'));
+            const auto suffix = keyed ? member.substr(keyed->name.rfind('.')) : std::string();
+            const auto prefix = keyed && name.ends_with(suffix)
+                                    ? name.substr(0, name.size() - suffix.size())
+                                    : name.substr(0, name.find_last_of('.'));
             if (auto [generic, generic_enum] = find_template(program, unit, prefix, &owner);
                 generic || generic_enum) {
                 if ((generic ? generic->module_name : generic_enum->module_name) != module.name &&
@@ -3431,7 +3573,7 @@ class Checker {
             }
         }
         for (auto& f : target->functions) {
-            if (f.name == member) {
+            if (keyed ? &f == keyed : f.name == member) {
                 if (target != &module && !f.public_symbol) {
                     s.fail("E0111", "function '" + name + "' is private to module " + target->name,
                            span);
@@ -9061,10 +9203,21 @@ class Phases {
             }
             const auto* wanted = written_interface(unit, *f.conformance_qualifier);
             const auto text = qualifier_text(*f.conformance_qualifier);
+            // D726: else the same type + interface + args read through any alias / path.
+            const auto canonical_target = spelling_key(program, unit, Type{target});
+            const auto canonical_qualifier = spelling_key(program, unit, *f.conformance_qualifier);
             for (const auto& [spelled, index] : made) {
                 const auto& written = module.statement_records[index].interface_type;
-                if (spelled == target && wanted && written_interface(unit, written) == wanted &&
-                    qualifier_text(written) == text) {
+                const bool same_target =
+                    spelled == target ||
+                    (canonical_target &&
+                     spelling_key(program, unit, Type{spelled}) == canonical_target);
+                const bool same_qualifier =
+                    (wanted && written_interface(unit, written) == wanted &&
+                     qualifier_text(written) == text) ||
+                    (canonical_qualifier &&
+                     spelling_key(program, unit, written) == canonical_qualifier);
+                if (same_target && same_qualifier) {
                     f.conformance_statement = index;
                     claimed.emplace(index, f.name.substr(dot + 1));
                     break;

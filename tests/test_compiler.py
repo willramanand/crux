@@ -5226,6 +5226,46 @@ fn main():i32{
                     "fn main(): i32 { let a = 1; let b = 2; let p = P { b: 3 };\n"
                     "  if (a < b && p.b < 4) { return 9; } return 0; }\n", exit_code=9)
 
+    def test_interface_is1_qualified_alias_spellings(self):
+        # IS1 A7 slice 2 (D726, was D720 / D721 written spelling only): a qualified call or a
+        # statement-target qualifier read through a type alias, a module path or an import
+        # alias reaches the member (old: E0901 / E0413). Native O0 + O2.
+        head = self.IS1_QUALIFIED_HEAD
+        alias_arg = head + ("type F = f32;\n"
+                            "fn main(): i32 { let v = Vec3 { x: 2.0 }; let w = Vec3.Mul<F>.mul(v, 3.0); return w.x as i32; }\n")
+        statement_alias = ("module tests::is1;\ninterface Mul<R> { fn mul(self: Self, r: R): i32; }\n"
+                           "type V = f32;\nu32 impl Mul<V>;\nu32 impl Mul<u8>;\n"
+                           "fn u32.Mul<f32>.mul(self: u32, r: f32): i32 { return 5; }\n"
+                           "fn u32.Mul<u8>.mul(self: u32, r: u8): i32 { return 2; }\n"
+                           "fn main(): i32 { let n: u32 = 1;\n"
+                           "  return u32.Mul<V>.mul(n, 1.0) + u32.Mul<f32>.mul(n, 1.0) + u32.Mul<u8>.mul(n, 1 as u8); }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(alias_arg, exit_code=6, mode=mode)
+                self.native(statement_alias, exit_code=12, mode=mode)
+        # Module path owner: `m::Vec3.Mul<f32>.mul` calls a member of another module.
+        vec = "module vec;\npub " + head.split("\n", 1)[1].replace("struct Vec3 impl Mul<f32>, Mul<Vec3> { x: f32; }",
+                                                                  "pub struct Vec3 impl Mul<f32>, Mul<Vec3> { pub x: f32; }").replace(
+            "fn Vec3.Mul<", "pub fn Vec3.Mul<")
+        self.import_program({
+            "main.cx": "module app; import vec as m;\n"
+                       "fn main(): i32 { let v = m::Vec3 { x: 2.0 }; let w = m::Vec3.Mul<f32>.mul(v, 3.0);\n"
+                       "  let d = m::Vec3.Mul<m::Vec3>.mul(w, v); return d as i32; }\n",
+            "vec.cx": vec}, exit_code=12)
+        # Statement through an import alias, member qualifier through a type alias.
+        self.import_program({
+            "main.cx": "module app; import ops as o;\npub struct Vec3 { x: i32; }\ntype W = Vec3;\n"
+                       "u32 impl o::Mul<Vec3>;\n"
+                       "pub fn u32.o::Mul<W>.mul(self: u32, r: W): i32 { return r.x + 1; }\n"
+                       "fn main(): i32 { let n: u32 = 1; return n.mul(Vec3 { x: 4 }); }\n",
+            "ops.cx": "module ops;\npub interface Mul<R> { fn mul(self: Self, r: R): i32; }\n"}, exit_code=5)
+        # Other args still name no member / statement.
+        self.reject(head + "type F = u8;\nfn main() { let v = Vec3 { x: 1.0 }; let w = Vec3.Mul<F>.mul(v, 2); }\n",
+                    "E0901", status="unsupported")
+        data = self.reject(statement_alias.replace("u32 impl Mul<V>;\n", "u32 impl Mul<i64>;\n"), "E0413",
+                           status="unsupported")
+        self.assertIn("u32.Mul<f32>.mul", data["diagnostics"][0]["message"])
+
     def test_interface_is1_a6b_review_fixes(self):
         # is1-a6b review SHOULD: `Holder<i32>.Score.score(&h)` puts the args on the owner type
         # (old: E0901 'explicit type arguments'); nit: a bound call on a generic instance
