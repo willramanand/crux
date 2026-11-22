@@ -4197,7 +4197,10 @@ class LspTests(unittest.TestCase):
                 '        .line => 2,\n'),                                   # D359: a commented-out arm stays
                ('fn area(shape: Shape): i32 {\n    return match shape {\n        .dot => 0,\n'
                 '        _ => 1,\n    // whole match\n        // why\n        .line => 2,\n    };\n}\n',
-                '        // why\n        .line => 2,\n'))                   # D359: only the arm's indent goes
+                '        // why\n        .line => 2,\n'),                   # D359: only the arm's indent goes
+               ('fn area(shape: Shape): i32 {\n    return match shape {\n        .dot => 0,\n'
+                '        _ => 1,\n        /* stale */\n        // note\n        .line => 2,\n    };\n}\n',
+                '        /* stale */\n        // note\n        .line => 2,\n'))  # c-debt-batch1: one-line /* */ too
         # D356: CRLF documents (comment lines above + shared line).
         cases+=tuple((body.replace('\n','\r\n'),removed.replace('\n','\r\n')) for body,removed in cases[5:8:2])
         for i,(body,removed) in enumerate(cases):

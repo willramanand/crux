@@ -569,10 +569,18 @@ Json Server::code_actions(Document& document, const Json& params) {
                     while (first < newline && (text[first] == ' ' || text[first] == '\t')) {
                         ++first;
                     }
-                    if (text.compare(first, 2, "//") != 0 ||
+                    // c-debt-batch1: a one-line `/* note */` (the whole line) counts too.
+                    std::string_view content(text.data() + first, newline - first);
+                    while (!content.empty() && (content.back() == '\r' || content.back() == ' ' ||
+                                                content.back() == '\t')) {
+                        content.remove_suffix(1);
+                    }
+                    const bool block_line = content.size() >= 4 && content.starts_with("/*") &&
+                                            content.ends_with("*/") &&
+                                            content.find("*/") == content.size() - 2;
+                    if ((!content.starts_with("//") && !block_line) ||
                         std::string_view(text.data() + begin, first - begin) != indent ||
-                        std::string_view(text.data() + first, newline - first).find("=>") !=
-                            std::string_view::npos) {
+                        content.find("=>") != std::string_view::npos) {
                         break;
                     }
                     start = begin;
