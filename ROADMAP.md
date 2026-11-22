@@ -646,7 +646,7 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       answered (D572-D587). Check: doc reviewed (user review of [L] Calls pending)
 - [ ] H2.1 [O] General `unsafe fn` / `unsafe {}`, `T*` / `const T*` / `T*?`, `&raw [mut]`, `*p` places, `never`
       (E0815), E0830 / E0836. Slices (raw-memory.md Steps): a types (done `h2-1a-ptr`, D588-D592), b `&raw` + captures audit (done `h2-1b-raw`, D595-D596), c `*p` + general
-      unsafe, d `never`. Check: rejection test per op outside `unsafe`; never-reachability tests
+      unsafe (done `h2-1c-deref`, D597), d `never`. Check: rejection test per op outside `unsafe`; never-reachability tests
 - [ ] H2.2 [O] Pointer methods (add / offset / wrapping / diff / addr / with_addr / expose, read / write, unaligned,
       volatile, copy, set_bytes, drop_in_place) + raw views (D573-D574). Slices: a arithmetic + provenance, b access,
       c `from_raw_parts` + pNext fake. Check: IR shape (`inbounds` only on add / sub / offset, `volatile`,

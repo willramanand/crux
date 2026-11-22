@@ -288,6 +288,11 @@ defined neighbour.
 596. D596 `T*` -> `const T*` widens one level only (like C++ / Rust `*mut T` -> `*const T`); `T**` does not
      become `const T**` (it would let a `const T*` be stored through the outer pointer), and `T*?` ->
      `(const T*)?` is not implicit yet (debt row; the optional rework, D592).
+597. D597 "`unsafe impl` methods" (H2.1c row) = `unsafe fn` members of `interface` / `impl` blocks; unsafety is
+     part of the requirement signature (mismatch either way = E0413, like Rust), a bound call to an unsafe
+     requirement needs `unsafe { }`. Spec `unsafe impl Share for T` (E0863) is the threading marker, not H2.
+     `&*p` (safe reference from a pointer) stays E0902 until a lifetime story exists (debt); `&raw (*p).f` is
+     not writable today (D595 parenthesized operand = call), so field addresses wait for `p.field` sugar or H2.2.
 
 ## Implementation notes
 ### H2.1a (branch `h2-1a-ptr`, D588-D592)
@@ -321,3 +326,21 @@ defined neighbour.
   compare `<` / `==` / `<=`, `&raw` as a borrowed name; IR: `keep` param no `captures(none)` + `readonly`, `plain`
   keeps both, shown failing with the abi hunk disabled; E0836 x2, E0104 x2, E0102 x2, E0201 x2, E0206), formatter
   `test_raw_pointer_types` `&raw` spacing, manual ch. 4 run + E0836 fences, ch. 13 row.
+
+### H2.1c (branch `h2-1c-deref`, D597)
+- Carries first: `raw_address_follows` takes a non-keyword word or an operand keyword (D595 text), tests for
+  `&raw else`, `&raw true`, `&raw G` of a constant + in a global initializer (E0901).
+- Checker `Dereference` on `T*` / `const T*`: E0830 when `unsafe_depth == 0` unless the node is the projected root
+  of a `&raw` operand (`raw_operands` set, filled by `RawAddress` through `Member` / `Index` bases only, so an
+  index operand `&raw a[*p]` still counts). Place type = pointee, mutable only through `T*`; assignment through
+  a `const T*` root = E0104 "cannot write through a `const T*`". `hint` passes pointers through.
+- `unsafe_depth`: RAII `DepthRestore` in `Block` and `body` (restored on a Stop, saved across a nested body);
+  debt row "unsafe_depth not restored" closed.
+- Parser: `unsafe fn` members in `interface` + `impl` blocks (checker already compared + propagated
+  `unsafe_function` for bound calls).
+- Borrow engine `place_paths(Dereference)`: a pointer operand gives no paths (untracked raw place, no E0902);
+  A6 (write via `&raw mut x` under a live `&mut x`, read through the loan) reads 9 at O0 + O2 (no noalias, D585).
+- Lowering unchanged: `referent` = the pointer value; IR = plain `load i32, ptr` / `store i32 .., ptr`.
+- Tests: `test_raw_pointer_deref` (O0 + O2 run with A6, A12, `bump`, struct field write `(*pp).a`, array
+  `(*pa)[1]`, `&raw *pp`, unsafe interface method direct + bound; IR plain load / store; E0830 x9 for rows 1-2,
+  E0413 x2, E0104 const write; fails on old (`unsafe` member E0003, `*p` E0102)), manual ch. 4 run + E0830 fences.
