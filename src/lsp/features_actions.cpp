@@ -632,16 +632,32 @@ Json Server::code_actions(Document& document, const Json& params) {
             const auto missing = message.find(" is missing method '");
             const auto define = message.find("define `fn ");
             const auto name = quoted_after(message.substr(missing + 1), "is missing method ");
-            if (impl == std::string::npos || impl > missing || define == std::string::npos ||
-                !name) {
+            if (impl == std::string::npos || impl > missing || !name) {
                 continue;
             }
             const auto path = message.substr(impl + 6, missing - impl - 6);
-            const auto owner_end = message.rfind('.' + *name + '`');
-            if (owner_end == std::string::npos || owner_end < define + 11) {
-                continue;
+            std::string owner;
+            if (define != std::string::npos) {
+                const auto owner_end = message.rfind('.' + *name + '`');
+                if (owner_end == std::string::npos || owner_end < define + 11) {
+                    continue;
+                }
+                owner = message.substr(define + 11, owner_end - define - 11);
+            } else {
+                // c-debt-batch6: a statement's message (`u32 impl Hash is missing method 'h'`)
+                // names no `fn` hint; the owner is the statement's target as spelled.
+                for (const auto& c : root->module.conformances) {
+                    if (c.statement && c.span.start <= span.start && span.start < c.span.end &&
+                        c.target_span.start < c.target_span.end &&
+                        c.target_span.end <= text.size()) {
+                        owner = text.substr(c.target_span.start,
+                                            c.target_span.end - c.target_span.start);
+                    }
+                }
+                if (owner.empty()) {
+                    continue;
+                }
             }
-            const auto owner = message.substr(define + 11, owner_end - define - 11);
             const Unit* home = root;
             auto interface_name = path.substr(0, path.find('<'));
             if (const auto dot = interface_name.rfind('.'); dot != std::string::npos) {

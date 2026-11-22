@@ -5765,6 +5765,26 @@ class LspTests(unittest.TestCase):
         self.assertIn('fn Pad.get(self: &Pad): Self.Item {\n}',self.applied(missing,got['Add `fn Pad.get` stub'][0]))
         self.assertEqual(client.stop(),0)
 
+    def test_is1_missing_requirement_quick_fix_on_statement(self):
+        # c-debt-batch6 (IS1 C3 row): a statement `u32 impl Hash;` missing a method gets the
+        # same stub (old: its message has no "define `fn ..`" hint -> no action), placed after
+        # the statement; applying it clears the error.
+        text=('module main;\n\n'
+              'interface Hash { fn hash(self: &Self): u64; }\n'
+              'u32 impl Hash;\n'
+              'fn main(): i32 { return 0; }\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual([d.get('code') for d in errors(client.diagnostics(main))],['E0412'])
+        got=self.actions(client,main,text)
+        self.assertIn('Add `fn u32.hash` stub',got)
+        fixed=self.applied(text,got['Add `fn u32.hash` stub'][0])
+        self.assertIn('u32 impl Hash;\n\nfn u32.hash(self: &u32): u64 {\n}\n',fixed)
+        # The stub body is empty (a `u64` result still needs a return); E0412 is gone.
+        self.assertNotIn('E0412',[d.get('code') for d in self.recheck(client,main,fixed,2)])
+        self.assertEqual(client.stop(),0)
+
     def test_is1_c3_review_type_args_in_conformance_lists(self):
         # is1-c3 review: `T` in `struct Wrap<T> impl Into<T>` hovers / goes to Wrap's `T` (the
         # interface site covers the path only); the E0412 stub for a requirement named `f`
