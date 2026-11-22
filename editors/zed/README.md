@@ -30,7 +30,8 @@ Zed only loads grammars from git: it clones `repository`, checks out `rev`, and 
 
 - `rev` pins an exact commit that contains `editors/tree-sitter-crux`. After changing the
   grammar, commit it, then update `rev` to that commit in a follow-up commit (a commit cannot
-  name itself).
+  name itself). `python scripts/check_zed_grammar_pin.py` (ctest `editor-manifests`) fails
+  when a query here uses a node, token or field the pinned grammar lacks.
 - `rev` must stay reachable: squashing or rebasing the grammar commit away breaks the
   reference until `rev` is updated.
 - `file://` paths are machine-specific. When the repository is published, set `repository`

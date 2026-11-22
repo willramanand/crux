@@ -27,7 +27,12 @@ Grammar `rev` rule: `rev` is a commit on `main` that contains the current
 `editors/tree-sitter-crux`. After any grammar change, commit the grammar, then bump `rev` to
 that commit in a follow-up commit (a commit cannot name itself), and re-pin whenever a merge,
 squash or rebase rewrites the grammar commit (unreachable `rev` = Zed cannot load the grammar).
-The `editor-manifests` ctest guards the grammar and server names. Details:
+Zed loads the queries from the working tree but the grammar from `rev`, so a query using a
+node or token newer than `rev` makes Zed drop the whole language ("Invalid node type"). The
+`editor-manifests` ctest guards the grammar and server names and, via
+`scripts/check_zed_grammar_pin.py`, fails when `rev`'s `src/node-types.json` lacks any node,
+token or field the Zed queries use: grammar edits that the queries pick up require the `rev`
+bump. Details:
 [zed/README.md](zed/README.md).
 
 ### VS Code
