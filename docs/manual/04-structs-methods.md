@@ -221,7 +221,7 @@ fn main(): i32 {
 }
 ```
 
-Not yet: `const` parameters on generic aliases and functions, and methods / impls /
+Not yet: `const` parameters on generic aliases and functions, and methods / conformances /
 destructors on a type with `const` parameters (`E0901`); inference of `const` arguments from
 field values.
 

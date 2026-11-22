@@ -67,8 +67,8 @@ fn main() {
 
 Reading or writing through a pointer, `*p`, is an unsafe operation: outside an `unsafe { }` block it
 is `E0830` (the pointer must be valid, aligned and point to a live value). Writing through a
-`const T*` is `E0104`. `&raw *p` only computes an address and stays safe. An interface or impl
-method can be an `unsafe fn` too; the impl must match the requirement's `unsafe`.
+`const T*` is `E0104`. `&raw *p` only computes an address and stays safe. An interface requirement
+or the `fn T.m` meeting it can be an `unsafe fn` too; the two must agree on `unsafe`.
 
 ```crux run expect-exit=8
 module raw::raw_deref;
@@ -110,7 +110,7 @@ fn main() {
 }
 ```
 
-An `unsafe fn` requirement and its impl method both say `unsafe`; calls go in `unsafe { }`, and
+An `unsafe fn` requirement and the `fn T.m` meeting it both say `unsafe`; calls go in `unsafe { }`, and
 the method body is not an `unsafe` block itself:
 
 ```crux run expect-exit=9
@@ -120,14 +120,12 @@ interface Poke {
     unsafe fn poke(self: &Self, p: i32*);
 }
 
-struct Nine {
+struct Nine impl Poke {
 }
 
-impl Poke for Nine {
-    unsafe fn poke(self: &Self, p: i32*) {
-        unsafe {
-            *p = 9;
-        }
+unsafe fn Nine.poke(self: &Self, p: i32*) {
+    unsafe {
+        *p = 9;
     }
 }
 
@@ -407,7 +405,7 @@ fn main() {
 
 A type is `Plain` when every bit pattern is a valid value: integers, floats, sized arrays of
 Plain, and structs whose fields are all Plain with no padding bytes and no destructor. The
-compiler infers it; `impl Plain` is E0832. `bool`, `char`, enums, pointers, references, owners,
+compiler infers it; declaring `impl Plain` is E0832. `bool`, `char`, enums, pointers, references, owners,
 optionals and views are not Plain. Plain types get safe byte-level operations from
 `std::memory`:
 

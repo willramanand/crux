@@ -83,10 +83,14 @@ main.cx:4:18: P0001: integer overflow
 The path is relative to the module root, so binaries embed no absolute source path. Traps fire in debug and
 release builds alike (chapter 3).
 
-## Interface and impl errors
+## Interface and conformance errors
 
-An `interface` lists requirements (`fn` signatures, associated `type` names); `impl I for T { ... }` provides them
-for one type. `Self` is the implementing type inside both. This is the shape that compiles:
+An `interface` lists requirements (`fn` signatures, associated `type` names). A type promises them in its
+declaration head, `struct T impl I, J { ... }` (or `enum E impl I { ... }`), and meets them with ordinary
+module-scope members: `fn T.m` for a method, `type T.Name = X;` for an associated type. Outside T's module a
+conformance is a statement `T impl I;` in a module that defines I or a type in I's arguments (a primitive such as
+`u32 impl Hash;` lives in the interface's module). `Self` is the conforming type inside every `fn T.m`. This is the
+shape that compiles:
 
 ```crux run expect-exit=9
 module diagnostics::shapes;
@@ -96,15 +100,14 @@ interface Shape {
     fn area(self: &Self): Self.Unit;
 }
 
-struct Square {
+struct Square impl Shape {
     side: i32;
 }
 
-impl Shape for Square {
-    type Unit = i32;
-    fn area(self: &Square): i32 {
-        return self.side * self.side;
-    }
+type Square.Unit = i32;
+
+fn Square.area(self: &Square): i32 {
+    return self.side * self.side;
 }
 
 fn main(): i32 {
@@ -116,8 +119,8 @@ fn main(): i32 {
 The rules below carry the block `E0412`-`E0418` (D568; `E0411` retired, D706: the head
 list `struct T impl I` is the conformance form, a legacy `struct T: I` is a syntax error).
 
-**`E0412`, missing requirement.** The `impl` leaves out a method or an associated type the interface declares.
-Add it.
+**`E0412`, missing requirement.** A declared conformance has no `fn T.m` or `type T.Name` for one of the
+interface's requirements. Add it.
 
 ```crux expect-error=E0412
 module diagnostics::missing_method;
@@ -127,22 +130,20 @@ interface Shape {
     fn area(self: &Self): i32;
 }
 
-struct Square {
+struct Square impl Shape {
     side: i32;
 }
 
-impl Shape for Square {
-    type Unit = i32;
-}
+type Square.Unit = i32;
 
 fn main(): i32 {
     return 0;
 }
 ```
 
-**`E0413`, mismatch.** An `impl` method (or associated type) differs from the requirement: another parameter or
-result type, receiver mode, `from` source, `unsafe`, or a name the interface does not declare at all. Make the
-signature equal to the requirement, with `Self` replaced by the type.
+**`E0413`, mismatch.** The `fn T.m` (or `type T.Name`) that meets a requirement differs from it: another parameter
+or result type, receiver mode, `from` source, `unsafe`; or a `type T.Name` / foreign `fn q::T.m` names something
+no conformance requires. Make the signature equal to the requirement, with `Self` replaced by the type.
 
 ```crux expect-error=E0413
 module diagnostics::mismatch;
@@ -151,14 +152,12 @@ interface Shape {
     fn area(self: &Self): i32;
 }
 
-struct Square {
+struct Square impl Shape {
     side: i32;
 }
 
-impl Shape for Square {
-    fn area(self: &Square): i64 {
-        return 1;
-    }
+fn Square.area(self: &Square): i64 {
+    return 1;
 }
 
 fn main(): i32 {
@@ -166,8 +165,9 @@ fn main(): i32 {
 }
 ```
 
-**`E0414`, undeclared conformance.** A generic bound `T: Shape` is met only by a type with an `impl Shape for`;
-structure alone never counts. Add the `impl`. A `Copy` bound is no `impl`, so an unmet `Copy` stays `E0102`.
+**`E0414`, undeclared conformance.** A generic bound `T: Shape` is met only by a type that declares `impl Shape`;
+structure alone never counts. Add `impl Shape` to the declaration. A `Copy` bound is no conformance, so an unmet
+`Copy` stays `E0102`.
 
 ```crux expect-error=E0414
 module diagnostics::undeclared;
@@ -190,10 +190,11 @@ fn main(): i32 {
 }
 ```
 
-**`E0415`, coherence.** An `impl` lives in the module that defines the interface or the module that defines the
-type, never a third one (a primitive has no module, so only the interface's module implements for it). Move the
-`impl` into one of the two. The `impl` method below is written `pub` (see `E0417`), so only the
-coherence rule fires.
+**`E0415`, coherence.** A conformance lives in a module that defines one of its parts: the type (the head list),
+the interface, or a type named in the interface's arguments (a statement `T impl I;`). A third module may not
+declare it; a statement in the type's own module is refused too (list it on the declaration). Move the
+statement into the interface's module. The method below is written `pub` (see `E0417`), so only the coherence
+rule fires.
 
 ```crux file=shapes/geometry.cx
 module shapes::geometry;
@@ -217,10 +218,10 @@ module diagnostics::coherence;
 import shapes::geometry;
 import shapes::square;
 
-impl geometry::Shape for square::Square {
-    pub fn area(self: &square::Square): i32 {
-        return 1;
-    }
+square::Square impl geometry::Shape;
+
+pub fn square::Square.area(self: &square::Square): i32 {
+    return 1;
 }
 
 fn main(): i32 {
@@ -228,9 +229,10 @@ fn main(): i32 {
 }
 ```
 
-**`E0416`, shared name.** A method name is one per type: an `impl` method may not reuse the name of an inherent
-method (`fn Square.area`) or of another interface's method on the same type, even when the signatures agree.
-Rename one.
+**`E0416`, shared name.** One `fn T.m` meets every requirement named `m` of T's conformances, so same-named
+requirements must agree. Two interfaces that require `area` with different signatures cannot both be declared on
+one type (and an associated type named in two conformances needs the qualified `type T.I.Name`). Rename one
+requirement or drop one conformance.
 
 ```crux expect-error=E0416
 module diagnostics::shared_name;
@@ -239,18 +241,16 @@ interface Shape {
     fn area(self: &Self): i32;
 }
 
-struct Square {
+interface Land {
+    fn area(self: &Self): u8;
+}
+
+struct Square impl Shape, Land {
     side: i32;
 }
 
 fn Square.area(self: &Square): i32 {
-    return 2;
-}
-
-impl Shape for Square {
-    fn area(self: &Square): i32 {
-        return 1;
-    }
+    return 1;
 }
 
 fn main(): i32 {
@@ -258,8 +258,8 @@ fn main(): i32 {
 }
 ```
 
-**`E0417`, visibility.** When the interface and the type are both `pub`, the `impl` methods must be `pub` too,
-or callers elsewhere could not use what the conformance promises. Add `pub` to the method.
+**`E0417`, visibility.** When the interface and the type are both `pub`, the methods that meet its requirements
+must be `pub` too, or callers elsewhere could not use what the conformance promises. Add `pub` to the method.
 
 ```crux expect-error=E0417
 module diagnostics::visibility;
@@ -268,14 +268,12 @@ pub interface Shape {
     fn area(self: &Self): i32;
 }
 
-pub struct Square {
+pub struct Square impl Shape {
     side: i32;
 }
 
-impl Shape for Square {
-    fn area(self: &Square): i32 {
-        return 1;
-    }
+fn Square.area(self: &Square): i32 {
+    return 1;
 }
 
 fn main(): i32 {
@@ -283,8 +281,8 @@ fn main(): i32 {
 }
 ```
 
-**`E0418`, duplicate.** One interface is implemented once per type (per type argument list for a generic
-interface). Delete the second `impl` or merge it into the first.
+**`E0418`, duplicate.** One interface is declared once per type (per type argument list for a generic
+interface), across all modules. Delete the second one.
 
 ```crux expect-error=E0418
 module diagnostics::duplicate;
@@ -293,20 +291,12 @@ interface Shape {
     fn area(self: &Self): i32;
 }
 
-struct Square {
+struct Square impl Shape, Shape {
     side: i32;
 }
 
-impl Shape for Square {
-    fn area(self: &Square): i32 {
-        return 1;
-    }
-}
-
-impl Shape for Square {
-    fn area(self: &Square): i32 {
-        return 2;
-    }
+fn Square.area(self: &Square): i32 {
+    return 1;
 }
 
 fn main(): i32 {
@@ -365,13 +355,13 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0310` | non-exhaustive `match` (enum variants, integer / char values) | [8](08-optionals-enums.md) |
 | `E0311` | duplicate, overlapping or unreachable `match` arm | [8](08-optionals-enums.md) |
 | `E0312` | empty range pattern (`5..=3`) | [8](08-optionals-enums.md) |
-| `E0412` | interface: `impl` misses a required method or associated type | 13 |
-| `E0413` | interface: `impl` method or type does not match the requirement, or is not a requirement | 13 |
-| `E0414` | interface: bound met by a type with no `impl` | 13 |
-| `E0415` | interface: `impl` outside the interface's and the type's modules | 13 |
-| `E0416` | interface: `impl` method name already taken on the type | 13 |
-| `E0417` | interface: `impl` method of a `pub` interface on a `pub` type is not `pub` | 13 |
-| `E0418` | interface: same interface implemented twice for one type | 13 |
+| `E0412` | interface: a declared conformance misses a required method or associated type | 13 |
+| `E0413` | interface: a conformance method or type does not match the requirement, or is not a requirement | 13 |
+| `E0414` | interface: bound met by a type that does not declare the conformance | 13 |
+| `E0415` | interface: conformance declared in a module owning none of its parts | 13 |
+| `E0416` | interface: same-named requirements disagree, or an ambiguous associated type | 13 |
+| `E0417` | interface: conformance method of a `pub` interface on a `pub` type is not `pub` | 13 |
+| `E0418` | interface: same interface declared twice for one type | 13 |
 | `E0501` | bad constant arithmetic (overflow, constant index) | [3](03-types.md), [11](11-arrays-views.md) |
 | `E0815` | a `never` function can reach its end or a `return` | [1](01-tour.md) |
 | `E0816` | sanitizer set not available for this compiler or target | [2](02-toolchain.md) |
