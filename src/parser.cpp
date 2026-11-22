@@ -1750,6 +1750,7 @@ class Parser {
                             Parser& p;
                             ~SelfScope() {
                                 p.self_target = nullptr;
+                                p.self_types = nullptr;
                             }
                         } scope{*this};
                         self_target = &implementation.target;

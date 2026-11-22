@@ -4836,12 +4836,24 @@ fn main():i32{
         self.assertTrue(any(d["code"] == "E0111" and "is private" in d["message"]
                             for d in data["diagnostics"]), data)
         # D569: a caller must import the impl's module (its cache key then covers the impl).
-        unimported = dict(files, **{"main.cx": "module app; import squares as q; import shapes as s; fn main(): i32 { return 0; }",
+        unimported = dict(files, **{"main.cx": "module app; import squares as q; import shapes as s; import other as o; fn main(): i32 { return 0; }",
                                     "other.cx": "module other; import squares as q; pub fn f(v: &q::Sq): i32 { return v.area(); }"})
-        unimported["main.cx"] = "module app; import squares as q; import shapes as s; import other as o; fn main(): i32 { return 0; }"
         data = self.envelope(self.invoke("check", self.module_fixture(unimported), "--format", "json"))
         self.assertTrue(any(d["code"] == "E0102" and "import shapes" in d["message"]
                             for d in data["diagnostics"]), data)
+        # Spec 11: a foreign target through a local or qualified alias is unsupported (E0111).
+        impl = "impl Shape for q::Sq { pub fn area(self: &q::Sq): i32 { return self.side + 10; } }"
+        aliased = {
+            "local": dict(files, **{"shapes.cx": files["shapes.cx"].replace(impl, "type Al = q::Sq; impl Shape for Al { pub fn area(self: &q::Sq): i32 { return 1; } }")}),
+            "qualified": dict(files, **{"shapes.cx": files["shapes.cx"].replace(impl, "impl Shape for q::Al { pub fn area(self: &q::Sq): i32 { return 1; } }"),
+                                        "squares.cx": files["squares.cx"] + " pub type Al = Sq;"}),
+        }
+        for label, variant in aliased.items():
+            with self.subTest(alias=label):
+                self.assertNotEqual(variant["shapes.cx"], files["shapes.cx"])
+                data = self.envelope(self.invoke("check", self.module_fixture(variant), "--format", "json"))
+                self.assertTrue(any(d["code"] == "E0111" and "through an alias" in d["message"]
+                                    for d in data["diagnostics"]), data)
 
     def test_generics_parse_then_refused(self):
         # R4c c1 (D114): generic declarations and type arguments parse; the checker refuses each

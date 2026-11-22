@@ -4583,6 +4583,16 @@ class Phases {
     // check_implementations names the impl (non-struct target, alias, self-qualified path).
     // A foreign target (local interface, type elsewhere) registers the method on the struct,
     // one name per type (D566).
+    // A foreign impl target written as `module::Struct` itself, not a local or qualified alias
+    // (spec 11: conformance through an alias is unsupported).
+    bool names_struct(Unit& unit, const std::string& written, const Structure& structure) {
+        const auto dot = written.rfind('.');
+        if (dot == std::string::npos || written.substr(dot + 1) != structure.name) {
+            return false;
+        }
+        const Module* home = exact_module(program, unit, written.substr(0, dot));
+        return home && home->name == structure.module_name;
+    }
     std::map<std::string, Structure*>::iterator
     implementation_structure(Unit& unit, Function& f, const std::string& owner,
                              const std::string& method) {
@@ -4601,8 +4611,8 @@ class Phases {
             }
             return found;
         }
-        if (owner.find('.') == std::string::npos) {
-            throw Poisoned{};
+        if (!names_struct(unit, owner, structure)) {
+            throw Poisoned{}; // check_implementations reports the alias
         }
         if (!structure.interface_methods) {
             structure.interface_methods =
@@ -4695,7 +4705,7 @@ class Phases {
                 // struct name, or a module path to a foreign struct, finds its struct in the
                 // signature pass (an alias or a path through the module's own name poisons the
                 // methods quietly).
-                if (foreign && impl.target.name.find('.') == std::string::npos) {
+                if (foreign && !names_struct(unit, impl.target.name, *structure->second)) {
                     source.fail("E0111",
                                 "conformance through an alias is not supported; name the struct "
                                 "by its module path",
