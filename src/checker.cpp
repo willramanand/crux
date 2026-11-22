@@ -1999,14 +1999,39 @@ Type project_associated(const Program& program, const GenericParam& parameter, c
             continue;
         }
         if (auto type = found->second.find(parts->second); type != found->second.end()) {
-            if (template_params && type->second.form == Type::Parameter) {
-                for (size_t i = 0; i < template_params->size() && i < instance_args->size(); ++i) {
-                    if ((*template_params)[i].name == type->second.name.str()) {
-                        return (*instance_args)[i];
-                    }
-                }
+            if (!template_params || !type_mentions_parameter(type->second)) {
+                return type->second;
             }
-            return type->second;
+            // is1-a7: a template parameter anywhere in the definition (`T`, `Pair<T>`,
+            // `T*`, `Pair<T>[2]`) maps to the instance's argument.
+            std::function<Type(const Type&)> map = [&](const Type& t) -> Type {
+                if (t.form == Type::Parameter) {
+                    for (size_t i = 0; i < template_params->size() && i < instance_args->size();
+                         ++i) {
+                        if ((*template_params)[i].name == t.name.str()) {
+                            return (*instance_args)[i];
+                        }
+                    }
+                    return t;
+                }
+                if (!type_mentions_parameter(t)) {
+                    return t;
+                }
+                if (t.form == Type::Named) {
+                    // Instances are made on one thread (checker / partition), as in
+                    // instances.cpp substitute.
+                    return substitute_instance_type(const_cast<Program&>(program), t, map);
+                }
+                auto element = map(*t.element);
+                if (t.form == Type::Result) {
+                    return Type::result(std::move(element), map(*t.error));
+                }
+                if (t.form == Type::Array) {
+                    return Type::array(std::move(element), t.length, t.length_text);
+                }
+                return Type::compose(t.form, std::move(element));
+            };
+            return map(type->second);
         }
     }
     return projection;
@@ -9404,17 +9429,8 @@ class Phases {
                     structure ? structure->generics : (enumeration ? enumeration->generics : none);
                 const TypeParameters scope(program, scope_generics);
                 d.resolved = resolve_type(program, unit, d.type, d.span);
-                // is1-a2 review: a bound's `T.Name` maps a bare template parameter to the
-                // instance's argument (project_associated); a compound one (`Pair<T>`) is not
-                // substituted yet (c5 rest) -> refuse instead of a late E0102.
-                if (!scope_generics.empty() && d.resolved->form != Type::Parameter &&
-                    type_mentions_parameter(*d.resolved)) {
-                    source.fail("E0901",
-                                "an associated type naming " + d.owner.name.str() +
-                                    "'s type parameters is not implemented (generic "
-                                    "associated types land with c5)",
-                                d.span);
-                }
+                // A bound's `T.Name` maps the template's parameters (bare `T` or compound
+                // `Pair<T>`) to the instance's arguments (project_associated, is1-a7).
                 if (!entry.c.types.emplace(d.name, *d.resolved).second) {
                     source.fail("E0101", "duplicate associated type '" + d.name + "'", d.span);
                 }

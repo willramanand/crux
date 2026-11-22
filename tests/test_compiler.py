@@ -4914,9 +4914,32 @@ fn main():i32{
                    "fn main(): i32 { let h = Holder<i32> { item: 1 }; return pull(&h, 7); }\n")
         self.native(generic, exit_code=7)
         self.native(generic, exit_code=7, mode="release")
-        data = self.reject(generic.replace("type Holder.Item = T;", "struct Pair<A> { a: A; }\ntype Holder.Item = Pair<T>;"),
-                           "E0901", status="unsupported")
-        self.assertIn("type parameters", data["diagnostics"][0]["message"])
+        # is1-a7 (was E0901): a compound `Pair<T>` / `T*` maps per instance too (O0 + O2).
+        compound = ("module tests::is1;\nstruct Pair<A> { a: A; b: A; }\n"
+                    "interface Get { type Item; fn get(self: &Self, v: Self.Item): Self.Item; }\n"
+                    "struct Holder<T> impl Get { item: T; }\ntype Holder.Item = Pair<T>;\n"
+                    "fn Holder.get(self: &Self, v: Pair<T>): Pair<T> { return move v; }\n"
+                    "fn pull<T: Get>(x: &T, v: T.Item): T.Item { return x.get(move v); }\n"
+                    "fn main(): i32 { let h = Holder<i32> { item: 4 }; let p = pull(&h, Pair<i32> { a: 4, b: 4 });"
+                    " let g = Holder<u8> { item: 3 }; let q = pull(&g, Pair<u8> { a: 3, b: 0 });"
+                    " return p.a + p.b + q.a as i32; }\n")
+        # Qualified defs on a generic template: `Self.Item` of each member reads its own.
+        qualified = ("module tests::is1;\nstruct Pair<A> { a: A; b: A; }\n"
+                     "interface Get<K> { type Item; fn get(self: &Self, k: K, v: Self.Item): Self.Item; }\n"
+                     "struct Holder<T> impl Get<i32>, Get<u8> { item: T; }\n"
+                     "type Holder.Get<i32>.Item = Pair<T>;\ntype Holder.Get<u8>.Item = T;\n"
+                     "fn Holder.Get<i32>.get(self: &Self, k: i32, v: Self.Item): Self.Item { return move v; }\n"
+                     "fn Holder.Get<u8>.get(self: &Self, k: u8, v: Self.Item): Self.Item { return move v; }\n"
+                     "fn main(): i32 { let h = Holder<i32> { item: 4 };"
+                     " let p = Holder.Get<i32>.get(&h, 1, Pair<i32> { a: 4, b: 5 });"
+                     " let q = Holder.Get<u8>.get(&h, 1, 2); return p.a + p.b + q; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(compound=mode):
+                self.native(compound, exit_code=11, mode=mode)
+                self.native(qualified, exit_code=11, mode=mode)
+        # A mismatched use still type-checks against the substituted instance.
+        data = self.reject(compound.replace("return p.a + p.b + q.a as i32;", "let z: Pair<u8> = pull(&h, Pair<i32> { a: 1, b: 1 }); return 0;"),
+                           "E0102")
         # A concrete associated type on a generic template still runs.
         self.native(
             "module tests::is1;\ninterface Get { type Item; fn get(self: &Self): Self.Item; }\n"
