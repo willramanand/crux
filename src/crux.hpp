@@ -1259,6 +1259,9 @@ void recheck_root(Program& program, bool executable, bool& needs_full);
 struct BorrowFacts;
 void check_borrows(Program& program, uint64_t& work, bool root_only = false,
                    BorrowFacts* facts = nullptr);
+// D115 recheck (CRUX_INTERNAL_RECHECK_INSTANCES=1, codegen/instances.cpp): borrow-checks one
+// substituted instance body; an error its generic did not have -> E9000 at the generic's span.
+void recheck_instance_borrows(Program& program, size_t unit, Function& instance);
 // Test only (borrow-sparse.md sp6j, D424; the fuzz differential): this thread's borrow checks run
 // the dense oracle (true) or the sparse engine (false) whatever CRUX_INTERNAL_BORROW_DENSE says;
 // nullopt = the environment's choice again.

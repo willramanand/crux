@@ -5143,6 +5143,25 @@ fn main():i32{
         run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=30 * SCALE)
         self.assertEqual(run.returncode, 42, run.stderr)
 
+    def test_generic_instance_recheck(self):
+        # D115 / D466: CRUX_INTERNAL_RECHECK_INSTANCES=1 rechecks every instance (substitution
+        # complete + borrow check) and a correct program still builds and runs; `fault` keeps the
+        # first instance's result unsubstituted and the recheck reports E9000.
+        source = self.fixture("module tests::recheck;\nstruct B { v: i32; }\n"
+                              "fn id<T>(x: T): T { return move x; }\n"
+                              "fn first<T>(a: &T, b: &T): &T from a { return a; }\n"
+                              "fn main(): i32 { let p = new B { v: 5 }; let q = id(move p);"
+                              " let r = new B { v: 1 }; let f = first(&q, &r); return f.v + id(2); }\n")
+        executable = source.parent / "recheck.exe"
+        on = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        result = self.invoke("build", source, "-o", executable, "--format", "json", env=on)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 7)
+        fault = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="fault")
+        data = self.envelope(self.invoke("build", source, "-o", source.parent / "fault.exe", "--format", "json", env=fault))
+        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E9000"], data)
+        self.assertIn("keeps a type parameter", data["diagnostics"][0]["message"])
+
     def test_generic_instance_foreign_impl(self):
         # c4 slice 1 fix: a bound call on a type whose impl of the interface is written in the
         # interface's module (not the type's) links `crux_fn_<interface module>$T.m`; O0 and O2.

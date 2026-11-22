@@ -5960,6 +5960,27 @@ void set_borrow_engine_for_testing(std::optional<bool> dense) {
         dense ? std::optional<Engine>(*dense ? Engine::dense : Engine::sparse) : std::nullopt;
 }
 
+void recheck_instance_borrows(Program& program, size_t unit, Function& instance) {
+    auto& source = *program.units[unit]->source;
+    const size_t first = source.diagnostics.size();
+    Replay replay;
+    std::optional<Diagnostic> broken;
+    try {
+        recover(source, [&] { check_body(source, instance, program, replay); });
+    } catch (const Stop&) {}
+    if (source.diagnostics.size() > first) {
+        broken = source.diagnostics[first];
+        source.diagnostics.resize(first);
+    }
+    if (broken) {
+        source.fail("E9000",
+                    "internal compiler error: instance '" + instance.link_name +
+                        "' fails the borrow check its generic passed (D115 recheck): " +
+                        broken->code + " " + broken->message + "; please report",
+                    broken->span);
+    }
+}
+
 void check_borrows(Program& program, uint64_t& work, bool root_only, BorrowFacts* facts) {
     // R3d.5 (D260): the facts sink for this check; one fact per site after the fixpoints.
     struct Sink {

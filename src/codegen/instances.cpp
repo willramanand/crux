@@ -17,6 +17,15 @@
 
 namespace crux {
 namespace {
+// CRUX_INTERNAL_RECHECK_INSTANCES: "1" = recheck each instance (D466), "fault" = also break the
+// first instance's substitution so a test sees the recheck fire; anything else = off.
+const std::string& recheck_mode() {
+    static const std::string mode = [] {
+        auto value = environment_value("CRUX_INTERNAL_RECHECK_INSTANCES").value_or("");
+        return value == "1" || value == "fault" ? value : std::string();
+    }();
+    return mode;
+}
 bool mentions_parameter(const Type& t) {
     return t.form == Type::Parameter || (t.element && mentions_parameter(*t.element)) ||
            (t.error && mentions_parameter(*t.error));
@@ -261,7 +270,8 @@ class Instantiator {
         f->receiver = g.receiver;
         f->unsafe_function = g.unsafe_function;
         f->instance = true;
-        f->result = substitute(g.result);
+        // Fault injection (D466 test): the first instance keeps its generic result type.
+        f->result = recheck_mode() == "fault" && index == 0 ? g.result : substitute(g.result);
         for (const auto& p : g.parameters) {
             auto copy = p;
             copy.type = substitute(p.type);
@@ -482,6 +492,38 @@ void place_instances(const Program& program, Partition& result) {
     }
     for (const auto& f : result.instances) {
         result.functions.emplace(f->link_name, f.get());
+    }
+    // D115 internal recheck (CRUX_INTERNAL_RECHECK_INSTANCES=1, D466): every instance is fully
+    // substituted (no Type::Parameter left in its signature or body) and passes the borrow
+    // check its generic passed. Off by default: check-once is the language guarantee, this is
+    // the compiler's own consistency check (one ctest run turns it on).
+    if (recheck_mode().empty()) {
+        return;
+    }
+    for (size_t i = 0; i < result.instances.size(); ++i) {
+        auto& f = *result.instances[i];
+        const size_t unit = result.instance_units[i];
+        auto& source = *program.units[unit]->source;
+        const auto residue = [&](const Type& t, Span span) {
+            if (mentions_parameter(t)) {
+                source.fail("E9000",
+                            "internal compiler error: instance '" + f.link_name +
+                                "' keeps a type parameter in " + display_type(t) +
+                                " after substitution (D115 recheck); please report",
+                            span);
+            }
+        };
+        residue(f.result, f.span);
+        for (const auto& p : f.parameters) {
+            residue(p.type, f.span);
+        }
+        auto visit = [&](const Expr& e) { residue(e.type, e.span); };
+        if (f.body) {
+            walk_stmt(*f.body, visit);
+        }
+        // The program is const to partition; the borrow checker's writes on the instance are
+        // the facts its generic already carries (same body, substituted types).
+        recheck_instance_borrows(const_cast<Program&>(program), unit, f);
     }
 }
 } // namespace crux
