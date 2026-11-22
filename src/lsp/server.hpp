@@ -286,8 +286,11 @@ struct CalleeTarget {
 std::optional<CalleeTarget> function_at(const Program& program, const SymbolReference& reference);
 // R4c c1 (D559): the generic parameters a module declares (fn / struct / enum / alias), each
 // with its owner's name. A fn's parameters are checked (c3, D468): `scope_end` = its body's end,
-// and `generic_uses` finds the parameter's uses in its signature and body by token.
+// and `generic_uses` finds the parameter's uses in its signature and body by token. A generic
+// struct / enum's parameters are checked too (c5, D471): `scope_end` = `braced`, the uses run
+// to the declaration's closing `}` (found by token).
 struct GenericSite {
+    static constexpr size_t braced = static_cast<size_t>(-1);
     const GenericParam* param;
     std::string_view owner;
     size_t scope_end = 0;

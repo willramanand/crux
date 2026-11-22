@@ -4738,6 +4738,38 @@ class LspTests(unittest.TestCase):
         self.assertEqual(params,[('T',['declaration']),('T',[]),('T',[]),('T',[])])
         self.assertEqual(client.stop(),0)
 
+    def test_generic_type_parameters_and_instances(self):
+        # c-generic-editors: a generic struct / enum's parameters are checked (c5, D471): the
+        # declaration and its uses in the body hover + get typeParameter tokens; an instance
+        # type `Pair<u8, u64>` hovers with its arguments and layout.
+        text=('module main;\n\nstruct Pair<A, B> { a: A; b: B; }\n'
+              'enum Opt<T> { some { v: T }, none }\n'
+              'fn first(p: Pair<u8, u64>): u8 { return p.a; }\n'
+              'fn main(): i32 { let p = Pair<u8, u64> { a: 3, b: 4 }; let o: Opt<u8> = .none;'
+              ' return first(p) as i32; }\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        value=lambda *args,**kw: (self.hover_at(client,main,text,*args,**kw) or {}).get('contents',{}).get('value','')
+        decl=value('A, B>',inside=0)
+        self.assertIn('Type parameter of `Pair`.',decl)
+        self.assertNotIn('E0901',decl)
+        self.assertIn('Type parameter of `Pair`.',value('A; b',inside=0))
+        self.assertIn('Type parameter of `Opt`.',value('T }',inside=0))
+        instance=value('Pair<u8, u64>)',inside=1)
+        self.assertIn('```crux\nmodule main\nstruct Pair<u8, u64>\n```',instance)
+        self.assertIn('Instance `Pair<u8, u64>`: size 16, align 8',instance)
+        self.assertIn('Instance `Pair<u8, u64>`: size 16',value('Pair<u8, u64> {',inside=1))
+        self.assertIn('Instance `Opt<u8>`',value('Opt<u8> =',inside=1))
+        self.assertNotIn('Instance',value('Pair<A',inside=1))
+        full=client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(main)}})
+        params=[(line,word,mods) for line,_,word,kind,mods in self.decoded(client,text,full['data'])
+                if kind=='typeParameter']
+        self.assertEqual(params,[(2,'A',['declaration']),(2,'B',['declaration']),(2,'A',[]),(2,'B',[]),
+                                 (3,'T',['declaration']),(3,'T',[])])
+        self.assertEqual(client.stop(),0)
+
     def test_hover_long_text_literal_cut_before_escape(self):
         # The 77-byte cut of a long literal must not split `\u{1F600}` (would show `\u{1F6...`).
         literal='"'+'a'*72+'\\u{1F600}'+'b'*20+'"'
