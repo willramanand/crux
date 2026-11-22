@@ -7014,6 +7014,17 @@ fn main():i32{
             ("let b=base.cast<u8>();let q=b.add(9223372036854775807).add(9223372036854775807);",
              "address overflow"),
             ("let q=base.sub(base.addr());", "address overflow"),
+            # `count > isize::MAX / size` branch (D686) on sub / offset, element size 1 and a
+            # 4096-byte element, and the slice length path for both sizes.
+            ("let q=base.sub(2305843009213693952);", "address overflow"),
+            ("let q=base.offset(2305843009213693952);", "address overflow"),
+            ("let b=base.cast<u8>();let q=b.add(9223372036854775808);", "address overflow"),
+            ("let w=base.cast<u64[512]>();let q=w.add(2251799813685248);", "address overflow"),
+            ("let w=base.cast<u64[512]>();let q=w.sub(2251799813685248);", "address overflow"),
+            ("let c8=base.cast<u8>().cast_const();"
+             "let s=Slice.from_raw_parts(c8,9223372036854775808);", "slice length"),
+            ("let w=base.cast<u64[512]>().cast_const();"
+             "let s=Slice.from_raw_parts(w,2251799813685248);", "slice length"),
             ("memory::copy_nonoverlapping(base.cast_const(),base,1);", "overlap"),  # A13
             ("memory::copy_nonoverlapping(base.cast_const(),base.add(1),2);", "overlap"),
             ("memory::copy_nonoverlapping(base.add(1).cast_const(),base,2);", "overlap"),
