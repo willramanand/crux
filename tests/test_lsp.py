@@ -4524,7 +4524,8 @@ class LspTests(unittest.TestCase):
     def test_systems_hover_layout_const_new(self):
         text=('module main;\n\nstruct Mixed {\n    flag: i8;\n    big: i64;\n    small: i16;\n}\n\n'
               'enum Shape {\n    dot,\n    line { length: i32 },\n}\n\n'
-              'const LIMIT: i32 = 255;\nconst RATIO: f64 = 0.5;\nconst READY: bool = true;\n\n'
+              'const LIMIT: i32 = 255;\nconst RATIO: f64 = 0.5;\nconst READY: bool = true;\n'
+              'const LETTER: char = \'a\';\n\n'
               'fn main(): i32 {\n    let m = new Mixed { flag: 1, big: 2, small: 3 };\n'
               '    let s: Shape = .dot;\n    return LIMIT;\n}\n')
         main=self.write('main.cx',text)
@@ -4544,6 +4545,7 @@ class LspTests(unittest.TestCase):
         self.assertIn('value 255 (0xff)',value('LIMIT:'))
         self.assertIn('value 0.5',value('RATIO:'))
         self.assertIn('value true',value('READY:'))
+        self.assertIn('value U+0061 (97)',value('LETTER:'))  # c-debt-batch1: char scalar
         self.assertIn('value 255 (0xff)',value('LIMIT;',inside=1))      # a use shows the value too
         site=self.hover_at(client,main,text,'new Mixed',inside=1)
         self.assertEqual(site['contents']['value'],'allocates own Mixed (24 bytes)')

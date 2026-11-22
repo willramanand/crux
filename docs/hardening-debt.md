@@ -466,7 +466,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] fmt | slice-range fixture (`t[1..3]`) deferred: slice ranges do not parse yet (E0003 -> FMT0003), tight rule already covers them; add fixture when they land | src/formatter.cpp:213 tests/formatter/ | c-vendor-5
 - [ ] editors | TextMate char regex `[^'\\\r\n]` matches one UTF-16 unit: an astral source char (U+1F600 typed raw between quotes) is not scoped constant.character (escape form is); tree-sitter fine | editors/vscode/syntaxes/crux.tmLanguage.json | R2.C
 - [ ] editors | Zed `rev` still pins the pre-R2 grammar: Zed lacks char / value patterns until the next release bump (rev = merged grammar commit) | editors/zed/extension.toml:15 | R2.C
-- [ ] lsp | literal hover not on `const C: char = 'a'` systems block (shows integer value, not U+XXXX); no hover on the `char` / `StringView` type names themselves | src/lsp/features_systems.cpp | R2.C
+- [ ] lsp | ~~literal hover not on `const C: char = 'a'` systems block (shows integer value, not U+XXXX)~~ (done c-debt-batch1: `value U+0061 (97)`); ~~`char` type name~~ (builtin docs); no hover on the `StringView` type name itself | src/lsp/features_systems.cpp | R2.C
 - [ ] fmt | pattern-sign rule is token-local (`-` + number after `{ , | ..=` with no parser role); no fuzz over value patterns | src/formatter.cpp mark_pattern_signs | R2.C
 - [ ] vendor | aws_lc_bench calibration / 100 ms refusal not run on a real AWS-LC build (needs both archives, ~min); checked by py_compile only | tests/vendor/aws_lc_bench.py | VC4
 - [ ] vendor | `<archive>.rsp` try/finally has no test (needs a missing llvm-ar) | scripts/vendor_c.py build | VC4

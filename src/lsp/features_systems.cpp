@@ -156,6 +156,11 @@ std::string systems_block(const Analysis& analysis, const SymbolReference& found
                 const auto number = *value.constant;
                 if (value.type.name == "bool") { // the checked type: an alias of bool too
                     facts = std::string("value ") + (number != 0 ? "true" : "false");
+                } else if (value.type.name == "char" && number >= 0 && number <= 0x10ffff) {
+                    // c-debt-batch1: a char constant shows its scalar like a char literal.
+                    char scalar[16];
+                    std::snprintf(scalar, sizeof scalar, "U+%04X", static_cast<unsigned>(number));
+                    facts = std::string("value ") + scalar + " (" + wide_text(number) + ")";
                 } else {
                     facts = "value " + wide_text(number);
                     if (number >= 10) {
