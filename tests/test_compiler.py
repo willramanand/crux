@@ -5616,6 +5616,60 @@ fn main():i32{
                       " pub fn Opt.wrap(v: T): Self { return Opt<T>.some { v: move v }; }"
                       " pub fn Opt.get(self: &Self): i32 { return 6; }"}, exit_code=6)
 
+    def test_generic_type_impls(self):
+        # c5 slice 4 (D479): `impl I for Box` on a generic struct / enum (params implicit):
+        # direct calls, dispatch through a bounded generic fn, a bounded template param used in
+        # the impl body, an instance as the arg of a bounded template; O0 + O2.
+        text = ("module tests::gi;\n"
+                "interface Score { fn score(self: &Self): i32; }\n"
+                "struct Sq { side: i32; }\n"
+                "impl Score for Sq { fn score(self: &Sq): i32 { return self.side; } }\n"
+                "struct Box<T> { item: T; n: i32; }\n"
+                "impl Score for Box { fn score(self: &Self): i32 { return self.n + 1; } }\n"
+                "struct Deep<T: Score> { inner: T; }\n"
+                "impl Score for Deep { fn score(self: &Deep<T>): i32 { return self.inner.score() * 2; } }\n"
+                "enum Opt<T> { some { v: T }, none }\n"
+                "impl Score for Opt { fn score(self: &Opt<T>): i32 { return 10; } }\n"
+                "fn total<T: Score>(x: &T): i32 { return x.score(); }\n"
+                "fn main(): i32 { let b = Box<u8> { item: 1, n: 4 }; let o = Opt<bool>.none;"
+                " let d = Deep<Box<u8>> { inner: Box<u8> { item: 2, n: 1 } }; let s = Deep<Sq> { inner: Sq { side: 3 } };"
+                " return b.score() + total(&b) + o.score() + total(&o) + total(&d) + s.score(); }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(text, exit_code=40, mode=mode)
+        prelude = ("module tests::gibad; interface Score { fn score(self: &Self): i32; }\n"
+                   "struct Box<T> { item: T; } struct Need<T: Score> { v: T; }\n")
+        cases = {
+            "instance target": ("impl Score for Box<u8> { fn score(self: &Box<u8>): i32 { return 1; } } fn main() {}",
+                                "impls for this type form", "E0901"),
+            "bare template type": ("fn f(b: &Box): i32 { return 0; } fn main() {}", "needs type arguments", "E0102"),
+            "missing method": ("interface Two { fn a(self: &Self): i32; fn b(self: &Self): i32; }"
+                               " impl Two for Box { fn a(self: &Self): i32 { return 1; } } fn main() {}",
+                               "is missing method 'b'", "E0412"),
+            "no impl": ("fn main() { let n = Need<Box<u8>> { v: Box<u8> { item: 1 } }; }", "does not implement Score", "E0414"),
+        }
+        for label, (body, message, code) in cases.items():
+            with self.subTest(rule=label):
+                data = self.reject(prelude + body, code, *(("unsupported",) if code == "E0901" else ()))
+                self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
+        # An impl body edit rebuilds the dependent CGU (the impl method is generic, D116).
+        source = self.module_fixture({
+            "main.cx": "module app; import dep; fn total<T: dep::Score>(x: &T): i32 { return x.score(); }"
+                       " fn main(): i32 { let b = dep::Box<i32> { v: 1 }; return total(&b); }",
+            "dep.cx": "module dep; pub interface Score { fn score(self: &Self): i32; } pub struct Box<T> { pub v: T; }"
+                      " impl Score for Box { pub fn score(self: &Self): i32 { return 1; } }"})
+        dep = source.parent / "dep.cx"; executable = source.parent / "gti.exe"; timing = source.parent / "t.json"
+        def build():
+            result = self.invoke("build", source, "-o", executable, "--timings", timing, "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(timing.read_text())["counters"]
+        build()
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 1)
+        dep.write_text(dep.read_text().replace("return 1;", "return 2;"))
+        counters = build()
+        self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (2, 0))
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 2)
+
     def test_generic_type_bounds(self):
         # c5 slice 3 (D478): bounds on a generic struct's params: a method calls the bound's
         # method, a generic fn over `&Box<T>` dispatches through it, instances check their

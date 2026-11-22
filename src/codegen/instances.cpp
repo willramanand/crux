@@ -310,6 +310,44 @@ class Instantiator {
     }
     // A bound method (`x.area()` on `x: &T`, D455) on the substituted receiver: the concrete
     // type's method of that name (inherent or impl, D118: one name per receiver type).
+    // A bound method on a generic struct / enum instance: its template's method (inherent or
+    // local impl, D479) with the instance's args; nullptr for any other receiver.
+    std::shared_ptr<InstanceCall> template_method(const Expr& e, const Type& receiver) const {
+        Type type = receiver;
+        while (type.reference() || type.form == Type::Owner) {
+            type = *type.element;
+        }
+        std::string module_name, qualified;
+        const std::vector<Type>* args = nullptr;
+        if (const auto s = program.structures->find(type.name);
+            s != program.structures->end() && s->second->instance_of) {
+            module_name = s->second->instance_of->module_name;
+            qualified = s->second->instance_of->name + '.' + e.text;
+            args = &s->second->instance_args;
+        } else if (const auto en = program.enumerations->find(type.name);
+                   en != program.enumerations->end() && en->second->instance_of) {
+            module_name = en->second->instance_of->module_name;
+            qualified = en->second->instance_of->name + '.' + e.text;
+            args = &en->second->instance_args;
+        } else {
+            return nullptr;
+        }
+        for (const auto& unit : program.units) {
+            if (unit->module.name != module_name) {
+                continue;
+            }
+            for (const auto& f : unit->module.functions) {
+                if (f.name == qualified && f.owner_generics == f.generics.size() &&
+                    f.owner_generics == args->size()) {
+                    auto call = std::make_shared<InstanceCall>();
+                    call->generic = &f;
+                    call->args = *args;
+                    return call;
+                }
+            }
+        }
+        return nullptr;
+    }
     std::string concrete_method(const Expr& e, const Type& receiver) const {
         Type type = receiver;
         while (type.reference() || type.form == Type::Owner) {
@@ -436,6 +474,15 @@ class Instantiator {
             for (const auto& argument : e.instance_call->args) {
                 call->args.push_back(substitute(argument));
             }
+            c->link_name = instance_link_name(call->generic->link_name, call->args);
+            c->instance_call = call;
+            pending.emplace_back(current, Request{call, e.span, current_unit, current_depth + 1});
+            callee_units[current].insert(unit_of.at(call->generic));
+        } else if (auto call = e.link_name.starts_with("crux_bound$") && !c->args.empty()
+                                   ? template_method(e, c->args[0]->type)
+                                   : nullptr) {
+            // D479: a bound call on a generic struct / enum instance -> its template's method
+            // (generic over the template params), instantiated with the instance's args.
             c->link_name = instance_link_name(call->generic->link_name, call->args);
             c->instance_call = call;
             pending.emplace_back(current, Request{call, e.span, current_unit, current_depth + 1});

@@ -704,6 +704,19 @@ TypeAlias* find_generic_alias(Program& program, Unit& unit, const std::string& n
 // Whether `type` satisfies interface bound `interface`: a checked impl, or (for a type parameter
 // in scope) a bound of its own naming the same interface. The one place a bound is matched
 // (supertraits extend it here).
+// The nominal a conformance is recorded for: an instance's template (one impl covers every
+// instance, D479), else the type itself.
+std::string conformance_key(const Program& program, const Type& type) {
+    if (auto s = program.structures->find(type.name);
+        s != program.structures->end() && s->second->instance_of) {
+        return s->second->instance_of->type.name.str();
+    }
+    if (auto e = program.enumerations->find(type.name);
+        e != program.enumerations->end() && e->second->instance_of) {
+        return e->second->instance_of->type.name.str();
+    }
+    return type.name.str();
+}
 bool satisfies_interface(const Program& program, const Type& type, const Interface* interface) {
     if (type.form == Type::Parameter) {
         const auto* scope = program.type_parameters;
@@ -720,7 +733,8 @@ bool satisfies_interface(const Program& program, const Type& type, const Interfa
         }
         return false;
     }
-    return program.conformances.contains({interface, type.name});
+    return program.conformances.contains({interface, type.name}) ||
+           program.conformances.contains({interface, conformance_key(program, type)});
 }
 void check_instance_bounds(Program& program, const std::vector<GenericParam>& generics,
                            const std::vector<Type>& args, const std::string& name, Unit& use,
@@ -1275,6 +1289,10 @@ class TypeParameters {
         if (!f.generics.empty()) {
             program.type_parameters = &f.generics;
         }
+    }
+    TypeParameters(Program& owner, const std::vector<GenericParam>& generics)
+        : program(owner), outer(owner.type_parameters) {
+        program.type_parameters = &generics;
     }
     TypeParameters(const TypeParameters&) = delete;
     TypeParameters& operator=(const TypeParameters&) = delete;
@@ -3017,7 +3035,8 @@ class Checker {
                 continue;
             }
             for (auto& f : target->module.functions) {
-                if (f.implementation || f.name != qualified_name) {
+                // An instance also takes its template's impl methods (local only, D479).
+                if ((f.implementation && !e->second->instance_of) || f.name != qualified_name) {
                     continue;
                 }
                 if (e->second->module_name != module.name && !e->second->public_symbol) {
@@ -5821,32 +5840,34 @@ class Phases {
     }
     // R4c c5 slice 3 (D476): `fn Pair.m(..)` on a generic struct takes the template's params
     // (bounds included) as its leading generics; `Self` in its signature is `Pair<A, B>`.
-    static void replace_self(Type& t, const Type& with) {
-        if (t.form == Type::Named && t.name == "Self" && !t.args) {
+    // `alias`: an impl method's `Self` as the parser spelled it (the written target, D479).
+    static void replace_self(Type& t, const Type& with, const std::string& alias = {}) {
+        if (t.form == Type::Named && (t.name == "Self" || (!alias.empty() && t.name == alias)) &&
+            !t.args) {
             t = with;
             return;
         }
         if (t.element) {
             Type element = *t.element;
-            replace_self(element, with);
+            replace_self(element, with, alias);
             t.element = std::make_shared<const Type>(std::move(element));
         }
         if (t.error) {
             Type error = *t.error;
-            replace_self(error, with);
+            replace_self(error, with, alias);
             t.error = std::make_shared<const Type>(std::move(error));
         }
         if (t.args) {
             auto args = *t.args;
             for (auto& a : args) {
-                replace_self(a.type, with);
+                replace_self(a.type, with, alias);
             }
             t.args = std::make_shared<const std::vector<TypeArgument>>(std::move(args));
         }
     }
     static void adopt_owner_generics(Module& module, Function& f) {
-        const auto dot = f.name.find('.');
-        if (f.implementation || dot == std::string::npos || !f.destructor_target.empty()) {
+        const auto dot = f.implementation ? f.name.rfind('.') : f.name.find('.');
+        if (dot == std::string::npos || !f.destructor_target.empty()) {
             return;
         }
         const auto owner = f.name.substr(0, dot);
@@ -5886,10 +5907,11 @@ class Phases {
         f.generics = std::move(generics);
         Type with{owner};
         with.args = std::move(self);
+        const std::string alias = f.implementation ? owner : std::string{};
         for (auto& parameter : f.parameters) {
-            replace_self(parameter.type, with);
+            replace_self(parameter.type, with, alias);
         }
-        replace_self(f.result, with);
+        replace_self(f.result, with, alias);
     }
     // R4c c5 (D471): a generic struct / enum's type parameters become Type::Parameter leaves
     // for its own field check; bounds and const parameters stay E0901 (slice 2 / c6).
@@ -6179,6 +6201,11 @@ class Phases {
                     }
                     declare(f.name, f.span, f.placeholder);
                     refuse_generics(source, f.generics);
+                    // D479: a method of `impl I for Box` takes Box's params like `fn Box.m`.
+                    adopt_owner_generics(unit->module, f);
+                    if (f.owner_generics) {
+                        declare_generics(source, f);
+                    }
                 });
             }
             for (auto& f : unit->module.functions) {
@@ -6298,10 +6325,8 @@ class Phases {
             }
             // Impl targets first: their methods' signatures need the implementing type.
             for (auto& impl : unit->module.implementations) {
-                each(*unit->source, impl, [&] {
-                    impl.resolved_target =
-                        resolve_type(program, *unit, impl.target, impl.target_span);
-                });
+                each(*unit->source, impl,
+                     [&] { impl.resolved_target = implementation_target(*unit, impl); });
             }
             for (auto& f : unit->module.functions) {
                 each(*unit->source, f, [&] {
@@ -6675,6 +6700,42 @@ class Phases {
     // An impl method on an enum or a primitive (D570): no method table, find_method scans impl
     // functions. One method name per type in a module. A struct target -> nullopt; an
     // unsupported target poisons quietly (check_implementations names the impl).
+    // c5 slice 4 (D479): `impl I for Box` on a local generic struct / enum targets the
+    // template; its params are implicit (as for `fn Box.m`, D476), so the resolved target is
+    // the parametric shape `Box<T>`. Args on the target (one instance) are E0102; a generic
+    // type from another module is E0901 for now.
+    Type implementation_target(Unit& unit, const Implementation& impl) {
+        Module* owner = nullptr;
+        auto [structure, enumeration] =
+            impl.target.form == Type::Named
+                ? find_template(program, unit, impl.target.name.str(), &owner)
+                : std::pair<Structure*, Enumeration*>{};
+        if (!structure && !enumeration) {
+            return resolve_type(program, unit, impl.target, impl.target_span);
+        }
+        if (owner != &unit.module) {
+            unit.source->fail("E0901",
+                              "impls for a generic type of another module are not implemented",
+                              impl.target_span);
+        }
+        if (impl.target.args) {
+            unit.source->fail("E0102",
+                              "an impl for a generic type names the template bare (impl I for " +
+                                  impl.target.name.str() +
+                                  "); its type parameters are implicit, one impl for every "
+                                  "instance",
+                              impl.target_span);
+        }
+        const auto& generics = structure ? structure->generics : enumeration->generics;
+        Type shape{impl.target.name};
+        auto args = std::make_shared<std::vector<TypeArgument>>();
+        for (const auto& p : generics) {
+            args->push_back(TypeArgument{Type{p.name}, nullptr, p.span});
+        }
+        shape.args = std::move(args);
+        const TypeParameters scope(program, generics);
+        return resolve_type(program, unit, shape, impl.target_span);
+    }
     std::optional<Type> implementation_other(Unit& unit, Function& f, const std::string& method) {
         auto& impl = unit.module.implementations[*f.implementation];
         if (impl.poisoned || !impl.resolved_target) {
@@ -6717,7 +6778,7 @@ class Phases {
         }
         auto& structure = *found->second;
         if (structure.module_name == unit.module.name) {
-            if (unit.module.name + '.' + owner != found->first) {
+            if (unit.module.name + '.' + owner != conformance_key(program, structure.type)) {
                 throw Poisoned{};
             }
             return found;
@@ -6883,7 +6944,8 @@ class Phases {
                                 "by its module path",
                                 impl.target_span);
                 }
-                if (!foreign && module.name + '.' + impl.target.name != target.name) {
+                const auto key = conformance_key(program, target); // D479: template's name
+                if (!foreign && module.name + '.' + impl.target.name != key) {
                     source.fail("E0111",
                                 std::string(impl.target.name.find('.') != std::string::npos
                                                 ? "conformance through a qualified path"
@@ -6905,7 +6967,7 @@ class Phases {
                 // interface, so this key is (interface, type) only; the `declared` lists above
                 // compare the interface's arguments structurally (E0418), so `Into<A>` and
                 // `Into<B>` for one type are two impls sharing this one conformance entry.
-                program.conformances.emplace(interface, target.name);
+                program.conformances.emplace(interface, key);
                 Conformance c{owner, &target, {}, interface, std::move(arguments)};
                 for (auto& a : impl.types) {
                     bool required = false;
