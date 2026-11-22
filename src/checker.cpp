@@ -8417,9 +8417,7 @@ class Phases {
         return (t.element && mentions_self(interface, *t.element)) ||
                (t.error && mentions_self(interface, *t.error));
     }
-    // Implicit move reaches MSVC's allocating std::map move; only bad_alloc can escape (as in
-    // Program, crux.hpp).
-    // NOLINTNEXTLINE(bugprone-exception-escape)
+    // NOLINTNEXTLINE(bugprone-exception-escape): std::map move allocates on MSVC (bad_alloc only)
     struct Conformance {
         Unit* owner;
         const Type* self;

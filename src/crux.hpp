@@ -1296,10 +1296,8 @@ struct DeferredStorageCheck {
     Unit* unit;
 };
 struct ResolutionIndex;
-// The implicit move reaches MSVC's std::set / std::map move, which allocates a sentinel node
-// (conformances, root_conformances, associated_types, ...); only bad_alloc can escape (as in
-// Partition, codegen/cgu.hpp).
-// NOLINTNEXTLINE(bugprone-exception-escape)
+// Implicit move: conformances, root_conformances, associated_types, ... (as Partition, cgu.hpp).
+// NOLINTNEXTLINE(bugprone-exception-escape): std::set / std::map move allocates on MSVC
 struct Program {
     const TargetDescription* target = &host_target();
     std::vector<std::unique_ptr<Unit>> units;
