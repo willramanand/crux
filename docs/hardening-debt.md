@@ -591,7 +591,11 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] unsafe | H2.1a review (should): parser.cpp cast type in_cast_type restored only on normal return -> after a failed `as` type every later `T*` parses as cast (`fn f(x:u64){let y=x as ;} fn g(p:u8*){}` -> spurious `expected ')', found '*'`) -> RAII guard / reset at resync; test one diagnostic | src/parser.cpp cast | (done r4c-c2e)
 - [x] unsafe | H2.1a review nit: D591 says `x as (u8*)` reaches checker refusal, but in_cast_type stays set inside parens -> parser error "expected ')', found '*'" -> clear flag in parenthesized type or fix D591 text | src/parser.cpp, docs/architecture/raw-memory.md | (done r4c-c2e: flag cleared in parens)
 - [ ] unsafe | H2.1a: `T*?` lowered as generic optional `{i1, ptr}`, not the null repr (D592) -> before R6a M3 | src/lowering/types.cpp ir_type | lane B
-- [ ] unsafe | H2.1a: pointer compare checked by IR only (no pointer values before `&raw`) -> O0 + O2 run test | tests/test_compiler.py test_raw_pointer_types | H2.1b
-- [ ] unsafe | H2.1a: `T*` -> `const T*` implicit widening not in coerce yet | src/checker.cpp coerce | H2.1b
+- [x] unsafe | H2.1a: pointer compare checked by IR only (no pointer values before `&raw`) -> O0 + O2 run test | tests/test_compiler.py test_raw_pointer_types | H2.1b (done h2-1b-raw: test_raw_pointer_address)
+- [x] unsafe | H2.1a: `T*` -> `const T*` implicit widening not in coerce yet | src/checker.cpp coerce | H2.1b (done h2-1b-raw, D596)
+- [ ] unsafe | H2.1b: `T*?` -> `(const T*)?` not implicit (D596) | src/checker.cpp coerce | with D592 optional rework
+- [ ] unsafe | H2.1b: `Parameter::raw_address` set on the checked generic Function; generic instance lowering (copies?) + `&raw` of a generic param untested for the A23 captures drop | src/checker.cpp RawAddress, src/lowering/abi.cpp begin_function | HX
+- [ ] unsafe | H2.1b: no LSP / hover / semantic-token / grammar coverage for `&raw [mut]` (contextual `raw`, D595) | editors/, src/lsp* | lane C H2.5
+- [ ] unsafe | H2.1b: `&raw` of a `Temporary` / match / optional-payload place and of globals (`link_name` roots) untested; `&raw (x)` parenthesized operand = call `raw(x)` per D595 | tests/test_compiler.py test_raw_pointer_address | HX
 - [ ] unsafe | H2.1a: E0830 pointer-operator note lives in the message (Diagnostic has no notes) | src/checker.cpp pointer_operator | HX
 - [ ] unsafe | H2.1a: grammars / LSP tokens / fmt-cx roles for `T*`, `const T*` not checked | editors/, tools/fmt-cx | lane C H2.5

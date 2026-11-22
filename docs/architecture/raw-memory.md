@@ -280,6 +280,13 @@ defined neighbour.
      `x as (u8*)` parses and reports E0102 "'as' requires numeric types". `let q:i32*=p;` splits `*=`.
 592. D592 H2.1a lowers `T*?` as the generic optional `{i1, ptr}`; the null repr (spec 14: `T*?` = one `ptr` at the
      C boundary) lands before `extern C` (R6a M3) with the optional rework (debt row).
+595. D595 [L] `raw` is contextual right after `&`: `&raw` / `&raw mut` start a raw address when an operand follows
+     (`mut`, a word other than `as`, a literal, or `*`), so `&raw *r` is the spec form. `&raw`, `&raw.f`,
+     `&raw(x)`, `&raw as T` stay borrows of a name `raw` (a parenthesized operand needs a name first:
+     `&raw (x)` is the call `raw(x)` borrowed). Spec rule 2 has no grammar line; this is the minimal one.
+596. D596 `T*` -> `const T*` widens one level only (like C++ / Rust `*mut T` -> `*const T`); `T**` does not
+     become `const T**` (it would let a `const T*` be stored through the outer pointer), and `T*?` ->
+     `(const T*)?` is not implicit yet (debt row; the optional rework, D592).
 
 ## Implementation notes
 ### H2.1a (branch `h2-1a-ptr`, D588-D592)
@@ -295,3 +302,21 @@ defined neighbour.
 - Tests: `test_raw_pointer_types` (conformance; O0 + O2 run, IR icmp, 11 spelling round trips, E0830 x5, E0003
   x2; fails on old parser with E0901), formatter `test_raw_pointer_types`. Pointer values exist only as `null`
   optionals until `&raw` (H2.1b), so run-level compare + `T*` -> `const T*` widening move there (debt).
+
+### H2.1b (branch `h2-1b-raw`, D595-D596)
+- `Expr::RawAddress` (text `&raw` / `&raw mut`, args = {place}); parser `raw_address_follows` (D595), `&` marked
+  `Prefix` so the formatter prints `&raw mut x`.
+- Checker: operand checked plainly; `!is_place` -> E0836, `&raw mut` of an immutable place -> E0104; type
+  `compose(ConstPointer | Pointer, place.type)`. The root through `Member` / `Index` (stopping at a reference base)
+  that names a parameter sets `Parameter::raw_address`. `coerce`: `T*` -> `const T*` retype (D596).
+- Borrow engine (`borrowing.cpp` expression): `places(operand)` only, which raises E0201 / E0203 / E0206 for moved
+  roots and fields; no `access` (no loan conflict query) and no loan, result `Value{}` (no references). Alias-class
+  pass keeps its default (unifies the operand: over-approximate, sound).
+- Lowering: `address(place).value` (no load). `abi.cpp begin_function`: immutable Indirect param without cleanup =
+  `noalias readonly` when `raw_address`, else `noalias readonly captures(none)` (catalogue A23).
+- A18 (`&raw x`, `move x`, deref old pointer) = UB by contract; nothing to check until `*p` (H2.1c). `Uninit`
+  contents exception (D579) waits for `Uninit` (H2.3).
+- Tests: conformance `test_raw_pointer_address` (O0 + O2 run: under live `&mut`, widening, `&raw *r`, array element
+  compare `<` / `==` / `<=`, `&raw` as a borrowed name; IR: `keep` param no `captures(none)` + `readonly`, `plain`
+  keeps both, shown failing with the abi hunk disabled; E0836 x2, E0104 x2, E0102 x2, E0201 x2, E0206), formatter
+  `test_raw_pointer_types` `&raw` spacing, manual ch. 4 run + E0836 fences, ch. 13 row.
