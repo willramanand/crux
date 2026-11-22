@@ -1,7 +1,5 @@
 #include "lowering/sink.hpp"
 
-#include <algorithm>
-#include <cctype>
 #include <stdexcept>
 
 namespace crux::lowering {
@@ -19,31 +17,9 @@ std::string result_text(const Callee& callee) {
                ? callee.result.text()
                : attributes_text(callee.result_attributes) + ' ' + callee.result.text();
 }
-// `@name`, or `@"name"` when the name holds a character an unquoted LLVM identifier cannot
-// (a drop helper names its type: `crux_drop$Owner<main.Node>`); `"`, `\` and control bytes are
-// escaped as `\XX`, as LLVM prints them.
+// `@name`, or `@"name"` when the name needs quoting (llvm_name).
 std::string function_name(const std::string& name) {
-    const auto plain = [](unsigned char c) {
-        return std::isalnum(c) != 0 || c == '-' || c == '$' || c == '.' || c == '_';
-    };
-    if (!name.empty() && std::isdigit(static_cast<unsigned char>(name[0])) == 0 &&
-        std::all_of(name.begin(), name.end(),
-                    [&](char c) { return plain(static_cast<unsigned char>(c)); })) {
-        return '@' + name;
-    }
-    static constexpr char digits[] = "0123456789ABCDEF";
-    std::string out = "@\"";
-    for (const char c : name) {
-        const auto byte = static_cast<unsigned char>(c);
-        if (byte < 0x20 || byte >= 0x7F || c == '"' || c == '\\') {
-            out += '\\';
-            out += digits[byte >> 4];
-            out += digits[byte & 15];
-        } else {
-            out += c;
-        }
-    }
-    return out + '"';
+    return llvm_name('@', name);
 }
 } // namespace
 

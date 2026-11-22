@@ -168,12 +168,20 @@ std::string Backend::drop_name(const Type& type) {
 // declares it. A field's own named type is defined (recursively) while the body is built; a
 // struct reaches itself only through a pointer, which never names the pointee.
 void Backend::define_named(IrType named) {
+    // `%crux_user_Res`, or `%"crux_user_Opt<i32>"` (llvm_name quotes a generic instance; a Crux
+    // type name holds no `"` / `\` / control byte, so nothing inside is escaped).
     static constexpr std::string_view prefix = "%crux_user_";
+    static constexpr std::string_view quoted = "%\"crux_user_";
     const auto& spelling = named.text();
-    if (!spelling.starts_with(prefix)) {
+    std::string name;
+    if (spelling.starts_with(prefix)) {
+        name = spelling.substr(prefix.size());
+    } else if (spelling.starts_with(quoted) && spelling.size() > quoted.size() &&
+               spelling.back() == '"') {
+        name = spelling.substr(quoted.size(), spelling.size() - quoted.size() - 1);
+    } else {
         throw std::logic_error("internal error: IR type mismatch: unknown named type " + spelling);
     }
-    const auto name = spelling.substr(prefix.size());
     auto body = named_body(types, program, name,
                            [&](const Type& field) -> std::optional<IrType> { return ir(field); });
     if (!body) {

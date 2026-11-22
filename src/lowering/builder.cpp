@@ -3,6 +3,7 @@
 #include "lowering/sink.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
@@ -252,8 +253,32 @@ IrType IrTypes::array(uint64_t length, IrType element) {
     }
     return intern({IrTypeNode::Array, 0, length, element, {}, false, false, std::move(spelling)});
 }
+std::string llvm_name(char sigil, const std::string& name) {
+    const auto plain = [](unsigned char c) {
+        return std::isalnum(c) != 0 || c == '-' || c == '$' || c == '.' || c == '_';
+    };
+    if (!name.empty() && std::isdigit(static_cast<unsigned char>(name[0])) == 0 &&
+        std::all_of(name.begin(), name.end(),
+                    [&](char c) { return plain(static_cast<unsigned char>(c)); })) {
+        return sigil + name;
+    }
+    static constexpr char digits[] = "0123456789ABCDEF";
+    std::string out{sigil, '"'};
+    for (const char c : name) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte < 0x20 || byte >= 0x7F || c == '"' || c == '\\') {
+            out += '\\';
+            out += digits[byte >> 4];
+            out += digits[byte & 15];
+        } else {
+            out += c;
+        }
+    }
+    return out + '"';
+}
 IrType IrTypes::named(const std::string& name) {
-    auto spelling = "%" + name;
+    // A generic instance (`crux_user_Opt<i32>`) needs the quoted spelling in text IR.
+    auto spelling = llvm_name('%', name);
     auto found = nodes.find(spelling);
     if (found != nodes.end()) {
         return IrType(found->second.get());

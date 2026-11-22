@@ -5492,12 +5492,13 @@ fn main():i32{
         slots = [path.parent for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
                  if json.loads(path.read_text())["output"] == str(executable)]
         text_ir = "".join(p.read_text() for slot in slots for p in (slot / "ir").glob("*.ll"))
-        self.assertIn("%crux_user_tests.gtypes.Pair<u8, u64> = type {i8, i64}\n", text_ir)
-        self.assertIn("%crux_user_tests.gtypes.Pair<tests.gtypes.Opt<u8>, u32> = type "
-                      "{%crux_user_tests.gtypes.Opt<u8>, i32}\n", text_ir)
-        self.assertIn("%crux_user_tests.gtypes.Opt<u8> = type { i32, {i8}, {} }\n", text_ir)
+        # H2.6b: an instance name holds `<`, `>`, `,` and a space, so text IR quotes it.
+        self.assertIn('%"crux_user_tests.gtypes.Pair<u8, u64>" = type {i8, i64}\n', text_ir)
+        self.assertIn('%"crux_user_tests.gtypes.Pair<tests.gtypes.Opt<u8>, u32>" = type '
+                      '{%"crux_user_tests.gtypes.Opt<u8>", i32}\n', text_ir)
+        self.assertIn('%"crux_user_tests.gtypes.Opt<u8>" = type { i32, {i8}, {} }\n', text_ir)
         # An instance's fn clone uses the instance made for its substituted args.
-        self.assertIn("getelementptr %crux_user_tests.gtypes.Pair<i32, u8>, ptr %v0, i32 0, i32 1", text_ir)
+        self.assertIn('getelementptr %"crux_user_tests.gtypes.Pair<i32, u8>", ptr %v0, i32 0, i32 1', text_ir)
 
     def test_generic_types_cleanup(self):
         # c5 (D471): instances get copy / cleanup traits per arguments: `Pair<own Item, own Item>`
@@ -8396,6 +8397,26 @@ fn main():i32{
         result=build(False)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertEqual(subprocess.run([str(output)]).returncode,42)
+
+    def test_sink_check_quotes_generic_named_types(self):
+        """H2.6b: a generic instance names its IR struct `crux_user_Holder<Pair<u8, i32>>`; the text
+        sink must print it quoted (`%"..."`) or the sink check's parse fails (E9000). Nested args,
+        a space after the comma and a generic enum with a destructor; debug + release."""
+        body=("module sinkgen; struct Pair<A, B> { a: A; b: B; } struct Holder<T> { inner: T; }\n"
+              "enum Opt<T> { some { v: T }, none } drop fn Opt(self: &mut Self) {}\n"
+              "fn main(): i32 { let h = Holder<Pair<u8, i32>> { inner: Pair<u8, i32> { a: 2, b: 40 } };"
+              " let o = Opt<i32>.some { v: 0 }; let n = Opt<Holder<u8>>.none;"
+              " return (h.inner.a as i32) + h.inner.b; }\n")
+        source=self.fixture(body,"sinkgen")
+        output=source.parent/("sinkgen.exe" if os.name=="nt" else "sinkgen")
+        env=dict(os.environ)
+        env["CRUX_INTERNAL_SINK_CHECK"]="1"
+        for mode in ([],["--release"]):
+            with self.subTest(mode=mode):
+                completed=subprocess.run([str(COMPILER),"build",str(source),"-o",str(output),"--format","json",*mode],
+                                         cwd=WORK,env=env,capture_output=True,text=True,timeout=120)
+                self.assertEqual(completed.returncode,0,completed.stdout+completed.stderr)
+                self.assertEqual(subprocess.run([str(output)]).returncode,42)
 
     def test_cache_links_are_refused(self):
         """A checkout may ship `.crux` (or anything below it) as a link: cruxc must refuse it with

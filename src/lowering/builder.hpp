@@ -265,6 +265,12 @@ std::string init_text(const IrTypes& types, IrType type, const Init& init);
 // The same spelling without the check, for an initializer check_init already accepted.
 std::string init_spelling(const Init& init);
 
+// `<sigil>name`, or `<sigil>"name"` when the name holds a character an unquoted LLVM identifier
+// cannot (a drop helper or a generic instance names its type: `crux_drop$Owner<main.Node>`,
+// `%"crux_user_Holder<Pair<u8, i32>>"`); `"`, `\` and control bytes are escaped as `\XX`, as LLVM
+// prints them. Both sinks share it: the text sink prints it, the API sink strips it (unsigiled).
+std::string llvm_name(char sigil, const std::string& name);
+
 // The types of a signature as `a, b` (an intrinsic's declaration, a struct body).
 std::string join(const std::vector<IrType>& types);
 
