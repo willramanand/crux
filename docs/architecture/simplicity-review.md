@@ -373,8 +373,8 @@ Doc-only phase SR (lane C). The restrictions become text in the owning design do
 
 ## 12. Calls
 
-- D-C200 [L] cut L6 -> options struct. Default until the user rules: keep L6 + D-C208 / D-C209.
-- D-C201 [L] GE.2 written views only. Default: inference as agreed + restrictions (a)-(c).
+- D-C200 [L] cut L6 -> options struct. **User 2026-11-22: cut** (options struct + field defaults + contextual initializer).
+- D-C201 [L] GE.2 written views only. **User 2026-11-22: rejected**; keep same-module inference + restrictions (a)-(c) (E0202 note names callee field, hover shows inferred view, generic / `&I` calls whole-value).
 - D-C202 drop tuple element names. Default: drop.
 - D-C203 drop index-for; `enumerate` fast path. Default: drop.
 - D-C204 drop assignment destructuring; std `swap`. Default: drop.
@@ -382,7 +382,7 @@ Doc-only phase SR (lane C). The restrictions become text in the owning design do
 - D-C206 `let _` banned; `_` / `..` never drop must-use or linear. Default: adopt.
 - D-C207 tuples with borrows = inferred ref. Default: adopt.
 - D-C208 `params` pass-through / defaults / named rules. Default: adopt.
-- D-C209 interface defaults and names from the requirement only. Default: adopt (moot if D-C200 is accepted).
+- D-C209 interface defaults and names from the requirement only. Moot: D-C200 accepted.
 - D-C210 generic `wraps` checked at declaration. Default: adopt.
 - D-C211 wrapping on any Result at return / `=>` / try. Default: adopt.
 - D-C212 errdefer args copyable only. Default: adopt.
@@ -390,7 +390,7 @@ Doc-only phase SR (lane C). The restrictions become text in the owning design do
 - D-C214 `MainThread` closure API + re-entry trap. Default: adopt; safety review.
 - D-C215 `Cell` take / replace / swap. Default: adopt.
 - D-C216 `<linear T>` prefix. Default: adopt (amends D121).
-- D-C217 `@build::embed`. Default: adopt. Part 2 [L] `@codegen::inline`; default: keep the keywords and reword §13.
+- D-C217 `@build::embed`. Default: adopt. Part 2 [L] `@codegen::inline`: **user 2026-11-22: keep keywords**, reword §13 :825 to list keyword exceptions.
 - D-C218 drop library wrapping ops. Default: adopt.
 - D-C219 keep C-for + lint. Default: adopt.
 - D-C220 half-open range patterns. Default: allow.
