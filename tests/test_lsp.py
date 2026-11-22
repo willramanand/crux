@@ -5752,6 +5752,26 @@ class LspTests(unittest.TestCase):
         self.assertIn('Unsafe',value('assume_init()'))
         self.assertEqual(client.stop(),0)
 
+    def test_memory_names_complete(self):
+        # c-debt-batch11 (h2-3b-plain / h2-3c-uninit editor rows): `memory::` completes the
+        # std::memory items (`Uninit`) and `Uninit<u32>.` its `new` constructor.
+        text=('module main;\nimport std::memory;\n\n'
+              'fn main(): i32 {\n    let q = memory::Un;\n'
+              '    var u = memory::Uninit<u32>.new();\n    u.write(1);\n    return 0;\n}\n')
+        main=self.write('mem.cx',text)
+        client=self.client()
+        client.open(main,text)
+        client.diagnostics(main)
+        def labels(needle,inside):
+            offset=text.index(needle)+inside
+            got=client.result('textDocument/completion',{'textDocument':{'uri':uri(main)},
+                                                          'position':position(text,offset,False)})
+            return {i['label'] for i in got['items']}
+        names=labels('memory::Un;',len('memory::'))
+        self.assertTrue({'Uninit','zeroed','bitcast'}<=names,sorted(names))
+        self.assertIn('new',labels('Uninit<u32>.new',len('Uninit<u32>.')))
+        self.assertEqual(client.stop(),0)
+
     def test_full_memory_path_and_plain_bound_slot(self):
         # c-raw-mem-ed review nits: `std::memory::bitcast` hovers the byte-op doc like
         # `memory::bitcast` (old: none); `Plain` hovers the builtin rule only in a generic bound
