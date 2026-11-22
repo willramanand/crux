@@ -187,7 +187,7 @@
           "comment": "`impl I for T {` / `impl I<u32> for T {`: head up to the body brace; `for` here is not the loop keyword.",
           "begin": "\\b(impl)\\b",
           "beginCaptures": { "1": { "name": "storage.type.impl.crux" } },
-          "end": "(?=\\{)|(?=;)|(?=\\b(?:fn|struct|enum|interface|union)\\b)",
+          "end": "(?=\\{)|(?=;)|(?=\\b(?:fn|struct|enum|interface|union|impl|type|const|let|import|pub|module)\\b)",
           "patterns": [
             { "include": "#comments" },
             { "name": "keyword.other.for.crux", "match": "\\bfor\\b" },

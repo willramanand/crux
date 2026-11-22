@@ -187,10 +187,9 @@ fn main(): i32 {
 ```
 
 **`E0414`, undeclared conformance.** A generic bound `T: Shape` is met only by a type with an `impl Shape for`;
-structure alone never counts. Add the `impl`. Not yet reported: the bound check lands with generic calls
-(ROADMAP R4c c3), so the block below is not compiled.
+structure alone never counts. Add the `impl`. Today `E0102`.
 
-```crux ignore
+```crux expect-error=E0102
 module diagnostics::undeclared;
 
 interface Shape {
@@ -213,7 +212,8 @@ fn main(): i32 {
 
 **`E0415`, coherence.** An `impl` lives in the module that defines the interface or the module that defines the
 type, never a third one (a primitive has no module, so only the interface's module implements for it). Move the
-`impl` into one of the two. Today `E0111`.
+`impl` into one of the two. Today `E0111`. The `impl` method below is written `pub` (see `E0417`), so only the
+coherence rule fires.
 
 ```crux file=shapes/geometry.cx
 module shapes::geometry;
@@ -388,7 +388,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0411` | interface: legacy conformance list (`struct T: I`); use `impl I for T` (prints `E0901` today) | 13 |
 | `E0412` | interface: `impl` misses a required method or associated type (prints `E0102` today) | 13 |
 | `E0413` | interface: `impl` method or type does not match the requirement, or is not a requirement (prints `E0102` today) | 13 |
-| `E0414` | interface: bound met by a type with no `impl` (not reported yet; R4c c3) | 13 |
+| `E0414` | interface: bound met by a type with no `impl` (prints `E0102` today) | 13 |
 | `E0415` | interface: `impl` outside the interface's and the type's modules (prints `E0111` today) | 13 |
 | `E0416` | interface: `impl` method name already taken on the type (prints `E0101` today) | 13 |
 | `E0417` | interface: `impl` method of a `pub` interface on a `pub` type is not `pub` (prints `E0111` today) | 13 |
