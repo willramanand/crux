@@ -1015,6 +1015,30 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [ ] Rhift need H9-4: per-interface Share / Transfer in COM mode output (`unsafe impl` with SDK citation) (rhift-design.md §7) — native-interop.md D-C75, H9.3c
 - Rhift G1 gate needs (P, already planned): H9-1 (rhift-design.md §7)
 
+## GE Game-dev ergonomics (user 2026-11-22: "are we falling into Rust's borrow-checker trap?"; before HX2 / G1)
+
+Goal: measure borrow-rule friction on real game patterns before Rhift G1, fix gaps in std / language, not by
+convention. Design doc first: `docs/architecture/game-ergonomics.md` (problem, pattern list, scoring, file map).
+Lane: design + corpus = lane C; std split ops = lane B (R5 core) or lane A (after R5 collections); [L] calls ->
+user review.
+
+- [ ] GE.0 [O] Design doc + pattern corpus `tests/ergonomics/` (each pattern in Crux + Rust + C twins): ECS system
+      (pos += vel over two stores), pairwise collision in one array (`a[i]` / `a[j]` both mut), scene graph via
+      `Store<T>` + `Handle<T>`, event queue pushed by several systems, input -> camera -> render frame, particle
+      pool (Uninit slots), asset cache (lookup-or-load), callback / system registry, double-buffered state.
+      Score per pattern: compiles as natural code? workarounds (count + kind), `unsafe` needed?, lines vs Rust / C.
+      Check: corpus builds where expected; friction table in doc; each friction -> row below or `docs/friction-log.md`
+- [ ] GE.1 [O] Split-borrow std ops (spec §6 :327 'checked library operation explicitly splits'): `swap(i, j)`,
+      `get_two_mut(i, j)` (fails / panics on i == j per call), `split_at_mut`, chunk / pair iteration, `Store<T>`
+      pair / disjoint-handle mutable access. Check: corpus patterns 2 / 1 natural; aliasing negative tests (i == j);
+      O0 + O2; sanitizer run
+- [ ] GE.2 [L] Decide single-threaded shared mutation (spec §17 :1925 'shared interior mutability' gate): `Cell<T>`
+      (copy in / out) and / or checked `RefCell`-like borrow flag, or handles-only; interaction with threads (not
+      Share) and H4. Design note -> user review before build. Check: event-queue + cache patterns scored before/after
+- [ ] GE.3 [O] `ref struct` multi-scope pain (spec :365 one loan scope): measure in corpus; if friction, design note
+      (ties to R4-14 multi-source `from a, b`). Check: system-with-3-borrows pattern scored
+- [ ] GE.4 [O] Re-score corpus after GE.1-GE.3; summary table to user; remaining friction -> G1 risk list
+
 ## HX Hardening passes (user 2026-11-20: one before each milestone prototype)
 - HX1: after R6a (+ lane B / C work merged so far), before S1 `crux fmt`. HX2: after H9 Win/Linux part, before G1 Rhift (light, see Order). HX3: after G2.
 - [ ] HX1 / [ ] HX2: work `docs/hardening-debt.md` top to bottom: skipped gates (full G3 / G4 / G10 / fuzz on tip), review
