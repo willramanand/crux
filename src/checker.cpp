@@ -4540,7 +4540,20 @@ class Phases {
                 enter(source, interface, [&] {
                     declare(interface.name, interface.span, interface.placeholder);
                     interface.module_name = unit->module.name;
-                    refuse_generics(source, interface.generics);
+                    // c2 slice 4 (D571): unbounded type parameters, substituted per impl.
+                    std::set<std::string> parameters;
+                    for (const auto& g : interface.generics) {
+                        if (g.const_type || !g.bounds.empty()) {
+                            source.fail("E0901",
+                                        "const parameters and bounds on interface parameters "
+                                        "are not checked yet",
+                                        g.span);
+                        }
+                        if (g.name == "Self" || !parameters.insert(g.name).second) {
+                            source.fail("E0101", "duplicate type parameter '" + g.name + "'",
+                                        g.span);
+                        }
+                    }
                     std::set<std::string> members;
                     for (const auto& r : interface.requirements) {
                         refuse_generics(source, r.generics);
@@ -4889,16 +4902,30 @@ class Phases {
     // R4c c2 (spec 11 Interface conformance), after the unit's signatures resolved. Slice 1:
     // the impl lives in the target struct's module (an impl of a local interface for a foreign
     // type is E0901 until slice 2; one in a third module is E0705).
-    static bool mentions_self(const Type& t) {
-        if (t.form == Type::Named) {
-            return t.name == "Self" || t.name.starts_with("Self.");
+    // Whether `t` names Self, `Self.Name` or one of the interface's type parameters (D571).
+    static bool interface_parameter(const Interface& interface, const Type& t) {
+        for (const auto& g : interface.generics) {
+            if (t.form == Type::Named && t.name == g.name) {
+                return true;
+            }
         }
-        return (t.element && mentions_self(*t.element)) || (t.error && mentions_self(*t.error));
+        return false;
+    }
+    static bool mentions_self(const Interface& interface, const Type& t) {
+        if (t.form == Type::Named) {
+            return t.name == "Self" || t.name.starts_with("Self.") ||
+                   interface_parameter(interface, t);
+        }
+        return (t.element && mentions_self(interface, *t.element)) ||
+               (t.error && mentions_self(interface, *t.error));
     }
     struct Conformance {
         Unit* owner;
         const Type* self;
         std::map<std::string, Type> types;
+        const Interface* interface;
+        // The impl's resolved type argument per interface parameter.
+        std::map<std::string, Type> arguments = {};
     };
     // Non-Self requirement parts resolved once by requirement_type, keyed by the written part
     // (parser-owned, stable), so conformance compares without resolving (or reporting) again.
@@ -4906,12 +4933,12 @@ class Phases {
     // A requirement's written type: every non-Self part resolves, `Self.Name` names one of the
     // interface's associated types.
     void requirement_type(Unit& unit, const Interface& interface, const Type& t, Span span) {
-        if (!mentions_self(t)) {
+        if (!mentions_self(interface, t)) {
             requirement_parts.insert_or_assign(&t, resolve_type(program, unit, t, span));
             return;
         }
         if (t.form == Type::Named) {
-            if (t.name == "Self") {
+            if (t.name == "Self" || interface_parameter(interface, t)) {
                 return;
             }
             const auto name = std::string(t.name).substr(5);
@@ -4935,7 +4962,7 @@ class Phases {
     // Whether requirement type `want` (unresolved, in the interface's unit) is `got` (resolved
     // impl type) once Self / Self.Name are the impl's.
     bool requirement_matches(const Type& want, const Type& got, Conformance& c, Span span) {
-        if (!mentions_self(want)) {
+        if (!mentions_self(*c.interface, want)) {
             // Unvisited only in an editor root recheck (the interface's unit is not root).
             auto found = requirement_parts.find(&want);
             return (found != requirement_parts.end()
@@ -4945,6 +4972,9 @@ class Phases {
         if (want.form == Type::Named) {
             if (want.name == "Self") {
                 return got == *c.self;
+            }
+            if (auto argument = c.arguments.find(want.name.str()); argument != c.arguments.end()) {
+                return got == argument->second;
             }
             auto found = c.types.find(std::string(want.name).substr(5));
             if (found == c.types.end()) {
@@ -5070,9 +5100,8 @@ class Phases {
             auto& impl = module.implementations[index];
             each(source, impl, [&] {
                 const std::string path = impl.interface_type.name;
-                if (impl.interface_type.form != Type::Named || impl.interface_type.args) {
-                    source.fail("E0901", "generic interfaces are not implemented",
-                                impl.interface_span);
+                if (impl.interface_type.form != Type::Named) {
+                    source.fail("E0102", "an impl names an interface", impl.interface_span);
                 }
                 Module* home = &module;
                 std::string name = path;
@@ -5095,6 +5124,40 @@ class Phases {
                 }
                 if (interface->poisoned) {
                     throw Poisoned{};
+                }
+                // D571: `impl I<A, B> for T` binds each interface parameter to a resolved type.
+                std::map<std::string, Type> arguments;
+                std::string instance = home->name + '.' + interface->name;
+                bool local_argument = false;
+                const size_t given =
+                    impl.interface_type.args ? impl.interface_type.args->size() : 0;
+                if (given != interface->generics.size()) {
+                    source.fail("E0102",
+                                "interface " + path + " takes " +
+                                    std::to_string(interface->generics.size()) +
+                                    " type argument(s), " + std::to_string(given) + " given",
+                                impl.interface_span);
+                }
+                for (size_t i = 0; i < given; ++i) {
+                    const auto& argument = (*impl.interface_type.args)[i];
+                    if (argument.value) {
+                        source.fail("E0102", "interface type arguments are types",
+                                    impl.interface_span);
+                    }
+                    auto resolved = resolve_type(program, unit, argument.type, impl.interface_span);
+                    instance += (i ? ',' : '<') + resolved.name.str();
+                    if (auto s = program.structures->find(resolved.name);
+                        s != program.structures->end()) {
+                        local_argument = local_argument || s->second->module_name == module.name;
+                    }
+                    if (auto e = program.enumerations->find(resolved.name);
+                        e != program.enumerations->end()) {
+                        local_argument = local_argument || e->second->module_name == module.name;
+                    }
+                    arguments.emplace(interface->generics[i].name, std::move(resolved));
+                }
+                if (given) {
+                    instance += '>';
                 }
                 if (home != &module && !interface->public_symbol) {
                     source.fail("E0111",
@@ -5131,7 +5194,8 @@ class Phases {
                     type_public = enumeration->second->public_symbol;
                 }
                 const bool foreign = type_module != module.name;
-                if (foreign && home != &module) {
+                // Spec 11 operators: `impl Mul<Vec3> for f32` lives in Vec3's module (D571).
+                if (foreign && home != &module && !(primitive && local_argument)) {
                     source.fail("E0111",
                                 "impl " + path + " for " + display_type(target) + " must be in " +
                                     (primitive
@@ -5168,16 +5232,17 @@ class Phases {
                                     target.name.substr(module.name.size() + 1) + "'",
                                 impl.target_span);
                 }
-                if (!declared.insert({home->name + '.' + interface->name, target.name}).second) {
+                if (!declared.insert({instance, target.name}).second) {
                     source.fail("E0101",
                                 "interface " + path + " is already implemented for " +
                                     display_type(target),
                                 impl.span);
                 }
                 // Bound satisfaction (c3 slice 2) trusts the declaration; its body errors are
-                // reported here, not again at every generic call.
+                // reported here, not again at every generic call. Bounds never name a generic
+                // interface, so the key ignores its arguments.
                 program.conformances.emplace(interface, target.name);
-                Conformance c{owner, &target, {}};
+                Conformance c{owner, &target, {}, interface, std::move(arguments)};
                 for (auto& a : impl.types) {
                     bool required = false;
                     for (const auto& r : interface->types) {
@@ -5768,7 +5833,11 @@ std::string interface_text(const Module& module) {
         if (!interface.public_symbol) {
             continue;
         }
-        out << "interface " << interface.name << " {";
+        out << "interface " << interface.name;
+        for (const auto& g : interface.generics) {
+            out << (&g == &interface.generics.front() ? '<' : ',') << g.name;
+        }
+        out << (interface.generics.empty() ? "" : ">") << " {";
         for (const auto& a : interface.types) {
             out << "type " << a.name << ';';
         }

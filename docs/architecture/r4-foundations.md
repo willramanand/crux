@@ -268,6 +268,12 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      `impl Mul<Vec3> for f32`). Their methods have no table: lookup scans impl fns of this module, the enum's module
      and this module's imports; two matches = E0101. Composite targets (`i32?`, `&T`, arrays) stay E0901.
      Alt: per-type method table on Program (stale across editor root rechecks).
+571. D571 (c2 slice 4): `interface I<T, ..>` takes unbounded type params (bounds / const params E0901); an impl
+     must give exactly that many type args (E0102), each resolved in the impl's unit and substituted for the
+     param in requirement compares; one impl per (interface, args, type). A primitive target may also live in a
+     type argument's module (spec 11 operator rule `impl Mul<Vec3> for f32`). Two instances on one type that
+     share a method name still clash (E0101) until operator dispatch by argument type (c2 leftover).
+     Alt: allow the type-argument module exception for every target, not only primitives.
 
 ## Steps
 ### R4a borrow engine + M2

@@ -4874,6 +4874,39 @@ fn main():i32{
         self.assertEqual(result.returncode, 0, self.envelope(result))
         self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
 
+    def test_interface_generic_impl(self):
+        # c2 slice 4 (D571): `interface I<T>` + `impl I<u32> for S` substitute T per impl.
+        head = ("module tests::iface;\n"
+                "interface Conv<T> { fn conv(self: &Self): T; fn both(self: &Self, x: T): T?; }\n"
+                "struct S { v: u32; }\n")
+        self.native(head + "impl Conv<u32> for S { fn conv(self: &S): u32 { return self.v; } "
+                    "fn both(self: &S, x: u32): u32? { return x + self.v; } }\n"
+                    "fn main(): i32 { let s = S { v: 20 }; let k = s.both(2); return (s.conv() + 20) as i32 + 2; }\n",
+                    exit_code=42)
+        ok = "fn conv(self: &S): u32 { return 1; } fn both(self: &S, x: u32): u32? { return x; }"
+        cases = {
+            "mismatch": ("impl Conv<u64> for S { " + ok + " }", "E0102", "does not match"),
+            "arity": ("impl Conv for S { " + ok + " }", "E0102", "takes 1 type argument"),
+            "extra args": ("interface Plain { fn p(self: &Self); } impl Plain<u32> for S { fn p(self: &S) {} }", "E0102", "takes 0 type argument"),
+            "duplicate param": ("interface Two<T, T> { fn p(self: &Self); }", "E0101", "duplicate type parameter"),
+            "bounded param": ("interface Bad<T: Conv> { fn p(self: &Self); }", "E0901", "not checked yet"),
+            "unknown arg": ("impl Conv<Nope> for S { " + ok + " }", "E0100", "unknown type 'Nope'"),
+        }
+        for label, (body, code, message) in cases.items():
+            with self.subTest(rule=label):
+                data = self.reject(head + body + "\nfn main() {}\n", code, "unsupported" if code == "E0901" else "error")
+                self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
+        # Spec 11 operator coherence: a primitive impl may live in a type argument's module.
+        source = self.module_fixture({
+            "main.cx": "module app; import ops as o; struct V { x: i32; } impl o::Scale<V> for i32 { pub fn scale(self: &i32, v: V): i32 { return *self * v.x; } } "
+                       "fn main(): i32 { let k: i32 = 6; return k.scale(V { x: 7 }); }",
+            "ops.cx": "module ops; pub interface Scale<T> { fn scale(self: &Self, v: T): i32; }",
+        })
+        executable = source.parent / ("iface.exe" if os.name == "nt" else "iface")
+        result = self.invoke("build", source, "-o", executable, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
+
     def test_interface_impl_for_foreign_type(self):
         # Spec 11 coherence, c2 slice 2: the interface's module implements it for a foreign
         # struct; a third module calls the method through the struct's value.
