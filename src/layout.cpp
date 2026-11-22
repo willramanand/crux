@@ -100,7 +100,9 @@ RecordPlaces c_struct_places(const Structure& record, const std::vector<StorageL
     std::uint64_t align = 1;
     if (std::string_view{target.abi} != "msvc") {
         // clang ItaniumRecordLayoutBuilder::LayoutBitField: a bitfield that would cross the
-        // aligned unit of its declared type starts at the next such unit.
+        // aligned unit of its declared type starts at the next such unit. Under any pack
+        // (bare or N) clang never pads a bitfield: it straddles units (D814).
+        const bool packed = !record.c_union && packed_cap(record.annotations) != 0;
         std::uint64_t bits = 0;
         for (size_t i = 0; i < fields.size(); ++i) {
             const auto field = fields[i];
@@ -113,7 +115,7 @@ RecordPlaces c_struct_places(const Structure& record, const std::vector<StorageL
                 continue;
             }
             const auto unit = field.align * 8;
-            if (bits % unit + width > field.size * 8) {
+            if (!packed && bits % unit + width > field.size * 8) {
                 bits = align_up(bits, unit);
             }
             out.fields[i] = {bits / 8, bits % 8, width};

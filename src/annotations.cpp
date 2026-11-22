@@ -13,8 +13,8 @@ constexpr unsigned record = Struct | CStruct | CUnion;
 // Attachment table (layout-control.md, D-C52 [L]).
 // Layout rows not effective yet (D695) on a target are refused (E0901): align is effective on
 // struct since H3.1b, field + c struct since H3.1b2 (c union H3.1b3, static H4.3, D696), packed
-// on struct since H3.2a, c struct since H3.2b, bits on c struct fields since H3.3a (native H3.3b,
-// checker), gpu / vec / cb_element H3.4.
+// on struct since H3.2a, c struct since H3.2b, bits on c struct fields since H3.3a (native +
+// packed H3.3b, checker), gpu / vec / cb_element H3.4.
 constexpr std::array<Entry, 11> table = {{
     {"target",
      "os",

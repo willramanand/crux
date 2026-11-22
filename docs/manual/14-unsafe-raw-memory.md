@@ -521,7 +521,46 @@ A bitfield has no address: `&`, `&mut`, `&raw` (and a method call borrowing it) 
 (`bool` 1), on an integer type (E0842). A bitfield record that covers every bit is `Plain`, so
 `memory::bitcast` moves it to and from its integer.
 
-Not yet: bitfields on native structs and in packed records (H3.3b).
+A native `struct` takes `@layout::bits(W)` too and uses the same target C rule (the exact bit
+layout of a native struct stays implementation-defined, so a later native rule may change it;
+use a `c struct` when the bits cross an ABI). In a packed record (`@layout::packed`,
+`packed(N)`) Linux and macOS never pad before a bitfield, so fields straddle units; Windows
+still opens a unit per declared size, at the packed alignment. The spec's x86-64 page table
+entry and Vulkan's `VkAccelerationStructureInstanceKHR` (24-bit + 8-bit fields) match their C
+twins byte for byte on every target.
+
+```crux run expect-exit=42
+module raw::native_bits;
+
+import std::memory;
+
+struct Pixel {
+    @layout::bits(5) red: u16;
+    @layout::bits(6) green: u16;
+    @layout::bits(5) blue: u16;
+}
+
+c struct PageEntry {
+    @layout::bits(1) present: u64;
+    @layout::bits(1) writable: u64;
+    @layout::bits(10) flags: u64;
+    @layout::bits(40) frame: u64;
+    @layout::bits(12) high: u64;
+}
+
+static_assert(memory::size_of<Pixel>() == 2, "RGB565 in one u16");
+static_assert(memory::size_of<PageEntry>() == 8, "x86-64 page table entry");
+
+fn main(): i32 {
+    var pixel = Pixel { red: 31, green: 0, blue: 1 };
+    pixel.green = 63;
+    let entry = PageEntry { present: 1, writable: 1, flags: 0, frame: 0x1234, high: 0 };
+    if (memory::bitcast<u16>(pixel) != 0x0FFF || entry.frame != 0x1234) {
+        return 1;
+    }
+    return 42;
+}
+```
 
 ```crux run expect-exit=42
 module raw::bits;

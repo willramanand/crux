@@ -10959,8 +10959,8 @@ fn main():i32{
         # not landed is refused (E0901 naming the step), never accepted with no effect.
         # H3.1b: align is effective on struct, H3.1b2 on fields; static (H4.3) stays refused.
         # H3.2b: packed effective on c struct too (test_layout_c_packed_vs_clang).
-        not_yet=[('@layout::align(8) let X: i32 = 1;','align','H4.3'),
-                 ('struct S{ @layout::bits(3) y:u8; }','bits','H3.3b')]  # native: D-C58
+        # H3.3b: bits effective on native struct fields too (D-C58, test_layout_bitfields_*).
+        not_yet=[('@layout::align(8) let X: i32 = 1;','align','H4.3')]
         for text,name,step in not_yet:
             with self.subTest(text=text):
                 data=self.reject('module bad; '+text+' fn main(){}','E0901','unsupported')
@@ -11310,6 +11310,38 @@ fn main():i32{
         ('@layout::align(16) c struct Ra{@layout::bits(7) a:u8; @layout::bits(7) b:u8; c:u32;}',
          'struct __attribute__((aligned(16))) Ra{unsigned char a:7;unsigned char b:7;'
          'unsigned int c;};\n', 'Ra', ['c'], ['a', 'b']),
+        # H3.3b: spec section 15 x86-64 page table entry, verbatim.
+        ('c struct PageEntry{@layout::bits(1) present:u64; @layout::bits(1) writable:u64;'
+         ' @layout::bits(10) flags:u64; @layout::bits(40) frame:u64; @layout::bits(12) high:u64;}',
+         'struct PageEntry{unsigned long long present:1;unsigned long long writable:1;'
+         'unsigned long long flags:10;unsigned long long frame:40;unsigned long long high:12;};\n',
+         'PageEntry', [], ['present', 'writable', 'flags', 'frame', 'high']),
+        # Vulkan VkAccelerationStructureInstanceKHR (VkTransformMatrixKHR = float[3][4]).
+        ('c struct VkTm{m:f32[12];} c struct VkAsi{transform:VkTm;'
+         ' @layout::bits(24) instanceCustomIndex:u32; @layout::bits(8) mask:u32;'
+         ' @layout::bits(24) sbtOffset:u32; @layout::bits(8) flags:u32; asRef:u64;}',
+         'struct VkTm{float m[12];};struct VkAsi{struct VkTm transform;'
+         'unsigned int instanceCustomIndex:24;unsigned int mask:8;unsigned int sbtOffset:24;'
+         'unsigned int flags:8;unsigned long long asRef;};\n',
+         'VkAsi', ['transform', 'asRef'], ['instanceCustomIndex', 'mask', 'sbtOffset', 'flags']),
+        # H3.3b native struct (D-C58): the target's C rule, same mixed shape as Mx.
+        ('struct Nb{x:u8; @layout::bits(3) s:i8; @layout::bits(13) t:i16; y:u32;'
+         ' @layout::bits(40) w:u64; z:u16; @layout::bits(1) on:bool;}',
+         'struct Nb{unsigned char x;signed char s:3;short t:13;unsigned int y;'
+         'unsigned long long w:40;unsigned short z;_Bool on:1;};\n',
+         'Nb', ['x', 'y', 'z'], ['s', 't', 'w', 'on']),
+        # H3.3b packed (D814): Itanium straddles units under any pack, MSVC keeps units.
+        ('@layout::packed c struct Pa{@layout::bits(4) a:u8; @layout::bits(30) b:u32;'
+         ' @layout::bits(9) c:u16; d:u8;}',
+         'struct __attribute__((packed)) Pa{unsigned char a:4;unsigned int b:30;'
+         'unsigned short c:9;unsigned char d;};\n', 'Pa', ['d'], ['a', 'b', 'c']),
+        ('@layout::packed(2) c struct Pb{@layout::bits(4) a:u8; @layout::bits(30) b:u32;'
+         ' @layout::bits(9) c:u16; d:u8;}',
+         '#pragma pack(push,2)\nstruct Pb{unsigned char a:4;unsigned int b:30;'
+         'unsigned short c:9;unsigned char d;};\n#pragma pack(pop)\n', 'Pb', ['d'], ['a', 'b', 'c']),
+        ('@layout::packed struct Np{@layout::bits(4) a:u8; @layout::bits(4) b:u32; d:u8;}',
+         'struct __attribute__((packed)) Np{unsigned char a:4;unsigned int b:4;'
+         'unsigned char d;};\n', 'Np', ['d'], ['a', 'b']),
     ]
 
     def test_layout_bitfields_vs_clang(self):
@@ -11388,9 +11420,8 @@ fn main():i32{
                    ('c struct S{@layout::bits(0) f:u8;}', 'E0842', 'from 1 to 8'),  # L20
                    ('c struct S{@layout::bits(9) f:u8;}', 'E0842', 'from 1 to 8'),  # L20
                    ('c struct S{@layout::bits(2) f:bool;}', 'E0842', 'from 1 to 1'),  # L20
-                   ('struct S{@layout::bits(2) f:u8;}', 'E0901', '(H3.3b)'),
+                   ('struct S{@layout::bits(9) f:u8;}', 'E0842', 'from 1 to 8'),  # native
                    ('c union S{@layout::bits(2) f:u8;}', 'E0801', 'fields of struct'),
-                   ('@layout::packed c struct S{@layout::bits(2) f:u8;}', 'E0901', '(H3.3b)'),
                    ('import std::memory; c struct S{@layout::bits(2) flags:u8;}'
                     ' const O: usize = memory::offset_of<S>(.flags);', 'E0834', 'bitfield'),
                    ('c struct S{@layout::align(4) @layout::bits(2) f:u8;}', 'E0901',
@@ -11426,6 +11457,16 @@ fn main():i32{
         ('Sg', ['-16', '-4294967296', '1']),
         ('St', ['0xABC', '0x2A', '0xFFFFF', '0x5A']),
         ('Ra', ['0x7F', '0x55', '0xDEADBEEF']),
+        # H3.3b; a tuple = (crux, C[, no read-back compare]).
+        ('PageEntry', ['1', '0', '0x2AA', '0xFFFFFFFFFF', '0xABC']),
+        ('VkAsi', [('VkTm{m:[1.0,-2.0,0.5,3.25,4.0,5.0,6.0,7.0,8.0,9.0,10.0,11.0]}',
+                    '(struct VkTm){{1.0f,-2.0f,0.5f,3.25f,4.0f,5.0f,6.0f,7.0f,8.0f,9.0f,10.0f,'
+                    '11.0f}}', False),
+                   '0xABCDEF', '0xFF', '0x123456', '0x5A', '0x1122334455667788']),
+        ('Nb', ['7', '-4', '4095', '0xDEADBEEF', '0x123456789A', '0xBEEF', ('true', '1')]),
+        ('Pa', ['9', '0x2AAAAAAA', '0x1FF', '0x5A']),
+        ('Pb', ['9', '0x2AAAAAAA', '0x1FF', '0x5A']),
+        ('Np', ['15', '5', '0x77']),
     ]
 
     def test_layout_bitfields_access(self):
@@ -11454,9 +11495,10 @@ fn main():i32{
         c_source = folder / "bytes.c"
         c_text = "".join(c for _, (_, c, _) in twins.items())
         for name, values in self.C_BITS_VALUES:
-            stores = "".join(f"u.s.{f}={v};" for f, v in zip(order[name], values))
+            stores = "".join(f"u.s.{f}={v if isinstance(v, str) else v[1]};"
+                             for f, v in zip(order[name], values))
             c_text += f"unsigned long long size_{name}=sizeof(struct {name});\n"
-            for k in range(32):
+            for k in range(64):  # VkAsi = 64 bytes
                 c_text += (f"unsigned char q_{name}_{k}(void){{union{{struct {name} s;"
                            f"unsigned char b[sizeof(struct {name})];}}u;"
                            f"__builtin_memset(&u,0,sizeof u);{stores}"
@@ -11473,13 +11515,15 @@ fn main():i32{
                              emitted.stdout)}
         checks = []
         for name, values in self.C_BITS_VALUES:
-            init = ",".join(f"{f}:{v}" for f, v in zip(order[name], values))
+            init = ",".join(f"{f}:{v if isinstance(v, str) else v[0]}"
+                            for f, v in zip(order[name], values))
             image = [folded[(name, k)] for k in range(sizes[name])]
             checks.append(f"{{let r={name}{{{init}}};let p=(&raw r).cast<u8>();unsafe{{" +
                           "".join(f"if(p.add({k}).read()!={b}){{return {len(checks) + 1};}}"
                                   for k, b in enumerate(image)) + "}}")
             checks.append(f"{{let r={name}{{{init}}};if(" + "||".join(
-                f"r.{f}!={v}" for f, v in zip(order[name], values)) +
+                f"r.{f}!={v if isinstance(v, str) else v[0]}" for f, v in zip(order[name], values)
+                if isinstance(v, str) or len(v) == 2) +
                 f"){{return {len(checks) + 1};}}}}")
         decls = "".join(crux for _, (crux, _, _) in twins.items())
         program = ("module main; import std::memory;" + decls +

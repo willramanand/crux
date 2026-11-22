@@ -295,9 +295,10 @@ void fold_directive_constants(Program& program, Unit& unit,
         a.number = value;
     }
 }
-// H3.3a (layout-control.md "Bitfields", L8, L20): `@layout::bits(W)` on a `c struct` field of
-// an integer type with 1 <= W <= its width (`bool`: W = 1), else E0842. Native structs land in
-// H3.3b (D-C58), packed bitfield records later (E0901); a c union member takes none (E0801).
+// H3.3a (layout-control.md "Bitfields", L8, L20): `@layout::bits(W)` on a struct / `c struct`
+// field of an integer type with 1 <= W <= its width (`bool`: W = 1), else E0842. Native and
+// packed records share the target's C rule (H3.3b, D-C58, D814); a c union member takes none
+// (E0801).
 void check_bitfield(Source& source, const Structure& structure, const Field& field) {
     const auto at =
         std::find_if(field.annotations.begin(), field.annotations.end(),
@@ -307,13 +308,6 @@ void check_bitfield(Source& source, const Structure& structure, const Field& fie
     }
     if (structure.c_union) {
         source.fail("E0801", "@layout::bits attaches to fields of struct, c struct", at->span);
-    }
-    if (!structure.c_layout) {
-        source.fail("E0901", "'@layout::bits' parsed but has no layout effect yet (H3.3b)",
-                    at->span);
-    }
-    if (layout::packed_cap(structure.annotations) != 0) {
-        source.fail("E0901", "bitfields in a packed c struct land later (H3.3b)", at->span);
     }
     if (std::any_of(field.annotations.begin(), field.annotations.end(),
                     [](const auto& a) { return a.space == "layout" && a.name == "align"; })) {
