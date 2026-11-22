@@ -501,3 +501,5 @@ E0111, private methods via D569).
   comment (features_navigation.cpp ~1623, lane C region, English not the type).
 - LSP: renames only (requirement_methods, satisfied_requirements, associated hover 'Per impl').
 - Tests: formatter E0701 refusal case (test_formatter invalid-input list); stray-brace recovery case.
+- Perf: `cruxc check` child CPU, 3000 structs `impl Shape, Tag<i32>` + 6000 methods, paired x5:
+  main 2.891 s -> 2.469 s median (0.854; the owner-index nit drops the per-item type scan).
