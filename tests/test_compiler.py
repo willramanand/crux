@@ -4881,6 +4881,7 @@ fn main():i32{
                         "E0417", "must be 'pub'"),
             "twice": ("pub struct Sq impl Shape, Shape { side: i32; }\n" + ok,
                       "E0418", "already declared"),
+            # A5 flips to E0701: legacy `impl` block kept until the block is removed.
             "twice with impl": ("pub struct Sq impl Shape { side: i32; }\n" + ok +
                                 "impl Shape for Sq { type Unit = i32; fn area(self: &Sq): i32 { return 1; } }\n",
                                 "E0418", "already"),
@@ -4923,6 +4924,7 @@ fn main():i32{
             "fn pull<T: Get>(x: &T): T.Item { return x.get(); }\n"
             "fn main(): i32 { let h = Holder<u8> { item: 1 }; return pull(&h); }\n", exit_code=7)
         # Nit: a legacy impl method keeps the block's own `type Unit` (not a list's short form).
+        # A5 flips to E0701 (legacy `impl` block kept until the block is removed).
         self.native(
             "module tests::is1;\ninterface A { type Unit; fn a(self: &Self): Self.Unit; }\n"
             "interface B { type Unit; fn b(self: &Self): i32; }\n"
@@ -4986,6 +4988,7 @@ fn main():i32{
         own = dict(files, **{"squares.cx": files["squares.cx"] + "interface Local { fn l(self: &Self); }\n"
                                                                  "Sq impl Local;\nfn Sq.l(self: &Sq) {}\n"})
         twice = dict(files, **{"shapes.cx": files["shapes.cx"] + "u32 impl Shape;\n"})
+        # A5 flips to E0701: legacy `impl` block kept until the block is removed.
         with_impl = dict(files, **{"shapes.cx": files["shapes.cx"] +
                                    "interface Two { fn two(self: &Self): i32; }\nu32 impl Two;\npub fn u32.two(self: &u32): i32 { return 2; }\n"
                                    "impl Two for u32 { fn two(self: &u32): i32 { return 2; } }\n"})
@@ -5029,93 +5032,94 @@ fn main():i32{
         self.assertIn("expected function or constant declaration", data["diagnostics"][0]["message"])
 
     def test_interface_impl_concrete(self):
-        # R4c c2 slice 1: interface + impl on a concrete struct; methods resolve through the
-        # ordinary method lookup, Self / Self.Name substitute the implementing type.
+        # R4c c2 slice 1 (IS1 A4 form): conformance on a concrete struct; methods resolve through
+        # the ordinary method lookup, Self / Self.Name substitute the conforming type.
         self.native(
             "module tests::iface;\n"
             "interface Shape { type Unit; fn area(self: &Self): Self.Unit; fn scaled(self: &Self, k: i32): Self; }\n"
-            "struct Square { side: i32; }\n"
-            "impl Shape for Square {\n"
-            "    type Unit = i32;\n"
-            "    fn area(self: &Square): i32 { return self.side * self.side; }\n"
-            "    fn scaled(self: &Self, k: i32): Self { return Square { side: self.side * k }; }\n"
-            "}\n"
+            "struct Square impl Shape { side: i32; }\n"
+            "type Square.Unit = i32;\n"
+            "fn Square.area(self: &Square): i32 { return self.side * self.side; }\n"
+            "fn Square.scaled(self: &Self, k: i32): Self { return Square { side: self.side * k }; }\n"
             "fn main(): i32 { let s = Square { side: 3 }; let t = s.scaled(2); return s.area() + t.area(); }\n",
             exit_code=45)
 
     def test_interface_self_in_impl_body(self):
-        # c2 slice 2: `Self` in an impl method body names the target (literal, static call, type).
+        # c2 slice 2: `Self` in a conformance method body names the target (literal, static call, type).
         self.native(
             "module tests::iface;\n"
             "interface Make { type Unit; fn make(k: i32): Self; fn unit(self: &Self): Self.Unit; }\n"
-            "struct Sq { side: i32; }\n"
-            "impl Make for Sq {\n"
-            "    type Unit = i32;\n"
-            "    fn make(k: i32): Self { let s: Self = Self { side: k }; return s; }\n"
-            "    fn unit(self: &Self): Self.Unit { let t = Self.make(self.side + 1); let u: Self.Unit = t.side; return u; }\n"
-            "}\n"
+            "struct Sq impl Make { side: i32; }\n"
+            "type Sq.Unit = i32;\n"
+            "fn Sq.make(k: i32): Self { let s: Self = Self { side: k }; return s; }\n"
+            "fn Sq.unit(self: &Self): Self.Unit { let t = Self.make(self.side + 1); let u: Self.Unit = t.side; return u; }\n"
             "fn main(): i32 { let s = Sq.make(41); return s.unit(); }\n",
             exit_code=42)
 
     def test_interface_impl_rules(self):
-        head = "module tests::iface;\ninterface Shape { type Unit; fn area(self: &Self): i32; }\nstruct Sq { side: i32; }\n"
-        ok = "type Unit = i32; fn area(self: &Sq): i32 { return 1; }"
+        # IS1 A4: conformance-list form (`struct Sq impl Shape` + `fn Sq.m` / `type Sq.Unit`).
+        head = "module tests::iface;\ninterface Shape { type Unit; fn area(self: &Self): i32; }\n"
+        sq = "struct Sq impl Shape { side: i32; }\n"
+        ok = "type Sq.Unit = i32; fn Sq.area(self: &Sq): i32 { return 1; }"
         # Spec 11 rule -> (code, message); D568: the E041x block.
         cases = {
-            "missing": ("impl Shape for Sq { type Unit = i32; }", "E0412", "missing method 'area'"),
-            "missing type": ("impl Shape for Sq { fn area(self: &Sq): i32 { return 1; } }", "E0412", "missing associated type 'Unit'"),
-            "mismatch": ("impl Shape for Sq { type Unit = i32; fn area(self: &Sq): i64 { return 1; } }", "E0413", "does not match"),
-            "extra": ("impl Shape for Sq { " + ok + " fn other(self: &Sq) {} }", "E0413", "not a requirement"),
-            "receiver": ("impl Shape for Sq { type Unit = i32; fn area(self: &mut Sq): i32 { return 1; } }", "E0413", "does not match"),
-            "clash": ("fn Sq.area(self: &Sq): i32 { return 2; } impl Shape for Sq { " + ok + " }", "E0416", "already defined"),
-            "duplicate": ("impl Shape for Sq { " + ok + " } impl Shape for Sq { " + ok + " }", "E0418", "already implemented"),
-            "unknown": ("impl Nope for Sq { " + ok + " }", "E0102", "unknown interface"),
+            "missing": (sq + "type Sq.Unit = i32;", "E0412", "missing method 'area'"),
+            "missing type": (sq + "fn Sq.area(self: &Sq): i32 { return 1; }", "E0412", "missing associated type 'Unit'"),
+            "mismatch": (sq + "type Sq.Unit = i32; fn Sq.area(self: &Sq): i64 { return 1; }", "E0413", "does not match"),
+            "receiver": (sq + "type Sq.Unit = i32; fn Sq.area(self: &mut Sq): i32 { return 1; }", "E0413", "does not match"),
+            "duplicate": ("struct Sq impl Shape, Shape { side: i32; }\n" + ok, "E0418", "already"),
+            "unknown": ("struct Sq impl Nope { side: i32; }\n" + ok, "E0102", "unknown interface"),
             # Spec 11: conformance through an alias or a self-qualified path is unsupported.
-            "alias": ("type Al = Sq; impl Shape for Al { " + ok + " }", "E0111", "through an alias is"),
-            "self path": ("impl Shape for tests::iface::Sq { " + ok + " }", "E0111", "through a qualified path"),
+            "alias": ("struct Sq { side: i32; }\ntype Al = Sq; Al impl Shape; " + ok, "E0111", "through an alias is"),
+            "self path": ("struct Sq { side: i32; }\ntests::iface::Sq impl Shape; " + ok, "E0111", "through a qualified path"),
         }
         for label, (body, code, message) in cases.items():
             with self.subTest(rule=label):
                 data = self.reject(head + body + "\nfn main() {}\n", code)
                 self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
-        self.accept(head + "impl Shape for Sq { " + ok + " }\nfn main() {}\n")
-        # c2 slice 3: requirement types resolve without any impl.
+        self.accept(head + sq + ok + "\nfn main() {}\n")
+        # IS1 A4: an extra inherent method is no error, and an inherent `fn Sq.area` IS the
+        # implementation (the old `extra` E0413 / `clash` E0416 cases now accept).
+        self.accept(head + sq + ok + " fn Sq.other(self: &Sq) {}\nfn main() {}\n")
+        # A5 flips to E0701: legacy `impl` block, kept until the block is removed.
+        self.accept(head + "struct Sq { side: i32; }\nimpl Shape for Sq { type Unit = i32; fn area(self: &Sq): i32 { return 1; } }\nfn main() {}\n")
+        # c2 slice 3: requirement types resolve without any conformance.
         for body, code, message in [("interface Bad { fn f(self: &Self, x: Nope); }", "E0100", "unknown type 'Nope'"),
                                     ("interface Bad { fn f(self: &Self): Self.Missing; }", "E0102", "no associated type 'Missing'")]:
             with self.subTest(requirement=body):
                 data = self.reject("module tests::iface;\n" + body + "\nfn main() {}\n", code)
                 self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
-        # c2 slice 4: an unknown requirement type reports once, even with an impl to compare.
-        data = self.reject("module tests::iface;\ninterface Bad { fn f(self: &Self, x: Nope); }\nstruct Sq { side: i32; }\n"
-                           "impl Bad for Sq { fn f(self: &Sq, x: i32) {} }\nfn main() {}\n", "E0100")
+        # c2 slice 4: an unknown requirement type reports once, even with a method to compare.
+        data = self.reject("module tests::iface;\ninterface Bad { fn f(self: &Self, x: Nope); }\nstruct Sq impl Bad { side: i32; }\n"
+                           "fn Sq.f(self: &Sq, x: i32) {}\nfn main() {}\n", "E0100")
         self.assertEqual(sum("Nope" in d["message"] for d in data["diagnostics"]), 1, data)
         # c2 slice 3: the implicit returned-borrow source (receiver) compares with an explicit one.
-        pick = "module tests::iface;\ninterface Pick { fn pick(self: &Self, o: &i32): &i32; }\nstruct Sq { side: i32; }\n"
-        self.accept(pick + "impl Pick for Sq { fn pick(self: &Sq, o: &i32): &i32 from self { return &self.side; } }\nfn main() {}\n")
-        self.accept(pick + "impl Pick for Sq { fn pick(self: &Sq, o: &i32): &i32 { return &self.side; } }\nfn main() {}\n")
-        data = self.reject(pick + "impl Pick for Sq { fn pick(self: &Sq, o: &i32): &i32 from o { return o; } }\nfn main() {}\n", "E0413")
+        pick = "module tests::iface;\ninterface Pick { fn pick(self: &Self, o: &i32): &i32; }\nstruct Sq impl Pick { side: i32; }\n"
+        self.accept(pick + "fn Sq.pick(self: &Sq, o: &i32): &i32 from self { return &self.side; }\nfn main() {}\n")
+        self.accept(pick + "fn Sq.pick(self: &Sq, o: &i32): &i32 { return &self.side; }\nfn main() {}\n")
+        data = self.reject(pick + "fn Sq.pick(self: &Sq, o: &i32): &i32 from o { return o; }\nfn main() {}\n", "E0413")
         self.assertTrue(any("does not match" in d["message"] for d in data["diagnostics"]), data)
-        # Public interface + public type: the implementing method must be `pub`.
+        # Public interface + public type: the conforming method must be `pub`.
         data = self.reject("module tests::iface;\npub interface Shape { fn area(self: &Self): i32; }\n"
-                           "pub struct Sq { side: i32; }\nimpl Shape for Sq { fn area(self: &Sq): i32 { return 1; } }\n"
+                           "pub struct Sq impl Shape { side: i32; }\nfn Sq.area(self: &Sq): i32 { return 1; }\n"
                            "fn main() {}\n", "E0417")
         self.assertTrue(any("must be 'pub'" in d["message"] for d in data["diagnostics"]), data)
 
     def test_interface_impl_coherence(self):
-        # Spec 11 coherence: an impl lives in the interface's or the type's module (E0415, D568).
+        # Spec 11 coherence (D700): a conformance lives in a module owning one of its parts (E0415, D568).
         source = self.module_fixture({
-            "main.cx": "module app; import shapes as s; import squares as q; impl s::Shape for q::Sq { pub fn area(self: &q::Sq): i32 { return 1; } } fn main() {}",
+            "main.cx": "module app; import shapes as s; import squares as q; q::Sq impl s::Shape; pub fn q::Sq.area(self: &q::Sq): i32 { return 1; } fn main() {}",
             "shapes.cx": "module shapes; pub interface Shape { fn area(self: &Self): i32; }",
             "squares.cx": "module squares; pub struct Sq { pub side: i32; }",
         })
         data = self.envelope(self.invoke("check", source, "--format", "json"))
-        self.assertTrue(any(d["code"] == "E0415" and "must be in the module defining" in d["message"]
+        self.assertTrue(any(d["code"] == "E0415" and "one of its parts" in d["message"]
                             for d in data["diagnostics"]), data)
         # The type's module may implement a foreign interface; callers elsewhere see the method.
         source = self.module_fixture({
             "main.cx": "module app; import shapes as s; import squares as q; fn main(): i32 { let v = q::make(); return v.area(); }",
             "shapes.cx": "module shapes; pub interface Shape { fn area(self: &Self): i32; }",
-            "squares.cx": "module squares; import shapes as s; pub struct Sq { pub side: i32; } impl s::Shape for Sq { pub fn area(self: &Sq): i32 { return self.side + 40; } } pub fn make(): Sq { return Sq { side: 2 }; }",
+            "squares.cx": "module squares; import shapes as s; pub struct Sq impl s::Shape { pub side: i32; } pub fn Sq.area(self: &Sq): i32 { return self.side + 40; } pub fn make(): Sq { return Sq { side: 2 }; }",
         })
         executable = source.parent / ("iface.exe" if os.name == "nt" else "iface")
         result = self.invoke("build", source, "-o", executable, "--format", "json")
@@ -5123,33 +5127,34 @@ fn main():i32{
         self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
 
     def test_interface_impl_enum_primitive(self):
-        # c2 slice 4 (D570): impls for an enum and a primitive; their methods come only from impls.
+        # c2 slice 4 (D570, IS1 A4 form): an enum list and a primitive statement; their methods are `fn T.m`.
         self.native(
             "module tests::iface;\n"
             "interface Score { fn score(self: &Self): i32; fn make(k: i32): Self; }\n"
-            "enum Color { red, green }\n"
-            "impl Score for Color {\n"
-            "    fn score(self: &Color): i32 { let c = *self; return match c { .red => 30, .green => 2, }; }\n"
-            "    fn make(k: i32): Self { return Color.green; }\n"
-            "}\n"
-            "impl Score for i32 { fn score(self: &i32): i32 { return *self + 1; } fn make(k: i32): Self { return k; } }\n"
+            "enum Color impl Score { red, green }\n"
+            "fn Color.score(self: &Color): i32 { let c = *self; return match c { .red => 30, .green => 2, }; }\n"
+            "fn Color.make(k: i32): Self { return Color.green; }\n"
+            "i32 impl Score;\n"
+            "fn i32.score(self: &i32): i32 { return *self + 1; } fn i32.make(k: i32): Self { return k; }\n"
             "fn main(): i32 { let c = Color.red; let n: i32 = 9; let g = Color.make(0); return c.score() + n.score() + g.score(); }\n",
             exit_code=42)
         head = "module tests::iface;\ninterface Score { fn score(self: &Self): i32; }\n"
         cases = {
             "no impl": ("enum E { a } fn main() { let e = E.a; let x = e.score(); }", "E0102", "has no method 'score'"),
-            "alias": ("type Int = i32; impl Score for Int { fn score(self: &i32): i32 { return 1; } } fn main() {}", "E0111", "through an alias"),
-            "twice": ("interface Other { fn score(self: &Self): i32; } impl Score for bool { fn score(self: &bool): i32 { return 1; } } "
-                      "impl Other for bool { fn score(self: &bool): i32 { return 2; } } fn main() {}", "E0416", "already defined"),
-            "composite": ("impl Score for i32? { fn score(self: &i32?): i32 { return 1; } } fn main() {}", "E0901", "not implemented"),
+            "alias": ("type Int = i32; Int impl Score; fn i32.score(self: &i32): i32 { return 1; } fn main() {}", "E0111", "through an alias"),
+            "composite": ("i32? impl Score; fn main() {}", "E0003", "expected function or constant declaration"),
         }
         for label, (body, code, message) in cases.items():
             with self.subTest(rule=label):
                 data = self.reject(head + body + "\n", code, "unsupported" if code == "E0901" else "error")
                 self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
-        # Coherence (spec 11): a primitive has no module, so only the interface's module impls for it.
+        # IS1 A4: the old `twice` E0416 now accepts: one `fn E.score` meets both same-named requirements.
+        self.native(head + "interface Other { fn score(self: &Self): i32; }\nenum E impl Score, Other { a }\n"
+                    "fn E.score(self: &E): i32 { return 7; }\nfn other<T: Other>(x: &T): i32 { return x.score(); }\n"
+                    "fn main(): i32 { let e = E.a; return other(&e); }\n", exit_code=7)
+        # Coherence (spec 11): a primitive has no module, so only the interface's module declares it.
         source = self.module_fixture({
-            "main.cx": "module app; import shapes as s; impl s::Shape for i32 { pub fn area(self: &i32): i32 { return 1; } } fn main() {}",
+            "main.cx": "module app; import shapes as s; i32 impl s::Shape; pub fn i32.area(self: &i32): i32 { return 1; } fn main() {}",
             "shapes.cx": "module shapes; pub interface Shape { fn area(self: &Self): i32; }",
         })
         data = self.envelope(self.invoke("check", source, "--format", "json"))
@@ -5159,8 +5164,8 @@ fn main():i32{
         source = self.module_fixture({
             "main.cx": "module app; import shapes as s; import colors as c; fn main(): i32 { let n: i32 = 30; let k = c::Color.blue; return n.area() + k.area(); }",
             "shapes.cx": "module shapes; import colors as c; pub interface Shape { fn area(self: &Self): i32; } "
-                         "impl Shape for i32 { pub fn area(self: &i32): i32 { return *self + 2; } } "
-                         "impl Shape for c::Color { pub fn area(self: &c::Color): i32 { return 10; } }",
+                         "i32 impl Shape; pub fn i32.area(self: &i32): i32 { return *self + 2; } "
+                         "c::Color impl Shape; pub fn c::Color.area(self: &c::Color): i32 { return 10; }",
             "colors.cx": "module colors; pub enum Color { blue }",
         })
         executable = source.parent / ("iface.exe" if os.name == "nt" else "iface")
@@ -5169,22 +5174,21 @@ fn main():i32{
         self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
 
     def test_interface_generic_impl(self):
-        # c2 slice 4 (D571): `interface I<T>` + `impl I<u32> for S` substitute T per impl.
+        # c2 slice 4 (D571, IS1 A4 form): `interface I<T>` + `struct S impl I<u32>` substitute T per conformance.
         head = ("module tests::iface;\n"
-                "interface Conv<T> { fn conv(self: &Self): T; fn both(self: &Self, x: T): T?; }\n"
-                "struct S { v: u32; }\n")
-        self.native(head + "impl Conv<u32> for S { fn conv(self: &S): u32 { return self.v; } "
-                    "fn both(self: &S, x: u32): u32? { return x + self.v; } }\n"
+                "interface Conv<T> { fn conv(self: &Self): T; fn both(self: &Self, x: T): T?; }\n")
+        self.native(head + "struct S impl Conv<u32> { v: u32; }\nfn S.conv(self: &S): u32 { return self.v; } "
+                    "fn S.both(self: &S, x: u32): u32? { return x + self.v; }\n"
                     "fn main(): i32 { let s = S { v: 20 }; let k = s.both(2); return (s.conv() + 20) as i32 + 2; }\n",
                     exit_code=42)
-        ok = "fn conv(self: &S): u32 { return 1; } fn both(self: &S, x: u32): u32? { return x; }"
+        ok = "fn S.conv(self: &S): u32 { return 1; } fn S.both(self: &S, x: u32): u32? { return x; }"
         cases = {
-            "mismatch": ("impl Conv<u64> for S { " + ok + " }", "E0413", "does not match"),
-            "arity": ("impl Conv for S { " + ok + " }", "E0102", "takes 1 type argument"),
-            "extra args": ("interface Plain { fn p(self: &Self); } impl Plain<u32> for S { fn p(self: &S) {} }", "E0102", "takes 0 type argument"),
+            "mismatch": ("struct S impl Conv<u64> { v: u32; } " + ok, "E0413", "does not match"),
+            "arity": ("struct S impl Conv { v: u32; } " + ok, "E0102", "takes 1 type argument"),
+            "extra args": ("interface Plain { fn p(self: &Self); } struct S impl Plain<u32> { v: u32; } fn S.p(self: &S) {}", "E0102", "takes 0 type argument"),
             "duplicate param": ("interface Two<T, T> { fn p(self: &Self); }", "E0101", "duplicate type parameter"),
             "bounded param": ("interface Bad<T: Conv> { fn p(self: &Self); }", "E0901", "not checked yet"),
-            "unknown arg": ("impl Conv<Nope> for S { " + ok + " }", "E0100", "unknown type 'Nope'"),
+            "unknown arg": ("struct S impl Conv<Nope> { v: u32; } " + ok, "E0100", "unknown type 'Nope'"),
         }
         for label, (body, code, message) in cases.items():
             with self.subTest(rule=label):
@@ -5192,16 +5196,14 @@ fn main():i32{
                 self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
         # c2 slice 4 review nit: composite type arguments are distinct instances (the old key
         # used the bare name, so `Tag<i32?>` / `Tag<u8?>` reported E0101 duplicate).
-        tags = "module tests::iface;\ninterface Tag<T> { type Unit; }\nstruct S { v: u32; }\n"
-        self.accept(tags + "impl Tag<i32?> for S { type Unit = i32; } impl Tag<u8?> for S { type Unit = u8; }"
-                    " impl Tag<&i32> for S { type Unit = i32; } impl Tag<i32> for S { type Unit = i32; }"
-                    " impl Tag<i32[2]> for S { type Unit = i32; } impl Tag<i32[3]> for S { type Unit = i32; }"
-                    "\nfn main() {}\n")
-        self.reject(tags + "impl Tag<i32?> for S { type Unit = i32; } impl Tag<i32?> for S { type Unit = u8; }"
-                    "\nfn main() {}\n", "E0418")
-        # Spec 11 operator coherence: a primitive impl may live in a type argument's module.
+        tags = "module tests::iface;\ninterface Tag<T> { type Unit; }\n"
+        args = ["i32?", "u8?", "&i32", "i32", "i32[2]", "i32[3]"]
+        self.accept(tags + "struct S impl " + ", ".join("Tag<" + a + ">" for a in args) + " { v: u32; }\n" +
+                    "".join("type S.Tag<" + a + ">.Unit = i32;\n" for a in args) + "fn main() {}\n")
+        self.reject(tags + "struct S impl Tag<i32?>, Tag<i32?> { v: u32; }\ntype S.Tag<i32?>.Unit = i32;\nfn main() {}\n", "E0418")
+        # Spec 11 operator coherence (D700): a primitive statement may live in a type argument's module.
         source = self.module_fixture({
-            "main.cx": "module app; import ops as o; struct V { x: i32; } impl o::Scale<V> for i32 { pub fn scale(self: &i32, v: V): i32 { return *self * v.x; } } "
+            "main.cx": "module app; import ops as o; struct V { x: i32; } i32 impl o::Scale<V>; pub fn i32.scale(self: &i32, v: V): i32 { return *self * v.x; } "
                        "fn main(): i32 { let k: i32 = 6; return k.scale(V { x: 7 }); }",
             "ops.cx": "module ops; pub interface Scale<T> { fn scale(self: &Self, v: T): i32; }",
         })
@@ -5211,11 +5213,11 @@ fn main():i32{
         self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
 
     def test_interface_impl_for_foreign_type(self):
-        # Spec 11 coherence, c2 slice 2: the interface's module implements it for a foreign
-        # struct; a third module calls the method through the struct's value.
+        # Spec 11 coherence, c2 slice 2 (IS1 A4 form): the interface's module declares the statement
+        # `q::Sq impl Shape;` for a foreign struct; a third module calls the method through the value.
         files = {
             "main.cx": "module app; import squares as q; import shapes as s; fn main(): i32 { let v = q::make(); return v.area() + s::twice(&v); }",
-            "shapes.cx": "module shapes; import squares as q; pub interface Shape { fn area(self: &Self): i32; } impl Shape for q::Sq { pub fn area(self: &q::Sq): i32 { return self.side + 10; } } pub fn twice(v: &q::Sq): i32 { return v.area() * 2; }",
+            "shapes.cx": "module shapes; import squares as q; pub interface Shape { fn area(self: &Self): i32; } q::Sq impl Shape; pub fn q::Sq.area(self: &q::Sq): i32 { return self.side + 10; } pub fn twice(v: &q::Sq): i32 { return v.area() * 2; }",
             "squares.cx": "module squares; pub struct Sq { pub side: i32; } pub fn make(): Sq { return Sq { side: 4 }; }",
         }
         source = self.module_fixture(files)
@@ -5223,13 +5225,13 @@ fn main():i32{
         result = self.invoke("build", source, "-o", executable, "--format", "json")
         self.assertEqual(result.returncode, 0, self.envelope(result))
         self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
-        # D566: the foreign type's inherent method of the same name clashes (E0416).
+        # Two `Sq.area` definitions (inherent in squares, statement method in shapes) clash (E0416).
         clash = dict(files, **{"squares.cx": files["squares.cx"] + " pub fn Sq.area(self: &Sq): i32 { return 1; }"})
         data = self.envelope(self.invoke("check", self.module_fixture(clash), "--format", "json"))
         self.assertTrue(any(d["code"] == "E0416" and "already defined for" in d["message"]
                             for d in data["diagnostics"]), data)
         # A private impl method is not callable from a third module (E0111).
-        private = dict(files, **{"shapes.cx": files["shapes.cx"].replace("pub fn area", "fn area")})
+        private = dict(files, **{"shapes.cx": files["shapes.cx"].replace("pub fn q::Sq.area", "fn q::Sq.area")})
         data = self.envelope(self.invoke("check", self.module_fixture(private), "--format", "json"))
         self.assertTrue(any(d["code"] == "E0111" and "is private" in d["message"]
                             for d in data["diagnostics"]), data)
@@ -5240,10 +5242,10 @@ fn main():i32{
         self.assertTrue(any(d["code"] == "E0102" and "import shapes" in d["message"]
                             for d in data["diagnostics"]), data)
         # Spec 11: a foreign target through a local or qualified alias is unsupported (E0111).
-        impl = "impl Shape for q::Sq { pub fn area(self: &q::Sq): i32 { return self.side + 10; } }"
+        impl = "q::Sq impl Shape;"
         aliased = {
-            "local": dict(files, **{"shapes.cx": files["shapes.cx"].replace(impl, "type Al = q::Sq; impl Shape for Al { pub fn area(self: &q::Sq): i32 { return 1; } }")}),
-            "qualified": dict(files, **{"shapes.cx": files["shapes.cx"].replace(impl, "impl Shape for q::Al { pub fn area(self: &q::Sq): i32 { return 1; } }"),
+            "local": dict(files, **{"shapes.cx": files["shapes.cx"].replace(impl, "type Al = q::Sq; Al impl Shape;")}),
+            "qualified": dict(files, **{"shapes.cx": files["shapes.cx"].replace(impl, "q::Al impl Shape;"),
                                         "squares.cx": files["squares.cx"] + " pub type Al = Sq;"}),
         }
         for label, variant in aliased.items():
@@ -5260,6 +5262,7 @@ fn main():i32{
         # c5 slice 1 checks generic structs / enums (test_generic_types); args on a non-generic type stay E0901.
         refused = [
             "fn id<const N: usize>(x: i32): i32 { return x; } fn main() {}",
+            # A5 flips to E0701: legacy `impl` block kept until the block is removed.
             "interface I { fn get(self: &Self): i32; } struct S { a: i32; } impl I for S { fn get<T>(self: &S): i32 { return self.a; } } fn main() {}",
             "type Bytes<const N: usize> = u8[N]; fn main() {}",
             "struct Holder { x: i32; } fn f(b: &Map<u8, Holder>) {} fn main() {}",
@@ -5291,9 +5294,9 @@ fn main():i32{
                 "interface Shape { fn area(self: &Self): i32; fn scaled(self: &Self, k: i32): Self; }\n"
                 "interface Named { fn label(self: &Self): i32; }\n"
                 "interface Sized2 { fn area(self: &Self): i32; }\n"
-                "struct Sq { side: i32; }\n"
-                "impl Shape for Sq { fn area(self: &Sq): i32 { return self.side * self.side; }"
-                " fn scaled(self: &Sq, k: i32): Sq { return Sq { side: self.side * k }; } }\n")
+                "struct Sq impl Shape { side: i32; }\n"
+                "fn Sq.area(self: &Sq): i32 { return self.side * self.side; }"
+                " fn Sq.scaled(self: &Sq, k: i32): Sq { return Sq { side: self.side * k }; }\n")
         good = ("fn total<T: Shape + Named, U>(a: &T, b: &T, u: U): U {"
                 " let c = a.scaled(2); let n = a.area() + b.area() + c.area() + a.label(); return move u; }\n")
         self.accept(head + good + "fn main() {}\n")
@@ -5336,8 +5339,8 @@ fn main():i32{
         # (a checked impl, `Copy` = copyable). `check` accepts; a build stays E0901 until c4.
         head = ("module tests::call;\n"
                 "interface Shape { fn area(self: &Self): i32; }\n"
-                "struct Sq { side: i32; }\nstruct Blob { n: i32; }\n"
-                "impl Shape for Sq { fn area(self: &Sq): i32 { return self.side * self.side; } }\n"
+                "struct Sq impl Shape { side: i32; }\nstruct Blob { n: i32; }\n"
+                "fn Sq.area(self: &Sq): i32 { return self.side * self.side; }\n"
                 "fn id<T>(x: T): T { return move x; }\n"
                 "fn area_of<T: Shape>(x: &T): i32 { return x.area(); }\n"
                 "fn pair<T: Copy>(x: T): T { let a = x; let b = x; return b; }\n"
@@ -5387,8 +5390,8 @@ fn main():i32{
         # on the concrete type, `instances` counted in timings.
         text = ("module tests::inst;\n"
                 "interface Shape { fn area(self: &Self): i32; }\n"
-                "struct Sq { side: i32; }\n"
-                "impl Shape for Sq { fn area(self: &Sq): i32 { return self.side * self.side; } }\n"
+                "struct Sq impl Shape { side: i32; }\n"
+                "fn Sq.area(self: &Sq): i32 { return self.side * self.side; }\n"
                 "fn id<T>(x: T): T { return move x; }\n"
                 "fn area_of<T: Shape>(x: &T): i32 { return x.area(); }\n"
                 "fn twice<T: Shape>(x: &T): i32 { return area_of(x) + area_of(x); }\n"
@@ -5472,9 +5475,9 @@ fn main():i32{
         # qualified `m::f<T>()` across modules. O0 + O2.
         head = ("module tests::gm;\n"
                 "interface Shape { fn area(self: &Self): i32; fn scaled(self: &Self, k: i32): i32; }\n"
-                "struct Sq { side: i32; }\n"
-                "impl Shape for Sq { fn area(self: &Sq): i32 { return self.side * self.side; }"
-                " fn scaled(self: &Sq, k: i32): i32 { return self.side * k; } }\n"
+                "struct Sq impl Shape { side: i32; }\n"
+                "fn Sq.area(self: &Sq): i32 { return self.side * self.side; }"
+                " fn Sq.scaled(self: &Sq, k: i32): i32 { return self.side * k; }\n"
                 "struct Holder { n: i32; }\n"
                 "fn Holder.add<T: Shape>(self: &Holder, x: &T): i32 { return self.n + x.area() + x.scaled(2); }\n"
                 "fn Holder.pick<T>(a: T, b: T, first: bool): T { if (first) { return move a; } return move b; }\n"
@@ -5526,16 +5529,16 @@ fn main():i32{
             "main.cx": "module app; import geo; import shp; fn main(): i32 { let s = geo::Sq { side: 3 }; return shp::area_of(&s); }",
             "geo.cx": "module geo; pub struct Sq { pub side: i32; }",
             "shp.cx": "module shp; import geo; pub interface Shape { fn area(self: &Self): i32; }"
-                      " impl Shape for geo::Sq { pub fn area(self: &geo::Sq): i32 { return self.side + 7; } }"
+                      " geo::Sq impl Shape; pub fn geo::Sq.area(self: &geo::Sq): i32 { return self.side + 7; }"
                       " pub fn area_of<T: Shape>(x: &T): i32 { return x.area(); }"}, exit_code=10)
 
     def test_generic_instance_impl_bound(self):
         # c4 slice 2 (D467): a bound call in an instance over an enum or a primitive links that
         # type's impl method (was E0901), O0 + O2.
         text = ("module tests::em;\ninterface Score { fn score(self: &Self): i32; }\n"
-                "enum Color { red, green, }\n"
-                "impl Score for Color { fn score(self: &Color): i32 { return match *self { .red => 3, .green => 4, }; } }\n"
-                "impl Score for i32 { fn score(self: &i32): i32 { return *self + 1; } }\n"
+                "enum Color impl Score { red, green, }\n"
+                "fn Color.score(self: &Color): i32 { return match *self { .red => 3, .green => 4, }; }\n"
+                "i32 impl Score;\nfn i32.score(self: &i32): i32 { return *self + 1; }\n"
                 "fn total<T: Score>(x: &T): i32 { return x.score(); }\n"
                 "fn main(): i32 { let c = Color.green; let n: i32 = 10; return total(&c) + total(&n); }\n")
         for mode in ("debug", "release"):
@@ -5546,7 +5549,7 @@ fn main():i32{
             "main.cx": "module app; import col; import sc; fn main(): i32 { let c = col::Color.green; return sc::total(&c); }",
             "col.cx": "module col; pub enum Color { red, green, }",
             "sc.cx": "module sc; import col; pub interface Score { fn score(self: &Self): i32; }"
-                     " impl Score for col::Color { pub fn score(self: &col::Color): i32 { return match *self { .red => 3, .green => 9, }; } }"
+                     " col::Color impl Score; pub fn col::Color.score(self: &col::Color): i32 { return match *self { .red => 3, .green => 9, }; }"
                      " pub fn total<T: Score>(x: &T): i32 { return x.score(); }"}, exit_code=9)
 
     def test_generic_instance_cache(self):
@@ -5701,10 +5704,10 @@ fn main():i32{
         # body calling another generic fn and as a parameter type; O0 + O2.
         text = ("module tests::gassoc;\n"
                 "interface Source { type Item; fn get(self: &Self): Self.Item; }\n"
-                "struct Bytes { v: u8; }\n"
-                "struct Wide { v: i64; }\n"
-                "impl Source for Bytes { type Item = u8; fn get(self: &Bytes): u8 { return self.v; } }\n"
-                "impl Source for Wide { type Item = i64; fn get(self: &Wide): i64 { return self.v; } }\n"
+                "struct Bytes impl Source { v: u8; }\n"
+                "struct Wide impl Source { v: i64; }\n"
+                "type Bytes.Item = u8; fn Bytes.get(self: &Bytes): u8 { return self.v; }\n"
+                "type Wide.Item = i64; fn Wide.get(self: &Wide): i64 { return self.v; }\n"
                 "fn pull<T: Source>(s: &T): T.Item { let x: T.Item = s.get(); return move x; }\n"
                 "fn twice<T: Source>(s: &T): T.Item { return pull(s); }\n"
                 "fn keep<T: Source>(s: &T, x: T.Item): T.Item { return move x; }\n"
@@ -5718,7 +5721,7 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(text, exit_code=42, mode=mode)
         prelude = ("module tests::gassocbad; interface Source { type Item; fn get(self: &Self): Self.Item; }"
-                   " struct Bytes { v: u8; } impl Source for Bytes { type Item = u8; fn get(self: &Bytes): u8 { return self.v; } }"
+                   " struct Bytes impl Source { v: u8; } type Bytes.Item = u8; fn Bytes.get(self: &Bytes): u8 { return self.v; }"
                    " fn pull<T: Source>(s: &T): T.Item { return s.get(); }\n")
         cases = {
             "unknown name": ("fn f<T: Source>(x: T.Nope) {} fn main() {}", "E0100"),
@@ -5814,8 +5817,8 @@ fn main():i32{
         source = self.module_fixture({
             "main.cx": "module app; import dep; fn main(): i32 { let b = dep::Bytes { v: 200 }; let x = dep::pull(&b); return (x + 100) as i32; }",
             "dep.cx": "module dep; pub interface Source { type Item; fn get(self: &Self): Self.Item; }"
-                      " pub struct Bytes { pub v: u8; }"
-                      " impl Source for Bytes { type Item = u8; pub fn get(self: &Bytes): Self.Item { return self.v; } }"
+                      " pub struct Bytes impl Source { pub v: u8; }"
+                      " type Bytes.Item = u8; pub fn Bytes.get(self: &Bytes): Self.Item { return self.v; }"
                       " pub fn pull<T: Source>(s: &T): T.Item { return s.get(); }"})
         dep = source.parent / "dep.cx"; executable = source.parent / "gat.exe"; timing = source.parent / "t.json"
         def build():
@@ -5826,7 +5829,7 @@ fn main():i32{
         run = subprocess.run([str(executable)], capture_output=True, text=True)
         self.assertNotIn(run.returncode, (0, 300), run.stderr)
         self.assertIn("overflow", run.stderr)
-        dep.write_text(dep.read_text().replace("type Item = u8;", "type Item = u16;").replace("return self.v;", "return self.v as u16;"))
+        dep.write_text(dep.read_text().replace("type Bytes.Item = u8;", "type Bytes.Item = u16;").replace("return self.v;", "return self.v as u16;"))
         counters = build()
         self.assertEqual(counters["cgus_reused"], 0, counters)
         self.assertEqual(subprocess.run([str(executable)]).returncode, 300)
@@ -5914,19 +5917,19 @@ fn main():i32{
                       " pub fn Opt.get(self: &Self): i32 { return 6; }"}, exit_code=6)
 
     def test_generic_type_impls(self):
-        # c5 slice 4 (D479): `impl I for Holder` on a generic struct / enum (params implicit):
+        # c5 slice 4 (D479, IS1 A4 form): `struct Holder<T> impl I` on a generic struct / enum (every instance):
         # direct calls, dispatch through a bounded generic fn, a bounded template param used in
         # the impl body, an instance as the arg of a bounded template; O0 + O2.
         text = ("module tests::gi;\n"
                 "interface Score { fn score(self: &Self): i32; }\n"
-                "struct Sq { side: i32; }\n"
-                "impl Score for Sq { fn score(self: &Sq): i32 { return self.side; } }\n"
-                "struct Holder<T> { item: T; n: i32; }\n"
-                "impl Score for Holder { fn score(self: &Self): i32 { return self.n + 1; } }\n"
-                "struct Deep<T: Score> { inner: T; }\n"
-                "impl Score for Deep { fn score(self: &Deep<T>): i32 { return self.inner.score() * 2; } }\n"
-                "enum Opt<T> { some { v: T }, none }\n"
-                "impl Score for Opt { fn score(self: &Opt<T>): i32 { return 10; } }\n"
+                "struct Sq impl Score { side: i32; }\n"
+                "fn Sq.score(self: &Sq): i32 { return self.side; }\n"
+                "struct Holder<T> impl Score { item: T; n: i32; }\n"
+                "fn Holder.score(self: &Self): i32 { return self.n + 1; }\n"
+                "struct Deep<T: Score> impl Score { inner: T; }\n"
+                "fn Deep.score(self: &Deep<T>): i32 { return self.inner.score() * 2; }\n"
+                "enum Opt<T> impl Score { some { v: T }, none }\n"
+                "fn Opt.score(self: &Opt<T>): i32 { return 10; }\n"
                 "fn total<T: Score>(x: &T): i32 { return x.score(); }\n"
                 "fn main(): i32 { let b = Holder<u8> { item: 1, n: 4 }; let o = Opt<bool>.none;"
                 " let d = Deep<Holder<u8>> { inner: Holder<u8> { item: 2, n: 1 } }; let s = Deep<Sq> { inner: Sq { side: 3 } };"
@@ -5937,28 +5940,27 @@ fn main():i32{
         prelude = ("module tests::gibad; interface Score { fn score(self: &Self): i32; }\n"
                    "struct Holder<T> { item: T; } struct Need<T: Score> { v: T; }\n")
         cases = {
-            "instance target": ("impl Score for Holder<u8> { fn score(self: &Holder<u8>): i32 { return 1; } } fn main() {}",
-                                "impls for this type form", "E0901"),
+            "instance target": ("Holder<u8> impl Score; fn main() {}", "generic instance", "E0901"),
             "bare template type": ("fn f(b: &Holder): i32 { return 0; } fn main() {}", "needs type arguments", "E0102"),
-            # c5 slice 4 review nit: only a written `Self` means `Holder<T>`; a bare `Holder` in an impl
-            # method is the bare template (old code silently read it as the instance).
-            "bare target in impl": ("impl Score for Holder { fn score(self: &Holder): i32 { return 1; } } fn main() {}",
-                                    "needs type arguments", "E0102"),
+            # c5 slice 4 review nit: only a written `Self` means `Holder<T>`; a bare `Holder` in a
+            # conformance method is the bare template (old code silently read it as the instance).
+            "bare target in method": ("struct H2<T> impl Score { item: T; } fn H2.score(self: &H2): i32 { return 1; } fn main() {}",
+                                      "needs type arguments", "E0102"),
             "missing method": ("interface Two { fn a(self: &Self): i32; fn b(self: &Self): i32; }"
-                               " impl Two for Holder { fn a(self: &Self): i32 { return 1; } } fn main() {}",
-                               "is missing method 'b'", "E0412"),
+                               " struct H2<T> impl Two { item: T; } fn H2.a(self: &Self): i32 { return 1; } fn main() {}",
+                               "missing method 'b'", "E0412"),
             "no impl": ("fn main() { let n = Need<Holder<u8>> { v: Holder<u8> { item: 1 } }; }", "does not implement Score", "E0414"),
         }
         for label, (body, message, code) in cases.items():
             with self.subTest(rule=label):
                 data = self.reject(prelude + body, code, *(("unsupported",) if code == "E0901" else ()))
                 self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
-        # An impl body edit rebuilds the dependent CGU (the impl method is generic, D116).
+        # A conformance method body edit rebuilds the dependent CGU (the method is generic, D116).
         source = self.module_fixture({
             "main.cx": "module app; import dep; fn total<T: dep::Score>(x: &T): i32 { return x.score(); }"
                        " fn main(): i32 { let b = dep::Holder<i32> { v: 1 }; return total(&b); }",
-            "dep.cx": "module dep; pub interface Score { fn score(self: &Self): i32; } pub struct Holder<T> { pub v: T; }"
-                      " impl Score for Holder { pub fn score(self: &Self): i32 { return 1; } }"})
+            "dep.cx": "module dep; pub interface Score { fn score(self: &Self): i32; } pub struct Holder<T> impl Score { pub v: T; }"
+                      " pub fn Holder.score(self: &Self): i32 { return 1; }"})
         dep = source.parent / "dep.cx"; executable = source.parent / "gti.exe"; timing = source.parent / "t.json"
         def build():
             result = self.invoke("build", source, "-o", executable, "--timings", timing, "--format", "json")
@@ -6138,10 +6140,10 @@ fn main():i32{
         # "cannot infer type parameter 'T' of 'Holder.count'"); O0 + O2.
         text = ("module tests::gimplself;\n"
                 "interface Get { fn get(self: &Self): i32; }\n"
-                "struct Holder<T: Copy> { item: T; n: i32; }\n"
-                "impl Get for Holder { fn get(self: &Self): i32 {"
+                "struct Holder<T: Copy> impl Get { item: T; n: i32; }\n"
+                "fn Holder.get(self: &Self): i32 {"
                 " let y = Self.count(); let w: Self = Self { item: self.item, n: 4 };"
-                " let z = Self.make(self.item, 2); return y + w.n + z.n; } }\n"
+                " let z = Self.make(self.item, 2); return y + w.n + z.n; }\n"
                 "fn Holder.count(): i32 { return 7; }\n"
                 "fn Holder.make(item: T, n: i32): Self { return Self { item: item, n: n }; }\n"
                 "fn main(): i32 { let h = Holder<u8> { item: 1, n: 3 }; return h.get(); }\n")
@@ -6255,9 +6257,9 @@ fn main():i32{
         # arg without the bound); O0 + O2.
         text = ("module tests::gb;\n"
                 "interface Score { fn score(self: &Self): i32; }\n"
-                "struct Sq { side: i32; }\n"
+                "struct Sq impl Score { side: i32; }\n"
                 "struct Holder { h: Keeper<Sq>; }\n"
-                "impl Score for Sq { fn score(self: &Sq): i32 { return self.side * 2; } }\n"
+                "fn Sq.score(self: &Sq): i32 { return self.side * 2; }\n"
                 "struct Keeper<T: Score> { item: T; n: i32; }\n"
                 "fn Keeper.total(self: &Self): i32 { return self.item.score() + self.n; }\n"
                 "struct Cp<T: Copy> { v: T; }\n"
@@ -6485,8 +6487,8 @@ fn main():i32{
         # H2.1c (raw-memory.md Unsafe operations rows 1-2, catalogue A6 / A12): `*p` on `T*` /
         # `const T*` is a place only inside `unsafe { }`; `&raw *p` stays safe; unsafe methods
         # in interfaces / impls. Old compilers refused `*p` on a pointer with E0102.
-        program = ("module main; interface I{unsafe fn get(self:&Self):i32;} struct S{v:i32;}"
-                   "impl I for S{unsafe fn get(self:&S):i32{return self.v;}}"
+        program = ("module main; interface I{unsafe fn get(self:&Self):i32;} struct S impl I{v:i32;}"
+                   "unsafe fn S.get(self:&S):i32{return self.v;}"
                    "struct P{a:i32;b:i32;}"
                    "fn generic<T:I>(t:&T):i32{unsafe{return t.get();}}"
                    "fn bump(p:i32*){unsafe{*p=*p+1;}}"
@@ -6528,16 +6530,16 @@ fn main():i32{
             ("unsafe fn f(p:i32*):i32{return *p;}", "E0830"),
             ("fn f(p:i32*):i32{unsafe{} return *p;}", "E0830"),
             # Row 1: unsafe methods, direct and through a bound.
-            ("interface I{unsafe fn get(self:&Self):i32;} struct S{v:i32;}"
-             "impl I for S{unsafe fn get(self:&S):i32{return 1;}}"
+            ("interface I{unsafe fn get(self:&Self):i32;} struct S impl I{v:i32;}"
+             "unsafe fn S.get(self:&S):i32{return 1;}"
              "fn g():i32{let s=S{v:1};return s.get();}", "E0830"),
             ("interface I{unsafe fn get(self:&Self):i32;} fn g<T:I>(t:&T):i32{return t.get();}",
              "E0830"),
             # Unsafety is part of the requirement's signature, both ways.
-            ("interface I{unsafe fn get(self:&Self):i32;} struct S{v:i32;}"
-             "impl I for S{fn get(self:&S):i32{return 1;}}", "E0413"),
-            ("interface I{fn get(self:&Self):i32;} struct S{v:i32;}"
-             "impl I for S{unsafe fn get(self:&S):i32{return 1;}}", "E0413"),
+            ("interface I{unsafe fn get(self:&Self):i32;} struct S impl I{v:i32;}"
+             "fn S.get(self:&S):i32{return 1;}", "E0413"),
+            ("interface I{fn get(self:&Self):i32;} struct S impl I{v:i32;}"
+             "unsafe fn S.get(self:&S):i32{return 1;}", "E0413"),
         ]:
             with self.subTest(body=body):
                 self.reject("module main; " + body + " fn main(){}", code)
@@ -7151,7 +7153,7 @@ fn main():i32{
                     "fn main(){let p = z<Pad>();}", "E0832")
         self.reject(prelude + "fn z<T>(): T { return memory::zeroed<T>(); } fn main(){}",
                     "E0832")
-        self.reject(prelude + "impl Plain for Pad {} fn main(){}", "E0832")
+        self.reject(prelude + "struct Q impl Plain { a: u8; } fn main(){}", "E0832")
         # c-c5g-ed: plain_rule resolves the exact param; a same-name later `T: Plain` (or a
         # method param shadowing its type's) is refused before it could lend its bound.
         self.reject(prelude + "fn z<T, T: Plain>(): T { return memory::zeroed<T>(); } fn main(){}",
@@ -7313,8 +7315,8 @@ fn main():i32{
     def test_unsafe_boundary_review(self):
         # H2.6 security review (raw-memory.md `### H2.6`): raw ops reached through every body kind
         # and call shape still need `unsafe { }`; an `unsafe fn` body is not an unsafe context.
-        iface = ("interface I { unsafe fn poke(self: &Self); } struct S {} "
-                 "impl I for S { unsafe fn poke(self: &Self) {} } ")
+        iface = ("interface I { unsafe fn poke(self: &Self); } struct S impl I {} "
+                 "unsafe fn S.poke(self: &Self) {} ")
         for body in (
             "unsafe fn f(p: u32*): u32 { return *p; }",
             "fn f(p: u32*) { defer p.write(1); }",
@@ -9938,6 +9940,8 @@ fn main(): i32 {
     def test_syntax_recovery_interface_impl(self):
         # c2 slice 4: a failed interface / impl member resyncs inside its block, so later members
         # keep Self in scope and the block's uses stay quiet (no cascade); others still report.
+        # A5 flips to E0701: legacy `impl` blocks kept until the block is removed (then only
+        # the interface cases stay).
         def codes(text):
             data = self.envelope(self.invoke("check", self.fixture(text), "--format", "json"))
             self.assertEqual(data["status"], "error", data)
