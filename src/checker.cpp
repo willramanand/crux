@@ -4836,13 +4836,14 @@ class Phases {
         const Type* self;
         std::map<std::string, Type> types;
     };
-    // Whether requirement type `want` (unresolved, in the interface's unit) is `got` (resolved
-    // impl type) once Self / Self.Name are the impl's.
+    // Non-Self requirement parts resolved once by requirement_type, keyed by the written part
+    // (parser-owned, stable), so conformance compares without resolving (or reporting) again.
+    std::map<const Type*, Type> requirement_parts;
     // A requirement's written type: every non-Self part resolves, `Self.Name` names one of the
     // interface's associated types.
     void requirement_type(Unit& unit, const Interface& interface, const Type& t, Span span) {
         if (!mentions_self(t)) {
-            resolve_type(program, unit, t, span);
+            requirement_parts.insert_or_assign(&t, resolve_type(program, unit, t, span));
             return;
         }
         if (t.form == Type::Named) {
@@ -4867,9 +4868,15 @@ class Phases {
             requirement_type(unit, interface, *t.element, span);
         }
     }
+    // Whether requirement type `want` (unresolved, in the interface's unit) is `got` (resolved
+    // impl type) once Self / Self.Name are the impl's.
     bool requirement_matches(const Type& want, const Type& got, Conformance& c, Span span) {
         if (!mentions_self(want)) {
-            return resolve_type(program, *c.owner, want, span) == got;
+            // Unvisited only in an editor root recheck (the interface's unit is not root).
+            auto found = requirement_parts.find(&want);
+            return (found != requirement_parts.end()
+                        ? found->second
+                        : resolve_type(program, *c.owner, want, span)) == got;
         }
         if (want.form == Type::Named) {
             if (want.name == "Self") {
@@ -4896,10 +4903,6 @@ class Phases {
         }
         return requirement_matches(*want.element, *got.element, c, span);
     }
-    // The struct an impl method belongs to. A failing case poisons the method quietly:
-    // check_implementations names the impl (non-struct target, alias, self-qualified path).
-    // A foreign target (local interface, type elsewhere) registers the method on the struct,
-    // one name per type (D566).
     // A foreign impl target written as `module::Struct` itself, not a local or qualified alias
     // (spec 11: conformance through an alias is unsupported).
     bool names_struct(Unit& unit, const std::string& written, const Structure& structure) {
@@ -4910,6 +4913,10 @@ class Phases {
         const Module* home = exact_module(program, unit, written.substr(0, dot));
         return home && home->name == structure.module_name;
     }
+    // The struct an impl method belongs to. A failing case poisons the method quietly:
+    // check_implementations names the impl (non-struct target, alias, self-qualified path).
+    // A foreign target (local interface, type elsewhere) registers the method on the struct,
+    // one name per type (D566).
     std::map<std::string, Structure*>::iterator
     implementation_structure(Unit& unit, Function& f, const std::string& owner,
                              const std::string& method) {

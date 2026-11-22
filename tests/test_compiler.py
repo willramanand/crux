@@ -4791,6 +4791,10 @@ fn main():i32{
             with self.subTest(requirement=body):
                 data = self.reject("module tests::iface;\n" + body + "\nfn main() {}\n", code)
                 self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
+        # c2 slice 4: an unknown requirement type reports once, even with an impl to compare.
+        data = self.reject("module tests::iface;\ninterface Bad { fn f(self: &Self, x: Nope); }\nstruct Sq { side: i32; }\n"
+                           "impl Bad for Sq { fn f(self: &Sq, x: i32) {} }\nfn main() {}\n", "E0100")
+        self.assertEqual(sum("Nope" in d["message"] for d in data["diagnostics"]), 1, data)
         # c2 slice 3: the implicit returned-borrow source (receiver) compares with an explicit one.
         pick = "module tests::iface;\ninterface Pick { fn pick(self: &Self, o: &i32): &i32; }\nstruct Sq { side: i32; }\n"
         self.accept(pick + "impl Pick for Sq { fn pick(self: &Sq, o: &i32): &i32 from self { return &self.side; } }\nfn main() {}\n")
