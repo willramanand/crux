@@ -5128,6 +5128,110 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(self.OPS_PRELUDE + body, 42, mode=mode)
 
+    def test_operator_generic_bodies_run(self):
+        # R4c c7 slice 3 (D735): builtin scalars meet std::ops bounds (ints: Eq Order arith bit,
+        # floats: Eq + - * / Neg, bool: Eq); an operator on a type parameter dispatches through
+        # its bound and lowers back to the built-in operator in a scalar instance.
+        source = (
+            "module main; import std::ops;\n"
+            "struct V impl ops::Add, ops::Eq, ops::Order { x: i32; }\n"
+            "type V.ops::Add.Output = V;\n"
+            "fn V.add(self: V, rhs: V): V { return V { x: self.x + rhs.x }; }\n"
+            "fn V.eq(self: &V, other: &V): bool { return self.x == other.x; }\n"
+            "fn V.compare(self: &V, other: &V): ops::Ordering {\n"
+            "if (self.x < other.x) { return ops::Ordering.less; }\n"
+            "if (self.x > other.x) { return ops::Ordering.greater; } return ops::Ordering.equal; }\n"
+            "fn sum<T: ops::Add + Copy>(a: T, b: T): T.Output { return a + b; }\n"
+            "fn mul<T: ops::Mul + Copy>(a: T, b: T): T.Output { return a * b; }\n"
+            "fn sub<T: ops::Sub + Copy>(a: T, b: T): T.Output { return a - b; }\n"
+            "fn quo<T: ops::Div + Copy>(a: T, b: T): T.Output { return a / b; }\n"
+            "fn rem<T: ops::Rem + Copy>(a: T, b: T): T.Output { return a % b; }\n"
+            "fn mix<T: ops::BitAnd + ops::BitOr + ops::BitXor + Copy>(a: T, b: T): T.Output { return a & b; }\n"
+            "fn sh<T: ops::Shl + Copy>(a: T, b: T): T.Output { return a << b; }\n"
+            "fn neg<T: ops::Neg + Copy>(a: T): T.Output { return -a; }\n"
+            "fn inv<T: ops::BitNot + Copy>(a: T): T.Output { return ~a; }\n"
+            "fn same<T: ops::Eq>(a: T, b: T): bool { return a == b && !(a != b); }\n"
+            "fn same_ref<T: ops::Eq>(a: &T, b: &T): bool { return a == b; }\n"
+            "fn less<T: ops::Order + ops::Eq>(a: &T, b: &T): bool {\n"
+            "return a < b && a <= b && !(a > b) && !(a >= b); }\n"
+            "fn main(): i32 {\n"
+            "if (sum(2, 3) != 5 || mul(6, 7) != 42 || sub(9, 4) != 5 || quo(9, 2) != 4 || rem(9, 4) != 1) { return 1; }\n"
+            "let f: f32 = 1.5; let g = sum(f, f); let h = quo(3.0, 2.0);\n"
+            "if (g != 3.0 || h != 1.5) { return 2; }\n"
+            "if (sum(V { x: 1 }, V { x: 2 }).x != 3) { return 3; }\n"
+            "if (mix(12, 10) != 8 || sh(1, 4) != 16 || neg(5) != -5 || inv(0 as u8) != 255 as u8) { return 4; }\n"
+            "let n = neg(2.5); if (n != -2.5) { return 5; }\n"
+            "if (!same(4, 4) || same(4, 5) || !same(true, true) || !same(1.5, 1.5) || !same(V { x: 1 }, V { x: 1 })) { return 6; }\n"
+            "let a = 3; let b = 4; let p = V { x: 1 }; let q = V { x: 2 };\n"
+            "if (!same_ref(&a, &a) || same_ref(&a, &b) || !less(&a, &b) || less(&b, &a) || !less(&p, &q)) { return 7; }\n"
+            "let s = -3; let u: u8 = 250; let w: u8 = 251;\n"
+            "if (!less(&s, &a) || !less(&u, &w)) { return 8; }\n"
+            "return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+
+    def test_operator_generic_bounds_rejected(self):
+        # D735: floats never Order (NaN, spec 11) and have no `%`; bool only Eq; Neg = signed.
+        cases = {
+            "float order": ("fn lt<T: ops::Order + ops::Eq>(a: &T, b: &T): bool { return a < b; }\n"
+                            "fn main() { let x = 1.5; let r = lt(&x, &x); }", "E0414", "f64 does not implement Order"),
+            "bool add": ("fn s<T: ops::Add + Copy>(a: T, b: T): T.Output { return a + b; }\n"
+                         "fn main() { let r = s(true, false); }", "E0414", "bool does not implement Add"),
+            "unsigned neg": ("fn n<T: ops::Neg + Copy>(a: T): T.Output { return -a; }\n"
+                             "fn main() { let r = n(1 as u8); }", "E0414", "u8 does not implement Neg"),
+            "float rem": ("fn n<T: ops::Rem + Copy>(a: T, b: T): T.Output { return a % b; }\n"
+                          "fn main() { let r = n(1.5, 2.5); }", "E0414", "f64 does not implement Rem"),
+            "no bound": ("fn s<T: Copy>(a: T, b: T): bool { return a == b; }\nfn main() {}",
+                         "E0102", "needs T to implement ops::Eq"),
+            "order no eq": ("fn s<T: ops::Order>(a: &T, b: &T): bool { return a < b; }\nfn main() {}",
+                            "E0102", "Order requires Eq"),
+            "no scalar impl": ("struct V { x: f32; }\nfn main() { let v = V { x: 1.0 }; let r = 2.0 * v; }",
+                               "E0102", "needs f64 to implement ops::Mul"),
+        }
+        for label, (body, code, message) in cases.items():
+            with self.subTest(case=label):
+                data = self.reject("module main; import std::ops;\n" + body + "\n", code, "error")
+                self.assertIn(message, data["diagnostics"][0]["message"])
+
+    def test_operator_scalar_left_run(self):
+        # D735: `k * v` / `2.0 * v` with a scalar left operand calls the statement conformance
+        # `f32 impl ops::Mul<V>;` (an untyped literal takes the statement's scalar type).
+        source = (
+            "module main; import std::ops;\n"
+            "struct V impl ops::Mul<f32> { x: f32; }\n"
+            "type V.ops::Mul<f32>.Output = V;\n"
+            "fn V.ops::Mul<f32>.mul(self: V, rhs: f32): V { return V { x: self.x * rhs }; }\n"
+            "f32 impl ops::Mul<V>;\n"
+            "type f32.ops::Mul<V>.Output = V;\n"
+            "pub fn f32.ops::Mul<V>.mul(self: f32, rhs: V): V { return V { x: self * rhs.x }; }\n"
+            "fn main(): i32 { let k: f32 = 2.0; let v = V { x: 3.0 };\n"
+            "let a = k * v; let b = v * k; let c = 3.0 * v; let d = k * 2.0;\n"
+            "if (a.x != 6.0 || b.x != 6.0 || c.x != 9.0 || d != 4.0) { return 1; }\n"
+            "return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+
+    def test_operator_scalar_left_private_method(self):
+        # D735 review: a private `fn f32.ops::Mul<V>.mul` of an imported module is E0111 for
+        # `k * v`, like the impl_method path; the pub one works.
+        files = {
+            "vecs.cx": "module vecs; import std::ops;\n"
+                       "pub struct V { pub x: f32; }\n"
+                       "f32 impl ops::Mul<V>;\n"
+                       "type f32.ops::Mul<V>.Output = V;\n"
+                       "fn f32.ops::Mul<V>.mul(self: f32, rhs: V): V { return V { x: self * rhs.x }; }\n",
+            "main.cx": "module app; import vecs; import std::ops;\n"
+                       "fn main(): i32 { let k: f32 = 2.0; let v = vecs::V { x: 3.0 }; let a = k * v; return 0; }\n",
+        }
+        data = self.envelope(self.invoke("check", self.module_fixture(files), "--format", "json"))
+        self.assertTrue(any(d["code"] == "E0111" and "is private" in d["message"]
+                            for d in data["diagnostics"]), data)
+        public = dict(files, **{"vecs.cx": files["vecs.cx"].replace("fn f32.ops", "pub fn f32.ops")})
+        data = self.envelope(self.invoke("check", self.module_fixture(public), "--format", "json"))
+        self.assertEqual(data["diagnostics"], [], data)
+
     def test_operator_interface_symbol_imports(self):
         # D733: `import std::ops::Add;` (and `as` aliases) name interfaces unqualified in
         # conformances, qualified methods, associated types and bounds.
@@ -11103,6 +11207,8 @@ fn main():i32{
                  ' let s=S{a:1, id:Id.from_repr(7)}; if(s.id.repr()!=7){return 3;}'
                  ' if(quad(Quad.from_repr([1,2,3,4]))!=4){return 4;}'
                  ' if(Key.from_repr(b)!=Key.from_repr(b) || Key.from_repr(b)==Key.from_repr(a)){return 5;}'
+                 # fix-distinct-eq nit: borrowed operands compare their pointees (`&D == &D`).
+                 ' let ra=&a; let rb=&b; if(ra==rb || !(ra!=rb) || !(ra==&a) || a!=ra){return 6;}'
                  ' let r=&a; return (r.repr()+2) as i32; }')
         for mode in ('debug','release'):
             with self.subTest(mode=mode):

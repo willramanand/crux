@@ -1413,10 +1413,37 @@ std::string conformance_key(const Program& program, const Type& type) {
     }
     return type.name.str();
 }
+// R4c c7 slice 3 (spec 11 Operators, D735): the std::ops interfaces a builtin scalar meets
+// through its built-in operators. Integers: Eq, Order, arithmetic, bit ops (Neg signed only);
+// floats: Eq + `+ - * /` + Neg, never Order (NaN, spec 11) or Rem (no float `%`); bool: Eq.
+bool builtin_operator_conformance(const Type& type, const Interface* interface) {
+    if (!interface || type.form != Type::Named || interface->module_name != "std.ops") {
+        return false;
+    }
+    const std::string_view name = interface->name;
+    if (name == "Eq") {
+        return type.numeric() || type.name == "bool";
+    }
+    if (type.floating()) {
+        return name == "Add" || name == "Sub" || name == "Mul" || name == "Div" || name == "Neg";
+    }
+    if (!type.integer()) {
+        return false;
+    }
+    if (name == "Neg") {
+        return type.signed_int();
+    }
+    return name == "Order" || name == "Add" || name == "Sub" || name == "Mul" || name == "Div" ||
+           name == "Rem" || name == "BitAnd" || name == "BitOr" || name == "BitXor" ||
+           name == "Shl" || name == "Shr" || name == "BitNot";
+}
 // Whether `type` satisfies interface bound `interface`: a checked impl, or (for a type parameter
 // in scope) a bound of its own naming the same interface. The one place a bound is matched
 // (supertraits extend it here).
 bool satisfies_interface(const Program& program, const Type& type, const Interface* interface) {
+    if (builtin_operator_conformance(type, interface)) {
+        return true;
+    }
     if (type.form == Type::Parameter) {
         const auto* scope = program.type_parameters;
         for (size_t i = 0; scope && i < scope->size(); ++i) {
@@ -2215,6 +2242,12 @@ Type project_associated(const Program& program, const GenericParam& parameter, c
     }
     if (argument.form == Type::Parameter) {
         return projection_type(argument, parts->second);
+    }
+    // c7 slice 3 (D735): a builtin scalar's operator Output is the scalar itself.
+    for (const auto& [_, interface] : parameter.interfaces) {
+        if (parts->second == "Output" && builtin_operator_conformance(argument, interface)) {
+            return argument;
+        }
     }
     // is1-a2 review: a generic template's list conformance keys its associated types by the
     // template; a template parameter maps to the instance's argument.
@@ -3954,9 +3987,31 @@ class Checker {
                     program.type_parameters = scope;
                 }
             } restore{program, scope};
+            // c7 slice 3: a bound's interface args are its defaults (`Rhs = Self`).
+            std::function<Type(const Type&)> defaults = [&](const Type& t) -> Type {
+                if (t.form == Type::Named) {
+                    for (const auto& g : bound->generics) {
+                        if (t.name == g.name && g.default_type) {
+                            return *g.default_type;
+                        }
+                    }
+                    return t;
+                }
+                if (!t.element) {
+                    return t;
+                }
+                auto element = defaults(*t.element);
+                if (t.form == Type::Result) {
+                    return Type::result(std::move(element), defaults(*t.error));
+                }
+                if (t.form == Type::Array) {
+                    return Type::array(std::move(element), t.length, t.length_text);
+                }
+                return Type::compose(t.form, std::move(element));
+            };
             for (const auto& p : requirement->parameters) {
                 auto copy = p;
-                copy.type = bound_signature_type(p.type, param->type, *owner, span);
+                copy.type = bound_signature_type(defaults(p.type), param->type, *owner, span);
                 f->parameters.push_back(std::move(copy));
             }
             f->result = bound_signature_type(requirement->result, param->type, *owner, span);
@@ -5160,8 +5215,16 @@ class Checker {
     // operands wrapped in "distinct_repr", the T compare lowers as usual); any other operator
     // is refused: D inherits no arithmetic or ordering.
     void distinct_compare(E& e, const Structure& d, const Type& type) {
-        expression(e->args[0], type);
-        expression(e->args[1], type);
+        // A borrowed operand (`a: &D`, `a == b`) compares its pointee, as operator_call does.
+        for (auto& arg : e->args) {
+            if (const auto given = hint(arg); given && given->reference()) {
+                expression(arg);
+                dereference(arg);
+                coerce(arg, type);
+            } else {
+                expression(arg, type);
+            }
+        }
         const auto& op = e->text;
         // Walk a distinct-of-distinct chain (`distinct Key: Id; distinct Id: u64`) down to the base
         // representation: one "distinct_repr" per link, so the T compare lowers as usual.
@@ -5904,6 +5967,52 @@ class Checker {
     // std::ops conformance method (`a * b` -> `Vec3.Mul<f32>.mul(a, b)`): the left type selects
     // the conformances, the right operand's type picks among them. Returns false when the
     // operator stays built in. `!=` = `!a.eq(&b)`.
+    // c7 slice 3 (D735): the `fn f32.ops::Mul<V>.mul` members of statements `f32 impl
+    // ops::Mul<V>;` visible here (this module, its imports, as impl_method searches): statement
+    // methods are not in Program::conformance_methods. The statement's written interface names
+    // `interface_name` (qualified or a symbol import; an `as` alias is not followed).
+    std::vector<Function*> statement_operator_methods(const Type& left,
+                                                      std::string_view interface_name,
+                                                      std::string_view method, const E& operand,
+                                                      Span span) {
+        const bool floating = floating_literal(operand);
+        const bool integral = !floating && operand->kind == Expr::Integer &&
+                              operand->literal == Expr::Literal::Number;
+        std::vector<Module*> homes{&module};
+        for (const auto& [alias, index] : unit.imports) {
+            homes.push_back(&program.units[index]->module);
+        }
+        std::vector<Function*> found;
+        for (auto* home : homes) {
+            for (auto& g : home->functions) {
+                // An untyped literal left operand (`2.0 * v`) takes any scalar of its kind.
+                const bool fits = g.method_type && (*g.method_type == left ||
+                                                    (floating && g.method_type->floating()) ||
+                                                    (integral && g.method_type->integer()));
+                if (!g.conformance_statement || !fits || g.parameters.size() != 2 ||
+                    std::string_view(g.name).substr(g.name.rfind('.') + 1) != method ||
+                    *g.conformance_statement >= home->statement_records.size()) {
+                    continue;
+                }
+                const std::string& written =
+                    home->statement_records[*g.conformance_statement].interface_type.name;
+                const auto dot = written.rfind('.');
+                if (std::string_view(written).substr(dot == std::string::npos ? 0 : dot + 1) ==
+                        interface_name &&
+                    std::ranges::find(found, &g) == found.end()) {
+                    // As impl_method: a private statement method of another module is E0111,
+                    // a poisoned one silences the call (D201).
+                    if (home != &module && !g.public_symbol) {
+                        s.fail("E0111",
+                               "method '" + g.name + "' is private to module " + home->name,
+                               span);
+                    }
+                    found.push_back(usable(&g));
+                }
+            }
+        }
+        return found;
+    }
     bool operator_call(E& e, const std::optional<Type>& expected) {
         static const std::map<std::string, std::pair<std::string_view, std::string_view>,
                               std::less<>>
@@ -5925,7 +6034,30 @@ class Checker {
         }
         // H3.1c (D706): a `distinct D: T` keeps its built-in `==` / `!=` (and refusal of every
         // other operator) through `distinct_compare`; it never dispatches to std::ops.
-        if (!left || !user_operand(*left) || distinct_structure(program, *left)) {
+        // c7 slice 3: a type parameter (`a + b`, a: T) dispatches through its bounds; the
+        // instance turns a scalar receiver back into the built-in operator (instances.cpp).
+        const bool parameter = left && left->form == Type::Parameter;
+        // c7 slice 3: a scalar left operand with a user-type right one (`2.0 * v`) dispatches to
+        // the scalar's statement conformance `f32 impl ops::Mul<V>;` (D735).
+        if (!left && !is_unary &&
+            (floating_literal(e->args[0]) ||
+             (e->args[0]->kind == Expr::Integer && e->args[0]->literal == Expr::Literal::Number))) {
+            left = Type{floating_literal(e->args[0]) ? "f64" : "i32"}; // an untyped literal
+        }
+        const std::string_view text = e->text;
+        const bool comparison = text == "==" || text == "!=" || text == "<" || text == "<=" ||
+                                text == ">" || text == ">="; // Eq / Order take no Rhs
+        const bool scalar_left =
+            !is_unary && !comparison && left && !parameter && left->form == Type::Named &&
+            (left->numeric() || left->name == "bool" || left->character()) && [&] {
+                auto right = hint(e->args[1]);
+                while (right && right->reference()) {
+                    right = *right->element;
+                }
+                return right && user_operand(*right) && !distinct_structure(program, *right);
+            }();
+        if (!left || (!parameter && !scalar_left && !user_operand(*left)) ||
+            distinct_structure(program, *left)) {
             return false;
         }
         const std::string op = e->text;
@@ -5941,7 +6073,13 @@ class Checker {
         const Interface* interface = ops_interface(interface_name);
         const auto key = conformance_key(program, *left);
         std::vector<Function*> candidates;
-        if (interface) {
+        if (parameter) {
+            if (interface && satisfies_interface(program, *left, interface)) {
+                candidates.push_back(bound_method(*left, std::string(method), e->span));
+            }
+        } else if (scalar_left) {
+            candidates = statement_operator_methods(*left, interface_name, method, e->args[0], e->span);
+        } else if (interface) {
             for (auto it = program.conformance_methods.lower_bound({interface, key, "", ""});
                  it != program.conformance_methods.end() && std::get<0>(it->first) == interface &&
                  std::get<1>(it->first) == key;
@@ -5962,7 +6100,9 @@ class Checker {
         // where the comparison needs it; D732).
         const bool ordering = interface_name == "Order";
         if (const Interface* eq = ops_interface("Eq");
-            ordering && eq && !program.conformances.contains({eq, key})) {
+            ordering && eq &&
+            !(parameter ? satisfies_interface(program, *left, eq)
+                        : program.conformances.contains({eq, key}))) {
             s.fail("E0102",
                    display_type(*left) + " implements ops::Order but not ops::Eq; Order requires Eq"
                                          " (spec 11 Operators)",
@@ -7032,8 +7172,12 @@ class Checker {
             const auto operator_method = operator_methods.find(e.get());
             const bool from_operator = operator_method != operator_methods.end();
             if (from_operator) {
-                expression(e->args[0]);
                 function = operator_method->second; // c7: the operand types chose it
+                // A scalar receiver (`2.0 * v`, D735) types an untyped literal left operand.
+                const Type& self = function->parameters[0].type;
+                expression(e->args[0], self.form == Type::Named && self.numeric()
+                                           ? std::optional<Type>{self}
+                                           : std::optional<Type>{});
             } else if (instance) {
                 expression(e->args[0]);
                 function = find_method(e->args[0]->type, e->text, e->span);
@@ -7311,9 +7455,16 @@ class Checker {
                 op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
             bool shift = op == "<<" || op == ">>";
             auto a = hint(e->args[0]), b = hint(e->args[1]);
-            if (const auto* d = distinct_structure(program, a ? *a : b.value_or(Type{}))) {
-                distinct_compare(e, *d, a ? *a : *b);
-                break;
+            {
+                // fix-distinct-eq nit: look through references like operator_call (`&D == &D`).
+                auto pointee = a ? a : b;
+                while (pointee && pointee->reference()) {
+                    pointee = *pointee->element;
+                }
+                if (const auto* d = distinct_structure(program, pointee.value_or(Type{}))) {
+                    distinct_compare(e, *d, *pointee);
+                    break;
+                }
             }
             if (!compare && !logical && ((a && a->pointer()) || (b && b->pointer()))) {
                 pointer_operator(e->span);
@@ -9496,8 +9647,12 @@ class Phases {
                                     home->name,
                                 p.span);
                 }
-                if (!interface->generics.empty()) {
-                    source.fail("E0901", "generic interfaces are not implemented", p.span);
+                // c7 slice 3: a bound writes no interface args, so every parameter takes its
+                // default (`T: ops::Add` = `ops::Add<T>`); `T: Mul<f32>` waits (E0901).
+                for (const auto& g : interface->generics) {
+                    if (!g.default_type) {
+                        source.fail("E0901", "generic interfaces are not implemented", p.span);
+                    }
                 }
                 Unit* owner = nullptr;
                 for (auto& u : program.units) {

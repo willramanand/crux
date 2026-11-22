@@ -78,6 +78,57 @@ fn main(): i32 {
 The second example imports the interfaces as symbols (`import std::ops::Order;`), so they are named
 without the `ops::` prefix; `import std::ops::Mul as Times;` works too.
 
-Not yet (ROADMAP R4c c7): operators on a type parameter inside generic bodies and built-in types
-under `ops` bounds, `f32 * Vec2` (a `f32 impl Mul<Vec2>;` statement), and `a[i]` through
-`Index` / `IndexMut`.
+## Generic code
+
+Inside a generic function an operator on a type parameter needs the matching bound:
+`a + b` on `T: ops::Add` calls the bound's `add`, and the result type is `T.Output`. Built-in
+types meet the `ops` bounds through their own operators: integers implement `Eq`, `Order`, the
+arithmetic and the bit interfaces (`Neg` only when signed), floats `Eq`, `Add`, `Sub`, `Mul`,
+`Div` and `Neg` (no `Order`, no `Rem`), `bool` only `Eq`. An instance for a built-in type compiles to
+the plain operator, so generic code costs nothing over hand-written code.
+
+```crux run expect-exit=42
+module manual::ops_generic;
+import std::ops;
+
+fn total<T: ops::Add + Copy>(a: T, b: T): T.Output { return a + b; }
+fn smaller<T: ops::Order + ops::Eq>(a: &T, b: &T): bool { return a < b; }
+
+fn main(): i32 {
+    let x: f32 = 0.5;
+    let half = total(x, x);
+    let low = 40;
+    let high = 2;
+    if (half != 1.0 || !smaller(&high, &low)) { return 1; }
+    return total(low, high);
+}
+```
+
+A bound names no interface arguments, so `T: ops::Mul` means `Mul<T>`; `T: ops::Mul<f32>` is not
+supported yet.
+
+## A built-in type on the left
+
+`2.0 * v` has a built-in left operand, so the conformance lives on the scalar as a statement:
+`f32 impl ops::Mul<Vec2>;` with its method `fn f32.ops::Mul<Vec2>.mul`. An untyped literal on the
+left takes the statement's scalar type.
+
+```crux run expect-exit=42
+module manual::ops_scalar;
+import std::ops;
+
+struct Vec2 impl ops::Mul<f32> { x: f32; y: f32; }
+type Vec2.ops::Mul<f32>.Output = Vec2;
+fn Vec2.ops::Mul<f32>.mul(self: Vec2, k: f32): Vec2 { return Vec2 { x: self.x * k, y: self.y * k }; }
+
+f32 impl ops::Mul<Vec2>;
+type f32.ops::Mul<Vec2>.Output = Vec2;
+pub fn f32.ops::Mul<Vec2>.mul(self: f32, v: Vec2): Vec2 { return v * self; }
+
+fn main(): i32 {
+    let v = 2.0 * Vec2 { x: 10.0, y: 11.0 };
+    return (v.x + v.y) as i32;
+}
+```
+
+Not yet (ROADMAP R4c c7): `a[i]` through `Index` / `IndexMut`.

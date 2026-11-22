@@ -446,14 +446,111 @@ class Instantiator {
         }
         return found;
     }
+    // c7 slice 3 (D735): an operator on a type parameter became a bound std::ops call
+    // (`a + b` -> `T.add(a, b)`, `a == b` -> `T.eq(&a, &b)`, `a < b` -> `is_lt(T.compare(&a,
+    // &b))`); with a builtin scalar for T it turns back into the built-in operator.
+    static bool std_ops_call(const Expr& e) {
+        // The checker resolves the method call to a Call node.
+        return (e.kind == Expr::Call || e.kind == Expr::MethodCall) &&
+               e.link_name.starts_with("crux_bound$") && e.bound_interface &&
+               e.bound_interface->module_name == "std.ops";
+    }
+    static bool scalar_receiver(const Expr& c) {
+        if (c.args.empty()) {
+            return false;
+        }
+        Type type = c.args[0]->type;
+        while (type.reference()) {
+            type = *type.element;
+        }
+        return type.form == Type::Named && (type.numeric() || type.name == "bool");
+    }
+    // The operand value of a by-reference operator argument (`&a` / a borrowed temporary).
+    static E operand_value(E e) {
+        if (e->kind == Expr::Borrow) {
+            e = std::move(e->args[0]);
+            if (e->kind == Expr::Temporary) {
+                e = std::move(e->args[0]);
+            }
+            return e;
+        }
+        while (e->type.reference()) {
+            auto deref = std::make_unique<Expr>();
+            deref->kind = Expr::Dereference;
+            deref->span = e->span;
+            deref->type = *e->type.element;
+            deref->is_place = true;
+            deref->args.push_back(std::move(e));
+            e = std::move(deref);
+        }
+        return e;
+    }
+    static E builtin_operator(E& call, const std::string& op, bool compare) {
+        auto b = std::make_unique<Expr>();
+        b->span = call->span;
+        b->text = op;
+        for (auto& a : call->args) {
+            b->args.push_back(operand_value(std::move(a)));
+        }
+        b->kind = b->args.size() == 1 ? Expr::Unary : Expr::Binary;
+        b->type = compare ? Type{"bool"} : b->args[0]->type;
+        return b;
+    }
+    // The `compare` call an ordering test (`is_lt` ..) of this clone wraps, if any.
+    const Expr* ordering_compare = nullptr;
     E clone(const Expr& e) {
+        static const std::map<std::string, std::string, std::less<>> ordering_tests = {
+            {"is_lt", "<"}, {"is_le", "<="}, {"is_gt", ">"}, {"is_ge", ">="}};
+        const auto test = (e.kind == Expr::Call || e.kind == Expr::MethodCall) &&
+                                  e.args.size() == 1 && std_ops_call(*e.args[0]) &&
+                                  e.args[0]->text == "compare"
+                              ? ordering_tests.find(e.text)
+                              : ordering_tests.end();
+        if (test != ordering_tests.end()) {
+            ordering_compare = e.args[0].get();
+            auto inner = clone(*e.args[0]);
+            ordering_compare = nullptr;
+            if (inner->link_name.starts_with("crux_bound$")) { // a scalar T: kept for here
+                return builtin_operator(inner, test->second, true);
+            }
+            // A user type: the ordering test call on its compare result, as written.
+            auto c = clone_node(e);
+            c->args.push_back(std::move(inner));
+            return finish_clone(e, std::move(c));
+        }
+        const bool wrapped_compare = &e == ordering_compare;
+        auto c = clone_node(e);
+        for (const auto& a : e.args) {
+            c->args.push_back(clone(*a));
+        }
+        if (std_ops_call(e) && scalar_receiver(*c)) {
+            static const std::map<std::string, std::string, std::less<>> operators = {
+                {"add", "+"},    {"sub", "-"},   {"mul", "*"},    {"div", "/"},  {"rem", "%"},
+                {"bitand", "&"}, {"bitor", "|"}, {"bitxor", "^"}, {"shl", "<<"}, {"shr", ">>"},
+                {"eq", "=="},    {"neg", "-"},   {"bitnot", "~"}};
+            if (const auto op = operators.find(e.text); op != operators.end()) {
+                return builtin_operator(c, op->second, e.text == "eq");
+            }
+            if (e.text == "compare" && wrapped_compare) {
+                c->link_name = e.link_name; // the enclosing ordering test lowers it
+                return c;
+            }
+            fail(current_unit, "E0901",
+                 "'" + e.text + "' on builtin " + display_type(c->args[0]->type) +
+                     " in a generic instance is not implemented; use the operator",
+                 e.span);
+        }
+        return finish_clone(e, std::move(c));
+    }
+    static E clone_node(const Expr& e) {
         auto c = std::make_unique<Expr>();
         c->kind = e.kind;
         c->span = e.span;
         c->text = e.text;
-        for (const auto& a : e.args) {
-            c->args.push_back(clone(*a));
-        }
+        return c;
+    }
+    // The rest of a clone once its args are cloned into `c`.
+    E finish_clone(const Expr& e, E c) {
         for (const auto& arm : e.arms) {
             c->arms.push_back(clone(*arm));
         }
