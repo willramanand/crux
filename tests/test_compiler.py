@@ -6485,6 +6485,28 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(program, 42, mode=mode)
 
+    def test_layout_queries_in_constants(self):
+        # D671: size_of / align_of / offset_of in const items (checked once struct fields and
+        # instances resolve) and in body array lengths, O0 + O2. Old compilers: E0100 / E0901.
+        program = ("module main; import std::memory; struct S{a:u8;b:u64;c:u16;}"
+                   "struct P<T>{x:u8;v:T;}"
+                   "const K: usize = memory::size_of<S>() * 2;"
+                   "const A: usize = memory::align_of<P<u16>>();"
+                   "const O: usize = memory::offset_of<S>(.c);"
+                   'static_assert(K == 48 && A == 2 && O == 16, "consts");'
+                   "fn main():i32{"
+                   "var xs:u8[memory::offset_of<P<u16>>(.v) + memory::size_of<u32>()]=[1,2,3,4,5,6];"
+                   "var ys:u8[K / 16]=[7,8,9];"
+                   'static_assert(memory::offset_of<S>(.b) == 8, "b");'
+                   "if(xs[5]!=6||ys[2]!=9||O!=16){return 1;}return 42;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        # Struct fields / signatures resolve before layouts: E0901 there, not a wrong value.
+        self.reject("module main; import std::memory; struct S{a:u8;} "
+                    "struct B{d:u8[memory::size_of<S>()];} fn main(){}", "E0901",
+                    status="unsupported")
+
     def test_offset_of_paths(self):
         # D669: offset_of<T>(.field.path) walks by-value struct fields only; any other step,
         # unknown field, non-path operand or generic T is E0834. Old compilers: E0901 / E0100.

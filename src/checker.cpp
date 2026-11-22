@@ -97,9 +97,112 @@ void validate_array_storage(const Program& program, Source& source, const Type& 
 void charge_nominal_results(Program& program, Source& source, const Type& type, Span span);
 // Answers whether a plain name is a local binding where a type is resolved inside a body.
 using LocalNames = std::function<bool(const std::string&)>;
-// Folds an array length: integer literals, integer const items and + - * / with parentheses.
-// Every operand and intermediate stays in [0, 2^64); recursion is bounded by the parser's
-// expression depth limit.
+Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
+                  const LocalNames* locals);
+// H2.3a (D666, D668): the IR shape lowering gives `t`, from the walker lowering itself uses
+// (lowering/layout.hpp ir_shape + named_body), named structs / enums expanded to their literal
+// bodies, so IrTypes answers LLVM's alloc size and ABI alignment (one datalayout family,
+// tests/layout_probe.cpp). Empty when the type is not laid out yet: a generic parameter
+// (lowering answers per instance), void, an unsized array or an unknown name.
+std::optional<lowering::IrType> laid_out(lowering::IrTypes& types, const Program& program,
+                                         const Type& t, std::set<std::string>& open) {
+    const lowering::NamedShape named = [&](const Type& user) -> std::optional<lowering::IrType> {
+        if (user.name == "void") {
+            return std::nullopt;
+        }
+        const std::string name = user.name.str();
+        if (!open.insert(name).second) {
+            return std::nullopt; // a by-value cycle is refused where the type is declared
+        }
+        auto body = lowering::named_body(types, program, name, [&](const Type& field) {
+            return laid_out(types, program, field, open);
+        });
+        open.erase(name);
+        return body;
+    };
+    return lowering::ir_shape(types, t, named, true);
+}
+// D671: `memory::size_of` / `align_of` / `offset_of` named by a call, else empty.
+std::optional<std::string> layout_query_name(Program& program, Unit& unit, const Expr& e) {
+    if (e.kind != Expr::Call || e.text.find('.') == std::string::npos) {
+        return std::nullopt;
+    }
+    const auto selected = module_member(program, unit, e.text);
+    if (!selected || selected->first->name != "std.memory") {
+        return std::nullopt;
+    }
+    const auto& name = selected->second;
+    if (name != "size_of" && name != "align_of" && name != "offset_of") {
+        return std::nullopt;
+    }
+    return name;
+}
+// `memory::offset_of<T>(.field.path)` (spec section 13, D669): the byte offset of a nested
+// struct field from the shared layout walker (field_offset). The path is field names only,
+// through by-value structs (generic instances too): a step into a reference, pointer, view,
+// enum, array or scalar, an unknown field or a non-path operand is E0834; a private field is
+// E0111 like `x.f`; a type not laid out here (a generic `T`) is E0834.
+uint64_t offset_path(const Program& program, const Unit& unit, const Type& root, const Expr& call) {
+    auto& source = *unit.source;
+    if (call.args.size() != 1) {
+        source.fail("E0834", "memory::offset_of<T>(.field.path) takes one field path", call.span);
+    }
+    std::vector<std::pair<std::string, Span>> path;
+    const Expr* step = call.args[0].get();
+    while (step->kind == Expr::Member) {
+        path.emplace_back(step->text, step->span);
+        step = step->args[0].get();
+    }
+    if (step->kind != Expr::Variant || !step->text.starts_with('.') || !step->args.empty() ||
+        step->parenthesized) {
+        source.fail("E0834", "offset_of needs a field path `.field.path`", call.args[0]->span);
+    }
+    path.emplace_back(step->text.substr(1), step->span);
+    std::reverse(path.begin(), path.end());
+    Type at = root;
+    std::vector<size_t> indices;
+    for (const auto& [name, span] : path) {
+        const auto found =
+            at.form == Type::Named ? program.structures->find(at.name) : program.structures->end();
+        if (found == program.structures->end()) {
+            source.fail("E0834",
+                        "offset_of path steps into `" + display_type(at) +
+                            "`, which is not a struct; the path never goes through references, "
+                            "pointers, views, enums or arrays",
+                        span);
+        }
+        const auto& structure = *found->second;
+        const auto& fields = structure.fields;
+        const auto field = std::find_if(fields.begin(), fields.end(),
+                                        [&](const Field& f) { return f.name == name; });
+        if (field == fields.end()) {
+            source.fail("E0834",
+                        "offset_of path: unknown field '" + name + "' on " + display_type(at),
+                        span);
+        }
+        if (structure.module_name != unit.module.name &&
+            (!structure.public_symbol || !field->public_symbol)) {
+            source.fail("E0111",
+                        "field '" + name + "' is private to module " + structure.module_name, span);
+        }
+        indices.push_back(static_cast<size_t>(field - fields.begin()));
+        at = field->type;
+    }
+    lowering::IrTypes types;
+    std::set<std::string> open;
+    const auto laid = laid_out(types, program, root, open);
+    if (!laid) {
+        source.fail("E0834",
+                    "offset_of needs a laid-out struct; `" + display_type(root) +
+                        "` is not one here (a generic parameter answers per instance only for "
+                        "size_of / align_of)",
+                    call.span);
+    }
+    return lowering::field_offset(types, *laid, indices);
+}
+// Folds an array length: integer literals, integer const items, layout queries (D671) and
+// + - * / with parentheses. Every operand and intermediate stays in [0, 2^64); recursion is
+// bounded by the parser's expression depth limit.
 Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalNames* locals) {
     auto& source = *unit.source;
     auto invalid = [&](const std::string& what) {
@@ -232,6 +335,40 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
         return a / b;
     }
     case Expr::Call:
+        if (const auto query = layout_query_name(program, unit, e)) {
+            // D671: struct fields and signatures resolve in these phases, so no layout yet.
+            if (program.checking_phase == Program::phase_constants ||
+                program.checking_phase == Program::phase_signatures) {
+                source.fail("E0901",
+                            "memory::" + *query +
+                                " in a struct field or signature array length is not "
+                                "implemented (fields resolve before layouts); use it in a "
+                                "body or a const item",
+                            e.span);
+            }
+            if (!e.type_args || e.type_args->size() != 1 || (*e.type_args)[0].value) {
+                source.fail("E0102", "memory::" + *query + " takes one type argument", e.span);
+            }
+            const Type t =
+                resolve_type(program, unit, (*e.type_args)[0].type, (*e.type_args)[0].span, locals);
+            if (*query == "offset_of") {
+                return Wide(offset_path(program, unit, t, e));
+            }
+            if (!e.args.empty()) {
+                source.fail("E0102", "memory::" + *query + "<T>() takes no arguments", e.span);
+            }
+            lowering::IrTypes types;
+            std::set<std::string> open;
+            const auto laid = laid_out(types, program, t, open);
+            if (!laid) {
+                source.fail("E0102",
+                            "memory::" + *query + "<" + display_type(t) +
+                                ">() is not a constant here (a sized, concrete type is needed)",
+                            e.span);
+            }
+            return Wide(*query == "size_of" ? types.alloc_size(*laid) : types.alignment(*laid));
+        }
+        [[fallthrough]];
     case Expr::MethodCall:
         source.fail("E0901",
                     "array lengths cannot call functions; const fn evaluation is not implemented",
@@ -3809,29 +3946,10 @@ class Checker {
         }
         return false;
     }
-    // H2.3a (D666, D668): the IR shape lowering gives `t`, from the walker lowering itself uses
-    // (lowering/layout.hpp ir_shape + named_body), named structs / enums expanded to their
-    // literal bodies, so IrTypes answers LLVM's alloc size and ABI alignment (one datalayout
-    // family, tests/layout_probe.cpp). Empty when the type is not laid out yet: a generic
-    // parameter (lowering answers per instance), void, an unsized array or an unknown name.
+    // D666 / D668: one layout walker (laid_out), the IrTypes kept for the folded answers.
     lowering::IrTypes layout_types;
     std::optional<lowering::IrType> layout_type(const Type& t, std::set<std::string>& open) {
-        const lowering::NamedShape named =
-            [&](const Type& user) -> std::optional<lowering::IrType> {
-            if (user.name == "void") {
-                return std::nullopt;
-            }
-            const std::string name = user.name.str();
-            if (!open.insert(name).second) {
-                return std::nullopt; // a by-value cycle is refused where the type is declared
-            }
-            auto body = lowering::named_body(layout_types, program, name, [&](const Type& field) {
-                return layout_type(field, open);
-            });
-            open.erase(name);
-            return body;
-        };
-        return lowering::ir_shape(layout_types, t, named, true);
+        return laid_out(layout_types, program, t, open);
     }
     // `memory::size_of<T>()` / `memory::align_of<T>()` (spec section 13 Static assertions and
     // layout queries): a usize constant when `T` is laid out here, else (a generic `T`) the
@@ -3861,12 +3979,7 @@ class Checker {
                                                  : layout_types.alignment(*laid));
         }
     }
-    // `memory::offset_of<T>(.field.path)` (spec section 13, D669): the byte offset of a nested
-    // struct field, a usize constant from the same layout walker (field_offset). The path is
-    // field names only, through by-value structs (generic instances too): a step into a
-    // reference, pointer, view, enum, array or scalar, an unknown field or a non-path operand
-    // is E0834; a private field is E0111 like `x.f`. A generic `T` is E0834 (no per-instance
-    // fold yet).
+    // `memory::offset_of<T>(.field.path)`: a usize constant (offset_path, D669).
     void offset_query(E& e) {
         if (!e->type_args || e->type_args->size() != 1 || (*e->type_args)[0].value) {
             s.fail("E0102", "memory::offset_of takes one type argument: memory::offset_of<T>(.f)",
@@ -3875,51 +3988,8 @@ class Checker {
         if (e->args.size() != 1) {
             s.fail("E0834", "memory::offset_of<T>(.field.path) takes one field path", e->span);
         }
-        std::vector<std::pair<std::string, Span>> path;
-        const Expr* step = e->args[0].get();
-        while (step->kind == Expr::Member) {
-            path.emplace_back(step->text, step->span);
-            step = step->args[0].get();
-        }
-        if (step->kind != Expr::Variant || !step->text.starts_with('.') || !step->args.empty() ||
-            step->parenthesized) {
-            s.fail("E0834", "offset_of needs a field path `.field.path`", e->args[0]->span);
-        }
-        path.emplace_back(step->text.substr(1), step->span);
-        std::reverse(path.begin(), path.end());
         const Type root = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
-        Type at = root;
-        std::vector<size_t> indices;
-        for (const auto& [name, span] : path) {
-            const auto found = at.form == Type::Named ? program.structures->find(at.name)
-                                                      : program.structures->end();
-            if (found == program.structures->end()) {
-                s.fail("E0834",
-                       "offset_of path steps into `" + display_type(at) +
-                           "`, which is not a struct; the path never goes through references, "
-                           "pointers, views, enums or arrays",
-                       span);
-            }
-            const auto& fields = found->second->fields;
-            if (std::none_of(fields.begin(), fields.end(),
-                             [&](const Field& f) { return f.name == name; })) {
-                s.fail("E0834",
-                       "offset_of path: unknown field '" + name + "' on " + display_type(at), span);
-            }
-            auto [f, index] = field(at, name, span);
-            indices.push_back(index);
-            at = f->type;
-        }
-        std::set<std::string> open;
-        const auto laid = layout_type(root, open);
-        if (!laid) {
-            s.fail("E0834",
-                   "offset_of needs a laid-out struct; `" + display_type(root) +
-                       "` is not one here (a generic parameter answers per instance "
-                       "only for size_of / align_of)",
-                   e->span);
-        }
-        const uint64_t offset = lowering::field_offset(layout_types, *laid, indices);
+        const uint64_t offset = offset_path(program, unit, root, *e);
         e->kind = Expr::Integer;
         e->literal = Expr::Literal::Number;
         e->text = std::to_string(offset);
@@ -4892,6 +4962,11 @@ class Checker {
         }
         case Expr::Call:
         case Expr::MethodCall: {
+            // D671: a deferred const item's layout query folds like in a body.
+            if (constant_initializer && e->kind == Expr::Call &&
+                layout_query_name(program, unit, *e) && memory_intrinsic(e)) {
+                break;
+            }
             if (constant_initializer) {
                 // Signatures are not resolved yet while constants are checked: resolve the
                 // callee name only, so unknown functions keep E0100.
@@ -5942,15 +6017,12 @@ class Checker {
             }
         }
         for (auto& c : module.constants) {
-            if (!c.placeholder && (c.poisoned || recover(s, [&] { constant(c); }))) {
+            // D671: a layout query needs struct fields resolved: checked after signatures.
+            if (!c.placeholder && !c.poisoned && holds_layout_query(*c.expr)) {
+                late_constants.push_back(&c);
                 continue;
             }
-            // Still bound, so uses abort silently instead of reporting an unknown name.
-            c.poisoned = true;
-            constant_initializer = false;
-            if (!scopes.back().contains(c.name)) {
-                scopes.back()[c.name] = {c.type, -1, false, {}, {}, c.link_name, true};
-            }
+            check_constant(c);
         }
         // Unused aliases still report cycles and bounds; importers find them resolved. A
         // failure poisons the alias (resolve_alias).
@@ -5959,6 +6031,33 @@ class Checker {
                 recover(s, [&] { resolve_alias(program, unit, alias); });
             }
         }
+    }
+    void check_constant(Constant& c) {
+        if (!c.placeholder && (c.poisoned || recover(s, [&] { constant(c); }))) {
+            return;
+        }
+        // Still bound, so uses abort silently instead of reporting an unknown name.
+        c.poisoned = true;
+        constant_initializer = false;
+        if (!scopes.back().contains(c.name)) {
+            scopes.back()[c.name] = {c.type, -1, false, {}, {}, c.link_name, true};
+        }
+    }
+    // D671: const items whose initializer holds memory::size_of / align_of / offset_of, checked
+    // once struct fields and instances resolve (array lengths and signatures cannot name them).
+    std::vector<Constant*> late_constants;
+    bool holds_layout_query(const Expr& e) {
+        if (layout_query_name(program, unit, e)) {
+            return true;
+        }
+        return std::any_of(e.args.begin(), e.args.end(),
+                           [&](const E& arg) { return arg && holds_layout_query(*arg); });
+    }
+    void layout_constants() {
+        for (Constant* c : late_constants) {
+            check_constant(*c);
+        }
+        late_constants.clear();
     }
     void constant(Constant& c) {
         if (functions.contains(c.name)) {
@@ -5970,7 +6069,8 @@ class Checker {
         }
         // This pass runs before struct fields and enum payloads resolve, so composite
         // values would report misleading type errors: they are unsupported in constants.
-        if (c.type.form != Type::Named || c.type.bits() == 0 || composite_value(*c.expr)) {
+        if (c.type.form != Type::Named || c.type.bits() == 0 ||
+            (composite_value(*c.expr) && !holds_layout_query(*c.expr))) {
             s.fail("E0901",
                    "constant requires a scalar constant expression; composite constants are "
                    "not implemented",
@@ -6516,6 +6616,15 @@ class Phases {
             auto& unit = *program.units[index];
             checkers[index] = std::make_unique<Checker>(program, unit);
             checkers[index]->constants();
+        }
+    }
+    // D671: const items holding a layout query, once struct fields and instances resolve.
+    void layout_constants() {
+        program.checking_phase = Program::phase_other;
+        for (size_t index : units_in_order()) {
+            if (checkers[index]) {
+                checkers[index]->layout_constants();
+            }
         }
     }
     // Resolve all signatures before bodies, including forward-declared value types.
@@ -7742,6 +7851,7 @@ void run_phases(Program& program, bool executable, bool root_only) {
         phases.declare();
         phases.constants();
         phases.signatures();
+        phases.layout_constants();
         phases.layouts();
         phases.propagate();
         phases.traits();
