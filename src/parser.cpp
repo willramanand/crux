@@ -407,6 +407,9 @@ class Parser {
         mark(ts[pos - 1], role);
     }
     size_t pos = 0;
+    // R4c c5 slice 2 (D475): the type parameters of the fn being parsed (signature + body), so
+    // `T.Name` parses as an associated type path (any other `X.Y` type stays E0003).
+    std::vector<std::string> type_parameter_names;
     // Parsing the type after `as`: a `*` there is multiplication, not a pointer suffix (D591).
     bool in_cast_type = false;
     struct CastTypeScope {
@@ -924,6 +927,10 @@ class Parser {
         }
         if (name == "Self" && at(".")) {
             // R4c c2 (spec 11): `Self.Name` names an associated type.
+            take();
+            name += '.' + identifier().text;
+        } else if (at(".") &&
+                   std::ranges::find(type_parameter_names, name) != type_parameter_names.end()) {
             take();
             name += '.' + identifier().text;
         }
@@ -1915,6 +1922,7 @@ class Parser {
                                 ~SelfScope() {
                                     p.self_target = nullptr;
                                     p.self_types = nullptr;
+                                    p.type_parameter_names.clear();
                                 }
                             } scope{*this};
                             self_target = &implementation.target;
@@ -2029,11 +2037,13 @@ class Parser {
                 try {
                     f.body = block();
                 } catch (const Stop&) {
+                    type_parameter_names.clear();
                     if (f.destructor_target.empty()) {
                         partial = std::move(f);
                     }
                     throw;
                 }
+                type_parameter_names.clear();
                 f.partial_body = resyncs != resyncs_before;
                 f.span.end = f.body->span.end;
                 m.functions.push_back(std::move(f));
@@ -2047,6 +2057,10 @@ class Parser {
     // `<generics>(params): R fails E from p` after a function name.
     void signature(Function& f) {
         f.generics = generic_params();
+        type_parameter_names.clear();
+        for (const auto& g : f.generics) {
+            type_parameter_names.push_back(g.name);
+        }
         mark(need("("), SyntaxLayout::List);
         if (!at(")")) {
             do {

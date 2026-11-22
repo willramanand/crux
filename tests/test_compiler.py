@@ -5397,6 +5397,42 @@ fn main():i32{
             with self.subTest(case=name):
                 self.reject(prelude + body, code)
 
+    def test_generic_associated_types(self):
+        # c5 slice 2 (D475): `T.Name` in a generic fn names associated type Name of a bound of T,
+        # opaque in the body (`Self.Item` of a bound method is `T.Item`); a call / instance maps
+        # it through the argument's impl (`u8` for Bytes, `i64` for Wide), also through a generic
+        # body calling another generic fn and as a parameter type; O0 + O2.
+        text = ("module tests::gassoc;\n"
+                "interface Source { type Item; fn get(self: &Self): Self.Item; }\n"
+                "struct Bytes { v: u8; }\n"
+                "struct Wide { v: i64; }\n"
+                "impl Source for Bytes { type Item = u8; fn get(self: &Bytes): u8 { return self.v; } }\n"
+                "impl Source for Wide { type Item = i64; fn get(self: &Wide): i64 { return self.v; } }\n"
+                "fn pull<T: Source>(s: &T): T.Item { let x: T.Item = s.get(); return move x; }\n"
+                "fn twice<T: Source>(s: &T): T.Item { return pull(s); }\n"
+                "fn keep<T: Source>(s: &T, x: T.Item): T.Item { return move x; }\n"
+                "fn main(): i32 {\n"
+                " let b = Bytes { v: 7 }; let w = Wide { v: 30 };\n"
+                " let x: u8 = pull(&b);\n"
+                " let y = twice(&w);\n"
+                " let z: u8 = keep(&b, 5);\n"
+                " return (x as i32) + (y as i32) + (z as i32);\n}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(text, exit_code=42, mode=mode)
+        prelude = ("module tests::gassocbad; interface Source { type Item; fn get(self: &Self): Self.Item; }"
+                   " struct Bytes { v: u8; } impl Source for Bytes { type Item = u8; fn get(self: &Bytes): u8 { return self.v; } }"
+                   " fn pull<T: Source>(s: &T): T.Item { return s.get(); }\n")
+        cases = {
+            "unknown name": ("fn f<T: Source>(x: T.Nope) {} fn main() {}", "E0100"),
+            "no bound": ("fn f<T>(x: T.Item) {} fn main() {}", "E0100"),
+            "opaque in body": ("fn f<T: Source>(s: &T): u8 { return s.get(); } fn main() {}", "E0102"),
+            "mapped per instance": ("fn main() { let b = Bytes { v: 1 }; let q: i64 = pull(&b); }", "E0102"),
+        }
+        for name, (body, code) in cases.items():
+            with self.subTest(case=name):
+                self.reject(prelude + body, code)
+
     def test_generic_types_first_made_in_body(self):
         # c5 fix: self-referential instances (`own L<T>?`, a tree enum) first made inside a body,
         # after the traits fixpoint, build and run at O0 + O2 (their layout waits for the whole
@@ -5470,6 +5506,30 @@ fn main():i32{
         run = subprocess.run([str(executable)], capture_output=True, text=True)
         self.assertNotIn(run.returncode, (0, 300), run.stderr)
         self.assertIn("overflow", run.stderr)
+
+    def test_generic_associated_type_cache(self):
+        # c5 slice 2 (D475): main's instance `dep::pull<Bytes>` maps `T.Item` through dep's impl;
+        # changing the impl's `type Item` rebuilds main's CGU and the program sees `u16`
+        # (`x + 100` overflows a u8 200, fits a u16).
+        source = self.module_fixture({
+            "main.cx": "module app; import dep; fn main(): i32 { let b = dep::Bytes { v: 200 }; let x = dep::pull(&b); return (x + 100) as i32; }",
+            "dep.cx": "module dep; pub interface Source { type Item; fn get(self: &Self): Self.Item; }"
+                      " pub struct Bytes { pub v: u8; }"
+                      " impl Source for Bytes { type Item = u8; pub fn get(self: &Bytes): Self.Item { return self.v; } }"
+                      " pub fn pull<T: Source>(s: &T): T.Item { return s.get(); }"})
+        dep = source.parent / "dep.cx"; executable = source.parent / "gat.exe"; timing = source.parent / "t.json"
+        def build():
+            result = self.invoke("build", source, "-o", executable, "--timings", timing, "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(timing.read_text())["counters"]
+        build()
+        run = subprocess.run([str(executable)], capture_output=True, text=True)
+        self.assertNotIn(run.returncode, (0, 300), run.stderr)
+        self.assertIn("overflow", run.stderr)
+        dep.write_text(dep.read_text().replace("type Item = u8;", "type Item = u16;").replace("return self.v;", "return self.v as u16;"))
+        counters = build()
+        self.assertEqual(counters["cgus_reused"], 0, counters)
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 300)
 
     def test_generic_expression_rule(self):
         # Spec section 11 (D560): after a name, `<` starts type arguments when the list parses and

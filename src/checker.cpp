@@ -996,6 +996,33 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
             }
         }
     }
+    if (program.type_parameters && type.form == Type::Named) {
+        // R4c c5 slice 2 (D475): `T.Name` = associated type Name of a bound of T, an opaque
+        // projection leaf until an instance substitutes T (project_associated).
+        const std::string spelled = type.name.str();
+        const auto dot = spelled.find('.');
+        for (const auto& parameter : *program.type_parameters) {
+            if (dot == std::string::npos || parameter.name != spelled.substr(0, dot) ||
+                parameter.const_type) {
+                continue;
+            }
+            const auto name = spelled.substr(dot + 1);
+            bool declared = false;
+            for (const auto& [_, interface] : parameter.interfaces) {
+                for (const auto& a : interface->types) {
+                    declared = declared || a.name == name;
+                }
+            }
+            if (!declared || parameter.type.form != Type::Parameter) {
+                unit.source->fail("E0100",
+                                  "type parameter '" + parameter.name +
+                                      "' has no associated type '" + name +
+                                      "': no interface in its bounds declares `type " + name + ";`",
+                                  span);
+            }
+            return projection_type(parameter.type, name);
+        }
+    }
     Module* target = &unit.module;
     std::string member = type.name;
     if (auto selected = module_member(program, unit, member)) {
@@ -1282,6 +1309,42 @@ Type substitute_instance_type(Program& program, const Type& parametric,
         concrete.push_back(substitute(arg));
     }
     return make_instance(program, structure, enumeration, std::move(concrete));
+}
+Type projection_type(const Type& parameter, const std::string& name) {
+    Type projection{parameter.name.str() + "." + name};
+    projection.form = Type::Parameter;
+    return projection;
+}
+std::optional<std::pair<std::string, std::string>> projection_parts(const Type& t) {
+    if (t.form != Type::Parameter) {
+        return std::nullopt;
+    }
+    const std::string name = t.name.str();
+    const auto dot = name.find('.');
+    if (dot == std::string::npos) {
+        return std::nullopt;
+    }
+    return std::pair{name.substr(0, dot), name.substr(dot + 1)};
+}
+Type project_associated(const Program& program, const GenericParam& parameter, const Type& argument,
+                        const Type& projection) {
+    const auto parts = projection_parts(projection);
+    if (!parts) {
+        return projection;
+    }
+    if (argument.form == Type::Parameter) {
+        return projection_type(argument, parts->second);
+    }
+    for (const auto& [_, interface] : parameter.interfaces) {
+        auto found = program.associated_types.find({interface, argument.name.str()});
+        if (found == program.associated_types.end()) {
+            continue;
+        }
+        if (auto type = found->second.find(parts->second); type != found->second.end()) {
+            return type->second;
+        }
+    }
+    return projection;
 }
 namespace {
 using Measured = std::pair<StorageLayout, size_t>;
@@ -2385,7 +2448,9 @@ class Checker {
             return self;
         }
         if (want.form == Type::Named && want.name.starts_with("Self.")) {
-            s.fail("E0901", "associated types in generic code are not checked yet", span);
+            // D475: `Self.Name` on a parameter `T` is the projection `T.Name` (the interface
+            // check already proved Name is one of its associated types).
+            return projection_type(self, want.name.str().substr(5));
         }
         if (want.form == Type::Named || !(want.element && mentions_self(want))) {
             return resolve_type(program, owner, want, span);
@@ -2484,8 +2549,11 @@ class Checker {
                (t.error && mentions_parameter(*t.error));
     }
     static std::optional<size_t> parameter_index(const Function& f, const Type& t) {
+        // A projection `T.Name` belongs to T (bound once T is; never bound by itself).
+        const auto parts = projection_parts(t);
+        const std::string name = parts ? parts->first : t.name.str();
         for (size_t i = 0; i < f.generics.size(); ++i) {
-            if (f.generics[i].name == t.name) {
+            if (f.generics[i].name == name) {
                 return i;
             }
         }
@@ -2529,6 +2597,10 @@ class Checker {
             if (!index) {
                 return pattern == actual;
             }
+            if (projection_parts(pattern)) {
+                // `T.Name` binds nothing; the substituted parameter type checks the argument.
+                return true;
+            }
             if (!bound[*index]) {
                 bound[*index] = actual;
                 return true;
@@ -2569,7 +2641,12 @@ class Checker {
     Type substitute(const Function& f, const Type& t, const Bindings& bound) {
         if (t.form == Type::Parameter) {
             auto index = parameter_index(f, t);
-            return index && bound[*index] ? *bound[*index] : t;
+            if (!index || !bound[*index]) {
+                return t;
+            }
+            return projection_parts(t)
+                       ? project_associated(program, f.generics[*index], *bound[*index], t)
+                       : *bound[*index];
         }
         if (!mentions_parameter(t)) {
             return t;
@@ -6413,6 +6490,7 @@ class Phases {
                                     a.span);
                     }
                     auto resolved = resolve_type(program, unit, *a.type, a.span);
+                    a.resolved = resolved;
                     if (!c.types.emplace(a.name, resolved).second) {
                         source.fail("E0101", "duplicate associated type '" + a.name + "'", a.span);
                     }
@@ -6425,6 +6503,8 @@ class Phases {
                                     impl.span);
                     }
                 }
+                // D475: `T.Name` maps through this once a generic instance binds T.
+                program.associated_types[{interface, target.name.str()}] = c.types;
                 const bool exposed = interface->public_symbol && type_public;
                 std::set<std::string> implemented;
                 for (auto& f : module.functions) {
@@ -7089,7 +7169,13 @@ std::string interface_text(const Module& module) {
         out << "}\n";
     }
     for (const auto& impl : module.implementations) {
-        out << "impl " << impl.interface_type.name << " for " << impl.target.name << '\n';
+        out << "impl " << impl.interface_type.name << " for " << impl.target.name;
+        // D475: a generic instance elsewhere maps `T.Name` through these, so a changed
+        // associated type must change the key (an impl without types keeps its text).
+        for (const auto& a : impl.types) {
+            out << " type " << a.name << '=' << (a.resolved ? a.resolved->name.str() : "?") << ';';
+        }
+        out << '\n';
     }
     for (const auto& f : module.functions) {
         if (f.public_symbol) {

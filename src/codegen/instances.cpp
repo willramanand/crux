@@ -208,7 +208,12 @@ class Instantiator {
 
     Type substitute(const Type& t) const {
         if (t.form == Type::Parameter) {
+            // D475: a projection `T.Name` maps through T's argument's impl.
+            const auto parts = projection_parts(t);
             for (size_t i = 0; i < generic->generics.size(); ++i) {
+                if (parts && generic->generics[i].name == parts->first) {
+                    return project_associated(program, generic->generics[i], (*arguments)[i], t);
+                }
                 if (generic->generics[i].name == t.name) {
                     return (*arguments)[i];
                 }

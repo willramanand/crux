@@ -994,6 +994,7 @@ struct AssociatedType {
     std::string name;
     std::optional<Type> type;
     Span span;
+    std::optional<Type> resolved = {}; // checker: an impl's `type Name = X;` target (D475)
 };
 // `[pub] interface I { fn m(self: &Self, ..): R; type Item; }`: requirement signatures only
 // (bodies are empty statements); `Self` / `Self.Name` stay unresolved, the impl check
@@ -1233,6 +1234,10 @@ struct Program {
     // bound satisfaction at a generic call; and whether this check builds an executable (a
     // generic call then stays E0901 until c4 lowers instances).
     std::set<std::pair<const Interface*, std::string>> conformances;
+    // R4c c5 slice 2 (D475): each conformance's resolved associated types (`T.Name` maps
+    // through these once T is concrete).
+    std::map<std::pair<const Interface*, std::string>, std::map<std::string, Type>>
+        associated_types;
     bool executable_build = false;
     // Bounds for untrusted source (see resolve_type): resolve_type frames in progress, and the
     // deepest alias chain referenced by the alias being resolved.
@@ -1338,6 +1343,15 @@ void recheck_instance_borrows(Program& program, size_t unit, Function& instance)
 // with its arguments mapped by `substitute` (codegen/instances.cpp); made on first need.
 Type substitute_instance_type(Program& program, const Type& parametric,
                               const std::function<Type(const Type&)>& substitute);
+// R4c c5 slice 2 (D475): `T.Name` inside a generic fn is an opaque projection leaf
+// (Type::Parameter named "T.Name"); `projection_parts` splits one into (T, Name) (nullopt for a
+// plain parameter). `project_associated` maps it for T bound to `argument`: the impl's
+// associated type for a concrete argument, a projection of a parameter argument (a generic body
+// calling another), else the projection unchanged (the bound check reports).
+Type projection_type(const Type& parameter, const std::string& name);
+std::optional<std::pair<std::string, std::string>> projection_parts(const Type& t);
+Type project_associated(const Program& program, const GenericParam& parameter, const Type& argument,
+                        const Type& projection);
 // Test only (borrow-sparse.md sp6j, D424; the fuzz differential): this thread's borrow checks run
 // the dense oracle (true) or the sparse engine (false) whatever CRUX_INTERNAL_BORROW_DENSE says;
 // nullopt = the environment's choice again.
