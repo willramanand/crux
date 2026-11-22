@@ -31,14 +31,14 @@ no new analysis pass. Unsafe is a checker property (E0830) + lowering that never
 |---|---|---|
 | `&raw place` / `&raw mut place` | address of the place (alloca / GEP), no load | place's allocation |
 | `p.add(n)` / `p.sub(n)` / `p.offset(n)` | `getelementptr inbounds T, p, n` (sub: `-n`) | kept |
-| `p.wrapping_add/sub/offset(n)` | `getelementptr T, p, n` (no flags) | kept |
+| `p.wrapping_add/sub/offset(n): T*?` | `getelementptr T, p, n` (no flags); null result = None (D588) | kept |
 | `p.cast<U>()`, `cast_mut`, `cast_const` | no-op (opaque ptr) | kept |
 | `p.addr(): usize` | `ptrtoaddr` (LLVM 23 opcode 69 via `LLVMBuildCast`; fallback `ptrtoint`, sound over-approx) | dropped, NOT exposed |
-| `p.with_addr(a)` | `getelementptr i8, p, (a - ptrtoaddr(p))` (no `inbounds`) | p's kept |
+| `p.with_addr(a): T*?` | `getelementptr i8, p, (a - ptrtoaddr(p))` (no `inbounds`); `a == 0` = None (D588) | p's kept |
 | `p.expose_provenance(): usize` | `ptrtoint` | allocation marked exposed |
 | `memory::with_exposed_provenance<T>(a)` | `inttoptr` | any exposed allocation or non-Crux memory (MMIO) |
 | `memory::without_provenance<T>(a)` | `getelementptr i8, ptr null, a` | none: deref = UB, only ZST / sentinel use |
-| `p.diff(origin): isize` | `(ptrtoaddr p - ptrtoaddr origin) sdiv exact size_of<T>` | n/a |
+| `p.diff(origin): isize` | `(ptrtoaddr p - ptrtoaddr origin) sdiv exact size_of<T>`; ZST pointee = constant `0`, no division (D590) | n/a |
 | `==` `!=` `<` on pointers | `icmp` on `ptr` (eq/ne/ult) | address compare (Rust parity; LLVM folding caveat, catalogue A4) |
 | `(*p).field`, `*p` place | `getelementptr inbounds` field projection, load/store `align` = natural | needs valid p |
 | extern C returns / out-params | opaque value from the call | foreign allocation (D572) |
@@ -58,8 +58,10 @@ Spec §15 Raw memory rule 3, plus the D-calls below. Full list (H2.1 rejection t
 8. `Slice<T>.from_raw_parts` / `SliceMut<T>.from_raw_parts_mut` (D573)
 9. `StringView.from_utf8_unchecked` (R2 retype, moves onto this list in H2.5)
 10. `asm(...)` (E0821, §15 Codegen control; not H2)
-Safe: `&raw`, `wrapping_*`, `cast*`, `addr`, `with_addr`, `expose_provenance`, pointer compare, `memory::forget`,
-Plain byte ops (`bitcast`, `bytes_of[_mut]`, `zeroed`, `read_from`), `Uninit.new/as_ptr/as_mut_ptr/write`,
+Safe: `&raw`, `wrapping_*` / `with_addr` (return `T*?`: safe code never makes a null `T*`, D588), `cast*`, `addr`,
+`expose_provenance`, pointer compare, `memory::forget`,
+Plain byte ops (`bitcast`, `bytes_of[_mut]`, `zeroed`, `read_from`), `Uninit.new/as_ptr/as_mut_ptr/write` (`write`
+unsafe when T is Linear, D589),
 `s.as_ptr()` / `as_mut_ptr()` on slices. `p + n` / `p[i]` -> E0830 note "use `p.add(n)`" (rule 10).
 Unsafe fn body is NOT an unsafe block (spec, D556): every op inside needs its own `unsafe { }`.
 
@@ -94,7 +96,7 @@ Each lowered before the op, `P0008 unsafe precondition violated: <check>` + loca
 | alignment | `*p`, `read`, `write`, `read_volatile`, `write_volatile`, `drop_in_place`, `copy*`, `set_bytes`, `from_raw_parts` (D587) | `ptrtoaddr & (align-1) != 0` |
 | address overflow | `add`, `sub`, `offset` | `umul.with.overflow(n, size)` + `uadd/usub.with.overflow(addr, bytes)`; also bytes > isize::MAX |
 | overlap | `copy_nonoverlapping` | `|dst - src| < count*size` |
-| zero address | `with_exposed_provenance`, `without_provenance` into `T*`, `transmute<T*>` (direct pointer target only, D587) | `addr == 0`; `T*?` result exempt |
+| zero address | `with_exposed_provenance`, `without_provenance` into `T*`, `transmute<T*>` (direct pointer target only, D587) | `addr == 0`; `T*?` result exempt. Every safe pointer-making op is non-null by construction or returns `T*?` (D588) |
 | slice length | `from_raw_parts[_mut]` | `len * size_of<T> > isize::MAX` (D587) |
 Not checked (documented UB, catalogue): out-of-allocation in-bounds offsets, use-after-free, uninit reads,
 invalid bool / enum bit patterns, cross-allocation `diff`, aliasing a live `&mut`. Dev builds lean on H1 ASan for these.
@@ -110,7 +112,8 @@ invalid bool / enum bit patterns, cross-allocation `diff`, aliasing a live `&mut
 ### Uninit<T> (rule 8)
 Struct with size / align of T, no destructor, no init. `new()` = alloca, no store. `write(v)` safe (store, no drop).
 `assume_init()` unsafe = load (or move of the slot for aggregates). `Uninit<T[N]>` + `as_mut_ptr().cast<T>().add(i)`
-gives in-place array init. Linear T allowed inside (Uninit never drops; obligation returns at `assume_init`).
+gives in-place array init. Linear T allowed inside (Uninit never drops; obligation returns at `assume_init`), but
+`write(v)` is unsafe for Linear T (D589): a safe write then scope end would be a safe forget, which D584 rejects.
 
 ### Rhift H2 needs (G0 §7) — each met or answered
 | Need | Answer |
@@ -124,10 +127,10 @@ gives in-place array init. Linear T allowed inside (Uninit never drops; obligati
 ### Std / vendored C cross-check (main 2026-11-21)
 - `stdlib/std/string/utf8.cx`: one `unsafe { }` around `from_utf8_unchecked` (R2 step 5). H2.5 keeps it; SAFETY
   comment rule stays.
-- Debt `docs/hardening-debt.md:443-444` (`unsafe |`): unsafe on methods / drop / export C, `--unsafe-checks`,
+- Debt rows `unsafe | unsafe on methods / drop / export C` + `unsafe | ... unsafe_depth` (`docs/hardening-debt.md`): unsafe on methods / drop / export C, `--unsafe-checks`,
   formatter / grammars / LSP, manual chapter, `unsafe_depth` not restored on abort -> H2.1c (methods; drop + export
   C wait for M3), H2.4, H2.5.
-- Debt `:497`: test_unsupported_and_cli still expects `unsafe {}` -> E0901 -> fix as H2.1c first commit if still red.
+- Debt row `test_unsupported_and_cli ... E0901` (stale unsafe E0901 row): test still expects `unsafe {}` -> E0901 -> fix as H2.1c first commit if still red.
 - Vendored C (`vendored-c.md`): libs link through `vendor-cruxc-link` but no std module binds them yet ("Open: first
   std module binding vendored C"); bindings need `extern C` (M3) + H2 pointers. No extra H2 surface needed beyond
   `T*?`, `const u8*`, `Slice.from_raw_parts` (buffers back from C) and `Uninit` out-params.
@@ -165,8 +168,8 @@ defined neighbour.
   in dev — sanitizer test (H2.2b)
 - A18 `&raw x` then `move x`, deref old pointer — UB-doc (moved place dead) (H2.1b note)
 - A19 Two `write_volatile` to one address, O2 — both stores kept, not merged (objdump) (H2.2b)
-- A20 ZST pointee (`size_of` = 0): `add(n)` = same address, `read` touches no memory, alignment check still runs
-  (H2.2a, H2.4a)
+- A20 ZST pointee (`size_of` = 0): `add(n)` = same address, `read` touches no memory, `diff` = 0 (no `sdiv` by 0,
+  D590), alignment check still runs (H2.2a, H2.4a)
 - A21 `drop_in_place` / `read` of a Linear T — allowed in unsafe (obligation = caller contract); safe `forget` of a
   Linear value rejected (D584) (H2.2b)
 - A22 `diff` across allocations — UB-doc; same-allocation value test (H2.2a)
@@ -181,8 +184,8 @@ defined neighbour.
   lowering `ptr`, `p + n` / `p[i]` -> E0830 note. Tests: type round trip, compare O0, E0830 note.
 - H2.1b `&raw [mut]`: E0836, mutability, move-state check, no loan; drop `captures(none)` on `&raw`'d Indirect params.
   Tests: under live loan accepted, E0836, A23 IR.
-- H2.1c `*p` places in unsafe + general unsafe (methods, `unsafe impl` methods; debt `:443` unsafe_depth restore,
-  `:497` stale E0901 test). Tests: E0830 per op row 1-2, A6, A12.
+- H2.1c `*p` places in unsafe + general unsafe (methods, `unsafe impl` methods; debt rows "unsafe_depth not restored" +
+  "stale E0901 test", cited by text). Tests: E0830 per op row 1-2, A6, A12.
 - H2.1d `never` result + E0815 + reachability. Tests: never fn ends path, E0815 on reachable end / return.
 - H2.2a arithmetic + provenance: add/sub/offset/wrapping/diff/addr/with_addr/expose/cast*/with_exposed/without.
   Tests: IR shape (`inbounds` only on add/sub/offset, ptrtoint / inttoptr placement), A2-A5, A20, A22.
@@ -226,7 +229,7 @@ defined neighbour.
 - Phase end H2.6: security review of the unsafe boundary (every safe op proven not to reach UB; P0008 coverage),
   G1 G8 G2 G7 G3 + G4 Linux.
 
-## Calls (lane B D572-D587; user review = language-shaping marked [L])
+## Calls (lane B D572-D590; user review = language-shaping marked [L])
 572. D572 [L] Foreign provenance (Rhift H2-5): a pointer returned by, or written by, `extern C` code carries the
      provenance of the foreign allocation it points into; no `with_exposed_provenance` needed. A Crux pointer
      passed to `extern C` is implicitly exposed (its allocation may then be reached by foreign-returned
@@ -263,6 +266,14 @@ defined neighbour.
 587. D587 Unsafe checks widened beyond spec rule 9 list: alignment also on volatile / copy / set_bytes /
      drop_in_place / from_raw_parts, zero check also on `transmute` into a pointer type, slice-length check.
      Fire only on UB, so semantics unchanged.
+588. D588 [L] Null hole (H2.0 review): safe code never makes a null `T*` (non-null by type, spec 15 rule 1).
+     `p.with_addr(a)` and `p.wrapping_add/sub/offset(n)` return `T*?` (None when the address is 0; free with the
+     null repr); the other safe makers (`&raw`, `cast*`, `Uninit.as_ptr`, `s.as_ptr`) are non-null by construction;
+     null-capable makers (`with_exposed_provenance`, `without_provenance`, `transmute`) stay unsafe with the zero check.
+589. D589 [L] `Uninit<T>.write(v)` is unsafe when T is Linear (H2.0 review: safe write + drop of the Uninit =
+     safe forget, against D584); safe for every other T. Uninit<Linear> itself stays non-linear.
+590. D590 `p.diff(origin)` on a ZST pointee is defined as `0` (lowered as a constant, no `sdiv` by 0; Rust panics
+     instead). Ops: catalogue A20.
 
 ## Implementation notes
 (filled per step)
