@@ -1,0 +1,21 @@
+module m;
+import std::memory;
+fn zero<T: Copy + Plain, U: Plain>(): T {
+    return memory::zeroed<T>();
+}
+fn f() {
+    var u = memory::Uninit<u32>.new();
+    u.write(7);
+    var v: u32 = 0;
+    unsafe {
+        v = u.assume_init();
+    }
+    let w = memory::bitcast<u32>(1.0 as f32);
+    let x = std::memory::bitcast<u32>(1.0 as f32);
+    let b = memory::bytes_of(&w);
+    let r = memory::read_from<u16>(b, 1);
+    let m = memory::bytes_of_mut(&mut v);
+    unsafe {
+        let t = memory::transmute<f32>(v);
+    }
+}

@@ -353,6 +353,14 @@ LAYOUT_SNIPPETS = {
                                 b"static_assert(memory::size_of<S>() == 8, \"S\");\n"
                                 b"static_assert(memory::offset_of<Q>(.s.b) == 4,   \"b\");\n"
                                 b"fn f() {\n    static_assert(memory::align_of<u64>()==8, \"a\"); let n = memory::offset_of<Q>( .s );\n}\n"),
+    # c-raw-mem-ed2: Plain bounds, byte operations (H2.3b), Uninit<T> `.new` / unsafe assume_init.
+    "memory-plain-uninit": (b"module m;\nimport std::memory;\n"
+                            b"fn zero<T: Copy+Plain, U:Plain>(): T { return memory::zeroed<T>(); }\n"
+                            b"fn f() {\n    var u = memory::Uninit<u32>.new(); u.write(7);\n"
+                            b"    var v: u32 = 0; unsafe { v = u.assume_init(); }\n"
+                            b"    let w = memory::bitcast<u32>( 1.0 as f32 ); let x = std::memory::bitcast<u32>(1.0 as f32);\n"
+                            b"    let b = memory::bytes_of(&w); let r = memory::read_from<u16>(b,1);\n"
+                            b"    let m = memory::bytes_of_mut(&mut v); unsafe { let t = memory::transmute<f32>(v); }\n}\n"),
     # c-static-assert-ed4: annotated module static_assert (own line after the annotation).
     "static-assert-annotated": (b"module m;\nimport std::memory;\n"
                                 b"@target::os(\"windows\") static_assert(memory::size_of<u64>() == 8, \"w\");\n"
