@@ -91,6 +91,44 @@ SNIPPETS = {
     "err-interp-deep": b"let a = " + b'$"{' * 20000 + b"\n",
 }
 
+# `$"` nesting cap (D-C48), Crux side only (the C++ limit is host-dependent): exactly
+# `lex::max_nesting` (32) levels lex, one more is error 2.
+def nested(levels):
+    return b"let a = " + b'$"{' * levels + b"1" + b'}"' * levels + b";\n"
+
+
+CAP_CASES = {"cap-32": (nested(32), 0), "cap-33": (nested(33), 2)}
+
+CAP_PROGRAM = """module fmt_cx_check;
+import lex;
+fn main(): i32 {{
+    var src: u8[{n}] = [{src}];
+    var at: usize = 0;
+    while (true) {{
+        let t = lex::piece(&src, at);
+        if (lex::code(t.kind) == 7) {{
+            return t.error as i32;
+        }}
+        if (lex::code(t.kind) == 4) {{
+            return 0;
+        }}
+        at = t.end;
+    }}
+    return 99;
+}}
+"""
+
+
+def check_cap(cruxc, work, name, data, want):
+    folder = work / f"cap_{name}"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    status, detail = build_and_run(cruxc, folder, CAP_PROGRAM.format(
+        n=len(data), src=", ".join(str(b) for b in data)))
+    if status != want:
+        return f"FAIL {name}: exit {status} want {want} {detail}", False, 0
+    return f"ok {name}: error {want}", True, 0
+
 PROGRAM = """module fmt_cx_check;
 import lex;
 fn main(): i32 {{
@@ -216,6 +254,13 @@ LAYOUT_SNIPPETS = {
                b"drop fn S(self: &mut S) { }\n"),
     # Hostile type nesting: C++ E0002, Crux `failed` (depth cap), never a stack overflow.
     "deep-type": b"module m;\ntype A = " + b"& " * 3000 + b"i32;\n",
+    # Inputs C++ rejects: Crux must refuse too (accept / reject must match, D-C50).
+    "reject-annotation-arg": b"module m;\n@target::os(1) import a;\n",
+    "reject-annotation-space": b"module m;\n@layout::os(\"windows\") import a;\n",
+    "reject-annotation-predicate": b"module m;\n@target::cpu(\"x\") import a;\n",
+    "reject-type-dot": b"module m;\ntype A = a.B;\n",
+    "reject-self-path-dot": b"module m;\ntype A = Self::a.B;\n",
+    "reject-reserved": b"module m;\ntype A = match;\n",
 }
 
 DEEP_PROGRAM = """module fmt_cx_check;
@@ -236,6 +281,10 @@ fn main(): i32 {{
 def check_layout(cruxc, probe, work, index, path):
     probe_run = subprocess.run([probe, "--roles", str(path)], capture_output=True, text=True)
     deep = probe_run.returncode == 1 and probe_run.stdout.split()[:2] == ["error", "2"]
+    if path.name.startswith("reject-"):
+        if probe_run.returncode != 1:
+            return f"FAIL {path.name}: C++ accepts a reject- snippet", False, 0
+        deep = True
     if probe_run.returncode == 1 and not deep:
         return f"skip {path.name}: C++ rejects ({probe_run.stdout.strip()})", True, 0
     if probe_run.returncode != 0 and not deep:
@@ -368,6 +417,9 @@ def main():
             files.append(case)
     with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
         results = list(pool.map(lambda job: check(cruxc, probe, work, *job), enumerate(files)))
+        if not args[3:]:
+            results += list(pool.map(lambda item: check_cap(cruxc, work, item[0], *item[1]),
+                                     CAP_CASES.items()))
     failed = 0
     for line, passed, _ in results:
         print(line)

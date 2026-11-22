@@ -170,8 +170,32 @@ fn need(src: Slice<u8>, p: &mut Layout, word: Slice<u8>): usize {
     return start;
 }
 
+// C++ `reserved_word` (src/parser.cpp): words that never name anything, space-separated.
+fn reserved(src: Slice<u8>, p: &mut Layout): bool {
+    let t = p.tok;
+    if (lex::code(t.kind) != 0) {
+        return false;
+    }
+    let words = " fn pub public module import let var const type if else while for return break continue true false null as mut own move new struct enum match fails try defer drop unsafe extern export async await spawn tasks interface impl distinct discard reflect inline noinline ".bytes();
+    let n = t.end - t.start;
+    var i: usize = 0;
+    while (i + n + 1 < words.len()) {
+        if (words[i] == b' ' && words[i + n + 1] == b' ') {
+            var j: usize = 0;
+            while (j < n && words[i + 1 + j] == src[t.start + j]) {
+                j += 1;
+            }
+            if (j == n) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    return false;
+}
+
 fn identifier(src: Slice<u8>, p: &mut Layout) {
-    if (lex::code(p.tok.kind) != 0) {
+    if (lex::code(p.tok.kind) != 0 || reserved(src, p)) {
         fail(p);
         return;
     }
@@ -303,10 +327,23 @@ fn type_atom(src: Slice<u8>, p: &mut Layout) {
     }
     let result = at(src, p, "Result".bytes());
     let slice = at(src, p, "Slice".bytes()) || at(src, p, "SliceMut".bytes());
+    if (at(src, p, "extern".bytes())) {
+        fail(p);
+        return;
+    }
     let self_type = at(src, p, "Self".bytes());
-    path(src, p);
-    if (self_type && eat(src, p, ".".bytes())) {
+    identifier(src, p);
+    let single = at(src, p, "::".bytes()) == false;
+    while (p.failed == 0 && eat(src, p, "::".bytes())) {
         identifier(src, p);
+    }
+    // `Self.Name` only for the one-segment path `Self` (C++ `name == "Self"`).
+    if (self_type && single && eat(src, p, ".".bytes())) {
+        identifier(src, p);
+    }
+    if (at(src, p, ".".bytes())) {
+        fail(p);
+        return;
     }
     if (result || slice) {
         mark_need(src, p, "<".bytes(), angle_open);
@@ -372,10 +409,23 @@ fn annotations(src: Slice<u8>, p: &mut Layout) {
     while (p.failed == 0 && at(src, p, "@".bytes())) {
         mark_here(p, prefix);
         take(src, p);
+        if (at(src, p, "target".bytes()) == false) {
+            fail(p); // C++ E0901: only `@target` exists
+            return;
+        }
         identifier(src, p);
         need(src, p, "::".bytes());
+        if (at(src, p, "os".bytes()) == false && at(src, p, "arch".bytes()) == false &&
+            at(src, p, "family".bytes()) == false) {
+            fail(p); // C++ E0120
+            return;
+        }
         identifier(src, p);
         mark_need(src, p, "(".bytes(), tight);
+        if (lex::code(p.tok.kind) != 5) {
+            fail(p); // C++ E0122: one string literal
+            return;
+        }
         take(src, p);
         need(src, p, ")".bytes());
     }

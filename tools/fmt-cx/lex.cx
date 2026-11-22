@@ -567,7 +567,8 @@ const max_nesting: usize = 32;
 // a lone `}` = E0007; escapes only in `$"..."`. Nesting deeper than `max_nesting` = E0002 at the
 // `$"` (C++ span shape; the C++ limit itself is host-dependent).
 fn interpolated(src: Slice<u8>, start: usize, nesting: usize): Scan {
-    if (nesting > max_nesting) {
+    // `nesting` counts from 0 at the outermost `$"`, so `>=` accepts exactly `max_nesting` levels.
+    if (nesting >= max_nesting) {
         return fail(2, start, start + 2);
     }
     let n = src.len();
