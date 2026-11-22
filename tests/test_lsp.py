@@ -6222,7 +6222,8 @@ class LspTests(unittest.TestCase):
         self.assertNotIn('0x',value('LOW:'))
         self.assertIn('value true',value('ON:'))
         site=self.hover_at(client,main,text,'new geo::Pair {')
-        self.assertEqual(site['contents']['value'],'allocates own Pair (8 bytes)')
+        # c-debt-batch10 (R3d.5 row): the path as written (old: the bare declared `Pair`).
+        self.assertEqual(site['contents']['value'],'allocates own geo::Pair (8 bytes)')
         self.assertIsNone(self.hover_at(client,main,text,'new geo::Pair here'))
         self.assertEqual(client.stop(),0)
 

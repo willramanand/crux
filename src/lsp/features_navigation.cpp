@@ -155,14 +155,16 @@ std::optional<std::pair<Span, std::string>> Server::new_site(Analysis& analysis,
     }
     const auto start = at->span.start, end = at->span.end;
     // The checker records no link for the type of a `new`: resolve the spelled path from the root.
-    std::string name;
+    std::string name, spelled; // spelled: as written (`mod::T`, c-debt-batch10)
     // Words joined by `::`: step over each `::` to the next word.
     for (++at; at != tokens.end() && at->kind == Token::Word; at += 2) {
         name += at->text;
+        spelled += at->text;
         if (at + 1 == tokens.end() || at[1].text != "::") {
             break;
         }
         name += '.';
+        spelled += "::";
     }
     if (name.empty() || !analysis.program || analysis.program->units.empty()) {
         return std::nullopt;
@@ -171,7 +173,7 @@ std::optional<std::pair<Span, std::string>> Server::new_site(Analysis& analysis,
     if (!found) {
         return std::nullopt;
     }
-    auto note = new_allocation(analysis, *found);
+    auto note = new_allocation(analysis, *found, spelled);
     if (note.empty()) {
         return std::nullopt;
     }

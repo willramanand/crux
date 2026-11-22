@@ -198,7 +198,8 @@ std::string systems_block(const Analysis& analysis, const SymbolReference& found
     }
     return active.empty() ? facts : facts + "\n\n" + active;
 }
-std::string new_allocation(const Analysis& analysis, const SymbolReference& type) {
+std::string new_allocation(const Analysis& analysis, const SymbolReference& type,
+                           std::string_view spelled) {
     if (!analysis.program || type.target.empty() ||
         (type.kind != SymbolReference::Structure && type.kind != SymbolReference::Enumeration)) {
         return {};
@@ -211,7 +212,9 @@ std::string new_allocation(const Analysis& analysis, const SymbolReference& type
     const auto& module = unit->module;
     const auto allocation = [&](const std::string& module_name, const std::string& name) {
         const auto total = nominal(program, module_name, name);
-        return total ? "allocates own " + name + " (" + plural(total->size) + ")" : std::string();
+        return total ? "allocates own " + (spelled.empty() ? name : std::string(spelled)) + " (" +
+                           plural(total->size) + ")"
+                     : std::string();
     };
     for (const auto& structure : module.structures) {
         if (holds(structure.span, type.declaration)) {
