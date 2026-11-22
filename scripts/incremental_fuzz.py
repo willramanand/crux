@@ -19,6 +19,8 @@ Ops (a sequence starts from a fresh copy of the base project and one cold build)
   import   `import unitL;` added to a non-leaf module, L a leaf of the base DAG (no cycle,
            unused: no semantic change, but the importer's inputs change)
   drop     one import added by `import` removed again
+  generic  (--generic only) the `gmix<T>` overlay's body salt 1..9: the generic fn lives in the
+           first module main imports, its instances (u64, bool) in main's CGU (R4c c4, D462)
 Sequence s draws from splitmix64(seed * 1_000_003 + s), so `--seed S --first s --sequences 1`
 replays one sequence exactly. A failing sequence is appended to --regressions (JSON list of
 {seed, sequence, size, lines, modules, max_ops, ops, failure}); `--replay FILE` runs those first, then
@@ -83,20 +85,40 @@ def module_imports(text):
     return [line[len(b"import "):-1].decode() for line in text.split(b"\n") if line.startswith(b"import ")]
 
 
-class Project:
-    """Desired source state = a generator variant + imports added on top."""
+def generic_fn(salt):
+    """R4c c4 slice 2: the generic overlay's provider fn; every salt returns `a` (the evaluator's
+    exit holds) through different code, so a stale instance shows in the CGU keys / exe bytes."""
+    return (f"\npub fn gmix<T: Copy>(a: T, b: T): T {{\n    var i: i32 = 0;\n"
+            f"    while (i < {salt}) {{\n        i += 1;\n    }}\n"
+            f"    if (i == {salt}) {{\n        return a;\n    }}\n    return b;\n}}\n").encode()
 
-    def __init__(self, root, variants):
+
+class Project:
+    """Desired source state = a generator variant + imports added on top (+ the generic overlay:
+    `gmix<T>` appended to the first module main imports, called from main at u64 and bool)."""
+
+    def __init__(self, root, variants, generic=False):
         self.root = root
         self.variants = variants
         self.variant = ("none", 1)
         self.added = []  # [(module file, imported module)]
+        self.generic = 1 if generic else 0  # gmix body salt; 0 = no overlay
         self.history = []
         base, _ = variants.get("none", 1)
         self.leaves = sorted(path for path, data in base.items()
                              if path.endswith(".cx") and "/unit" in path and not module_imports(data))
         self.importers = sorted(path for path, data in base.items()
                                 if path.endswith(".cx") and module_imports(data))
+        self.main = next((path for path in sorted(base) if path.endswith("/src/main.cx")), None)
+        if generic:
+            if self.main is None:
+                raise SetupError("no main.cx for the generic overlay")
+            provider = module_imports(base[self.main])[0].split("::")[-1]
+            found = [path for path in base if Path(path).stem == provider and path.endswith(".cx")]
+            if len(found) != 1:
+                raise SetupError(f"generic overlay: {len(found)} files for module {provider}")
+            self.provider = (found[0], provider)
+        self.ops = OPS + (("generic",) if generic else ())
 
     def desired(self):
         files, expected = self.variants.get(*self.variant)
@@ -104,6 +126,15 @@ class Project:
         for path, module in self.added:
             head, sep, rest = files[path].partition(b"\n\nimport ")
             files[path] = head + b"\n\nimport " + module.encode() + b";\nimport " + rest if sep else files[path]
+        if self.generic:
+            path, module = self.provider
+            files[path] = files[path] + generic_fn(self.generic)
+            calls = (f"    total = {module}::gmix(total, total + 1);\n"
+                     f"    if (!{module}::gmix(true, false)) {{\n        return 201;\n    }}\n").encode()
+            ret = b"    return (total % 200) as i32;\n"
+            if ret not in files[self.main]:
+                raise SetupError("generic overlay: main has no return line")
+            files[self.main] = files[self.main].replace(ret, calls + ret)
         return files, expected
 
     def write(self, keep_mtime=False):
@@ -122,7 +153,7 @@ class Project:
         return changed
 
     def snapshot(self):
-        return (self.variant, list(self.added))
+        return (self.variant, list(self.added), self.generic)
 
     def apply(self, op, rng):
         """Applies `op`; returns a short description (or None when it does not apply here)."""
@@ -135,7 +166,8 @@ class Project:
             self.variant = (edit, salt)
             return f"gen {edit} {salt} ({len(self.write())} files)"
         if op == "revert":
-            self.variant, self.added = self.history.pop() if self.history else (("none", 1), [])
+            self.variant, self.added, self.generic = (
+                self.history.pop() if self.history else (("none", 1), [], 1 if self.generic else 0))
             return f"revert ({len(self.write())} files)"
         if op == "touch":
             path = rng.pick(sorted(self.desired()[0]))
@@ -174,6 +206,13 @@ class Project:
             self.added = [entry for entry in self.added if entry != gone]
             self.write()
             return f"drop {gone[1]} in {gone[0]}"
+        if op == "generic":
+            salt = 1 + rng.below(9)
+            if salt == self.generic:
+                return None
+            self.history.append(self.snapshot())
+            self.generic = salt
+            return f"generic {salt} ({len(self.write())} files)"
         raise ValueError(op)
 
 
@@ -236,7 +275,9 @@ def run_sequence(args, crux, work, variants, base_dir, number, log):
     if app_root.exists():
         retried(shutil.rmtree, app_root)
     shutil.copytree(base_dir, app_root)
-    project = Project(app_root, variants)
+    project = Project(app_root, variants, args.generic)
+    if args.generic:
+        project.write()  # the overlay on the base copy before the cold build
     app = app_root / "app"
     timings = work / "timings.json"
     first = build(crux, app, timings)
@@ -246,7 +287,7 @@ def run_sequence(args, crux, work, variants, base_dir, number, log):
     ops_done = []
     count = 1 + rng.below(args.max_ops)
     while len(ops_done) < count and not problems:
-        op = rng.pick(OPS)
+        op = rng.pick(project.ops)
         what = project.apply(op, rng)
         if what is None:
             continue
@@ -289,6 +330,8 @@ def main(argv=None):
     parser.add_argument("--replay")
     parser.add_argument("--time-limit", type=float)
     parser.add_argument("--stop-file")
+    parser.add_argument("--generic", action="store_true",
+                        help="R4c c4: add the gmix<T> overlay and the `generic` op (body salt 1..9)")
     args = parser.parse_args(argv)
     crux = Path(args.crux).resolve()
     if not crux.is_file():
@@ -301,8 +344,8 @@ def main(argv=None):
     if args.replay:
         for entry in json.loads(Path(args.replay).read_text()):
             jobs.append((entry["seed"], entry["sequence"], entry["size"], entry.get("lines"), entry.get("modules"),
-                         entry.get("max_ops", args.max_ops), entry.get("ops", [])))
-    jobs += [(args.seed, number, args.size, args.lines, args.modules, args.max_ops, None)
+                         entry.get("max_ops", args.max_ops), entry.get("ops", []), entry.get("generic", False)))
+    jobs += [(args.seed, number, args.size, args.lines, args.modules, args.max_ops, None, args.generic)
              for number in range(args.first, args.first + args.sequences)]
     started = time.monotonic()
     log.write(f"incremental_fuzz: crux {crux} seed {args.seed} jobs {len(jobs)} max-ops {args.max_ops} "
@@ -311,7 +354,7 @@ def main(argv=None):
     failures = done = ops_total = 0
     shapes = {}
     try:
-        for seed, number, size, lines, modules, max_ops, recorded in jobs:
+        for seed, number, size, lines, modules, max_ops, recorded, generic in jobs:
             if args.time_limit and time.monotonic() - started > args.time_limit:
                 log.write("stopped: time limit\n")
                 break
@@ -329,7 +372,8 @@ def main(argv=None):
                     (base_dir / path).write_bytes(data)
                 shapes[shape] = (variants, base_dir)
             variants, base_dir = shapes[shape]
-            sequence_args = argparse.Namespace(**{**vars(args), "seed": seed, "max_ops": max_ops})
+            sequence_args = argparse.Namespace(**{**vars(args), "seed": seed, "max_ops": max_ops,
+                                                  "generic": generic})
             problems, ops_done = run_sequence(sequence_args, crux, work, variants, base_dir, number, log)
             if recorded is not None and ops_done[:len(recorded)] != recorded:
                 problems.append(f"replay diverged from the recorded ops {recorded}")
@@ -344,7 +388,8 @@ def main(argv=None):
                     path = Path(args.regressions)
                     saved = json.loads(path.read_text()) if path.exists() else []
                     saved.append({"seed": seed, "sequence": number, "size": size, "lines": lines,
-                                  "modules": modules, "max_ops": max_ops, "ops": ops_done, "failure": problems[0][:300]})
+                                  "modules": modules, "max_ops": max_ops, "ops": ops_done, "failure": problems[0][:300],
+                                  **({"generic": True} if generic else {})})
                     path.write_text(json.dumps(saved, indent=1) + "\n")
     except SetupError as error:
         print(f"incremental_fuzz: setup: {error}", file=sys.stderr)
