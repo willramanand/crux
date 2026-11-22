@@ -648,21 +648,27 @@ Json Server::code_actions(Document& document, const Json& params) {
                 // names no `fn` hint; the owner is the statement's target as spelled.
                 // c-debt-batch7: only a plain or `a::B` path target has a `fn Owner.m` form;
                 // a compound (`[4]u8`, `&T`) or generic instance (`Holder<u8>`) target gets no
-                // stub, and blanks in a path spelling are dropped. Code before the target on
-                // its line means the parser recovered (`[4]u8 impl Hash;` -> E0003 + a `u8`
-                // statement): no stub for the recovered tail either.
+                // stub, and blanks in a path spelling are dropped. A target glued to the
+                // code before it means the parser recovered (`[4]u8 impl Hash;` -> E0003 + a
+                // `u8` statement): no stub for the recovered tail either.
+                // c-debt-batch8: the statement may share its line with earlier code
+                // (`interface Hash {..} u32 impl Hash;`): the text before the target only has
+                // to end an item (`;`, `}`, a block comment) or a line.
                 for (const auto& c : root->module.conformances) {
                     if (c.statement && c.span.start <= span.start && span.start < c.span.end &&
                         c.target_span.start < c.target_span.end &&
                         c.target_span.end <= text.size()) {
                         owner.clear();
-                        auto line_start = c.target_span.start;
-                        while (line_start > 0 &&
-                               (text[line_start - 1] == ' ' || text[line_start - 1] == '\t')) {
-                            --line_start;
+                        auto before = c.target_span.start;
+                        while (before > 0 && (text[before - 1] == ' ' || text[before - 1] == '\t' ||
+                                              text[before - 1] == '\r')) {
+                            --before;
                         }
-                        if ((line_start > 0 && text[line_start - 1] != '\n') ||
-                            c.target.form != Type::Named ||
+                        const bool item_start =
+                            before == 0 || text[before - 1] == '\n' || text[before - 1] == ';' ||
+                            text[before - 1] == '}' ||
+                            (before >= 2 && text[before - 1] == '/' && text[before - 2] == '*');
+                        if (!item_start || c.target.form != Type::Named ||
                             (c.target.args && !c.target.args->empty())) {
                             continue;
                         }
