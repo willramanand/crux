@@ -4798,6 +4798,47 @@ class LspTests(unittest.TestCase):
                                  (3,'T',['declaration']),(3,'T',[]),(3,'T',[])])
         self.assertEqual(client.stop(),0)
 
+    def test_projection_hover_and_generic_param_definition(self):
+        # c-fmt-generics2: `T.Item` hovers the projection, its bound interface and the type each
+        # impl resolves it to; go-to-def on a generic param use (fn / struct / enum / alias)
+        # lands on the param's declaration.
+        text=('module main;\n\ninterface Source { type Item; fn get(self: &Self): Self.Item; }\n'
+              'struct Bytes { v: u8; }\n'
+              'impl Source for Bytes { type Item = u8; fn get(self: &Bytes): u8 { return self.v; } }\n'
+              'fn pull<T: Source>(s: &T): T.Item { return s.get(); }\n'
+              'struct Pair<A, B> { a: A; b: B; }\n'
+              'enum Opt<E> { some { v: E }, none }\n'
+              'type Twin<W> = Pair<W, W>;\n'
+              'fn second(p: Pair<Opt<u8>, u32>): u32 { return p.b; }\n'
+              'fn main(): i32 { let b = Bytes { v: 7 }; return pull(&b) as i32; }\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        value=lambda *args,**kw: (self.hover_at(client,main,text,*args,**kw) or {}).get('contents',{}).get('value','')
+        item=value('Item {',inside=0)
+        self.assertIn('```crux\nT.Item\n```',item)
+        self.assertIn('declared by bound `Source`',item)
+        self.assertIn('- `Bytes`: `u8`',item)
+        self.assertIn('Type parameter of `pull`.',value('T.Item',inside=0))
+        # A nominal arg is keyed qualified, written bare: the instance (and its layout) is found.
+        self.assertIn('Instance `Pair<Opt<u8>, u32>`: size',value('Pair<Opt',inside=1))
+        def definition(needle,declared,inside=0):
+            at=text.index(needle)+inside
+            got=client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},
+                                                         'position':position(text,at,False)})
+            self.assertIsNotNone(got,needle)
+            self.assertEqual(got['range']['start'],position(text,text.index(declared),False),needle)
+        definition('T.Item','T: Source')
+        definition('&T)','T: Source',1)
+        definition('A; b','A, B>')
+        definition('B; }','B> {')
+        definition('E }','E> {')
+        definition('W, W>','W> =')
+        self.assertIsNone(client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},
+            'position':position(text,text.index('Item {'),False)}))
+        self.assertEqual(client.stop(),0)
+
     def test_hover_long_text_literal_cut_before_escape(self):
         # The 77-byte cut of a long literal must not split `\u{1F600}` (would show `\u{1F6...`).
         literal='"'+'a'*72+'\\u{1F600}'+'b'*20+'"'

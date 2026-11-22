@@ -433,8 +433,8 @@ namespace {
 // A generic struct / enum name written with arguments (`Pair<u8, u64>`, c5 D471): the
 // instance's text (args as written, `, `-joined) and its layout when the checker made it. The
 // instance is found by its key suffix `<args>` among the instances of the hovered template;
-// args naming a nominal type are written unqualified but keyed qualified, so those miss (the
-// hover then shows the written text only).
+// args naming a nominal type are written unqualified but keyed qualified, so both sides are
+// compared with module prefixes dropped (c-fmt-generics2).
 struct InstanceHover {
     std::string text, facts;
 };
@@ -481,12 +481,32 @@ std::optional<InstanceHover> instance_hover(const Analysis& analysis, size_t off
         (at[-1].text == "struct" || at[-1].text == "enum" || at[-1].text == "union")) {
         return out; // the template's own header `struct Pair<A, B>`: no instance
     }
-    const auto suffix = "<" + args + ">";
+    // Nominal args are keyed qualified (`main.Pair<main.Opt<u8>, u32>`) but written bare:
+    // compare both with every module prefix dropped (c-fmt-generics2).
+    const auto unqualified = [](std::string_view text) {
+        std::string out;
+        size_t word = 0; // start of the current word in `out`
+        for (size_t i = 0; i < text.size(); ++i) {
+            if (text[i] == '.' || (text[i] == ':' && i + 1 < text.size() && text[i + 1] == ':')) {
+                out.resize(word); // `main.Opt` (checker key) / `dep::Opt` (source)
+                i += text[i] == ':' ? 1 : 0;
+                continue;
+            }
+            const char c = text[i];
+            if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_')) {
+                word = out.size() + 1;
+            }
+            out += c;
+        }
+        return out;
+    };
+    const auto suffix = unqualified("<" + args + ">");
     const auto& program = *analysis.program;
     const auto matches = [&](const std::string& key, Span template_span) {
+        const auto open = key.find('<');
         return template_span.start <= found.declaration.start &&
-               found.declaration.end <= template_span.end && key.size() > suffix.size() &&
-               key.ends_with(suffix) && key.find('<') == key.size() - suffix.size();
+               found.declaration.end <= template_span.end && open != std::string::npos &&
+               open > 0 && unqualified(std::string_view(key).substr(open)) == suffix;
     };
     std::optional<std::string> key;
     if (found.kind == SymbolReference::Structure && program.structures) {
@@ -517,30 +537,98 @@ std::optional<InstanceHover> instance_hover(const Analysis& analysis, size_t off
     }
     return out;
 }
-} // namespace
-// A generic parameter's name (D559): `T: Hash + Eq` / `const N: usize` and its status; a use
-// inside its fn hovers the same (D468).
-std::optional<std::pair<Span, std::string>> Server::generic_site(Analysis& analysis,
-                                                                 size_t offset) {
+// The generic parameter under `offset`: its declaration or a use (`at`), or the `Name` of a use
+// `T.Name` (c-fmt-generics2: `projection` = that word's span, `at` = the `T`).
+struct GenericHit {
+    GenericSite site;
+    Span at;
+    std::optional<Span> projection;
+};
+std::optional<GenericHit> generic_at(const Analysis& analysis, size_t offset) {
     if (!analysis.program || analysis.program->units.empty()) {
         return std::nullopt;
     }
-    for (const auto& site :
-         generic_sites(analysis.program->units[0]->module, analysis.layout.tokens)) {
+    const auto& tokens = analysis.layout.tokens;
+    const auto inside = [&](Span span) { return span.start <= offset && offset < span.end; };
+    for (const auto& site : generic_sites(analysis.program->units[0]->module, tokens)) {
         const auto& param = *site.param;
-        const auto inside = [&](Span span) { return span.start <= offset && offset < span.end; };
-        Span at = param.span;
-        if (!inside(at)) {
-            if (offset < param.span.end || offset >= site.scope_end) {
-                continue;
-            }
-            const auto uses = generic_uses(analysis.layout.tokens, site);
-            const auto use = std::find_if(uses.begin(), uses.end(), inside);
-            if (use == uses.end()) {
-                continue;
-            }
-            at = *use;
+        if (inside(param.span)) {
+            return GenericHit{site, param.span, std::nullopt};
         }
+        if (offset < param.span.end || offset >= site.scope_end) {
+            continue;
+        }
+        for (const auto& use : generic_uses(tokens, site)) {
+            if (inside(use)) {
+                return GenericHit{site, use, std::nullopt};
+            }
+            auto next = std::partition_point(tokens.begin(), tokens.end(), [&](const Token& t) {
+                return t.span.start < use.end;
+            });
+            if (next != tokens.end() && next->text == "." && next + 1 != tokens.end() &&
+                next[1].kind == Token::Word && inside(next[1].span)) {
+                return GenericHit{site, use, next[1].span};
+            }
+        }
+    }
+    return std::nullopt;
+}
+// `T.Name` hover (c-fmt-generics2): the projection, the bound interface declaring `Name` and,
+// per impl of it in this module, the type the checker resolved `Name` to.
+std::string projection_hover(const Module& module, const GenericParam& param,
+                             std::string_view owner, const std::string& name) {
+    std::string text = "```crux\n" + param.name + "." + name + "\n```\n\nAssociated type `" + name +
+                       "` of type parameter `" + param.name + "` of `" + std::string(owner) + "`";
+    const Interface* bound = nullptr;
+    for (const auto& interface : module.interfaces) {
+        const bool listed = std::ranges::find(param.bounds, interface.name) != param.bounds.end();
+        if (listed && std::ranges::any_of(interface.types, [&](const AssociatedType& t) {
+                return t.name == name;
+            })) {
+            bound = &interface;
+            break;
+        }
+    }
+    if (!bound) {
+        return text + (param.bounds.empty() ? " (no bound)." : ".");
+    }
+    text += ", declared by bound `" + bound->name + "`.";
+    std::string instances;
+    for (const auto& implementation : module.implementations) {
+        if (display_type(implementation.interface_type) != bound->name) {
+            continue;
+        }
+        for (const auto& type : implementation.types) {
+            const auto& resolved = type.resolved ? type.resolved : type.type;
+            if (type.name == name && resolved) {
+                instances += "\n- `" + display_type(implementation.target) + "`: `" +
+                             display_type(*resolved) + "`";
+            }
+        }
+    }
+    return instances.empty() ? text : text + "\n\nPer impl:" + instances;
+}
+} // namespace
+// A generic parameter's name (D559): `T: Hash + Eq` / `const N: usize` and its status; a use
+// inside its fn hovers the same (D468); `T.Name` hovers the projection (c-fmt-generics2).
+std::optional<std::pair<Span, std::string>> Server::generic_site(Analysis& analysis,
+                                                                 size_t offset) {
+    const auto hit = generic_at(analysis, offset);
+    if (!hit) {
+        return std::nullopt;
+    }
+    const auto& site = hit->site;
+    const auto& param = *site.param;
+    const Span at = hit->at;
+    if (hit->projection) {
+        const auto& source = analysis.source->text;
+        const auto name =
+            source.substr(hit->projection->start, hit->projection->end - hit->projection->start);
+        return std::make_pair(*hit->projection,
+                              projection_hover(analysis.program->units[0]->module, param,
+                                               site.owner, std::string(name)));
+    }
+    {
         std::string code;
         if (param.const_type) {
             code = "const " + param.name + ": " + display_type(*param.const_type);
@@ -556,7 +644,6 @@ std::optional<std::pair<Span, std::string>> Server::generic_site(Analysis& analy
                                       " of `" + std::string(site.owner) +
                                       (checked ? "`." : "`. Not checked yet (E0901)."));
     }
-    return std::nullopt;
 }
 Json Server::hover(Document& document, const Json& params) {
     auto* analysis = current(document);
@@ -673,7 +760,18 @@ Json Server::definition(Document& document, const Json& params) {
         return {};
     }
     auto found = resolve_at(*analysis, *offset);
-    if (!found || found->target.empty()) {
+    if (!found) {
+        // A generic parameter use (fn / struct / enum / alias; `T` of `T.Name` too) -> its
+        // declaration in this file (c-fmt-generics2).
+        if (const auto hit = generic_at(*analysis, *offset); hit && !hit->projection) {
+            Location where;
+            where.file = analysis->source->path;
+            where.bytes = hit->site.param->span;
+            return location(*analysis, where);
+        }
+        return {};
+    }
+    if (found->target.empty()) {
         return {};
     }
     Location where;
