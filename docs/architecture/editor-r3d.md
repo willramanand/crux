@@ -216,6 +216,12 @@ D-C91 (c-generic-editors): a builtin type under a diagnostic (e.g. `i32` in a ru
      alone. User review.
 D-C92 (c-fmt-generics): VS Code scopes `T.Name` (associated type) by shape: a capitalised member of a
      capitalised name not followed by `(` / `<` is a type (TextMate cannot see type parameters). User review.
+D-C93 (c-fmt-generics2): the D-C92 rule fires in type slots only (after `:` `<` `,` `&` `*` `as` `own` `mut`
+     `const`) and only when the member has a lowercase letter, so `Limits.MAX` (UPPER const) stays a value.
+     Single-letter / all-caps associated types lose the type scope. User review.
+D-C94 (c-fmt-generics2): `T.Name` hover lists the resolved type per impl of the bound interface in the
+     current module (checker-resolved `type Name = X`), not per call-site instance (the LSP has no per-call
+     instance map). User review.
 
 ## Notes (filled per step)
 ### R3d.1 slice 1 latency (D259, D270, D271)
@@ -339,3 +345,16 @@ Verification: test_lsp `test_hints_last_good_per_declaration` (break fn A's body
   associated types ...`; scope `generic_aliases.cx`; formatter fixture `generic_types`; fmt-cx snippets
   `raw-address-tokens`, `associated-types`, 5 `reject-*`.
 - Left (slice 2): `T.Name` hover with resolved type per instance, alias-param go-to-def, debt rows c-fmt-generics.
+
+### c-fmt-generics2 (review nits, `T.Name` hover, generic param go-to-def, D-C93-D-C94)
+- Nits: parser + fmt-cx clear a requirement's `<T>` after its signature (`T.Item` after the interface = E0003,
+  was E0110); fmt-cx `type_parameter` tracks `<..>` depth (unreachable today: bounds take no args, both reject
+  `Into<Foo>`); VS Code `T.Item` in type slots only (D-C93).
+- LSP `generic_at` (one lookup for hover + definition): declaration, use, or the `Name` of a use `T.Name`.
+  Hover on `Name` = projection, bound interface declaring it, per-impl resolved type (D-C94). Go-to-def on any
+  fn / struct / enum / alias param use -> declaration (was nothing).
+- Instance hover: key `main.Pair<main.Opt<u8>, u32>` vs written `Pair<Opt<u8>, u32>` compared with module
+  prefixes (`x.` / `x::`) dropped -> layout found.
+- Tests: `test_projection_hover_and_generic_param_definition`; fmt-cx `reject-requirement-param-dot`; compiler
+  `test_generic_associated_types` E0003 case; scope `generic_aliases.cx` (`Limits.MAX`, `Map<K, T.Item>`).
+- Left: tree-sitter `&raw &x` / `&raw {..}` (grammar untouched: no Zed re-pin); references on generic params.

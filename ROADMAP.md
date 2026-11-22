@@ -413,8 +413,10 @@ Design doc: `docs/architecture/r2-text.md` (steps 1-7, lane split, D534-D543).
 - [x] Lane C generic editors: c-lsp-interp review fixes, tree-sitter `&raw.f` / `&raw(x)` names, generic struct /
       enum params + instance hover (layout), corpus + scope tests (done `c-generic-editors`, D-C91); fmt-cx T* roles left
 - [x] Lane C fmt-cx generics: fmt-cx `&raw` / `T.Name` roles (T* forms byte-equal), `&raw` token set = compiler in
-      tree-sitter / VS Code, alias params + real generic scope ends in LSP (done `c-fmt-generics`, D-C92); slice 2:
-      `T.Name` hover per instance, alias-param go-to-def
+      tree-sitter / VS Code, alias params + real generic scope ends in LSP (done `c-fmt-generics`, D-C92)
+- [x] Lane C fmt-cx generics slice 2: review nits (requirement `<T>` scope in parser + fmt-cx, fmt-cx param depth,
+      VS Code `T.Item` type slots), `T.Name` hover, generic param go-to-def, qualified instance keys (done
+      `c-fmt-generics2`, D-C93-D-C94); tree-sitter `&raw &x` / `&raw {..}` left
 - [ ] F0 text syntax (`docs/architecture/string-format.md` F0): `$"..."` / raw `"""` / `$"""` lexing (`$$` deferred, D626) +
       AST, const `+` + const interpolation folding (D601, D607), runtime holes = error until R5 (D600),
       formatter + grammars + LSP inside holes. Check: string-format.md verification (lexer tables, fold IR)

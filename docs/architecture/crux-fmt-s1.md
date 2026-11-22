@@ -317,3 +317,8 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   `type_parameter_names`). `T*` / `const T*` / `T*?` / `never` / generic decls / instances / aliases already matched.
 - C++ formatter correct on all new forms (no fix). Fixture `tests/formatter/generic_types`; fmt-cx-render 123 ok
   (38 refused), layout 98 ok, lexer 123 ok.
+
+### c-fmt-generics2
+- `type_parameter` counts only depth-1 words (C++ matches `g.name`; nested words unreachable today). Interface
+  requirements clear `params_end` after their signature, as `src/parser.cpp` now clears `type_parameter_names`
+  (snippet `reject-requirement-param-dot`, failed on old: C++ accepted). Byte-equal render kept.
