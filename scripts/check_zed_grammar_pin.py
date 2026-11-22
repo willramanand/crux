@@ -11,7 +11,8 @@ tree's node-types.json, so a query is never ahead of the grammar either):
 - every named node `(name ...)`, anonymous token `"tok"` and field `field:` / `!field` used in a
   query exists in that grammar (fields checked on their parent node when it is concrete).
 A pinned grammar older than the working tree's is reported as a note (stale highlighting) but only
-fails when a query uses something the pin lacks. Pure stdlib + git.
+fails when a query uses something the pin lacks. Pure stdlib + git. A tree copy without `.git`
+(the WSL gate mirror) reads the repository named in its `.crux-git-dir` file.
 Usage: check_zed_grammar_pin.py [--rev REV] [--queries FILE...]"""
 import argparse
 import json
@@ -26,6 +27,7 @@ NODE_TYPES = f"{GRAMMAR_DIR}/src/node-types.json"
 ZED = ROOT / "editors" / "zed"
 BUILTIN_NODES = {"_", "ERROR", "MISSING"}
 MAX_QUERY_BYTES = 4 * 1024 * 1024
+GIT_DIR_MARKER = ".crux-git-dir"
 
 
 class Grammar:
@@ -153,8 +155,20 @@ def check_query(path: Path, text: str, grammar: Grammar) -> list[str]:
     return problems
 
 
+def git_location() -> list[str]:
+    """`git` arguments that open this tree's repository. A copy without `.git` (the WSL gate
+    mirror) names the repository's git dir in GIT_DIR_MARKER (scripts/wsl_mirror.py --git-dir);
+    neither present -> the rev checks fail below, never skipped."""
+    marker = ROOT / GIT_DIR_MARKER
+    if not (ROOT / ".git").exists() and marker.is_file():
+        git_dir = marker.read_text(encoding="utf-8").strip()
+        if git_dir:
+            return ["--git-dir", git_dir]
+    return ["-C", str(ROOT)]
+
+
 def git(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True,
+    return subprocess.run(["git", *git_location(), *args], capture_output=True, text=True,
                           encoding="utf-8")
 
 
@@ -190,7 +204,9 @@ def main() -> int:
     failures: list[str] = []
     commit = git("rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
     if commit.returncode != 0:
-        print(f"FAIL: rev {rev} is not a commit in this repository", file=sys.stderr)
+        print(f"FAIL: rev {rev} is not a commit in this repository (git {' '.join(git_location())}: "
+              f"{commit.stderr.strip()[-300:]}; a copy without .git needs {GIT_DIR_MARKER})",
+              file=sys.stderr)
         return 1
     if git("merge-base", "--is-ancestor", rev, "HEAD").returncode != 0:
         failures.append(f"rev {rev[:10]} is not reachable from HEAD (rebased / squashed away?)")

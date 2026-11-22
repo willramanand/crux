@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 import unittest
 
@@ -75,6 +76,37 @@ class EditorManifestTests(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr[-2000:])
         self.assertIn('unknown anonymous token `"+%="`', result.stderr)
+
+    def test_zed_grammar_pin_check_in_a_copy_without_git(self):
+        # The WSL gate mirror has no .git (G4 failed 0053f62e): wsl_mirror.py --git-dir names the
+        # repository in .crux-git-dir. Without it the check fails loudly; with it a stale rev is still red.
+        git_dir = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--path-format=absolute", "--git-dir"],
+                                 capture_output=True, text=True)
+        if git_dir.returncode != 0:  # this tree is itself the mirror: use its marker
+            git_dir_text = (ROOT / ".crux-git-dir").read_text(encoding="utf-8").strip()
+        else:
+            git_dir_text = git_dir.stdout.strip()
+        with tempfile.TemporaryDirectory(prefix="zed-pin-") as temp:
+            copy = Path(temp)
+            shutil.copytree(ZED, copy / "editors" / "zed")
+            (copy / "editors" / "tree-sitter-crux" / "src").mkdir(parents=True)
+            shutil.copy(GRAMMAR / "src" / "node-types.json", copy / "editors" / "tree-sitter-crux" / "src")
+            (copy / "scripts").mkdir()
+            script = copy / "scripts" / "check_zed_grammar_pin.py"
+            shutil.copy(ROOT / "scripts" / "check_zed_grammar_pin.py", script)
+
+            def run(*extra):
+                return subprocess.run([sys.executable, "-I", str(script), *extra], capture_output=True, text=True)
+
+            result = run()
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn(".crux-git-dir", result.stderr)
+            (copy / ".crux-git-dir").write_text(git_dir_text + "\n", encoding="utf-8")
+            result = run()
+            self.assertEqual(result.returncode, 0, (result.stdout + result.stderr)[-3000:])
+            result = run("--rev", "beca84512c021978a1687bc3f2ea248df553b612")
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr[-2000:])
+            self.assertIn('unknown anonymous token `"+%="`', result.stderr)
 
     def test_zed_runnables_tag_has_tasks(self):
         # D265: runnables.scm tags `fn main` as crux-main; tasks.json must offer run + test for it.

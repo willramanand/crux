@@ -30,6 +30,7 @@ import sys
 
 DEFAULT_ROOT = "~/tmp/crux-gates"
 TEMP_SUFFIX = ".wsl-mirror-tmp"
+GIT_DIR_MARKER = ".crux-git-dir"  # read by scripts/check_zed_grammar_pin.py
 
 
 class GuardError(Exception):
@@ -166,8 +167,10 @@ def wanted_mode(src_path, parts=None, modes=None):
     return 0o755 if has_shebang(src_path) else 0o644
 
 
-def mirror(src, list_data, dst, root=DEFAULT_ROOT, modes_data=None):
-    """Mirror; returns (resolved dst, counts dict). Raises GuardError before any change."""
+def mirror(src, list_data, dst, root=DEFAULT_ROOT, modes_data=None, git_dir=None):
+    """Mirror; returns (resolved dst, counts dict). Raises GuardError before any change.
+    git_dir: the worktree's git dir (as this side sees it), written to dst/GIT_DIR_MARKER so
+    history checks (scripts/check_zed_grammar_pin.py) work in the .git-less mirror."""
     src = os.path.abspath(src)
     if not os.path.isdir(src) or os.path.islink(src):
         raise GuardError(f"source {src} is not a directory")
@@ -176,6 +179,12 @@ def mirror(src, list_data, dst, root=DEFAULT_ROOT, modes_data=None):
     modes = parse_modes(modes_data) if modes_data is not None else None
     present = check_source(src, entries)
     wanted_files = set(present)
+    if git_dir is not None:
+        if not git_dir or "\n" in git_dir or not os.path.isabs(git_dir):
+            raise GuardError(f"git dir {git_dir!r} is not an absolute path")
+        if (GIT_DIR_MARKER,) in wanted_files:
+            raise GuardError(f"{GIT_DIR_MARKER} is a listed file")
+        wanted_files.add((GIT_DIR_MARKER,))
     wanted_dirs = {parts[:depth] for parts in present for depth in range(1, len(parts))}
     extra_files, extra_dirs = plan_deletions(dst, wanted_files, wanted_dirs)
 
@@ -200,6 +209,11 @@ def mirror(src, list_data, dst, root=DEFAULT_ROOT, modes_data=None):
         os.chmod(temp, mode)
         os.replace(temp, target)
         written += 1
+    if git_dir is not None:
+        marker = os.path.join(dst, GIT_DIR_MARKER)
+        with open(marker + TEMP_SUFFIX, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(git_dir + "\n")
+        os.replace(marker + TEMP_SUFFIX, marker)
     counts = {"files": len(present), "written": written, "unchanged": unchanged,
               "deleted_files": len(extra_files), "deleted_dirs": len(extra_dirs)}
     return dst, counts
@@ -211,6 +225,7 @@ def main(argv=None):
     parser.add_argument("--list", required=True, help="file of NUL-separated paths relative to --src")
     parser.add_argument("--modes", help="file with `git ls-files -s -z` (index modes; default: `#!` decides)")
     parser.add_argument("--dst", required=True, help="destination, strictly inside ~/tmp/crux-gates/")
+    parser.add_argument("--git-dir", help="worktree's git dir (e.g. its /mnt/c path), written to dst/.crux-git-dir")
     args = parser.parse_args(argv)
     try:
         with open(args.list, "rb") as handle:
@@ -219,7 +234,7 @@ def main(argv=None):
         if args.modes:
             with open(args.modes, "rb") as handle:
                 modes_data = handle.read()
-        dst, counts = mirror(args.src, data, args.dst, modes_data=modes_data)
+        dst, counts = mirror(args.src, data, args.dst, modes_data=modes_data, git_dir=args.git_dir)
     except GuardError as error:
         print(f"wsl_mirror: refused: {error}", file=sys.stderr)
         return 2

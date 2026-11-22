@@ -261,11 +261,14 @@ function Invoke-Mirror {
     $why = Write-GitList $list @('-z', '-c', '-o', '--exclude-standard')
     if (!$why) { $why = Write-GitList $modes @('-s', '-z') }
     if ($why) { return @{ Ok = $false; Why = "mirror: $why"; Log = $log } }
+    # The mirror has no .git: history checks (scripts/check_zed_grammar_pin.py) read this git dir via /mnt/c.
+    $gitDir = @(& (Get-ToolPath 'git') -C $Worktree rev-parse --path-format=absolute --git-dir 2>$null) | Select-Object -First 1
+    if ($LASTEXITCODE -ne 0 -or !$gitDir) { return @{ Ok = $false; Why = 'mirror: cannot find the git dir'; Log = $log } }
     $saved = $script:stepEnvironment
     $script:stepEnvironment = [ordered]@{}   # the mirror is not a gate: no -GateEnv
     try {
         $arguments = @('-e', 'python3', '-I', (Get-WslPath (Join-Path $PSScriptRoot 'wsl_mirror.py')), '--src', (Get-WslPath $Worktree),
-            '--list', (Get-WslPath $list), '--modes', (Get-WslPath $modes), '--dst', "~/tmp/crux-gates/$(Get-MirrorLabel)/src")
+            '--list', (Get-WslPath $list), '--modes', (Get-WslPath $modes), '--git-dir', (Get-WslPath "$gitDir".Trim()), '--dst', "~/tmp/crux-gates/$(Get-MirrorLabel)/src")
         $step = Invoke-Step (Get-ToolPath 'wsl') $arguments $log $Worktree
     }
     finally { $script:stepEnvironment = $saved }
