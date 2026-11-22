@@ -186,6 +186,10 @@ fn interpolated(src: Slice<u8>, start: usize): usize {
         }
         if (c == 0x5C && depth == 0) {
             i += 1;
+            // C++ E0007: a text escape cannot continue across a newline.
+            if (i >= src.len() || src[i] == 0x0D || src[i] == 0x0A) {
+                return 0;
+            }
         } else if (c == 0x7B) {
             if (depth == 0 && byte(src, i + 1) == 0x7B) {
                 i += 1;

@@ -28,6 +28,7 @@ CORPUS = (sorted((ROOT / "tests" / "formatter").glob("*.cx")) +
 # Inputs the C++ lexer rejects (name -> bytes): the Crux lexer must fail at the same place.
 NEGATIVE = {
     "block-comment-start": b"x  /* abc",
+    "interp-escape-newline": b'let a = $"a\\\n";\n',
 }
 
 PROGRAM = """module fmt_cx_check;
