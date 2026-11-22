@@ -1472,6 +1472,11 @@ class Parser {
                 auto member = std::make_unique<Expr>();
                 member->kind = Expr::Member;
                 member->text = identifier().text;
+                // `p.f().cast<u8>()`: a generic method's explicit args after a call result
+                // (H2.2a debt), same rule as the dotted-name path above.
+                if (type_arguments_follow()) {
+                    member->type_args = type_arguments();
+                }
                 member->span = {left->span.start, ts[pos - 1].span.end};
                 member->args.push_back(std::move(left));
                 tree_limit(*member);

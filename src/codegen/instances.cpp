@@ -400,7 +400,9 @@ class Instantiator {
             c->args[0]->type.pointer() && *c->args[0]->type.element == Type{"void"}) {
             fail(current_unit, "E0102",
                  "pointer arithmetic needs a sized pointee; this generic instance makes '" +
-                     e.text + "' act on `void*`; cast to a sized type with cast<u8>() first",
+                     e.text + "' act on `" +
+                     (c->args[0]->type.form == Type::ConstPointer ? "const void*" : "void*") +
+                     "`; cast to a sized type with cast<u8>() first",
                  e.span);
         }
         c->constant = e.constant;

@@ -2123,7 +2123,8 @@ class Checker {
         // R4c c1 (D114): `f<T>()` / `Type<T>.member` parse. A call's explicit args (local,
         // qualified `m::f<T>()`, method `S.m<T>()` / `v.m<T>()`; c3 slices 2-3, D468) are
         // checked where the call resolves its callee (generic_call); other uses wait.
-        if (e->type_args && !template_path(*e) &&
+        // A method of a call result (`p.f().cast<u8>()`) resolves its args like `v.m<T>()`.
+        if (e->type_args && !template_path(*e) && e->kind != Expr::MethodCall &&
             (e->kind != Expr::Call || e->type_args_on_type ||
              ((e->text.find('.') == std::string::npos || !local_root(e->text)) &&
               !find_function(e->text, e->span)))) {

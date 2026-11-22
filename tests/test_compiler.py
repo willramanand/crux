@@ -5766,6 +5766,17 @@ fn main():i32{
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0102"], data)
                 self.assertIn("cast<u8>()", data["diagnostics"][0]["message"])
+        # H2.2a debt: the instance E0102 names the real pointer form (`const void*` for a
+        # `const T*` receiver; old compilers always said `void*`).
+        source = self.fixture("module main; fn d<T>(p:const T*):isize{unsafe{return p.diff(p);}}"
+                              "fn main(){let x:i32=1;let p=&raw x;let n=d(p.cast<void>());}")
+        result = self.invoke("build", source, "-o", source.parent / "d.exe", "--format", "json")
+        data = self.envelope(result)
+        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0102"], data)
+        self.assertIn("`const void*`", data["diagnostics"][0]["message"])
+        # H2.2a debt: explicit type args on a method of a call result (old compilers: E0003).
+        self.accept("module main; fn f(p:i32*):const u8*{return p.cast_const().cast<u8>();}"
+                    "fn main(){}")
         # Safe ops (D588 / D586): wrapping_* / with_addr / addr / expose / cast* need no unsafe.
         self.accept("module main; fn f(p:const i32*):usize{let q=p.wrapping_sub(2)??p;"
                     "let r=q.with_addr(q.addr())??q;let m=r.cast_mut();let b=m.cast<u8>();"
