@@ -5324,7 +5324,9 @@ class Phases {
                 lists.push_back(std::move(instance_arguments));
                 // Bound satisfaction (c3 slice 2) trusts the declaration; its body errors are
                 // reported here, not again at every generic call. Bounds never name a generic
-                // interface, so the key ignores its arguments.
+                // interface, so this key is (interface, type) only; the `declared` lists above
+                // compare the interface's arguments structurally (E0418), so `Into<A>` and
+                // `Into<B>` for one type are two impls sharing this one conformance entry.
                 program.conformances.emplace(interface, target.name);
                 Conformance c{owner, &target, {}, interface, std::move(arguments)};
                 for (auto& a : impl.types) {
