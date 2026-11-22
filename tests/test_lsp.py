@@ -4835,8 +4835,41 @@ class LspTests(unittest.TestCase):
         definition('B; }','B> {')
         definition('E }','E> {')
         definition('W, W>','W> =')
+        definition('Item {','Item;') # c-generic-methods: the bound's `type Item;`
+        self.assertEqual(client.stop(),0)
+
+    def test_projection_unknown_name_definition_and_qualified_instances(self):
+        # c-generic-methods (c-fmt-generics2 review nits): `T.Itme` (no bound declares it) hovers
+        # as unknown; go-to-def on `Item` of `T.Item` lands on the bound's `type Item;`; instance
+        # keys compare qualified, so `util::Opt<u8>` and `Opt<u8>` args find their own instance.
+        self.write('util.cx','module util;\npub enum Opt<E> { some { v: E }, none }\n')
+        text=('module main;\nimport util;\n\ninterface Source { type Item; fn get(self: &Self): Self.Item; }\n'
+              'fn pull<T: Source>(s: &T): T.Item { return s.get(); }\n'
+              'fn typo<T: Source>(s: &T): T.Itme { return s.get(); }\n'
+              'struct Pair<A, B> { a: A; b: B; }\n'
+              'enum Opt<E> { some { v: E, w: u64 }, none }\n'
+              'fn far(p: Pair<util::Opt<u8>, u8>): u8 { return p.b; }\n'
+              'fn near(p: Pair<Opt<u8>, u8>): u8 { return p.b; }\n'
+              'fn main(): i32 { return 0; }\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        value=lambda *args,**kw: (self.hover_at(client,main,text,*args,**kw) or {}).get('contents',{}).get('value','')
+        typo=value('Itme {',inside=0)
+        self.assertIn('Unknown associated type `Itme`',typo)
+        self.assertNotIn('declared by bound',typo)
+        far=value('Pair<util',inside=1)
+        near=value('Pair<Opt',inside=1)
+        self.assertIn('Instance `Pair<util::Opt<u8>, u8>`: size',far)
+        self.assertIn('Instance `Pair<Opt<u8>, u8>`: size',near)
+        self.assertNotEqual(far.split('Instance')[1],near.split('Instance')[1].replace('Pair<Opt','Pair<util::Opt'))
+        at=text.index('Item {')
+        got=client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},
+                                                     'position':position(text,at,False)})
+        self.assertIsNotNone(got)
+        self.assertEqual(got['range']['start'],position(text,text.index('Item;'),False))
         self.assertIsNone(client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},
-            'position':position(text,text.index('Item {'),False)}))
+            'position':position(text,text.index('Itme {'),False)}))
         self.assertEqual(client.stop(),0)
 
     def test_hover_long_text_literal_cut_before_escape(self):

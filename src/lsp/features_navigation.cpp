@@ -481,32 +481,64 @@ std::optional<InstanceHover> instance_hover(const Analysis& analysis, size_t off
         (at[-1].text == "struct" || at[-1].text == "enum" || at[-1].text == "union")) {
         return out; // the template's own header `struct Pair<A, B>`: no instance
     }
-    // Nominal args are keyed qualified (`main.Pair<main.Opt<u8>, u32>`) but written bare:
-    // compare both with every module prefix dropped (c-fmt-generics2).
-    const auto unqualified = [](std::string_view text) {
+    // Nominal args are keyed qualified (`main.Pair<main.Opt<u8>, u32>`) but written bare or as
+    // `dep::Opt`: qualify the written args the way the checker keys them (current module's
+    // nominal -> `main.Opt`, imported symbol / `alias::Name` -> its unit's module), so `a.Opt`
+    // and `b.Opt` instances stay distinct (c-generic-methods; was prefixes dropped both sides).
+    const auto& program = *analysis.program;
+    const auto& unit = *program.units[0];
+    const auto module_of = [&](size_t index) -> const std::string* {
+        return index < program.units.size() ? &program.units[index]->module.name : nullptr;
+    };
+    const auto local_nominal = [&](std::string_view name) {
+        const auto named = [&](const auto& d) { return d.name == name && !d.instance_of; };
+        return std::ranges::any_of(unit.module.structures, named) ||
+               std::ranges::any_of(unit.module.enumerations, named);
+    };
+    const auto qualified = [&](std::string_view text) {
         std::string out;
-        size_t word = 0; // start of the current word in `out`
-        for (size_t i = 0; i < text.size(); ++i) {
-            if (text[i] == '.' || (text[i] == ':' && i + 1 < text.size() && text[i + 1] == ':')) {
-                out.resize(word); // `main.Opt` (checker key) / `dep::Opt` (source)
-                i += text[i] == ':' ? 1 : 0;
+        const auto word_char = [](char c) {
+            return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+        };
+        for (size_t i = 0; i < text.size();) {
+            if (!word_char(text[i])) {
+                out += text[i++];
                 continue;
             }
-            const char c = text[i];
-            if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_')) {
-                word = out.size() + 1;
+            size_t end = i;
+            while (end < text.size() && word_char(text[end])) {
+                ++end;
             }
-            out += c;
+            const std::string word(text.substr(i, end - i));
+            if (text.substr(end, 2) == "::") { // `dep::Opt`: the import alias's module
+                const auto alias = unit.imports.find(word);
+                const auto* name = alias != unit.imports.end() ? module_of(alias->second) : nullptr;
+                out += (name ? *name : word) + ".";
+                i = end + 2;
+                continue;
+            }
+            const bool member = !out.empty() && out.back() == '.';
+            if (const auto symbol = unit.imported_symbols.find(word);
+                !member && symbol != unit.imported_symbols.end() &&
+                (symbol->second.kind == Unit::ImportedSymbol::Structure ||
+                 symbol->second.kind == Unit::ImportedSymbol::Enumeration)) {
+                const auto* name = module_of(symbol->second.unit);
+                out += (name ? *name + "." : std::string()) + symbol->second.name;
+            } else if (!member && local_nominal(word)) {
+                out += unit.module.name + "." + word;
+            } else {
+                out += word;
+            }
+            i = end;
         }
         return out;
     };
-    const auto suffix = unqualified("<" + args + ">");
-    const auto& program = *analysis.program;
+    const auto suffix = qualified("<" + args + ">");
     const auto matches = [&](const std::string& key, Span template_span) {
         const auto open = key.find('<');
         return template_span.start <= found.declaration.start &&
                found.declaration.end <= template_span.end && open != std::string::npos &&
-               open > 0 && unqualified(std::string_view(key).substr(open)) == suffix;
+               open > 0 && std::string_view(key).substr(open) == suffix;
     };
     std::optional<std::string> key;
     if (found.kind == SymbolReference::Structure && program.structures) {
@@ -573,26 +605,37 @@ std::optional<GenericHit> generic_at(const Analysis& analysis, size_t offset) {
     }
     return std::nullopt;
 }
-// `T.Name` hover (c-fmt-generics2): the projection, the bound interface declaring `Name` and,
-// per impl of it in this module, the type the checker resolved `Name` to.
-std::string projection_hover(const Module& module, const GenericParam& param,
-                             std::string_view owner, const std::string& name) {
-    std::string text = "```crux\n" + param.name + "." + name + "\n```\n\nAssociated type `" + name +
-                       "` of type parameter `" + param.name + "` of `" + std::string(owner) + "`";
-    const Interface* bound = nullptr;
+// The bound interface of `param` (this module) declaring associated type `name`, and that
+// `type Name;` declaration; {nullptr, nullptr} = no bound declares it.
+std::pair<const Interface*, const AssociatedType*>
+bound_declaring(const Module& module, const GenericParam& param, std::string_view name) {
     for (const auto& interface : module.interfaces) {
-        const bool listed = std::ranges::find(param.bounds, interface.name) != param.bounds.end();
-        if (listed && std::ranges::any_of(interface.types, [&](const AssociatedType& t) {
-                return t.name == name;
-            })) {
-            bound = &interface;
-            break;
+        if (std::ranges::find(param.bounds, interface.name) == param.bounds.end()) {
+            continue;
+        }
+        for (const auto& type : interface.types) {
+            if (type.name == name) {
+                return {&interface, &type};
+            }
         }
     }
+    return {nullptr, nullptr};
+}
+// `T.Name` hover (c-fmt-generics2): the projection, the bound interface declaring `Name` and,
+// per impl of it in this module, the type the checker resolved `Name` to. A name no bound
+// declares (a typo `T.Itme`, a method) says so instead (c-generic-methods).
+std::string projection_hover(const Module& module, const GenericParam& param,
+                             std::string_view owner, const std::string& name) {
+    const std::string code = "```crux\n" + param.name + "." + name + "\n```\n\n";
+    const auto bound = bound_declaring(module, param, name).first;
     if (!bound) {
-        return text + (param.bounds.empty() ? " (no bound)." : ".");
+        return code + "Unknown associated type `" + name + "`: no bound of type parameter `" +
+               param.name + "` of `" + std::string(owner) + "` declares it" +
+               (param.bounds.empty() ? " (no bound)." : ".");
     }
-    text += ", declared by bound `" + bound->name + "`.";
+    std::string text = code + "Associated type `" + name + "` of type parameter `" + param.name +
+                       "` of `" + std::string(owner) + "`, declared by bound `" + bound->name +
+                       "`.";
     std::string instances;
     for (const auto& implementation : module.implementations) {
         if (display_type(implementation.interface_type) != bound->name) {
@@ -762,11 +805,24 @@ Json Server::definition(Document& document, const Json& params) {
     auto found = resolve_at(*analysis, *offset);
     if (!found) {
         // A generic parameter use (fn / struct / enum / alias; `T` of `T.Name` too) -> its
-        // declaration in this file (c-fmt-generics2).
-        if (const auto hit = generic_at(*analysis, *offset); hit && !hit->projection) {
+        // declaration in this file (c-fmt-generics2); `Name` of `T.Name` -> the bound
+        // interface's `type Name;` (c-generic-methods).
+        if (const auto hit = generic_at(*analysis, *offset)) {
             Location where;
             where.file = analysis->source->path;
             where.bytes = hit->site.param->span;
+            if (hit->projection) {
+                const auto& text = analysis->source->text;
+                const auto name = std::string_view(text).substr(
+                    hit->projection->start, hit->projection->end - hit->projection->start);
+                const auto* type =
+                    bound_declaring(analysis->program->units[0]->module, *hit->site.param, name)
+                        .second;
+                if (!type) {
+                    return {};
+                }
+                where.bytes = type->span;
+            }
             return location(*analysis, where);
         }
         return {};
