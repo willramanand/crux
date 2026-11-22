@@ -5081,7 +5081,11 @@ fn main():i32{
         # One check per operator (+ - * by two Rhs types, / % unary - == != & | ^ << >> ~ and
         # compound += *= on a copyable type); each failing check returns its own code.
         body = (
+            # A borrowed left operand dispatches on the pointee (`&V == &V`, `&V + V`).
+            "fn same(a: &V, b: &V): bool { return a == b; }\n"
+            "fn plus(a: &V, b: V): V { return a + b; }\n"
             "fn main(): i32 { let a = V { x: 7, y: 9 }; let b = V { x: 2, y: 3 };\n"
+            "if (!same(&a, &a) || same(&a, &b) || plus(&a, b) != V { x: 9, y: 12 }) { return 12; }\n"
             "if (a + b != V { x: 9, y: 12 }) { return 1; }\n"
             "if (!(a - b == V { x: 5, y: 6 })) { return 2; }\n"
             "if (a * 2 != V { x: 14, y: 18 }) { return 3; }\n"

@@ -5835,6 +5835,11 @@ class Checker {
             unary = {{"-", {"Neg", "neg"}}, {"~", {"BitNot", "bitnot"}}};
         const bool is_unary = e->kind == Expr::Unary;
         auto left = hint(e->args[0]);
+        // A borrowed operand (`a: &V`, `a == b`) selects the conformances of the pointee;
+        // `receiver` re-borrows / copies it out of the reference.
+        while (left && left->reference()) {
+            left = *left->element;
+        }
         if (!left || !user_operand(*left)) {
             return false;
         }
@@ -5878,12 +5883,16 @@ class Checker {
         if (!chosen) {
             // Several `Mul<A>` conformances: the right operand's type picks one; an untyped
             // literal picks the only integer / floating right operand type.
-            const auto right = hint(e->args[1]);
+            auto right = hint(e->args[1]);
+            while (right && right->reference()) {
+                right = *right->element;
+            }
             const bool floating = floating_literal(e->args[1]);
             const bool integral = !floating && e->args[1]->kind == Expr::Integer &&
                                   e->args[1]->literal == Expr::Literal::Number;
             for (auto* f : candidates) {
-                const auto& want = f->parameters[1].type;
+                const Type& param = f->parameters[1].type;
+                const Type& want = param.reference() ? *param.element : param;
                 const bool fits = right      ? *right == want
                                   : floating ? want.floating()
                                   : integral ? want.integer()
@@ -6951,7 +6960,12 @@ class Checker {
                         receiver(e->args[i], f.parameters[i].type);
                     } else if (from_operator && f.parameters[i].type.reference()) {
                         // `a == b` passes `b` as `&b` (ops::Eq takes `other: &Self`).
-                        expression(e->args[i], *f.parameters[i].type.element);
+                        // An already borrowed `b: &V` takes no pointee hint.
+                        if (const auto given = hint(e->args[i]); given && given->reference()) {
+                            expression(e->args[i]);
+                        } else {
+                            expression(e->args[i], *f.parameters[i].type.element);
+                        }
                         receiver(e->args[i], f.parameters[i].type);
                     } else {
                         consume_view(e->args[i], f.parameters[i].type);
