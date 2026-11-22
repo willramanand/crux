@@ -4052,7 +4052,7 @@ class Phases {
                     }
                 });
             }
-            // Impl methods after inherent ones: a clash names the impl (E0706, D566).
+            // Impl methods after inherent ones: a clash names the impl (D566).
             for (auto& f : unit->module.functions) {
                 if (f.implementation) {
                     continue;
@@ -4068,7 +4068,7 @@ class Phases {
                 }
                 enter(source, f, [&] {
                     if (names.contains(f.name)) {
-                        source.fail("E0706",
+                        source.fail("E0101",
                                     "method '" + f.name +
                                         "' is already defined for this type (inherent or by "
                                         "another impl); interfaces sharing a method name need "
@@ -4326,7 +4326,7 @@ class Phases {
     void check_implementations(Unit& unit) {
         auto& module = unit.module;
         auto& source = *unit.source;
-        // (interface module.name, target) -> declared (E0708).
+        // (interface module.name, target) -> declared (one impl each).
         std::set<std::pair<std::string, std::string>> declared;
         for (size_t index = 0; index < module.implementations.size(); ++index) {
             auto& impl = module.implementations[index];
@@ -4382,14 +4382,14 @@ class Phases {
                                     "implemented yet; implement it in the type's module",
                                     impl.target_span);
                     }
-                    source.fail("E0705",
+                    source.fail("E0111",
                                 "impl " + path + " for " + display_type(target) +
                                     " must be in the module defining the interface (" + home->name +
                                     ") or the type (" + structure->second->module_name + ")",
                                 impl.span);
                 }
                 if (!declared.insert({home->name + '.' + interface->name, target.name}).second) {
-                    source.fail("E0708",
+                    source.fail("E0101",
                                 "interface " + path + " is already implemented for " +
                                     display_type(target),
                                 impl.span);
@@ -4401,7 +4401,7 @@ class Phases {
                         required = required || r.name == a.name;
                     }
                     if (!required) {
-                        source.fail("E0703",
+                        source.fail("E0102",
                                     "'" + a.name + "' is not an associated type of " + path,
                                     a.span);
                     }
@@ -4412,7 +4412,7 @@ class Phases {
                 }
                 for (const auto& r : interface->types) {
                     if (!c.types.contains(r.name)) {
-                        source.fail("E0702",
+                        source.fail("E0102",
                                     "impl " + path + " for " + display_type(target) +
                                         " is missing associated type '" + r.name + "'",
                                     impl.span);
@@ -4436,7 +4436,7 @@ class Phases {
                         }
                     }
                     if (!r) {
-                        source.fail("E0703", "'" + method + "' is not a requirement of " + path,
+                        source.fail("E0102", "'" + method + "' is not a requirement of " + path,
                                     f.span);
                     }
                     bool same = r->parameters.size() == f.parameters.size() &&
@@ -4456,13 +4456,13 @@ class Phases {
                     };
                     same = same && from(*r) == from(f);
                     if (!same) {
-                        source.fail("E0703",
+                        source.fail("E0102",
                                     "'" + method + "' does not match the signature " + path +
                                         " requires (after Self = " + display_type(target) + ")",
                                     f.span);
                     }
                     if (exposed && !f.public_symbol) {
-                        source.fail("E0707",
+                        source.fail("E0111",
                                     "'" + method + "' implements public interface " + path +
                                         " for a public type, so it must be 'pub'",
                                     f.span);
@@ -4470,7 +4470,7 @@ class Phases {
                 }
                 for (const auto& r : interface->requirements) {
                     if (!implemented.contains(r.name)) {
-                        source.fail("E0702",
+                        source.fail("E0102",
                                     "impl " + path + " for " + display_type(target) +
                                         " is missing method '" + r.name + "'",
                                     impl.span);

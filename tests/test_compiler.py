@@ -4748,34 +4748,38 @@ fn main():i32{
     def test_interface_impl_rules(self):
         head = "module tests::iface;\ninterface Shape { type Unit; fn area(self: &Self): i32; }\nstruct Sq { side: i32; }\n"
         ok = "type Unit = i32; fn area(self: &Sq): i32 { return 1; }"
+        # Spec 11 rule -> (code, message); D568: indexed codes until the E041x block lands.
         cases = {
-            "E0702": "impl Shape for Sq { type Unit = i32; }",
-            "E0702 type": "impl Shape for Sq { fn area(self: &Sq): i32 { return 1; } }",
-            "E0703": "impl Shape for Sq { type Unit = i32; fn area(self: &Sq): i64 { return 1; } }",
-            "E0703 extra": "impl Shape for Sq { " + ok + " fn other(self: &Sq) {} }",
-            "E0703 self": "impl Shape for Sq { type Unit = i32; fn area(self: &mut Sq): i32 { return 1; } }",
-            "E0706": "fn Sq.area(self: &Sq): i32 { return 2; } impl Shape for Sq { " + ok + " }",
-            "E0708": "impl Shape for Sq { " + ok + " } impl Shape for Sq { " + ok + " }",
-            "E0102": "impl Nope for Sq { " + ok + " }",
+            "missing": ("impl Shape for Sq { type Unit = i32; }", "E0102", "missing method 'area'"),
+            "missing type": ("impl Shape for Sq { fn area(self: &Sq): i32 { return 1; } }", "E0102", "missing associated type 'Unit'"),
+            "mismatch": ("impl Shape for Sq { type Unit = i32; fn area(self: &Sq): i64 { return 1; } }", "E0102", "does not match"),
+            "extra": ("impl Shape for Sq { " + ok + " fn other(self: &Sq) {} }", "E0102", "not a requirement"),
+            "receiver": ("impl Shape for Sq { type Unit = i32; fn area(self: &mut Sq): i32 { return 1; } }", "E0102", "does not match"),
+            "clash": ("fn Sq.area(self: &Sq): i32 { return 2; } impl Shape for Sq { " + ok + " }", "E0101", "already defined"),
+            "duplicate": ("impl Shape for Sq { " + ok + " } impl Shape for Sq { " + ok + " }", "E0101", "already implemented"),
+            "unknown": ("impl Nope for Sq { " + ok + " }", "E0102", "unknown interface"),
         }
-        for label, body in cases.items():
+        for label, (body, code, message) in cases.items():
             with self.subTest(rule=label):
-                self.reject(head + body + "\nfn main() {}\n", label.split()[0])
+                data = self.reject(head + body + "\nfn main() {}\n", code)
+                self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
         self.accept(head + "impl Shape for Sq { " + ok + " }\nfn main() {}\n")
-        # Public interface + public type: the implementing method must be `pub` (E0707).
-        self.reject("module tests::iface;\npub interface Shape { fn area(self: &Self): i32; }\n"
-                    "pub struct Sq { side: i32; }\nimpl Shape for Sq { fn area(self: &Sq): i32 { return 1; } }\n"
-                    "fn main() {}\n", "E0707")
+        # Public interface + public type: the implementing method must be `pub`.
+        data = self.reject("module tests::iface;\npub interface Shape { fn area(self: &Self): i32; }\n"
+                           "pub struct Sq { side: i32; }\nimpl Shape for Sq { fn area(self: &Sq): i32 { return 1; } }\n"
+                           "fn main() {}\n", "E0111")
+        self.assertTrue(any("must be 'pub'" in d["message"] for d in data["diagnostics"]), data)
 
     def test_interface_impl_coherence(self):
-        # Spec 11 coherence: an impl lives in the interface's or the type's module (E0705).
+        # Spec 11 coherence: an impl lives in the interface's or the type's module (E0111, D568).
         source = self.module_fixture({
             "main.cx": "module app; import shapes as s; import squares as q; impl s::Shape for q::Sq { pub fn area(self: &q::Sq): i32 { return 1; } } fn main() {}",
             "shapes.cx": "module shapes; pub interface Shape { fn area(self: &Self): i32; }",
             "squares.cx": "module squares; pub struct Sq { pub side: i32; }",
         })
         data = self.envelope(self.invoke("check", source, "--format", "json"))
-        self.assertIn("E0705", [d["code"] for d in data["diagnostics"]], data)
+        self.assertTrue(any(d["code"] == "E0111" and "must be in the module defining" in d["message"]
+                            for d in data["diagnostics"]), data)
         # The type's module may implement a foreign interface; callers elsewhere see the method.
         source = self.module_fixture({
             "main.cx": "module app; import shapes as s; import squares as q; fn main(): i32 { let v = q::make(); return v.area(); }",
