@@ -6004,8 +6004,7 @@ class Checker {
                     // a poisoned one silences the call (D201).
                     if (home != &module && !g.public_symbol) {
                         s.fail("E0111",
-                               "method '" + g.name + "' is private to module " + home->name,
-                               span);
+                               "method '" + g.name + "' is private to module " + home->name, span);
                     }
                     found.push_back(usable(&g));
                 }
@@ -6078,7 +6077,8 @@ class Checker {
                 candidates.push_back(bound_method(*left, std::string(method), e->span));
             }
         } else if (scalar_left) {
-            candidates = statement_operator_methods(*left, interface_name, method, e->args[0], e->span);
+            candidates =
+                statement_operator_methods(*left, interface_name, method, e->args[0], e->span);
         } else if (interface) {
             for (auto it = program.conformance_methods.lower_bound({interface, key, "", ""});
                  it != program.conformance_methods.end() && std::get<0>(it->first) == interface &&
