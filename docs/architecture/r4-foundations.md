@@ -220,6 +220,12 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      = E0706, even when the signatures agree (spec: no implementation chosen). Alt: share one compatible method.
 567. D567 (c2 slice 1): interface text gains `interface` / `impl` lines (modules without them keep their bytes);
      the `crux-deep-3` prefix bump waits for slice 2 with generic signatures. `Self.Name` parses only after `Self`.
+568. D568 (c2): E0701-E0708 belong to the doc check (D391), and every code needs a manual ch. 13 row (lane C,
+     `test_every_source_code_is_indexed`), so slice 1 emits indexed codes with rule-specific messages: missing /
+     mismatch / extra = E0102, duplicate impl / method clash = E0101, coherence / `pub` visibility = E0111. The
+     E07xx names in D565 / D566 / the c2 notes are the spec table's meanings. Proposed real block (lane C rows,
+     then a lane B swap): E0411 legacy form, E0412 missing, E0413 mismatch, E0414 undeclared conformance (c3),
+     E0415 coherence, E0416 shared name, E0417 visibility, E0418 duplicate.
 
 ## Steps
 ### R4a borrow engine + M2
