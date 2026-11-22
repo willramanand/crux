@@ -404,11 +404,11 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0830` | call to an `unsafe fn` (or unsafe operation) outside an `unsafe { }` block | [14](14-unsafe-raw-memory.md) |
 | `E0831` | `bitcast` / `transmute` source and target sizes differ (or are not known here) | [14](14-unsafe-raw-memory.md) |
 | `E0832` | byte-level operation or `T: Plain` bound on a non-`Plain` type | [14](14-unsafe-raw-memory.md) |
-| `E0833` | reference (`&`, `&mut`, method `self`) to a `@layout::packed` field below its type's alignment, or a packed field / struct that needs cleanup (copy the field out: `let v = s.f;`, or `&raw`) | [14](14-unsafe-raw-memory.md) |
+| `E0833` | reference (`&`, `&mut`, method `self`) to a `@layout::packed` field below its type's alignment, or a packed field / struct that needs cleanup (copy the field out: `let v = s.f;`, or `&raw`); any `&` / `&mut` / `&raw` of a `@layout::bits` field | [14](14-unsafe-raw-memory.md) |
 | `E0834` | `offset_of` path names an unknown field or steps through a pointer, view, enum or array | [14](14-unsafe-raw-memory.md) |
 | `E0835` | `static_assert` failed or its condition is not a constant | [14](14-unsafe-raw-memory.md) |
 | `E0836` | `&raw` operand is not a place | [14](14-unsafe-raw-memory.md) |
-| `E0842` | `@layout::bits(W)` on a non-integer field, or W is 0 or wider than the field type | [14](14-unsafe-raw-memory.md) |
+| `E0842` | `@layout::bits(W)` on a non-integer field, or W is 0 or wider than the field type; a constant written to a bitfield that does not fit W bits | [14](14-unsafe-raw-memory.md) |
 | `E0843` | `new` of a type aligned above the allocator's 16 bytes (`@layout::align(32)`; aligned allocation lands in R5) | 13 |
 | `E0880` | bad `test` declaration: empty name or control characters in it, duplicate name in the module, malformed `panics` code | [2](02-toolchain.md) |
 | `E0890` | `@build::embed` path refused: absolute, `\`, `:`, device name, or it resolves outside the package root (`..`, symlink, junction) | [11](11-arrays-views.md) |

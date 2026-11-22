@@ -510,12 +510,18 @@ a field straddle one. `c struct S { @layout::bits(4) a: u8; @layout::bits(4) b: 
 bytes on Linux and 8 on Windows, exactly like its C twin there. `memory::size_of`,
 `align_of` and `offset_of` of the other fields answer per target.
 
-A bitfield has no address: `offset_of(.flags)` on one is E0834. W must be 1 to the type's
-width (`bool` 1), on an integer type (E0842). A bitfield record that covers every bit is
-`Plain`, so `memory::bitcast` moves it to and from its integer.
+Bitfields read and write like other fields: a read shifts and masks the field out of its
+bytes and zero- or sign-extends it to the declared type (an `i8` `bits(3)` holds -4 to 3); a
+write (`=`, `+=`, an initializer) changes only the field's own bits. A value that does not fit
+W bits panics P0004 at run time; a constant that does not fit is E0842 at compile time.
+Initializers start from zero bytes, so the padding bits of a fresh record are zero.
 
-Not yet: reading / writing fields and initializers of a bitfield record (E0901, H3.3a slice 2),
-bitfields on native structs and in packed records (H3.3b).
+A bitfield has no address: `&`, `&mut`, `&raw` (and a method call borrowing it) are E0833,
+`offset_of(.flags)` is E0834; copy the field out instead. W must be 1 to the type's width
+(`bool` 1), on an integer type (E0842). A bitfield record that covers every bit is `Plain`, so
+`memory::bitcast` moves it to and from its integer.
+
+Not yet: bitfields on native structs and in packed records (H3.3b).
 
 ```crux run expect-exit=42
 module raw::bits;
@@ -538,9 +544,15 @@ static_assert(memory::size_of<Flags>() == 4, "one u32 unit");
 static_assert(memory::offset_of<Mixed>(.count) == 2, "after one bitfield byte");
 
 fn main(): i32 {
-    let flags = memory::bitcast<Flags>(0x2A00 as u32);
+    var flags = Flags { kind: 0x2A, length: 0 };
+    flags.length += 7;
     let bits: u32 = memory::bitcast<u32>(flags);
-    return (bits >> 8) as i32;
+    var mixed = Mixed { tag: 1, level: 7, mode: 31, count: 4 };
+    mixed.level = 2; // mode keeps its bits
+    if (bits != 0x72A || mixed.mode != 31 || mixed.level != 2) {
+        return 1;
+    }
+    return flags.kind as i32;
 }
 ```
 

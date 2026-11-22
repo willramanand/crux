@@ -797,7 +797,7 @@ Lane C (tooling):
 - [ ] H3.3 [O] Bitfields `@layout::bits(W)` (`c struct` = target C rule, MSVC + Itanium), P0004 writes, E0842.
       Slices: a engine + access + codes, b native + Vulkan / page-table twins.
       - [x] H3.3a slice 1: engine Itanium + MSVC, queries, E0842 / E0834, clang dump oracle 6 profiles (`h3-3a-bits`)
-      - [ ] H3.3a slice 2: read / write lowering, initializers, E0833, P0004 (L18, L19). First commit: BUG fix
+      - [x] H3.3a slice 2: read / write lowering, initializers, E0833, P0004 (L18, L19) (`h3-3a2-bits`). First commit: BUG fix
         bitfield debug info (DebugType::Member bit_size + DWARF DW_AT_bit_size / data_bit_offset, CodeView LF_BITFIELD)
       Check: C twin read / write both directions, Win + Linux
 - [ ] H3.4 [O] `@layout::gpu(...)` checker (std140, std430, scalar, hlsl_cbuffer), E0841. Slices: a GLSL rules +

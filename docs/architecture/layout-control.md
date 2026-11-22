@@ -204,10 +204,11 @@ Each row: case — expected — test (step).
   nested). Tests: L9-L12, O0 + O2 run. (`h3-2a-packed`, `### H3.2a`, D708-D709)
 - [x] H3.2b packed / `pack(N)` `c struct`: clang rule incl. L13; by-value C round trip L14 (after `extern C`). Tests:
   `_Static_assert` twins 6 profiles; Win + Linux run. (`h3-2b-cpacked`, `### H3.2b`; L14 = debt row)
-- H3.3a `@layout::bits(W)` engine Itanium + MSVC, read / write lowering, P0004 / E0842 / E0833 / E0834. Tests:
+- [x] H3.3a `@layout::bits(W)` engine Itanium + MSVC, read / write lowering, P0004 / E0842 / E0833 / E0834. Tests:
   L15-L20; `-fdump-record-layouts` oracle parse (D-C54) on 6 profiles. Slice 1 done (`h3-3a-bits`,
-  `### H3.3a slice 1`, D810-D812: engine, queries, E0842 / E0834, oracle); slice 2 = read / write
-  lowering, initializers, E0833, P0004 (L18, L19).
+  `### H3.3a slice 1`, D810-D812: engine, queries, E0842 / E0834, oracle); slice 2 done (`h3-3a2-bits`,
+  `### H3.3a slice 2`, D813: read / write lowering, initializers, E0833, P0004, L18, L19). L15 -> H3.3b
+  (`c enum` not in tree).
 - H3.3b native bitfields (D-C58) + `VkAccelerationStructureInstanceKHR` + x86-64 `PageEntry` (spec example) twins,
   C read / write both directions Win + Linux (L21).
 - H3.4a `@layout::gpu` std140 / std430 / scalar checker + `@layout::vec` registry row + E0841 text; `scripts/gen_gpu_layout_fixtures.py`
@@ -373,6 +374,11 @@ Each row: case — expected — test (step).
   field bytes = size); else E0832 "N padding bits (bitfield record)". Lets `bitcast` round-trip.
 - D812 (H3.3a) `@layout::bits` in a packed `c struct` -> E0901 "(H3.3b)"; zero-width bitfields have
   no Crux spelling (fields are named; W = 0 -> E0842, L20), so C `int : 0` is not modelled.
+- D813 (H3.3a slice 2, lane B) A bitfield access touches only the bytes covering the field
+  (`ceil((bit_offset + W) / 8)` bytes, align 1), not clang's whole declared-type unit: never reads
+  past the record, same bits. Initializers zero the record first (padding bits = 0, matches the
+  memset C twin). Overflow check on every run-time store, P0004 (same code as conversions, debug +
+  release). Bitfield records pass `Indirect` (byte-tail body has no leaves; C ABI = debt row).
 
 ## Implementation notes
 
@@ -521,3 +527,28 @@ Each row: case — expected — test (step).
 - Left = slice 2 (D810): read (shift / mask / sign-extend) + write RMW lowering, compound assign,
   initializers, E0833 on `&` / `&mut` / `&raw` of a bitfield (L19), P0004 / constant E0842 (L18),
   L15 (`c enum` not in tree: E0901).
+
+### H3.3a slice 2 (branch `h3-3a2-bits`)
+- First commit = slice 1 review BUG: debug info members carry `bit_size` + storage-unit offset
+  (`LLVMDIBuilderCreateBitFieldMemberType`; DW_AT_bit_size / CodeView LF_BITFIELD);
+  `debug-info-names` checks `tests/debugger/bitfields.cx` in the PDB / DWARF.
+- Lowering: `IrTypes::set_bits` (types.cpp, next to set_packed) records each field's engine
+  `{shape, byte_offset, bit_offset, width, signed}`; `FunctionBuilder::field` = `gep i8` to the
+  byte, a bitfield `Addr` carries `bit_offset` / `bit_width` / `bit_signed`; `load` / `store`
+  route bitfield places to `bit_load` (load covering `iN`, lshr, trunc, sext / zext) and
+  `bit_store` (trunc, zext, shl, RMW with `keep_mask` decimal constant). Every path that loads /
+  stores a place (assign, compound `PlaceValue`, `into`, rvalue base `field(e)`) works unchanged.
+  `Backend::bit_range` (P0004: trunc + extend back != value) before assign / `into` stores.
+  Initializers of a bitfield record `zero(dest)` first (D813). `nominal_contains_array` true for
+  bitfield records -> Indirect passing (the `{iA, [n x i8]}` body has no leaves; 16-byte `Sg`
+  crashed `let` without it).
+- Checker: E0901 stubs gone; `Expr::bit_width` set on a Member of a bitfield field;
+  `refuse_bitfield_borrow` E0833 from `refuse_packed_borrow` (`&` / `&mut` / receiver / slice)
+  + `&raw`; `bit_constant` E0842 "constant N does not fit bitfield T bits(W) (range a to b)" for
+  assign + initializer constants.
+- Tests: `test_layout_bitfields_access` (byte image of 6 C_BITS_TWINS records = clang -O2 folded
+  `union { struct; bytes }` after memset + stores, host x64; field reads back; writes keep
+  neighbours; compound; signed min / max; rvalue base; P0004 assign + compound; E0842 x3, E0833
+  `&` / `&mut` / `&raw`; whole field of a bitfield record borrows), O0 + O2. Manual ch. 14
+  `## Bitfields` example now writes fields (doctest), ch. 13 E0833 / E0842 rows.
+- Left: L15 `c enum` bitfields (no `c enum` yet), native / packed bitfields, C round trip (H3.3b).
