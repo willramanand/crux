@@ -87,6 +87,12 @@
 (type_alias_declaration
   name: (type_identifier) @type.definition)
 
+(associated_type_declaration
+  name: (type_identifier) @type.definition)
+
+(associated_type_path
+  name: (type_identifier) @type)
+
 ; ------------------------------------------------------------------ calls
 
 (call_expression

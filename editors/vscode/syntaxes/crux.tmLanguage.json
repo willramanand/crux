@@ -176,15 +176,26 @@
           }
         },
         {
-          "match": "\\b(distinct|type)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*(?:<[^=;]*>)?\\s*=)",
+          "comment": "`type Al = T;`, `distinct Id: u32`, and the interface requirement `type Unit;` (no `=`).",
+          "match": "\\b(distinct|type)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*(?:<[^=;]*>)?\\s*[=;])",
           "captures": {
             "1": { "name": "storage.type.$1.crux" },
             "2": { "name": "entity.name.type.crux" }
           }
         },
         {
-          "match": "\\b(impl)\\b",
-          "name": "storage.type.impl.crux"
+          "comment": "`impl I for T {` / `impl I<u32> for T {`: head up to the body brace; `for` here is not the loop keyword.",
+          "begin": "\\b(impl)\\b",
+          "beginCaptures": { "1": { "name": "storage.type.impl.crux" } },
+          "end": "(?=\\{)|(?=;)|(?=\\b(?:fn|struct|enum|interface|union)\\b)",
+          "patterns": [
+            { "include": "#comments" },
+            { "name": "keyword.other.for.crux", "match": "\\bfor\\b" },
+            { "include": "#generic-parameters" },
+            { "include": "#types" },
+            { "include": "#operators" },
+            { "include": "#punctuation" }
+          ]
         },
         {
           "comment": "`extern C fn`, `export C fn`",
@@ -253,6 +264,15 @@
         { "name": "constant.language.boolean.crux", "match": "\\b(true|false)\\b" },
         { "name": "constant.language.null.crux", "match": "\\bnull\\b" },
         { "name": "variable.language.self.crux", "match": "\\bself\\b" },
+        {
+          "comment": "`Self.Unit`: an associated type of the implementing type.",
+          "match": "\\b(Self)\\s*(\\.)\\s*([A-Z][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": { "name": "storage.type.self.crux" },
+            "2": { "name": "punctuation.accessor.crux" },
+            "3": { "name": "entity.name.type.crux" }
+          }
+        },
         { "name": "storage.type.self.crux", "match": "\\bSelf\\b" },
         {
           "comment": "`ok(value)`, `err(.invalid)` - builtins only when called",
