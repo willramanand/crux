@@ -180,6 +180,14 @@ E0111, private methods via D569).
   `struct Player impl Scored` -> run_success exit 7; renamed at A4 with the other cases.
 - D714 (A2 default): `conformance_methods` key = (Interface*, target key, resolved interface args as display text,
   requirement name) -> (Function*, conformance module). One error per conformance (first failing requirement).
+- D715 (A3 default): a statement is checked through the legacy impl machinery: the checker turns it into an
+  `Implementation` (statement = true) and hands it the module's `fn T.m` / `fn q::Sq.m` / `type T.Name` naming T
+  (several statements for T: the one whose interface declares the name). Keeps impl_method, interface_methods,
+  link names, D569. A5 must keep this path (rename Implementation -> statement record) when it drops the block.
+  Alt: statements through check_conformances + conformance_methods (rewrite of foreign-method lookup).
+- D716 (A3 default): one placement rule for statements AND legacy impls (D700): a foreign struct with a local
+  interface argument now qualifies too (legacy allowed only primitives). Generic instance targets
+  (`Holder<u8> impl I;`) stay E0901 (debt); conditional conformance = D705.
 
 ## Implementation notes
 
@@ -263,3 +271,29 @@ E0111, private methods via D569).
   unsafe marker + related span), `test_interface_is1_later_words_keep_e0901`; `test_generic_self_in_bodies`
   non-generic owner -> accept; lsp-incremental "list removed" -> E0414; `CRUX_INTERNAL_RECHECK_INSTANCES=1` is1 +
   generic tests pass. New accepts fail on the A1 binary.
+
+### A3 (branch `is1-a3-stmts`)
+- First commit: is1-a2 SHOULD + nits. List conformances key `associated_types` by the template (conformance
+  key); `project_associated` falls back to the instance's template and maps a bare template parameter
+  (`type Holder.Item = T`) to the instance argument -> `pull<T: Get>(&Holder<i32>)` runs O0 + O2. Compound
+  (`Pair<T>`) -> E0901 (c5 rest). SelfAssociated skipped in legacy impl methods; cascade: an unresolved
+  interface silences T's unmatched `type T.Name`, a failed `type T.Name` the missing-type E0412; E0411 row out
+  of syntax_adjustment_cases.json (manifest re-pinned), IMPLEMENTATION.md item 11 reworded.
+- Checker: `desugar_statements` (declare pass, replaces the D711 gate) -> one `Implementation{statement}` per
+  statement, idempotent via `ConformanceDecl::implementation`; methods / `type T.Name` join by name
+  (`written_interface` = syntactic lookup), `AssociatedDefinition::statement` keeps them out of
+  check_conformances. Statement in T's module -> E0415 (D702); generic instance / compound target -> E0901;
+  unsafe marker as lists. check_implementations: one D700 rule (D716), message keeps "must be in the module
+  defining" + "a primitive has no module". `claim_conformance` -> `Program::conformance_homes` (E0418 across
+  modules; pruned in forget_root_checking). With acyclic imports two part-owning modules cannot both name all
+  parts, so the cross-module E0418 is defensive (no reachable test).
+- Parser: statement lookahead skips balanced `(..)` / `[..]` inside `<..>` (Crux has no tuple / `[T; N]` types,
+  so `Holder<u8[4]>` is the live case).
+- interface_text unchanged in format (statement impls emit their `impl` line + `conform .. stmt`) -> no prefix
+  bump. Root statements register methods on non-root structs = root-home entries, already pruned.
+- Tests: `test_interface_is1_statements_run` (5 modules: `q::Sq` / `q::Coin` / `u32` in Shape's module,
+  `f32 impl o::Mul<Vec3>;` + `type f32.Output` in Vec3's module, bound via statement; O0 + O2),
+  `test_interface_is1_statement_rules` (third module E0415, own module E0415, twice / with legacy impl E0418,
+  E0412, E0417, D569 import, `fn q::Sq.extra` E0413, generic-instance E0901), `test_interface_is1_a2_review_fixes`;
+  A1 parse / recovery expectations moved from the removed gate to the real codes; lsp-incremental "statements
+  removed" -> E0414. New accepts fail on the A2 binary by construction (the gate refused every statement).

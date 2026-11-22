@@ -683,7 +683,7 @@ Lane A (compiler):
 - [x] A0 spec §11 + grammar to `struct T impl I`, `T impl I;`, `type T.Name`, `fn T.I<A>.m`; c5 slice 7 debt (done is1-a0-spec)
 - [x] A1 AST + parser (lists, statements, dotted assoc defs, receiver paths; E0411 gate on new nodes) (done is1-a1-parser)
 - [x] A2 checker list form, assoc defs, `Self` in every `fn T.m`, `check_conformances`, `crux-deep-4`, E0411 retired (done is1-a2-checker, D711-D714)
-- [ ] A3 statements (primitives, foreign types, D700 placement, D569 import rule, link names)
+- [x] A3 statements (primitives, foreign types, D700 placement, D569 import rule, link names) (done is1-a3-stmts, D715-D716; generic instance targets -> debt)
 - [ ] A4 fixture migration (test_compiler, syntax cases, manual ch13 / ch04)
 - [ ] A5 remove `impl` block -> E0701
 - [ ] A6 qualified members `fn Vec3.Mul<f32>.mul` + E0416 ambiguous call
