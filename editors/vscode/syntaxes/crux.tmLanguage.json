@@ -424,26 +424,30 @@
     "raw-memory": {
       "patterns": [
         {
-          "comment": "`memory::offset_of<T>(.a.b)` (H2.3a slice 2, D669): the operand is a field path, not leading-dot variants.",
+          "comment": "`memory::offset_of<T>(.a.b)` (H2.3a slice 2, D669): the operand is a field path, not leading-dot variants; it may span lines (c-debt-batch12), so the `(` after the type arguments opens a nested rule and the call ends after its `)`.",
           "begin": "\\b(offset_of)\\s*(?=<)",
           "beginCaptures": { "1": { "name": "support.function.builtin.crux" } },
-          "end": "(?<=>)\\s*(\\()\\s*((?:\\.\\s*[A-Za-z_][A-Za-z0-9_]*\\s*)*)(\\))|(?=[;{}])",
-          "endCaptures": {
-            "1": { "name": "punctuation.brackets.round.crux" },
-            "2": {
+          "end": "(?<=\\))|(?=[;{}])",
+          "patterns": [
+            {
+              "begin": "(?<=>)\\s*(\\()",
+              "beginCaptures": { "1": { "name": "punctuation.brackets.round.crux" } },
+              "end": "(\\))|(?=[;{}])",
+              "endCaptures": { "1": { "name": "punctuation.brackets.round.crux" } },
               "patterns": [
                 {
-                  "match": "(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)",
+                  "comment": "Leading blanks too: the leading-dot variant rule in $self matches from the line start, and the earlier match wins.",
+                  "match": "\\s*(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)",
                   "captures": {
                     "1": { "name": "punctuation.accessor.crux" },
                     "2": { "name": "variable.other.property.crux" }
                   }
-                }
+                },
+                { "include": "$self" }
               ]
             },
-            "3": { "name": "punctuation.brackets.round.crux" }
-          },
-          "patterns": [{ "include": "$self" }]
+            { "include": "$self" }
+          ]
         },
         {
           "comment": "Layout queries `size_of<T>()` / `align_of<T>()` (H2.3a).",

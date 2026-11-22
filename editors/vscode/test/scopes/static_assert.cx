@@ -20,6 +20,12 @@ fn f() {
 //                            ^ entity.name.type.crux
 //                              ^^^ storage.type.primitive.crux
 //                                     ^ variable.other.property.crux
+    let w = memory::offset_of<Q>(
+        .s
+//      ^ punctuation.accessor.crux
+//       ^ variable.other.property.crux
+        .b);
+//       ^ variable.other.property.crux
     let j = make<T>(.Red);
 //                   ^^^ variable.other.enummember.crux
     let s = size_of(3);
