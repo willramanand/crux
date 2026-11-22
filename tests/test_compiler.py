@@ -4766,15 +4766,15 @@ fn main():i32{
     def test_interface_impl_rules(self):
         head = "module tests::iface;\ninterface Shape { type Unit; fn area(self: &Self): i32; }\nstruct Sq { side: i32; }\n"
         ok = "type Unit = i32; fn area(self: &Sq): i32 { return 1; }"
-        # Spec 11 rule -> (code, message); D568: indexed codes until the E041x block lands.
+        # Spec 11 rule -> (code, message); D568: the E041x block.
         cases = {
-            "missing": ("impl Shape for Sq { type Unit = i32; }", "E0102", "missing method 'area'"),
-            "missing type": ("impl Shape for Sq { fn area(self: &Sq): i32 { return 1; } }", "E0102", "missing associated type 'Unit'"),
-            "mismatch": ("impl Shape for Sq { type Unit = i32; fn area(self: &Sq): i64 { return 1; } }", "E0102", "does not match"),
-            "extra": ("impl Shape for Sq { " + ok + " fn other(self: &Sq) {} }", "E0102", "not a requirement"),
-            "receiver": ("impl Shape for Sq { type Unit = i32; fn area(self: &mut Sq): i32 { return 1; } }", "E0102", "does not match"),
-            "clash": ("fn Sq.area(self: &Sq): i32 { return 2; } impl Shape for Sq { " + ok + " }", "E0101", "already defined"),
-            "duplicate": ("impl Shape for Sq { " + ok + " } impl Shape for Sq { " + ok + " }", "E0101", "already implemented"),
+            "missing": ("impl Shape for Sq { type Unit = i32; }", "E0412", "missing method 'area'"),
+            "missing type": ("impl Shape for Sq { fn area(self: &Sq): i32 { return 1; } }", "E0412", "missing associated type 'Unit'"),
+            "mismatch": ("impl Shape for Sq { type Unit = i32; fn area(self: &Sq): i64 { return 1; } }", "E0413", "does not match"),
+            "extra": ("impl Shape for Sq { " + ok + " fn other(self: &Sq) {} }", "E0413", "not a requirement"),
+            "receiver": ("impl Shape for Sq { type Unit = i32; fn area(self: &mut Sq): i32 { return 1; } }", "E0413", "does not match"),
+            "clash": ("fn Sq.area(self: &Sq): i32 { return 2; } impl Shape for Sq { " + ok + " }", "E0416", "already defined"),
+            "duplicate": ("impl Shape for Sq { " + ok + " } impl Shape for Sq { " + ok + " }", "E0418", "already implemented"),
             "unknown": ("impl Nope for Sq { " + ok + " }", "E0102", "unknown interface"),
             # Spec 11: conformance through an alias or a self-qualified path is unsupported.
             "alias": ("type Al = Sq; impl Shape for Al { " + ok + " }", "E0111", "through an alias is"),
@@ -4799,23 +4799,23 @@ fn main():i32{
         pick = "module tests::iface;\ninterface Pick { fn pick(self: &Self, o: &i32): &i32; }\nstruct Sq { side: i32; }\n"
         self.accept(pick + "impl Pick for Sq { fn pick(self: &Sq, o: &i32): &i32 from self { return &self.side; } }\nfn main() {}\n")
         self.accept(pick + "impl Pick for Sq { fn pick(self: &Sq, o: &i32): &i32 { return &self.side; } }\nfn main() {}\n")
-        data = self.reject(pick + "impl Pick for Sq { fn pick(self: &Sq, o: &i32): &i32 from o { return o; } }\nfn main() {}\n", "E0102")
+        data = self.reject(pick + "impl Pick for Sq { fn pick(self: &Sq, o: &i32): &i32 from o { return o; } }\nfn main() {}\n", "E0413")
         self.assertTrue(any("does not match" in d["message"] for d in data["diagnostics"]), data)
         # Public interface + public type: the implementing method must be `pub`.
         data = self.reject("module tests::iface;\npub interface Shape { fn area(self: &Self): i32; }\n"
                            "pub struct Sq { side: i32; }\nimpl Shape for Sq { fn area(self: &Sq): i32 { return 1; } }\n"
-                           "fn main() {}\n", "E0111")
+                           "fn main() {}\n", "E0417")
         self.assertTrue(any("must be 'pub'" in d["message"] for d in data["diagnostics"]), data)
 
     def test_interface_impl_coherence(self):
-        # Spec 11 coherence: an impl lives in the interface's or the type's module (E0111, D568).
+        # Spec 11 coherence: an impl lives in the interface's or the type's module (E0415, D568).
         source = self.module_fixture({
             "main.cx": "module app; import shapes as s; import squares as q; impl s::Shape for q::Sq { pub fn area(self: &q::Sq): i32 { return 1; } } fn main() {}",
             "shapes.cx": "module shapes; pub interface Shape { fn area(self: &Self): i32; }",
             "squares.cx": "module squares; pub struct Sq { pub side: i32; }",
         })
         data = self.envelope(self.invoke("check", source, "--format", "json"))
-        self.assertTrue(any(d["code"] == "E0111" and "must be in the module defining" in d["message"]
+        self.assertTrue(any(d["code"] == "E0415" and "must be in the module defining" in d["message"]
                             for d in data["diagnostics"]), data)
         # The type's module may implement a foreign interface; callers elsewhere see the method.
         source = self.module_fixture({
@@ -4846,7 +4846,7 @@ fn main():i32{
             "no impl": ("enum E { a } fn main() { let e = E.a; let x = e.score(); }", "E0102", "has no method 'score'"),
             "alias": ("type Int = i32; impl Score for Int { fn score(self: &i32): i32 { return 1; } } fn main() {}", "E0111", "through an alias"),
             "twice": ("interface Other { fn score(self: &Self): i32; } impl Score for bool { fn score(self: &bool): i32 { return 1; } } "
-                      "impl Other for bool { fn score(self: &bool): i32 { return 2; } } fn main() {}", "E0101", "already defined"),
+                      "impl Other for bool { fn score(self: &bool): i32 { return 2; } } fn main() {}", "E0416", "already defined"),
             "composite": ("impl Score for i32? { fn score(self: &i32?): i32 { return 1; } } fn main() {}", "E0901", "not implemented"),
         }
         for label, (body, code, message) in cases.items():
@@ -4859,7 +4859,7 @@ fn main():i32{
             "shapes.cx": "module shapes; pub interface Shape { fn area(self: &Self): i32; }",
         })
         data = self.envelope(self.invoke("check", source, "--format", "json"))
-        self.assertTrue(any(d["code"] == "E0111" and "a primitive has no module" in d["message"]
+        self.assertTrue(any(d["code"] == "E0415" and "a primitive has no module" in d["message"]
                             for d in data["diagnostics"]), data)
         # The interface's module impls for a primitive and for a foreign enum; an importer calls both.
         source = self.module_fixture({
@@ -4885,7 +4885,7 @@ fn main():i32{
                     exit_code=42)
         ok = "fn conv(self: &S): u32 { return 1; } fn both(self: &S, x: u32): u32? { return x; }"
         cases = {
-            "mismatch": ("impl Conv<u64> for S { " + ok + " }", "E0102", "does not match"),
+            "mismatch": ("impl Conv<u64> for S { " + ok + " }", "E0413", "does not match"),
             "arity": ("impl Conv for S { " + ok + " }", "E0102", "takes 1 type argument"),
             "extra args": ("interface Plain { fn p(self: &Self); } impl Plain<u32> for S { fn p(self: &S) {} }", "E0102", "takes 0 type argument"),
             "duplicate param": ("interface Two<T, T> { fn p(self: &Self); }", "E0101", "duplicate type parameter"),
@@ -4920,10 +4920,10 @@ fn main():i32{
         result = self.invoke("build", source, "-o", executable, "--format", "json")
         self.assertEqual(result.returncode, 0, self.envelope(result))
         self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
-        # D566: the foreign type's inherent method of the same name clashes (E0101).
+        # D566: the foreign type's inherent method of the same name clashes (E0416).
         clash = dict(files, **{"squares.cx": files["squares.cx"] + " pub fn Sq.area(self: &Sq): i32 { return 1; }"})
         data = self.envelope(self.invoke("check", self.module_fixture(clash), "--format", "json"))
-        self.assertTrue(any(d["code"] == "E0101" and "already defined for" in d["message"]
+        self.assertTrue(any(d["code"] == "E0416" and "already defined for" in d["message"]
                             for d in data["diagnostics"]), data)
         # A private impl method is not callable from a third module (E0111).
         private = dict(files, **{"shapes.cx": files["shapes.cx"].replace("pub fn area", "fn area")})
@@ -5064,7 +5064,9 @@ fn main():i32{
         }
         for label, (body, message) in cases.items():
             with self.subTest(rule=label):
-                data = self.reject(head + body + "\nfn main() {}\n", "E0102")
+                # An unmet interface bound is E0414 (no declared conformance); Copy stays E0102.
+                code = "E0414" if "Shape" in message else "E0102"
+                data = self.reject(head + body + "\nfn main() {}\n", code)
                 self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
         # Without `Copy` the same body as `pair` needs explicit moves (E0205, D458).
         self.reject(head + "fn twice<T>(x: T) { let a = x; let b = x; }\nfn main() {}\n", "E0205")
@@ -5318,8 +5320,10 @@ fn main():i32{
 
     def test_unsupported_and_cli(self):
         # `unsafe {}` (R2 step 5) and string literals (R2 step 3) are implemented: still-future forms only.
-        for body in ["struct X:Interface{}", "fn f(x:(own i32)[2]){} fn main(){}", "async fn main(){}", "fn main(){let f=fn(){};}"]:
+        for body in ["fn f(x:(own i32)[2]){} fn main(){}", "async fn main(){}", "fn main(){let f=fn(){};}"]:
             self.reject('module tests::future;\n'+body, "E0901", "unsupported")
+        # The legacy conformance list is refused for good (E0411), not unsupported.
+        self.reject('module tests::future;\nstruct X:Interface{}', "E0411")
         self.envelope(self.invoke("build", "--format", "json"))
         self.envelope(self.invoke("check", WORK/"nonexistent.cx", "--format", "json"))
         source = self.fixture("module x; fn main(){}")
@@ -7563,7 +7567,8 @@ fn main(): i32 {
                         for mode in ("debug","release"):
                             self.native(text,expected.get("exit_code"),expected.get("diagnostic_code"),mode)
                     results.append({"id":case["id"],"status":"passed"})
-        self.assertEqual(supported,{case["id"] for case in SYNTAX["cases"] if case["minimum_stage"] in ("M1","M2")})
+        # R4c c2 (D593): the M4 interface cases run in `impl` form; `pending_step` ones wait (R4d d1 `&I`).
+        self.assertEqual(supported,{case["id"] for case in SYNTAX["cases"] if case["minimum_stage"] in ("M1","M2","M4") and "pending_step" not in case})
         (REPORT_WORK/"syntax-seed-results.json").write_text(json.dumps({"schema_version":"0.1","cases":results},indent=2))
 
     def test_inline_hints_are_checked_functions(self):

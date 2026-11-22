@@ -1768,7 +1768,7 @@ class Parser {
                     structure.target_conditions = std::move(f.target_conditions);
                     structure.generics = generic_params();
                     if (at(":")) {
-                        s.fail("E0901", "interface conformance lists are not implemented",
+                        s.fail("E0411", "interface conformance lists are not implemented",
                                peek().span);
                     }
                     mark(need("{"), SyntaxLayout::Members);

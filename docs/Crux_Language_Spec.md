@@ -615,7 +615,7 @@ Interface diagnostics, added once the corresponding syntax/semantic capability i
 | Public conformance has an insufficiently visible method | E0707 |
 | Interface conformance is declared more than once | E0708 |
 
-Related spans should point to the conformance declaration, the interface requirement, and the conflicting/missing method as appropriate. Existing schema-versioned JSON output remains applicable; no schema change is required by these codes. `syntax_adjustment_cases.json` supplements the core and C-interop seed cases with designed examples, not executed compiler results; its interface fixtures stay in the addendum form (`struct Type: Interface`, E0701 rejecting `impl` blocks) until R4 c2 moves them to `impl I for T` with the E07xx renumber (D390, D391).
+Related spans should point to the conformance declaration, the interface requirement, and the conflicting/missing method as appropriate. Existing schema-versioned JSON output remains applicable; no schema change is required by these codes. `syntax_adjustment_cases.json` supplements the core and C-interop seed cases; its interface fixtures use `impl I for T` and the compiler's E0411-E0418 block, which carries the meanings of this table (D390, D391, D568; `&I` cases wait for R4d).
 
 ### Operators
 

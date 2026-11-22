@@ -113,14 +113,12 @@ fn main(): i32 {
 }
 ```
 
-The rules below carry the block `E0411`-`E0418`. Until the compiler swaps its codes (D568, lane B) the same
-errors print stand-in codes: the examples carry the code `cruxc` prints today, and the table says which `E04xx`
-it becomes.
+The rules below carry the block `E0411`-`E0418` (D568).
 
 **`E0411`, legacy conformance list.** A type does not list interfaces in its head (`struct Square: Shape`).
-Conformance is a separate `impl Shape for Square { ... }` block. Today `E0901`.
+Conformance is a separate `impl Shape for Square { ... }` block.
 
-```crux expect-error=E0901
+```crux expect-error=E0411
 module diagnostics::legacy_form;
 
 interface Shape {
@@ -137,9 +135,9 @@ fn main(): i32 {
 ```
 
 **`E0412`, missing requirement.** The `impl` leaves out a method or an associated type the interface declares.
-Add it. Today `E0102`.
+Add it.
 
-```crux expect-error=E0102
+```crux expect-error=E0412
 module diagnostics::missing_method;
 
 interface Shape {
@@ -162,9 +160,9 @@ fn main(): i32 {
 
 **`E0413`, mismatch.** An `impl` method (or associated type) differs from the requirement: another parameter or
 result type, receiver mode, `from` source, `unsafe`, or a name the interface does not declare at all. Make the
-signature equal to the requirement, with `Self` replaced by the type. Today `E0102`.
+signature equal to the requirement, with `Self` replaced by the type.
 
-```crux expect-error=E0102
+```crux expect-error=E0413
 module diagnostics::mismatch;
 
 interface Shape {
@@ -187,9 +185,9 @@ fn main(): i32 {
 ```
 
 **`E0414`, undeclared conformance.** A generic bound `T: Shape` is met only by a type with an `impl Shape for`;
-structure alone never counts. Add the `impl`. Today `E0102`.
+structure alone never counts. Add the `impl`. A `Copy` bound is no `impl`, so an unmet `Copy` stays `E0102`.
 
-```crux expect-error=E0102
+```crux expect-error=E0414
 module diagnostics::undeclared;
 
 interface Shape {
@@ -212,7 +210,7 @@ fn main(): i32 {
 
 **`E0415`, coherence.** An `impl` lives in the module that defines the interface or the module that defines the
 type, never a third one (a primitive has no module, so only the interface's module implements for it). Move the
-`impl` into one of the two. Today `E0111`. The `impl` method below is written `pub` (see `E0417`), so only the
+`impl` into one of the two. The `impl` method below is written `pub` (see `E0417`), so only the
 coherence rule fires.
 
 ```crux file=shapes/geometry.cx
@@ -231,7 +229,7 @@ pub struct Square {
 }
 ```
 
-```crux expect-error=E0111 file=main.cx
+```crux expect-error=E0415 file=main.cx
 module diagnostics::coherence;
 
 import shapes::geometry;
@@ -250,9 +248,9 @@ fn main(): i32 {
 
 **`E0416`, shared name.** A method name is one per type: an `impl` method may not reuse the name of an inherent
 method (`fn Square.area`) or of another interface's method on the same type, even when the signatures agree.
-Rename one. Today `E0101`.
+Rename one.
 
-```crux expect-error=E0101
+```crux expect-error=E0416
 module diagnostics::shared_name;
 
 interface Shape {
@@ -279,9 +277,9 @@ fn main(): i32 {
 ```
 
 **`E0417`, visibility.** When the interface and the type are both `pub`, the `impl` methods must be `pub` too,
-or callers elsewhere could not use what the conformance promises. Add `pub` to the method. Today `E0111`.
+or callers elsewhere could not use what the conformance promises. Add `pub` to the method.
 
-```crux expect-error=E0111
+```crux expect-error=E0417
 module diagnostics::visibility;
 
 pub interface Shape {
@@ -304,9 +302,9 @@ fn main(): i32 {
 ```
 
 **`E0418`, duplicate.** One interface is implemented once per type (per type argument list for a generic
-interface). Delete the second `impl` or merge it into the first. Today `E0101`.
+interface). Delete the second `impl` or merge it into the first.
 
-```crux expect-error=E0101
+```crux expect-error=E0418
 module diagnostics::duplicate;
 
 interface Shape {
@@ -385,14 +383,14 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0310` | non-exhaustive `match` (enum variants, integer / char values) | [8](08-optionals-enums.md) |
 | `E0311` | duplicate, overlapping or unreachable `match` arm | [8](08-optionals-enums.md) |
 | `E0312` | empty range pattern (`5..=3`) | [8](08-optionals-enums.md) |
-| `E0411` | interface: legacy conformance list (`struct T: I`); use `impl I for T` (prints `E0901` today) | 13 |
-| `E0412` | interface: `impl` misses a required method or associated type (prints `E0102` today) | 13 |
-| `E0413` | interface: `impl` method or type does not match the requirement, or is not a requirement (prints `E0102` today) | 13 |
-| `E0414` | interface: bound met by a type with no `impl` (prints `E0102` today) | 13 |
-| `E0415` | interface: `impl` outside the interface's and the type's modules (prints `E0111` today) | 13 |
-| `E0416` | interface: `impl` method name already taken on the type (prints `E0101` today) | 13 |
-| `E0417` | interface: `impl` method of a `pub` interface on a `pub` type is not `pub` (prints `E0111` today) | 13 |
-| `E0418` | interface: same interface implemented twice for one type (prints `E0101` today) | 13 |
+| `E0411` | interface: legacy conformance list (`struct T: I`); use `impl I for T` | 13 |
+| `E0412` | interface: `impl` misses a required method or associated type | 13 |
+| `E0413` | interface: `impl` method or type does not match the requirement, or is not a requirement | 13 |
+| `E0414` | interface: bound met by a type with no `impl` | 13 |
+| `E0415` | interface: `impl` outside the interface's and the type's modules | 13 |
+| `E0416` | interface: `impl` method name already taken on the type | 13 |
+| `E0417` | interface: `impl` method of a `pub` interface on a `pub` type is not `pub` | 13 |
+| `E0418` | interface: same interface implemented twice for one type | 13 |
 | `E0501` | bad constant arithmetic (overflow, constant index) | [3](03-types.md), [11](11-arrays-views.md) |
 | `E0816` | sanitizer set not available for this compiler or target | [2](02-toolchain.md) |
 | `E0830` | call to an `unsafe fn` (or unsafe operation) outside an `unsafe { }` block | [4](04-structs-methods.md) |

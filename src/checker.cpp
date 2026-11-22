@@ -694,6 +694,17 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                 probe->module = target->name;
             }
         }
+        for (const auto& interface : target->interfaces) {
+            if (interface.name == member) {
+                // Spec 11 `&I` dynamic dispatch lands in R4d d1 (D594).
+                unit.source->fail("E0901",
+                                  "interface '" + type.name +
+                                      "' used as a type (dynamic dispatch) is not implemented; "
+                                      "use a generic bound `T: " +
+                                      type.name + "`",
+                                  span);
+            }
+        }
         unit.source->fail("E0100", "unknown type '" + type.name + "'", span);
     }
     if (target != &unit.module && !found->second->public_symbol) {
@@ -2014,19 +2025,19 @@ class Checker {
             }
             const auto& p = f.generics[i];
             const Type& argument = *bound[i];
-            const auto unmet = [&](const std::string& bound_name) {
-                // D460: the spec's "no declared conformance" code is not indexed yet.
-                s.fail("E0102",
+            const auto unmet = [&](const std::string& bound_name, const char* code) {
+                // E0414 = no declared conformance (D568); `Copy` is no impl, so E0102 (D593).
+                s.fail(code,
                        "type " + display_type(argument) + " does not implement " + bound_name +
                            ", required by the bound of '" + p.name + "' in '" + e->text + "'",
                        e->span);
             };
             if (p.copy_bound && !argument.copyable()) {
-                unmet("Copy");
+                unmet("Copy", "E0102");
             }
             for (const auto& [_, interface] : p.interfaces) {
                 if (!satisfies(argument, interface)) {
-                    unmet(interface->name);
+                    unmet(interface->name, "E0414");
                 }
             }
         }
@@ -4658,7 +4669,7 @@ class Phases {
                 }
                 enter(source, f, [&] {
                     if (names.contains(f.name)) {
-                        source.fail("E0101",
+                        source.fail("E0416",
                                     "method '" + f.name +
                                         "' is already defined for this type (inherent or by "
                                         "another impl); interfaces sharing a method name need "
@@ -5101,7 +5112,7 @@ class Phases {
         for (const auto& g : unit.module.functions) {
             if (&g != &f && g.implementation && g.method_type && *g.method_type == target &&
                 g.name.substr(g.name.rfind('.') + 1) == method) {
-                unit.source->fail("E0101",
+                unit.source->fail("E0416",
                                   "method '" + method + "' is already defined for " +
                                       display_type(target) +
                                       " (another impl); interfaces sharing a method name need "
@@ -5153,7 +5164,7 @@ class Phases {
             clash = clash || field.name == method;
         }
         if (clash) {
-            unit.source->fail("E0101",
+            unit.source->fail("E0416",
                               "method '" + method + "' is already defined for " +
                                   display_type(*impl.resolved_target) +
                                   " (inherent, field or another impl); interfaces sharing a "
@@ -5268,7 +5279,7 @@ class Phases {
                 const bool foreign = type_module != module.name;
                 // Spec 11 operators: `impl Mul<Vec3> for f32` lives in Vec3's module (D571).
                 if (foreign && home != &module && !(primitive && local_argument)) {
-                    source.fail("E0111",
+                    source.fail("E0415",
                                 "impl " + path + " for " + display_type(target) + " must be in " +
                                     (primitive
                                          ? "the module defining the interface (" + home->name +
@@ -5305,7 +5316,7 @@ class Phases {
                                 impl.target_span);
                 }
                 if (!declared.insert({instance, target.name}).second) {
-                    source.fail("E0101",
+                    source.fail("E0418",
                                 "interface " + path + " is already implemented for " +
                                     display_type(target),
                                 impl.span);
@@ -5321,7 +5332,7 @@ class Phases {
                         required = required || r.name == a.name;
                     }
                     if (!required) {
-                        source.fail("E0102",
+                        source.fail("E0413",
                                     "'" + a.name + "' is not an associated type of " + path,
                                     a.span);
                     }
@@ -5332,7 +5343,7 @@ class Phases {
                 }
                 for (const auto& r : interface->types) {
                     if (!c.types.contains(r.name)) {
-                        source.fail("E0102",
+                        source.fail("E0412",
                                     "impl " + path + " for " + display_type(target) +
                                         " is missing associated type '" + r.name + "'",
                                     impl.span);
@@ -5359,7 +5370,7 @@ class Phases {
                         std::string message = "'" + method;
                         message += "' is not a requirement of ";
                         message += path;
-                        source.fail("E0102", std::move(message), f.span);
+                        source.fail("E0413", std::move(message), f.span);
                     }
                     bool same = r->parameters.size() == f.parameters.size() &&
                                 r->unsafe_function == f.unsafe_function &&
@@ -5392,19 +5403,19 @@ class Phases {
                         message += " requires (after Self = ";
                         message += display_type(target);
                         message += ')';
-                        source.fail("E0102", std::move(message), f.span);
+                        source.fail("E0413", std::move(message), f.span);
                     }
                     if (exposed && !f.public_symbol) {
                         std::string message = "'" + method;
                         message += "' implements public interface ";
                         message += path;
                         message += " for a public type, so it must be 'pub'";
-                        source.fail("E0111", std::move(message), f.span);
+                        source.fail("E0417", std::move(message), f.span);
                     }
                 }
                 for (const auto& r : interface->requirements) {
                     if (!implemented.contains(r.name)) {
-                        source.fail("E0102",
+                        source.fail("E0412",
                                     "impl " + path + " for " + display_type(target) +
                                         " is missing method '" + r.name + "'",
                                     impl.span);
