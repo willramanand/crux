@@ -95,6 +95,7 @@ Choice per library still confirmed in its std module design doc (std-standards: 
    Slice 2: Crux codegen function / data sections (COFF COMDAT + ELF `.text.<fn>`), internal linkage
    for non-exported fns, `.llvm_addrsig` (so `--icf=safe` can fold Crux code), reachable-only std
    emission (compile time too), then a multi-function size case (unused Crux fn absent).
+   Slice 2 done (`c-vendor-6d`, D-C40): function sections, multi-std size case (Notes `- 6c slice 2`).
 7. **Targets + reproducibility.** x86_64 windows-msvc + linux-gnu (aarch64 when the target lands); every
    archive built twice -> byte-identical. Check: hash compare ctest, G4 leg.
 8. **Supply chain.** `vendor_c.py update <lib> <tag>` (rewrites MANIFEST, regenerates prefix list),
@@ -289,6 +290,15 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   linked by the same captured line (same CRT, static libcmt), not a tiny-CRT build (no-libc runtime
   = own roadmap item). Alt: `/OPT:NOICF` for `--debug` builds (exact traces, bigger debug exes).
   User review.
+- D-C40 (6c slice 2): each defined Crux function gets its own section after the pass pipeline
+  (`emit.cpp function_sections`, the C API has no FunctionSections setter): COFF = `nodeduplicate`
+  COMDAT keyed by the function (what clang `/Gy` emits), ELF = explicit `.text.<fn>`. Functions
+  with a comdat / section keep theirs; private functions stay in `.text` (no COFF symbol). Not
+  done: data sections (string literals of dropped fns stay, small), `.llvm_addrsig` (no C API:
+  Crux code still never ICF-folded on ELF), reachable-only std emission (GC already drops unused
+  std from the exe; only compile time is left, which is a P2 frontend item). Alt: emit per-fn
+  sections in the sink / lowering text (sink-check visible), or a C++ shim for TargetOptions.
+  User review.
 
 ## Notes
 
@@ -453,3 +463,13 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   the PDB records the link command). Hello exe bytes identical old vs new (O0, O2).
   Remaining dead weight is all slice 2: Crux objects are one `.text` per CGU (a CGU's unused fn
   stays), no internal linkage, whole std source compiled.
+- 6c slice 2 (`c-vendor-6d`, D-C40) + slice 1 review carry. Carry: vendored install files hashed
+  into the link identity (changed NOTICE.txt / archive with unchanged Crux objects relinks +
+  rewrites notices, was a CGU hit; `vendor-cruxc-link`, fails on old code); `link-size` debug
+  leg compiles its fixtures with `-g`. Measured (Windows, `multi.cx`: utf8::validate + one of two
+  own helpers): internal linkage was already on (non-exported fns `internal`, cross-CGU `hidden`);
+  O2 inlines all into `main` (release exe 114688 B = hello). O0 `--debug=full` before: all 11
+  utf8 fns + `unused_helper` survived (one `.text` per CGU), exe 156160 B; after per-function
+  sections: exactly the reachable set {validate, step, fail, continuation, used_helper,
+  multi$main, main} + panic runtime (O0 bounds checks), exe 153600 B. GC per section was enough,
+  so no reachable-only emission seam (compile time only, debt).

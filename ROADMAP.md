@@ -782,7 +782,7 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
   - [x] Step 6 slice 2: cruxc wiring (module `links` metadata -> link line + `<out>.THIRD_PARTY_NOTICES.txt`; non-vendored line unchanged; ctest `vendor-cruxc-link`, fixture module until extern C, D-C33-D-C35)
   - [ ] Steps 6-8 (`vendored-c.md` Steps):
         toolchain shipping + link, targets + reproducibility, supply chain
-  - [ ] Step 6c dead code out (lead 2026-11-21, user asked "only link what is used"): today archive-level only
+  - [x] Step 6c dead code out (lead 2026-11-21, user asked "only link what is used"): today archive-level only
         (unused vendored lib = absent; used lib -> linker pulls whole objects), no linker GC (lld-link /DEBUG
         implies /OPT:NOREF; ld.lld no --gc-sections), Crux objects not split per function, std source compiled
         whole. Fix: link `/OPT:REF /OPT:ICF` (also with /DEBUG) + `--gc-sections --icf=safe`; vendored C
@@ -797,8 +797,10 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
         /OPT:REF beats /DEBUG's NOREF; Linux --gc-sections), runtime + vendored already per-function
         sections; hello world = C twin 114688 B, only `main` from Crux. Pinned: explicit /OPT:ICF,
         Linux --icf=safe, ctest `link-size` (symbols via map, size <= twin, unused vendored fn out).
-        [ ] slice 2: Crux codegen function / data sections + internal linkage + addrsig, reachable-only
-        std emission, multi-function size case (`vendored-c.md` Steps 6c)
+        [x] slice 2 (`c-vendor-6d`, D-C40): one section per Crux function (COFF nodeduplicate COMDAT,
+        ELF `.text.<fn>`), internal linkage was already on; multi-std program keeps only the reachable
+        set at O0 + debug (ctest `link-size` case 4). Not done (no C API / not needed): addrsig, data
+        sections, reachable-only std emission (compile time) -> debt lines.
 - [ ] `P0007 stack overflow` runtime handler (Windows vectored handler, Linux sigaltstack), best-effort location;
       executables only, opt-in; never installed by a library
 - [ ] Error-return traces (spec §8): per-thread buffer on try/err paths, on in debug/fast-dev, printed by
