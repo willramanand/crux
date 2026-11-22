@@ -436,7 +436,7 @@ golden / differential checks show 0 diffs; swap behind a build flag; perf vs C++
 - **D-V7 [L] ECS.** Default: an optional engine ECS package designed from VortexECS's lessons (stable addresses,
   explicit deferred mutation, release diagnostics); the rest of the engine never depends on it, and the game decides
   per system. Alternative: no ECS, plain data-oriented systems only.
-- **D-V8 [L] UI framework.** Default: Ptah (the paused Rhift-based UI toolkit) as the engine UI framework once it is
+- **D-V8 [L] UI framework.** **User 2026-11-22: Ptah** (engine UI framework; Ptah resumes before the V UI steps). Default: Ptah (the paused Rhift-based UI toolkit) as the engine UI framework once it is
   usable; game screens live in the game. Alternative: a smaller engine UI written for kiln first.
 - **D-V9 Net transport.** Default: QUIC through a wrapped C library (msquic as today), behind `kiln_net` channels; a
   roadmap item adds the wrap to R9.
