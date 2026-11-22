@@ -5497,6 +5497,83 @@ class LspTests(unittest.TestCase):
         self.assertEqual([d.get('code') for d in errors(client.diagnostics(main))][:1],['E0003'])
         self.assertEqual(client.stop(),0)
 
+    def test_requirement_definition_lists_every_impl_is1_forms(self):
+        # IS1 C3: new-form twin of the test above. A requirement (its name, a bound call) goes
+        # to itself + every `fn T.m` meeting it: list conformance (conformance_methods),
+        # statement on a primitive (`fn u32.label`) and a foreign receiver (`fn q::Sq.label`).
+        self.write('q.cx','module q;\npub struct Sq { pub n: i32; }\n')
+        text=('module main;\nimport q;\n\n'
+              'interface Label { fn label(self: &Self): i32; }\n'
+              'struct A impl Label { n: i32; }\n'
+              'fn A.label(self: &Self): i32 { return self.n; }\n'
+              'u32 impl Label;\n'
+              'fn u32.label(self: &u32): i32 { return 3; }\n'
+              'q::Sq impl Label;\n'
+              'fn q::Sq.label(self: &q::Sq): i32 { return self.n; }\n\n'
+              'fn read<T: Label>(x: &T): i32 { return x.label(); }\n'
+              'fn main(): i32 {\n    let a = A { n: 2 };\n    return read(&a);\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        expected=[position(text,text.index('label(self: &Self): i32;'),False),
+                  position(text,text.index('label(self: &Self): i32 { return self.n'),False),
+                  position(text,text.index('label(self: &u32)'),False),
+                  position(text,text.index('label(self: &q::Sq)'),False)]
+        for needle in ('label(); }','label(self: &Self): i32;'):
+            with self.subTest(needle=needle):
+                got=client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},
+                    'position':position(text,text.index(needle)+1,False)})
+                self.assertEqual(sorted(tuple(g['range']['start'].values()) for g in got),
+                                 sorted(tuple(p.values()) for p in expected))
+        got=(self.hover_at(client,main,text,'label(self: &Self): i32;') or {}).get('contents',{}).get('value','')
+        self.assertIn('Requirement `label` of interface `Label`, met by 3 methods.',got)
+        for needle in ('label(self: &Self): i32 {','label(self: &u32)','label(self: &q::Sq)'):
+            with self.subTest(needle=needle):
+                got=(self.hover_at(client,main,text,needle) or {}).get('contents',{}).get('value','')
+                self.assertIn('Satisfies `Label.label`.',got)
+        self.assertEqual(client.stop(),0)
+
+    def test_is1_conformance_items_hover_and_definition(self):
+        # IS1 C3: a list item (`struct Holder<T> impl Show`), a statement's interface
+        # (`u32 impl Show;`) and `type T.Name` / `type T.I.Name` names hover and go to the
+        # interface (its `type Item;`); a `T.Item` projection lists the list-form types too.
+        text=('module main;\n\n'
+              'interface Show { type Item; fn get(self: &Self): Self.Item; }\n'
+              'struct Holder<T> impl Show { v: i32; }\n'
+              'type Holder.Item = i32;\n'
+              'fn Holder.get(self: &Self): i32 { return self.v; }\n'
+              'u32 impl Show;\n'
+              'type u32.Show.Item = u8;\n'
+              'fn u32.get(self: &u32): u8 { return 1; }\n\n'
+              'fn pull<T: Show>(s: &T): T.Item { return s.get(); }\n'
+              'fn main(): i32 { return 0; }\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        definition=lambda needle,inside=1: client.result('textDocument/definition',
+            {'textDocument':{'uri':uri(main)},'position':position(text,text.index(needle)+inside,False)})
+        interface=position(text,text.index('Show {'),False)
+        for needle,form in (('Show { v','declaration list'),('Show;','statement')):
+            with self.subTest(needle=needle):
+                got=(self.hover_at(client,main,text,needle) or {}).get('contents',{}).get('value','')
+                self.assertIn('interface Show',got)
+                self.assertIn('Requires `type Item`, `fn get`.',got)
+                self.assertIn(f'conforms to `Show` ({form}).',got)
+                self.assertEqual(definition(needle)['range']['start'],interface)
+        item=position(text,text.index('Item; fn get'),False)
+        for needle,shown in (('Item = i32','type main.Holder.Item = i32'),('Item = u8','type u32.Item = u8')):
+            with self.subTest(needle=needle):
+                got=(self.hover_at(client,main,text,needle) or {}).get('contents',{}).get('value','')
+                self.assertIn('for `Show`.',got)
+                self.assertEqual(definition(needle)['range']['start'],item)
+        projection=(self.hover_at(client,main,text,'Item {',inside=0) or {}).get('contents',{}).get('value','')
+        self.assertIn('declared by bound `Show`',projection)
+        self.assertIn(': `i32`',projection)
+        self.assertIn('- `u32`: `u8`',projection)
+        self.assertEqual(client.stop(),0)
+
     def test_static_assert_hover_cut_failing_and_focused_probe(self):
         # c-static-assert-ed4 (ed3 review nits): the snippet cut never splits a UTF-8 scalar; a
         # failing / non-constant assertion hovers its E0835 only (no "holds"); a focused probe

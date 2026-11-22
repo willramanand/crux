@@ -787,6 +787,249 @@ BoundHit bound_declaring(const Program& program, const Unit& declaring, const Ge
     }
     return {};
 }
+// IS1 C3: the bytes of the word `name` that follows `keyword` from `from` in `text` (an
+// interface's name after `interface`), or an empty span.
+Span word_after(const std::string& text, size_t from, std::string_view keyword,
+                std::string_view name) {
+    const auto word = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+    };
+    for (auto at = text.find(keyword, from); at != std::string::npos;
+         at = text.find(keyword, at + 1)) {
+        if ((at > 0 && word(text[at - 1])) ||
+            word(text[std::min(at + keyword.size(), text.size() - 1)])) {
+            continue;
+        }
+        auto start = at + keyword.size();
+        while (start < text.size() && !word(text[start])) {
+            ++start;
+        }
+        if (text.compare(start, name.size(), name) == 0) {
+            return {start, start + name.size()};
+        }
+        return {};
+    }
+    return {};
+}
+// The unit whose module holds `interface` (pointer into its interfaces), or null.
+const Unit* unit_declaring(const Program& program, const Interface* interface) {
+    for (const auto& unit : program.units) {
+        const auto& all = unit->module.interfaces;
+        if (!all.empty() && &all.front() <= interface && interface <= &all.back()) {
+            return unit.get();
+        }
+    }
+    return nullptr;
+}
+// IS1 C3: `type T.I<A>.Name = X;` -> the `Name` bytes (the word before the first `=`).
+Span associated_name_span(const std::string& text, const AssociatedDefinition& definition) {
+    const auto end = std::min(definition.span.end, text.size());
+    const auto equals = text.find('=', definition.span.start);
+    if (equals == std::string::npos || equals >= end) {
+        return {};
+    }
+    auto stop = equals;
+    while (stop > definition.span.start &&
+           std::isspace(static_cast<unsigned char>(text[stop - 1]))) {
+        --stop;
+    }
+    return {stop - std::min(stop, definition.name.size()), stop};
+}
+// The interface an associated definition belongs to: its qualifier, else the one conformance
+// of its owner in `unit` whose interface declares the name (the checker's short-form rule).
+const Interface* associated_interface(const Program& program, const Unit& unit,
+                                      const AssociatedDefinition& definition) {
+    if (definition.interface) {
+        return interface_named(program, unit, definition.interface->name).first;
+    }
+    const std::string owner = definition.owner.name;
+    for (const auto& c : unit.module.conformances) {
+        if (std::string(c.target.name) != owner) {
+            continue;
+        }
+        const auto* interface = interface_named(program, unit, c.interface_type.name).first;
+        if (interface &&
+            std::any_of(interface->types.begin(), interface->types.end(),
+                        [&](const AssociatedType& t) { return t.name == definition.name; })) {
+            return interface;
+        }
+    }
+    return nullptr;
+}
+// The `fn T.m` methods meeting requirement `requirement` of `owner` in every unit: legacy
+// `impl I for X` and statement (`u32 impl I;`, D715) methods through Function::implementation,
+// list conformances (`struct S impl I`) through Program::conformance_methods (IS1 C3).
+std::vector<Location> requirement_methods(const Program& program, const Interface& owner,
+                                          const Function& requirement) {
+    std::vector<Location> out;
+    std::set<std::pair<std::string, size_t>> seen;
+    const auto add = [&](const Unit& unit, const Function& function) {
+        const auto described = describe(unit, function);
+        if (!seen.emplace(described.target, described.declaration.start).second) {
+            return;
+        }
+        Location where;
+        where.file = described.target;
+        where.bytes = described.declaration;
+        out.push_back(std::move(where));
+    };
+    const auto suffix = "." + requirement.name;
+    for (const auto& unit : program.units) {
+        for (const auto& function : unit->module.functions) {
+            if (!function.implementation || !function.name.ends_with(suffix) ||
+                *function.implementation >= unit->module.implementations.size()) {
+                continue;
+            }
+            const auto& implementation = unit->module.implementations[*function.implementation];
+            if (interface_named(program, *unit, implementation.interface_type.name).first ==
+                &owner) {
+                add(*unit, function);
+            }
+        }
+    }
+    for (const auto& [key, value] : program.conformance_methods) {
+        if (std::get<0>(key) != &owner || std::get<3>(key) != requirement.name || !value.first) {
+            continue;
+        }
+        for (const auto& unit : program.units) {
+            const auto& functions = unit->module.functions;
+            if (!functions.empty() && value.first >= &functions.front() &&
+                value.first <= &functions.back()) {
+                add(*unit, *value.first);
+                break;
+            }
+        }
+    }
+    return out;
+}
+// IS1 C3: the requirement(s) `function` meets, as `Drawable.draw` texts: a list conformance's
+// method (Program::conformance_methods) or a statement / legacy impl method.
+std::vector<std::string> satisfied_requirements(const Program& program, const Unit& unit,
+                                                const Function& function) {
+    std::vector<std::string> out;
+    if (function.implementation && *function.implementation < unit.module.implementations.size()) {
+        const auto& implementation = unit.module.implementations[*function.implementation];
+        if (const auto* interface =
+                interface_named(program, unit, implementation.interface_type.name).first) {
+            out.push_back(interface->name + "." +
+                          function.name.substr(function.name.rfind('.') + 1));
+        }
+    }
+    for (const auto& [key, value] : program.conformance_methods) {
+        if (value.first == &function && std::get<0>(key)) {
+            auto text = std::get<0>(key)->name + "." + std::get<3>(key);
+            if (std::find(out.begin(), out.end(), text) == out.end()) {
+                out.push_back(std::move(text));
+            }
+        }
+    }
+    return out;
+}
+// IS1 C3 sites with no SymbolReference: a conformance list item / statement interface
+// (`struct S impl Drawable`, `u32 impl Hash;`), the name of `type T[.I<A>].Name = X;` and an
+// interface requirement's name. `targets` = what go-to-definition offers (declaration first).
+struct ConformanceSite {
+    Span at;
+    std::string note;
+    std::vector<Location> targets;
+};
+std::string interface_summary(const Interface& interface) {
+    std::string text = "```crux\ninterface " + interface.name + "\n```";
+    std::string needs;
+    for (const auto& type : interface.types) {
+        needs += (needs.empty() ? "" : ", ") + std::string("`type ") + type.name + "`";
+    }
+    for (const auto& requirement : interface.requirements) {
+        needs += (needs.empty() ? "" : ", ") + std::string("`fn ") + requirement.name + "`";
+    }
+    return needs.empty() ? text : text + "\n\nRequires " + needs + ".";
+}
+std::optional<ConformanceSite> conformance_site(const Analysis& analysis, size_t offset) {
+    if (!analysis.program || analysis.program->units.empty()) {
+        return std::nullopt;
+    }
+    const auto& program = *analysis.program;
+    const auto& unit = *program.units[0];
+    const auto& text = analysis.source->text;
+    const auto contains = [&](Span span) { return span.start <= offset && offset < span.end; };
+    const auto interface_location = [&](const Interface& interface, const Unit& home) {
+        Location where;
+        where.file = home.source->path;
+        where.bytes =
+            word_after(home.source->text, interface.span.start, "interface", interface.name);
+        if (where.bytes.end == 0) {
+            where.bytes = interface.span;
+        }
+        return where;
+    };
+    for (const auto& c : unit.module.conformances) {
+        if (!contains(c.interface_span)) {
+            continue;
+        }
+        const auto [interface, home] = interface_named(program, unit, c.interface_type.name);
+        if (!interface) {
+            return std::nullopt;
+        }
+        ConformanceSite site{c.interface_span, interface_summary(*interface), {}};
+        site.note += "\n\n`" + display_type(c.target) + "` conforms to `" +
+                     display_type(c.interface_type) + "`" +
+                     (c.statement ? " (statement)." : " (declaration list).");
+        site.targets.push_back(interface_location(*interface, *home));
+        return site;
+    }
+    for (const auto& definition : unit.module.associated_definitions) {
+        const auto name = associated_name_span(text, definition);
+        if (!contains(name)) {
+            continue;
+        }
+        const auto* interface = associated_interface(program, unit, definition);
+        const auto resolved = definition.resolved ? definition.resolved : definition.type;
+        ConformanceSite site{name,
+                             "```crux\ntype " + display_type(definition.owner) + "." +
+                                 definition.name + " = " + display_type(*resolved) + "\n```",
+                             {}};
+        if (!interface) {
+            site.note += "\n\nNo conformance of `" + display_type(definition.owner) +
+                         "` declares `" + definition.name + "`.";
+            return site;
+        }
+        site.note += "\n\nAssociated type `" + definition.name + "` of `" +
+                     display_type(definition.owner) + "` for `" + interface->name + "`.";
+        const auto* home = unit_declaring(program, interface);
+        for (const auto& type : interface->types) {
+            if (type.name == definition.name && home) {
+                Location where;
+                where.file = home->source->path;
+                where.bytes = type.span;
+                site.targets.push_back(std::move(where));
+            }
+        }
+        return site;
+    }
+    for (const auto& interface : unit.module.interfaces) {
+        for (const auto& requirement : interface.requirements) {
+            const auto at = describe(unit, requirement).declaration;
+            if (!contains(at)) {
+                continue;
+            }
+            const auto methods = requirement_methods(program, interface, requirement);
+            ConformanceSite site{at,
+                                 "```crux\n" + interface.name + "." + requirement.name +
+                                     "\n```\n\nRequirement `" + requirement.name +
+                                     "` of interface `" + interface.name + "`, met by " +
+                                     std::to_string(methods.size()) +
+                                     (methods.size() == 1 ? " method." : " methods."),
+                                 {}};
+            Location self;
+            self.file = unit.source->path;
+            self.bytes = at;
+            site.targets.push_back(std::move(self));
+            site.targets.insert(site.targets.end(), methods.begin(), methods.end());
+            return site;
+        }
+    }
+    return std::nullopt;
+}
 // `T.Name` hover (c-fmt-generics2): the projection, the bound interface declaring `Name` and,
 // per impl of it in this module, the type the checker resolved `Name` to. A name no bound
 // declares (a typo `T.Itme`, a method) says so instead (c-generic-methods).
@@ -818,6 +1061,18 @@ std::string projection_hover(const Program& program, const Unit& declaring,
                                  display_type(*resolved) + "`";
                 }
             }
+        }
+    }
+    // IS1 C3: list conformances' `type T.Name = X;` (statement ones are impl types above).
+    for (const auto& unit : program.units) {
+        for (const auto& definition : unit->module.associated_definitions) {
+            if (definition.statement || definition.name != name ||
+                associated_interface(program, *unit, definition) != bound) {
+                continue;
+            }
+            const auto& resolved = definition.resolved ? definition.resolved : definition.type;
+            instances +=
+                "\n- `" + display_type(definition.owner) + "`: `" + display_type(*resolved) + "`";
         }
     }
     return instances.empty() ? text : text + "\n\nPer impl:" + instances;
@@ -1072,7 +1327,11 @@ Json Server::hover(Document& document, const Json& params) {
         // heap size a `new` allocates, or an item compiled out for the target.
         Span at;
         std::string note;
-        if (const auto generic = generic_site(*analysis, *offset); generic) {
+        if (const auto conformed = conformance_site(*analysis, *offset); conformed) {
+            // IS1 C3: list item / statement interface, `type T.Name`, requirement name.
+            at = conformed->at;
+            note = conformed->note + (explained ? "\n\n---\n\n" + explained->second : "");
+        } else if (const auto generic = generic_site(*analysis, *offset); generic) {
             // The parameter first; the E0901 explain text (first parameter) after it.
             at = generic->first;
             note = generic->second + (explained ? "\n\n---\n\n" + explained->second : "");
@@ -1187,6 +1446,30 @@ Json Server::hover(Document& document, const Json& params) {
         const auto note = owner_word_note(*word, params);
         documentation = note + (documentation.empty() ? "" : "\n\n" + documentation);
     }
+    // IS1 C3: `fn T.m` meeting a requirement says which (`satisfies Drawable.draw`).
+    if (analysis->program &&
+        (found->kind == SymbolReference::Method || found->kind == SymbolReference::Function)) {
+        std::string met;
+        for (const auto& unit : analysis->program->units) {
+            if (unit->source->path != found->target) {
+                continue;
+            }
+            for (const auto& function : unit->module.functions) {
+                const auto at = describe(*unit, function).declaration;
+                if (at.start != found->declaration.start || at.end != found->declaration.end) {
+                    continue;
+                }
+                for (const auto& text :
+                     satisfied_requirements(*analysis->program, *unit, function)) {
+                    met += (met.empty() ? "" : ", ") + ("`" + text + "`");
+                }
+            }
+        }
+        if (!met.empty()) {
+            documentation =
+                "Satisfies " + met + "." + (documentation.empty() ? "" : "\n\n" + documentation);
+        }
+    }
     if (instance_call) {
         documentation = *instance_call + (documentation.empty() ? "" : "\n\n" + documentation);
     }
@@ -1241,26 +1524,7 @@ std::vector<Location> interface_impl_methods(const std::optional<Program>& progr
     if (!requirement) {
         return out;
     }
-    const auto suffix = "." + requirement->name;
-    for (const auto& unit : program->units) {
-        for (const auto& function : unit->module.functions) {
-            if (!function.implementation || !function.name.ends_with(suffix) ||
-                *function.implementation >= unit->module.implementations.size()) {
-                continue;
-            }
-            const auto& implementation = unit->module.implementations[*function.implementation];
-            if (interface_named(*program, *unit, implementation.interface_type.name).first !=
-                owner) {
-                continue;
-            }
-            const auto described = describe(*unit, function);
-            Location where;
-            where.file = described.target;
-            where.bytes = described.declaration;
-            out.push_back(std::move(where));
-        }
-    }
-    return out;
+    return requirement_methods(*program, *owner, *requirement);
 }
 } // namespace
 Json Server::definition(Document& document, const Json& params) {
@@ -1275,6 +1539,21 @@ Json Server::definition(Document& document, const Json& params) {
     }
     auto found = resolve_at(*analysis, *offset);
     if (!found) {
+        // IS1 C3: a list item / statement interface -> the interface; `type T.Name` -> the
+        // interface's `type Name;`; a requirement name -> itself + every method meeting it.
+        if (const auto conformed = conformance_site(*analysis, *offset)) {
+            if (conformed->targets.empty()) {
+                return {};
+            }
+            if (conformed->targets.size() == 1) {
+                return location(*analysis, conformed->targets.front());
+            }
+            auto all = Json::array();
+            for (const auto& where : conformed->targets) {
+                all.push(location(*analysis, where));
+            }
+            return all;
+        }
         // A generic parameter use (fn / struct / enum / alias; `T` of `T.Name` too) -> its
         // declaration in this file (c-fmt-generics2); `Name` of `T.Name` -> the bound
         // interface's `type Name;` (c-generic-methods).
