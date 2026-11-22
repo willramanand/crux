@@ -1049,7 +1049,7 @@ std::optional<ConformanceSite> conformance_site(const Analysis& analysis, size_t
     return std::nullopt;
 }
 // `T.Name` hover (c-fmt-generics2): the projection, the bound interface declaring `Name` and,
-// per impl of it in this module, the type the checker resolved `Name` to. A name no bound
+// per conformance to it in this module, the type the checker resolved `Name` to. A name no bound
 // declares (a typo `T.Itme`, a method) says so instead (c-generic-methods).
 std::string projection_hover(const Program& program, const Unit& declaring,
                              const GenericParam& param, std::string_view owner,
@@ -1080,7 +1080,7 @@ std::string projection_hover(const Program& program, const Unit& declaring,
             }
         }
     }
-    // IS1 C3: list conformances' `type T.Name = X;` (statement ones are impl types above).
+    // IS1 C3: list conformances' `type T.Name = X;` (statement ones are conformance types above).
     for (const auto& unit : program.units) {
         for (const auto& definition : unit->module.associated_definitions) {
             if (definition.statement || definition.name != name ||
@@ -1092,7 +1092,7 @@ std::string projection_hover(const Program& program, const Unit& declaring,
                 "\n- `" + display_type(definition.owner) + "`: `" + display_type(*resolved) + "`";
         }
     }
-    return instances.empty() ? text : text + "\n\nPer impl:" + instances;
+    return instances.empty() ? text : text + "\n\nPer conformance:" + instances;
 }
 } // namespace
 // A generic parameter's name (D559): `T: Hash + Eq` / `const N: usize` and its status; a use
@@ -1515,8 +1515,9 @@ Json Server::hover(Document& document, const Json& params) {
         .set("range", lines.range(found->span, utf8));
 }
 namespace {
-// The `impl I for X` methods implementing the interface requirement `found` names (its
-// declaration), in every unit; empty when `found` is not a requirement (c-static-assert-ed4).
+// The conformance methods (`fn X.m` for `X impl I`) implementing the interface requirement `found`
+// names (its declaration), in every unit; empty when `found` is not a requirement
+// (c-static-assert-ed4).
 std::vector<Location> interface_impl_methods(const std::optional<Program>& program,
                                              const SymbolReference& found) {
     std::vector<Location> out;
@@ -1619,8 +1620,8 @@ Json Server::definition(Document& document, const Json& params) {
     Location where;
     where.file = found->target;
     where.bytes = found->declaration;
-    // A bound call (`x.m()` on `T: I`) links to I's requirement `fn m`; every `impl I for X`
-    // method `m` follows it, so the editor offers the implementations too (D-C98).
+    // A bound call (`x.m()` on `T: I`) links to I's requirement `fn m`; every conformance
+    // method `X.m` follows it, so the editor offers those methods too (D-C98).
     const auto impls = interface_impl_methods(analysis->program, *found);
     if (impls.empty()) {
         return location(*analysis, where);

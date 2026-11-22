@@ -261,7 +261,7 @@ LAYOUT_SNIPPETS = {
                b"enum E { a, b { x: i32, y: Slice<u8> }, }\n"
                b"interface I<T> { type Item; fn get(self: &Self): Self.Item?; }\n"
                # IS1 A5: was a legacy `impl I<i32> for S { .. }` block (now E0701).
-               b"u8 impl I<i32>;\ntype S.I<i32>.Item = i32;\npub fn S.I<i32>.get(self: &Self): i32 { return 1; }\n"
+               b"S impl I<i32>;\ntype S.I<i32>.Item = i32;\npub fn S.I<i32>.get(self: &Self): i32 { return 1; }\n"
                b"inline fn f<T>(var a: T, b: (i32)): i32 fails E from a { return 0; }\n"
                b"drop fn S(self: &mut S) { }\n"),
     # Hostile type nesting: C++ E0002, Crux `failed` (depth cap), never a stack overflow.

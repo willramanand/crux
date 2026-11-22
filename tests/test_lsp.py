@@ -5145,6 +5145,9 @@ class LspTests(unittest.TestCase):
               # rfind took `src/*.c` -> "No SAFETY"), and a text ending in `*/` is no comment.
               '    /* SAFETY: p is valid,\n       see src/*.c */\n    unsafe {\n    }\n'
               '    let s = "/* SAFETY: */";\n    unsafe {\n    }\n'
+              # c-fmt-newline nit: a block comment closing on the block's own line counts
+              # (old: the prefix scan stopped at line start, left it open -> "No SAFETY").
+              '    /* SAFETY: closes on\n     */ unsafe {\n    }\n'
               '    return v + w;\n}\n')
         main=self.write('main.cx',text)
         client=self.client()
@@ -5156,6 +5159,7 @@ class LspTests(unittest.TestCase):
         self.assertIn('No `// SAFETY:` comment above it',hover('unsafe {',occurrence=2,inside=0))
         self.assertIn('Its `// SAFETY:` comment says why they hold.',hover('unsafe {',occurrence=3,inside=0))
         self.assertIn('No `// SAFETY:` comment above it',hover('unsafe {',occurrence=4,inside=0))
+        self.assertIn('Its `// SAFETY:` comment says why they hold.',hover('unsafe {',occurrence=5,inside=0))
         self.assertEqual(client.stop(),0)
 
     def test_unsafe_block_safety_hint_and_from_utf8_unchecked_hover(self):

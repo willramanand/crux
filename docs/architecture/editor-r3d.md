@@ -279,6 +279,11 @@ D-C112 (c-fmt-newline, audit #11; spec silent): the `newline` setting (D206) nev
      the bytes of a raw `"""` / `$"""` string: its line ends (CRLF, LF, mixed) are literal
      content, like block comments. `lf` on a CRLF file keeps CRLF inside raw strings (output
      mixed, idempotent). C++ `crux fmt` and fmt-cx agree. User review.
+D-C113 (is1-c4-grammar, c-fmt-newline nit): `WorkspaceIndex::degraded` keeps listing every
+     file of a root whose whole load threw (no program): nothing of that root is indexed, so a
+     rename touching it must refuse (not over-cautious). A package entry file outside the
+     root's module list is never indexed nor degraded (rename never edits it), as before.
+     Alternative: load each file alone to find the failing import. User review.
 
 ## Notes (filled per step)
 ### c-fmt-newline (batch5 nits + audit #11 CRLF / `newline` + R1c grammar check)
