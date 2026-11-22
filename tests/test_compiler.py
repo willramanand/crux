@@ -6574,6 +6574,9 @@ fn main():i32{
         self.reject(prelude + "fn z<T>(): T { return memory::zeroed<T>(); } fn main(){}",
                     "E0832")
         self.reject(prelude + "impl Plain for Pad {} fn main(){}", "E0832")
+        # D677: `T: Plain` values copy and satisfy `Copy` bounds. Old: E0205 / E0102.
+        self.accept(prelude + "fn c<U: Copy>(u: U) {} fn twice<T: Plain>(v: T): T {"
+                    "let a = v; c<T>(v); return v; } fn main(){let x = twice<u32>(3);}")
         self.reject(prelude + "struct W<T: Plain>{v:T;} fn main(){let w = W<bool>{v:true};}",
                     "E0832")
         self.accept(prelude + "struct W<T: Plain>{v:T;} fn main(){let w = W<P>{v:P{a:1,b:2}};}")

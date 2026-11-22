@@ -951,7 +951,8 @@ void check_instance_bounds(Program& program, const std::vector<GenericParam>& ge
                                  display_type(Type{name}),
                              span);
         };
-        if (p.copy_bound && !(declared ? declared->copy_bound : argument.copyable())) {
+        if (p.copy_bound &&
+            !(declared ? declared->copy_bound || declared->plain_bound : argument.copyable())) {
             unmet("Copy", "E0102");
         }
         if (p.plain_bound && !(declared ? declared->plain_bound : plain_type(program, argument))) {
@@ -7121,6 +7122,10 @@ class Phases {
                         source.fail("E0101", "duplicate bound 'Plain'", p.span);
                     }
                     p.plain_bound = true;
+                    // D677: every Plain type is copyable, so `T: Plain` values copy.
+                    if (!p.type.traits) {
+                        p.type.traits = std::make_shared<TypeTraits>();
+                    }
                     continue;
                 }
                 // D458: `Copy` / `Linear` are builtin marker bounds (std_ops.cx waits for c7).
