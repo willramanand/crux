@@ -112,7 +112,7 @@ void emit_each_object_format(const crux::LlvmApi& api) {
     };
     const Case cases[] = {
         {"x86_64-pc-windows-msvc", std::string_view("\x64\x86", 2), ""},
-        {"x86_64-unknown-linux-gnu", std::string_view("\x7f" "ELF", 4), ".text.smoke_fn"},
+        {"x86_64-unknown-linux-gnu", std::string_view("\177ELF", 4), ".text.smoke_fn"},
         {"x86_64-apple-darwin", std::string_view("\xcf\xfa\xed\xfe", 4), ""},
     };
     for (const Case& item : cases) {
@@ -132,8 +132,7 @@ void emit_each_object_format(const crux::LlvmApi& api) {
         const std::string label = item.triple;
         require(emitted.error.empty(), label + " emit_object: " + emitted.error);
         require(std::string_view(emitted.object).starts_with(item.magic), label + " object magic");
-        require(item.section.empty() ||
-                    emitted.object.find(item.section) != std::string::npos,
+        require(item.section.empty() || emitted.object.find(item.section) != std::string::npos,
                 label + " lacks section " + std::string(item.section));
     }
 }
