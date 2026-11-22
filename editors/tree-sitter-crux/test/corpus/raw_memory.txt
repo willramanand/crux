@@ -223,3 +223,80 @@ fn g() {
         (binary_expression
           (identifier)
           (identifier))))))
+
+================================================================================
+Borrow of a name raw vs raw address (D595)
+================================================================================
+
+fn f(p: i32*, s: S) {
+    let raw = s;
+    let a = &raw *p;
+    let b = &raw mut s.f;
+    let c = &raw s.items[0];
+    let d = &raw.f.g;
+    let e = &raw(1);
+    let g = &raw as &S;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (pointer_type
+          (type_identifier)))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (block
+      (let_declaration
+        (identifier)
+        (identifier))
+      (let_declaration
+        (identifier)
+        (raw_address_expression
+          (raw_specifier)
+          (dereference_expression
+            (identifier))))
+      (let_declaration
+        (identifier)
+        (raw_address_expression
+          (raw_specifier)
+          (mutable_specifier)
+          (member_expression
+            (identifier)
+            (field_identifier))))
+      (let_declaration
+        (identifier)
+        (raw_address_expression
+          (raw_specifier)
+          (index_expression
+            (member_expression
+              (identifier)
+              (field_identifier))
+            (integer_literal))))
+      (let_declaration
+        (identifier)
+        (reference_expression
+          (member_expression
+            (member_expression
+              (identifier)
+              (field_identifier))
+            (field_identifier))))
+      (let_declaration
+        (identifier)
+        (reference_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (integer_literal)))))
+      (let_declaration
+        (identifier)
+        (reference_expression
+          (cast_expression
+            (identifier)
+            (reference_type
+              (type_identifier))))))))
