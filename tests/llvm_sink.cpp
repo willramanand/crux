@@ -517,6 +517,33 @@ void normalisation() {
 }
 } // namespace
 
+// h2-6d debt: a constant GEP from null (memory::without_provenance, pointer offsets of it) stays
+// a constant expression on the built side while the text side's instruction folds with the
+// datalayout to `inttoptr`. Byte, wider-element and inbounds forms must all compare equal.
+void null_pointer_offsets() {
+    struct Case {
+        const char* name;
+        bool wide;
+        bool inbounds;
+        const char* index;
+    };
+    const Case cases[] = {{"byte", false, false, "4096"},
+                          {"byte_neg", false, false, "-8"},
+                          {"wide", true, false, "3"},
+                          {"wide_inbounds", true, true, "5"},
+                          {"byte_inbounds", false, true, "16"}};
+    for (const auto& c : cases) {
+        equivalent(std::string("null gep ") + c.name,
+                   [&c](IrTypes& t, ModuleBuilder& m, FunctionBuilder& fn) {
+                       m.declare({"nullgep", t.ptr(), {}, {}, {}});
+                       fn.define("internal", m.callee("nullgep"), {}, {});
+                       fn.ret(fn.pointer_offset(fn.null_pointer(), c.wide ? t.i32() : t.i8(),
+                                                fn.integer(t.i64(), c.index), c.inbounds));
+                       fn.close();
+                   });
+    }
+}
+
 int main() {
     try {
         normalisation();
@@ -531,6 +558,7 @@ int main() {
         calls();
         globals();
         constant_gep_on_global();
+        null_pointer_offsets();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "llvm-sink: %s\n", error.what());
         return 1;

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <map>
 #include <sstream>
 #include <utility>
@@ -75,23 +76,64 @@ std::string entity_key(const std::string& first) {
     }
     return first;
 }
-// The built module keeps the IRBuilder's DataLayout-free fold of a byte GEP from null
-// (`getelementptr (i8, ptr null, i64 N)`, memory::without_provenance of a constant); the parsed
-// text's instruction folds with the DataLayout to `inttoptr (i64 N to ptr)`. Same value: spell
-// both the second way (h2-6d).
+// Byte size of a GEP element type spelled `name`, 0 when the fold does not know it: `iN`
+// (N a multiple of 8, a power-of-two byte count: alloc size = store size), `half` / `float` /
+// `double`. Other types (`ptr`, structs, arrays) stay unfolded (target-dependent sizes).
+uint64_t null_gep_element_size(const std::string& name) {
+    if (name == "half") {
+        return 2;
+    }
+    if (name == "float") {
+        return 4;
+    }
+    if (name == "double") {
+        return 8;
+    }
+    if (name.size() < 2 || name[0] != 'i' || !std::all_of(name.begin() + 1, name.end(), [](char c) {
+            return std::isdigit(static_cast<unsigned char>(c)) != 0;
+        })) {
+        return 0;
+    }
+    const auto bits = std::stoull(name.substr(1));
+    const auto bytes = bits / 8;
+    return bits % 8 == 0 && bytes <= 16 && (bytes & (bytes - 1)) == 0 ? bytes : 0;
+}
+// The built module keeps the IRBuilder's DataLayout-free fold of a GEP from null
+// (`getelementptr [inbounds] (T, ptr null, i64 N)`, memory::without_provenance of a constant
+// and offsets of it); the parsed text's instruction folds with the DataLayout to
+// `inttoptr (i64 N*size(T) to ptr)`. Same value: spell both the second way (h2-6d; wider and
+// inbounds forms h2-3b-leftovers).
 void fold_null_byte_gep(std::string& line) {
-    static const std::string head = "getelementptr (i8, ptr null, i64 ";
+    static const std::string head = "getelementptr ", inbounds = "inbounds ",
+                             base = ", ptr null, i64 ";
     for (auto at = line.find(head); at != std::string::npos; at = line.find(head, at)) {
-        const auto digits = at + head.size();
-        auto end = digits + (digits < line.size() && line[digits] == '-' ? 1 : 0);
+        auto open = at + head.size();
+        if (line.compare(open, inbounds.size(), inbounds) == 0) {
+            open += inbounds.size();
+        }
+        const auto comma = line.find(base, open);
+        if (open >= line.size() || line[open] != '(' || comma == std::string::npos) {
+            at = open;
+            continue;
+        }
+        const auto size = null_gep_element_size(line.substr(open + 1, comma - open - 1));
+        const auto digits = comma + base.size();
+        const bool negative = digits < line.size() && line[digits] == '-';
+        auto end = digits + (negative ? 1 : 0);
         while (end < line.size() && std::isdigit(static_cast<unsigned char>(line[end])) != 0) {
             ++end;
         }
-        if (end == digits || end >= line.size() || line[end] != ')') {
-            at = digits;
+        // An offset past i64 is left alone (no wrap arithmetic here).
+        const auto first = digits + (negative ? 1 : 0);
+        const auto magnitude = line.substr(first, end - first);
+        if (size == 0 || magnitude.empty() || magnitude.size() > 18 || end >= line.size() ||
+            line[end] != ')' || std::stoull(magnitude) > static_cast<uint64_t>(INT64_MAX) / size) {
+            at = open;
             continue;
         }
-        const auto folded = "inttoptr (i64 " + line.substr(digits, end - digits) + " to ptr)";
+        const auto offset = static_cast<int64_t>(std::stoull(magnitude) * size);
+        const auto folded =
+            "inttoptr (i64 " + std::to_string(negative ? -offset : offset) + " to ptr)";
         line.replace(at, end + 1 - at, folded);
         at += folded.size();
     }
