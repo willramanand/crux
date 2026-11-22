@@ -192,6 +192,9 @@ class Instantiator {
     std::vector<std::vector<size_t>> callees;   // per instance: the instances it calls
     std::vector<std::set<size_t>> callee_units; // per instance: units of every function it calls
     std::vector<size_t> owners;                 // per instance: the unit declaring the generic
+    size_t unit_declaring(const Function* f) const {
+        return unit_of.at(f);
+    }
 
   private:
     const Program& program;
@@ -591,8 +594,29 @@ void place_instances(const Program& program, Partition& result) {
         return; // no generic fn: nothing to walk (gen_project stays exactly as before)
     }
     Instantiator instantiator(program, result);
+    // c5 slice 5: drop glue of a concrete instance of a generic struct with a destructor calls
+    // that destructor's instance; every CGU gets it (program.structures is name-ordered, so
+    // the order is deterministic; narrowing to CGUs whose drop glue reaches it = debt).
+    std::vector<std::shared_ptr<InstanceCall>> destructors;
+    for (const auto& [name, s] : *program.structures) {
+        if (!s->instance_of || !s->instance_of->destructor || s->poisoned) {
+            continue;
+        }
+        if (std::any_of(s->instance_args.begin(), s->instance_args.end(),
+                        [](const Type& t) { return mentions_parameter(t); })) {
+            continue;
+        }
+        auto call = std::make_shared<InstanceCall>();
+        call->generic = s->instance_of->destructor;
+        call->args = s->instance_args;
+        destructors.push_back(std::move(call));
+    }
     for (auto& cgu : result.cgus) {
         std::vector<size_t> roots;
+        for (const auto& call : destructors) {
+            roots.push_back(instantiator.instance(call, call->generic->span,
+                                                  instantiator.unit_declaring(call->generic)));
+        }
         const size_t own = cgu.fns.size();
         for (size_t i = 0; i < own; ++i) {
             const auto [unit, function] = cgu.fns[i];

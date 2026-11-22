@@ -4000,7 +4000,7 @@ class BorrowChecker {
                             "implemented",
                             e.span);
             }
-            if (found->second->destructor) {
+            if (found->second->has_destructor()) {
                 source.fail("E0206",
                             "cannot move a field out of '" + found->second->name +
                                 "': it has a custom destructor (move the whole value instead)",

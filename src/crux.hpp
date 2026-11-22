@@ -968,6 +968,8 @@ struct Structure {
     Span span;
     bool public_symbol = false;
     Function* destructor = nullptr;
+    // R4c c5 slice 5: an instance of a generic struct keeps its destructor on the template.
+    bool has_destructor() const { return destructor || (instance_of && instance_of->destructor); }
     // R4c c2 slice 2: methods from `impl I for T` in I's module (not T's), by method name, with
     // the module that defines them (for visibility). The checker's signature pass fills it.
     // Allocated on first use: a map member would make Structure's moves throwing.

@@ -67,6 +67,12 @@ void Backend::emit_drop(const Type& type) {
         if (structure.destructor) {
             const auto& link = structure.destructor->link_name;
             fn.call(module.callee(link), {Arg(object, types)});
+        } else if (structure.instance_of && structure.instance_of->destructor) {
+            // c5 slice 5: a generic struct's destructor, instantiated with the instance's args
+            // (place_instances puts that instance in every CGU).
+            const auto link = instance_link_name(structure.instance_of->destructor->link_name,
+                                                 structure.instance_args);
+            fn.call(module.callee(link), {Arg(object, types)});
         }
         for (size_t field = structure.fields.size(); field > 0; --field) {
             const auto& member = structure.fields[field - 1];

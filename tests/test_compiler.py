@@ -5674,6 +5674,56 @@ fn main():i32{
         self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (2, 0))
         self.assertEqual(subprocess.run([str(executable)]).returncode, 2)
 
+    def test_generic_type_destructors(self):
+        # c5 slice 5: `drop fn Box(self: &mut Self)` on a generic struct: drop glue per
+        # instance (a local, a generic fn's moved param, a field of another instance); O0 + O2.
+        body = ("struct Marker {} struct Box<T> { item: T; n: i32; }\n"
+                "drop fn Box(self: &mut Self) { new Marker {}; }\n"
+                "struct Wrap<B> { a: i32; b: Box<B>; }\n"
+                "fn keep<T>(b: Box<T>): i32 { return b.n; }\n"
+                "fn main(): i32 { let a = Box<u8> { item: 1, n: 2 }; let b = Box<bool> { item: true, n: 3 };"
+                " let p = Wrap<u64> { a: 4, b: Box<u64> { item: 5, n: 6 } }; return a.n + keep(move b) + p.b.n + 31; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.resources(body, frees=[1, 2, 3], mode=mode,
+                               drops=["Box<bool>", "Wrap<u64>", "Box<u64>", "Box<u8>"])
+        prelude = "module tests::gdbad; struct Box<T> { item: T; }\n"
+        cases = {
+            "instance receiver": ("drop fn Box(self: &mut Box<u8>) {} fn main() {}", "a destructor requires", "E0102"),
+            "copy": ("drop fn Box(self: &mut Self) {} fn f<T: Copy>(x: T) {} fn main() { let b = Box<u8> { item: 1 }; f(move b); }",
+                     "Copy", "E0102"),
+        }
+        for label, (text, message, code) in cases.items():
+            with self.subTest(rule=label):
+                data = self.reject(prelude + text, code)
+                self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
+        # Review fix: a partial move out of an instance would skip the template's destructor (E0206).
+        moves = ("module tests::gdmove; struct Res { v: i32; } drop fn Res(self: &mut Res) {}\n"
+                 "struct Box<T> { item: T; n: i32; } drop fn Box(self: &mut Self) {}\n")
+        cases = {
+            "concrete instance": "fn main() { let b = Box<Res> { item: Res { v: 1 }, n: 2 }; let r = move b.item; }",
+            "parametric instance": "fn f<T>(b: Box<T>) { let r = move b.item; } fn main() {}",
+        }
+        for label, text in cases.items():
+            with self.subTest(rule="partial move " + label):
+                data = self.reject(moves + text, "E0206")
+                self.assertTrue(any("custom destructor" in d["message"] for d in data["diagnostics"]), data)
+        # A destructor body edit rebuilds the CGU whose drop glue calls its instance.
+        source = self.module_fixture({
+            "main.cx": "module app; import dep; fn main(): i32 { let b = dep::Box<i32> { v: 1 }; return b.v; }",
+            "dep.cx": "module dep; pub struct Box<T> { pub v: T; } struct M {} drop fn Box(self: &mut Self) { new M {}; }"})
+        dep = source.parent / "dep.cx"; executable = source.parent / "gtd.exe"; timing = source.parent / "t.json"
+        def build():
+            result = self.invoke("build", source, "-o", executable, "--timings", timing, "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(timing.read_text())["counters"]
+        build()
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 1)
+        dep.write_text(dep.read_text().replace("new M {};", "new M {}; new M {};"))
+        counters = build()
+        self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (2, 0))
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 1)
+
     def test_generic_type_bounds(self):
         # c5 slice 3 (D478): bounds on a generic struct's params: a method calls the bound's
         # method, a generic fn over `&Box<T>` dispatches through it, instances check their

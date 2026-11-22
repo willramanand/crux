@@ -730,8 +730,10 @@ std::pair<Structure*, Enumeration*> find_template(Program& program, Unit& unit,
 }
 // Nominal traits from concrete fields (instances made after the traits fixpoint finished).
 template <typename Fields> void settle_traits(TypeTraits& traits, const Fields& each_field) {
-    traits.copyable = true;
-    traits.cleanup = traits.results = false;
+    // c5 slice 5: an instance of a template with a destructor runs it (drop glue per instance).
+    traits.copyable = !traits.destructor;
+    traits.cleanup = traits.destructor;
+    traits.results = false;
     each_field([&](const Type& t) {
         traits.copyable = traits.copyable && t.copyable();
         traits.cleanup = traits.cleanup || (!traits.never_drops && t.needs_cleanup());
@@ -1094,6 +1096,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         instance.type.traits->parametric = parametric;
         instance.type.traits->never_drops =
             structure->module_name == "std.memory" && structure->name == "Uninit";
+        instance.type.traits->destructor = structure->destructor != nullptr;
         instance.instance_of = structure;
         instance.instance_args = std::move(args);
         (*program.structures)[name] = &instance;
@@ -6558,10 +6561,12 @@ class Phases {
     }
     static void adopt_owner_generics(Module& module, Function& f) {
         const auto dot = f.implementation ? f.name.rfind('.') : f.name.find('.');
-        if (dot == std::string::npos || !f.destructor_target.empty()) {
+        // c5 slice 5: `drop fn Box(self: &mut Self)` on a generic struct takes its params too.
+        if (dot == std::string::npos && f.destructor_target.empty()) {
             return;
         }
-        const auto owner = f.name.substr(0, dot);
+        const auto owner =
+            f.destructor_target.empty() ? f.name.substr(0, dot) : f.destructor_target;
         const std::vector<GenericParam>* owner_params = nullptr;
         for (const auto& s : module.structures) {
             if (s.name == owner && !s.generics.empty()) {
@@ -7057,10 +7062,31 @@ class Phases {
                                 f.span);
                         }
                         const auto& type = found->second->type;
+                        // c5 slice 5: a generic struct's destructor takes the parametric
+                        // `&mut Box<T>` (its own params, in order; `Self` spells it).
+                        const auto receiver_matches = [&](const Type& t) {
+                            if (t == type) {
+                                return true;
+                            }
+                            const auto& generics = found->second->generics;
+                            const auto s = program.structures->find(t.name);
+                            if (generics.empty() || s == program.structures->end() ||
+                                s->second->instance_of != found->second) {
+                                return false;
+                            }
+                            const auto& args = s->second->instance_args;
+                            for (size_t i = 0; i < args.size(); ++i) {
+                                if (args[i].form != Type::Parameter ||
+                                    args[i].name != generics[i].name) {
+                                    return false;
+                                }
+                            }
+                            return args.size() == generics.size();
+                        };
                         if (f.parameters.size() != 1 || f.parameters[0].name != "self" ||
                             f.parameters[0].mutable_binding ||
                             f.parameters[0].type.form != Type::MutableReference ||
-                            *f.parameters[0].type.element != type) {
+                            !receiver_matches(*f.parameters[0].type.element)) {
                             unit->source->fail("E0102",
                                                "a destructor requires exactly self: &mut " +
                                                    f.destructor_target,
@@ -7912,6 +7938,8 @@ class Phases {
             // R4c c5: instances made while signatures resolved (fields concrete).
             for (auto& instance : program.structure_instances) {
                 const auto before = *instance->type.traits;
+                // Instances made before the template's destructor was declared.
+                instance->type.traits->destructor = instance->instance_of->destructor != nullptr;
                 settle_traits(*instance->type.traits, [&](const auto& visit) {
                     for (const auto& f : instance->fields) {
                         visit(f.type);
