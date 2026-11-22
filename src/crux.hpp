@@ -974,6 +974,8 @@ struct Implementation {
     std::optional<Type> resolved_target; // set by the checker's signature pass
     bool poisoned = false;
     bool placeholder = false;
+    // A member failed before its name parsed: no "missing method / type" report (D227).
+    bool unnamed_failure = false;
 };
 // `[pub] type Name = Target;`: a transparent name for Target, resolved on first use in the
 // declaring unit and memoized; `active` detects cycles.

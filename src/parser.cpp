@@ -1885,6 +1885,8 @@ class Parser {
                             // parsed keeps it (body partial), else a poisoned placeholder
                             // keeps its name so the impl reports no missing method (D227).
                             recover_member(open, member_start);
+                            implementation.unnamed_failure =
+                                implementation.unnamed_failure || !named;
                             if (named) {
                                 method.body = std::make_unique<Stmt>();
                                 method.body->kind = Stmt::Block;

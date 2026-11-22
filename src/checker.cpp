@@ -5177,8 +5177,8 @@ class Phases {
     void check_implementations(Unit& unit) {
         auto& module = unit.module;
         auto& source = *unit.source;
-        // (interface module.name, target) -> declared (one impl each).
-        std::set<std::pair<std::string, std::string>> declared;
+        // (interface module.name, target) -> the type argument lists declared (one impl each).
+        std::map<std::pair<std::string, std::string>, std::vector<std::vector<Type>>> declared;
         for (size_t index = 0; index < module.implementations.size(); ++index) {
             auto& impl = module.implementations[index];
             each(source, impl, [&] {
@@ -5210,7 +5210,9 @@ class Phases {
                 }
                 // D571: `impl I<A, B> for T` binds each interface parameter to a resolved type.
                 std::map<std::string, Type> arguments;
-                std::string instance = home->name + '.' + interface->name;
+                const std::string instance = home->name + '.' + interface->name;
+                // Resolved types compare structurally, so `I<i32?>` and `I<u8?>` stay apart.
+                std::vector<Type> instance_arguments;
                 bool local_argument = false;
                 const size_t given =
                     impl.interface_type.args ? impl.interface_type.args->size() : 0;
@@ -5228,7 +5230,7 @@ class Phases {
                                     impl.interface_span);
                     }
                     auto resolved = resolve_type(program, unit, argument.type, impl.interface_span);
-                    instance += (i ? ',' : '<') + resolved.name.str();
+                    instance_arguments.push_back(resolved);
                     if (auto s = program.structures->find(resolved.name);
                         s != program.structures->end()) {
                         local_argument = local_argument || s->second->module_name == module.name;
@@ -5238,9 +5240,6 @@ class Phases {
                         local_argument = local_argument || e->second->module_name == module.name;
                     }
                     arguments.emplace(interface->generics[i].name, std::move(resolved));
-                }
-                if (given) {
-                    instance += '>';
                 }
                 if (home != &module && !interface->public_symbol) {
                     source.fail("E0111",
@@ -5315,12 +5314,14 @@ class Phases {
                                     target.name.substr(module.name.size() + 1) + "'",
                                 impl.target_span);
                 }
-                if (!declared.insert({instance, target.name}).second) {
+                auto& lists = declared[{instance, target.name.str()}];
+                if (std::ranges::find(lists, instance_arguments) != lists.end()) {
                     source.fail("E0418",
                                 "interface " + path + " is already implemented for " +
                                     display_type(target),
                                 impl.span);
                 }
+                lists.push_back(std::move(instance_arguments));
                 // Bound satisfaction (c3 slice 2) trusts the declaration; its body errors are
                 // reported here, not again at every generic call. Bounds never name a generic
                 // interface, so the key ignores its arguments.
@@ -5342,7 +5343,7 @@ class Phases {
                     }
                 }
                 for (const auto& r : interface->types) {
-                    if (!c.types.contains(r.name)) {
+                    if (!c.types.contains(r.name) && !impl.unnamed_failure) {
                         source.fail("E0412",
                                     "impl " + path + " for " + display_type(target) +
                                         " is missing associated type '" + r.name + "'",
@@ -5414,7 +5415,7 @@ class Phases {
                     }
                 }
                 for (const auto& r : interface->requirements) {
-                    if (!implemented.contains(r.name)) {
+                    if (!implemented.contains(r.name) && !impl.unnamed_failure) {
                         source.fail("E0412",
                                     "impl " + path + " for " + display_type(target) +
                                         " is missing method '" + r.name + "'",

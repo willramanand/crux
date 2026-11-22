@@ -4896,6 +4896,15 @@ fn main():i32{
             with self.subTest(rule=label):
                 data = self.reject(head + body + "\nfn main() {}\n", code, "unsupported" if code == "E0901" else "error")
                 self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
+        # c2 slice 4 review nit: composite type arguments are distinct instances (the old key
+        # used the bare name, so `Tag<i32?>` / `Tag<u8?>` reported E0101 duplicate).
+        tags = "module tests::iface;\ninterface Tag<T> { type Unit; }\nstruct S { v: u32; }\n"
+        self.accept(tags + "impl Tag<i32?> for S { type Unit = i32; } impl Tag<u8?> for S { type Unit = u8; }"
+                    " impl Tag<&i32> for S { type Unit = i32; } impl Tag<i32> for S { type Unit = i32; }"
+                    " impl Tag<i32[2]> for S { type Unit = i32; } impl Tag<i32[3]> for S { type Unit = i32; }"
+                    "\nfn main() {}\n")
+        self.reject(tags + "impl Tag<i32?> for S { type Unit = i32; } impl Tag<i32?> for S { type Unit = u8; }"
+                    "\nfn main() {}\n", "E0418")
         # Spec 11 operator coherence: a primitive impl may live in a type argument's module.
         source = self.module_fixture({
             "main.cx": "module app; import ops as o; struct V { x: i32; } impl o::Scale<V> for i32 { pub fn scale(self: &i32, v: V): i32 { return *self * v.x; } } "
@@ -7532,6 +7541,8 @@ fn main(): i32 {
                          "fn b(): Self { return Self { v: 1 }; } }\nfn main() { let s = S.b(); let n: i32 = s.a(); }",
             # Broken signature: a placeholder keeps the name (no 'missing method').
             "impl signature": head + "impl I for S { fn a(self: ): i32 { return 1; } fn b(): Self { return Self { v: 1 }; } }\nfn main() {}",
+            # Failed before its name parsed: no 'missing method' cascade for that member.
+            "impl unnamed": head + "impl I for S { fn (self: &S): i32 { return 1; } fn b(): Self { return Self { v: 1 }; } }\nfn main() {}",
             # Broken requirement: the interface is a quiet placeholder for its impl.
             "requirement": "module p; interface I { fn a(self: &Self,): ; fn b(): Self; }\nstruct S { v: i32; }\n"
                            "impl I for S { fn b(): Self { return Self { v: 1 }; } }\nfn main() {}",
