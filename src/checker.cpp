@@ -4751,8 +4751,10 @@ class Phases {
                         }
                     }
                     if (!r) {
-                        source.fail("E0102", "'" + method + "' is not a requirement of " + path,
-                                    f.span);
+                        std::string message = "'" + method;
+                        message += "' is not a requirement of ";
+                        message += path;
+                        source.fail("E0102", std::move(message), f.span);
                     }
                     bool same = r->parameters.size() == f.parameters.size() &&
                                 r->unsafe_function == f.unsafe_function &&
@@ -4771,16 +4773,20 @@ class Phases {
                     };
                     same = same && from(*r) == from(f);
                     if (!same) {
-                        source.fail("E0102",
-                                    "'" + method + "' does not match the signature " + path +
-                                        " requires (after Self = " + display_type(target) + ")",
-                                    f.span);
+                        std::string message = "'" + method;
+                        message += "' does not match the signature ";
+                        message += path;
+                        message += " requires (after Self = ";
+                        message += display_type(target);
+                        message += ')';
+                        source.fail("E0102", std::move(message), f.span);
                     }
                     if (exposed && !f.public_symbol) {
-                        source.fail("E0111",
-                                    "'" + method + "' implements public interface " + path +
-                                        " for a public type, so it must be 'pub'",
-                                    f.span);
+                        std::string message = "'" + method;
+                        message += "' implements public interface ";
+                        message += path;
+                        message += " for a public type, so it must be 'pub'";
+                        source.fail("E0111", std::move(message), f.span);
                     }
                 }
                 for (const auto& r : interface->requirements) {
