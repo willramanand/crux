@@ -42,6 +42,20 @@ const Unit::ImportedSymbol* imported_symbol(const Unit& unit, const std::string&
     }
     return nullptr;
 }
+// IS1 A6: `fn Vec3.Mul<f32>.mul` keeps `Vec3.mul` as its name (receiver + method, so `Self` /
+// method_type work) and declares / links as `Vec3.Mul<f32>.mul`.
+std::string qualified_member_name(const Function& f) {
+    const auto dot = f.name.rfind('.');
+    const auto& q = *f.conformance_qualifier;
+    std::string text = display_type(q);
+    if (q.args && !q.args->empty() && text.find('<') == std::string::npos) {
+        for (size_t i = 0; i < q.args->size(); ++i) {
+            text += (i ? ", " : "<") + display_type((*q.args)[i].type);
+        }
+        text += '>';
+    }
+    return f.name.substr(0, dot) + '.' + text + f.name.substr(dot);
+}
 bool imported_type(const Unit& unit, const std::string& name) {
     const auto* symbol = imported_symbol(unit, name);
     return symbol && (symbol->kind == Unit::ImportedSymbol::Structure ||
@@ -3816,7 +3830,9 @@ class Checker {
             }
             for (auto& f : target->module.functions) {
                 // An instance also takes its template's impl methods (local only, D479).
-                if ((f.implementation && !e->second->instance_of) || f.name != qualified_name) {
+                // A qualified member (IS1 A6) is reached through its qualified call only.
+                if ((f.implementation && !e->second->instance_of) || f.name != qualified_name ||
+                    f.conformance_qualifier) {
                     continue;
                 }
                 if (e->second->module_name != module.name && !e->second->public_symbol) {
@@ -3863,14 +3879,38 @@ class Checker {
             const auto* named =
                 structure->second->instance_of ? structure->second->instance_of : structure->second;
             auto qualified_name = named->name + '.' + name;
+            // IS1 A6 (D701): qualified members `fn T.I<A>.m` answer `v.m()` only when one
+            // is the sole candidate; two -> E0416 naming the qualified call.
+            std::vector<Function*> qualified;
             for (auto& f : target->module.functions) {
                 if (f.name != qualified_name) {
+                    continue;
+                }
+                if (f.conformance_qualifier) {
+                    qualified.push_back(&f);
                     continue;
                 }
                 if (&target->module != &module && !f.public_symbol) {
                     s.fail("E0111", "method '" + qualified_name + "' is private", span);
                 }
                 return usable(&f);
+            }
+            if (qualified.size() > 1) {
+                std::string options;
+                for (const auto* f : qualified) {
+                    options +=
+                        (options.empty() ? "call " : " or ") + qualified_member_name(*f) + "(..)";
+                }
+                s.fail("E0416",
+                       "method '" + name + "' of " + named->name +
+                           " is ambiguous between conformances; " + options,
+                       span);
+            }
+            if (qualified.size() == 1) {
+                if (&target->module != &module && !qualified[0]->public_symbol) {
+                    s.fail("E0111", "method '" + qualified_name + "' is private", span);
+                }
+                return usable(qualified[0]);
             }
             for (const auto& f : structure->second->fields) {
                 if (f.name == name) {
@@ -6920,16 +6960,18 @@ class Checker {
             }
             if (!recover(s, [&] {
                     // A real function takes a placeholder's name over (D227).
-                    if (const auto found = functions.find(f.name);
+                    // IS1 A6: a qualified member keys by name + qualifier.
+                    const auto key = f.conformance_qualifier ? qualified_member_name(f) : f.name;
+                    if (const auto found = functions.find(key);
                         found != functions.end() && !found->second->placeholder) {
-                        s.fail("E0101", "duplicate function '" + f.name + "'", f.span);
+                        s.fail("E0101", "duplicate function '" + key + "'", f.span);
                     }
                     // D670: `static_assert` names the assertion in both forms (spec section 13).
                     if (f.name == "static_assert") {
                         s.fail("E0101", "'static_assert' is reserved for static assertions",
                                f.span);
                     }
-                    functions[f.name] = &f;
+                    functions[key] = &f;
                 })) {
                 f.poisoned = true;
             }
@@ -7659,12 +7701,30 @@ class Phases {
                 if (f.implementation) {
                     continue;
                 }
+                if (f.conformance_qualifier &&
+                    f.receiver_path->name.str().find('.') == std::string::npos) {
+                    // IS1 A6 (D701): `fn Vec3.Mul<f32>.mul` on a local type declares under
+                    // name + qualifier; check_conformances links it to the conformance.
+                    enter(source, f, [&] {
+                        if (!written_interface(*unit, *f.conformance_qualifier)) {
+                            source.fail("E0003",
+                                        "'" + display_type(*f.conformance_qualifier) +
+                                            "' is not an interface; a member is 'fn Type.member' "
+                                            "or 'fn Type.Interface<A>.member'",
+                                        f.span);
+                        }
+                        declare(qualified_member_name(f), f.span, f.placeholder);
+                        adopt_owner_generics(unit->module, f);
+                        declare_generics(source, f);
+                    });
+                    continue;
+                }
                 if (f.receiver_path) {
                     enter(source, f, [&] {
                         if (f.conformance_qualifier) {
                             source.fail("E0901",
-                                        "qualified member `fn T.I<A>.m` is not checked yet "
-                                        "(IS1 A6)",
+                                        "a qualified member of a conformance statement "
+                                        "(`fn q::T.I<A>.m`) is not implemented",
                                         f.span);
                         }
                         // D707: legal only where a statement names the type (A3); with none,
@@ -7706,7 +7766,8 @@ class Phases {
                 });
             }
             for (auto& f : unit->module.functions) {
-                f.link_name = "crux_fn_" + unit->module.name + '$' + f.name;
+                f.link_name = "crux_fn_" + unit->module.name + '$' +
+                              (f.conformance_qualifier ? qualified_member_name(f) : f.name);
             }
             for (auto& c : unit->module.constants) {
                 c.link_name = "crux_const_" + unit->module.name + '$' + c.name;
@@ -8923,6 +8984,26 @@ class Phases {
                 methods[f.name.substr(0, dot)].emplace(f.name.substr(dot + 1), &f);
             }
         }
+        // IS1 A6: (owner, interface, resolved args, method) -> the qualified member.
+        std::map<std::tuple<std::string, const Interface*, std::string, std::string>, Function*>
+            qualified;
+        std::set<const Function*> qualified_used;
+        for (auto& f : module.functions) {
+            if (!f.conformance_qualifier || f.poisoned ||
+                f.receiver_path->name.str().find('.') != std::string::npos) {
+                continue;
+            }
+            enter(source, f, [&] {
+                auto resolved = resolve_interface(unit, *f.conformance_qualifier, f.span);
+                std::string arguments;
+                for (const auto& a : resolved.instance_arguments) {
+                    arguments += display_type(a) + ',';
+                }
+                const auto dot = f.name.rfind('.');
+                qualified[{f.name.substr(0, dot), resolved.interface, arguments,
+                           f.name.substr(dot + 1)}] = &f;
+            });
+        }
         std::vector<ListConformance> list;
         list.reserve(module.conformances.size());
         // Targets with a conformance whose interface failed to resolve: their `type T.Name`
@@ -9109,7 +9190,13 @@ class Phases {
                 const auto owned = methods.find(decl.target.name.str());
                 for (const auto& r : interface.requirements) {
                     Function* f = nullptr;
-                    if (owned != methods.end()) {
+                    // IS1 A6 (D701): the qualified `fn T.I<A>.m` first, then `fn T.m`.
+                    if (auto q = qualified.find(
+                            {decl.target.name.str(), &interface, entry.arguments, r.name});
+                        q != qualified.end()) {
+                        f = q->second;
+                        qualified_used.insert(f);
+                    } else if (owned != methods.end()) {
                         if (auto m = owned->second.find(r.name); m != owned->second.end()) {
                             f = m->second;
                         }
@@ -9129,6 +9216,10 @@ class Phases {
                         // Another conformance of T requiring the same name: one method can
                         // not meet both (spec 11, E0416).
                         for (const auto& other : list) {
+                            // A qualified member answers only its own conformance (E0413).
+                            if (f->conformance_qualifier) {
+                                break;
+                            }
                             if (&other == &entry || other.decl->target.name != decl.target.name ||
                                 !other.interface.interface) {
                                 continue;
@@ -9162,6 +9253,17 @@ class Phases {
                         {f, &module};
                 }
             });
+        }
+        for (const auto& [key, f] : qualified) {
+            if (!qualified_used.contains(f) && !failed_targets.contains(std::get<0>(key))) {
+                enter(source, *f, [&] {
+                    source.fail("E0413",
+                                "'" + qualified_member_name(*f) +
+                                    "' is not a requirement of a conformance of " +
+                                    std::get<0>(key) + " (qualifier names no listed conformance)",
+                                f->span);
+                });
+            }
         }
     }
     // Every nominal still being measured holds the failed one by value, so the whole chain

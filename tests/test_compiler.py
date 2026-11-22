@@ -4761,8 +4761,8 @@ fn main():i32{
     def test_interface_is1_forms_parse(self):
         # IS1 A1: every new conformance form parses. A2 checks lists + `type T.Name` (here:
         # missing methods E0412, no such associated type E0413, unknown interface E0102); the
-        # A3 checks statements (u32 impl Score: missing method E0412); the gate refuses qualified
-        # receivers / `unsafe Share` with E0901, each at its own span (A6 / atomics).
+        # A3 checks statements (u32 impl Score: missing method E0412); `unsafe Share` stays
+        # E0901 (atomics); A6 checks qualified receivers (unknown interface -> E0003).
         spans = self._is1_spans(
             "module tests::is1;\n"
             "interface Score { fn score(self: &Self): i32; }\n"
@@ -4777,7 +4777,7 @@ fn main():i32{
         self.assertEqual(sorted(spans, key=lambda s: (s[1], s[2])),
                          [("E0412", 3, 30), ("E0901", 3, 37), ("E0412", 4, 17),
                           ("E0412", 5, 10), ("E0413", 6, 1), ("E0102", 7, 1),
-                          ("E0901", 8, 1), ("E0003", 9, 1)])
+                          ("E0003", 8, 1), ("E0003", 9, 1)])  # A6: Mul unknown -> E0003
         # A method's own generics stay generics (`<C>` is followed by `(`, not `.`).
         self.accept("module tests::is1; struct Pair { a: i32; }\n"
                     "fn Pair.m<C>(self: &Pair, x: C): i32 { return self.a; }\n"
@@ -5043,6 +5043,36 @@ fn main():i32{
             with self.subTest(target=target):
                 self.reject("module tests::is1;\nstruct Pad { a: u8; }\n" + target +
                             " impl Plain;\nfn main() {}\n", "E0832")
+
+    IS1_QUALIFIED_HEAD = (
+        "module tests::is1;\n"
+        "interface Mul<R> { type Output; fn mul(self: Self, rhs: R): Self.Output; }\n"
+        "struct Vec3 impl Mul<f32>, Mul<Vec3> { x: f32; }\n"
+        "type Vec3.Mul<f32>.Output = Vec3;\ntype Vec3.Mul<Vec3>.Output = f32;\n"
+        "fn Vec3.Mul<f32>.mul(self: Vec3, rhs: f32): Vec3 { return Vec3 { x: self.x * rhs }; }\n"
+        "fn Vec3.Mul<Vec3>.mul(self: Vec3, rhs: Vec3): f32 { return self.x * rhs.x; }\n")
+
+    def test_interface_is1_qualified_members(self):
+        # IS1 A6 slice 1 (D701): two conformances of one interface each met by a qualified
+        # member (declared as name + qualifier, linked apart); a sole qualified candidate
+        # answers `v.m()` (native O0 + O2); two -> E0416 naming the qualified call.
+        head = self.IS1_QUALIFIED_HEAD
+        self.accept(head + "fn main() {}\n")
+        single = ("module tests::is1;\ninterface Score { fn score(self: &Self): i32; }\n"
+                  "struct Sq impl Score { v: i32; }\n"
+                  "fn Sq.Score.score(self: &Sq): i32 { return self.v + 4; }\n"
+                  "fn main(): i32 { let s = Sq { v: 3 }; return s.score(); }\n")
+        self.native(single, exit_code=7)
+        self.native(single, exit_code=7, mode="release")
+        data = self.reject(head + "fn main() { let v = Vec3 { x: 1.0 }; let w = v.mul(2.0); }\n", "E0416")
+        self.assertIn("call Vec3.Mul<f32>.mul(..)", data["diagnostics"][0]["message"])
+        # Bad qualifier (is1-a1 nit): not an interface -> E0003; an interface T does not
+        # conform to (or with other args) -> E0413.
+        self.reject(head + "fn Vec3.Nope.mul(self: Vec3, rhs: f32): Vec3 { return self; }\nfn main() {}\n", "E0003")
+        self.reject(head + "fn Vec3.Mul<u8>.mul(self: Vec3, rhs: u8): Vec3 { return self; }\nfn main() {}\n", "E0413")
+        # A qualified member with the wrong signature for its conformance -> E0413.
+        self.reject(head.replace("rhs: f32): Vec3 { return Vec3 { x: self.x * rhs }; }",
+                                 "rhs: i32): Vec3 { return self; }"), "E0413")
 
     def test_interface_is1_later_words_keep_e0901(self):
         # is1-a1 review SHOULD: the statement branch needs `T [args] impl`, so a `later`
