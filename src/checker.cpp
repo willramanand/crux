@@ -6902,19 +6902,30 @@ class Phases {
             }
             e.type_args = std::make_shared<const TypeArguments>(std::move(args));
         }
-        const bool bare = e.text == "Self" && e.kind == Expr::Initializer;
-        const bool path =
-            e.text.starts_with("Self.") && (e.kind == Expr::Call || e.kind == Expr::Name ||
-                                            e.kind == Expr::Initializer || e.kind == Expr::Variant);
+        // c5 slice 7: in an impl method the parser already wrote the target for `Self`
+        // (`self_spelled`), so `Holder { .. }` / `Holder.make()` there means the instance too.
+        const std::string_view head = e.self_spelled ? std::string_view(owner) : "Self";
+        const bool bare = e.text == head && e.kind == Expr::Initializer;
+        const bool path = e.text.size() > head.size() && e.text.starts_with(head) &&
+                          e.text[head.size()] == '.' &&
+                          (e.kind == Expr::Call || e.kind == Expr::Name ||
+                           e.kind == Expr::Initializer || e.kind == Expr::Variant);
         if ((bare || path) && !e.type_args) {
-            e.text = owner + e.text.substr(4);
+            e.text = owner + e.text.substr(head.size());
             e.type_args = with.args;
             e.type_args_on_type = path;
+        }
+        if (e.count) {
+            // Declare time: the parser's tree is not shared yet (instance clones come later).
+            replace_self_in_expr(const_cast<Expr&>(*e.count), owner, with);
         }
         for (auto& a : e.args) {
             replace_self_in_expr(*a, owner, with);
         }
         for (auto& arm : e.arms) {
+            for (auto& t : arm->types) {
+                replace_self(t, with);
+            }
             for (auto& v : arm->values) {
                 if (v.low) {
                     replace_self_in_expr(*v.low, owner, with);

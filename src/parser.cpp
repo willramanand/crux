@@ -1412,6 +1412,7 @@ class Parser {
                 if (self_target && t.text == "Self" && !at("::")) {
                     // R4c c2 slice 2: `Self { .. }` / `Self.f()` in an impl method body.
                     left->text = self_target->name;
+                    left->self_spelled = true;
                     left->module_segments = static_cast<decltype(left->module_segments)>(
                         std::count(left->text.begin(), left->text.end(), '.'));
                 }

@@ -798,6 +798,9 @@ struct Expr {
     // The args were written before a later `.member` (`Pair<u8>.make()`): they belong to the
     // type, not to a generic method (`Holder.pick<i32>()`, D468).
     bool type_args_on_type = false;
+    // The parser wrote the impl target for `Self` here (impl method body): a generic target
+    // becomes its parametric instance in adopt_owner_generics (c5 slice 7).
+    bool self_spelled = false;
     std::shared_ptr<const InstanceCall> instance_call; // R4c c4: set on a generic fn's call
     std::string link_name;
     std::optional<size_t> borrow_source;

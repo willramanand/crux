@@ -5798,6 +5798,23 @@ fn main():i32{
                 data = self.reject("module tests::gselfbad;\n" + body, code)
                 self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
 
+    def test_generic_self_in_impl_bodies(self):
+        # c5 slice 7: `Self` in an impl method body on a generic type is the parametric
+        # instance like in an inherent method (old: the parser's bare target -> E0102
+        # "cannot infer type parameter 'T' of 'Holder.count'"); O0 + O2.
+        text = ("module tests::gimplself;\n"
+                "interface Get { fn get(self: &Self): i32; }\n"
+                "struct Holder<T: Copy> { item: T; n: i32; }\n"
+                "impl Get for Holder { fn get(self: &Self): i32 {"
+                " let y = Self.count(); let w: Self = Self { item: self.item, n: 4 };"
+                " let z = Self.make(self.item, 2); return y + w.n + z.n; } }\n"
+                "fn Holder.count(): i32 { return 7; }\n"
+                "fn Holder.make(item: T, n: i32): Self { return Self { item: item, n: n }; }\n"
+                "fn main(): i32 { let h = Holder<u8> { item: 1, n: 3 }; return h.get(); }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(text, exit_code=13, mode=mode)
+
     def test_generic_instance_depth_limit(self):
         # c5 slice 6 (D481): self-growing instantiation through struct args (a generic fn
         # calling itself with `Holder<T>`, a destructor making `Holder<Tag<T>>`) stops at the
