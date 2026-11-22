@@ -582,3 +582,14 @@ E0111, private methods via D569).
 - CRUX_INTERNAL_RECHECK_INSTANCES=1 on is1|interface|generic tests: 75 pass.
 - Not done: `type Holder<T>.I<A>.Name` (user question above, untouched); third-module
   statement member from a caller without the interface (debt).
+### C4 slice 2 (branch `is1-c4b-docs`, docs)
+- Manual ch04: new "Interfaces" section (lists, `fn T.m`, `type T.Name = X;`, statements +
+  coherence E0414 / E0415 / E0418, qualified `type Vec3.Mul<i32>.Output` / `fn Vec3.Mul<i32>.mul`
+  (E0416), generic `struct Holder<T: Score> impl Score`, pub E0417, `unsafe` markers, E0701 legacy
+  block); three `crux run` doctests (exit 12 / 20 / 10); stale "Not yet: interfaces" line gone.
+  Examples use `i32` for `Mul<..>` (no float exit codes); `Mul<f32>` stays the spec's example.
+- ch13: E0416 prose names the qualified-member fix (`fn Square.Land.area`, checked by hand: runs).
+- IMPLEMENTATION.md: methods line + syntax amendment 11 describe the shipped IS1 forms; the
+  legacy block only as removed E0701.
+- `cruxc capabilities`: D-C114 (editor-r3d.md Calls); test fails on old.
+- Checks: manual-doctest 130 pass / 0 fail, manual-doctest-selftest OK, doc links 0 dead.

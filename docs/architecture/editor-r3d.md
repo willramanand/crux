@@ -284,8 +284,35 @@ D-C113 (is1-c4-grammar, c-fmt-newline nit): `WorkspaceIndex::degraded` keeps lis
      rename touching it must refuse (not over-cautious). A package entry file outside the
      root's module list is never indexed nor degraded (rename never edits it), as before.
      Alternative: load each file alone to find the failing import. User review.
+D-C114 (is1-c4b-docs, debt r4c-c2e; spec silent): `cruxc capabilities` lists `interfaces`,
+     `conformance_lists`, `conformance_statements`, `associated_types`,
+     `qualified_conformance_members`, `interface_bounds` under "features"; "unsupported" keeps
+     only `dynamic_interfaces` (`&Interface`, R4d) with an `unsupported_details` line naming E0701
+     for the legacy block. Alternative: one `interfaces` feature, no sub-keys. User review.
+D-C115 (is1-c4b-docs, c-debt-batch6; compiler = reference): TextMate: a `//` comment inside a
+     single-line `$"` hole carries the hole (and its literal) to the next line, up to the first
+     `}` the continuation reaches (nested `{ }` via `$self`); an unclosed hole without a comment
+     still ends at the line end (typing safety). Alternative: end at the line end always and
+     accept the mis-scope. User review.
 
 ## Notes (filled per step)
+### c-debt-batch6 (IS1 C4 slice 2 branch `is1-c4b-docs`)
+- First commit: is1-c4 SAFETY nit -> test_lsp safety hint occurrences 6 (one-line
+  `/* SAFETY: x */ unsafe {` counts) + 7 (comment after code = none). Row c-lsp-interp
+  (nested `$"` rescans) not taken: the scans live in src/parser.cpp (lane A).
+- capabilities (D-C114): test_capabilities_list_interfaces_as_supported fails on old.
+- VS Code (D-C115): report_0590 = test_interpolated_hole_comments; hole-only `//` rule,
+  check-grammar.mjs carries the string balance while a hole stays open; scope case in
+  interpolation.cx fails on the old grammar (run from a neutral cwd: inside editors/vscode
+  vscode-tmgrammar-test also loads package.json's grammar). check-editor-grammars --vscode
+  0 problems (was 2).
+- LSP: E0412 stub on statements (owner = statement target_span text, stub after the
+  statement); lsp-incremental shape "statement qualified" (`fn u64.Tick.tick`).
+- Debt: stale duplicate fmt-cx S1 slice 2 row closed (fixed s1-fmt-3); new row: capabilities
+  "generics" still unsupported. clang-tidy 0 findings on main.cpp, features_actions.cpp.
+- Left (batch 7): c-lsp-interp nested scans (parser.cpp, lane A or HX), requirement references
+  to bound-call sites (IS1 C3), completion probe / slot detection (IS1 C3), Plain bound heuristic
+  (vscode), static_assert / offset_of / Plain / Uninit editor coverage rows, capabilities generics.
 ### c-fmt-newline (batch5 nits + audit #11 CRLF / `newline` + R1c grammar check)
 - Nits: E0003 rename probe asserts ranges -> showed partial edit (helper only) -> rename refuses
   files the index lost to a failed load (D-C111). SAFETY scan = text before the block's line; truncated -> no claim.
