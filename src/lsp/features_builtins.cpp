@@ -278,30 +278,27 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
     }
     // c-unsafe-ed (H2.5, D687): the builtin `StringView.from_utf8_unchecked` (any alias of
     // StringView before the `.`; a user method of that name resolves first, never here). The
-    // receiver must name StringView: an import alias of `std.string.StringView`, or the path
-    // `<m>::StringView` where `m` is `std::string` or an alias of the std.string module.
+    // receiver mirrors the checker's retype_primitive (c-debt-batch1): one bare word that is
+    // an import alias of `std.string.StringView` (the root unit's builtin_types), or the bare
+    // `StringView` inside the shipped std. A `::` path receiver (`std::string::StringView`)
+    // is E0110 in the checker, so it gets no contract hover.
     const auto names_string_view = [&](const Token* receiver) {
-        if (receiver->kind != Token::Word) {
+        if (receiver->kind != Token::Word ||
+            (receiver != &tokens.front() && (receiver - 1)->text == "::")) {
             return false;
         }
-        const bool qualified = receiver != &tokens.front() && (receiver - 1)->text == "::" &&
-                               receiver - 1 != &tokens.front();
-        if (!qualified) {
-            const auto bound = analysis.import_aliases.find(receiver->text);
-            return bound != analysis.import_aliases.end() &&
-                   bound->second == "std.string.StringView";
+        const Unit* root = analysis.program && !analysis.program->units.empty()
+                               ? analysis.program->units.front().get()
+                               : nullptr;
+        if (root) {
+            if (const auto found = root->builtin_types.find(receiver->text);
+                found != root->builtin_types.end()) {
+                return found->second == Type::string_view_name;
+            }
+            return root->shipped_std && receiver->text == "StringView";
         }
-        if (receiver->text != "StringView") {
-            return false;
-        }
-        const auto* module = receiver - 2;
-        const bool module_bare = module == &tokens.front() || (module - 1)->text != "::";
-        if (module_bare) {
-            const auto bound = analysis.import_aliases.find(module->text);
-            return bound != analysis.import_aliases.end() && bound->second == "std.string";
-        }
-        return module->text == "string" && module - 1 != &tokens.front() &&
-               (module - 2)->text == "std";
+        const auto bound = analysis.import_aliases.find(receiver->text);
+        return bound != analysis.import_aliases.end() && bound->second == Type::string_view_name;
     };
     if (const auto* dot = previous(at); at->text == "from_utf8_unchecked" && dot &&
                                         dot->text == "." && dot != &tokens.front() &&
@@ -338,8 +335,13 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
                     text.compare(first, 2, "//") != 0) {
                     break;
                 }
-                // D-C103: doc comments (`///`, `//!`) never count as the SAFETY comment.
-                if (first + 2 < end && (text[first + 2] == '/' || text[first + 2] == '!')) {
+                // D-C103: doc comments (`///`, `//!`) never count as the SAFETY comment; `////`
+                // is a plain comment (docs.cpp rule), so it still can be one.
+                const bool doc_line =
+                    first + 2 < end &&
+                    (text[first + 2] == '!' ||
+                     (text[first + 2] == '/' && (first + 3 >= end || text[first + 3] != '/')));
+                if (doc_line) {
                     break;
                 }
                 safety = text.substr(first, end - first).find("SAFETY:") != std::string::npos;

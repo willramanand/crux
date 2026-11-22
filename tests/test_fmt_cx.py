@@ -343,6 +343,13 @@ LAYOUT_SNIPPETS = {
     "reject-raw-float": b"module m;\nfn f() { let a = &raw 1.5; }\n",
     "reject-raw-keyword": b"module m;\nfn f() { let a = &raw if; }\n",
     "reject-bound-dot": b"module m;\nfn f<S: Seq>(s: &S): Seq.Item { }\n",
+    # c-debt-batch1 (is1-c12 nit): statements start at `Word {:: Word} [<..>] impl` only (C++
+    # conformance_statement_start); other decl-start words keep the declaration path.
+    "reject-c-struct": b"module m;\nc struct S { x: i32; }\n",
+    "reject-c-fn": b"module m;\nc fn f();\n",
+    "reject-union": b"module m;\nunion U { x: i32; }\n",
+    "reject-pointer-statement": b"module m;\nu8* impl Hash;\n",
+    "statement-heads": b"module m;\nu32 impl Hash;\nc impl Hash;\nVec<Holder<i32>> impl I;\nm::T impl J;\n",
     "reject-param-dot-after-body": b"module m;\nfn f<T>() { }\nstruct S { a: T.Item; }\n",
     "reject-alias-param-dot": b"module m;\ntype A<T> = T.Item;\n",
     # c-fmt-generics2: a requirement's `<T>` ends with its signature (C++ clears it too).

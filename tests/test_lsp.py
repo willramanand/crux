@@ -4984,6 +4984,20 @@ class LspTests(unittest.TestCase):
                       (self.hover_at(client,second,other,'unsafe {',inside=0) or {}).get('contents',{}).get('value',''))
         self.assertNotIn('Contract:',
                          (self.hover_at(client,second,other,'from_utf8_unchecked') or {}).get('contents',{}).get('value',''))
+        # c-debt-batch1 (is1-c12 nits): `////` is a plain comment, so it can be the SAFETY
+        # comment; a `::` path receiver is E0110 in the checker, so it gets no contract hover.
+        third=('module main;\n\nfn main(): i32 {\n    var bytes: u8[2] = [72, 105];\n'
+               '    let view = bytes.slice(0, 2);\n'
+               '    //// SAFETY: plain comment.\n    unsafe {\n'
+               '        let n = std::string::StringView.from_utf8_unchecked(view);\n'
+               '    }\n    return 0;\n}\n')
+        path3=self.write('third.cx',third)
+        client.open(path3,third)
+        client.diagnostics(path3)
+        self.assertIn('Its `// SAFETY:` comment says why they hold.',
+                      (self.hover_at(client,path3,third,'unsafe {',inside=0) or {}).get('contents',{}).get('value',''))
+        self.assertNotIn('Contract:',
+                         (self.hover_at(client,path3,third,'from_utf8_unchecked') or {}).get('contents',{}).get('value',''))
         self.assertEqual(client.stop(),0)
 
     def test_unsafe_block_snippet_completion(self):

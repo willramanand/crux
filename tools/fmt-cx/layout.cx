@@ -226,7 +226,10 @@ fn need(src: Slice<u8>, p: &mut Layout, word: Slice<u8>): usize {
 
 // C++ `reserved_word` (src/parser.cpp): words that never name anything, space-separated.
 fn reserved(src: Slice<u8>, p: &mut Layout): bool {
-    let t = p.tok;
+    return reserved_token(src, p.tok);
+}
+
+fn reserved_token(src: Slice<u8>, t: lex::Token): bool {
     if (lex::code(t.kind) != 0) {
         return false;
     }
@@ -290,6 +293,77 @@ fn is(src: Slice<u8>, t: lex::Token, word: Slice<u8>): bool {
 // The token after the current one (C++ `ts[pos + 1]`).
 fn following(src: Slice<u8>, p: &mut Layout): lex::Token {
     return lex::next(src, p.tok.end);
+}
+
+// Token `t` spells `word` exactly (any kind but end).
+fn spells(src: Slice<u8>, t: lex::Token, word: Slice<u8>): bool {
+    if (t.end - t.start != word.len() || lex::code(t.kind) == 4) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < word.len()) {
+        if (src[t.start + i] != word[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+// A word that is not reserved (C++ `word` lambda in conformance_statement_start).
+fn plain_word(src: Slice<u8>, t: lex::Token): bool {
+    return lex::code(t.kind) == 0 && reserved_token(src, t) == false;
+}
+
+// C++ `conformance_statement_start` (c-debt-batch1, is1-c12 nit): true at
+// `Word {:: Word} [<..>] impl`, so `c fn`, `c struct`, `union U`, `T* impl` keep the
+// declaration path like C++. Linear token scan, no recursion.
+fn statement_start(src: Slice<u8>, p: &mut Layout): bool {
+    var t = p.tok;
+    if (plain_word(src, t) == false) {
+        return false;
+    }
+    t = lex::next(src, t.end);
+    while (spells(src, t, "::".bytes())) {
+        let n = lex::next(src, t.end);
+        if (plain_word(src, n) == false) {
+            break;
+        }
+        t = lex::next(src, n.end);
+    }
+    if (spells(src, t, "<".bytes())) {
+        var depth: usize = 0;
+        while (true) {
+            let k = lex::code(t.kind);
+            if (k == 4 || k == 7 || spells(src, t, "(".bytes()) || spells(src, t, ")".bytes()) ||
+                spells(src, t, "{".bytes()) || spells(src, t, "}".bytes()) ||
+                spells(src, t, ";".bytes()) || spells(src, t, "=".bytes())) {
+                return false;
+            }
+            if (spells(src, t, "<".bytes())) {
+                depth += 1;
+            } else if (k == 3 && src[t.start] == b'>') {
+                var closes: usize = 0;
+                var i = t.start;
+                while (i < t.end && src[i] == b'>') {
+                    closes += 1;
+                    i += 1;
+                }
+                if (i == t.end) {
+                    if (closes > depth) {
+                        return false;
+                    }
+                    depth -= closes;
+                    if (depth == 0) {
+                        t = lex::next(src, t.end);
+                        break;
+                    }
+                }
+            }
+            t = lex::next(src, t.end);
+        }
+    }
+    return spells(src, t, "impl".bytes());
 }
 
 // C++ `split_first`: consumes the first byte of a multi-byte token (`>>`, `>=`, `*=`) with
@@ -824,7 +898,7 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
         need(src, p, ";".bytes());
         return;
     }
-    if (inlined == false && lex::code(p.tok.kind) == 0 && reserved(src, p) == false) {
+    if (inlined == false && statement_start(src, p)) {
         // IS1 C2 (C++ `conformance_stmt`): `u32 impl Hash;`, `q::Sq impl Shape, Debug;`.
         parse_type(src, p);
         need(src, p, "impl".bytes());
