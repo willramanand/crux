@@ -431,9 +431,11 @@ Design doc: `docs/architecture/r2-text.md` (steps 1-7, lane split, D534-D543).
       annotated module static_assert fmt (C++ + fmt-cx), H2.3b memory op hovers (done `c-static-assert-ed4`, D-C98)
 - [x] Lane C raw memory editors slice 1: ed4 nits (std.memory-resolved byte-op hover, active annotated
       static_assert test, requirement go-to-def pinned), `T: Plain` hover, Uninit method hovers (done `c-raw-mem-ed`)
-- [ ] Lane C raw memory editors slice 2: Uninit type hover in expr form, completion after `memory::`, tree-sitter
-      corpus (`.new`, Uninit, unsafe assume_init), VS Code scopes, fmt-cx / C++ fixtures, block static_assert
-      inner hover (editor-r3d.md `### c-raw-mem-ed` Left)
+- [x] Lane C raw memory editors slice 2: Uninit type hover in expr form, completion after `memory::`, tree-sitter
+      corpus (`.new`, Uninit, unsafe assume_init), VS Code scopes, fmt-cx / C++ fixtures + slice 1 nits
+      (done `c-raw-mem-ed2`, editor-r3d.md `### c-raw-mem-ed2`)
+- [ ] Lane C raw memory editors slice 3: checker "why not Plain" detail on `T: Plain` / E0832 hover (D672-D674),
+      block static_assert inner hover (editor-r3d.md `### c-raw-mem-ed2` Left)
 - [ ] F0 text syntax (`docs/architecture/string-format.md` F0): `$"..."` / raw `"""` / `$"""` lexing (`$$` deferred, D626) +
       AST, const `+` + const interpolation folding (D601, D607), runtime holes = error until R5 (D600),
       formatter + grammars + LSP inside holes. Check: string-format.md verification (lexer tables, fold IR)

@@ -426,6 +426,24 @@ Verification: test_lsp `test_hints_last_good_per_declaration` (break fn A's body
   index_member), go-to-def via `impl I` on generic types, more "At this call" receivers; annotated
   static_assert formatting (C++ + fmt-cx).
 
+### c-raw-mem-ed2 (slice 2: nits, Uninit expr hover, memory:: completion, editor fixtures)
+- Nits: byte-op hover accepts the full `std::memory::op` path (std::memory imported under any
+  alias); `Plain` builtin hover needs a real bound slot (`plain_bound_slot`: bound list back to
+  `T:` whose enclosing bracket is `<`). Test `test_full_memory_path_and_plain_bound_slot`.
+- Uninit in expression form: checker `index_generic_type_path` links the module + type segments
+  of `m::Pair<u8>.make()` (path_spans stops at `<`, index_qualifiers never matched) ->
+  `memory::Uninit<u32>` hovers / goes to std/memory.cx. Test `test_uninit_type_hover_in_expression`.
+- Completion: `memory::` adds the compiler-provided ops (layout queries, byte ops, raw copies,
+  provenance) with signature detail (`memory_operations`). Test `test_memory_module_completion`.
+- Editors: tree-sitter corpus `memory_ops.txt` (grammar already parses `.new` / Uninit / bitcast:
+  no grammar change, no Zed re-pin). VS Code: byte ops after `memory::` = support.function.builtin;
+  `Plain` before `>` / `+` / `, U` = support.type.builtin (heuristic: next type param uppercase);
+  scope test `memory_ops.cx`. Formatter fixture `tests/formatter/memory_ops.*` + fmt-cx render
+  snippet `memory-plain-uninit` (byte-equal; std/memory.cx already in the render corpus). fmt-cx
+  code unchanged.
+- Left (slice 3): checker "why not Plain" detail (padding at offset N / char / pointer field,
+  D672-D674) on `T: Plain` / E0832 hover; block static_assert inner hover.
+
 ### c-raw-mem-ed (slice 1: ed4 nits, Plain bound hover, Uninit hovers pinned)
 - Nits: `Analysis::import_aliases` (bound name -> import path); byte-op hover needs the qualifier
   to name `std.memory` (unresolved `memory::` no std doc, `import std::memory as mem` gets it;
