@@ -5904,6 +5904,16 @@ fn main():i32{
                 data = self.reject(prelude + body, code, "unsupported" if code == "E0901" else "error")
                 self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
 
+    def test_generic_const_param_length_arithmetic(self):
+        # c5 slice 7 review: arithmetic over a template's own const param (`u8[N - 2]`) is
+        # folded per instance, not on the template's placeholder (was a false E0501).
+        text = ("module tests::gcarith; import std::memory;\n"
+                "struct T2<const N: usize> { a: u8[N - 2]; b: u8[N * 2 + 1]; }\n"
+                "fn main(): i32 { return memory::size_of<T2<5>>() as i32; }\n")
+        self.native(text, exit_code=14)
+        data = self.reject(text.replace("T2<5>", "T2<1>"), "E0501")
+        self.assertTrue(any("negative result" in d["message"] for d in data["diagnostics"]), data)
+
     def test_generic_literal_field_inference(self):
         # c5 slice 7 (D485): a bare generic literal / variant payload with no expected instance
         # infers the template's args from its field values (typed values first, then `2` ->

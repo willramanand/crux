@@ -403,6 +403,9 @@ const GenericParam* const_parameter(const Program& program, std::string_view nam
 // Folds an array length: integer literals, integer const items, layout queries (D671) and
 // + - * / with parentheses. Every operand and intermediate stays in [0, 2^64); recursion is
 // bounded by the parser's expression depth limit.
+// Set when a fold reached a template's own const parameter (placeholder 1): arithmetic over it
+// is checked per instance, not on the template (`u8[N - 2]` is valid for N >= 2).
+thread_local bool fold_placeholder = false;
 Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalNames* locals) {
     auto& source = *unit.source;
     auto invalid = [&](const std::string& what) {
@@ -456,6 +459,7 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
             // D484: an instance's const argument; the template's own field check (a parametric
             // leaf) folds a placeholder 1 so `T[N]` checks its element type once.
             if (!const_argument(p->type)) {
+                fold_placeholder = true;
                 return 1;
             }
             const Wide value = const_argument_value(p->type);
@@ -510,7 +514,11 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
     }
     case Expr::Unary:
         if (e.text == "-") {
-            if (fold_length_value(program, unit, *e.args[0], locals) != 0) {
+            const bool outer = std::exchange(fold_placeholder, false);
+            const Wide value = fold_length_value(program, unit, *e.args[0], locals);
+            const bool parametric = fold_placeholder;
+            fold_placeholder = outer || parametric;
+            if (value != 0 && !parametric) {
                 invalid("negative result");
             }
             return 0;
@@ -521,8 +529,14 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
         if (op != "+" && op != "-" && op != "*" && op != "/") {
             break;
         }
+        const bool outer = std::exchange(fold_placeholder, false);
         const Wide a = fold_length_value(program, unit, *e.args[0], locals);
         const Wide b = fold_length_value(program, unit, *e.args[1], locals);
+        const bool parametric = fold_placeholder;
+        fold_placeholder = outer || parametric;
+        if (parametric) {
+            return 1; // template placeholder: the instance folds the real length
+        }
         if (op == "+") {
             if (a + b > limit) {
                 invalid("overflow");
@@ -4845,10 +4859,6 @@ class Checker {
     // Set while generic_call infers from an argument's hint: a nested generic call's own
     // parameters then hint nothing (see hint()).
     bool infer_hint = false;
-    // D485: a variant literal whose payload inferred its enum instance (Initializer case) and
-    // which of its args that inference already checked.
-    const Expr* inferred_variant = nullptr;
-    std::vector<bool> inferred_checked;
     // Unsized `T[]` places exist only as the base of an index, length, slice or borrow.
     bool allow_unsized = false;
     void array_base(E& e) {
@@ -5431,10 +5441,7 @@ class Checker {
             }
             std::vector<bool> checked;
             std::optional<Type> instance = expected;
-            if (inferred_variant == e.get()) {
-                checked = std::move(inferred_checked);
-                inferred_variant = nullptr;
-            } else if (auto inferred = infer_literal(e, expected, checked)) {
+            if (auto inferred = infer_literal(e, expected, checked)) {
                 instance = std::move(inferred); // D485: `Opt.some { v: 3 as u8 }`
             }
             auto variant = variant_named(e->text, e->span, instance, e.get());
@@ -5650,14 +5657,6 @@ class Checker {
         case Expr::Initializer: {
             std::vector<bool> checked;
             auto inferred = infer_literal(e, expected, checked);
-            if (inferred && inferred->traits && inferred->traits->enumeration) {
-                // D485: the payload inferred the enum instance; its checked args carry over.
-                e->kind = Expr::Variant;
-                inferred_variant = e.get();
-                inferred_checked = std::move(checked);
-                expression(e, *inferred);
-                return;
-            }
             if (!inferred && variant_named(e->text, e->span, expected, e.get())) {
                 e->kind = Expr::Variant;
                 expression(e, expected);
