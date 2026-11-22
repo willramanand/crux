@@ -5,6 +5,8 @@ the same code + span (corpus files C++ rejects + the SNIPPETS below).
 
 Usage: test_fmt_cx.py [--layout] <cruxc> <crux-lex-probe> <workdir> [file.cx ...]
 (`--layout`: slice 3 layout parser roles vs `crux-lex-probe --roles`, see LAYOUT_PROGRAM.)
+       test_fmt_cx.py --render <cruxc> <crux> <workdir> [file.cx ...]
+(`--render`: slice 5 `writer::format` output bytes vs `crux fmt`, see RENDER_PROGRAM.)
 
 Today Crux has no file / stdin I/O (R6a), so each file is embedded: the harness writes one
 program per input holding the source bytes and the C++ triples (from crux-lex-probe) as array
@@ -24,6 +26,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LEXER = ROOT / "tools" / "fmt-cx" / "lex.cx"
 LAYOUT = ROOT / "tools" / "fmt-cx" / "layout.cx"
+WRITER = ROOT / "tools" / "fmt-cx" / "writer.cx"
 SKIP_DIRS = {".git", ".claude", "third_party"}
 
 
@@ -315,6 +318,22 @@ LAYOUT_SNIPPETS = {
     "reject-indirect-variant": b"module m;\nfn f() { let a = .v(1); }\n",
 }
 
+# Render-only shapes (slice 5): comments, blank lines, wrapping, CRLF, BOM, pattern signs.
+RENDER_SNIPPETS = {
+    "render-comments": (b"module m; // tail\n\n\n/* block\n   two */\nfn f( a:i32,b:i32 ) {   // c\n"
+                        b"    let x=1;/* in */ let y = 2;\n\n\n    return; }\n// end\n"),
+    "render-wrap": (b"module m;\nfn f() {\n    g(aaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbbbbbbbbb, cccccccccccccccccccccccc,"
+                    b" dddddddddddddddddddddd, eeeeeeeeeeee);\n    h(1, [2, 3], S { a: 1 });\n}\n"),
+    "render-crlf": b"module m;\r\nfn f() {\r\n    // c\r\n    match x { -5..=-1 | 3 => 1, _ => 2, }\r\n}\r\n",
+    "render-bom": b"\xef\xbb\xbfmodule m;\nconst a: i32 = 1;\n",
+    # Fixed tables (until R5): over `writer::max_items` items or `max_output` bytes Crux refuses
+    # (`failed` 2), never truncates; `crux fmt` accepts both.
+    "cap-items": b"module m;\n" + b"const a: i32 = 1;\n" * 3000,
+    "cap-output": b"module m;\n//" + b"x" * 140000 + b"\n",
+    "render-annotations": (b"module m;\n@target::os(\"linux\") import a; @target::os(\"windows\") fn f() {"
+                           b" match x { _ => { } } let y = 1; }\n"),
+}
+
 DEEP_PROGRAM = """module fmt_cx_check;
 import lex;
 import layout;
@@ -376,9 +395,109 @@ def check_layout(cruxc, probe, work, index, path):
     return f"ok {path.name}: {len(roles) // 2} C++ roles", True, len(roles) // 2
 
 
+# `--render` (slice 5): `writer::format` output == `crux fmt` output (default options: an empty
+# `--config`), bytes compared inside the program. Exit: 5 + `failed` Crux refused, 2 length
+# differs after an equal prefix, 20 + line (capped 220) of the first differing byte.
+RENDER_PROGRAM = """module fmt_cx_check;
+import lex;
+import layout;
+import writer;
+fn main(): i32 {{
+    var src: u8[{n}] = [{src}];
+    var want: u8[{m}] = [{want}];
+    var p = layout::empty();
+    var f = writer::empty();
+    writer::format(&src, &mut p, &mut f);
+    if (f.failed != 0) {{
+        return (5 + f.failed) as i32;
+    }}
+    var i: usize = 0;
+    var line: usize = 1;
+    while (i < f.len && i + 1 < want.len()) {{
+        if (f.out[i] != want[i]) {{
+            if (line > 200) {{
+                return 220;
+            }}
+            return (20 + line) as i32;
+        }}
+        if (want[i] == 10) {{
+            line += 1;
+        }}
+        i += 1;
+    }}
+    if (f.len + 1 != want.len()) {{
+        return 2;
+    }}
+    return 0;
+}}
+"""
+
+RENDER_REFUSE_PROGRAM = """module fmt_cx_check;
+import lex;
+import layout;
+import writer;
+fn main(): i32 {{
+    var src: u8[{n}] = [{src}];
+    var p = layout::empty();
+    var f = writer::empty();
+    writer::format(&src, &mut p, &mut f);
+    if (f.failed == 0) {{
+        return 1;
+    }}
+    return 0;
+}}
+"""
+
+
+# Inputs `crux fmt` accepts but the Crux side refuses by a fixed cap (no stack-derived limits in
+# Crux): `$"` nesting over `lex::max_nesting` (D-C48). Crux must refuse them (exit 6), not crash.
+CAP_REFUSALS = {"deep-interpolation.cx"}
+
+
+def check_render(cruxc, crux, work, index, path):
+    folder = work / f"{index:03d}_{path.stem}"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    config = folder / "empty.toml"
+    config.write_bytes(b"")
+    data = path.read_bytes()
+    src = ", ".join(str(b) for b in data)
+    if path.name.startswith("cap-"):
+        program = RENDER_REFUSE_PROGRAM.replace("f.failed == 0", "f.failed != 2")
+        status, detail = build_and_run(cruxc, folder, program.format(n=len(data), src=src))
+        if status != 0:
+            return f"FAIL {path.name}: cap input exit {status} {detail}", False, 0
+        return f"ok {path.name}: refused (cap)", True, 0
+    oracle = subprocess.run([crux, "fmt", "--stdin", "--stdin-filepath", str(folder / "in.cx"),
+                             "--config", str(config)], input=data, capture_output=True)
+    if oracle.returncode != 0:
+        why = oracle.stderr.decode("utf-8", "replace").strip().splitlines()
+        why = why[0] if why else f"exit {oracle.returncode}"
+        if "E0902" in why:
+            # The safety net (signature + fixpoint) is slice 6: Crux has none yet.
+            return f"skip {path.name}: C++ E0902 (slice 6)", True, 0
+        status, detail = build_and_run(cruxc, folder, RENDER_REFUSE_PROGRAM.format(
+            n=len(data), src=src))
+        if status != 0:
+            return f"FAIL {path.name}: C++ refuses ({why}), Crux exit {status} {detail}", False, 0
+        return f"ok {path.name}: refused", True, 0
+    want = oracle.stdout
+    status, detail = build_and_run(cruxc, folder, RENDER_PROGRAM.format(
+        n=len(data), src=src, m=len(want) + 1, want=", ".join(str(b) for b in want + b"\0")))
+    if status is None:
+        return f"FAIL {path.name}: {detail}", False, 0
+    if status == 6 and path.name in CAP_REFUSALS:
+        return f"skip {path.name}: Crux cap refuses (D-C48)", True, 0
+    if status != 0:
+        where = f" (line {status - 20})" if status >= 20 else ""
+        return f"FAIL {path.name}: exit {status}{where}", False, 0
+    return f"ok {path.name}: {len(want)} bytes", True, len(want)
+
+
 def build_and_run(cruxc, folder, program):
     shutil.copy(LEXER, folder / "lex.cx")
     shutil.copy(LAYOUT, folder / "layout.cx")
+    shutil.copy(WRITER, folder / "writer.cx")
     main = folder / "main.cx"
     main.write_text(program, encoding="utf-8")
     exe = folder / ("check.exe" if os.name == "nt" else "check")
@@ -435,7 +554,8 @@ def check(cruxc, probe, work, index, path):
 def main():
     args = sys.argv[1:]
     layout = bool(args) and args[0] == "--layout"
-    if layout:
+    render = bool(args) and args[0] == "--render"
+    if layout or render:
         args = args[1:]
     if len(args) < 3:
         print(__doc__)
@@ -443,6 +563,29 @@ def main():
     cruxc, probe, work = args[0], args[1], pathlib.Path(args[2])
     work.mkdir(parents=True, exist_ok=True)
     files = [pathlib.Path(p) for p in args[3:]]
+    if render:
+        if not files:
+            files = corpus()
+            snippets = work / "render-snippets"
+            snippets.mkdir(exist_ok=True)
+            for name, data in {**LAYOUT_SNIPPETS, **RENDER_SNIPPETS}.items():
+                case = snippets / f"{name}.cx"
+                case.write_bytes(data)
+                files.append(case)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+            results = list(pool.map(lambda job: check_render(cruxc, probe, work, *job),
+                                    enumerate(files)))
+        failed = sum(1 for _, passed, _ in results if not passed)
+        for line, _, _ in results:
+            print(line)
+        checked = sum(1 for line, _, _ in results if line.startswith("ok"))
+        refused = sum(1 for line, _, _ in results if line.endswith(": refused"))
+        size = sum(count for _, _, count in results)
+        print(f"fmt-cx render: {checked} files match ({size} output bytes, {refused} refused), "
+              f"{failed} failed")
+        if failed == 0:
+            shutil.rmtree(work, ignore_errors=True)
+        return 1 if failed or checked == 0 else 0
     if layout:
         if not files:
             files = corpus()

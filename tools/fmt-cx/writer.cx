@@ -1,0 +1,661 @@
+/// Formatter render + Writer (S1 slice 5, docs/architecture/crux-fmt-s1.md): the C++ `Formatter`
+/// / `Writer` of `src/formatter.cpp` with default options (indent 4 spaces, width 100, attached
+/// braces, width wrapping, commas kept, newline auto D206). Items = the layout's logical tokens
+/// (lexer tokens cut at `layout.splits`) + comments, in source order, each a span into the source
+/// (no owned text). Output goes into a fixed buffer (`max_output`, overflow refuses) until R5
+/// `String`. No safety net yet (signature + fixpoint E0902 = slice 6).
+module writer;
+import lex;
+import layout;
+
+/// Table capacities (fixed until R5; overflow = `failed` 2, never a truncated output).
+pub const max_items: usize = 16384;
+pub const max_output: usize = 131072;
+/// Deepest bracket group nesting `render` recurses into (`failed` 3 past it).
+pub const max_groups: usize = 512;
+
+const indent_width: usize = 4;
+const line_width: usize = 100;
+const none: u32 = 4294967295;
+
+// `Item.info` = role (bits 0-3) | lexer kind code << 4 | flags.
+const is_comment: u32 = 256;
+const is_line_comment: u32 = 512;
+const is_statement_end: u32 = 1024;
+const has_newline: u32 = 2048;
+const is_open: u32 = 4096;
+const is_close: u32 = 8192;
+
+/// One item: span [start, end) in the source, matching closer index (`none` unless an opener),
+/// packed role / kind / flags.
+pub struct Item {
+    pub start: u32;
+    pub end: u32;
+    pub closing: u32;
+    pub info: u32;
+}
+
+/// Items + Writer state + output. `failed` != 0 = no output: 1 parse error, 2 table / output
+/// overflow, 3 nesting over a cap, 4 delimiter mismatch (C++ logic_error).
+pub struct Format {
+    pub failed: u32;
+    pub items: Item[max_items];
+    pub item_count: usize;
+    pub out: u8[max_output];
+    pub len: usize;
+    /// Output bytes before the formatted text (a kept BOM): "output empty" means `len == base`.
+    pub base: usize;
+    pub column: usize;
+    pub pending_lines: usize;
+    pub line_ends: usize;
+    pub pending_space: bool;
+    pub depth: usize;
+    pub crlf: bool;
+    pub groups: usize;
+}
+
+/// Empty state, ready for `format`.
+pub fn empty(): Format {
+    return Format {
+        failed: 0,
+        items: [Item { start: 0, end: 0, closing: 0, info: 0 }; max_items],
+        item_count: 0,
+        out: [0; max_output],
+        len: 0,
+        base: 0,
+        column: 0,
+        pending_lines: 0,
+        line_ends: 0,
+        pending_space: false,
+        depth: 0,
+        crlf: false,
+        groups: 0,
+    };
+}
+
+fn role(it: Item): u32 {
+    return it.info & 15;
+}
+
+fn kind(it: Item): u32 {
+    return (it.info >> 4) & 15;
+}
+
+// End of the item's text: a line comment drops trailing `\r` (C++ `comment_text`).
+fn text_end(src: Slice<u8>, it: Item): usize {
+    let start = it.start as usize;
+    var e = it.end as usize;
+    if ((it.info & is_line_comment) != 0) {
+        while (e > start && src[e - 1] == b'\r') {
+            e -= 1;
+        }
+    }
+    return e;
+}
+
+// True when the item's text is exactly `word`.
+fn is(src: Slice<u8>, it: Item, word: Slice<u8>): bool {
+    let start = it.start as usize;
+    let e = text_end(src, it);
+    if (e - start != word.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < word.len()) {
+        if (src[start + i] != word[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+// C++ `columns`: code points, `\r` not counted.
+fn columns(src: Slice<u8>, start: usize, end: usize): usize {
+    var n: usize = 0;
+    var i = start;
+    while (i < end) {
+        let c = src[i];
+        if ((c & 0xC0) != 0x80 && c != b'\r') {
+            n += 1;
+        }
+        i += 1;
+    }
+    return n;
+}
+
+// At least `minimum` line feeds in src[left, right).
+fn newlines(src: Slice<u8>, left: usize, right: usize, minimum: usize): bool {
+    var n: usize = 0;
+    var i = left;
+    while (i < right) {
+        if (src[i] == b'\n') {
+            n += 1;
+            if (n >= minimum) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    return false;
+}
+
+// ---- Writer (C++ `Writer`) ----
+
+fn push(f: &mut Format, c: u8) {
+    if (f.len == max_output) {
+        f.failed = 2;
+        return;
+    }
+    let at = f.len;
+    f.out[at] = c;
+    f.len += 1;
+}
+
+fn last_byte(f: &mut Format): u8 {
+    if (f.len == f.base) {
+        return 0;
+    }
+    return f.out[f.len - 1];
+}
+
+fn flush_lines(f: &mut Format) {
+    if (f.pending_lines > 0 && f.len > f.base) {
+        if (f.line_ends < f.pending_lines) {
+            var i = f.line_ends;
+            while (i < f.pending_lines) {
+                if (f.crlf) {
+                    push(f, b'\r');
+                }
+                push(f, b'\n');
+                i += 1;
+            }
+            f.line_ends = f.pending_lines;
+        }
+        f.column = 0;
+    }
+    f.pending_lines = 0;
+}
+
+fn space(f: &mut Format) {
+    f.pending_space = true;
+}
+
+fn tight(f: &mut Format) {
+    f.pending_space = false;
+}
+
+fn line(f: &mut Format, count: usize) {
+    if (f.pending_lines < count) {
+        f.pending_lines = count;
+    }
+    f.pending_space = false;
+}
+
+fn attach_comment(f: &mut Format) {
+    if (f.pending_lines == 1 && f.len > f.base && last_byte(f) != b'\n') {
+        f.pending_lines = 0;
+    }
+    space(f);
+}
+
+fn fits(f: &mut Format, length: usize): bool {
+    var start = f.column;
+    if (f.pending_lines > 0 || f.column == 0) {
+        start = f.depth * indent_width;
+    } else if (f.pending_space) {
+        start += 1;
+    }
+    return start + length <= line_width;
+}
+
+fn starts_line(f: &mut Format): bool {
+    return f.pending_lines > 0 || f.column == 0;
+}
+
+// Writes src[start, end).
+fn write(src: Slice<u8>, f: &mut Format, start: usize, end: usize) {
+    flush_lines(f);
+    if (f.column == 0) {
+        let n = f.depth * indent_width;
+        var i: usize = 0;
+        while (i < n) {
+            push(f, b' ');
+            i += 1;
+        }
+        f.column = n;
+    } else if (f.pending_space && f.len > f.base && last_byte(f) != b' ' && last_byte(f) != b'\t') {
+        push(f, b' ');
+        f.column += 1;
+    }
+    f.pending_space = false;
+    var i = start;
+    var newline = end;
+    while (i < end) {
+        let c = src[i];
+        push(f, c);
+        if (c == b'\n') {
+            newline = i;
+        }
+        i += 1;
+    }
+    f.line_ends = 0;
+    if (newline == end) {
+        f.column += columns(src, start, end);
+    } else {
+        f.column = columns(src, newline + 1, end);
+    }
+}
+
+fn write_item(src: Slice<u8>, f: &mut Format, index: usize) {
+    let it = f.items[index];
+    let start = it.start as usize;
+    write(src, f, start, text_end(src, it));
+}
+
+// ---- Formatter (C++ `Formatter`) ----
+
+fn space_between(src: Slice<u8>, left: Item, right: Item): bool {
+    if (is(src, right, ",".bytes()) || is(src, right, ";".bytes()) || is(src, right, ":".bytes()) ||
+        is(src, right, "::".bytes()) || role(right) == layout::suffix ||
+        role(right) == layout::angle_close) {
+        return false;
+    }
+    if (is(src, left, "..".bytes()) || is(src, left, "..=".bytes()) || is(src, right, "..".bytes()) ||
+        is(src, right, "..=".bytes())) {
+        return false;
+    }
+    if (is(src, right, ".".bytes()) && role(right) != layout::prefix) {
+        return kind(left) == 1 || kind(left) == 2;
+    }
+    if (is(src, left, ".".bytes()) || is(src, left, "::".bytes()) || is(src, left, "(".bytes()) ||
+        is(src, left, "[".bytes()) || role(left) == layout::angle_open) {
+        return false;
+    }
+    if (role(left) == layout::prefix) {
+        return is(src, left, "&".bytes()) && is(src, right, "&".bytes());
+    }
+    if (role(right) == layout::angle_open) {
+        return false;
+    }
+    if (is(src, right, "(".bytes())) {
+        return role(right) != layout::list && role(right) != layout::tight;
+    }
+    if (is(src, right, "[".bytes())) {
+        return role(right) != layout::tight;
+    }
+    return true;
+}
+
+fn hard(r: u32): bool {
+    return r == layout::block || r == layout::members || r == layout::enumeration ||
+        r == layout::match_role;
+}
+
+// Flat width of the group begin..end (opener / closer included), 0 when it cannot be flat.
+fn flat_width(src: Slice<u8>, f: &mut Format, begin: usize, end: usize): usize {
+    var length: usize = 2;
+    var i = begin + 1;
+    while (i < end) {
+        let it = f.items[i];
+        let start = it.start as usize;
+        let stop = it.end as usize;
+        if ((it.info & (is_line_comment | has_newline)) != 0) {
+            return 0;
+        }
+        if ((it.info & is_comment) != 0) {
+            let before = f.items[i - 1].end as usize;
+            let after = f.items[i + 1].start as usize;
+            if (newlines(src, before, start, 1) || newlines(src, stop, after, 1)) {
+                return 0;
+            }
+        }
+        if ((it.info & is_open) != 0 && hard(role(it)) && it.closing as usize > i + 1) {
+            return 0;
+        }
+        length += columns(src, start, text_end(src, it)) + 1;
+        i += 1;
+    }
+    return length;
+}
+
+fn multiline(src: Slice<u8>, f: &mut Format, begin: usize, end: usize): bool {
+    if (end == begin + 1) {
+        return false;
+    }
+    let r = role(f.items[begin]);
+    if (hard(r)) {
+        return true;
+    }
+    let width = flat_width(src, f, begin, end);
+    if (width == 0) {
+        return true;
+    }
+    if (r != layout::list) {
+        return false;
+    }
+    return fits(f, width) == false;
+}
+
+// C++ `render(begin, end, context, multi)`.
+fn render(src: Slice<u8>, f: &mut Format, begin: usize, end: usize, context: u32, multi: bool) {
+    if (f.failed != 0) {
+        return;
+    }
+    if (f.groups >= max_groups) {
+        f.failed = 3;
+        return;
+    }
+    f.groups += 1;
+    var has_previous = false;
+    var previous: usize = 0;
+    var i = begin;
+    while (i < end && f.failed == 0) {
+        let it = f.items[i];
+        let start = it.start as usize;
+        if (multi && i > 0 && starts_line(f)) {
+            let before = f.items[i - 1].end as usize;
+            if (newlines(src, before, start, 2)) {
+                line(f, 2);
+            }
+        }
+        if ((it.info & is_comment) != 0) {
+            if (i > 0 && newlines(src, f.items[i - 1].end as usize, start, 1) == false) {
+                attach_comment(f);
+            } else {
+                line(f, 1);
+            }
+            write_item(src, f, i);
+            var breaks = (it.info & (is_line_comment | has_newline)) != 0;
+            if (breaks == false && i + 1 < f.item_count) {
+                let after = f.items[i + 1].start as usize;
+                breaks = newlines(src, it.end as usize, after, 1);
+            }
+            if (breaks) {
+                line(f, 1);
+            } else {
+                space(f);
+            }
+            i += 1;
+            continue;
+        }
+        if (has_previous && space_between(src, f.items[previous], it)) {
+            space(f);
+        }
+        if ((it.info & is_open) != 0) {
+            let last = it.closing as usize;
+            let wrapped = multiline(src, f, i, last);
+            write_item(src, f, i);
+            let padded = is(src, it, "{".bytes()) && last > i + 1;
+            if (wrapped) {
+                line(f, 1);
+                f.depth += 1;
+            } else if (padded) {
+                space(f);
+            }
+            render(src, f, i + 1, last, role(it), wrapped);
+            if (wrapped) {
+                f.depth -= 1;
+                line(f, 1);
+            } else {
+                tight(f);
+                if (padded) {
+                    space(f);
+                }
+            }
+            write_item(src, f, last);
+            let r = role(it);
+            if (r == layout::block || r == layout::members || r == layout::enumeration ||
+                (f.items[last].info & is_statement_end) != 0) {
+                var breaks = true;
+                if (last + 1 < end) {
+                    let next = f.items[last + 1];
+                    breaks = is(src, next, "else".bytes()) == false &&
+                        is(src, next, ",".bytes()) == false && is(src, next, ";".bytes()) == false &&
+                        is(src, next, ")".bytes()) == false;
+                }
+                if (breaks) {
+                    line(f, 1);
+                }
+            }
+            has_previous = true;
+            previous = last;
+            i = last + 1;
+            continue;
+        }
+        write_item(src, f, i);
+        if (is(src, it, ";".bytes())) {
+            // `for (init; condition; step)` and `[value; count]` stay on a line.
+            if (context == layout::control || context == layout::list) {
+                space(f);
+            } else {
+                line(f, 1);
+            }
+        } else if (is(src, it, ",".bytes())) {
+            if (multi && context != layout::control) {
+                line(f, 1);
+            } else {
+                space(f);
+            }
+        }
+        has_previous = true;
+        previous = i;
+        i += 1;
+    }
+    f.groups -= 1;
+}
+
+// ---- Items (C++ `Formatter` constructor) ----
+
+// `SyntaxLayout::role_at`: the role marked on byte `at`, 0 when none.
+fn role_at(p: &mut layout::Layout, at: usize): u32 {
+    var low: usize = 0;
+    var high = p.mark_count;
+    while (low < high) {
+        let mid = low + (high - low) / 2;
+        if (p.marks[mid].at < at) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    if (low < p.mark_count && p.marks[low].at == at) {
+        return p.marks[low].role;
+    }
+    return 0;
+}
+
+fn statement_end(p: &mut layout::Layout, at: usize): bool {
+    var low: usize = 0;
+    var high = p.end_count;
+    while (low < high) {
+        let mid = low + (high - low) / 2;
+        if (p.ends[mid] < at) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    return low < p.end_count && p.ends[low] == at;
+}
+
+fn add(f: &mut Format, start: usize, end: usize, info: u32) {
+    if (f.item_count == max_items) {
+        f.failed = 2;
+        return;
+    }
+    let at = f.item_count;
+    f.items[at] = Item { start: start as u32, end: end as u32, closing: none, info: info };
+    f.item_count += 1;
+}
+
+fn add_token(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format, start: usize, end: usize, code: u32) {
+    let r = role_at(p, start);
+    var info = r | (code << 4);
+    if (statement_end(p, end)) {
+        info = info | is_statement_end;
+    }
+    if (newlines(src, start, end, 1)) {
+        info = info | has_newline;
+    }
+    let it = Item { start: start as u32, end: end as u32, closing: none, info: info };
+    if (is(src, it, "(".bytes()) || is(src, it, "{".bytes()) || is(src, it, "[".bytes()) ||
+        r == layout::angle_open) {
+        info = info | is_open;
+    } else if (is(src, it, ")".bytes()) || is(src, it, "}".bytes()) || is(src, it, "]".bytes()) ||
+        r == layout::angle_close) {
+        info = info | is_close;
+    }
+    add(f, start, end, info);
+}
+
+// Logical tokens (lexer tokens cut at the layout's splits) + comments, in source order; the
+// D206 newline style from the first line end outside block comments.
+fn collect(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format) {
+    var at: usize = 0;
+    var split: usize = 0;
+    var newline_known = false;
+    while (f.failed == 0) {
+        let t = lex::piece(src, at);
+        let code = lex::code(t.kind);
+        if (code == 4) {
+            break;
+        }
+        if (code == 7) {
+            f.failed = 1;
+            return;
+        }
+        if (code == 8 && newline_known == false) {
+            var i = t.start;
+            while (i < t.end && src[i] != b'\n') {
+                i += 1;
+            }
+            if (i < t.end) {
+                f.crlf = i > 0 && src[i - 1] == b'\r';
+                newline_known = true;
+            }
+        }
+        if (code == 9 && newline_known == false && t.end < src.len()) {
+            f.crlf = t.end > 0 && src[t.end - 1] == b'\r';
+            newline_known = true;
+        }
+        if (code == 9 || code == 10) {
+            var info = (3 as u32) << 4 | is_comment;
+            if (code == 9) {
+                info = info | is_line_comment;
+            }
+            let probe = Item { start: t.start as u32, end: t.end as u32, closing: none, info: info };
+            if (newlines(src, t.start, text_end(src, probe), 1)) {
+                info = info | has_newline;
+            }
+            add(f, t.start, t.end, info);
+        } else if (code < 8) {
+            var start = t.start;
+            while (split < p.split_count && p.splits[split] <= start) {
+                split += 1;
+            }
+            while (split < p.split_count && p.splits[split] < t.end) {
+                let cut = p.splits[split];
+                add_token(src, p, f, start, cut, code);
+                start = cut;
+                split += 1;
+            }
+            add_token(src, p, f, start, t.end, code);
+        }
+        at = t.end;
+    }
+}
+
+// C++ `mark_pattern_signs`: a pattern bound's `-` carries no role; mark it Prefix when it starts
+// a pattern alternative or range end so `-5..=-1` prints tight.
+fn mark_pattern_signs(src: Slice<u8>, f: &mut Format) {
+    var has_before = false;
+    var before: usize = 0;
+    var i: usize = 0;
+    while (i < f.item_count) {
+        let it = f.items[i];
+        if ((it.info & is_comment) != 0) {
+            i += 1;
+            continue;
+        }
+        if (is(src, it, "-".bytes()) && role(it) == 0 && has_before && i + 1 < f.item_count) {
+            let b = f.items[before];
+            if ((is(src, b, "..=".bytes()) || is(src, b, "|".bytes()) || is(src, b, ",".bytes()) ||
+                is(src, b, "{".bytes())) && kind(f.items[i + 1]) == 1) {
+                f.items[i].info = it.info | layout::prefix;
+            }
+        }
+        has_before = true;
+        before = i;
+        i += 1;
+    }
+}
+
+// Bracket matching: `closing` of each opener (a linked stack through `closing` while open).
+fn match_brackets(f: &mut Format) {
+    var top = none;
+    var i: usize = 0;
+    while (i < f.item_count) {
+        let info = f.items[i].info;
+        if ((info & is_open) != 0) {
+            f.items[i].closing = top;
+            top = i as u32;
+        } else if ((info & is_close) != 0) {
+            if (top == none) {
+                f.failed = 4;
+                return;
+            }
+            let o = top as usize;
+            top = f.items[o].closing;
+            f.items[o].closing = i as u32;
+        }
+        i += 1;
+    }
+    if (top != none) {
+        f.failed = 4;
+    }
+}
+
+/// Formats `src` (C++ `format_source` with default options, no safety net yet): parses into `p`,
+/// renders into `f.out[0, f.len)`. `f.failed` != 0 = refused (no output).
+pub fn format(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format) {
+    f.failed = 0;
+    f.item_count = 0;
+    f.len = 0;
+    f.base = 0;
+    f.column = 0;
+    f.pending_lines = 0;
+    f.line_ends = 0;
+    f.pending_space = false;
+    f.depth = 0;
+    f.crlf = false;
+    f.groups = 0;
+    if (src.len() >= none as usize || lex::code(lex::check_utf8(src).kind) == 7) {
+        f.failed = 1;
+        return;
+    }
+    layout::parse(src, p);
+    if (p.failed != 0) {
+        f.failed = p.failed;
+        return;
+    }
+    collect(src, p, f);
+    if (f.failed != 0) {
+        return;
+    }
+    mark_pattern_signs(src, f);
+    match_brackets(f);
+    if (f.failed != 0) {
+        return;
+    }
+    if (lex::first(src) == 3) {
+        push(f, 0xEF);
+        push(f, 0xBB);
+        push(f, 0xBF);
+        f.base = 3;
+    }
+    let count = f.item_count;
+    render(src, f, 0, count, 0, true);
+    line(f, 1);
+    flush_lines(f);
+}

@@ -480,6 +480,9 @@ if(BUILD_TESTING)
   # S1 slice 3: Crux formatter layout parser (declarations) vs the C++ SyntaxLayout roles.
   add_test(NAME fmt-cx-layout COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fmt_cx.py" --layout "$<TARGET_FILE:cruxc>" "$<TARGET_FILE:crux-lex-probe>" "${CMAKE_CURRENT_BINARY_DIR}/test-fmt-cx-layout-work")
   set_tests_properties(fmt-cx-layout PROPERTIES LABELS fast)
+  # S1 slice 5: Crux formatter output bytes (tools/fmt-cx/writer.cx) vs `crux fmt`.
+  add_test(NAME fmt-cx-render COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fmt_cx.py" --render "$<TARGET_FILE:cruxc>" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-fmt-cx-render-work")
+  set_tests_properties(fmt-cx-render PROPERTIES LABELS fast)
   add_executable(crux-target-tests tests/target_model.cpp)
   target_link_libraries(crux-target-tests PRIVATE crux_frontend)
   target_compile_options(crux-target-tests PRIVATE -Wall -Wextra -Wconversion -Wshadow)
