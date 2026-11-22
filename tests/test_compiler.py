@@ -4018,6 +4018,16 @@ fn main():i32{
                            "E0006")
         self.assertIn("unterminated block comment", data["diagnostics"][0]["message"], data)
 
+    def test_interpolated_nesting_bounded(self):
+        # R2 phase-end security review (docs/audits/2026-11-21-r2-security.md T2): hole
+        # nesting recursed in the scan without a bound (stack blowup / multi-minute rescans);
+        # the stack-derived nesting limit stops it at the first lexer scan.
+        for depth, tail in ((200_000, '"x"' + '}"' * 200_000), (500_000, "")):
+            with self.subTest(depth=depth, closed=bool(tail)):
+                data = self.reject("module nest;\nfn main() {\n    let s = " + '$"{' * depth +
+                                   tail + ";\n}\n", "E0002")
+                self.assertIn("interpolated literal nesting", data["diagnostics"][0]["message"])
+
     def test_text_diagnostic_spans(self):
         # Step 6 slice 2 review nit: escape / segment errors point at the real offset inside
         # the literal (were the literal's start; raw `$"""` drifted after the first hole).

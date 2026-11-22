@@ -86,10 +86,11 @@ static size_t scan_plain_text(Source& s, size_t start) {
 struct InterpolationHole {
     size_t open, split, close;
 };
-static size_t scan_interpolated(Source& s, size_t start, std::vector<InterpolationHole>* holes);
+static size_t scan_interpolated(Source& s, size_t start, std::vector<InterpolationHole>* holes,
+                                size_t depth = 0);
 // Hole starting at its `{` (`at`): skips nested literals and brackets, splits at `,` / `:` at
 // depth 0 (`::` never splits, D604), format text runs to the closing `}` (C#).
-static InterpolationHole scan_hole(Source& s, size_t at) {
+static InterpolationHole scan_hole(Source& s, size_t at, size_t nesting) {
     const size_t n = s.text.size();
     InterpolationHole hole{at, std::string::npos, 0};
     size_t i = at + 1, depth = 0;
@@ -110,7 +111,7 @@ static InterpolationHole scan_hole(Source& s, size_t at) {
             }
             i = end + 2;
         } else if (c == '$' && s.text.compare(i, 2, "$\"") == 0) {
-            i = scan_interpolated(s, i, nullptr);
+            i = scan_interpolated(s, i, nullptr, nesting + 1);
         } else if (c == '"') {
             i = s.text.compare(i, 3, "\"\"\"") == 0 ? scan_raw_text(s, i) : scan_plain_text(s, i);
         } else if (c == '\'') {
@@ -150,7 +151,16 @@ static InterpolationHole scan_hole(Source& s, size_t at) {
 }
 // Extent of `$"..."` / `$"""..."""` starting at its `$`; records each hole when `holes` is set.
 // Text segments: `{{` / `}}` = literal braces, a lone `}` = E0007; escapes only in `$"..."`.
-static size_t scan_interpolated(Source& s, size_t start, std::vector<InterpolationHole>* holes) {
+static size_t scan_interpolated(Source& s, size_t start, std::vector<InterpolationHole>* holes,
+                                size_t depth) {
+    // Holes nest literals (`$"{$"{...}"}"`): the scan recurses per level and the parser
+    // re-scans each level, so the shared stack-derived nesting limit bounds both (E0002).
+    if (const size_t limit = depth_limits().nesting; depth > limit) {
+        s.fail("E0002",
+               "interpolated literal nesting exceeds the compiler's stack-derived limit of " +
+                   std::to_string(limit) + " levels",
+               {start, start + 2});
+    }
     const size_t n = s.text.size();
     size_t i = start + 1, quotes = 0;
     while (i < n && s.text[i] == '"') {
@@ -199,7 +209,7 @@ static size_t scan_interpolated(Source& s, size_t start, std::vector<Interpolati
             s.fail("E0007", "a literal '}' in an interpolated text literal is written '}}'",
                    {i, i + 1});
         } else if (c == '{') {
-            const auto hole = scan_hole(s, i);
+            const auto hole = scan_hole(s, i, depth);
             if (holes) {
                 holes->push_back(hole);
             }
