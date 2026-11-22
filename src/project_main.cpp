@@ -13,7 +13,9 @@
 #include <cstdlib>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <random>
+#include <sstream>
 #include <string_view>
 #ifdef _WIN32
 #include <fcntl.h>
@@ -172,6 +174,10 @@ struct TestResult {
     std::string compiler_json, out, err;
     bool output_truncated = false;
 };
+// L3 (D639): one `test "name" { }` declaration's outcome.
+struct UnitTestResult {
+    std::string module, name, expected_panic, status, out, err, message;
+};
 struct Report {
     std::string command;
     bool json = false, locked = false, offline = false;
@@ -180,6 +186,9 @@ struct Report {
     std::optional<cp::Graph> graph;
     std::optional<crux::ProcessOutput> compiler, program;
     std::vector<TestResult> tests;
+    std::vector<UnitTestResult> unit_tests;
+    size_t unit_filtered = 0;
+    bool unit_ran = false;
     void emit(int code, const std::string& diagnostic = {}, const std::string& message = {}) const {
         if (!json) {
             if (compiler) {
@@ -240,7 +249,29 @@ struct Report {
                       << ",\"output_truncated\":" << (test.output_truncated ? "true" : "false")
                       << '}';
         }
-        std::cout << "],\"diagnostics\":[";
+        std::cout << ']';
+        if (unit_ran) {
+            // L3 (D639): `test_cases` (one per selected declaration) + `test_summary`.
+            size_t passed = 0;
+            std::cout << ",\"test_cases\":[";
+            first = true;
+            for (const auto& test : unit_tests) {
+                passed += test.status == "pass" ? 1 : 0;
+                std::cout << (first ? "" : ",") << "{\"module\":" << crux::json_string(test.module)
+                          << ",\"name\":" << crux::json_string(test.name) << ",\"expected_panic\":"
+                          << (test.expected_panic.empty() ? "null"
+                                                          : crux::json_string(test.expected_panic))
+                          << ",\"status\":" << crux::json_string(test.status)
+                          << ",\"message\":" << crux::json_string(test.message)
+                          << ",\"stdout\":" << crux::json_string(test.out)
+                          << ",\"stderr\":" << crux::json_string(test.err) << '}';
+                first = false;
+            }
+            std::cout << "],\"test_summary\":{\"passed\":" << passed
+                      << ",\"failed\":" << unit_tests.size() - passed
+                      << ",\"filtered\":" << unit_filtered << '}';
+        }
+        std::cout << ",\"diagnostics\":[";
         if (!diagnostic.empty()) {
             std::cout << "{\"code\":" << crux::json_string(diagnostic)
                       << ",\"message\":" << crux::json_string(message) << '}';
@@ -248,6 +279,169 @@ struct Report {
         std::cout << "]}\n";
     }
 };
+double elapsed(std::chrono::steady_clock::time_point start);
+// L3 (D639): builds the `cruxc --test` binary of the entry package, lists its tests, keeps
+// those whose `module::name` contains `filter`, and runs them; a panic ends the process, which
+// is restarted after the failed test. Nonzero = a build failure or a failed test (emitted).
+template <class Compile>
+int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs::path& root,
+                   bool release, const std::string& filter) {
+    const auto& entry = report.graph->packages.at(report.graph->entry);
+    const auto binary = root / ".crux/build" / (release ? "release" : "dev") / "tests" /
+                        (entry.name + "-tests" + executable_suffix);
+    unit_tests = true;
+    const int built = compile(*report.graph, binary);
+    unit_tests = false;
+    if (built) {
+        report.emit(built);
+        return built;
+    }
+    if (!report.json && report.compiler) {
+        std::cout << report.compiler->out;
+        std::cerr << report.compiler->err;
+    }
+    report.compiler.reset();
+    report.unit_ran = true;
+    const auto listing =
+        crux::capture_process({binary.string(), "--crux-test-list"}, program_output_limit);
+    if (listing.exit_code) {
+        throw cp::Error("PKG0010", "test binary did not list its tests: " + listing.err);
+    }
+    std::vector<UnitTestResult> all;
+    std::istringstream lines(listing.out);
+    for (std::string line; std::getline(lines, line);) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        const auto first = line.find('\t');
+        const auto second = first == std::string::npos ? first : line.find('\t', first + 1);
+        if (second == std::string::npos) {
+            throw cp::Error("PKG0010", "test binary listed a malformed line");
+        }
+        const auto panics = line.substr(first + 1, second - first - 1);
+        all.push_back({line.substr(0, first), line.substr(second + 1),
+                       panics == "-" ? std::string() : panics, "", "", "", ""});
+    }
+    std::vector<size_t> pending;
+    for (size_t i = 0; i < all.size(); ++i) {
+        if ((all[i].module + "::" + all[i].name).find(filter) != std::string::npos) {
+            pending.push_back(i);
+        } else {
+            ++report.unit_filtered;
+        }
+    }
+    const auto start = std::chrono::steady_clock::now();
+    std::vector<bool> done(all.size());
+    const auto finish = [&](size_t index, bool returned, const std::string& panic) {
+        auto& test = all[index];
+        const bool expected = test.expected_panic.empty() ? returned : panic == test.expected_panic;
+        test.status = expected ? "pass" : "fail";
+        if (!expected) {
+            test.message = test.expected_panic.empty()
+                               ? (panic.empty() ? "the test process ended" : "panicked " + panic)
+                           : returned ? "expected panic " + test.expected_panic + ", test returned"
+                                      : "expected panic " + test.expected_panic + ", got " +
+                                            (panic.empty() ? "an abnormal exit" : panic);
+        }
+        done[index] = true;
+        report.unit_tests.push_back(test);
+        if (!report.json) {
+            std::cout << "test " << test.module << "::" << test.name << " ... "
+                      << (expected ? "ok" : "FAILED") << '\n';
+            if (!expected) {
+                std::cout << "  " << test.message << '\n' << test.err;
+            }
+        }
+    };
+    size_t next = 0;
+    while (next < pending.size()) {
+        std::vector<std::string> run{binary.string(), "--crux-test-run"};
+        for (size_t k = next; k < pending.size(); ++k) {
+            run.push_back(std::to_string(pending[k]));
+        }
+        auto result = crux::capture_process(run, program_output_limit);
+        std::optional<size_t> current;
+        std::string output;
+        std::istringstream stream(result.out);
+        for (std::string line; std::getline(stream, line);) {
+            if (!line.empty() && line.back() == '\r') {
+                line.pop_back();
+            }
+            if (line.starts_with("crux-test-begin ") || line.starts_with("crux-test-end ")) {
+                const bool begin = line.starts_with("crux-test-begin ");
+                const auto index = std::stoull(line.substr(begin ? 16 : 14));
+                if (begin) {
+                    current = index;
+                    output.clear();
+                } else if (current == index && index < all.size()) {
+                    while (!output.empty() && output.back() == '\n') {
+                        output.pop_back();
+                    }
+                    all[index].out = output.empty() ? output : output + '\n';
+                    finish(index, true, "");
+                    current.reset();
+                    ++next;
+                }
+                continue;
+            }
+            if (current) {
+                output += line + '\n';
+            }
+        }
+        if (!current) {
+            if (next < pending.size()) {
+                // Ended between tests (not a panic inside one): every remaining test fails.
+                for (; next < pending.size(); ++next) {
+                    all[pending[next]].err = result.err;
+                    finish(pending[next], false, "");
+                }
+            }
+            break;
+        }
+        // The process died inside `*current`: the panic line is `file:line:col: Pxxxx: ...`.
+        std::string err = result.err;
+        if (err.find("crux-frame ") != std::string::npos) {
+            std::string warning;
+            try {
+                err = cp::symbolize_log(binary, err, warning);
+            } catch (const std::exception& error) {
+                warning = error.what();
+            }
+        }
+        std::string panic;
+        for (size_t at = err.find(": P"); at != std::string::npos; at = err.find(": P", at + 1)) {
+            const auto code = err.substr(at + 2, 6);
+            if (code.size() == 6 && code[5] == ':' &&
+                std::all_of(code.begin() + 1, code.begin() + 5,
+                            [](char c) { return c >= '0' && c <= '9'; })) {
+                panic = code.substr(0, 5);
+                break;
+            }
+        }
+        while (!output.empty() && output.back() == '\n') {
+            output.pop_back();
+        }
+        all[*current].out = output.empty() ? output : output + '\n';
+        all[*current].err = err;
+        finish(*current, false, panic);
+        ++next;
+    }
+    report.phases.push_back({"unit_tests", elapsed(start), std::nullopt});
+    size_t failed = 0;
+    for (const auto& test : report.unit_tests) {
+        failed += test.status == "pass" ? 0 : 1;
+    }
+    if (!report.json) {
+        std::cout << "test result: " << (failed ? "FAILED" : "ok") << ". "
+                  << report.unit_tests.size() - failed << " passed; " << failed << " failed; "
+                  << report.unit_filtered << " filtered out\n";
+    }
+    if (failed) {
+        report.emit(1, "PKG0010", std::to_string(failed) + " test(s) failed");
+        return 1;
+    }
+    return 0;
+}
 double elapsed(std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
         .count();
@@ -264,7 +458,8 @@ void help() {
            "unlimited)\n"
            "  crux check|build|run|test [--borrow-work-scale N]  (borrow-check work budget per "
            "function x N, 0 = unlimited)\n"
-           "  crux test [--release]  (standalone tests/*.cx programs; zero means success)\n"
+           "  crux test [FILTER] [--release]  (`test` declarations whose module::name contains "
+           "FILTER, then standalone tests/*.cx programs; zero means success)\n"
            "  crux build|run|test [--debug[=none|lines|full]]  (debug info; bare = full; "
            "default: [profile.dev|release] debug, else dev full, release none)\n"
            "  crux build|run|test [--sanitize=none|address]  (default: [profile.dev|release] "
@@ -632,6 +827,12 @@ int run_project(int argc, char** argv) {
         }
         static const std::set<std::string> graph_commands = {"fetch", "check", "build", "run",
                                                              "test",  "plan",  "doc",   "fuzz"};
+        // L3 (D639): `crux test [FILTER]` runs the tests whose name contains FILTER.
+        std::string test_filter;
+        if (report.command == "test" && positional.size() == 1) {
+            test_filter = positional[0];
+            positional.clear();
+        }
         if (!graph_commands.contains(report.command) || !positional.empty()) {
             throw cp::Error("PKG0901", "command is not implemented; consult crux capabilities");
         }
@@ -654,6 +855,8 @@ int run_project(int argc, char** argv) {
                 "PKG0002",
                 "cruxc is missing; install both executables from the same Crux toolchain");
         }
+        // L3 (D639): set while compile() builds the `cruxc --test` runner binary.
+        bool unit_tests = false;
         auto compile = [&](const cp::Graph& graph, fs::path destination) {
             const auto& entry = graph.packages.at(graph.entry);
             // cruxc checks its cache root from `compiler` down; `.crux` is the project's.
@@ -726,8 +929,11 @@ int run_project(int argc, char** argv) {
                                            "`crux fuzz MODULE::FN`");
             }
             // The key cruxc derives for a fuzzer build (D516), for the in-process no-op check.
-            const std::string sanitize_key =
+            std::string sanitize_key =
                 fuzz ? sanitize_set + " target=" + fuzz_target : sanitize_set;
+            if (unit_tests) {
+                sanitize_key += sanitize_key.empty() ? "test" : " test"; // as cruxc --test keys
+            }
             // D70: the no-op check cruxc would run first, run here: a hit spawns no compiler.
             start = std::chrono::steady_clock::now();
             if (report.command != "check") {
@@ -767,6 +973,9 @@ int run_project(int argc, char** argv) {
                 if (fuzz) {
                     command.push_back("--fuzz-target=" + fuzz_target);
                 }
+                if (unit_tests) {
+                    command.push_back("--test");
+                }
                 if (!report_path.empty()) {
                     command.insert(command.end(), {"--timings", report_path.string()});
                 }
@@ -790,6 +999,9 @@ int run_project(int argc, char** argv) {
             }
             if (report.compiler->exit_code) {
                 return report.compiler->exit_code;
+            }
+            if (unit_tests) {
+                return 0; // L3: run_unit_tests drives the binary
             }
             if (report.command == "run" || report.command == "test") {
                 start = std::chrono::steady_clock::now();
@@ -895,6 +1107,10 @@ int run_project(int argc, char** argv) {
             return code;
         }
         if (report.command == "test") {
+            if (const int code =
+                    run_unit_tests(report, compile, unit_tests, root, release, test_filter)) {
+                return code;
+            }
             std::vector<fs::path> files;
             if (fs::is_directory(root / "tests")) {
                 for (const auto& file : fs::directory_iterator(root / "tests")) {

@@ -167,6 +167,47 @@ class ProjectTests(unittest.TestCase):
         report=self.invoke('test','--manifest-path',app/'crux.toml','--offline',timeout=600)
         self.assertEqual(len(report['tests']),count)
 
+    def test_unit_test_runner(self):
+        # L3 (D639, D640): `crux test` builds the package with `cruxc --test`, runs every
+        # `test` declaration, restarts the binary after a panic, honours an expected panic,
+        # filters by name and reports `test_cases` + `test_summary`; a failure exits nonzero.
+        app=self.new('unit-tests')
+        (app/'src/util.cx').write_text('module util; pub fn half(x:i32):i32{ return x/2; }'
+                                       'test "half of four" { assert(half(4)==2); }')
+        (app/'src/main.cx').write_text(
+            'module main; import util; fn main():i32{ return util::half(4); }'
+            'test "passes" { assert(util::half(6)==3); }'
+            'test "fails" { assert(util::half(6)==4, "wrong half"); }'
+            'test "divides by zero" panics P0002 { let z=util::half(0); let q=4/z; }'
+            'test "wrong panic" panics P0001 { assert(false); }'
+            'test "after the panics" { assert(true); }')
+        report=self.invoke('test','--manifest-path',app/'crux.toml','--offline',expected=1)
+        cases={(c['module'],c['name']):c for c in report['test_cases']}
+        self.assertEqual(list(cases),[('main','passes'),('main','fails'),('main','divides by zero'),
+                                      ('main','wrong panic'),('main','after the panics'),
+                                      ('util','half of four')])
+        status={name:c['status'] for (_,name),c in cases.items()}
+        self.assertEqual(status,{'passes':'pass','fails':'fail','divides by zero':'pass',
+                                 'wrong panic':'fail','after the panics':'pass',
+                                 'half of four':'pass'})
+        self.assertIn('P0009: assertion failed: wrong half',cases[('main','fails')]['stderr'])
+        self.assertEqual(cases[('main','wrong panic')]['message'],
+                         'expected panic P0001, got P0009')
+        self.assertEqual(cases[('main','divides by zero')]['expected_panic'],'P0002')
+        self.assertEqual(report['test_summary'],{'passed':4,'failed':2,'filtered':0})
+        self.assertEqual(report['diagnostics'][0]['code'],'PKG0010')
+        filtered=self.invoke('test','after','--manifest-path',app/'crux.toml','--offline')
+        self.assertEqual([c['name'] for c in filtered['test_cases']],['after the panics'])
+        self.assertEqual(filtered['test_summary'],{'passed':1,'failed':0,'filtered':5})
+        human=subprocess.run([str(TOOL),'test','util::','--manifest-path',app/'crux.toml',
+                              '--offline'],cwd=self.root,capture_output=True,text=True,
+                             timeout=45*SLOW)
+        self.assertEqual(human.returncode,0,human.stdout+human.stderr)
+        self.assertIn('test util::half of four ... ok',human.stdout)
+        self.assertIn('test result: ok. 1 passed; 0 failed; 5 filtered out',human.stdout)
+        # The normal build still links `main` and runs no test.
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline',expected=2)
+
     def limited_metadata(self,limit):
         env=dict(os.environ);env['CRUX_INTERNAL_METADATA_LIMIT']=str(limit)
         return env
