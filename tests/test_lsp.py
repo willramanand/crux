@@ -5128,6 +5128,24 @@ class LspTests(unittest.TestCase):
         self.assertNotIn('E0832',user)
         self.assertEqual(client.stop(),0)
 
+    def test_memory_module_completion(self):
+        # c-raw-mem-ed2: `memory::` lists the compiler-provided ops (layout queries, byte ops,
+        # raw copies; old: none, they have no declaration) beside std/memory.cx's `Uninit`.
+        text='module main;\nimport std::memory;\n\nfn main(): i32 {\n    let r = memory::;\n    return 0;\n}\n'
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        client.diagnostics(main)
+        result=client.result('textDocument/completion',{'textDocument':{'uri':uri(main)},
+            'position':position(text,text.index('memory::;')+8,False)})
+        items={i['label']:i for i in result['items']}
+        for label in ('Uninit','size_of','align_of','offset_of','bitcast','transmute','bytes_of',
+                      'bytes_of_mut','zeroed','read_from','forget'):
+            self.assertIn(label,items)
+        self.assertIn('Slice<u8>',items['bytes_of'].get('detail',''))
+        self.assertNotIn('main',items)
+        self.assertEqual(client.stop(),0)
+
     def test_requirement_definition_lists_every_impl(self):
         # c-raw-mem-ed (ed4 nit): requirements take no default body (`fn f(..);` only, E0003 on
         # `{`), so every impl overrides and go-to-def lists the requirement + each impl method.
