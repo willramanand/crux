@@ -46,13 +46,6 @@ bool initialize_target(const LlvmApi& api, std::string_view triple) {
     }();
     return initialized;
 }
-// H1.5 slice 5d (D517): the C API target machine leaves UseInitArray off (clang turns it on), so
-// on ELF `llvm.global_ctors` would lower to `.ctors.N`, which glibc never runs: the sanitizer
-// module ctors (sancov counter / PC table registration, asan globals) were dead. Each entry
-// becomes a pointer in `.init_array[.prio]` (what UseInitArray emits) and the list is dropped.
-// The slot joins the comdat of the entry's key (operand 2), as UseInitArray does: the sancov /
-// asan ctors sit in a same-named `comdat any` in every object, so the linker keeps one group, and
-// a slot outside it would point into a discarded section from the second object on.
 // Vendored C 6c slice 2 (D-C40): the C API target machine has no FunctionSections setter, so
 // a CGU's functions shared one `.text` and the linker kept every function of a CGU any of them
 // reached (unused std / Crux functions survived in O0 builds). Each defined function gets a
@@ -88,6 +81,13 @@ void function_sections(const LlvmApi& api, LLVMModuleRef module, bool coff) {
         }
     }
 }
+// H1.5 slice 5d (D517): the C API target machine leaves UseInitArray off (clang turns it on), so
+// on ELF `llvm.global_ctors` would lower to `.ctors.N`, which glibc never runs: the sanitizer
+// module ctors (sancov counter / PC table registration, asan globals) were dead. Each entry
+// becomes a pointer in `.init_array[.prio]` (what UseInitArray emits) and the list is dropped.
+// The slot joins the comdat of the entry's key (operand 2), as UseInitArray does: the sancov /
+// asan ctors sit in a same-named `comdat any` in every object, so the linker keeps one group, and
+// a slot outside it would point into a discarded section from the second object on.
 void ctors_to_init_array(const LlvmApi& api, LLVMModuleRef module) {
     LLVMValueRef ctors = api.LLVMGetNamedGlobal(module, "llvm.global_ctors");
     if (!ctors) {
