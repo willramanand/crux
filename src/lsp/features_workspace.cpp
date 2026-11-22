@@ -300,7 +300,10 @@ Json Server::references(Document& document, const Json& params) {
         return {};
     }
     const auto found = resolve_at(*analysis, *offset);
-    if (!found || found->target.empty() || found->declaration.end <= found->declaration.start) {
+    // IS1 C3: a requirement also lists every `fn T.m` meeting it (list, statement, foreign).
+    const auto requirement = requirement_sites(*analysis, *offset, found ? &*found : nullptr);
+    if (requirement.empty() &&
+        (!found || found->target.empty() || found->declaration.end <= found->declaration.start)) {
         return {};
     }
     const auto* context = params.get("context");
@@ -308,7 +311,22 @@ Json Server::references(Document& document, const Json& params) {
         context && context->is_object() ? context->get("includeDeclaration") : nullptr;
     const bool include_declaration = flag && flag->as_boolean();
     const auto index = current_workspace();
-    auto hits = declaration_sites(*analysis, *found, include_declaration, index.get());
+    std::vector<Site> hits;
+    if (found && !found->target.empty() && found->declaration.end > found->declaration.start) {
+        hits = declaration_sites(*analysis, *found, include_declaration, index.get());
+    }
+    for (size_t i = 0; i < requirement.size(); ++i) {
+        const auto& where = requirement[i];
+        const auto key = path_key(fs::path(where.file));
+        const auto* text = unit_text(*analysis, where.file);
+        const bool seen = std::any_of(hits.begin(), hits.end(), [&](const Site& hit) {
+            return hit.key == key && hit.span.start == where.bytes.start;
+        });
+        if (!text || seen || (i == 0 && !include_declaration)) {
+            continue; // [0] = the requirement's own declaration
+        }
+        hits.push_back({key, where.file, where.bytes, text});
+    }
     if (hits.size() > max_references) {
         ++stats.truncated_responses;
         show_message(2, "textDocument/references: " + std::to_string(hits.size()) +

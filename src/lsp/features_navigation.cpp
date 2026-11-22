@@ -932,6 +932,7 @@ struct ConformanceSite {
     Span at;
     std::string note;
     std::vector<Location> targets;
+    bool requirement = false; // targets = the requirement, then every method meeting it
 };
 std::string interface_summary(const Interface& interface) {
     std::string text = "```crux\ninterface " + interface.name + "\n```";
@@ -1025,6 +1026,7 @@ std::optional<ConformanceSite> conformance_site(const Analysis& analysis, size_t
             self.bytes = at;
             site.targets.push_back(std::move(self));
             site.targets.insert(site.targets.end(), methods.begin(), methods.end());
+            site.requirement = true;
             return site;
         }
     }
@@ -1527,6 +1529,24 @@ std::vector<Location> interface_impl_methods(const std::optional<Program>& progr
     return requirement_methods(*program, *owner, *requirement);
 }
 } // namespace
+std::vector<Location> Server::requirement_sites(const Analysis& analysis, size_t offset,
+                                                const SymbolReference* found) const {
+    if (found) {
+        auto methods = interface_impl_methods(analysis.program, *found);
+        if (methods.empty()) {
+            return methods;
+        }
+        Location self;
+        self.file = found->target;
+        self.bytes = found->declaration;
+        methods.insert(methods.begin(), std::move(self));
+        return methods;
+    }
+    if (auto site = conformance_site(analysis, offset); site && site->requirement) {
+        return std::move(site->targets);
+    }
+    return {};
+}
 Json Server::definition(Document& document, const Json& params) {
     auto* analysis = current(document);
     if (!analysis) {

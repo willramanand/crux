@@ -123,6 +123,33 @@ Json Server::document_symbols(Document& document) const {
         symbols.push(symbol(constant.name, 14, display_type(constant.type), lines, constant.span,
                             names.empty() ? Span{} : names.front(), utf8));
     }
+    // IS1 C3: conformance statements (`u32 impl Hash;`, kind Interface, named by the line) and
+    // associated definitions (`type T.Name = X;`, kind TypeParameter, named `T.Name`).
+    for (const auto& c : module.conformances) {
+        if (!c.statement || c.target_span.end <= c.target_span.start) {
+            continue;
+        }
+        const auto semicolon = text.find(';', c.span.end);
+        const Span range{c.target_span.start,
+                         semicolon == std::string::npos ? c.span.end : semicolon + 1};
+        symbols.push(symbol(display_type(c.target) + " impl " + display_type(c.interface_type), 11,
+                            "", lines, range, c.target_span, utf8));
+    }
+    for (const auto& definition : module.associated_definitions) {
+        const auto equals = text.find('=', definition.span.start);
+        Span name{};
+        if (equals != std::string::npos && equals < definition.span.end) {
+            auto stop = equals;
+            while (stop > definition.span.start &&
+                   std::isspace(static_cast<unsigned char>(text[stop - 1]))) {
+                --stop;
+            }
+            name = {stop - std::min(stop - definition.span.start, definition.name.size()), stop};
+        }
+        symbols.push(symbol(display_type(definition.owner) + "." + definition.name, 26,
+                            "= " + display_type(definition.type), lines, definition.span, name,
+                            utf8));
+    }
     // c-static-assert-ed3: module-level `static_assert(cond, "message");` items, named by their
     // message (the condition is often long), kind Constant like a const item.
     for (const auto& item : module.static_asserts) {

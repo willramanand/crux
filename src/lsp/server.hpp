@@ -172,6 +172,11 @@ class Server {
                                         bool include_declaration,
                                         const WorkspaceIndex* index) const;
     Json references(Document& document, const Json& params);
+    // IS1 C3: a requirement (`found` = a bound call / its declaration, or the requirement name
+    // under `offset` when nothing resolved) -> the requirement first, then every `fn T.m`
+    // meeting it; empty when the cursor names no requirement.
+    std::vector<Location> requirement_sites(const Analysis& analysis, size_t offset,
+                                            const SymbolReference* found) const;
     // ----- rename (R3c.4, D214, D250) -----
     // Set by a handler that refuses: request() answers this error instead of the result.
     std::optional<std::pair<int, std::string>> failure;

@@ -5532,6 +5532,16 @@ class LspTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 got=(self.hover_at(client,main,text,needle) or {}).get('contents',{}).get('value','')
                 self.assertIn('Satisfies `Label.label`.',got)
+        # Find-references from the requirement: every method meeting it (+ the declaration
+        # when asked); from a bound call: its other uses and the methods.
+        for needle,declaration in (('label(self: &Self): i32;',False),('label(self: &Self): i32;',True),('label(); }',True)):
+            with self.subTest(needle=needle,declaration=declaration):
+                got=client.result('textDocument/references',{'textDocument':{'uri':uri(main)},
+                    'position':position(text,text.index(needle)+1,False),'context':{'includeDeclaration':declaration}})
+                starts={tuple(g['range']['start'].values()) for g in got}
+                want={tuple(p.values()) for p in expected[1:]}
+                if declaration: want.add(tuple(expected[0].values()))
+                self.assertTrue(want<=starts,(want,starts))
         self.assertEqual(client.stop(),0)
 
     def test_is1_conformance_items_hover_and_definition(self):
@@ -5572,6 +5582,10 @@ class LspTests(unittest.TestCase):
         self.assertIn('declared by bound `Show`',projection)
         self.assertIn(': `i32`',projection)
         self.assertIn('- `u32`: `u8`',projection)
+        # Outline: the statement (named by its line) and both associated definitions.
+        outline=client.result('textDocument/documentSymbol',{'textDocument':{'uri':uri(main)}})
+        names={(s['name'],s['kind']) for s in outline[0]['children']}
+        self.assertTrue({('u32 impl Show',11),('Holder.Item',26),('u32.Item',26)}<=names,names)
         self.assertEqual(client.stop(),0)
 
     def test_is1_completion_conformance_lists_and_methods(self):
