@@ -5767,6 +5767,27 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(text, exit_code=42, mode=mode)
 
+    def test_generic_instance_depth_limit(self):
+        # c5 slice 6 (D481): self-growing instantiation through struct args (a generic fn
+        # calling itself with `Box<T>`, a destructor making `Box<Tag<T>>`) stops at the
+        # instance nesting limit with E0002 fast, not at the name budget (old: 4 s / 20 s).
+        prelude = "module tests::gdepth; struct Tag<T> { item: i32; } struct Box<T> { item: T; }\n"
+        cases = {
+            "generic fn": "fn f<T>(x: T): i32 { let b = Box<T> { item: move x }; return f(move b); }\n"
+                          "fn main(): i32 { let a: u8 = 1; return f(a); }\n",
+            "destructor": "drop fn Box(self: &mut Self) { let t = Box<Tag<T>> { item: Tag<T> { item: 1 } }; }\n"
+                          "fn main() { let b = Box<u8> { item: 1 }; }\n",
+        }
+        for label, text in cases.items():
+            with self.subTest(case=label):
+                source = self.fixture(prelude + text)
+                result = self.invoke("build", source, "-o", source.parent / "gd.exe", "--format", "json")
+                self.assertLess(self.last_cpu, 2.0)
+                data = self.envelope(result)
+                self.assertIn("E0002", [d["code"] for d in data["diagnostics"]], data)
+                self.assertTrue(any("nests more than 256 levels" in d["message"]
+                                    for d in data["diagnostics"]), data)
+
     def test_generic_type_bounds(self):
         # c5 slice 3 (D478): bounds on a generic struct's params: a method calls the bound's
         # method, a generic fn over `&Box<T>` dispatches through it, instances check their

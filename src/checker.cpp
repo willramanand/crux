@@ -972,6 +972,29 @@ void check_instance_bounds(Program& program, const std::vector<GenericParam>& ge
         }
     }
 }
+// D481: instance nesting depth bound (rustc's default recursion limit is 128, clang's template
+// instantiation depth 1024); written code nests a handful, self-growth reaches it in < 1 s.
+constexpr size_t generic_instance_depth_limit = 256;
+// How deep a type nests instances through their args: a concrete instance its stored depth,
+// composites their element's, everything else 0.
+size_t instance_nesting(Program& program, const Type& type) {
+    size_t depth = 0;
+    if (type.element) {
+        depth = instance_nesting(program, *type.element);
+    }
+    if (type.error) {
+        depth = std::max(depth, instance_nesting(program, *type.error));
+    }
+    if (type.form == Type::Named) {
+        if (auto s = program.structures->find(type.name); s != program.structures->end()) {
+            depth = std::max(depth, s->second->instance_depth);
+        } else if (auto e = program.enumerations->find(type.name);
+                   e != program.enumerations->end()) {
+            depth = std::max(depth, e->second->instance_depth);
+        }
+    }
+    return depth;
+}
 // The instance of a template for resolved arguments: found by name, else made (fields
 // re-resolved from the template's written types with the parameters bound).
 Type make_instance(Program& program, const Structure* structure, const Enumeration* enumeration,
@@ -1040,6 +1063,26 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
                               "instantiates itself with ever larger arguments never ends",
                           use ? use_span : (structure ? structure->span : enumeration->span));
     }
+    // D481: instance args nest through other instances (`Box<Tag<Box<..>>>`), which the type
+    // nesting limit does not see (an instance is one Named node) and rounds that make instances
+    // afresh (destructor rooting) never deepen a request chain: count the nesting per instance
+    // so self-growing instantiation stops here, long before the name budget.
+    size_t depth = 0;
+    for (const auto& a : args) {
+        depth = std::max(depth, instance_nesting(program, a));
+    }
+    ++depth;
+    if (depth > generic_instance_depth_limit) {
+        auto& unit =
+            use ? *use : *(structure ? structure->generic_unit : enumeration->generic_unit);
+        unit.source->fail(
+            "E0002",
+            "generic instance of '" + (structure ? structure->name : enumeration->name) +
+                "' nests more than " + std::to_string(generic_instance_depth_limit) +
+                " levels of generic type arguments; a generic type or fn that instantiates "
+                "itself with ever larger arguments never ends",
+            use ? use_span : (structure ? structure->span : enumeration->span));
+    }
     std::vector<GenericParam> bound = generics;
     for (size_t i = 0; i < bound.size(); ++i) {
         bound[i].type = args[i];
@@ -1099,6 +1142,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         instance.type.traits->destructor = structure->destructor != nullptr;
         instance.instance_of = structure;
         instance.instance_args = std::move(args);
+        instance.instance_depth = depth;
         (*program.structures)[name] = &instance;
         program.structure_instances.push_back(std::move(made));
         build(
@@ -1133,6 +1177,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
     instance.type.traits->parametric = parametric;
     instance.instance_of = enumeration;
     instance.instance_args = std::move(args);
+    instance.instance_depth = depth;
     (*program.enumerations)[name] = &instance;
     program.enumeration_instances.push_back(std::move(made));
     build(

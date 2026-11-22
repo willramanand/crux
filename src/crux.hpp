@@ -969,7 +969,9 @@ struct Structure {
     bool public_symbol = false;
     Function* destructor = nullptr;
     // R4c c5 slice 5: an instance of a generic struct keeps its destructor on the template.
-    bool has_destructor() const { return destructor || (instance_of && instance_of->destructor); }
+    bool has_destructor() const {
+        return destructor || (instance_of && instance_of->destructor);
+    }
     // R4c c2 slice 2: methods from `impl I for T` in I's module (not T's), by method name, with
     // the module that defines them (for visibility). The checker's signature pass fills it.
     // Allocated on first use: a map member would make Structure's moves throwing.
@@ -982,6 +984,7 @@ struct Structure {
     std::vector<Type> written_fields = {};
     const Structure* instance_of = nullptr;
     std::vector<Type> instance_args = {};
+    size_t instance_depth = 0; // D481: instance nesting through args (`Box<Box<u8>>` = 2)
     std::vector<TargetPredicate> target_conditions = {};
     bool poisoned = false;    // failed to check; uses abort silently (D201)
     bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)
@@ -1005,6 +1008,7 @@ struct Enumeration {
     std::vector<std::vector<Type>> written_fields = {};
     const Enumeration* instance_of = nullptr;
     std::vector<Type> instance_args = {};
+    size_t instance_depth = 0; // D481: as Structure
     std::vector<TargetPredicate> target_conditions = {};
     bool poisoned = false;    // failed to check; uses abort silently (D201)
     bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)
