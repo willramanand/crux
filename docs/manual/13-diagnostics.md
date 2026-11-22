@@ -395,6 +395,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0815` | a `never` function can reach its end or a `return` | [1](01-tour.md) |
 | `E0816` | sanitizer set not available for this compiler or target | [2](02-toolchain.md) |
 | `E0830` | call to an `unsafe fn` (or unsafe operation) outside an `unsafe { }` block | [4](04-structs-methods.md) |
+| `E0834` | `offset_of` path names an unknown field or steps through a pointer, view, enum or array | [4](04-structs-methods.md) |
 | `E0835` | `static_assert` failed or its condition is not a constant | [4](04-structs-methods.md) |
 | `E0836` | `&raw` operand is not a place | [4](04-structs-methods.md) |
 | `E0901` | unsupported feature or target route; generics parsed, not checked yet | [12](12-targets.md), [4](04-structs-methods.md) |

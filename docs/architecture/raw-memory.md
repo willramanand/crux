@@ -358,6 +358,29 @@ defined neighbour.
      (not a union) as lowered today. `const` items / array lengths keep E0901 / E0501 until slice 2
      (constants check before struct fields resolve). Expression type args accept postfix `*` and
      `const` (`size_of<const u8*>()`).
+667. D667 [L] A value read of a place rooted at a raw `*p` (`let r = *p`, `f(*p)`, `(*p).f`
+     / `(*p)[i]` read as a value) whose type holds a borrow = E0102, like `p.read()` (D665),
+     also per generic instance (`Expr::raw_value_read`). Places stay places: assignment
+     targets (`*p = r` writes are allowed), `&` / `&raw` operands, member / index / deref
+     bases; a plain field of any pointee reads (`(*p).a: u32`). `&*p` of such a pointee keeps
+     E0902 (references to reference-containing storage).
+668. D668 One Type -> IrType walker (`lowering/layout.hpp` `ir_shape` + `named_body`): lowering's
+     `ir_type` / `define_named` and the checker's folded layout queries both call it, so a
+     folded size can never drift from emitted IR. Pinned three ways in the twin test: fold ==
+     clang `sizeof` == LLVM DataLayout GEP stride (`st<T>()`).
+669. D669 [L] `memory::offset_of<T>(.field.path)`: a usize constant, field names only, through
+     by-value struct fields (generic instances included). A step into a pointer / reference /
+     view / enum / array / scalar, an unknown field, a non-path operand or a generic `T` =
+     E0834; a private field = E0111 (same as `x.f`). No per-instance fold for a generic `T`
+     yet (size_of / align_of have one).
+670. D670 [L] `static_assert` is reserved: both forms always mean the assertion; `fn
+     static_assert` = E0101; a use outside an expression statement or module item (`let b =
+     static_assert(..)`, an argument, a return value) = E0102.
+671. D671 Layout queries in `const` items: such a const item is checked in a pass after
+     signatures (fields and instances resolved), so array lengths in struct fields /
+     signatures cannot name it (E0102 "declared before use"), and a layout query written
+     directly in a struct field or signature array length = E0901. Body array lengths fold
+     the queries (`var b: u8[memory::size_of<S>()]`).
 
 ## Implementation notes
 ### H2.1a (branch `h2-1a-ptr`, D588-D592)
@@ -537,3 +560,23 @@ defined neighbour.
 - Left (slice 2): `offset_of<T>(.field.path)` + E0834, layout queries in `const` items and
   array lengths (pass order), Linux run of the twins, LSP / fmt-cx / tree-sitter for
   `static_assert` items.
+
+### H2.3a slice 2 (branch `h2-3a2-offset`, D667-D671)
+- First commit (debt `h2-3a-layout (soundness)`): checker `place_operands` (PlaceMark RAII)
+  marks assignment targets, Borrow / RawAddress operands, Member / Index / Dereference bases;
+  `raw_value_check` on Dereference / Member / Index refuses a raw-rooted value read whose type
+  `stores_borrow` (E0102, D667) and sets `raw_value_read`; `codegen/instances.cpp` clone
+  re-checks the substituted type. Test `test_raw_memory_deref_borrow_pointee` (fails on old).
+- One layout source (D668): `src/lowering/layout.hpp` (`ir_shape`, `named_body`,
+  `field_offset`) in `lowering/types.cpp`; checker free `laid_out` is the named-body expander.
+- static_assert (D670): `assert_statement` = the Stmt::Expression being checked; reserved name
+  check in `constants()` function registration.
+- offset_of (D669): free `offset_path` (checker.cpp, near `fold_length_value`) walks the path,
+  rewrites the call to an Integer constant. Tests: `OFFSET_TWINS` (8 x clang
+  `__builtin_offsetof`, 6 triples, module asserts + runtime O0 / O2), `test_offset_of_paths`.
+- Consts (D671): `Checker::late_constants` + `Phases::layout_constants()` after signatures;
+  `fold_length_value` Call case folds layout queries outside phase_constants /
+  phase_signatures. Test `test_layout_queries_in_constants` (O0 + O2, struct-field E0901).
+- Left: offset_of per instance in generic bodies, layout queries in struct field /
+  signature array lengths (needs lazy field resolution), Linux run of the twins, LSP / fmt-cx /
+  tree-sitter for `static_assert` / `offset_of` paths (debt rows).

@@ -472,10 +472,14 @@ fn main() {
 ### Layout queries and `static_assert`
 
 `memory::size_of<T>()` and `memory::align_of<T>()` give a type's size and alignment as `usize`
-constants (no `unsafe` needed). `static_assert(condition, "message");` checks a constant `bool`
-at compile time, as a module item or a statement; a false or non-constant condition is E0835
-with the message. Inside a generic function `size_of<T>()` is a run-time value (one per
-instance), so it cannot feed a `static_assert` there.
+constants (no `unsafe` needed). `memory::offset_of<T>(.field.path)` gives the byte offset of a
+field, nested paths included (`.inner.length`); the path only steps through fields held by
+value, so a pointer, view, enum or array on the way is E0834, like an unknown field.
+`static_assert(condition, "message");` checks a constant `bool` at compile time, as a module
+item or a statement (never inside an expression); a false or non-constant condition is E0835
+with the message. The queries work in `const` items and in array lengths inside bodies (a
+struct field's array length cannot use them yet). Inside a generic function `size_of<T>()` is
+a run-time value (one per instance), so it cannot feed a `static_assert` there.
 
 ```crux run expect-exit=42
 module structs::layout;
@@ -489,6 +493,9 @@ struct Header {
 
 static_assert(memory::size_of<Header>() == 8, "Header is the on-disk layout");
 static_assert(memory::align_of<Header>() == 4, "Header aligns to u32");
+static_assert(memory::offset_of<Header>(.length) == 4, "length after padding");
+
+const HEADER_BYTES: usize = memory::size_of<Header>();
 
 fn bytes<T>(): usize {
     return memory::size_of<T>();
@@ -496,7 +503,8 @@ fn bytes<T>(): usize {
 
 fn main(): i32 {
     static_assert(memory::size_of<u8*>() == 8, "64-bit pointers");
-    return (bytes<Header>() + memory::size_of<u32[8]>()) as i32 + 2;
+    var raw: u8[HEADER_BYTES / 4] = [1, 2];
+    return (bytes<Header>() + memory::size_of<u32[8]>()) as i32 + raw[1] as i32;
 }
 ```
 
@@ -513,6 +521,21 @@ struct Header {
 static_assert(memory::size_of<Header>() == 5, "Header is packed");
 
 fn main() {
+}
+```
+
+```crux expect-error=E0834
+module structs::offset_wrong;
+
+import std::memory;
+
+struct Node {
+    value: u32;
+    next: Node*;
+}
+
+fn main() {
+    let at = memory::offset_of<Node>(.next.value);
 }
 ```
 
