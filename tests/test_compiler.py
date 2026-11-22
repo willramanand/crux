@@ -5945,6 +5945,27 @@ fn main():i32{
             'kit/option.cx':'module kit::option; pub fn one():i32{return 1;}',
             'kit/result.cx':'module kit::result; pub fn one():i32{return 1;}'})
 
+    def test_std_sources_check_as_root(self):
+        # A shipped std file checked as the root unit keeps its std privileges (D556 retype):
+        # `cruxc check stdlib/std/string/utf8.cx` once failed E0110 on StringView.from_utf8_unchecked.
+        sources = sorted((ROOT / 'stdlib').rglob('*.cx'))
+        self.assertTrue(any(p.name == 'utf8.cx' for p in sources), sources)
+        for path in sources:
+            with self.subTest(path=path.relative_to(ROOT).as_posix()):
+                data = self.envelope(self.invoke('check', path, '--format', 'json'))
+                self.assertEqual([d for d in data['diagnostics'] if d['severity'] == 'error'], [], data)
+        # The privilege follows the canonical path, not the declared name: a user file outside
+        # stdlib/ that declares a `std` module (even at stdlib's relative path) gets none.
+        body = ('pub fn f(): i32 { var b: u8[1] = [65];'
+                ' unsafe { let v = StringView.from_utf8_unchecked(b.slice(0, 1)); } return 0; }')
+        for module in ('std/string/utf8.cx', 'std.cx'):
+            with self.subTest(module=module):
+                logical = module[:-3].replace('/', '::')
+                source = self.module_fixture({'main.cx': 'module app; fn main() {}',
+                                              module: 'module ' + logical + '; ' + body})
+                data = self.envelope(self.invoke('check', source.parent / module, '--format', 'json'))
+                self.assertIn('E0110', [d['code'] for d in data['diagnostics']], data)
+
     def test_std_root_reserved(self):
         # D554 (D549 lead override): a local module under `std` never shadows the shipped std.
         for module in ('std/option.cx', 'std/string/utf8.cx'):

@@ -862,7 +862,7 @@ if(BUILD_TESTING)
     CompilerTests.test_local_module_execution CompilerTests.test_cache_invalidation
     CompilerTests.test_aggregate_copy_semantics CompilerTests.test_aggregate_branch_values
     CompilerTests.test_aggregate_ir_gate CompilerTests.test_aggregate_scratch_reuse
-    CompilerTests.test_borrow_work_counter)
+    CompilerTests.test_borrow_work_counter CompilerTests.test_std_sources_check_as_root)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
   set_tests_properties(type-parser doc-comment resolution-spans doc-markdown utf8-core utf8-oracle target-model analysis-cancel hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor compiler-rt-vendor runtime-embed build-id ${CRUX_FAST_SHARDS}
     formatter borrow-regions lsp-interval-index lsp-bench lsp-incremental editor-grammars conformance-smoke host-lease bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)

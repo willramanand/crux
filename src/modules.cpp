@@ -131,6 +131,18 @@ class Loader {
         }
         return result;
     }
+    // A shipped std file checked as the root unit (`cruxc check stdlib/std/...`, an editor open
+    // on stdlib/) has the std privileges its imported copy has (D556 primitive retypes). The
+    // canonical path decides, so a user file that only declares `module std.x` gets none;
+    // canonicalizing resolves symlinks and, on Windows, the real case of every existing component.
+    bool shipped_std_entry(const std::string& name) const {
+        if (std_root().empty() || (name != "std" && !name.starts_with("std."))) {
+            return false;
+        }
+        std::error_code error;
+        const auto path = fs::weakly_canonical(fs::path(entry.path), error);
+        return !error && within_root(path, std_root());
+    }
     static const fs::path& std_root() {
         static const fs::path root = [] {
             std::error_code error;
@@ -511,6 +523,7 @@ class Loader {
         unit->source = &entry;
         unit->module = std::move(module);
         select_target(entry, unit->module, target, unit->inactive_spans);
+        unit->shipped_std = shipped_std_entry(unit->module.name);
         if (source_plan) {
             const auto& package = source_plan->packages.at(source_plan->entry_package);
             if (package.entry.empty() || !entry_file(package.entry) ||

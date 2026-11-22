@@ -1176,6 +1176,29 @@ class LspTests(unittest.TestCase):
         app_keeps_dependency_prefix('after the dependency module edit')
         self.assertEqual(client.stop(),0)
 
+    def test_shipped_std_source_as_root(self):
+        # An editor open on stdlib/ analyzes a shipped std file as the root unit with its std
+        # privileges: StringView.from_utf8_unchecked (D556) once failed E0110 there, leaving the
+        # whole call without hover or definition.
+        stdlib=Path(__file__).resolve().parents[1]/'stdlib'
+        path=stdlib/'std'/'string'/'utf8.cx'
+        text=path.read_text(encoding='utf-8')
+        client=self.client(folders=[stdlib])
+        client.open(path,text)
+        published=errors(client.diagnostics(path))
+        def at(needle):
+            return {'textDocument':{'uri':uri(path)},
+                    'position':position(text,text.index(needle),False)}
+        self.assertIsNotNone(client.result('textDocument/hover',at('Step {')))
+        # The primitive itself is a builtin (no declaration, like `ok`): its argument and the
+        # rest of the function resolve once the call checks.
+        for needle in ('first_error(bytes) {','bytes));'):
+            for method in ('textDocument/hover','textDocument/definition'):
+                with self.subTest(needle=needle,method=method):
+                    self.assertTrue(client.result(method,at(needle)),method)
+        self.assertEqual(published,[])
+        self.assertEqual(client.stop(),0)
+
     def test_non_ascii_path(self):
         path=self.root/'数é'/'main.cx'
         path.parent.mkdir()
