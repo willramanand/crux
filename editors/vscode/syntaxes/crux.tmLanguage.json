@@ -290,8 +290,8 @@
           "name": "support.function.builtin.crux"
         },
         {
-          "comment": "Leading-dot variant `.none` in patterns and `err(.invalid)`: a `.` at line start or after an operator, opening bracket, separator or `return`.",
-          "match": "(?:^|(?<=[-(,=>:\\[{!|&?+*/%<~^;])|(?<=\\breturn))\\s*(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)",
+          "comment": "Leading-dot variant `.none` in patterns and `err(.invalid)`: a `.` at line start or after an operator, opening bracket, separator or `return`. Not when called: `Pair<u8>.make()` is a method on an instance (c5 slice 3, c-generic-methods).",
+          "match": "(?:^|(?<=[-(,=>:\\[{!|&?+*/%<~^;])|(?<=\\breturn))\\s*(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)\\b(?!\\s*\\()",
           "captures": {
             "1": { "name": "punctuation.accessor.crux" },
             "2": { "name": "variable.other.enummember.crux" }

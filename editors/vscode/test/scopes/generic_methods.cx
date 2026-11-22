@@ -1,0 +1,35 @@
+// SYNTAX TEST "source.crux" "methods on generic types, on-type args, bounds on type params (R4c c5 slice 3, D476-D478)"
+struct S<T: Copy, U: Hash + Eq> { a: T; b: U; }
+//       ^ entity.name.type.crux
+//          ^^^^ entity.name.type.crux
+//                ^ entity.name.type.crux
+//                   ^^^^ entity.name.type.crux
+//                          ^^ entity.name.type.crux
+enum E<T: Copy> { some { v: T }, none }
+//     ^ entity.name.type.crux
+//        ^^^^ entity.name.type.crux
+fn Pair.swap(self: Pair<A, B>): Pair<B, A> {
+// ^^^^ entity.name.type.crux
+//      ^^^^ entity.name.function.crux
+//                 ^^^^ entity.name.type.crux
+//                      ^ entity.name.type.crux
+    return Pair<B, A> { a: self.b, b: self.a };
+//         ^^^^ entity.name.type.crux
+//              ^ entity.name.type.crux
+}
+fn main(): i32 {
+    let p = Pair<u8>.make(1, 2);
+//          ^^^^ entity.name.type.crux
+//               ^^ storage.type.primitive.crux
+//                   ^^^^ entity.name.function.member.crux
+    let q = m::Pair<u8, u64>.make(1, 2);
+//             ^^^^ entity.name.type.crux
+//                  ^^ storage.type.primitive.crux
+//                           ^^^^ entity.name.function.member.crux
+    let t = Twin<u8> { a: 1, b: 2 };
+//          ^^^^ entity.name.type.crux
+    let n = Opt<u8>.none;
+//          ^^^ entity.name.type.crux
+    return p.swap().a as i32;
+//           ^^^^ entity.name.function.member.crux
+}
