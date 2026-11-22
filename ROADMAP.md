@@ -667,20 +667,26 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
 
 ## H3 Layout control (after H2) — design: `docs/architecture/layout-control.md`, spec: amendment §0 annotations + §6
 
-- [ ] H3.0 [O] Design doc: built-in annotation framework (generalize `src/parser.cpp:278-310`, E0801-E0803,
-      `capabilities` list `src/main.cpp:138`), clang record-layout oracle (`-fdump-record-layouts`) per profile
+- [x] H3.0 [O] Design doc (`h3-0-doc`): annotation registry (generalize `src/parser.cpp:573`, E0801-E0803,
+      `capabilities`), one layout engine `src/layout.*`, clang `_Static_assert` + `-fdump-record-layouts` oracle on
+      6 profiles, GPU mapping, catalogue L1-L32, Rhift H3-1..H3-4 + R-G7 answered (D-C51-D-C64). Check: doc
+      reviewed (user review of [L] Calls pending)
 - [ ] H3.1 [O] Annotation framework + `@layout::align` (struct / field / static), `distinct` = repr ABI.
-      Check: oracle vs `_Alignas` twins, 6 profiles; E0801-E0803 tests
+      Slices (layout-control.md Steps): a registry + E0801-E0803, b engine + `c struct` decls (D-C57) + align,
+      c `distinct` (D-C63). Check: oracle vs `_Alignas` twins, 6 profiles; E0801-E0803 tests
 - [ ] H3.2 [O] `@layout::packed[(N)]` native + `c struct`, by-value unaligned access, E0833.
+      Slices: a native + E0833, b `c struct` + C by value (after `extern C`).
       Check: oracle vs `packed` / `#pragma pack` twins; C round trip Win + Linux; rejection tests
 - [ ] H3.3 [O] Bitfields `@layout::bits(W)` (`c struct` = target C rule, MSVC + Itanium), P0004 writes, E0842.
+      Slices: a engine + access + codes, b native + Vulkan / page-table twins.
       Check: C twin read / write both directions, Win + Linux
-- [ ] H3.4 [O] `@layout::gpu(...)` checker (std140, std430, scalar, hlsl_cbuffer), E0841. Check: Vulkan spec
-      offset / stride cases + DXC cbuffer reflection fixtures (generated offline, committed)
+- [ ] H3.4 [O] `@layout::gpu(...)` checker (std140, std430, scalar, hlsl_cbuffer), E0841. Slices: a GLSL rules +
+      slangc / spirv-reflect fixtures, b hlsl_cbuffer + dxc fixtures + Simd / f16 rows + Rhift generated module.
+      Check: Vulkan spec offset / stride cases + DXC cbuffer reflection fixtures (generated offline, committed)
 - [ ] H3.5 [S] Interface hash includes layout directives; formatter + grammars + LSP; manual chapter "Layout".
       Check: interface-change cache test; manual-doctest
 - [ ] H3.6 [O] Phase end: reviewer high (ABI) + gates
-- [ ] Rhift need H3-2: GPU layout of `Simd` / `f16` / `bf16` fields (`@layout::gpu` rejects CPU / GPU layout mismatch) (rhift-design.md §7) **G1 gate**
+- [ ] Rhift need H3-2: GPU layout of `Simd` / `f16` / `bf16` fields (`@layout::gpu` rejects CPU / GPU layout mismatch) (rhift-design.md §7) **G1 gate** — answered D-C60 / D-C62: rows in H3.4b, tests when H7 lands `Simd` / `f16`
 - Rhift G1 gate needs (P, already planned): H3-1, H3-4 (rhift-design.md §7)
 
 ## H4 Atomics + memory model + statics (after H3; before P2, R5, R8, G) — design: `docs/architecture/memory-model.md` (spec §12 gate), spec: amendment §7
