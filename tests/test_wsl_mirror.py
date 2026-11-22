@@ -245,6 +245,7 @@ class CliTests(unittest.TestCase):
         marker = self.home / "tmp" / "crux-gates" / "lbl" / "src" / ".crux-git-dir"
         self.assertEqual(marker.read_text(encoding="utf-8"), git_dir + "\n")
         result = self.run_cli("~/tmp/crux-gates/lbl/src", "--git-dir", git_dir)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("0 deleted", result.stderr)
         self.assertTrue(marker.is_file())
         result = self.run_cli("~/tmp/crux-gates/lbl/src", "--git-dir", "relative/.git")
