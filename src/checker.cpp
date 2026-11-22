@@ -5866,12 +5866,14 @@ class Checker {
     bool operator_call(E& e, const std::optional<Type>& expected) {
         static const std::map<std::string, std::pair<std::string_view, std::string_view>,
                               std::less<>>
-            binary = {{"+", {"Add", "add"}},     {"-", {"Sub", "sub"}},
-                      {"*", {"Mul", "mul"}},     {"/", {"Div", "div"}},
-                      {"%", {"Rem", "rem"}},     {"&", {"BitAnd", "bitand"}},
-                      {"|", {"BitOr", "bitor"}}, {"^", {"BitXor", "bitxor"}},
-                      {"<<", {"Shl", "shl"}},    {">>", {"Shr", "shr"}},
-                      {"==", {"Eq", "eq"}},      {"!=", {"Eq", "eq"}}},
+            binary = {{"+", {"Add", "add"}},       {"-", {"Sub", "sub"}},
+                      {"*", {"Mul", "mul"}},       {"/", {"Div", "div"}},
+                      {"%", {"Rem", "rem"}},       {"&", {"BitAnd", "bitand"}},
+                      {"|", {"BitOr", "bitor"}},   {"^", {"BitXor", "bitxor"}},
+                      {"<<", {"Shl", "shl"}},      {">>", {"Shr", "shr"}},
+                      {"==", {"Eq", "eq"}},        {"!=", {"Eq", "eq"}},
+                      {"<", {"Order", "compare"}}, {"<=", {"Order", "compare"}},
+                      {">", {"Order", "compare"}}, {">=", {"Order", "compare"}}},
             unary = {{"-", {"Neg", "neg"}}, {"~", {"BitNot", "bitnot"}}};
         const bool is_unary = e->kind == Expr::Unary;
         auto left = hint(e->args[0]);
@@ -5889,12 +5891,6 @@ class Checker {
         const auto& table = is_unary ? unary : binary;
         const auto entry = table.find(op);
         if (entry == table.end()) {
-            if (op == "<" || op == "<=" || op == ">" || op == ">=") {
-                s.fail("E0901",
-                       "ordering operator '" + op + "' on " + display_type(*left) +
-                           " waits for ops::Order (R4c c7 slice 2)",
-                       e->span);
-            }
             s.fail("E0102",
                    "operator '" + op + "' cannot be overloaded (spec 11 Operators); " +
                        display_type(*left) + " has no built-in '" + op + "'",
@@ -5919,6 +5915,16 @@ class Checker {
             s.fail("E0102",
                    "operator '" + op + "' needs " + display_type(*left) + " to implement " + what +
                        " (spec 11 Operators)",
+                   e->span);
+        }
+        // Spec 11: `Order` requires `Eq` (no interface inheritance, so the pair is checked here,
+        // where the comparison needs it; D732).
+        const bool ordering = interface_name == "Order";
+        if (const Interface* eq = ops_interface("Eq");
+            ordering && eq && !program.conformances.contains({eq, key})) {
+            s.fail("E0102",
+                   display_type(*left) + " implements ops::Order but not ops::Eq; Order requires Eq"
+                                         " (spec 11 Operators)",
                    e->span);
         }
         Function* chosen = candidates.size() == 1 ? candidates[0] : nullptr;
@@ -5976,6 +5982,14 @@ class Checker {
             e->args.clear();
             e->kind = Expr::Unary;
             e->text = "!";
+            e->args.push_back(std::move(call));
+        } else if (ordering) {
+            // `a < b` = `a.compare(&b).is_lt()` (std::ops Ordering methods).
+            static const std::map<std::string, std::string, std::less<>> test = {
+                {"<", "is_lt"}, {"<=", "is_le"}, {">", "is_gt"}, {">=", "is_ge"}};
+            e->args.clear();
+            e->kind = Expr::MethodCall;
+            e->text = test.find(op)->second;
             e->args.push_back(std::move(call));
         } else {
             e = std::move(call);

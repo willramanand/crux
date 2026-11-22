@@ -85,3 +85,46 @@ pub interface BitNot {
 pub interface Eq {
     fn eq(self: &Self, other: &Self): bool;
 }
+
+/// The result of `Order.compare`: how the receiver sorts against the other value.
+pub enum Ordering impl Eq { less, equal, greater }
+
+/// `x == y` on two orderings.
+pub fn Ordering.eq(self: &Ordering, other: &Ordering): bool {
+    match (*self) {
+        .less => { return other.is_lt(); }
+        .equal => { return other.is_eq(); }
+        .greater => { return other.is_gt(); }
+    }
+}
+
+/// `self` is `equal`.
+pub fn Ordering.is_eq(self: Ordering): bool {
+    match (self) { .less => { return false; } .equal => { return true; } .greater => { return false; } }
+}
+
+/// `a < b` is `a.compare(&b).is_lt()`.
+pub fn Ordering.is_lt(self: Ordering): bool {
+    match (self) { .less => { return true; } .equal => { return false; } .greater => { return false; } }
+}
+
+/// `a <= b` is `a.compare(&b).is_le()`.
+pub fn Ordering.is_le(self: Ordering): bool {
+    match (self) { .less => { return true; } .equal => { return true; } .greater => { return false; } }
+}
+
+/// `a > b` is `a.compare(&b).is_gt()`.
+pub fn Ordering.is_gt(self: Ordering): bool {
+    match (self) { .less => { return false; } .equal => { return false; } .greater => { return true; } }
+}
+
+/// `a >= b` is `a.compare(&b).is_ge()`.
+pub fn Ordering.is_ge(self: Ordering): bool {
+    match (self) { .less => { return false; } .equal => { return true; } .greater => { return true; } }
+}
+
+/// `a < b`, `a <= b`, `a > b`, `a >= b`. A type implementing `Order` must also implement
+/// `Eq` (spec section 11 Operators). Floating-point types never implement `Order` (NaN).
+pub interface Order {
+    fn compare(self: &Self, other: &Self): Ordering;
+}

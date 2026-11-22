@@ -5106,6 +5106,28 @@ fn main():i32{
                 self.native(self.OPS_PRELUDE + "fn main(): i32 { let z = V { x: 0, y: 1 };"
                             " let r = V { x: 1, y: 1 } / z; return r.y; }\n", panic="P0002", mode=mode)
 
+    def test_operator_order_run(self):
+        # R4c c7 slice 2: `< <= > >=` on a user type = `a.compare(&b).is_lt()` .. (ops::Order).
+        body = (
+            "struct K impl ops::Eq, ops::Order { n: i32; }\n"
+            "fn K.eq(self: &K, other: &K): bool { return self.n == other.n; }\n"
+            "fn K.compare(self: &K, other: &K): ops::Ordering {\n"
+            "if (self.n < other.n) { return ops::Ordering.less; }\n"
+            "if (self.n > other.n) { return ops::Ordering.greater; } return ops::Ordering.equal; }\n"
+            # A borrowed operand dispatches on the pointee, like `==`.
+            "fn lt(a: &K, b: &K): bool { return a < b; }\n"
+            "fn main(): i32 { let a = K { n: 3 }; let b = K { n: 5 };\n"
+            "if (!(a < b) || b < a || a < a) { return 1; }\n"
+            "if (!(a <= b) || !(a <= a) || b <= a) { return 2; }\n"
+            "if (!(b > a) || a > b || a > a) { return 3; }\n"
+            "if (!(b >= a) || !(a >= a) || a >= b) { return 4; }\n"
+            "if (!lt(&a, &b) || lt(&b, &a)) { return 5; }\n"
+            "if (a.compare(&b) != ops::Ordering.less) { return 6; }\n"
+            "return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(self.OPS_PRELUDE + body, 42, mode=mode)
+
     def test_operator_interfaces_rejected(self):
         cases = {
             # Not overloadable (spec 11 Operators): logical / wrapping operators.
@@ -5115,7 +5137,11 @@ fn main():i32{
             "missing": ("struct W { n: i32; } fn f(a: W): W { return a + a; }", "E0102",
                         "to implement ops::Add"),
             "rhs type": ("fn f(a: V): V { return a * true; }", "E0102", "takes this right operand"),
-            "order": ("fn f(a: V, b: V): bool { return a < b; }", "E0901", "ops::Order"),
+            "order": ("fn f(a: V, b: V): bool { return a < b; }", "E0102", "to implement ops::Order"),
+            # Spec 11: Order requires Eq (D732).
+            "order needs eq": ("struct K impl ops::Order { n: i32; }\n"
+                               "fn K.compare(self: &K, other: &K): ops::Ordering { return ops::Ordering.equal; }\n"
+                               "fn f(a: K, b: K): bool { return a <= b; }", "E0102", "Order requires Eq"),
             "default on fn": ("fn f<T = i32>(x: T) {}", "E0102", "cannot have a default"),
             # Compound assignment needs a copyable left operand.
             "compound": ("struct H impl ops::Add { p: own i32; } type H.ops::Add.Output = H;\n"
