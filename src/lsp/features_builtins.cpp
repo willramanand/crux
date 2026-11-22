@@ -307,7 +307,25 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
     };
     // c-debt-batch9 (R2.C row): the type name itself, under the same receiver rule (an import
     // alias of std.string.StringView, or bare inside the shipped std); a user item resolves first.
-    if (names_string_view(&*at)) {
+    // c-debt-batch10: not the alias name an import declares (`import .. as Text;`): it spells
+    // no type at that site. A `StringView:` field label resolves to the field first.
+    const auto declares_name = [&] {
+        const Token* before = previous(at);
+        if (!before || before->text != "as") {
+            return false;
+        }
+        for (auto walk = at - 1; walk != tokens.begin();) {
+            --walk;
+            if (walk->text == ";" || walk->text == "{" || walk->text == "}") {
+                return false;
+            }
+            if (walk->kind == Token::Word && walk->text == "import") {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (names_string_view(&*at) && !declares_name()) {
         return answer(at->text == "StringView"
                           ? std::string("std::string::StringView")
                           : "type " + std::string(at->text) + " = std::string::StringView",

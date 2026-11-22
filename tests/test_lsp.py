@@ -4881,6 +4881,27 @@ class LspTests(unittest.TestCase):
         self.assertIn('type Text = std::string::StringView',value('Text =',inside=1))
         self.assertEqual(client.stop(),0)
 
+    def test_stringview_hover_skips_declared_names(self):
+        # c-debt-batch10 (batch9 nit): the alias name an import declares is no type site (old:
+        # showed the type hover); a field label spelled `StringView` resolves to the field
+        # (pinned, already so on old).
+        text=('module main;\nimport std::string::StringView;\nimport std::string::StringView as Text;\n\n'
+              'struct Tag {\n    StringView: i32;\n}\n\n'
+              'fn main(): i32 {\n    let t = Tag { StringView: 1 };\n    let s: Text = "ab";\n'
+              '    return t.StringView + s.byte_len() as i32;\n}\n')
+        main=self.write('svd.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        def value(*args,**kw):
+            got=self.hover_at(client,main,text,*args,**kw)
+            return got['contents']['value'] if got else ''
+        self.assertNotIn('type Text =',value('Text;',inside=1))
+        self.assertNotIn('Read-only view',value('StringView: i32',inside=2))
+        self.assertNotIn('Read-only view',value('StringView: 1',inside=2))
+        self.assertIn('type Text = std::string::StringView',value('Text =',inside=1))
+        self.assertEqual(client.stop(),0)
+
     def test_raw_text_hover_and_semantic_tokens(self):
         # D561: a raw literal hovers as StringView (first line + closing run), and gets one
         # `string` semantic token per line.
@@ -6341,7 +6362,8 @@ class LspTests(unittest.TestCase):
         items=client.result('textDocument/prepareCallHierarchy',{'textDocument':{'uri':uri(main)},
                                                                  'position':position(text,text.index('main()')+1,False)})
         outgoing=client.result('callHierarchy/outgoingCalls',{'item':items[0]})
-        self.assertIn(items[0]['name'],{'main'})
+        self.assertEqual(len(items),1,items)
+        self.assertEqual(items[0]['name'],'main')
         self.assertEqual(len(outgoing),1,outgoing)
         self.assertEqual(outgoing[0]['fromRanges'],[{'start':position(text,call,False),
                                                      'end':position(text,call+3,False)}])
