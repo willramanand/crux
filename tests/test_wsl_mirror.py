@@ -237,7 +237,6 @@ class CliTests(unittest.TestCase):
         return subprocess.run([sys.executable, "-I", str(SCRIPT), "--src", str(self.src), "--list", str(self.list),
                                *extra, "--dst", dst], capture_output=True, text=True, env=self.env, timeout=60)
 
-    @unittest.skipIf(os.name == "nt", "POSIX permission bits")
     def test_git_dir_marker_written_and_kept_across_runs(self):
         # The mirror has no .git; check_zed_grammar_pin.py reads the repository named in .crux-git-dir.
         git_dir = str(self.base / "repo" / ".git")
@@ -251,6 +250,7 @@ class CliTests(unittest.TestCase):
         result = self.run_cli("~/tmp/crux-gates/lbl/src", "--git-dir", "relative/.git")
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
 
+    @unittest.skipIf(os.name == "nt", "POSIX permission bits")
     def test_modes_flag_sets_the_exec_bit_from_the_index(self):
         modes = self.base / "modes.nul"
         modes.write_bytes(f"100755 {'0' * 40} 0\ta.txt".encode() + b"\0")
