@@ -3260,6 +3260,15 @@ class LspTests(unittest.TestCase):
         got=self.rename(client,helper,files[helper],'twice','answer')
         self.assertNotIn('error',got)
         self.assertEqual(set(self.edits(got)),{uri_key(uri(helper)),uri_key(uri(main))})
+        # is1-c3 (c-debt-batch3 nit): one shared scanner skips char literals, so `'"'` opens no
+        # text that hides the block comment in `shared:: /* x */ answer()`. Old: the site read
+        # as unqualified -> refused.
+        quoted=files[main].replace('    return helper::twice() + shared::answer();',
+                                   "    var q = '\"';\n    return helper::twice() + shared:: /* x */ answer();")
+        quoted=quoted.replace("var q = '\"';\n    ","var q = '\"'; ")
+        self.assertEqual(self.recheck(client,main,quoted,2),[])
+        got=self.rename(client,helper,files[helper],'twice','answer')
+        self.assertNotIn('error',got)
         self.assertEqual(client.stop(),0)
 
     def test_rename_each_member_kind_edits_its_declaration(self):
@@ -4970,6 +4979,12 @@ class LspTests(unittest.TestCase):
         self.assertEqual(self.recheck(client,main,commented,2),[])
         got=(self.hover_at(client,main,commented,'Wrap(self') or {}).get('contents',{}).get('value','')
         self.assertIn('Destructor of generic `Wrap<T /* a > b */>`',got)
+        # is1-c3 (c-debt-batch3 nit): `>=` / `>>=` tokens compare, they close nothing.
+        # Old: `Wrap<T, N: usize = 2 >`.
+        compared=text.replace('Wrap<T: Show<u8>>','Wrap<T, N: usize = 2 >= 1>')
+        self.recheck(client,main,compared,3)
+        got=(self.hover_at(client,main,compared,'Wrap(self') or {}).get('contents',{}).get('value','')
+        self.assertIn('Destructor of generic `Wrap<T, N: usize = 2 >= 1>`',got)
         self.assertEqual(client.stop(),0)
 
     def test_generic_dtor_self_and_alias_call_navigation(self):

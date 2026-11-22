@@ -1169,6 +1169,10 @@ Json Server::hover(Document& document, const Json& params) {
                 if (t->text == "<") {
                     ++depth;
                 }
+                // `>=` / `>>=` in a default (`<N: usize = A >= B>`) compare, never close.
+                if (t->text.find_first_not_of('>') != std::string::npos) {
+                    continue;
+                }
                 for (size_t i = 0; i < t->text.size() && t->text[i] == '>' && depth > 0; ++i) {
                     if (--depth == 0) {
                         close = t->span.start + i;

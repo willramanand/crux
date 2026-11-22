@@ -120,6 +120,16 @@ TextScan scan_text(const std::string& text, const std::vector<size_t>& probes) {
             out.tokens.push_back({ScanToken::String, {i, next}, closed});
             ++items;
             settle(next);
+        } else if (c == '\'') {
+            // A char literal ('"', '\'', '{'): skipped like the lexer's scan_char_literal, so the
+            // quote / bracket inside opens nothing (c-debt-batch3). Unclosed on its line -> one
+            // stray byte.
+            size_t j = i + 1;
+            while (j < size && text[j] != '\'' && text[j] != '\n' && text[j] != '\r') {
+                j += text[j] == '\\' && j + 1 < size && text[j + 1] != '\n' ? 2 : 1;
+            }
+            next = j < size && text[j] == '\'' ? j + 1 : i + 1;
+            settle(next);
         } else if (word_start(c) || (c >= '0' && c <= '9')) {
             size_t j = i;
             while (j < size && word_char(text[j])) {

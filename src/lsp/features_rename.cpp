@@ -4,6 +4,7 @@
 // workspace folders, and answers versioned documentChanges (`changes` for a client without
 // workspaceEdit.documentChanges). Builtin type names are refused as new names.
 #include "server.hpp"
+#include "text_scan.hpp"
 
 #include <unordered_map>
 #include <unordered_set>
@@ -22,77 +23,34 @@ bool word(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
            static_cast<unsigned char>(c) >= 0x80;
 }
+// Comments and text literals come from one lexer-order scan per text per request (text_scan.hpp,
+// c-debt-batch3: was a forward scan from byte 0 per probe, O(sites x n)): block comments do not
+// nest, `\` escapes in text, char literals ('"') are skipped, so a `/*` inside a line comment or
+// a text (`// src/*.cx`) opens nothing (batch 19 review).
+// The last token starting at or before `at`, or null.
+const ScanToken* token_from(const TextScan& scan, size_t at) {
+    auto after =
+        std::partition_point(scan.tokens.begin(), scan.tokens.end(),
+                             [&](const ScanToken& token) { return token.span.start <= at; });
+    return after == scan.tokens.begin() ? nullptr : &*--after;
+}
 // `at` sits inside a `//` comment, a `/* */` comment or a text literal (batch 18 review:
-// `// see import\nm::name()` is no symbol import). Scans forward from the file start the way the
-// lexer does (parser.cpp lex: block comments do not nest, `\` escapes in text), so a `/*` inside
-// a line comment or a text (`// src/*.cx`) opens nothing (batch 19 review).
-bool in_comment(const std::string& text, size_t at) {
-    size_t i = 0;
-    while (i < at && i < text.size()) {
-        if (text.compare(i, 2, "//") == 0) {
-            const auto end = text.find('\n', i);
-            if (end == std::string::npos || end >= at) {
-                return true;
-            }
-            i = end + 1;
-        } else if (text.compare(i, 2, "/*") == 0) {
-            const auto end = text.find("*/", i + 2);
-            if (end == std::string::npos || end + 2 > at) {
-                return true;
-            }
-            i = end + 2;
-        } else if (text[i] == '"') {
-            ++i;
-            while (i < text.size() && text[i] != '"' && text[i] != '\n') {
-                i += text[i] == '\\' ? 2 : 1;
-            }
-            if (i >= at) {
-                return true;
-            }
-            ++i;
-        } else {
-            ++i;
-        }
-    }
-    return false;
+// `// see import\nm::name()` is no symbol import).
+bool in_comment(const TextScan& scan, size_t at) {
+    const auto* token = at == 0 ? nullptr : token_from(scan, at - 1);
+    return token && (at < token->span.end ||
+                     (token->kind == ScanToken::LineComment && at == token->span.end));
 }
 // The start of the `//` or `/* */` comment holding byte `at`, or npos (code or a text literal).
-// The same forward scan as in_comment (c-debt-batch3: a `*/` inside a line comment ends nothing).
-size_t comment_holding(const std::string& text, size_t at) {
-    size_t i = 0;
-    while (i <= at && i < text.size()) {
-        if (text.compare(i, 2, "//") == 0) {
-            const auto end = std::min(text.find('\n', i), text.size());
-            if (at < end) {
-                return i;
-            }
-            i = end;
-        } else if (text.compare(i, 2, "/*") == 0) {
-            const auto close = text.find("*/", i + 2);
-            const auto end = close == std::string::npos ? text.size() : close + 2;
-            if (at < end) {
-                return i;
-            }
-            i = end;
-        } else if (text[i] == '"') {
-            ++i;
-            while (i < text.size() && text[i] != '"' && text[i] != '\n') {
-                i += text[i] == '\\' ? 2 : 1;
-            }
-            if (i >= at) {
-                return std::string::npos;
-            }
-            ++i;
-        } else {
-            ++i;
-        }
-    }
-    return std::string::npos;
+size_t comment_holding(const TextScan& scan, size_t at) {
+    const auto* token = token_from(scan, at);
+    return token && token->kind != ScanToken::String && at < token->span.end ? token->span.start
+                                                                             : std::string::npos;
 }
 // `m::name`: the site's own qualifier picks its module, so the bare new name cannot capture it.
 // A symbol import (`import m::name;`) binds `name` in the module, so it stays a collision
 // unless an alias (`as other`) binds another name.
-bool qualified(const std::string& text, Span span) {
+bool qualified(const std::string& text, const TextScan& scan, Span span) {
     // Blanks and comments before `at` (c-debt-batch2: `import a /*x*/ ::b`), stepping to the
     // comment's start. Lexer-order scan, so `// see a */` + newline is a line comment
     // (c-debt-batch3), not the end of a block comment.
@@ -101,7 +59,7 @@ bool qualified(const std::string& text, Span span) {
             while (at > 0 && blank(text[at - 1])) {
                 --at;
             }
-            const auto open = at == 0 ? std::string::npos : comment_holding(text, at - 1);
+            const auto open = at == 0 ? std::string::npos : comment_holding(scan, at - 1);
             if (open == std::string::npos) {
                 return;
             }
@@ -137,7 +95,7 @@ bool qualified(const std::string& text, Span span) {
         --keyword;
     }
     if (from - keyword != 6 || text.compare(keyword, 6, "import") != 0 ||
-        in_comment(text, keyword)) {
+        in_comment(scan, keyword)) {
         return true;
     }
     auto after = std::min(span.end, text.size());
@@ -343,6 +301,15 @@ Json Server::rename(Document& document, const Json& params) {
     const auto collides = [&](const std::string& where) {
         return refuse("'" + name + "' already names another symbol in " + where);
     };
+    // One comment / text scan per file per request (c-debt-batch3), built on the first site.
+    std::unordered_map<const std::string*, TextScan> scans;
+    const auto qualified_site = [&](const std::string& text, Span span) {
+        auto found = scans.find(&text);
+        if (found == scans.end()) {
+            found = scans.emplace(&text, scan_text(text)).first;
+        }
+        return qualified(text, found->second, span);
+    };
     for (const auto& reference : analysis.index.references) {
         const auto& key = key_of(reference.file);
         if (!in_scope(key, reference.span) || reference.target.empty()) {
@@ -357,7 +324,7 @@ Json Server::rename(Document& document, const Json& params) {
         // D374: a qualified site resolving into another file than the renamed symbol's keeps
         // its meaning after the rename; same-file targets still collide (two decls one module).
         if (text && spelled(*text, reference.span) == name &&
-            !(key_of(reference.target) != target_key && qualified(*text, reference.span))) {
+            !(key_of(reference.target) != target_key && qualified_site(*text, reference.span))) {
             return collides(reference.file);
         }
     }
@@ -370,7 +337,7 @@ Json Server::rename(Document& document, const Json& params) {
             for (const auto& site : others) {
                 const auto& file = index->files[site.file];
                 if (in_scope(file.key, site.span) && spelled(*file.text, site.span) == name &&
-                    !(elsewhere && qualified(*file.text, site.span))) {
+                    !(elsewhere && qualified_site(*file.text, site.span))) {
                     return collides(file.path);
                 }
             }
