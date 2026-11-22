@@ -626,3 +626,5 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] generics | c5 s1: LSP root recheck forgets every instance -> full check whenever one existed (D473) | src/checker.cpp forget_root_checking / recheck_root | R3 best editor
 - [ ] generics | c5 s1: text .ll spells instance type names unquoted (`%m.Pair<u8, u64>`), not valid textual IR if re-parsed | src/lowering/types.cpp define_named | HX
 - [ ] generics | c5 s1: G4 Linux + 500-seq generic fuzz not run (15 seq Windows Debug only); G8 tidy only on touched files | tests/fuzz/incremental | phase end
+- [ ] generics | c5 slice 1 review nit: body-made instance settles layout via measure_layout even when program.navigating is set (LSP navigation pays layout work) -> skip / defer under navigating | src/checker.cpp make_instance -> settle_pending_instances | lane A c5 slice 2 first commit
+- [ ] docs | c5 slice 1 review nit: r4-foundations.md ### c5 Slice 1 bullet has fixup lines spliced mid-sentence (polymorphic recursion / literals text duplicated) -> rewrite bullet clean | docs/architecture/r4-foundations.md | lane A c5 slice 2 first commit
