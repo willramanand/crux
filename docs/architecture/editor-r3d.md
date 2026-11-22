@@ -514,6 +514,20 @@ Verification: test_lsp `test_hints_last_good_per_declaration` (break fn A's body
   editors (hover per-instance note on `drop fn Holder(..)`, symbols list drop fns, D480); `Self` in
   generic bodies hover / go-to-def (D482); `Twin<u8>.make()` alias static call go-to-def (D483).
 
+### c-debt-batch1 (is1-c12 nits + tooling debt rows)
+- is1-c12 nits: `from_utf8_unchecked` contract hover mirrors checker `retype_primitive` (root unit
+  `builtin_types` alias or bare `StringView` in shipped std; `::` path receiver = E0110, no hover);
+  SAFETY scan: only exact `///` / `//!` are doc lines (`////` plain); fmt-cx `statement_start` ports
+  parser `conformance_statement_start` (`Word {:: Word} [<..>] impl`; main ec69fbe3), so `c fn`,
+  `c struct`, `union U`, `u8* impl` keep the declaration path (old fmt-cx accepted `u8* impl Hash;`).
+- ` from NAME` (E0204 fix + borrow-source hint) placed before comments between result type and
+  body: `TextScan::code_end_before` (whitespace + scanned comments).
+- char constant systems hover `value U+0061 (97)` (was `value 97 (0x61)`).
+- E0311 remove-arm also takes a one-line `/* note */` above the arm (same indent rule as `//`).
+- Rows ticked in hardening-debt.md: 3 is1-c12 nits, R3c.5b `from p` comment, R3c.6 E0204 comment,
+  C batch 12 E0311 `/* */`, R2.C char const hover (StringView type-name hover left open).
+  No D-ids (no open calls).
+
 ### c-raw-mem-ed2 (slice 2: nits, Uninit expr hover, memory:: completion, editor fixtures)
 - Nits: byte-op hover accepts the full `std::memory::op` path (std::memory imported under any
   alias); `Plain` builtin hover needs a real bound slot (`plain_bound_slot`: bound list back to
