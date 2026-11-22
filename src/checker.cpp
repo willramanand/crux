@@ -2055,12 +2055,14 @@ struct Binding {
 };
 // Struct layout arithmetic, saturating just above the storage limit (no overflow).
 constexpr uint64_t saturated_size = storage_limit + 1;
-void append_field(StorageLayout& record, StorageLayout field) {
+// Returns the field's offset (--emit-layout reports it from this one rule).
+uint64_t append_field(StorageLayout& record, StorageLayout field) {
     // Alignment is at least 1 for every layout; the floor keeps the division total.
     const auto align = std::max<uint64_t>(field.align, 1);
     auto offset = (record.size + align - 1) / align * align;
     record.size = std::min(saturated_size, offset + field.size);
     record.align = std::max(record.align, align);
+    return offset;
 }
 StorageLayout finish_record(StorageLayout record) {
     record.size = (record.size + record.align - 1) / record.align * record.align;
@@ -2359,12 +2361,8 @@ std::string layout_report(const Program& program) {
             for (const auto& field : structure.fields) {
                 const auto own = layout::field_aligned(storage_layout(program, field.type),
                                                        layout::record_alignment(field.annotations));
-                uint64_t offset = 0;
-                if (!structure.c_union) {
-                    const auto align = std::max<uint64_t>(own.align, 1);
-                    offset = (running.size + align - 1) / align * align;
-                    append_field(running, own);
-                }
+                // A c union member sits at 0; a struct field where the engine's rule puts it.
+                const uint64_t offset = structure.c_union ? 0 : append_field(running, own);
                 fields += std::string(fields.empty() ? "" : ",") +
                           "{\"name\":" + json_string(field.name) +
                           ",\"offset\":" + std::to_string(offset) +
