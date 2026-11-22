@@ -76,6 +76,8 @@ module.exports = grammar({
     [$.function_modifiers, $.const_declaration],
     // `a < b` comparison vs `f<T>(..)` type arguments (D560): GLR keeps both.
     [$._scrutinee, $.generic_expression],
+    // `x as T.name` is a cast then a member access; `Self.Unit` in a type slot is an associated type.
+    [$._atom_type, $.associated_type_path],
   ],
 
   rules: {
@@ -308,7 +310,19 @@ module.exports = grammar({
       field('body', $.declaration_list),
     ),
 
-    declaration_list: $ => seq('{', repeat($.function_declaration), '}'),
+    declaration_list: $ => seq(
+      '{',
+      repeat(choice($.function_declaration, $.associated_type_declaration)),
+      '}',
+    ),
+
+    // R4c c2: `type Unit;` in an interface (a requirement), `type Unit = i32;` in an impl.
+    associated_type_declaration: $ => seq(
+      'type',
+      field('name', $._type_identifier),
+      optional(seq('=', field('type', $._type))),
+      ';',
+    ),
 
     distinct_declaration: $ => seq(
       optional($.annotations),
@@ -365,9 +379,17 @@ module.exports = grammar({
       $._type_identifier,
       $.scoped_type_identifier,
       $.generic_type,
+      $.associated_type_path,
       $.parenthesized_type,
       $.function_type,
     ),
+
+    // `Self.Unit`: an associated type of the implementing type (interface / impl bodies).
+    associated_type_path: $ => prec.dynamic(-1, seq(
+      field('base', $._type_identifier),
+      '.',
+      field('name', $._type_identifier),
+    )),
 
     scoped_type_identifier: $ => seq(
       field('path', choice($.identifier, $.scoped_identifier)),

@@ -312,6 +312,10 @@
         "named": true
       },
       {
+        "type": "associated_type_path",
+        "named": true
+      },
+      {
         "type": "function_type",
         "named": true
       },
@@ -474,6 +478,10 @@
             "named": true
           },
           {
+            "type": "associated_type_path",
+            "named": true
+          },
+          {
             "type": "function_type",
             "named": true
           },
@@ -593,6 +601,58 @@
         "types": [
           {
             "type": "_expression",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "associated_type_declaration",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      },
+      "type": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "_type",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "associated_type_path",
+    "named": true,
+    "fields": {
+      "base": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "type_identifier",
             "named": true
           }
         ]
@@ -1056,6 +1116,10 @@
       "multiple": true,
       "required": false,
       "types": [
+        {
+          "type": "associated_type_declaration",
+          "named": true
+        },
         {
           "type": "function_declaration",
           "named": true
@@ -2701,6 +2765,10 @@
             "named": true
           },
           {
+            "type": "associated_type_path",
+            "named": true
+          },
+          {
             "type": "function_type",
             "named": true
           },
@@ -2761,6 +2829,10 @@
         "types": [
           {
             "type": "array_type",
+            "named": true
+          },
+          {
+            "type": "associated_type_path",
             "named": true
           },
           {
@@ -2883,6 +2955,10 @@
             "named": true
           },
           {
+            "type": "associated_type_path",
+            "named": true
+          },
+          {
             "type": "function_type",
             "named": true
           },
@@ -2988,6 +3064,10 @@
         "types": [
           {
             "type": "array_type",
+            "named": true
+          },
+          {
+            "type": "associated_type_path",
             "named": true
           },
           {
