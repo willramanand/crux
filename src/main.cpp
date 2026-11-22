@@ -242,7 +242,7 @@ StagedLink staged_link_output(const fs::path& output) {
     const auto parent = output.parent_path();
     const auto ext = output.extension().string();
     const auto stem = "." + output.filename().string() + ".crux-staged-";
-    const StagedLink fixed{parent / (stem + "link" + ext), parent / (stem + "link.pdb")};
+    StagedLink fixed{parent / (stem + "link" + ext), parent / (stem + "link.pdb")};
     const auto clear = [](const fs::path& path) {
         std::error_code error;
         const auto status = fs::symlink_status(path, error);
