@@ -28,7 +28,10 @@ or a C ABI break.
 - Arguments are section 5 constant expressions (folded by the existing const evaluator), not just literals, so
   `@layout::align(PAGE)` works.
 - `cruxc capabilities` (`src/main.cpp:526`) lists every registry row (`"builtin_annotations":[...]`).
-- Layout / ABI directives enter the module interface hash (H3.5) -> dependents rebuild; P1c CGU cache key follows.
+- Layout / ABI directives enter the module interface hash in the same step that makes them change a record:
+  H3.1a folds every built-in annotation (namespace, name, folded const args) on a pub item / field into the hash,
+  H3.1b proves it with the L30 cache test -> dependents rebuild; P1c CGU cache key follows (H3.0 review: hashing
+  only in H3.5 left H3.1b-H3.4 with silent ABI mismatch on incremental builds).
 
 Attachment table (D-C52 [L]):
 
@@ -38,6 +41,7 @@ Attachment table (D-C52 [L]):
 | `@layout::packed` / `(N)` | struct, `c struct` | N const power of two |
 | `@layout::bits(W)` | field (integer, `bool`, `c enum`) of struct / `c struct` | W const 1..bit width |
 | `@layout::gpu("...")` | `c struct` | `std140` \| `std430` \| `scalar` \| `hlsl_cbuffer` |
+| `@layout::vec` | field of a `@layout::gpu` `c struct`, type scalar `T[2..4]` (D-C60) | none |
 
 ### One layout engine (D-C53)
 - `src/layout.{hpp,cpp}`: `RecordLayout { size, align, fields[{byte_offset, bit_offset, bit_width, align}] }`,
@@ -52,8 +56,9 @@ Attachment table (D-C52 [L]):
   DataLayout never re-derives offsets, so engine == IR by construction. Unannotated native structs keep today's
   lowering (no IR churn, no snapshot re-record).
 - Over-alignment: alloca / global `align N`; heap `own T` with `align > 16` passes the alignment to the allocator
-  hook (R5 API takes `align` already) — until R5, `own` of an over-aligned type -> E0802 note "needs aligned
-  allocation (R5)" (D-C55).
+  hook (R5 API takes `align` already) — until R5, `own` / `new` of an over-aligned type -> E0843 "type alignment N
+  exceeds the allocator's 16 (aligned allocation lands in R5)" (D-C55; new spec row added by H3.1b; E0802 stays
+  argument-only).
 
 ### Packed (rule 2)
 - Field align = min(natural, cap). By-value field read / write emits `load` / `store ... align <eff>`.
@@ -88,11 +93,11 @@ Attachment table (D-C52 [L]):
 |---|---|---|
 | `i32` `u32` `f32` | int / uint / float | 4 / 4 |
 | `f64` `i64` `u64` | double / int64 / uint64 | 8 / 8 |
-| `f16` `bf16` `i16` `u16` | half / bfloat16 / int16 | 2 / 2 (needs 16-bit storage features; not checked) |
-| scalar `T[N]`, N = 2..4 | vecN of T | N*s / (N == 3 ? 4s : N*s); scalar layout: s |
+| `f16` `bf16` `i16` `u16` | half / bfloat16 / int16 / uint16 | 2 / 2 (needs 16-bit storage features; not checked) |
+| `@layout::vec` scalar `T[N]`, N = 2..4 | vecN of T | N*s / (N == 3 ? 4s : N*s); scalar layout: s |
 | `Simd<T, N>`, N = 2, 4 | vecN of T | as above (CPU == GPU) |
-| `Simd<T, 3>` | vec3 | E0841: CPU size 4s (16) != GPU 3s (12); fix `T[3]` (+ `@layout::align(4s)`) |
-| other `T[N]` | array | stride: std140 round up to 16; std430 / scalar element size; hlsl each element 16-aligned, last unpadded |
+| `Simd<T, 3>` | vec3 | E0841: CPU size 4s (16) != GPU 3s (12); fix `@layout::vec T[3]` |
+| any `T[N]` without `@layout::vec` | array | stride: std140 round up to 16; std430 / scalar element size; hlsl each element 16-aligned, last unpadded |
 | nested `c struct` | struct | std140 / hlsl align 16; std430 max member; scalar max scalar |
 | `bool` | — | E0841: Crux `bool` is 1 byte, GLSL / HLSL bool 4; fix `u32` |
 | pointer / ref / enum / native struct | — | E0841 (not GPU-representable) |
@@ -101,6 +106,12 @@ Attachment table (D-C52 [L]):
   `@layout::align`), per spec.
 - `hlsl_cbuffer` = legacy cbuffer packing: 16-byte registers, a field may not cross a register boundary, arrays and
   structs start a new register, array elements 16-aligned, last element not padded (`float a[3]` = 36 bytes).
+  HLSL cbuffers carry no explicit offsets, so this rule checks equality with the rule-packed offset. CPU twin of
+  `float a[3]`: `a: CbF32[3]` with `c struct CbF32 { v: f32, _pad: u32[3] }` (stride 16 == HLSL); the checker
+  treats a 16-byte record whose first member is the scalar as that array element, so the last element's 12-byte
+  tail is register padding: a following field HLSL packs at 36 -> E0841 "HLSL packs `b` at 36 (array tail), CPU at
+  48: move `b` before the array or start it at a register"; plain `a: f32[3]` -> E0841 stride 4 vs 16 with the
+  `CbF32` fix.
 
 ### `distinct` (rule 5; Rhift H3-4)
 - `distinct D: T;` lowers to T's LLVM type in every position (param, result, field, array element, global); never a
@@ -126,7 +137,7 @@ Attachment table (D-C52 [L]):
 | Need | Answer |
 |---|---|
 | H3-1 `@layout::gpu` 4 rules + generated `static_assert(offset_of ..)`; DXC + spirv-reflect oracles | met: H3.4a/b. Oracles = fixtures generated offline with VulkanSDK `slangc` + `spirv-reflect` (std140 / std430 / scalar) and `dxc` (`hlsl_cbuffer`), committed JSON (D-C61); asserts via H2.3a |
-| H3-2 GPU layout of `Simd` / `f16` / `bf16` | met by D-C60 mapping: `Simd<T,3>` -> E0841 with fix, `Simd<T,2/4>` + `f16` / `bf16` accepted with GPU sizes. Rule rows land in H3.4b; their tests flip on when H7 lands `Simd` / `f16` (D-C62). Math lib GPU-facing `Vec3` = `c struct { x, y, z: f32 }` (Rhift side, no workaround: language rule) |
+| H3-2 GPU layout of `Simd` / `f16` / `bf16` | met by D-C60 mapping: `Simd<T,3>` -> E0841 with fix, `Simd<T,2/4>` + `f16` / `bf16` accepted with GPU sizes. Rule rows land in H3.4b; their tests flip on when H7 lands `Simd` / `f16` (D-C62). Math lib GPU-facing `Vec3` = `c struct { x, y, z: f32 }` (Rhift side, no workaround: language rule). Rhift §4.6 `f32[4]` / `f32[3]` vector fields spell `@layout::vec` (D-C60 rewrite); plain `T[N]` = array |
 | H3-3 bitfields in Vulkan / D3D12 structs | met: H3.3; fixture `VkAccelerationStructureInstanceKHR` (`f32[12]` + u32 24/8/24/8, size 64) on 6 profiles + Win / Linux run |
 | H3-4 `distinct` handles exact C ABI | met: H3.1c; `distinct VkBuffer: u64` + `distinct VkDevice: VkDevice_T*` twins (param, result, field, struct-of-handles by value) |
 
@@ -138,7 +149,7 @@ Each row: case — expected — test (step).
 - L3 struct `{ u8 }` + `align(16)` — size 16 (rounds up); array stride 16 (H3.1b)
 - L4 `align` on a `static` over 8192 on windows profiles — E0802 (COFF section align cap); ELF ok (H4.3 row)
 - L5 over-aligned local (`align(64)`) on Windows — alloca align 64, stack realign in IR (H3.1b)
-- L6 `own T` with align 32 before R5 — E0802 note (D-C55) (H3.1b)
+- L6 `own T` with align 32 before R5 — E0843 (D-C55) (H3.1b)
 - L7 two `@layout::align` on one item / `packed` + `packed(2)` — E0803 (H3.1a)
 - L8 `@layout::gpu` on native struct, `@layout::bits` on `f32` — E0801 / E0842 (H3.1a, H3.3a)
 - L9 `&s.f` with `f: u32` in packed — E0833; `let v = s.f;` ok; `s.f.method()` (implicit `&self`) — E0833 (H3.2a)
@@ -155,25 +166,33 @@ Each row: case — expected — test (step).
 - L19 `&s.flags` / `&raw s.flags` / `offset_of(.flags)` on a bitfield — E0833 / E0833 / E0834 (H3.3a)
 - L20 `bool bits(2)`, `bits(0)`, `u8 bits(9)` — E0842 (H3.3a)
 - L21 bitfield write does not clobber neighbours (read-modify-write) — C twin both directions (H3.3b)
-- L22 std430 `f32[3]` (vec3) then `f32` — offset 12 ok; std140 same — ok (vec3 + scalar share 16) (H3.4a)
+- L22 std430 `@layout::vec f32[3]` (vec3) then `f32` — offset 12 ok; std140 same — ok (vec3 + scalar share 16)
+  (H3.4a)
 - L23 std140 `f32[8]` array — E0841 stride 4 vs 16 (H3.4a)
+- L23b std140 `f32[4]` without `@layout::vec` — array: E0841 stride 4 vs 16, fix names `@layout::vec` / `Simd`;
+  std430 `f32[2]` at offset 4 — array, ok (the H3.0 review case) (H3.4a)
+- L23c `@layout::vec` on `f32[5]` / `bool[2]` — E0802; on a non-gpu struct field — E0801 (H3.4a)
 - L24 std140 nested struct at offset 4 — E0841 (struct base align 16) (H3.4a)
 - L25 `bool` field in gpu struct — E0841 fix `u32` (H3.4a)
-- L26 scalar layout vec3 at offset 4 — ok; std430 — E0841 (needs 16) (H3.4a)
-- L27 `hlsl_cbuffer` `f32[3]` (float3) at 0 then `f32[2]` at 12 — E0841 straddle; at 16 ok (H3.4b)
-- L28 `hlsl_cbuffer` array `f32[5]` — E0841 element stride 16 vs CPU 4 (H3.4b)
-- L29 `Simd<f32, 3>` in gpu struct — E0841 with `f32[3]` fix (H3.4b; test after H7)
-- L30 changing `@layout::align` on a pub struct — dependents rebuild (interface hash) (H3.5)
+- L26 scalar layout `@layout::vec f32[3]` at offset 4 — ok; std430 — E0841 (needs 16) (H3.4a)
+- L27 `hlsl_cbuffer` `@layout::vec f32[3]` (float3) at 0 then `@layout::vec f32[2]` at 12 — E0841 straddle; at 16
+  ok (H3.4b)
+- L28 `hlsl_cbuffer` array `f32[5]` — E0841 element stride 16 vs CPU 4, fix `CbF32[5]` (H3.4b)
+- L28b `hlsl_cbuffer` `a: CbF32[3]` then `b: f32` — E0841 (HLSL 36, CPU 48); `b` first then `a` — ok (H3.4b)
+- L29 `Simd<f32, 3>` in gpu struct — E0841 with `@layout::vec f32[3]` fix (H3.4b; test after H7)
+- L30 changing `@layout::align` on a pub struct — dependents rebuild (interface hash) (H3.1b)
 - L31 `distinct H: f32` by value — SSE class, xmm (sysv) / xmm (win64) like f32; HFA of `{H, H}` on aapcs64 (H3.1c)
 - L32 `distinct H: u64` inside `c struct` by value — same IR as `u64` field (IR diff test) (H3.1c)
 
 ## Steps (each < 1 h; ROADMAP ids kept, sub-letters = slices)
 - H3.1a annotation registry + generic `@ns::name(args)` parse, `@target` ported onto it (E0120-E0122 kept), E0801 /
-  E0802 / E0803, const-expr args, `capabilities` rows. Tests: E0801-E0803 per row, existing target tests unchanged.
+  E0802 / E0803, const-expr args, `capabilities` rows, built-in annotations (name + folded args) of pub items /
+  fields fold into the module interface hash. Tests: E0801-E0803 per row, existing target tests unchanged.
 - H3.1b layout engine `src/layout.*` (native + `c struct` / `c union` natural C layout; D-C57: lands the `c struct`
   / `c union` decls if R6a M3 has not), H2.3a queries read it, `@layout::align` struct / field (statics: attachment
   only, test in H4.3), lowering `<{..}>` + pads + `align`. Tests: clang `_Static_assert` twin on 6 profiles (D-C54),
-  L1-L3, L5, L6, Win / Linux run.
+  L1-L3, L5, L6 (+ spec row E0843), L30 interface-change cache test (edit `@layout::align` on a pub struct ->
+  dependent module rebuilds, offsets follow), Win / Linux run.
 - H3.1c `distinct D: T` decl + D-C63 conversions + ABI = T. Tests: C twin param / result / field / aggregate Win +
   Linux (after `extern C`; before: IR diff vs T, L31, L32), Rhift `VkBuffer` / `VkDevice` shapes.
 - H3.2a `@layout::packed[(N)]` native: engine cap, unaligned load / store, E0833 (borrow, receiver, cleanup,
@@ -184,13 +203,13 @@ Each row: case — expected — test (step).
   L15-L20; `-fdump-record-layouts` oracle parse (D-C54) on 6 profiles.
 - H3.3b native bitfields (D-C58) + `VkAccelerationStructureInstanceKHR` + x86-64 `PageEntry` (spec example) twins,
   C read / write both directions Win + Linux (L21).
-- H3.4a `@layout::gpu` std140 / std430 / scalar checker + E0841 text; `scripts/gen_gpu_layout_fixtures.py`
+- H3.4a `@layout::gpu` std140 / std430 / scalar checker + `@layout::vec` registry row + E0841 text; `scripts/gen_gpu_layout_fixtures.py`
   (offline, VulkanSDK slangc + spirv-reflect) -> `tests/fixtures/gpu_layout/*.json`. Tests: L22-L26 + fixtures.
 - H3.4b `hlsl_cbuffer` (dxc reflection fixtures) + mapping rows `Simd` / `f16` / `bf16` (D-C60, tests gated on H7,
   D-C62) + Rhift-shaped generated module (R-G7). Tests: L27-L29, generated module, E0835 + E0841 flips.
-- H3.5 [S] interface hash includes layout directives (L30); formatter + tree-sitter / VS Code / Zed grammars + LSP
-  hover size / align (lane C); manual chapter "Layout" + ch. 13 rows E0801-E0803, E0833, E0841, E0842. Tests:
-  interface-change cache test; manual-doctest.
+- H3.5 [S] polish only: formatter + tree-sitter / VS Code / Zed grammars + LSP hover size / align (lane C); manual
+  chapter "Layout" + ch. 13 rows E0801-E0803, E0833, E0841-E0843. Tests: manual-doctest. (Interface hash moved to
+  H3.1a/b, L30 to H3.1b.)
 - H3.6 phase end: reviewer high (ABI) + gates G1 G8 G2 G7 G3 + G4 Linux.
 
 ## File map
@@ -202,7 +221,7 @@ Each row: case — expected — test (step).
 - `src/checker.cpp` — E0833 borrow sites (one helper at place-borrow), E0842, E0841, distinct conversions, memo
 - `src/lowering/types.cpp`, `expressions.cpp`, `abi.cpp` — `<{..}>` records + pads, aligned / unaligned access,
   bitfield RMW + P0004, distinct = T
-- `src/interface_hash*` / `src/project.cpp` — directives in the interface hash (H3.5)
+- `src/interface_hash*` / `src/project.cpp` — directives in the interface hash (H3.1a; L30 test H3.1b)
 - `src/main.cpp` — `capabilities` `builtin_annotations`
 - `tests/test_compiler.py` (+ fixtures), `tests/layout_twins/` (new: generated C twins, oracle runner),
   `tests/fixtures/gpu_layout/` (committed JSON), `scripts/gen_gpu_layout_fixtures.py` (offline)
@@ -224,14 +243,16 @@ Each row: case — expected — test (step).
 - D-C51 `@target` keeps E0120-E0122 (existing tests + manual); new namespaces use E0801-E0803; unknown namespace
   stays E0901 (spec). One registry for both.
 - D-C52 [L] Attachment table above: `align` also on `c union` + statics; `packed` not on `c union` (no effect);
-  `gpu` only on `c struct` (spec rule 6); `bits` on struct fields only (not union members).
+  `gpu` only on `c struct` (spec rule 6); `bits` on struct fields only (not union members); `vec` only on scalar
+  `T[2..4]` fields of a gpu struct (D-C60; spec §15 rule 6 gains the directive when H3.4a lands).
 - D-C53 One engine is the only layout source; annotated / C records lower to packed literal structs with explicit
   pads, so IR offsets equal engine offsets by construction. Unannotated native structs keep today's lowering.
 - D-C54 Oracle = `_Static_assert` C twins checked by `clang -fsyntax-only --target` (all 6 profiles from one host)
   + `-fdump-record-layouts` for bitfields; run twins Win + Linux only.
 - D-C55 [L] Align range: power of two up to LLVM's max alignment (representation limit, no other cap); COFF statics
-  capped at 8192 (format limit, E0802 on windows profiles); `own T` over-aligned (> 16) -> E0802 until R5's
-  allocator hook takes `align`.
+  capped at 8192 (format limit, E0802 on windows profiles); `own T` / `new` over-aligned (> 16) -> E0843 until
+  R5's allocator hook takes `align` (H3.0 review: E0802 means a bad annotation argument; the refusal is an
+  allocation limit at the `own` / `new` site, so it gets its own code, retired when R5 lands).
 - D-C56 `@layout::align` on a struct raises its call-ABI alignment like C `_Alignas` (clang decides
   classification); no Crux-specific ABI rule.
 - D-C57 If R6a M3 has not landed `c struct` / `c union` when H3.1b starts, H3.1b lands the decls + natural C layout
@@ -241,10 +262,15 @@ Each row: case — expected — test (step).
   implementation-defined (spec §5), so a future native packing change stays allowed.
 - D-C59 [L] `offset_of` on a bitfield -> E0834; no `bit_offset_of` in H3 (Slang reflection has no bitfields, Rhift
   asserts use byte fields). Revisit when a need appears.
-- D-C60 [L] GPU mapping table above: scalar `T[2..4]` = vecN (matches Rhift §4.6 `f32[4]` / `f32[3]` usage; a real
-  short float array in std140 / std430 needs a wrapping struct), `Simd<T, 3>` -> E0841 (CPU 16 vs GPU 12; fix
-  `T[3]`), `bool` -> E0841, `f16` / `bf16` 2 / 2. Alternative: only `Simd` = vector, `T[N]` always array (then std140
-  `f32[4]` is a stride error and Rhift must use `Simd<f32, 4>` everywhere).
+- D-C60 [L] (rewritten h9-0-doc, H3.0 review) GPU mapping table above: `T[N]` is always a GPU array; a vector is
+  `Simd<T, 2|4>` or a scalar `T[2..4]` field marked `@layout::vec` (explicit per-field opt-in). `Simd<T, 3>` ->
+  E0841 (CPU 16 vs GPU 12; fix `@layout::vec T[3]`), `bool` -> E0841, `f16` / `bf16` 2 / 2. Old rule (every
+  scalar `T[2..4]` = vecN) made a real short array unwritable (std430 `float a[2]` at offset 4 -> E0841; a wrapping
+  struct did not help, the inner field stayed vecN; HLSL `float a[3]` had no spelling). Picked opt-in over "`Simd`
+  only = vector" because it is the simpler rule set: one default with no exceptions (no marker -> array), one
+  visible marker at the field, works before H7 lands `Simd`, and keeps vec3 expressible (`Simd`-only cannot: CPU
+  `Simd<T,3>` is 16 bytes). Cost: Rhift §4.6 vector fields add `@layout::vec`; forgetting it on std140 `f32[4]` is a
+  loud E0841 (stride), never a silent layout.
 - D-C61 GPU oracles: fixtures generated offline (`scripts/gen_gpu_layout_fixtures.py`) with the host's VulkanSDK
   `slangc` + `spirv-reflect` (std140 / std430 / scalar) and `dxc` (`hlsl_cbuffer`), committed as JSON; ctest never
   runs shader tools (no install on CI / WSL; host-tools rule).
