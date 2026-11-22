@@ -439,7 +439,8 @@ module.exports = grammar({
     pointer_type: $ => prec(-1, seq(field('type', choice($._postfix_type, $.const_pointee)), '*')),
 
     // `const` qualifies only the pointee of a raw pointer; `const T` alone is not a type.
-    const_pointee: $ => seq('const', field('type', $._atom_type)),
+    // `const T[N]*` (spec raw_pointee): the pointee may be a fixed array.
+    const_pointee: $ => prec(2, seq('const', field('type', choice($._atom_type, $.array_type)))),
 
     array_type: $ => prec(1, seq(
       field('element', $._postfix_type),
@@ -603,6 +604,7 @@ module.exports = grammar({
       // Same static precedence as raw_address_expression so GLR keeps both readings.
       prec(PREC.unary, alias($.raw_specifier, $.identifier)),
       $.scoped_identifier,
+      alias($._generic_scoped_identifier, $.scoped_identifier),
       $.integer_literal,
       $.float_literal,
       $.char_literal,
@@ -641,6 +643,14 @@ module.exports = grammar({
       '::',
       // `a::offset_of` stays a plain path where no field-path call follows.
       field('name', choice($.identifier, alias('offset_of', $.identifier))),
+    ),
+
+    // `Vec<u8>::new()`, `m::Pair<u8, i32>::make(1)`: a generic path then `::` (D560: `::` after
+    // the matching `>` keeps the type arguments). Shown as a scoped_identifier.
+    _generic_scoped_identifier: $ => seq(
+      field('path', $.generic_expression),
+      '::',
+      field('name', $.identifier),
     ),
 
     // `size_of<i32>()`, `mem::swap<T>(a, b)`, `Pair<u8, i32> { .. }` (D560: the compiler reads

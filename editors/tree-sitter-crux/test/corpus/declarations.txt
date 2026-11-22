@@ -555,3 +555,33 @@ async fn load_texture(path: StringView): Texture fails LoadError;
     (type_identifier)
     (fails_clause
       (type_identifier))))
+
+================================================================================
+Generic struct and enum destructors (D480, c-debt-batch3)
+================================================================================
+
+drop fn Holder(self: &mut Self) { }
+
+drop fn Opt(self: &mut Self) { }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (destructor_declaration
+    (type_identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (reference_type
+          (mutable_specifier)
+          (type_identifier))))
+    (block))
+  (destructor_declaration
+    (type_identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (reference_type
+          (mutable_specifier)
+          (type_identifier))))
+    (block)))

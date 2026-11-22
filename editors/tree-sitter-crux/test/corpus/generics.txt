@@ -465,3 +465,50 @@ fn first<S: Seq>(s: &S): S.Item {
           (arguments)))
       (return_statement
         (identifier)))))
+
+================================================================================
+Generic path then :: (D560, c-debt-batch3)
+================================================================================
+
+fn main(): i32 {
+    let v = Vec<u8>::new();
+    let p = m::Pair<u8, i32>::make(1);
+    return a < b;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (type_identifier)
+    (block
+      (let_declaration
+        (identifier)
+        (call_expression
+          (scoped_identifier
+            (generic_expression
+              (identifier)
+              (type_arguments
+                (type_identifier)))
+            (identifier))
+          (arguments)))
+      (let_declaration
+        (identifier)
+        (call_expression
+          (scoped_identifier
+            (generic_expression
+              (scoped_identifier
+                (identifier)
+                (identifier))
+              (type_arguments
+                (type_identifier)
+                (type_identifier)))
+            (identifier))
+          (arguments
+            (integer_literal))))
+      (return_statement
+        (binary_expression
+          (identifier)
+          (identifier))))))
