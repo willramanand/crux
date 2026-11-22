@@ -6843,6 +6843,87 @@ fn main():i32{
         caps = json.loads(self.invoke("capabilities", "--format", "json").stdout)
         self.assertEqual(caps["unsafe_checks"]["default"], {"O0": "on", "O2": "off"})
 
+    def test_unsafe_checks_overflow(self):
+        # H2.4b (raw-memory.md Unsafe checks, D685-D686): P0008 address overflow on add / sub /
+        # offset (A2), overlap on copy_nonoverlapping (A13), slice length + null data on
+        # from_raw_parts (A24); wrapping_* never checked. Old: no check (exit 7).
+        def run(body, *flags):
+            source = self.fixture("module main; import std::memory; "
+                                  "fn main():i32{var a:u32[4]=[0,0,0,0];let base=&raw mut a[0];"
+                                  "unsafe{" + body + "}return 7;}")
+            executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+            result = self.invoke("build", source, "-o", executable, "--format", "json", *flags)
+            self.assertEqual(result.returncode, 0, self.envelope(result))
+            return subprocess.run([str(executable)], capture_output=True, text=True,
+                                  timeout=10 * SCALE)
+        prefix = "P0008: unsafe precondition violated: "
+        null = "var z:usize=0;let n=(&raw mut z).cast<const u32*>().read();"
+        checked = [
+            ("let m:isize=-9223372036854775807-1;let q=base.offset(m);", "address overflow"),
+            ("let q=base.offset(0-(base.addr() as isize));", "address overflow"),
+            ("let q=base.add(4611686018427387904);", "address overflow"),
+            ("let b=base.cast<u8>();let q=b.add(9223372036854775807).add(9223372036854775807);",
+             "address overflow"),
+            ("let q=base.sub(base.addr());", "address overflow"),
+            ("memory::copy_nonoverlapping(base.cast_const(),base,1);", "overlap"),  # A13
+            ("memory::copy_nonoverlapping(base.cast_const(),base.add(1),2);", "overlap"),
+            ("memory::copy_nonoverlapping(base.add(1).cast_const(),base,2);", "overlap"),
+            ("let c=base.cast_const();let s=Slice.from_raw_parts(c,2305843009213693952);",
+             "slice length"),  # A24
+            ("let s=SliceMut.from_raw_parts_mut(base,9223372036854775807);", "slice length"),
+            (null + "let s=Slice.from_raw_parts(n,1);", "zero address"),
+        ]
+        for body, check in checked:
+            for flags in ((), ("--release", "--unsafe-checks=on")):
+                with self.subTest(body=body, flags=flags):
+                    out = run(body, *flags)
+                    self.assertNotEqual(out.returncode, 0, out.stderr)
+                    self.assertIn(prefix + check, out.stderr)
+                    self.assertIn("main.cx:", out.stderr)
+            for flags in (("--release",), ("--unsafe-checks=off",)):
+                with self.subTest(body=body, flags=flags):
+                    self.assertNotIn("P0008", run(body, *flags).stderr)
+        # Not UB, no check: wrapping out + back (A2), in-range offsets, adjacent copies, views
+        # at the limit for a byte element / of length 0.
+        for body in ("let q=base.wrapping_add(4611686018427387904);"
+                     "let r=base.wrapping_sub(4611686018427387904);",
+                     "let m:isize=-9223372036854775807-1;let w=base.wrapping_offset(m);",
+                     "let q=base.add(3).sub(2).offset(-1);if(q!=base){return 1;}",
+                     "memory::copy_nonoverlapping(base.cast_const(),base.add(1),1);"
+                     "memory::copy_nonoverlapping(base.add(2).cast_const(),base,2);",
+                     "let c=base.cast_const();let s=Slice.from_raw_parts(c,0);"
+                     "let c8=base.cast<u8>().cast_const();let t=Slice.from_raw_parts(c8,16);"):
+            for flags in ((), ("--release", "--unsafe-checks=on")):
+                with self.subTest(body=body, flags=flags):
+                    out = run(body, *flags)
+                    self.assertEqual(out.returncode, 7, out.stderr)
+        # IR: wrapping_add has neither a check nor `inbounds`; add has both with checks on.
+        source = self.fixture("module main; fn w(p:u32*,n:usize):u32*?{return p.wrapping_add(n);}"
+                              "fn g(p:u32*,n:usize):u32*{unsafe{return p.add(n);}}"
+                              "fn main():i32{var a:u32[2]=[0,0];let b=&raw mut a[0];"
+                              "let q=w(b,1);let r=g(b,1);return 0;}")
+        for index, (flags, checks) in enumerate((((), True), (("--release",), False),
+                                                 (("--release", "--unsafe-checks=on"), True))):
+            # One output per setting: each output's slots hold only that setting's IR.
+            executable = source.parent / (f"ir{index}.exe" if os.name == "nt" else f"ir{index}")
+            with self.subTest(ir=flags):
+                result = self.invoke("build", source, "-o", executable, "--emit-llvm", "--format",
+                                     "json", *flags)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                slots = [path.parent for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                         if json.loads(path.read_text())["output"] == str(executable)]
+                text = "".join(slot_ir(slot) for slot in slots)
+                wrap = function_body(text, "crux_fn_main$w")
+                add = function_body(text, "crux_fn_main$g")
+                self.assertNotIn("P0008", wrap)
+                self.assertNotIn("inbounds", wrap)
+                self.assertIn("getelementptr inbounds", add)
+                self.assertEqual("P0008.overflow" in add, checks, add)
+        caps = json.loads(self.invoke("capabilities", "--format", "json").stdout)
+        self.assertEqual(caps["unsafe_checks"]["checks"],
+                         ["alignment", "zero_address", "address_overflow", "overlap",
+                          "slice_length"])
+
     def test_uninit(self):
         # H2.3c (spec section 15 Raw memory rule 8, D678-D680): memory::Uninit<T> new / write /
         # as_ptr / as_mut_ptr / assume_init, T[N] placement, A9 happy path, Rhift H2-2

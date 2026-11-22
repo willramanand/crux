@@ -114,6 +114,12 @@ class Backend {
     // address is 0 (pointer makers into `T*`).
     void aligned(const Value& pointer, const Type& pointee, Span span);
     void nonzero(const Value& pointer, Span span);
+    // H2.4b (D686): address overflow of `op` (add / sub / offset) by `count` elements, overlap
+    // of copy_nonoverlapping, view length beyond isize::MAX bytes.
+    void offset_checked(const Value& base, IrType element, const Value& count,
+                        const std::string& op, Span span);
+    void disjoint(const Value& source, const Value& dest, const Value& bytes, Span span);
+    void slice_length(const Value& length, IrType element, Span span);
     // Set while lowering a `&raw` operand: no access, so `*p` there is not alignment-checked.
     // Every value sub-expression (expression() / into()) clears it for its own extent.
     bool raw_place = false;

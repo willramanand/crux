@@ -825,7 +825,12 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         }
         auto data = expression(*e.args[first]);
         auto length = expression(*e.args[first + 1]);
-        aligned(data, *e.args[first]->type.element, e.span); // H2.4a; null / length = H2.4b
+        // H2.4a alignment; H2.4b (A24, D685): a null data pointer and a length past isize::MAX
+        // bytes are UB too.
+        const auto& element = *e.args[first]->type.element;
+        nonzero(data, e.span);
+        aligned(data, element, e.span);
+        slice_length(length, ir(element), e.span);
         auto view = fn.insert(fn.poison(ir(e.type)), data, 0);
         return fn.insert(view, length, 1);
     }
@@ -870,6 +875,9 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         aligned(base, pointee, e.span);
         if (!fill) {
             aligned(second, pointee, e.span);
+        }
+        if (op == "copy_nonoverlapping") {
+            disjoint(base, second, bytes, e.span); // H2.4b (A13)
         }
         if (fill) {
             fn.raw_memory("llvm.memset.p0.i64", base, second, bytes);
@@ -929,6 +937,9 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         return fn.binary(BinOp::ExactSDiv, bytes, fn.size_of(element));
     }
     auto count = expression(*e.args[1]);
+    if (op == "add" || op == "sub" || op == "offset") {
+        offset_checked(base, element, count, op, e.span); // H2.4b (A2); wrapping_* never
+    }
     if (op == "sub" || op == "wrapping_sub") {
         count = fn.binary(BinOp::Sub, fn.integer(i64, "0"), count);
     }

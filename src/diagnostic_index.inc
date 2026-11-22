@@ -158,7 +158,7 @@ static const DiagnosticCode diagnostic_codes[] = {
     {"P0004", "runtime: conversion out of range", 76, 1},
     {"P0005", "runtime: allocation failed", 77, 1},
     {"P0006", "runtime: index out of bounds", 78, 1},
-    {"P0008", "runtime: unsafe precondition violated (`--unsafe-checks`: alignment, zero address)", 79, 1},
+    {"P0008", "runtime: unsafe precondition violated (`--unsafe-checks`: alignment, zero address, address overflow, overlap, slice length)", 79, 1},
     {"W0700", "doc check: `pub` item without a `///` doc comment", 60, 1},
     {"W0701", "doc check: `///` block not directly above an item (blank line, `import`, after code)", 62, 1},
     {"W0703", "doc check: `@returns` on a function that returns nothing", 64, 1},

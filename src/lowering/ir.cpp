@@ -1,6 +1,8 @@
 #include "lowering/backend.hpp"
 
 #include <algorithm>
+#include <cstdint>
+#include <limits>
 
 namespace crux::lowering {
 std::string number(Wide n) {
@@ -53,6 +55,9 @@ static const char* panic_text(const std::string& category) {
         {"P0006", "index out of bounds"},
         {"P0008.alignment", "unsafe precondition violated: alignment"},
         {"P0008.zero", "unsafe precondition violated: zero address"},
+        {"P0008.overflow", "unsafe precondition violated: address overflow"},
+        {"P0008.overlap", "unsafe precondition violated: overlap"},
+        {"P0008.slice", "unsafe precondition violated: slice length"},
     };
     auto found = texts.find(category);
     if (found == texts.end()) {
@@ -110,6 +115,59 @@ void Backend::nonzero(const Value& pointer, Span span) {
     const auto i64 = types.i64();
     const auto address = fn.cast(CastOp::PtrToAddr, pointer, i64);
     guard(fn.icmp(Pred::Eq, address, fn.integer(i64, "0")), "P0008.zero", span);
+}
+// H2.4b (D686): `add` / `sub` (unsigned count) and `offset` (signed count) of `size`-byte
+// elements. Unsigned: `n > isize::MAX / size` (byte count beyond isize::MAX, which also
+// covers the multiply) or `uadd/usub.with.overflow(addr, n * size)`. Signed:
+// `smul.with.overflow(n, size)` or the address wraps (`addr + bytes < addr` xor bytes < 0).
+// A ZST pointee never moves: no IR.
+void Backend::offset_checked(const Value& base, IrType element, const Value& count,
+                             const std::string& op, Span span) {
+    const auto size = types.alloc_size(element);
+    if (!options.unsafe_checks || size == 0) {
+        return;
+    }
+    const auto i64 = types.i64();
+    const auto address = fn.cast(CastOp::PtrToAddr, base, i64);
+    const auto width = fn.integer(i64, std::to_string(size));
+    if (op == "offset") {
+        const auto product = fn.overflow(Overflow::SMul, count, width);
+        const auto bytes = fn.extract(product, 0);
+        const auto wrapped = fn.binary(BinOp::Add, address, bytes);
+        const auto below = fn.icmp(Pred::Ult, wrapped, address);
+        const auto negative = fn.icmp(Pred::Slt, bytes, fn.integer(i64, "0"));
+        const auto wraps = fn.binary(BinOp::Xor, below, negative);
+        guard(fn.binary(BinOp::Or, fn.extract(product, 1), wraps), "P0008.overflow", span);
+        return;
+    }
+    const auto limit = std::numeric_limits<int64_t>::max() / static_cast<int64_t>(size);
+    const auto huge = fn.icmp(Pred::Ugt, count, fn.integer(i64, std::to_string(limit)));
+    const auto bytes = fn.binary(BinOp::Mul, count, width);
+    const auto moved = fn.overflow(op == "sub" ? Overflow::USub : Overflow::UAdd, address, bytes);
+    guard(fn.binary(BinOp::Or, huge, fn.extract(moved, 1)), "P0008.overflow", span);
+}
+// H2.4b (A13): `copy_nonoverlapping` regions `[src, src + bytes)` and `[dst, dst + bytes)`
+// overlap when `|dst - src| < bytes` (both wrapped differences tested, no select).
+void Backend::disjoint(const Value& source, const Value& dest, const Value& bytes, Span span) {
+    if (!options.unsafe_checks) {
+        return;
+    }
+    const auto i64 = types.i64();
+    const auto from = fn.cast(CastOp::PtrToAddr, source, i64);
+    const auto to = fn.cast(CastOp::PtrToAddr, dest, i64);
+    const auto ahead = fn.icmp(Pred::Ult, fn.binary(BinOp::Sub, to, from), bytes);
+    const auto behind = fn.icmp(Pred::Ult, fn.binary(BinOp::Sub, from, to), bytes);
+    guard(fn.binary(BinOp::Or, ahead, behind), "P0008.overlap", span);
+}
+// H2.4b (A24, D587): a view of `len` elements spans at most isize::MAX bytes.
+void Backend::slice_length(const Value& length, IrType element, Span span) {
+    const auto size = types.alloc_size(element);
+    if (!options.unsafe_checks || size == 0) {
+        return;
+    }
+    const auto i64 = types.i64();
+    const auto limit = std::numeric_limits<int64_t>::max() / static_cast<int64_t>(size);
+    guard(fn.icmp(Pred::Ugt, length, fn.integer(i64, std::to_string(limit))), "P0008.slice", span);
 }
 void Backend::copy(const Addr& dest, const Addr& from) {
     fn.memcpy(dest, from);

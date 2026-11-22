@@ -396,10 +396,15 @@ Unsafe checks catch some broken contracts at run time. `cruxc build|run --unsafe
 `read` / `write`, the volatile forms, `drop_in_place`, `memory::copy*`, `memory::set_bytes`,
 `from_raw_parts`), that the address is aligned for the pointee, and that
 `memory::with_exposed_provenance` / `without_provenance` / `transmute` into a `T*` do not make
-address 0. A failure stops the program with `P0008: unsafe precondition violated: alignment` (or
-`zero address`) and its location. The `_unaligned` forms and `&raw *p` are never alignment-checked,
-and a maker into `T*?` gives `null` at address 0 instead. Other undefined behavior (use after free,
-out-of-allocation offsets, uninitialized reads) is not checked; see the debug sanitizers.
+address 0. It also checks that `add` / `sub` / `offset` do not move the address past either end
+of the address space (or by more than `isize::MAX` bytes), that `memory::copy_nonoverlapping`
+regions do not overlap, and that `from_raw_parts` gets a non-null pointer and a length of at most
+`isize::MAX` bytes. A failure stops the program with `P0008: unsafe precondition violated:` and
+the check (`alignment`, `zero address`, `address overflow`, `overlap`, `slice length`) and its
+location. The `_unaligned` forms and `&raw *p` are never alignment-checked, `wrapping_add` /
+`wrapping_sub` / `wrapping_offset` are never overflow-checked, and a maker into `T*?` gives `null`
+at address 0 instead. Other undefined behavior (use after free, out-of-allocation offsets,
+uninitialized reads) is not checked; see the debug sanitizers.
 
 ```crux run expect-panic="unsafe precondition violated: alignment"
 module structs::raw_misaligned;
@@ -411,6 +416,21 @@ fn main(): i32 {
         let odd = base.cast<u8>().add(1).cast<u32>();
         return odd.read() as i32;
     }
+}
+```
+
+```crux run expect-panic="unsafe precondition violated: overlap"
+module structs::raw_overlap;
+import std::memory;
+
+fn main(): i32 {
+    var xs: u32[4] = [1, 2, 3, 4];
+    let base = &raw mut xs[0];
+    unsafe {
+        // Copies 2 elements from xs[0..2] to xs[1..3]: the regions share xs[1].
+        memory::copy_nonoverlapping(base.cast_const(), base.add(1), 2);
+    }
+    return xs[1] as i32;
 }
 ```
 

@@ -423,7 +423,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `P0004` | runtime: conversion out of range | [3](03-types.md) |
 | `P0005` | runtime: allocation failed | [5](05-ownership.md) |
 | `P0006` | runtime: index out of bounds | [11](11-arrays-views.md) |
-| `P0008` | runtime: unsafe precondition violated (`--unsafe-checks`: alignment, zero address) | [4](04-structs-methods.md) |
+| `P0008` | runtime: unsafe precondition violated (`--unsafe-checks`: alignment, zero address, address overflow, overlap, slice length) | [4](04-structs-methods.md) |
 
 An `E9000` that says "internal compiler error" is a compiler bug: the message names the saved IR file to
 attach to a report. `crux` project commands add their own `PKG` codes (for example `PKG0901` for an

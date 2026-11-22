@@ -190,7 +190,8 @@ void capabilities(const TargetDescription& selected) {
         << ",\"debug_info\":[\"none\",\"lines\",\"full\"],"
            // H2.4a (D581): --unsafe-checks settings and which P0008 checks they cover.
            "\"unsafe_checks\":{\"settings\":[\"on\",\"off\"],\"default\":{\"O0\":\"on\",\"O2\":"
-           "\"off\"},\"checks\":[\"alignment\",\"zero_address\"]},"
+           "\"off\"},\"checks\":[\"alignment\",\"zero_address\",\"address_overflow\","
+           "\"overlap\",\"slice_length\"]},"
            "\"ownership_analysis\":\"intraprocedural_loans_resource_moves_and_cleanup\","
            "\"conservative_analysis_diagnostic\":\"E0902\",\"parser_recovery\":\"statements_and_"
            "declarations\",\"semantic_recovery\":\"declarations\",\"cache_scope\":\"whole_local_"
