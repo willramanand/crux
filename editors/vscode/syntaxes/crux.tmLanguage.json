@@ -284,6 +284,8 @@
         { "name": "keyword.control.exception.crux", "match": "\\bwraps\\b(?=\\s+[A-Za-z_])" },
         { "name": "keyword.control.async.crux", "match": "\\b(async|await|spawn)\\b|\\btasks(?=\\s*\\{)" },
         { "name": "keyword.other.crux", "match": "\\b(new|move|defer|discard|static_assert)\\b" },
+        { "name": "keyword.other.crux", "match": "\\btest(?=\\s+\")" },
+        { "name": "keyword.other.crux", "match": "\\bpanics(?=\\s+P[0-9]{4}\\b)" },
         { "name": "storage.modifier.crux", "match": "\\b(pub|own|mut|unsafe|inline|noinline)\\b" },
         { "name": "keyword.operator.expression.as.crux", "match": "\\bas\\b" }
       ]

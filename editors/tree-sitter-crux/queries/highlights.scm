@@ -262,6 +262,8 @@
   "from"
   "for"
   "static_assert"
+  "test"
+  "panics"
 ] @keyword
 
 (visibility_modifier) @keyword.modifier

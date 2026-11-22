@@ -8,6 +8,10 @@
   interface: (_)? @context
   name: (identifier) @name) @item
 
+(test_declaration
+  "test" @context
+  name: (string_literal) @name) @item
+
 (destructor_declaration
   "drop" @context
   "fn" @context

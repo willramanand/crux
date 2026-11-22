@@ -12,5 +12,12 @@
     "args": ["test"],
     "cwd": "$ZED_DIRNAME",
     "tags": ["crux-main"]
+  },
+  {
+    "label": "crux test $ZED_CUSTOM_crux_test_name",
+    "command": "crux",
+    "args": ["test", "$ZED_CUSTOM_crux_test_name"],
+    "cwd": "$ZED_DIRNAME",
+    "tags": ["crux-test"]
   }
 ]

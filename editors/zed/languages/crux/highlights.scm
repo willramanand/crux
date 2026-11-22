@@ -127,7 +127,7 @@
   "let" "var" "const" "own" "unsafe" "extern" "export" "inline" "noinline" "reflect"
   "if" "else" "match" "for" "while" "break" "continue" "return"
   "fails" "try" "wraps" "async" "await" "spawn" "tasks"
-  "new" "move" "drop" "defer" "discard" "from" "static_assert"
+  "new" "move" "drop" "defer" "discard" "from" "static_assert" "test" "panics"
 ] @keyword
 
 (visibility_modifier) @keyword

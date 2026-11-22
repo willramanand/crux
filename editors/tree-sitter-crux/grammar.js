@@ -153,6 +153,17 @@ module.exports = grammar({
       $.distinct_declaration,
       $.type_alias_declaration,
       $.static_assertion,
+      $.test_declaration,
+    ),
+
+    // L3 (D637, D640): `test "adds" { }` / `test "x" panics P0001 { }`, a module item compiled
+    // only by `crux test`. `test` is a keyword only here (a string literal follows).
+    test_declaration: $ => seq(
+      optional($.annotations),
+      'test',
+      field('name', $.string_literal),
+      optional(seq('panics', field('panic', $.identifier))),
+      field('body', $.block),
     ),
 
     // `static_assert(memory::size_of<H>() == 8, "msg");` (H2.3a, spec section 5): a module item

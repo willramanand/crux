@@ -661,3 +661,41 @@ enum LoadError { not_found, io wraps IoError, inner wraps Holder<T>, }
           (type_identifier)
           (type_arguments
             (type_identifier)))))))
+
+================================================================================
+Test declarations
+================================================================================
+
+test "adds two numbers" {
+    assert(add(1, 2) == 3);
+}
+test "overflow" panics P0001 {
+    let test = 1;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (test_declaration
+    (string_literal
+      (string_content))
+    (block
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (binary_expression
+              (call_expression
+                (identifier)
+                (arguments
+                  (integer_literal)
+                  (integer_literal)))
+              (integer_literal)))))))
+  (test_declaration
+    (string_literal
+      (string_content))
+    (identifier)
+    (block
+      (let_declaration
+        (identifier)
+        (integer_literal)))))
