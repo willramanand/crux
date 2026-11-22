@@ -2517,7 +2517,8 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout[:2000])
         data=json.loads(timing.read_text())
         # The borrow pass alone (reference_loans phase seconds), for pass_ratio below.
-        self.last_pass_s=data["milliseconds"].get("reference_loans",0)/1000
+        self.assertIn("reference_loans",data["milliseconds"],"timings lost the borrow pass phase")
+        self.last_pass_s=data["milliseconds"]["reference_loans"]/1000
         return data["counters"]["borrow_work"],len(source.read_bytes()),self.last_cpu
 
     def borrow_scaling(self,sizes,cpu_ratio=None,ceiling=7,pass_ratio=None):
@@ -2779,17 +2780,19 @@ class CompilerTests(unittest.TestCase):
         # D409: the sparse engine fits the 240-link loan chain (~186K units), so under
         # the sparse default (DENSE unset) it is accepted, not refused. sp7g (D446): the
         # 480-level nested loops chain is linear now (sp7 slices 3b-4b: 157988 units, 3% of the
-        # 5.2M floor; sp6e4 4.67M), so it is an accept pin under SPARSE, and the D181 15 s cap
-        # is gone (every refusal left is the D87 10 s).
+        # 5.2M floor; sp6e4 4.67M), so it is an accept pin under SPARSE. Every case keeps a CPU
+        # cap: D87 10 s, except DENSE=1 nested loops (7-13 s Debug to refuse, the D181 cap: 20 s).
         sparse=not os.environ.get("CRUX_INTERNAL_BORROW_DENSE")  # sp6j: sparse is the default
         for name,(function,text) in shapes.budget_cases().items():
             with self.subTest(case=name):
                 text="module budget; "+text+" fn main() {}"
+                cap=10 if sparse or name!="nested loops" else 20
                 if sparse and name in ("loan chain","nested loops"):
                     self.accept(text)
+                    self.assertLess(self.last_cpu,cap*CPU_FACTOR,name)
                     continue
                 data=self.reject(text,"E0002")
-                self.assertLess(self.last_cpu,10*CPU_FACTOR,name)
+                self.assertLess(self.last_cpu,cap*CPU_FACTOR,name)
                 messages=[d["message"] for d in data["diagnostics"] if d["code"]=="E0002"]
                 self.assertEqual(len(messages),1,messages)
                 self.assertRegex(messages[0],
@@ -2818,6 +2821,24 @@ class CompilerTests(unittest.TestCase):
             with self.subTest(flag=bad):
                 result=self.envelope(self.invoke("check",source,"--format","json","--borrow-work-scale",bad))
                 self.assertIn("E0005",[d["code"] for d in result["diagnostics"]],result)
+
+    def test_borrow_work_ceiling(self):
+        # D449 (sp8, D87 DoS bound): a 1 MB superlinear body (live borrowers, n = 21000) is
+        # refused at the 8M ceiling, not k x bytes (32 x 1.03 MB = 33M, ~12 s Debug before the
+        # cap), within D87's 10 s Debug CPU.
+        n=21000
+        text="module budget_ceiling; "+shapes.live_borrowers(n)+" fn main() {}"
+        self.assertGreater(len(text),1_000_000)
+        data=self.reject(text,"E0002")
+        self.assertLess(self.last_cpu,10*CPU_FACTOR)
+        messages=[d["message"] for d in data["diagnostics"] if d["code"]=="E0002"]
+        self.assertEqual(len(messages),1,messages)
+        match=re.search(r"\((\d+) > (\d+) for (\d+) source bytes\)",messages[0])
+        self.assertIsNotNone(match,messages[0])
+        units,budget,nbytes=(int(g) for g in match.groups())
+        self.assertEqual(budget,8_000_000)
+        self.assertGreater(32*nbytes,budget)
+        self.assertLess(units,budget+budget//100)
 
     def test_borrow_work_scale_joins_noop_key(self):
         # D53: --borrow-work-scale joins the input-manifest context, so a build accepted with the

@@ -135,6 +135,12 @@ struct WorkBudgetExceeded : std::exception {
 // byte (1.97, lowering_mix, sparse engine; scripts/borrow_calibrate.py).
 constexpr uint64_t borrow_work_floor = 5'200'000;
 constexpr uint64_t borrow_work_per_byte = 32;
+// D449 (sp8, D87 DoS bound): k x bytes alone lets a large superlinear body scale its refusal
+// work unbounded (k = 32: 1.3 MB refused after 41M units, 14 s Debug; 5 MB 59 s). A unit costs
+// more CPU in a body with ~10^5 locals (0.36 -> ~1.3 us Debug), so the ceiling sits at
+// 8M units (16M: 1.3 MB 8.4 s, 5 MB 19.9 s with ~10 s frontend). A legit body at the corpus's
+// 1.97 u/B fits with 2x headroom up to ~2 MB (largest legit body today: 3227 units).
+constexpr uint64_t borrow_work_ceiling = 8'000'000;
 uint64_t saturating_multiply(uint64_t a, uint64_t b) {
     return b != 0 && a > UINT64_MAX / b ? UINT64_MAX : a * b;
 }
@@ -142,8 +148,9 @@ uint64_t work_budget(uint64_t source_bytes, uint64_t scale) {
     if (scale == 0) {
         return UINT64_MAX;
     }
-    const uint64_t base =
-        std::max(borrow_work_floor, saturating_multiply(borrow_work_per_byte, source_bytes));
+    const uint64_t base = std::min(
+        borrow_work_ceiling,
+        std::max(borrow_work_floor, saturating_multiply(borrow_work_per_byte, source_bytes)));
     return saturating_multiply(base, scale);
 }
 // sp6g3b dovetail (borrow-sparse.md sp6 §6): the meter reading at which the current H / C
@@ -1961,6 +1968,30 @@ Fault sparse_fault() {
     }();
     return fault;
 }
+// The env value that selected `fault` (the forced E9000 message names it).
+const char* fault_name(Fault fault) {
+    switch (fault) {
+    case Fault::off:
+        return "off";
+    case Fault::on:
+        return "1";
+    case Fault::replay:
+        return "replay";
+    case Fault::replay_stop:
+        return "replay_stop";
+    case Fault::addressed:
+        return "addressed";
+    case Fault::close:
+        return "close";
+    case Fault::edges:
+        return "edges";
+    case Fault::static_m:
+        return "static_m";
+    case Fault::permit_fold:
+        return "permit_fold";
+    }
+    return "?";
+}
 
 class BorrowChecker {
     Source& source;
@@ -2782,7 +2813,7 @@ class BorrowChecker {
                 borrow_undo::note_fill(permit_memo, at);
                 permit_memo[at] = {at->generation, permits};
             },
-            [this](const LoanSet& base) {
+            [](const LoanSet& base) {
                 IdSet permits;
                 for (const auto& reference : base) {
                     charge(1);
@@ -5458,13 +5489,9 @@ class BorrowChecker {
         // the E0210 destructor pass indexes [0] (hardening-debt.md, sp6b).
         if (engine == Engine::sparse && sparse_fault() != Fault::off &&
             sparse_fault() != Fault::addressed && sparse_fault() != Fault::close) {
-            const Fault fault = sparse_fault();
             source.fail("E9000",
                         "internal error: forced sparse borrow-engine fault in '" + function.name +
-                            "' (CRUX_INTERNAL_BORROW_SPARSE_FAULT=" +
-                            (fault == Fault::replay        ? "replay"
-                             : fault == Fault::replay_stop ? "replay_stop"
-                                                           : "1") +
+                            "' (CRUX_INTERNAL_BORROW_SPARSE_FAULT=" + fault_name(sparse_fault()) +
                             ")",
                         function.span);
         }

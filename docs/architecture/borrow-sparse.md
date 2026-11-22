@@ -427,6 +427,15 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
 - D448 (sp7 slice 3c, builder call; gate, D443 follow-up): no cheap pools fix (pools = id / loan / place
   Patricia nodes of materialize's prefix sets, path-shared already); gate chain pools 60 -> 240 at an
   n log n bound (4.4 x log2(240) / log2(60) = 5.89; measured 5.46). Alt: intern prefix sets (rework), or 4.4.
+- D449 (sp8, builder call; budget, sp7g review DoS should): the per-body budget is min(C, max(F, k x bytes)) with
+  ceiling C = 8e6 units, so a large superlinear body no longer scales its refusal work with its size (k = 32:
+  live borrowers 1.3 MB refused at 41M units in 14.2 s Debug CPU, 5 MB at 159M in 58.8 s). With C: 330 KB
+  3.6 s, 1.3 MB 7.4 s, 5 MB 19.8 s total of which ~10 s is the frontend (lex + parse + typecheck of 5 MB,
+  measured on a linear twin; out of the borrow budget's reach -> hardening-debt). A unit costs more CPU in a body
+  with ~10^5 locals (0.36 -> ~1.3 us), hence 8M not 16M (16M: 1.3 MB 8.4 s). Legit corpus: largest body 3227
+  units (F / it = 1611x); a body at the corpus's 1.97 u/B keeps 2x headroom up to ~2 MB. `--borrow-work-scale`
+  still multiplies the capped value. Test `test_borrow_work_ceiling` (1 MB body: budget 8000000, units < 1.01
+  x it, < 10 s). Alt: C = F (k dead), or C = 16M.
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON

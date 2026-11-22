@@ -185,5 +185,8 @@ indicative). Lifted units; max body = largest `CRUX_INTERNAL_BORROW_LOG` line.
 - Every refusal <= 10 s Debug CPU (D87); the D181 15 s cap is gone. Linear shapes cannot reach the budget any more
   (max gated u/B 8 < k), so only superlinear bodies refuse: live borrowers (8 n^2) and defers x joins (D447:
   580 x 580 = 5.76M lifted, E0002 at the default, pinned).
+- sp8 (D449): budget = min(8e6, max(F, k x bytes)); large adversarial refusals (`borrow_calibrate.py --large`,
+  live borrowers, Debug CPU, quiet host): 330 KB 8.0M units 3.6 s, 1.3 MB 8.07M 7.4 s, 5 MB 8.37M 19.8 s (~10 s
+  frontend). Before the cap (k = 32): 1.3 MB 41M 14.2 s, 5 MB 159M 58.8 s.
 - Lifted no longer (D446): 4097-param `forward` (208965 units), accepted 260-link chain (41131). Still lifted:
   scaling / meter probes (they measure units), the rejecting 260-chain tail (D182 dense replay, cubic).
