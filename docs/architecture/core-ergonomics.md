@@ -160,6 +160,9 @@ semantic tokens), manual chapter section, conformance cases.
 - Runner (`crux test`, src/project_main.cpp `run_unit_tests`): build `tests/<pkg>-tests.exe`, list, filter
   (D-C230), run the rest in one process; on a crash, symbolize stderr, read the `Pxxxx` code, record the open test
   and restart at the next one. Human lines + summary; `--format json` adds `test_cases` / `test_summary` (D-C229).
+  Every source-root module but the entry goes to `cruxc --test --test-modules FILE` (one logical name per line;
+  the entry gets a synthetic import of each, so a module nothing imports still runs its tests); the list is
+  hashed into the test build key, a new file is no stale no-op hit.
 - Editors: tree-sitter `test_declaration` (+ corpus), keywords in tree-sitter / Zed / VS Code, Zed outline +
   per-test runnable (D-C227); LSP outline shows `test "name"`; crux fmt needed no change. Zed pin re-pin after
   merge.

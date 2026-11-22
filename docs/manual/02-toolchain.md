@@ -152,7 +152,8 @@ stops with that panic code, and fails if it returns or panics with another code.
 module (`E0880`).
 
 `crux test` builds the package with `cruxc --test`, runs the tests in source order and prints one line
-each, then a summary:
+each, then a summary. It runs the tests of every module under `src/`, including modules nothing imports:
+a test build loads them all.
 
 ```text
 test main::adds two numbers ... ok
