@@ -1,0 +1,28 @@
+// SYNTAX TEST "source.crux" "generic structs / enums and their instance types (R4c c5)"
+struct Pair<A, B> {
+//     ^^^^ entity.name.type.crux
+//          ^ entity.name.type.crux
+//             ^ entity.name.type.crux
+    a: A;
+//     ^ entity.name.type.crux
+}
+enum Opt<T> {
+//   ^^^ entity.name.type.crux
+//       ^ entity.name.type.crux
+    some { v: T },
+    none,
+}
+fn f(p: Pair<u8, u64>): Opt<i32> {
+//      ^^^^ entity.name.type.crux
+//           ^^ storage.type.primitive.crux
+//               ^^^ storage.type.primitive.crux
+//                      ^^^ entity.name.type.crux
+//                          ^^^ storage.type.primitive.crux
+    let q = Pair<u8, u64> { a: 1, b: 2 };
+//          ^^^^ entity.name.type.crux
+//               ^^ storage.type.primitive.crux
+    let o = Opt<u8>.some { v: 7 };
+//          ^^^ entity.name.type.crux
+//              ^^ storage.type.primitive.crux
+    return .none;
+}
