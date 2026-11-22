@@ -678,7 +678,7 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
 ## IS1 Interface syntax revert (user 2026-11-22; in R4) — design: `docs/architecture/interface-syntax-revert.md` (D700-D709)
 Lane A (compiler):
 - [x] A0 spec §11 + grammar to `struct T impl I`, `T impl I;`, `type T.Name`, `fn T.I<A>.m`; c5 slice 7 debt (done is1-a0-spec)
-- [ ] A1 AST + parser (lists, statements, dotted assoc defs, receiver paths; E0411 gate on new nodes)
+- [x] A1 AST + parser (lists, statements, dotted assoc defs, receiver paths; E0411 gate on new nodes) (done is1-a1-parser)
 - [ ] A2 checker list form, assoc defs, `Self` in every `fn T.m`, `check_conformances`, `crux-deep-4`, E0411 retired
 - [ ] A3 statements (primitives, foreign types, D700 placement, D569 import rule, link names)
 - [ ] A4 fixture migration (test_compiler, syntax cases, manual ch13 / ch04)

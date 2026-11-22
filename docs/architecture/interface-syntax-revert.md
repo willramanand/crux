@@ -165,6 +165,9 @@ E0111, private methods via D569).
 - D709 (user 2026-11-22): declarations use the same keyword: `struct T impl I, J { }`, `enum E impl I { }`,
   `struct Foo impl unsafe Share`. `:` after a type name only for c enum representation. One spelling `X impl I`
   everywhere; bounds stay `T: Score` (requirement vs promise).
+- D710 (A1 default): `pub type T.Name = X;` -> E0003 like `pub` on a statement (grammar `assoc_def` has no `pub`;
+  exposure follows the conformance). A statement starts with a non-reserved word only (`u32`, `q::Sq`, `Holder<u8>`);
+  tuple / reference targets (`(A, B) impl I;`) stay E0003 until a use needs them.
 
 ## Implementation notes
 
@@ -178,3 +181,24 @@ E0111, private methods via D569).
 - E0701 still shared with the doc-check block (D391 collision) until A5 moves one side (D706 alt).
 - First commit: c5 slice 7 review rows: template placeholder arithmetic (`u8[N - 2]`) folds per instance
   (`fold_placeholder`, checker fold_length_value); dead Expr::Initializer enum-inference branch removed.
+
+### A1 (branch `is1-a1-parser`)
+- First commit: is1-a0 nit: `PlaceholderScope` (checker.cpp, beside `fold_placeholder`) clears + restores the flag at
+  both top-level fold entries (`fold_length`, const-argument fold); no test (flag unread outside Unary / Binary).
+- AST (crux.hpp): `ConformanceDecl` + `AssociatedDefinition` in `Module::conformances` / `associated_definitions`;
+  `Function::receiver_path` (set for `fn q::Sq.m` and any qualified member, `q.Sq` dotted like other paths) +
+  `conformance_qualifier`. Plain `fn T.m` sets neither (no change). `AssociatedDefinition` also carries
+  `target_conditions` + `poisoned` (needed by `each`).
+- Parser: `conformance_list` (list items via type(), `unsafe` marker per item) after struct / enum generics;
+  statement branch = item starting with a non-reserved word -> type() -> `impl` -> list -> `;` (else the old
+  "expected function or constant declaration" at the item start); `receiver_tail` shared by `fn` and dotted `type`;
+  `qualifier_follows` = linear scan from `<` to its matching `>`, qualifier iff `.` follows (method generics
+  `fn Pair.m<C>(` stay generics). Recovery: `conformance_statement_start` (word + `impl`) is a resync anchor, so a
+  statement after a broken item is not eaten as a legacy `impl` block.
+- Checker: declare() refuses each new node with E0411 at its span (conformance item, statement, assoc def,
+  receiver-path fn) and poisons it; legacy `struct T: I` keeps E0411 at the parser (message now points at
+  `struct T impl I`). No new E-code.
+- c enum: the parser has no c enum yet (`c` -> E0901), so the `c enum S: u32 impl I` list waits for c enum (debt).
+- Tests: test_compiler `test_interface_is1_forms_parse` (all forms + spans, method generics stay generics, `pub`
+  E0003, legacy colon E0411), `test_interface_is1_parse_recovery` (broken lists / statements resync, 100k nesting
+  -> E0002 via type() depth).
