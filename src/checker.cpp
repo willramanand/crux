@@ -426,6 +426,17 @@ const GenericParam* const_parameter(const Program& program, std::string_view nam
 // Set when a fold reached a template's own const parameter (placeholder 1): arithmetic over it
 // is checked per instance, not on the template (`u8[N - 2]` is valid for N >= 2).
 thread_local bool fold_placeholder = false;
+// Top-level fold entries clear the flag and restore it on exit, so a fold that reaches a bare
+// const-parameter leaf (no Unary / Binary around it) never leaks the flag into a later fold.
+struct PlaceholderScope {
+    bool saved = std::exchange(fold_placeholder, false);
+    PlaceholderScope() = default;
+    PlaceholderScope(const PlaceholderScope&) = delete;
+    PlaceholderScope& operator=(const PlaceholderScope&) = delete;
+    ~PlaceholderScope() {
+        fold_placeholder = saved;
+    }
+};
 Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalNames* locals) {
     auto& source = *unit.source;
     auto invalid = [&](const std::string& what) {
@@ -628,6 +639,7 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
                 e.span);
 }
 uint64_t fold_length(Program& program, Unit& unit, const Expr& e, const LocalNames* locals) {
+    const PlaceholderScope placeholder_scope;
     const Wide value = fold_length_value(program, unit, e, locals);
     // Representation bound: lowering indexes and counts elements in i64.
     if (value > Wide{INT64_MAX}) {
@@ -987,7 +999,11 @@ Type const_type_argument(Program& program, Unit& unit, const GenericParam& param
     }
     const Expr& e = *written.value;
     const bool negative = e.kind == Expr::Unary && e.text == "-";
-    Wide value = fold_length_value(program, unit, negative ? *e.args[0] : e, locals);
+    Wide value = 0;
+    {
+        const PlaceholderScope placeholder_scope;
+        value = fold_length_value(program, unit, negative ? *e.args[0] : e, locals);
+    }
     if (negative) {
         value = -value;
     }
