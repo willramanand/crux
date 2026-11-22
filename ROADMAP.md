@@ -1039,10 +1039,16 @@ user review.
 - [ ] GE.1 [O] Split-borrow std ops (spec §6 :327 'checked library operation explicitly splits'): `swap(i, j)`,
       `get_two_mut(i, j)` (fails / panics on i == j per call), `split_at_mut`, chunk / pair iteration, `Store<T>`
       pair / disjoint-handle mutable access. Check: corpus patterns 2 / 1 natural; aliasing negative tests (i == j);
-      O0 + O2; sanitizer run
-- [ ] GE.2 [L] Decide single-threaded shared mutation (spec §17 :1925 'shared interior mutability' gate): `Cell<T>`
-      (copy in / out) and / or checked `RefCell`-like borrow flag, or handles-only; interaction with threads (not
-      Share) and H4. Design note -> user review before build. Check: event-queue + cache patterns scored before/after
+      O0 + O2; sanitizer run. Lane C next after c-debt-batch12, before b2 (user 2026-11-22), with `Cell<T>`
+      (copy in / out, no flag; not `Share`). Check adds: double_buffer + pairwise_collision natural.cx flip to pass
+- [ ] GE.2 [L] Field-scoped method receivers (D-C118, user 2026-11-22 "infer + pub explicit"): non-`pub` methods ->
+      compiler infers the fields `self` borrows from the body (same module only, no syntax); `pub` methods -> written
+      view `fn World.emit(self: &mut World.{events}, e: Event)` (semver-stable, body edit cannot break other
+      packages). Zero runtime cost. Steps: spec §6 amendment + design doc (view grammar, nested fields, inference
+      fixpoint over recursive / mutually calling methods, interface methods, generics, LSP hover shows inferred view,
+      diagnostics naming the conflicting field), then borrow engine + parser + formatter / grammars / LSP.
+      `RefCell`-like runtime flag: not planned; only if a corpus pattern still needs it after GE.2 (user review).
+      Check: ecs_two_stores + event_queue natural.cx flip to pass; reference model (`borrow-model`) unsound 0
 - [ ] GE.3 [O] `ref struct` multi-scope pain (spec :365 one loan scope): measure in corpus; if friction, design note
       (ties to R4-14 multi-source `from a, b`). Check: system-with-3-borrows pattern scored
 - [ ] GE.4 [O] Re-score corpus after GE.1-GE.3; summary table to user; remaining friction -> G1 risk list
