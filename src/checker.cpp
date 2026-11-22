@@ -1082,11 +1082,13 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                 }
             }
             if (!declared || parameter.type.form != Type::Parameter) {
-                unit.source->fail("E0100",
-                                  "type parameter '" + parameter.name +
-                                      "' has no associated type '" + name +
-                                      "': no interface in its bounds declares `type " + name + ";`",
-                                  span);
+                std::string message = "type parameter '" + parameter.name;
+                message += "' has no associated type '";
+                message += name;
+                message += "': no interface in its bounds declares `type ";
+                message += name;
+                message += ";`";
+                unit.source->fail("E0100", message, span);
             }
             return projection_type(parameter.type, name);
         }
