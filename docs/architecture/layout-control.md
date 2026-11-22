@@ -205,7 +205,9 @@ Each row: case — expected — test (step).
 - [x] H3.2b packed / `pack(N)` `c struct`: clang rule incl. L13; by-value C round trip L14 (after `extern C`). Tests:
   `_Static_assert` twins 6 profiles; Win + Linux run. (`h3-2b-cpacked`, `### H3.2b`; L14 = debt row)
 - H3.3a `@layout::bits(W)` engine Itanium + MSVC, read / write lowering, P0004 / E0842 / E0833 / E0834. Tests:
-  L15-L20; `-fdump-record-layouts` oracle parse (D-C54) on 6 profiles.
+  L15-L20; `-fdump-record-layouts` oracle parse (D-C54) on 6 profiles. Slice 1 done (`h3-3a-bits`,
+  `### H3.3a slice 1`, D810-D812: engine, queries, E0842 / E0834, oracle); slice 2 = read / write
+  lowering, initializers, E0833, P0004 (L18, L19).
 - H3.3b native bitfields (D-C58) + `VkAccelerationStructureInstanceKHR` + x86-64 `PageEntry` (spec example) twins,
   C read / write both directions Win + Linux (L21).
 - H3.4a `@layout::gpu` std140 / std430 / scalar checker + `@layout::vec` registry row + E0841 text; `scripts/gen_gpu_layout_fixtures.py`
@@ -363,6 +365,14 @@ Each row: case — expected — test (step).
   place inside a packed place (nested struct field, array element) whose type needs more alignment;
   `&raw` and copy-out stay legal. Cleanup-free = no `own T`, no field type with cleanup, no `drop fn`
   on the packed struct (E0833); `String` is not a type yet (E0901), so L11 uses a drop struct.
+- D810 (H3.3a, lane B) Slice split: slice 1 = engine + queries + E0842 / E0834 + by-value storage;
+  field reads / writes, initializers, E0833 bitfield borrow, P0004 / constant E0842 writes = slice 2
+  (until then E0901 "H3.3a slice 2" on any member access / initializer of a bitfield record).
+  Slice 1 lowers a bitfield record as opaque engine bytes `{iA, [S-A x i8]}` (A = align <= 16).
+- D811 (H3.3a) A bitfield record is `Plain` iff its fields cover every bit (sum of widths + whole
+  field bytes = size); else E0832 "N padding bits (bitfield record)". Lets `bitcast` round-trip.
+- D812 (H3.3a) `@layout::bits` in a packed `c struct` -> E0901 "(H3.3b)"; zero-width bitfields have
+  no Crux spelling (fields are named; W = 0 -> E0842, L20), so C `int : 0` is not modelled.
 
 ## Implementation notes
 
@@ -489,3 +499,25 @@ Each row: case — expected — test (step).
   Manual ch. 14 `### Packed c struct` (run doctest, target-independent asserts).
 - Left (hardening-debt.md H3.2b rows): L14 by-value C round trip (no `extern C` in tree), Linux run
   (WSL mirror) of the twins, MSVC required alignment through nested types.
+
+### H3.3a slice 1 (branch `h3-3a-bits`)
+- Engine: `layout::c_struct_places(record, field layouts, target)` -> `{whole, fields[{byte_offset,
+  bit_offset, bit_width}]}` (src/layout.cpp). Itanium = clang `LayoutBitField` (start at the next
+  aligned unit of the declared type when `bits % unit + W > type bits`); MSVC = clang
+  `layoutBitField` (join the open unit only with the same declared size and room, else a new unit
+  at the type's alignment). Sites: checker `measure_layout`, `layout_report` (`--emit-layout` adds
+  `bit_offset` / `bit_width`), `offset_path` (bitfield parent -> engine byte offset; a bitfield
+  -> E0834), Plain rule (D811), debug info members (bit offsets), lowering `named_body` (D810).
+- Checker `check_bitfield` (decl pass, before `c_compatible`): E0842 non-integer (L8) / W = 0 or
+  > width / bool W != 1 (L20); native struct -> E0901 "(H3.3b)"; c union -> E0801; packed -> D812.
+  Parser + const fold no longer range-check bits (E0802 only for a non-literal). Registry: bits
+  effective on Field.
+- Tests: `test_layout_bitfields_vs_clang` (6 twins: L16, L17, mixed whole + bits incl. 40-bit u64,
+  signed, type-change straddle, record align 16; size / align / offset_of static_asserts = clang
+  for 6 profiles; `--emit-layout` bit places = `clang -Xclang -fdump-record-layouts` per field;
+  L16 pinned linux 4 vs windows 8; rejects L8 / L19 offset_of / L20 / native / c union / packed /
+  slice-2 E0901; host run O0 + O2: Plain bitfield record bitcast + by-value pass; E0832 padding
+  bits). Registry rows updated. Manual ch. 14 `## Bitfields` (run doctest), ch. 13 E0842.
+- Left = slice 2 (D810): read (shift / mask / sign-extend) + write RMW lowering, compound assign,
+  initializers, E0833 on `&` / `&mut` / `&raw` of a bitfield (L19), P0004 / constant E0842 (L18),
+  L15 (`c enum` not in tree: E0901).
