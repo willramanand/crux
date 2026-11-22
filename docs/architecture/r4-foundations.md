@@ -626,6 +626,22 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   spec 11 operator impls on `f32`), interface generics (`interface I<T>`, impl side only; lane A owns generic
   calls), `syntax_adjustment_cases.json` fixtures to `impl` form + E07xx swap (waits lane C manual rows
   E0411-E0418, D568), parser placeholders for interface / impl recovery.
+### c2 slice 4 (branch `r4c-c2d`; D570-D571)
+- Review carry: `requirement_parts` caches each non-Self requirement part's resolution (signature pass), so
+  `requirement_matches` never resolves / reports twice (fallback only for an editor root recheck).
+- Enum + primitive impls (D570): `impl_target` (enum or scalar), `implementation_other` sets `method_type` (one
+  name per type per module, E0101), `impl_method` scans impl fns of this module + the enum's module + imports.
+  Coherence: primitive = interface's module only (or a type arg's module, D571); alias target E0111.
+- Generic interfaces impl side (D571): declare pass checks params; `Conformance::arguments` substitutes; arg
+  count E0102; `declared` key = interface instance; interface text carries `<T,..>`.
+- Parser: `recover_member` resyncs inside interface / impl blocks; placeholder methods / interfaces / impls.
+- Tests: `test_interface_impl_enum_primitive`, `test_interface_generic_impl`, `test_syntax_recovery_interface_impl`,
+  report-once case in `test_interface_impl_rules`.
+- Leftovers (c2): `syntax_adjustment_cases.json` fixtures to `impl` form + E07xx swap (waits lane C rows
+  E0411-E0418, D568); two instances of one generic interface on a type sharing a method name (operator dispatch
+  by argument type, `impl Mul<f32> for V` + `impl Mul<V> for V`) = E0101 today; bounds / const params on interface
+  params; `T.Name` / `Self.Name` of generic-interface params; static `i32.make()` call syntax on primitives
+  untested; std ops interfaces (`std_ops.cx`) generic form waits lane A c3 slice 2.
 ### c3 (branch `r4c-c3`; D454-D457)
 - Slice 1 done: free generic fns check once (D115). `declare_generics` (declare pass) gives each parameter its
   opaque `Type::Parameter` (D454); `resolve_bounds` (signature pass) binds bounds to interfaces;
