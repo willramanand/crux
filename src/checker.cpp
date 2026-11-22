@@ -3548,9 +3548,11 @@ class Checker {
         // D726: a foreign qualified member by its key (`m::Vec3.Mul<f32>.mul`); the owner
         // type is the text before the qualifier.
         const Function* keyed = nullptr;
-        for (const auto& f : target->functions) {
-            if (f.conformance_qualifier && qualified_member_name(f) == member) {
-                keyed = &f;
+        if (std::ranges::count(member, '.') >= 2) { // `Owner.Qualifier.m`
+            for (const auto& f : target->functions) {
+                if (f.conformance_qualifier && qualified_member_name(f) == member) {
+                    keyed = &f;
+                }
             }
         }
         if (member.find('.') != std::string::npos) {
