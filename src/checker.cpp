@@ -5396,6 +5396,32 @@ class Checker {
     // `true` (no code); a module item is checked after the bodies' signatures resolve.
     // keep_operands: the checked condition stays so the LSP can hover the folded layout queries
     // inside it (c-static-assert-ed3 module items, c-raw-mem-ed4 block statements).
+    // L3 (D638): `assert(cond)` / `assert(cond, "message")`, a builtin on in every profile:
+    // false panics P0009 at the call with the message and the condition's source text. Becomes
+    // Expr::PointerMethod "assert" (args = the condition); link_name carries the whole panic
+    // text, fixed at compile time (a lazy `$"..."` message waits, hardening-debt L3).
+    void assertion(E& e) {
+        if (e->args.empty() || e->args.size() > 2 ||
+            (e->args.size() == 2 &&
+             (e->args[1]->literal != Expr::Literal::Text || e->args[1]->kind != Expr::Integer))) {
+            s.fail("E0102", "assert takes a condition and an optional string literal message",
+                   e->span);
+        }
+        expression(e->args[0], Type{"bool"});
+        const auto& span = e->args[0]->span;
+        std::string condition = s.text.substr(span.start, span.end - span.start);
+        for (auto& c : condition) {
+            c = c == '\n' || c == '\r' || c == '\t' ? ' ' : c;
+        }
+        std::string text = "P0009: assertion failed: ";
+        text += e->args.size() == 2 ? e->args[1]->text + " (" + condition + ")" : condition;
+        e->args.resize(1);
+        e->kind = Expr::PointerMethod;
+        e->text = "assert";
+        e->link_name = std::move(text);
+        e->type = Type{"void"};
+        e->is_place = false;
+    }
     void static_assertion(E& e, bool keep_operands = false) {
         if (e->args.size() != 2 || e->args[1]->literal != Expr::Literal::Text ||
             e->args[1]->kind != Expr::Integer) {
@@ -6908,6 +6934,11 @@ class Checker {
                 // c-raw-mem-ed4: keep the folded condition for LSP hover; lowering reads only
                 // the `true` constant.
                 static_assertion(e, true);
+                break;
+            }
+            if (e->kind == Expr::Call && e->text == "assert" && !local_root(e->text) &&
+                !functions.contains("assert")) {
+                assertion(e);
                 break;
             }
             if (raw_view_call(*e)) {

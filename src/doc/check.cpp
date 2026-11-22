@@ -180,6 +180,9 @@ struct Checker {
     void unit(Unit& unit) {
         const auto& module = unit.module;
         for (const auto& function : module.functions) {
+            if (function.test) {
+                continue; // L3: tests are not API
+            }
             if (function.destructor_target.empty()) {
                 missing(function.public_symbol, function.doc, function.span, "fn", function.name);
             }

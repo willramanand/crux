@@ -77,6 +77,11 @@ class Sink {
     // `target` (a `(ptr, i64) -> void` Slice<u8> view) and returning 0; `attributes` as for
     // entry_point.
     virtual void fuzz_entry_point(const Callee& target, const Attributes& attributes) = 0;
+    // L3 (D639): `define i32 @main(i32, ptr)` passing argc / argv, the test count, a private
+    // `[N x ptr]` table of the `tests` (each `() -> void`) and the NUL-terminated `list` (one
+    // line per test) to the runtime's `crux_test_main`, returning its status.
+    virtual void test_entry_point(const std::vector<Callee>& tests, const std::string& list,
+                                  const Attributes& attributes) = 0;
 
     // Function. `define` writes the header of a registered signature; `open` starts the body;
     // `close` ends it. Entry-block slots come before the body, in creation order. `linkage` is
@@ -197,6 +202,8 @@ class TextSink final : public Sink {
     void declare_external(const Callee& callee) override;
     void entry_point(const Callee& main, const Attributes& attributes) override;
     void fuzz_entry_point(const Callee& target, const Attributes& attributes) override;
+    void test_entry_point(const std::vector<Callee>& tests, const std::string& list,
+                          const Attributes& attributes) override;
     void define(const std::string& linkage, const Callee& callee,
                 const std::vector<Parameter>& parameters, const Attributes& attributes) override;
     void open(const std::string& name, IrType result) override;

@@ -792,6 +792,17 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
     if (op == "distinct_repr") {
         return expression(*e.args[0]); // H3.1c: D and T share one IR type
     }
+    if (op == "assert") {
+        // L3 (D638): one message global per site (the checker's text in link_name).
+        const auto condition = expression(*e.args[0]);
+        const auto message = module.global(
+            "@.assert." + std::to_string(assert_messages++), "private unnamed_addr constant",
+            types.array(e.link_name.size() + 1, types.i8()), Init::bytes(e.link_name));
+        auto [ln, col] = source->position(e.span.start);
+        const DebugRestore at(*this, e.span.start);
+        fn.guard(fn.icmp(Pred::Eq, condition, fn.boolean(false)), message, source_global, ln, col);
+        return {};
+    }
     if (auto bytes = byte_operation(e)) {
         return *bytes;
     }

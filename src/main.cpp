@@ -426,6 +426,8 @@ static int run_compiler(int argc, char** argv) {
     auto debug_level = LoweringOptions::Debug::None;
     // H1.5: `--sanitize=` set (empty = off); slice 5d: `--fuzz-target=` (fuzzer sets only).
     std::string sanitize, fuzz_target;
+    // L3 (D639): `--test` builds the test runner executable (LoweringOptions::test).
+    bool test_build = false;
     // H2.4a (D581): `--unsafe-checks=on|off`; unset = on at O0, off at O2 (--release).
     std::optional<bool> unsafe_checks_flag;
     std::vector<std::pair<std::string, std::string>> remap;
@@ -506,6 +508,8 @@ static int run_compiler(int argc, char** argv) {
                     source.fail("E0005", "--remap-path-prefix takes FROM=TO", {0, 0});
                 }
                 remap.emplace_back(pair.substr(0, split), pair.substr(split + 1));
+            } else if (arg == "--test") {
+                test_build = true;
             } else if (arg == "-o" || arg == "--output") {
                 output = value();
             } else if (arg == "--timings") {
@@ -652,8 +656,12 @@ static int run_compiler(int argc, char** argv) {
         }
         // The set as it enters keys, slot, link identity and the no-op context (D509): a fuzzer
         // build's shim calls its target, so the target is part of it (D516).
-        const std::string sanitize_key =
+        std::string sanitize_key =
             fuzz_target.empty() ? sanitize : sanitize + " target=" + fuzz_target;
+        // L3 (D639): a test build lowers the tests and its own entry: keyed apart.
+        if (test_build) {
+            sanitize_key += sanitize_key.empty() ? "test" : " test";
+        }
         // H2.4a (D581): the checks shape every CGU's object, so a setting other than the
         // optimization level's default is keyed (CGU keys + no-op manifest); the default keeps
         // the keys it always had.
@@ -844,7 +852,8 @@ static int run_compiler(int argc, char** argv) {
             source.fail("E0005", "layout report must not overwrite an input source", {0, 0});
         }
         active = "types";
-        timings.measure("resolve_and_typecheck", [&] { check(program, command != "check"); });
+        timings.measure("resolve_and_typecheck",
+                        [&] { check(program, command != "check" && !test_build); });
         if (syntax_failed) {
             // Types covered only what parsed: `partial` (a type error there makes it `failed`,
             // above); an incomplete file is never borrow-checked or lowered (D227, D267).
@@ -1135,7 +1144,8 @@ static int run_compiler(int argc, char** argv) {
                 remap,
                 address_sanitizer,
                 fuzzer ? fuzz_target_function(program, fuzz_target)->link_name : std::string(),
-                unsafe_checks};
+                unsafe_checks,
+                test_build};
             const bool check_sinks_enabled =
                 environment_value("CRUX_INTERNAL_SINK_CHECK") == std::optional<std::string>("1");
             // A module LLVM rejects is a compiler bug (E9000): reported with a bounded excerpt,

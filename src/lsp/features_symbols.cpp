@@ -66,6 +66,15 @@ Json Server::document_symbols(Document& document) const {
         enumerations.emplace(enumeration.name, std::move(item));
     }
     for (const auto& function : module.functions) {
+        if (function.test) {
+            // L3 (D637): the outline shows `test "name"`, selected at the `test` keyword.
+            const Span keyword{function.span.start, function.span.start + 4};
+            symbols.push(symbol(
+                "test \"" + function.test_name + '"', 12,
+                function.test_panics.empty() ? "test" : "test panics " + function.test_panics,
+                lines, function.span, keyword, utf8));
+            continue;
+        }
         const auto names = keyword_path(text, function.span, "fn");
         if (!function.destructor_target.empty()) {
             // c-raw-mem-ed4: `drop fn Holder(..)` nests under its struct as `drop` (D480: a

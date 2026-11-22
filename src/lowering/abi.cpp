@@ -271,6 +271,36 @@ void Backend::emit_entry_point() {
         module.fuzz_entry_point(module.callee(options.fuzz_target));
         return;
     }
+    if (options.test) {
+        // L3 (D639): every test of the root package's modules, in unit then declaration order.
+        // The list line per test: `<module>\t<expected panic or ->\t<name>\n`.
+        std::vector<Callee> tests;
+        std::string list;
+        const auto& root = *program.units[0];
+        for (const auto& unit : program.units) {
+            if (unit->shipped_std || unit->package_id != root.package_id) {
+                continue;
+            }
+            std::string declared = unit->module.name;
+            const std::string prefix = unit->package_id + '.';
+            if (!unit->package_id.empty() && declared.starts_with(prefix)) {
+                declared.erase(0, prefix.size());
+            }
+            std::string spelled;
+            for (char c : declared) {
+                spelled += c == '.' ? std::string("::") : std::string(1, c);
+            }
+            for (const auto& f : unit->module.functions) {
+                if (f.test) {
+                    tests.push_back(module.callee(f.link_name));
+                    list += spelled + '\t' + (f.test_panics.empty() ? "-" : f.test_panics) + '\t' +
+                            f.test_name + '\n';
+                }
+            }
+        }
+        module.test_entry_point(tests, list);
+        return;
+    }
     for (const auto& f : program.units[0]->module.functions) {
         if (f.name == "main") {
             module.entry_point(module.callee(f.link_name));

@@ -34,6 +34,8 @@ class Backend {
     FunctionBuilder fn{types, module};
     // One panic message global per category per module (`@.panic.Pxxxx`).
     std::map<std::string, Addr> panic_messages;
+    // L3 (D638): `@.assert.<n>` message globals, one per assert site in the CGU.
+    size_t assert_messages = 0;
     std::vector<std::pair<std::string, std::string>> loops;
     // Addr is trivially copyable now, so the implicit copy assignment is noexcept, while
     // Type's by-value `operator=` copies (and may throw bad_alloc) at the call.

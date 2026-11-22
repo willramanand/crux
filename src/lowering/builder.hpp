@@ -332,6 +332,8 @@ class ModuleBuilder {
     // H1.5 slice 5d (D83): `LLVMFuzzerTestOneInput` calling `target`, which takes one Slice<u8>
     // view (ptr, i64) and returns void.
     void fuzz_entry_point(const Callee& target);
+    // L3 (D639): the test runner's `main` over `tests` (each takes nothing, returns void).
+    void test_entry_point(const std::vector<Callee>& tests, const std::string& list);
     // Appends `name = <linkage> T init` to the globals; the address of the new global.
     Addr global(const std::string& name, const std::string& linkage, IrType type, const Init& init);
     // Registers `body` (a literal struct) as the body of `named` and declares

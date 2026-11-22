@@ -228,3 +228,43 @@ void crux_note_drop(const char* type) {
     (void)type;
 #endif
 }
+// L3 (D639): the `main` of a `cruxc --test` build. Protocol with `crux test` (stdout, one
+// line each, flushed before the test runs so a panic's abort loses nothing):
+//   --crux-test-list           prints `list` (`<module>\t<expected panic or ->\t<name>` lines)
+//   --crux-test-run I J ...    runs tests I, J, ... in order: `crux-test-begin I` before and
+//                              `crux-test-end I` after each; a panic aborts the process and
+//                              `crux test` restarts it after the failed test.
+//   no arguments               runs every test in order (a direct run).
+// Unreferenced (and in its own section) outside test builds: linker GC drops it.
+typedef void (*CruxTest)(void);
+int crux_test_main(int argc, char** argv, uint64_t count, const CruxTest* tests,
+                   const char* list) {
+    if (argc == 2 && strcmp(argv[1], "--crux-test-list") == 0) {
+        fputs(list, stdout);
+        fflush(stdout);
+        return 0;
+    }
+    const int selected = argc >= 2 && strcmp(argv[1], "--crux-test-run") == 0;
+    if (argc >= 2 && !selected) {
+        fputs("crux test binary: usage: [--crux-test-list | --crux-test-run INDEX...]\n", stderr);
+        return 2;
+    }
+    const uint64_t runs = selected ? (uint64_t)(argc - 2) : count;
+    for (uint64_t k = 0; k < runs; ++k) {
+        uint64_t index = k;
+        if (selected) {
+            char* end = NULL;
+            index = strtoull(argv[k + 2], &end, 10);
+            if (end == argv[k + 2] || *end != '\0' || index >= count) {
+                fprintf(stderr, "crux test binary: no test %s\n", argv[k + 2]);
+                return 2;
+            }
+        }
+        printf("\ncrux-test-begin %llu\n", (unsigned long long)index);
+        fflush(stdout);
+        tests[index]();
+        printf("\ncrux-test-end %llu\n", (unsigned long long)index);
+        fflush(stdout);
+    }
+    return 0;
+}

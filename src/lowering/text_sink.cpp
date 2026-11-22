@@ -114,6 +114,24 @@ void TextSink::entry_point(const Callee& main, const Attributes& attributes) {
     }
     code << "}\n";
 }
+void TextSink::test_entry_point(const std::vector<Callee>& tests, const std::string& list,
+                                const Attributes& attributes) {
+    const auto count = std::to_string(tests.size());
+    globals << "@.test.table = private unnamed_addr constant [" << count << " x ptr] ";
+    if (tests.empty()) {
+        globals << "zeroinitializer";
+    }
+    for (size_t i = 0; i < tests.size(); ++i) {
+        globals << (i ? ", " : "[") << "ptr " << function_name(tests[i].name);
+    }
+    globals << (tests.empty() ? "\n" : "]\n");
+    global("@.test.list", "private unnamed_addr constant", types.array(list.size() + 1, types.i8()),
+           Init::bytes(list));
+    declarations << "declare i32 @crux_test_main(i32, ptr, i64, ptr, ptr)\n";
+    code << "define i32 @main(i32 %argc, ptr %argv)" << spaced(attributes)
+         << " {\nentry:\n  %status = call i32 @crux_test_main(i32 %argc, ptr %argv, i64 " << count
+         << ", ptr @.test.table, ptr @.test.list)\n  ret i32 %status\n}\n";
+}
 void TextSink::fuzz_entry_point(const Callee& target, const Attributes& attributes) {
     const auto view = target.params[0].text();
     code << "define i32 @LLVMFuzzerTestOneInput(ptr %data, i64 %size)" << spaced(attributes)

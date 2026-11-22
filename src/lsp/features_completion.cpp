@@ -531,7 +531,7 @@ class Collector {
         if (values) {
             for (const auto& item : module.functions) {
                 if (item.name.find('.') == std::string::npos && item.destructor_target.empty() &&
-                    visible(owner, item.public_symbol)) {
+                    !item.test && visible(owner, item.public_symbol)) {
                     function(owner, item, item.name, false);
                 }
             }

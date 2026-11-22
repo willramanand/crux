@@ -11162,6 +11162,62 @@ fn main():i32{
                 self.assertEqual(data['diagnostics'][0]['code'],code,data)
                 self.assertIn(needle,data['diagnostics'][0]['message'],data)
 
+    def test_test_declarations(self):
+        # L3 (D637-D640): `test "name" [panics P....] { }` is checked in every build and lowered
+        # only by `--test`, whose `main` is crux_test_main (list / run protocol of `crux test`).
+        # `assert` panics P0009 with the message, the condition text and the call's location.
+        program=('module main; fn add(a:i32,b:i32):i32{ return a+b; }'
+                 'fn main():i32{ return add(1,2); }'
+                 'test "adds" { assert(add(1,2)==3); }'
+                 'test "broken" { assert(add(1,2)==4, "math is broken"); }'
+                 'test "overflow" panics P0001 { let x:i32=2147483647; let y=add(x,1); }')
+        source=self.fixture(program)
+        suffix='.exe' if os.name=='nt' else ''
+        cache=source.parent/'cache'
+        plain=source.parent/('plain'+suffix)
+        data=self.envelope(self.invoke('build',source,'-o',plain,'--cache-root',cache,
+                                       '--format','json','--emit-llvm'))
+        self.assertEqual(data['status'],'success',data)
+        ir=''.join(path.read_text() for path in (cache/'cache').glob('*/ir/*.ll'))
+        self.assertNotIn('$test',ir)  # zero cost outside test builds
+        self.assertNotIn('crux_test_main',ir)
+        self.assertEqual(subprocess.run([str(plain)],timeout=10*SCALE).returncode,3)
+        runner=source.parent/('tests'+suffix)
+        data=self.envelope(self.invoke('build',source,'-o',runner,'--test','--format','json'))
+        self.assertEqual(data['status'],'success',data)
+        listed=subprocess.run([str(runner),'--crux-test-list'],capture_output=True,text=True,
+                              timeout=10*SCALE)
+        self.assertEqual(listed.stdout.splitlines(),
+                         ['main\t-\tadds','main\t-\tbroken','main\tP0001\toverflow'])
+        passed=subprocess.run([str(runner),'--crux-test-run','0'],capture_output=True,text=True,
+                              timeout=10*SCALE)
+        self.assertEqual(passed.returncode,0,passed.stderr)
+        self.assertIn('crux-test-end 0',passed.stdout)
+        failed=subprocess.run([str(runner),'--crux-test-run','1','0'],capture_output=True,
+                              text=True,timeout=10*SCALE)
+        self.assertNotEqual(failed.returncode,0)
+        self.assertNotIn('crux-test-begin 0',failed.stdout)  # the abort ends the run
+        self.assertIn('main.cx:1:',failed.stderr)
+        self.assertIn('P0009: assertion failed: math is broken (add(1,2)==4)',failed.stderr)
+        overflow=subprocess.run([str(runner),'--crux-test-run','2'],capture_output=True,
+                                text=True,timeout=10*SCALE)
+        self.assertIn('P0001',overflow.stderr)
+        self.native('module main; fn main():i32{ assert(1+1==2); assert(true, "m"); return 7; }',7)
+        self.native('module main; fn main():i32{ let n=3; assert(n<2); return 0; }',
+                    panic='P0009: assertion failed: n<2')
+        rejects=[('test "a" {} test "a" {}','E0880','duplicate test name'),
+                 ('test "" {}','E0880','non-empty string'),
+                 ('test "a\\tb" {}','E0880','without control characters'),
+                 ('test "a" panics X1 {}','E0880','expected a panic code'),
+                 ('test "a" { assert(1); }','E0102','expected bool'),
+                 ('test "a" { assert(true, 1); }','E0102','optional string literal'),
+                 ('test "a" { let x:i32=true; }','E0102','expected i32')]
+        for text,code,needle in rejects:
+            with self.subTest(text=text):
+                data=self.reject('module bad; fn main(){} '+text,code)
+                self.assertEqual(data['diagnostics'][0]['code'],code,data)
+                self.assertIn(needle,data['diagnostics'][0]['message'],data)
+
     def test_distinct_interface_cache(self):
         # H3.1c: a pub distinct's representation is in the module interface: changing it
         # rebuilds the dependent module and its layout follows.

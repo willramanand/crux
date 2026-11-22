@@ -382,8 +382,8 @@ class Builder {
             }
         };
         for (const auto& function : unit.module.functions) {
-            if (!function.destructor_target.empty()) {
-                continue;
+            if (!function.destructor_target.empty() || function.test) {
+                continue; // L3: a test has no name to look up
             }
             const auto dot = function.name.find('.');
             const auto span = describe(unit, function).declaration;

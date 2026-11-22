@@ -2114,6 +2114,12 @@ class Parser {
                         {std::move(assertion), {declaration_start, end}, std::move(conditions)});
                     continue;
                 }
+                if (at("test") && pos + 1 < ts.size() && ts[pos + 1].kind == Token::Text &&
+                    ts[pos + 1].text.front() == '"') {
+                    m.functions.push_back(
+                        test_declaration(m, declaration_start, std::move(conditions)));
+                    continue;
+                }
                 Function f;
                 f.span = peek().span;
                 f.span.start = declaration_start;
@@ -2494,6 +2500,50 @@ class Parser {
         }
         refuse_unattached();
         return m;
+    }
+    // L3 (D637, D640): `test "name" [panics Pxxxx] { body }` at module scope. The name is one
+    // plain string literal without control characters (the runner lists names one per line,
+    // D-C226); the expected panic code is `P` + four digits.
+    Function test_declaration(const Module& m, size_t start,
+                              std::vector<TargetPredicate> conditions) {
+        Function f;
+        f.test = true;
+        f.span = {start, start};
+        f.target_conditions = std::move(conditions);
+        take(); // `test`
+        const auto literal = take();
+        f.test_name = decode_text(s, literal);
+        if (f.test_name.empty() || std::ranges::any_of(f.test_name, [](char c) {
+                return static_cast<unsigned char>(c) < 0x20 || c == 0x7f;
+            })) {
+            s.fail("E0880", "a test name is a non-empty string without control characters",
+                   literal.span);
+        }
+        if (eat("panics")) {
+            const auto code = take();
+            const bool valid = code.kind == Token::Word && code.text.size() == 5 &&
+                               code.text[0] == 'P' &&
+                               std::all_of(code.text.begin() + 1, code.text.end(),
+                                           [](char c) { return c >= '0' && c <= '9'; });
+            if (!valid) {
+                s.fail("E0880", "expected a panic code such as P0001 after 'panics'", code.span);
+            }
+            f.test_panics = code.text;
+        }
+        size_t tests = 0;
+        for (const auto& other : m.functions) {
+            tests += other.test ? 1 : 0;
+            if (other.test && other.test_name == f.test_name) {
+                s.fail("E0880", "duplicate test name '" + f.test_name + "' in this module",
+                       literal.span);
+            }
+        }
+        f.name = "$test" + std::to_string(tests);
+        const size_t resyncs_before = resyncs;
+        f.body = block();
+        f.partial_body = resyncs != resyncs_before;
+        f.span.end = f.body->span.end;
+        return f;
     }
     // `<generics>(params): R fails E from p` after a function name.
     // R4b b2 (spec 4): `=> expr;` means exactly `{ return expr; }`, or `{ expr; }` for a plain

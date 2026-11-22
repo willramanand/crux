@@ -156,7 +156,8 @@ std::string Backend::linkage(const Function& f) const {
     }
     // A bucketed unit's functions call across its own buckets, so all are external (D36); so
     // are those of a unit declaring generics, whose instances other CGUs place (D116).
-    return !cgu.whole_program && (cgu.buckets > 1 || f.public_symbol ||
+    // L3: the entry CGU's test table names every test of the package.
+    return !cgu.whole_program && (cgu.buckets > 1 || f.public_symbol || f.test ||
                                   !f.destructor_target.empty() || partition.exported.contains(&f))
                ? "hidden"
                : "internal";
@@ -165,7 +166,9 @@ void Backend::run() {
     // The CGU's own signatures first, so calls and drop helpers find their callee before its
     // definition; any other callee is declared on first call (ModuleBuilder::resolve).
     for (const auto& entry : cgu.fns) {
-        module.declare(signature(*entry.function));
+        if (!entry.function->test || options.test) {
+            module.declare(signature(*entry.function));
+        }
     }
     // The constants of the CGU's units (internal); imported ones are copied on first use.
     // (Instances, R4c c4, may return to a unit already seen: each unit's globals come once.)
@@ -176,10 +179,15 @@ void Backend::run() {
             declare_constants(*program.units[cgu.fns[i].unit]);
         }
     }
+    size_t lowered_unit = SIZE_MAX;
     for (size_t i = 0; i < cgu.fns.size(); ++i) {
         const auto& [index, function] = cgu.fns[i];
         const auto& f = *function;
-        if (i == 0 || index != cgu.fns[i - 1].unit) {
+        if (f.test && !options.test) {
+            continue; // L3 (D637): a test is lowered only by `--test`
+        }
+        if (index != lowered_unit) {
+            lowered_unit = index;
             const auto& unit = *program.units[index];
             source = unit.source;
             const auto path = remap_path(

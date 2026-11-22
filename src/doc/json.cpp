@@ -136,7 +136,7 @@ struct Writer {
     void run() {
         const Module& module = unit.module;
         for (const auto& f : module.functions) {
-            if (f.destructor_target.empty()) {
+            if (f.destructor_target.empty() && !f.test) {
                 item(f.name.find('.') == std::string::npos ? "fn" : "method", f.name,
                      f.public_symbol, f.span, f.doc, "{;", targets(f.target_conditions));
             }

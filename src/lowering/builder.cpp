@@ -588,6 +588,18 @@ void ModuleBuilder::entry_point(const Callee& main) {
     counted.instructions += 2;
     sink.entry_point(main, every_function);
 }
+void ModuleBuilder::test_entry_point(const std::vector<Callee>& tests, const std::string& list) {
+    for (const auto& test : tests) {
+        if (!test.params.empty() || test.sret || test.result != types.void_type()) {
+            type_mismatch("test @" + test.name, "() -> void",
+                          test.result ? test.result.text() : "nothing", "main");
+        }
+    }
+    // `define i32 @main(i32, ptr)`: the runtime call and the `ret`; the table + list globals.
+    ++counted.functions;
+    counted.instructions += 2;
+    sink.test_entry_point(tests, list, every_function);
+}
 void ModuleBuilder::fuzz_entry_point(const Callee& target) {
     // A Slice<u8> view is one `{ ptr, i64 }` value (Passing::Scalar).
     const auto* view = target.params.size() == 1 ? types.fields(target.params[0]) : nullptr;

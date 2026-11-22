@@ -990,6 +990,11 @@ struct Function {
     // unique (a vector: a std::map member would make Function's moves throwing).
     std::vector<std::pair<int, std::vector<size_t>>> partial_moves;
     Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
+    // L3 (D637): a `test "name" [panics Pxxxx] { }` declaration: a void fn of no parameters
+    // named `$test<n>` (no user can name it), checked in every build, lowered only by
+    // `cruxc --test` (LoweringOptions::test). `test_panics` = the expected panic code (D640).
+    bool test = false;
+    std::string test_name, test_panics;
 };
 struct Constant {
     std::string name, link_name;
@@ -1596,6 +1601,10 @@ struct LoweringOptions {
     // H2.4a (D581): `--unsafe-checks=on|off` (default on at O0, off at O2): P0008 checks before
     // raw pointer accesses (alignment) and pointer makers (zero address). Off = no IR at all.
     bool unsafe_checks = false;
+    // L3 (D639): `cruxc --test`: `test` declarations are lowered and the entry CGU's `main`
+    // runs them through the runtime's crux_test_main (the root module's own `main` is not the
+    // entry). Off = tests are not lowered, IR byte-identical.
+    bool test = false;
 };
 // `path` with the last `remap` prefix that matches on a component boundary replaced (or
 // unchanged). Windows: `/` and `\` equal, ASCII case-insensitive.
