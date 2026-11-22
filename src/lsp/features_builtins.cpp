@@ -281,10 +281,12 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
     // receiver mirrors the checker's retype_primitive (c-debt-batch1): one bare word that is
     // an import alias of `std.string.StringView` (the root unit's builtin_types), or the bare
     // `StringView` inside the shipped std. A `::` path receiver (`std::string::StringView`)
-    // is E0110 in the checker, so it gets no contract hover.
+    // is E0110 in the checker, so it gets no contract hover; nor does a member receiver
+    // (`x.StringView.from_utf8_unchecked(..)`, c-debt-batch2).
     const auto names_string_view = [&](const Token* receiver) {
         if (receiver->kind != Token::Word ||
-            (receiver != &tokens.front() && (receiver - 1)->text == "::")) {
+            (receiver != &tokens.front() &&
+             ((receiver - 1)->text == "::" || (receiver - 1)->text == "."))) {
             return false;
         }
         const Unit* root = analysis.program && !analysis.program->units.empty()

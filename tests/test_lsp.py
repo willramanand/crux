@@ -4381,6 +4381,17 @@ class LspTests(unittest.TestCase):
         client.open(second,other)
         self.assertEqual(errors(client.diagnostics(second)),[])
         self.assertIn(('from value',1,' /* k ',True,False),self.hints(client,second,other))
+        # c-debt-batch2: two E0204 functions in one request share one text scan; each edit
+        # still lands on its own signature.
+        two=('module main;\n\nfn pick(first: &i32, second: &i32): &i32 /* a */ {\n    return first;\n}\n\n'
+             'fn take(left: &i32, right: &i32): &i32 // b\n{\n    return left;\n}\n\n'
+             'fn main(): i32 {\n    return 0;\n}\n')
+        third=self.write('two.cx',two)
+        client.open(third,two)
+        client.diagnostics(third)
+        got=self.actions(client,third,two)
+        self.assertIn(': &i32 from first /* a */ {',self.applied(two,got["Return a borrow from 'first'"][0]))
+        self.assertIn(': &i32 from left // b\n{',self.applied(two,got["Return a borrow from 'left'"][0]))
         self.assertEqual(client.stop(),0)
 
     def test_code_action_makes_pub_in_a_nested_module(self):
@@ -5023,6 +5034,17 @@ class LspTests(unittest.TestCase):
                       (self.hover_at(client,path3,third,'unsafe {',inside=0) or {}).get('contents',{}).get('value',''))
         self.assertNotIn('Contract:',
                          (self.hover_at(client,path3,third,'from_utf8_unchecked') or {}).get('contents',{}).get('value',''))
+        # c-debt-batch2: a member receiver (`x.StringView`) is not the builtin either.
+        fourth=('module main;\nimport std::string::StringView;\n\nfn main(): i32 {\n'
+                '    var bytes: u8[2] = [72, 105];\n    let view = bytes.slice(0, 2);\n'
+                '    // SAFETY: test.\n    unsafe {\n'
+                '        let n = bytes.StringView.from_utf8_unchecked(view);\n'
+                '    }\n    return 0;\n}\n')
+        path4=self.write('fourth.cx',fourth)
+        client.open(path4,fourth)
+        client.diagnostics(path4)
+        self.assertNotIn('Contract:',
+                         (self.hover_at(client,path4,fourth,'from_utf8_unchecked') or {}).get('contents',{}).get('value',''))
         self.assertEqual(client.stop(),0)
 
     def test_unsafe_block_snippet_completion(self):

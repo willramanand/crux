@@ -160,6 +160,7 @@ Json Server::code_actions(Document& document, const Json& params) {
     if (!from || !to || *to < *from) {
         return actions;
     }
+    std::optional<TextScan> scan; // lazily, once per request
     const Unit* root = nullptr;
     if (analysis->program) {
         for (const auto& unit : analysis->program->units) {
@@ -342,8 +343,12 @@ Json Server::code_actions(Document& document, const Json& params) {
                     continue;
                 }
                 // Comments before `{` are skipped, so the edit lands after the signature
-                // (c-debt-batch1).
-                const auto at = scan_text(text).code_end_before(text, function.body->span.start, 0);
+                // (c-debt-batch1); one scan per request, floored at the function (c-debt-batch2).
+                if (!scan) {
+                    scan = scan_text(text);
+                }
+                const auto at =
+                    scan->code_end_before(text, function.body->span.start, function.span.start);
                 for (const auto& parameter : function.parameters) {
                     if (parameter.type.contains_borrow() && plain_identifier(parameter.name)) {
                         action("Return a borrow from '" + parameter.name + "'", source.path, text,
