@@ -1815,6 +1815,19 @@ class Checker {
                 s.fail("E0111", "method '" + structure->second->name + '.' + name + "' is private",
                        span);
             }
+            // The caller imports the impl's module, so its deep interface hash (cache key)
+            // covers the impl (D569).
+            bool imported = home == &module;
+            for (const auto& [alias, index] : unit.imports) {
+                imported = imported || &program.units[index]->module == home;
+            }
+            if (!imported) {
+                s.fail("E0102",
+                       "method '" + structure->second->name + '.' + name +
+                           "' comes from an impl in module " + home->name + "; import " +
+                           home->name + " to call it",
+                       span);
+            }
             return usable(f);
         }
         return nullptr;
@@ -5351,7 +5364,7 @@ const std::string& deep_interface_hash(const Program& program, size_t unit) {
         }
         const auto text = interface_text(program.units[at]->module);
         Hasher hasher;
-        hasher.update("crux-deep-1\n").update(std::to_string(text.size()) + '\n').update(text);
+        hasher.update("crux-deep-3\n").update(std::to_string(text.size()) + '\n').update(text);
         for (auto import : imports) {
             if (memo[import].empty()) {
                 // Unreachable: every import was pushed above this unit, so it is hashed first.

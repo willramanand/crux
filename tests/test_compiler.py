@@ -4821,6 +4821,13 @@ fn main():i32{
         data = self.envelope(self.invoke("check", self.module_fixture(private), "--format", "json"))
         self.assertTrue(any(d["code"] == "E0111" and "is private" in d["message"]
                             for d in data["diagnostics"]), data)
+        # D569: a caller must import the impl's module (its cache key then covers the impl).
+        unimported = dict(files, **{"main.cx": "module app; import squares as q; import shapes as s; fn main(): i32 { return 0; }",
+                                    "other.cx": "module other; import squares as q; pub fn f(v: &q::Sq): i32 { return v.area(); }"})
+        unimported["main.cx"] = "module app; import squares as q; import shapes as s; import other as o; fn main(): i32 { return 0; }"
+        data = self.envelope(self.invoke("check", self.module_fixture(unimported), "--format", "json"))
+        self.assertTrue(any(d["code"] == "E0102" and "import shapes" in d["message"]
+                            for d in data["diagnostics"]), data)
 
     def test_generics_parse_then_refused(self):
         # R4c c1 (D114): generic declarations and type arguments parse; the checker refuses each
