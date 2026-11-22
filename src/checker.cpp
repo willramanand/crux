@@ -5880,7 +5880,9 @@ class Checker {
         while (left && left->reference()) {
             left = *left->element;
         }
-        if (!left || !user_operand(*left)) {
+        // H3.1c (D706): a `distinct D: T` keeps its built-in `==` / `!=` (and refusal of every
+        // other operator) through `distinct_compare`; it never dispatches to std::ops.
+        if (!left || !user_operand(*left) || distinct_structure(program, *left)) {
             return false;
         }
         const std::string op = e->text;

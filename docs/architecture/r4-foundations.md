@@ -1106,3 +1106,5 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   type parameter with an ops bound inside generic bodies; `Index` / `IndexMut`; symbol imports of interfaces
   (D731); `hint` of a user-type Binary assumes Output = left type; operator methods' `fails` / `async` ban not
   enforced; manual chapter + grammars (lane C).
+- Note (fix-distinct-eq): `operator_call` skips `distinct D: T` operands -> built-in `distinct_compare` keeps
+  `==` / `!=` iff T has them, every other operator refused (D706); distinct never dispatches to std::ops.
