@@ -5591,6 +5591,31 @@ fn main():i32{
                       " pub fn Pair.make(a: A, b: B): Self { return Pair<A, B> { a: move a, b: move b }; }"
                       " pub fn Pair.sum(self: &Self): i32 { return 9; }"}, exit_code=18)
 
+    def test_generic_enum_methods(self):
+        # c5 slice 4 fix (slice 3 review): inherent methods on enums, generic (`fn Opt.get` on
+        # `enum Opt<T>`: receiver inference, `Opt<i32>.wrap(..)`) and plain; O0 + O2. Old
+        # code: E0111 "methods must be defined on a type in its defining module".
+        text = ("module tests::gem;\n"
+                "enum C { a, b }\n"
+                "fn C.n(self: &C): i32 { return 4; }\n"
+                "enum Opt<T> { some { v: T }, none }\n"
+                "fn Opt.get(self: Self, d: T): T { match (move self) { .some { v } => { return move v; } .none => { return move d; } } }\n"
+                "fn Opt.is(self: &Opt<T>): bool { return true; }\n"
+                "fn Opt.wrap(v: T): Self { return Opt<T>.some { v: move v }; }\n"
+                "fn main(): i32 { let c = C.a; let o = Opt<i32>.some { v: 5 }; let n = Opt<i32>.none;"
+                " if (!o.is()) { return 1; } let w = Opt<i32>.wrap(9); return c.n() + o.get(0) + n.get(7) + w.get(0); }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(text, exit_code=25, mode=mode)
+        data = self.reject("module tests::gembad; enum Opt<T> { some { v: T }, none }\n"
+                           "fn Opt.z(): i32 { return 0; } fn main() { let z = Opt<u8, u8>.z(); }", "E0102")
+        self.assertTrue(any("takes 1 type argument on its type" in d["message"] for d in data["diagnostics"]), data)
+        self.import_program({
+            "main.cx": "module app; import dep; fn main(): i32 { let o = dep::Opt<i32>.wrap(4); return o.get(); }",
+            "dep.cx": "module dep; pub enum Opt<T> { some { v: T }, none }"
+                      " pub fn Opt.wrap(v: T): Self { return Opt<T>.some { v: move v }; }"
+                      " pub fn Opt.get(self: &Self): i32 { return 6; }"}, exit_code=6)
+
     def test_generic_type_bounds(self):
         # c5 slice 3 (D478): bounds on a generic struct's params: a method calls the bound's
         # method, a generic fn over `&Box<T>` dispatches through it, instances check their

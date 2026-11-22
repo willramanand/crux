@@ -701,6 +701,27 @@ TypeAlias* find_generic_alias(Program& program, Unit& unit, const std::string& n
 // R4c c5 slice 3 (D478): an instance's args meet its template's bounds. A parameter arg
 // (`S<T>` in generic code) needs the same bound on its own declaration; a concrete one needs
 // Copy / a conformance (checked once every impl is known: Program::instance_bound_checks).
+// Whether `type` satisfies interface bound `interface`: a checked impl, or (for a type parameter
+// in scope) a bound of its own naming the same interface. The one place a bound is matched
+// (supertraits extend it here).
+bool satisfies_interface(const Program& program, const Type& type, const Interface* interface) {
+    if (type.form == Type::Parameter) {
+        const auto* scope = program.type_parameters;
+        for (size_t i = 0; scope && i < scope->size(); ++i) {
+            const auto& p = (*scope)[i];
+            if (p.name != type.name) {
+                continue;
+            }
+            for (const auto& [_, bound] : p.interfaces) {
+                if (bound == interface) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    return program.conformances.contains({interface, type.name});
+}
 void check_instance_bounds(Program& program, const std::vector<GenericParam>& generics,
                            const std::vector<Type>& args, const std::string& name, Unit& use,
                            Span span) {
@@ -732,15 +753,7 @@ void check_instance_bounds(Program& program, const std::vector<GenericParam>& ge
             unmet("Copy", "E0102");
         }
         for (const auto& [_, interface] : p.interfaces) {
-            bool met = false;
-            if (declared) {
-                for (const auto& have : declared->interfaces) {
-                    met = met || have.second == interface;
-                }
-            } else {
-                met = program.conformances.contains({interface, argument.name});
-            }
-            if (!met) {
+            if (!satisfies_interface(program, argument, interface)) {
                 unmet(interface->name, "E0414");
             }
         }
@@ -2381,8 +2394,12 @@ class Checker {
         const auto owner_args = [&] {
             const auto dot = e->text.find_last_of('.');
             Module* owner = nullptr;
-            if (dot == std::string::npos ||
-                !find_template(program, unit, e->text.substr(0, dot), &owner).first) {
+            if (dot == std::string::npos) {
+                return false;
+            }
+            if (auto [generic, generic_enum] =
+                    find_template(program, unit, e->text.substr(0, dot), &owner);
+                !generic && !generic_enum) {
                 return false;
             }
             const auto* f = find_function(e->text, e->span);
@@ -2527,9 +2544,12 @@ class Checker {
             // type, so only its visibility checks (the method's own E0111 below).
             Module* owner = nullptr;
             const auto prefix = name.substr(0, name.find_last_of('.'));
-            if (auto* generic = find_template(program, unit, prefix, &owner).first) {
-                if (generic->module_name != module.name && !generic->public_symbol) {
-                    s.fail("E0111", "struct '" + prefix + "' is private", span);
+            if (auto [generic, generic_enum] = find_template(program, unit, prefix, &owner);
+                generic || generic_enum) {
+                if ((generic ? generic->module_name : generic_enum->module_name) != module.name &&
+                    !(generic ? generic->public_symbol : generic_enum->public_symbol)) {
+                    s.fail("E0111", (generic ? "struct '" : "enum '") + prefix + "' is private",
+                           span);
                 }
             } else {
                 resolve_type(program, unit, Type{prefix}, span);
@@ -2770,25 +2790,8 @@ class Checker {
         }
         return Type::compose(t.form, std::move(element));
     }
-    // Whether `type` satisfies interface bound `interface`: a checked impl, or (for a type
-    // parameter of the calling generic fn) a bound of its own naming the same interface.
     bool satisfies(const Type& type, const Interface* interface) {
-        if (type.form == Type::Parameter) {
-            const auto* scope = program.type_parameters;
-            for (size_t i = 0; scope && i < scope->size(); ++i) {
-                const auto& p = (*scope)[i];
-                if (p.name != type.name) {
-                    continue;
-                }
-                for (const auto& [_, bound] : p.interfaces) {
-                    if (bound == interface) {
-                        return true;
-                    }
-                }
-            }
-            return false;
-        }
-        return program.conformances.contains({interface, type.name});
+        return satisfies_interface(program, type, interface);
     }
     Type generic_call(E& e, const Function& f, const std::optional<Type>& expected, bool instance) {
         Bindings bound(f.generics.size());
@@ -3000,6 +3003,35 @@ class Checker {
         }
         return usable(match);
     }
+    // c5 slice 4: an inherent `fn Opt.m` of an enum (an instance's = its template's), in the
+    // enum's module; nullptr when there is none (impl methods are impl_method's).
+    Function* enum_method(const Type& type, const std::string& name, Span span) {
+        auto e = program.enumerations->find(type.name);
+        if (e == program.enumerations->end()) {
+            return nullptr;
+        }
+        const auto* named = e->second->instance_of ? e->second->instance_of : e->second;
+        const auto qualified_name = named->name + '.' + name;
+        for (const auto& target : program.units) {
+            if (target->module.name != named->module_name) {
+                continue;
+            }
+            for (auto& f : target->module.functions) {
+                if (f.implementation || f.name != qualified_name) {
+                    continue;
+                }
+                if (e->second->module_name != module.name && !e->second->public_symbol) {
+                    s.fail("E0111", "containing type is private to module " + named->module_name,
+                           span);
+                }
+                if (&target->module != &module && !f.public_symbol) {
+                    s.fail("E0111", "method '" + qualified_name + "' is private", span);
+                }
+                return usable(&f);
+            }
+        }
+        return nullptr;
+    }
     Function* find_method(Type type, const std::string& name, Span span) {
         while (type.reference() || type.form == Type::Owner) {
             type = *type.element;
@@ -3009,6 +3041,9 @@ class Checker {
         }
         auto structure = program.structures->find(type.name);
         if (structure == program.structures->end()) {
+            if (auto* f = enum_method(type, name, span)) {
+                return f;
+            }
             if (impl_target(program, type)) {
                 return impl_method(type, name, span);
             }
@@ -5815,13 +5850,18 @@ class Phases {
             return;
         }
         const auto owner = f.name.substr(0, dot);
-        const Structure* template_owner = nullptr;
+        const std::vector<GenericParam>* owner_params = nullptr;
         for (const auto& s : module.structures) {
             if (s.name == owner && !s.generics.empty()) {
-                template_owner = &s;
+                owner_params = &s.generics;
             }
         }
-        if (!template_owner) {
+        for (const auto& e : module.enumerations) {
+            if (e.name == owner && !e.generics.empty()) {
+                owner_params = &e.generics; // c5 slice 4: methods on `enum Opt<T>`
+            }
+        }
+        if (!owner_params) {
             return;
         }
         if (f.owner_generics) {
@@ -5830,7 +5870,7 @@ class Phases {
         }
         std::vector<GenericParam> generics;
         auto self = std::make_shared<std::vector<TypeArgument>>();
-        for (const auto& p : template_owner->generics) {
+        for (const auto& p : *owner_params) {
             GenericParam copy;
             copy.name = p.name;
             copy.span = p.span;
@@ -6310,6 +6350,16 @@ class Phases {
                     if (dot != std::string::npos) {
                         auto owner = f.name.substr(0, dot), method = f.name.substr(dot + 1);
                         auto found = program.structures->find(unit->module.name + '.' + owner);
+                        // c5 slice 4: inherent methods on an enum (generic or not) in its module.
+                        const Enumeration* enumeration = nullptr;
+                        static const std::vector<Field> no_fields;
+                        if (!f.implementation && found == program.structures->end()) {
+                            if (auto e =
+                                    program.enumerations->find(unit->module.name + '.' + owner);
+                                e != program.enumerations->end()) {
+                                enumeration = e->second;
+                            }
+                        }
                         if (f.implementation) {
                             if (auto target = implementation_other(*unit, f, method)) {
                                 f.method_type = *target;
@@ -6317,13 +6367,13 @@ class Phases {
                                 found = implementation_structure(*unit, f, owner, method);
                             }
                         } else if (method.find('.') != std::string::npos ||
-                                   found == program.structures->end()) {
+                                   (found == program.structures->end() && !enumeration)) {
                             unit->source->fail(
                                 "E0111", "methods must be defined on a type in its defining module",
                                 f.span);
                         }
                         if (!f.method_type) {
-                            f.method_type = found->second->type;
+                            f.method_type = enumeration ? enumeration->type : found->second->type;
                             if (f.owner_generics) {
                                 // D476: the receiver type is the parametric `Pair<A, B>`.
                                 Type shape{owner};
@@ -6335,7 +6385,8 @@ class Phases {
                                 shape.args = std::move(args);
                                 f.method_type = resolve_type(program, *unit, shape, f.span);
                             }
-                            for (const auto& field : found->second->fields) {
+                            for (const auto& field :
+                                 enumeration ? no_fields : found->second->fields) {
                                 if (field.name == method) {
                                     unit->source->fail(
                                         "E0101", "field and method names cannot collide", f.span);
