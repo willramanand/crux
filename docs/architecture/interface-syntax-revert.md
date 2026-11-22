@@ -621,3 +621,33 @@ E0111, private methods via D569).
 - Checks on tip: RECHECK_INSTANCES=1 interface|is1|generic 77 pass; full test_compiler 391 OK
   (5 skipped); lsp-incremental 300 seq 0 failures; G1 / G8 (108 files) / G2 98/98 pass
   (fuzz-replay-parser + manual-doctest-selftest inside G2).
+
+### Phase end (branch `is1-phase-end`)
+- First commit (is1-a8 review nits): E0419 owner lookup also reads generic aliases
+  (`type Twin<T> = Holder<T>; fn Twin<T>.G<i32>.g` -> "parameters come from `type Twin<T>`"; old
+  "takes no parameters"); `written_tokens` puts one space per source gap + after ',' (old
+  `Get<&muti32>`); reject_explicit_owner_args call moved above the A3 comment.
+- Security review (untrusted parse, high): legacy E0701 skip (iterative brace count), skip_owner_args
+  (depth 64, stops at `; { } ( =`), qualified heads, statements, lists all bounded + progress.
+  Finding (fixed): recover() asks conformance_statement_start at every skipped token and each ask
+  rescanned its `<` group / `a::b` path -> O(n^2) on `a<a<..`, `a::a::..`, `; a<[ ..` (4 KB
+  0.44 s vs pre-IS1 0.035 s; 1 MB hours). Fix: path ends + every `<` / `(` / `[` group outcome
+  memoized per parse (explicit frame stack; an opener's outcome depends only on later tokens),
+  same answers. `CRUX_INTERNAL_TYPE_SCAN=1` also prints `statement-scan N`;
+  test_interface_is1_statement_head_scan_linear (4 forms, 2000 -> 8000 <= 4.4x + resync pin).
+- 1 MB adversarial per form (17 forms: legacy many / deep / unclosed, owner args many / deep,
+  qualified many / deep, statements many / angles / brackets, recovery angles / brackets / paths,
+  member errors, list long / deep): 256 KB -> 1 MB ratio 2.1-4.1, max 5.5 s vs 4.1 s plain-fn
+  baseline (`cruxc check`, best of 3).
+- Fuzz: six seeds `tests/fuzz/regressions/is1-*.cx` (lists, statements, qualified, owner args,
+  legacy impl, recovery); fuzz-replay lexer / parser / checker / formatter green.
+- first_diag_parity old = pre-A1 main `1dbbf19e` (IS1 A0 tip) vs new, corpus = full
+  test_compiler run (395 OK) + case files: 3838 fixtures, 1683 rejected by old, 267 diffs, all
+  interface cases (new syntax old cannot parse: 103 E0003 -> accepted, 164 E0003 / E0411 -> IS1
+  codes E0102 / E0412-E0419 / E0701 / ...); 4 without `impl` / `interface` checked by hand: deep
+  qualified head, `struct X:Interface` (E0411 retired A2), `Self` in `fn P.make` (A2), receiver
+  path `fn data::Counter.extra` (A1). No other difference -> no fix.
+- Not reviewed here (plan named parser forms only): checker coherence / visibility holes from the
+  Security review list (statement in a module owning no part, alias targets E0111, D569 private
+  methods) -> debt row.
+- Editors live check = user (ROADMAP "Sign-off (IS1)").

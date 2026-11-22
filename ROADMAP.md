@@ -695,6 +695,17 @@ Lane A (compiler):
 - [x] A6 qualified members `fn Vec3.Mul<f32>.mul` + E0416 ambiguous call (slice 1 done is1-a6-qualified, D719: declare / check / link + E0416 + bad qualifier; slice 2 done is1-a6b-qualified, D720: enum qualified, bound dispatch via conformance_methods, qualified call syntax, cascade, interface text crux-deep-5; slice 3 done is1-a6c-qualified, D721-D722: statement-target qualifiers, statement bound dispatch via conformance_methods, `Holder<i32>.I.m` calls, `Self.Name` from qualified defs + E0416; left: D720 / D721 alias spellings (HX debt), operator dispatch (c7))
 - [x] A7 leftovers (slice 1 done is1-a7-leftovers, D725: `Holder<u8> impl I;` -> E0102, compound generic assoc `type Holder.Item = Pair<T>` per instance, foreign qualified ambiguous call E0416, a5b nits; slice 2 done is1-a7b-aliases, D726: a7 review rows (list-form D725 hint), D720 / D721 alias spellings via spelling_key)
 - [x] A8 (done is1-a8-spelling, D727): a7b review rows (caller's interface shadows the owner's reading of a qualifier, E0416 across modules, spelling_key leaf names); one spelling for generic owner members: `fn Holder<T>.I<A>.m` / `type Holder<T>.I<A>.Name` -> E0419 + LSP fix dropping `<..>`
+- [x] Phase end (done is1-phase-end): a8 review nits (E0419 alias owner + spacing), security review of parser
+      recovery (quadratic statement-head rescan fixed: memoized groups / paths, 1 MB per form linear), IS1 fuzz seeds,
+      first_diag_parity vs pre-IS1 (diffs = interface cases only), gates G1 G8 G2 G7 G3
+- [ ] Sign-off (IS1): automated (Windows) `pwsh -NoProfile -File scripts/gates.ps1 -Gates G1,G8,G2,G7,G3` and
+      `python tests/test_compiler.py build/cruxc.exe build/test-work -k is1 -k interface` green.
+      Manual (Zed + VS Code, each): open a file with `struct Holder<T> impl Get<i32>, Score { .. }`, a statement
+      `u32 impl Score;`, assoc `type Holder.Get<i32>.Out = T;` and qualified members `fn Holder.Get<i32>.get` /
+      `fn u32.Score.score`; check highlight (lists, `impl`, qualifier args), outline (members under their type),
+      hover on interface / qualified member / assoc type, go-to-def from a qualified call `Holder.Get<i32>.get(&h, 1)`
+      and from a list item to its interface, rename of an interface method (requirement + every `fn T.m` +
+      qualified sites); legacy `impl I for S { }` shows E0701; `fn Holder<T>.Get<i32>.get` shows E0419 + quick fix.
 Lane C (tooling):
 - [x] C1 grammars (tree-sitter, Zed, VS Code) (done is1-c12-tools)
 - [x] C2 formatters (formatter.cpp, fmt-cx) (done is1-c12-tools)
