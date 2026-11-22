@@ -5506,7 +5506,8 @@ fn main():i32{
     def test_interface_is1_later_words_keep_e0901(self):
         # is1-a1 review SHOULD: the statement branch needs `T [args] impl`, so a `later`
         # declaration word (non-reserved `c` included) keeps its E0901, not E0003.
-        for word in ("c", "distinct", "extern", "export", "async", "reflect"):
+        # `distinct` left the list in H3.1c (the declaration is implemented).
+        for word in ("c", "extern", "export", "async", "reflect"):
             with self.subTest(word=word):
                 data = self.reject("module tests::is1;\n" + word + " fn f() {}\nfn main() {}\n",
                                    "E0901", status="unsupported")
@@ -10753,6 +10754,105 @@ fn main():i32{
             self.assertEqual(json.loads(report.read_text()),expected)
         self.assertEqual(self.invoke('check',source,'--emit-layout',source,'--format','json')
                          .returncode!=0,True)
+
+    def test_distinct_types(self):
+        # H3.1c (spec section 5 + 15 C ABI rule 5, D-C63): `distinct D: T` is nominal, converts
+        # only via `D.from_repr(t)` / `d.repr()`, inherits only `==` / `!=`, and is T in the IR
+        # (size / align / call ABI). Old compilers: E0901 "declaration feature 'distinct'".
+        program=('module main; import std::memory;'
+                 'distinct Id: u64; distinct Ratio: f32; distinct Key: Id; distinct Quad: u32[4];'
+                 'c struct S{a:u8; id:Id;} struct Holder{k:Key; r:Ratio;}'
+                 'fn Id.next(self:Id):Id{ return Id.from_repr(self.repr()+1); }'
+                 'fn pass(i:Id):Id{ return i; }'
+                 'fn twice(r:Ratio):Ratio{ return Ratio.from_repr(r.repr()*2.0); }'
+                 'fn quad(q:Quad):u32{ let a=q.repr(); return a[3]; }'
+                 'static_assert(memory::size_of<Id>()==8 && memory::align_of<Quad>()==4'
+                 ' && memory::size_of<S>()==16,"layout");'
+                 'fn main():i32{ let a=Id.from_repr(40); let b=pass(a).next();'
+                 ' if(b==a || b!=Id.from_repr(41)){return 1;}'
+                 ' let h=Holder{k:Key.from_repr(b), r:twice(Ratio.from_repr(1.5))};'
+                 ' if(h.k.repr().repr()!=41 || h.r.repr()!=3.0){return 2;}'
+                 ' let s=S{a:1, id:Id.from_repr(7)}; if(s.id.repr()!=7){return 3;}'
+                 ' if(quad(Quad.from_repr([1,2,3,4]))!=4){return 4;}'
+                 ' if(Key.from_repr(b)!=Key.from_repr(b) || Key.from_repr(b)==Key.from_repr(a)){return 5;}'
+                 ' let r=&a; return (r.repr()+2) as i32; }')
+        for mode in ('debug','release'):
+            with self.subTest(mode=mode):
+                self.native(program,42,mode=mode)
+        # ABI = T (L31, L32; C twins wait for `extern C`): same IR signature / field as T,
+        # never a wrapper struct; --emit-layout reports T's size / align.
+        source=self.fixture('module main; distinct H: u64; distinct F: f32;'
+                            'c struct CS{a:u8; h:H;} struct Pair{x:F; y:F;}'
+                            'fn ph(h:H):H{ return h; } fn pt(h:u64):u64{ return h; }'
+                            'fn pf(f:F):F{ return f; } fn ps(s:CS):CS{ return s; }'
+                            'distinct Dev: u8*; fn pd(d:Dev):Dev{ return d; }'
+                            'fn main():i32{ let s=ps(CS{a:1,h:ph(H.from_repr(2))});'
+                            ' let f=pf(F.from_repr(1.0)); let p=Pair{x:f,y:f}; return pt(0) as i32; }')
+        cache=source.parent/'cache'
+        output=source.parent/('di.exe' if os.name=='nt' else 'di')
+        report=source.parent/'layout.json'
+        data=self.envelope(self.invoke('build',source,'-o',output,'--cache-root',cache,'--format',
+                                       'json','--emit-llvm','--emit-layout',report))
+        self.assertEqual(data['status'],'success',data)
+        ir=''.join(path.read_text() for path in (cache/'cache').glob('*/ir/*.ll'))
+        self.assertIn('define internal i64 @crux_fn_main$ph(i64 %arg0)',ir)
+        self.assertIn('define internal float @crux_fn_main$pf(float %arg0)',ir)
+        self.assertIn('define internal ptr @crux_fn_main$pd(ptr %arg0)',ir)  # VkDevice shape
+        self.assertIn('%crux_user_main.CS = type {i8, i64}',ir)
+        self.assertIn('%crux_user_main.Pair = type {float, float}',ir)
+        self.assertNotIn('crux_user_main.H',ir)
+        records={r['name']:r for r in json.loads(report.read_text())['records']}
+        self.assertEqual((records['main.H']['kind'],records['main.H']['size'],records['main.H']['align']),
+                         ('distinct',8,8))
+        self.assertEqual(records['main.CS']['fields'][1],{'name':'h','offset':8,'size':8,'align':8})
+        d='distinct Id: u64; fn take(x:u64){} fn want(i:Id){} '
+        rejects=[(d+'fn main(){ take(Id.from_repr(1)); }','E0102','expected u64, found bad::Id'),
+                 (d+'fn main(){ let x:u64=3; want(x); }','E0102','expected bad::Id, found u64'),
+                 (d+'fn main(){ want(5); }','E0102','expected bad::Id'),
+                 (d+'distinct O: u64; fn main(){ let a:O=Id.from_repr(1); }','E0102',
+                  'expected bad::O, found bad::Id'),
+                 (d+'fn main(){ let a=Id.from_repr(1); let b=a+a; }','E0102',"operator '+' is not defined"),
+                 (d+'fn main(){ let a=Id.from_repr(1); let b=a<a; }','E0102',"operator '<' is not defined"),
+                 (d+'fn main(){ let a=Id{repr:1}; }','E0102','has no fields'),
+                 (d+'fn main(){ let a=Id.from_repr(1); let b=a.repr; }','E0102','has no fields'),
+                 (d+'fn main(){ let a=Id.from_repr(1); let b=a as u64; }','E0102',"'as' requires numeric"),
+                 (d+'fn main(){ let a=Id.from_repr(true); }','E0102','expected u64, found bool'),
+                 (d+'fn main(){ let a=Id.from_repr(1,2); }','E0102','takes one u64'),
+                 ('struct P{x:u8;} distinct H: P; fn main(){ let a=H.from_repr(P{x:1}); let b=a==a; }',
+                  'E0102',"'==' on distinct type 'H' needs it on"),
+                 ('struct B{v:u8;} drop fn B(self:&mut B){} distinct H: B; fn main(){}','E0901',
+                  'non-Copy representation'),
+                 ('@layout::align(8) distinct H: u64; fn main(){}','E0801','does not attach'),
+                 ('distinct H: H; fn main(){}','E0102','recursive by-value'),
+                 # a distinct cycle as a c struct field must report, not recurse forever
+                 ('distinct A: A; c struct S{a:A;} fn main(){}','E0102','recursive by-value'),
+                 ('distinct A: B; distinct B: A; c struct S{a:A;} fn main(){}','E0102',
+                  'recursive by-value')]
+        for text,code,needle in rejects:
+            with self.subTest(text=text):
+                data=self.reject('module bad; '+text,code,'unsupported' if code=='E0901' else 'error')
+                self.assertEqual(data['diagnostics'][0]['code'],code,data)
+                self.assertIn(needle,data['diagnostics'][0]['message'],data)
+
+    def test_distinct_interface_cache(self):
+        # H3.1c: a pub distinct's representation is in the module interface: changing it
+        # rebuilds the dependent module and its layout follows.
+        source=self.module_fixture({
+            'main.cx':'module app; import std::memory; import data;'
+                      ' fn main():i32{ return memory::size_of<data::Id>() as i32 + data::make().repr() as i32; }',
+            'data.cx':'module data; pub distinct Id: u32; pub fn make():Id{ return Id.from_repr(30); }'})
+        dependency=source.parent/'data.cx'
+        executable=source.parent/('dic.exe' if os.name=='nt' else 'dic')
+        def build(expected):
+            result=self.invoke('build',source,'-o',executable,'--format','json')
+            self.envelope(result); self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(subprocess.run([str(executable)]).returncode,expected)
+            metadata=next(json.loads(p.read_text()) for p in (WORK/'.crux/compiler/cache').glob('*/metadata.json') if json.loads(p.read_text())['output']==str(executable))
+            return next(m['public_interface_fingerprint'] for m in metadata['modules'] if m['name']=='data')
+        original=build(34)
+        dependency.write_text(dependency.read_text().replace('Id: u32','Id: u64'))
+        widened=build(38)
+        self.assertNotEqual(widened,original)
 
     def test_layout_align_interface_cache(self):
         # L30 (D693): a pub struct's `@layout::align` is in the module interface, so editing it

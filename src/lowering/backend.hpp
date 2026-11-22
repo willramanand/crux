@@ -12,7 +12,7 @@
 
 namespace crux::lowering {
 // The IR type of a Crux type, interned in `types`.
-IrType ir_type(IrTypes& types, const Type& t);
+IrType ir_type(IrTypes& types, const Program& program, const Type& t);
 
 // Lowers one CGU (codegen/cgu.hpp): its functions, the drop helpers they need, the named types,
 // constants and external declarations they touch, and the entry point when the CGU holds unit 0.

@@ -1050,6 +1050,10 @@ struct Structure {
     // H3.1b3 (D701): `c union` (c_layout too): every member at offset 0, size = max rounded to
     // max align, member access unsafe (E0612), an initializer names exactly one member.
     bool c_union = false;
+    // H3.1c (spec section 5, D-C63): `distinct D: T;` = a nominal record of one hidden field
+    // `repr: T` that lowers to T itself (size / align / call ABI = T, never a wrapper).
+    // Built via `D.from_repr(t)`, read via `d.repr()`; `==` / `!=` from T, nothing else.
+    bool distinct = false;
 };
 struct Variant {
     std::string name;

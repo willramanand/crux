@@ -101,12 +101,28 @@ Backend::Backend(const Program& program, const Partition& partition, size_t cgu,
     // the checker's maps, which lowering never changes.
     if (program.structures) {
         for (const auto& entry : *program.structures) {
-            memory_names.insert(entry.first);
+            if (!entry.second->distinct) {
+                memory_names.insert(entry.first);
+            }
         }
     }
     if (program.enumerations) {
         for (const auto& entry : *program.enumerations) {
             memory_names.insert(entry.first);
+        }
+    }
+    if (program.structures) {
+        // H3.1c: a distinct is memory iff its representation is (D lowers to T); a chain of
+        // distincts settles in one pass per link.
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (const auto& entry : *program.structures) {
+                if (entry.second->distinct && !memory_names.contains(entry.first) &&
+                    memory(entry.second->fields[0].type)) {
+                    memory_names.insert(entry.first);
+                    changed = true;
+                }
+            }
         }
     }
     if (options.address_sanitizer) {

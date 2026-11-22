@@ -2229,6 +2229,28 @@ class Parser {
                     m.enumerations.push_back(std::move(enumeration));
                     continue;
                 }
+                if (eat("distinct")) {
+                    // H3.1c (spec section 5, section 20 `distinct`): `[pub] distinct D: T;` = a
+                    // record of one hidden field `repr: T` the checker / lowering treat as T.
+                    Structure structure;
+                    structure.distinct = true;
+                    structure.span.start = f.span.start;
+                    const auto distinct_name = identifier();
+                    structure.name = distinct_name.text;
+                    expect(Pending::Kind::Structure, structure.name);
+                    structure.module_name = m.name;
+                    structure.public_symbol = f.public_symbol;
+                    structure.target_conditions = std::move(f.target_conditions);
+                    attach_builtins(structure.annotations, 0); // no directive attaches (E0801)
+                    need(":");
+                    const auto repr_start = peek().span.start;
+                    auto repr = type();
+                    const auto end = need(";");
+                    structure.fields.push_back({"repr", repr, {repr_start, end.span.start}, false});
+                    structure.span.end = end.span.end;
+                    m.structures.push_back(std::move(structure));
+                    continue;
+                }
                 // H3.1b2 (D-C57): `c struct` = a struct with target C layout; H3.1b3: `c union`
                 // = the same record with every member at offset 0 (`c enum` stays E0901 below).
                 const bool c_struct =
@@ -2400,8 +2422,8 @@ class Parser {
                 }
                 if (!at("fn")) {
                     static const std::set<std::string> later = {
-                        "enum",  "drop",    "distinct", "c",        "extern", "export", "unsafe",
-                        "async", "reflect", "inline",   "noinline", "var",    "let"};
+                        "enum",  "drop",    "c",      "extern",   "export", "unsafe",
+                        "async", "reflect", "inline", "noinline", "var",    "let"};
                     if (later.contains(peek().text)) {
                         s.fail("E0901",
                                "declaration feature '" + peek().text + "' is not implemented",

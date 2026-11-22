@@ -443,6 +443,10 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         fn.store(fn.boolean(false), fn.field(dest, 0));
         return;
     case Expr::PointerMethod: {
+        if (e.text == "distinct_repr") {
+            into(*e.args[0], dest); // H3.1c: D and T share one IR type
+            return;
+        }
         if (e.text == "uninit_value") {
             return; // H2.3c: Uninit.new leaves the slot unwritten (no store at all)
         }
@@ -776,6 +780,9 @@ std::optional<Value> Backend::byte_operation(const Expr& e) {
 }
 Value Backend::pointer_method(const Expr& e, Value* present) {
     const auto& op = e.text;
+    if (op == "distinct_repr") {
+        return expression(*e.args[0]); // H3.1c: D and T share one IR type
+    }
     if (auto bytes = byte_operation(e)) {
         return *bytes;
     }

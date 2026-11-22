@@ -295,13 +295,13 @@ bool c_union_type(const Program& program, const Type& t) {
 // pointers, sized arrays of those, other `c struct`s. Native bool / char / enums, views, owners,
 // references, results and native structs need a C-facing wrapper (E0609). `T*?` too for now:
 // it is still laid out {flag, pointer} (16 bytes), not the null pointer C expects.
-bool c_compatible(const Program& program, const Type& t) {
+bool c_compatible(const Program& program, const Type& t, std::set<std::string>& open_distinct) {
     switch (t.form) {
     case Type::Pointer:
     case Type::ConstPointer:
         return true;
     case Type::Array:
-        return t.length != Type::unsized && c_compatible(program, *t.element);
+        return t.length != Type::unsized && c_compatible(program, *t.element, open_distinct);
     case Type::Named: {
         if (t.numeric()) {
             return true;
@@ -310,11 +310,34 @@ bool c_compatible(const Program& program, const Type& t) {
             return false;
         }
         const auto found = program.structures->find(t.name.str());
+        if (found != program.structures->end() && found->second->distinct) {
+            // H3.1c (spec section 15 C ABI rule 5): a distinct has its representation's ABI.
+            // A distinct cycle (`distinct A: A`) is the recursive by-value E0102's to report, so
+            // a link already open here is accepted rather than followed again.
+            if (!open_distinct.insert(t.name.str()).second) {
+                return true;
+            }
+            const bool ok = c_compatible(program, found->second->fields[0].type, open_distinct);
+            open_distinct.erase(t.name.str());
+            return ok;
+        }
         return found != program.structures->end() && found->second->c_layout;
     }
     default:
         return false;
     }
+}
+bool c_compatible(const Program& program, const Type& t) {
+    std::set<std::string> open_distinct;
+    return c_compatible(program, t, open_distinct);
+}
+// H3.1c: the `distinct D: T` declaration `t` names, else null.
+const Structure* distinct_structure(const Program& program, const Type& t) {
+    if (t.form != Type::Named || !program.structures) {
+        return nullptr;
+    }
+    const auto found = program.structures->find(t.name.str());
+    return found != program.structures->end() && found->second->distinct ? found->second : nullptr;
 }
 // H2.3b (spec section 15 Raw memory rule 7, D672): whether every bit pattern of `t` is a valid
 // value. Plain = integers, floats, sized arrays of Plain, structs (incl. instances) of all-Plain
@@ -2376,6 +2399,7 @@ std::string layout_report(const Program& program) {
             }
             const char* kind = structure.c_union    ? "c union"
                                : structure.c_layout ? "c struct"
+                               : structure.distinct ? "distinct"
                                                     : "struct";
             records[key] = "{\"name\":" + json_string(key) + ",\"kind\":\"" + kind +
                            "\",\"size\":" + std::to_string(whole.size) +
@@ -3707,6 +3731,13 @@ class Checker {
         if (structure.poisoned) {
             throw Poisoned{};
         }
+        if (structure.distinct) {
+            // H3.1c (D-C63): no fields, no initializer; the conversions are explicit.
+            s.fail("E0102",
+                   "distinct type '" + structure.name + "' has no fields; build it with '" +
+                       structure.name + ".from_repr(value)' and read it with '.repr()'",
+                   span);
+        }
         if (structure.module_name != module.name && !structure.public_symbol) {
             s.fail("E0111", "containing type is private to module " + structure.module_name, span);
         }
@@ -5002,6 +5033,121 @@ class Checker {
         e->type_args.reset();
         e->is_place = false;
     }
+    // H3.1c (D-C63): `D.from_repr(t)` -> D and `d.repr()` -> T, the only conversions of a
+    // `distinct D: T`. Both become the identity Expr::PointerMethod "distinct_repr" (args =
+    // {operand}): D lowers to T, so lowering passes the value through.
+    // The type a `D.from_repr(..)` / `d.repr()` call has (hint), else nullopt.
+    std::optional<Type> distinct_conversion_type(const Expr& e) {
+        static constexpr std::string_view from = ".from_repr", repr = ".repr";
+        if (e.kind == Expr::Call && !e.type_args && e.text.ends_with(from) && !local_root(e.text) &&
+            !functions.contains(e.text)) {
+            const Type d = resolve_type(
+                program, unit, Type{e.text.substr(0, e.text.size() - from.size())}, e.span);
+            return distinct_structure(program, d) ? std::optional<Type>{d} : std::nullopt;
+        }
+        std::optional<Type> receiver;
+        if (e.kind == Expr::Call && e.args.empty() && e.text.ends_with(repr) &&
+            local_root(e.text)) {
+            auto object = std::make_unique<Expr>();
+            object->kind = Expr::Name;
+            object->text = e.text.substr(0, e.text.size() - repr.size());
+            object->span = e.span;
+            receiver = hint(object);
+        } else if (e.kind == Expr::MethodCall && e.text == "repr" && e.args.size() == 1) {
+            receiver = hint(e.args[0]);
+        }
+        if (!receiver) {
+            return std::nullopt;
+        }
+        const auto* d =
+            distinct_structure(program, receiver->reference() ? *receiver->element : *receiver);
+        return d ? std::optional<Type>{d->fields[0].type} : std::nullopt;
+    }
+    bool distinct_conversion(E& e) {
+        static constexpr std::string_view from = ".from_repr";
+        if (e->kind == Expr::Call && !e->type_args && e->text.ends_with(from) &&
+            !local_root(e->text) && !functions.contains(e->text)) {
+            const Type d = resolve_type(
+                program, unit, Type{e->text.substr(0, e->text.size() - from.size())}, e->span);
+            const auto* target = distinct_structure(program, d);
+            if (!target) {
+                return false;
+            }
+            if (target->module_name != module.name && !target->public_symbol) {
+                s.fail("E0111", "distinct type '" + target->name + "' is private", e->span);
+            }
+            if (e->args.size() != 1) {
+                s.fail("E0102",
+                       e->text + " takes one " + display_type(target->fields[0].type) + " value",
+                       e->span);
+            }
+            expression(e->args[0], target->fields[0].type);
+            e->type = d;
+        } else if (e->kind == Expr::MethodCall && e->text == "repr" && e->args.size() == 1) {
+            const auto receiver = hint(e->args[0]);
+            if (!receiver) {
+                return false;
+            }
+            const auto* target =
+                distinct_structure(program, receiver->reference() ? *receiver->element : *receiver);
+            if (!target) {
+                return false;
+            }
+            expression(e->args[0]); // a Copy value (the declaration requires a Copy T)
+            dereference(e->args[0]);
+            e->type = target->fields[0].type;
+        } else {
+            return false;
+        }
+        e->kind = Expr::PointerMethod;
+        e->text = "distinct_repr";
+        e->is_place = false;
+        return true;
+    }
+    // H3.1c (D-C63): `a == b` / `a != b` on one distinct D compare the representations (both
+    // operands wrapped in "distinct_repr", the T compare lowers as usual); any other operator
+    // is refused: D inherits no arithmetic or ordering.
+    void distinct_compare(E& e, const Structure& d, const Type& type) {
+        expression(e->args[0], type);
+        expression(e->args[1], type);
+        const auto& op = e->text;
+        // Walk a distinct-of-distinct chain (`distinct Key: Id; distinct Id: u64`) down to the base
+        // representation: one "distinct_repr" per link, so the T compare lowers as usual.
+        std::vector<Type> chain;
+        std::set<std::string> seen{d.name};
+        chain.push_back(d.fields[0].type);
+        while (const auto* link = distinct_structure(program, chain.back())) {
+            if (!seen.insert(link->name).second) {
+                break; // a cycle is the recursive by-value E0102's to report
+            }
+            chain.push_back(link->fields[0].type);
+        }
+        const Type& repr = chain.back();
+        if (op != "==" && op != "!=") {
+            s.fail("E0102",
+                   "operator '" + op + "' is not defined on distinct type '" + d.name +
+                       "' (only == / != come from its representation; use .repr())",
+                   e->span);
+        }
+        if (!repr.numeric() && !repr.character() && !repr.pointer() && repr.name != "bool") {
+            s.fail("E0102",
+                   "'" + op + "' on distinct type '" + d.name + "' needs it on " +
+                       display_type(repr),
+                   e->span);
+        }
+        for (auto& arg : e->args) {
+            for (const Type& link : chain) {
+                auto wrapped = std::make_unique<Expr>();
+                wrapped->kind = Expr::PointerMethod;
+                wrapped->text = "distinct_repr";
+                wrapped->span = arg->span;
+                wrapped->type = link;
+                wrapped->args.push_back(std::move(arg));
+                arg = std::move(wrapped);
+            }
+        }
+        e->type = Type{"bool"};
+    }
     // H2.2c (D573, D574, D660): `Slice.from_raw_parts([anchor,] p, len)` /
     // `SliceMut.from_raw_parts_mut([anchor,] p, len)`, unsafe. Rewritten to Expr::PointerMethod
     // (text = the method name, args as written). The view borrows the anchor reference when
@@ -5702,6 +5848,9 @@ class Checker {
         }
         if (e->kind == Expr::Call && e->text == "char.from_u32" && !local_root(e->text)) {
             return Type::compose(Type::Optional, Type{"char"});
+        }
+        if (auto converted = distinct_conversion_type(*e)) {
+            return converted;
         }
         if (e->kind == Expr::Call) {
             // H2.3a: layout queries are usize, so `size_of<S>() == 24` types the literal.
@@ -6543,6 +6692,9 @@ class Checker {
                 e->kind = Expr::MethodCall;
                 e->args.insert(e->args.begin(), std::move(object));
             }
+            if (distinct_conversion(e)) {
+                break;
+            }
             bool instance = e->kind == Expr::MethodCall;
             // A local with this name shadows the module function, but is not callable.
             for (auto i = scopes.rbegin(); i != scopes.rend(); ++i) {
@@ -6875,6 +7027,10 @@ class Checker {
                 op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
             bool shift = op == "<<" || op == ">>";
             auto a = hint(e->args[0]), b = hint(e->args[1]);
+            if (const auto* d = distinct_structure(program, a ? *a : b.value_or(Type{}))) {
+                distinct_compare(e, *d, a ? *a : *b);
+                break;
+            }
             if (!compare && !logical && ((a && a->pointer()) || (b && b->pointer()))) {
                 pointer_operator(e->span);
             }
@@ -10488,6 +10644,31 @@ class Phases {
             }
         } while (changed);
         program.traits_final = true;
+        // H3.1c slice 1: a distinct carries a Copy representation (handles, ids, scalars);
+        // moves / drops through `from_repr` / `repr` land later (hardening-debt.md H3.1c).
+        for (size_t index : units_in_index_order()) {
+            auto& unit = program.units[index];
+            for (auto& structure : unit->module.structures) {
+                if (!structure.distinct) {
+                    continue;
+                }
+                each(*unit->source, structure, [&] {
+                    if (structure.destructor) {
+                        unit->source->fail("E0901",
+                                           "a destructor on distinct type '" + structure.name +
+                                               "' is not implemented",
+                                           structure.span);
+                    }
+                    if (!structure.type.traits->copyable) {
+                        unit->source->fail("E0901",
+                                           "distinct type '" + structure.name + "' over " +
+                                               display_type(structure.fields[0].type) +
+                                               ": a non-Copy representation is not implemented",
+                                           structure.fields[0].span);
+                    }
+                });
+            }
+        }
     }
     void bodies() {
         program.checking_phase = Program::phase_bodies;
@@ -10955,6 +11136,9 @@ std::string interface_text(const Module& module) {
             << " destructor=" << (structure.destructor != nullptr)
             << " c=" << structure.c_layout // H3.1b2: C layout is part of the ABI
             << " u=" << structure.c_union;
+        if (structure.distinct) {
+            out << " distinct"; // H3.1c: D is T's ABI, and no fields / initializer (D705)
+        }
         // H3.1b (D693, L30): built-in directives change layout, private fields included.
         const auto directives = [&](const std::vector<BuiltinAnnotation>& list) {
             for (const auto& a : list) {

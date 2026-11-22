@@ -124,6 +124,9 @@ std::optional<IrType> named_body(IrTypes& types, const Program& program, std::st
             if (found->second->c_union) {
                 return union_body(types, *found->second, field, union_members);
             }
+            if (found->second->distinct) {
+                return field(found->second->fields[0].type); // H3.1c: T's own shape
+            }
             std::vector<IrType> fields;
             fields.reserve(found->second->fields.size());
             for (const auto& member : found->second->fields) {
@@ -173,9 +176,19 @@ uint64_t field_offset(IrTypes& types, IrType shape, const std::vector<size_t>& i
     }
     return offset;
 }
-IrType ir_type(IrTypes& types, const Type& t) {
+IrType ir_type(IrTypes& types, const Program& program, const Type& t) {
     auto shape = ir_shape(types, t, [&](const Type& named) -> std::optional<IrType> {
-        return named.name == "void" ? types.void_type() : types.named("crux_user_" + named.name);
+        if (named.name == "void") {
+            return types.void_type();
+        }
+        if (program.structures) {
+            // H3.1c: `distinct D: T` is T in every position (never a one-field wrapper).
+            const auto found = program.structures->find(named.name.str());
+            if (found != program.structures->end() && found->second->distinct) {
+                return ir_type(types, program, found->second->fields[0].type);
+            }
+        }
+        return types.named("crux_user_" + named.name);
     });
     if (!shape) {
         throw std::logic_error("internal error: unsupported type reached LLVM lowering");
@@ -183,7 +196,7 @@ IrType ir_type(IrTypes& types, const Type& t) {
     return *shape;
 }
 IrType Backend::ir(const Type& t) {
-    return ir_type(types, t);
+    return ir_type(types, program, t);
 }
 std::string Backend::ty(const Type& t) {
     return ir(t).text();
