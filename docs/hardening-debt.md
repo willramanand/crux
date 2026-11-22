@@ -987,6 +987,6 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] interior | GE.1b: by-value field move out of a generic `self` (`move self.value`) is E9000 "partial move has no drop flag" in lowering; InteriorMut / Cell into_inner use read + forget instead | src/lowering (drop flags) | HX
 - [ ] interior | GE.1b: shared constant borrows lower to immutable globals; a `const` holding an InteriorMut would be written through `&` (no const can build one today: private fields, no const fn) -> refuse or emit mutable when const fn lands | src/lowering constants | H4.3
 - [ ] interior | GE.1b: IR scan covers by-value params only (refs already bare); no exploit test showing O2 miscompile on old code (feature, FAST MODE) | tests/test_compiler.py test_cell | HX
-- [ ] docs | sr-a review nit: §5 D-C218 bullet + next bullet both say saturating = library op -> drop duplicate | docs/Crux_Language_Spec.md:174-175 | SR-b first commit
-- [ ] docs | sr-a review nit: L-simplicity row says 'SR-a: steps 1, 2, 3, 4, 5, 8' -> '1, 3, 4, 5, 8' (step 2 = user calls) | ROADMAP.md:894 | SR-b first commit
-- [ ] docs | sr-a review nit: D-C221 note says spec `if let` grammar amended with L8 / L1 but spec grammar line has no forward note -> add one | docs/architecture/core-ergonomics.md:232-233, spec grammar | SR-b first commit
+- [x] docs | sr-a review nit: §5 D-C218 bullet + next bullet both say saturating = library op -> drop duplicate | docs/Crux_Language_Spec.md:174-175 | SR-b first commit
+- [x] docs | sr-a review nit: L-simplicity row says 'SR-a: steps 1, 2, 3, 4, 5, 8' -> '1, 3, 4, 5, 8' (step 2 = user calls) | ROADMAP.md:894 | SR-b first commit
+- [x] docs | sr-a review nit: D-C221 note says spec `if let` grammar amended with L8 / L1 but spec grammar line has no forward note -> add one | docs/architecture/core-ergonomics.md:232-233, spec grammar | SR-b first commit
