@@ -436,6 +436,12 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   units (F / it = 1611x); a body at the corpus's 1.97 u/B keeps 2x headroom up to ~2 MB. `--borrow-work-scale`
   still multiplies the capped value. Test `test_borrow_work_ceiling` (1 MB body: budget 8000000, units < 1.01
   x it, < 10 s). Alt: C = F (k dead), or C = 16M.
+- D450 (sp8, builder call; security): borrow hooks (DENSE, CROSSCHECK, FAULT, LOG, CLOSE_CHECK, LIVENESS_WORK)
+  stay env-gated in Release: env is trusted (R4a / H1 trust model), no source / manifest / LSP path reaches
+  them, Release ctest runs the fault tests. Alt: compile out under NDEBUG, skip those tests in Release.
+- D451 (sp8, builder call; perf gate, lead / user review): A/B vs base borrow ms Debug 1.63x (10k) / 1.49x (100k),
+  peak commit 1.09x / 0.97x, gate 1.05x missed; R4a+ phase end proceeds with the miss recorded and a perf carry
+  (Release A/B vs a Release base first, then D177 fallback or setup cost). Alt: hold R4a+ open (blocks R4c c2).
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -1660,3 +1666,23 @@ Build, fast ctest, full Win Debug on tip. borrow-diff `--oracle` fast + slow (CM
   n log n gate (877 / 1829 / 4301 / 9983 at 30 / 60 / 120 / 240).
 - Slow borrow-scaling: ratio <= 6 on every shape (D445), green (Debug, CRUX_SLOW_TESTS=1, ~10 s).
 - A/B vs base (2291c06) gen 10k / 100k borrow ms + RSS: NOT run, host 77% CPU (shared) -> sp8 quiet window.
+
+### sp8 (branch `r4ap-sp8`; phase end + sp7g review carry)
+
+- Carry: D449 budget ceiling 8e6 (DoS should; `test_borrow_work_ceiling`), per-case CPU caps back in
+  `test_borrow_work_budget` (DENSE nested loops 20 s), `scaling_units` fails without `reference_loans`,
+  `borrow_calibrate.py` constants from the compiler + `--large` + errored rows exit 1, forced-fault E9000 names
+  the fault. G8 blockers: `permit_fold` unused `this` capture; `crux::Expr` small fields beside `symbol` (Padding).
+- Security review: `docs/audits/2026-11-21-r4ap-security.md` (8 rows; #1 fixed by D449; D450 hooks env-only).
+- A/B vs base (sp1 tip, Debug build; `crux build --offline --timings` cold, `reference_loans` phase seconds +
+  peak process commit of the job, paired interleaved, Windows CPU 0-25% before / during):
+
+| project | A/A borrow s | A/B borrow s (base -> tip) | ratio | A/B peak commit MiB | ratio |
+|---|---|---|---|---|---|
+| gen 10k (5 pairs) | 0.495 -> 0.490 (0.99) | 0.313 -> 0.509 | **1.63** | 265.1 -> 288.5 | **1.09** |
+| gen 100k (3 pairs) | 5.05 -> 5.18 (1.02) | 3.92 -> 5.83 | **1.49** | 1360.9 -> 1321.1 | 0.97 |
+
+- Gate <= 1.05x MISSED (Debug; the base exists only as Debug, so no Release pair). Whole `crux check` CPU at
+  10k: 0.97 -> 1.22 s (1.26x, includes lane B frontend growth since base). D451: R4a+ closes with the miss
+  recorded; small-body constant factor -> R4a+ perf carry (Risks: D177 fallback = loop-free bodies dense, or
+  cheaper per-body setup), measured Release vs a Release base build first. Alt: hold R4a+ open until <= 1.05x.
