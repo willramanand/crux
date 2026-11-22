@@ -7086,6 +7086,31 @@ fn main():i32{
         caps = json.loads(self.invoke("capabilities", "--format", "json").stdout)
         self.assertEqual(caps["unsafe_checks"]["default"], {"O0": "on", "O2": "off"})
 
+    def test_unsafe_boundary_review(self):
+        # H2.6 security review (raw-memory.md `### H2.6`): raw ops reached through every body kind
+        # and call shape still need `unsafe { }`; an `unsafe fn` body is not an unsafe context.
+        iface = ("interface I { unsafe fn poke(self: &Self); } struct S {} "
+                 "impl I for S { unsafe fn poke(self: &Self) {} } ")
+        for body in (
+            "unsafe fn f(p: u32*): u32 { return *p; }",
+            "fn f(p: u32*) { defer p.write(1); }",
+            "fn f<T>(p: T*): T { return p.read(); }",
+            "struct H { p: u32*; } fn H.get(self: &H): u32 { return *self.p; }",
+            "struct H { p: u32*; } drop fn H(self: &mut H) { self.p.write(0); }",
+            "fn f(p: u32*): u32 { if (*p == 1) { return 1; } return 0; }",
+            "fn f(p: u32*): u32 { unsafe { let a = 1; } return *p; }",
+            "unsafe fn g<T>(p: T*): T { unsafe { return p.read(); } } fn h<T>(p: T*): T { return g(p); }",
+            "struct H { n: u32; } unsafe fn H.make(): H { return H { n: 1 }; } fn f() { let h = H.make(); }",
+            "enum Er { a, } unsafe fn g(): u32 fails Er { return ok(1); } "
+            "fn f(): u32 fails Er { let v = try g(); return ok(v); }",
+            iface + "fn f<T: I>(t: &T) { t.poke(); }",
+            iface + "fn f() { let s = S{}; s.poke(); }",
+            "fn f() { var u = memory::Uninit<u32>.new(); let v = u.as_ptr().read(); }",
+            "fn f(p: u32*) { let s = SliceMut.from_raw_parts_mut(p, 1); }",
+        ):
+            with self.subTest(body=body):
+                self.reject("module main; import std::memory; " + body + " fn main(){}", "E0830")
+
     def test_unsafe_checks_overflow(self):
         # H2.4b (raw-memory.md Unsafe checks, D685-D686): P0008 address overflow on add / sub /
         # offset (A2), overlap on copy_nonoverlapping (A13), slice length + null data on
