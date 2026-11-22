@@ -627,6 +627,17 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
 - [ ] Operator interfaces (§11 table + amendment §5 rule 10: `BitAnd` `BitOr` `BitXor` `Shl` `Shr` `BitNot`), with
       generics; tests per operator incl. trap behaviour
 - [ ] `unsafe` boundary + raw pointers -> H2 (amendment §3), right after R4
+- [ ] Rhift need R4-1: receiver-less interface functions, called through a type param (`B.create_buffer(..)`) (rhift-design.md §7) **G1 gate** — spec amendment slice (R4c / R4d): short spec design note -> user review before build
+- [ ] Rhift need R4-2: bounds on associated types (`type Device: RawDevice;`) (rhift-design.md §7)
+- [ ] Rhift need R4-3: phantom / unused type parameters (zero size, variance-free; `Pipeline<Bind, Push, Vert>`) (rhift-design.md §7) **G1 gate**
+- [ ] Rhift need R4-4: destructure-consume of a linear value in its defining module (`let CommandList { raw, .. } = move cl;`) (rhift-design.md §7) **G1 gate**
+- [ ] Rhift need R4-5: containers of `ref` values in an arena (`ArenaList<ref T>`: borrowing closures stored until `execute`) (rhift-design.md §7) G2 gate (frame graph)
+- [ ] Rhift need R4-10: `Plain` / `Copy` as generic bounds (`fn Mapping.write<T: Plain>`) (rhift-design.md §7)
+- [ ] Rhift need R4-11: associated constants in interfaces (`const LAYOUT: LayoutDesc;`) (rhift-design.md §7)
+- [ ] Rhift need R4-12: compile-time field iteration (`fields_of<T>()` in `const fn`; proposal only, Rhift default needs none) (rhift-design.md §7)
+- [ ] Rhift need R4-13: `ref enum` (payloads borrow or hold a `ref struct`; linear if any payload is linear) (rhift-design.md §7) **G1 gate** — spec amendment slice (R4c / R4d): short spec design note -> user review before build
+- [ ] Rhift need R4-14: multi-source returned borrows `from a, b` (`core.map(&mut buf)`, U9) (rhift-design.md §7) **G1 gate** — spec amendment slice (R4c / R4d): short spec design note -> user review before build
+- Rhift G1 gate needs (P, already planned): R4-7 (rhift-design.md §7)
 
 ## H2 Raw memory + unsafe (right after R4) — design: `docs/architecture/raw-memory.md`, spec: amendment §0 + §3
 
@@ -645,6 +656,9 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
 - [ ] H2.5 [S] R2 retype primitive moved onto general unsafe; formatter + grammars; manual chapter "Unsafe and raw
       memory" (doc-tested). Check: manual-doctest + R2 utf8 tests green
 - [ ] H2.6 [O] Phase end: security review (unsafe boundary) + reviewer high + gates
+- [ ] Rhift need H2-4: slice from raw parts (`unsafe Slice.from_raw(ptr, len)` / `SliceMut`, alignment + bounds obligations) (rhift-design.md §7) **G1 gate**
+- [ ] Rhift need H2-5: provenance of foreign pointers returned by `extern C` (mapped memory, proc addresses) (rhift-design.md §7) **G1 gate**
+- Rhift G1 gate needs (P, already planned): H2-1, H2-2, H2-3 (rhift-design.md §7)
 
 ## H3 Layout control (after H2) — design: `docs/architecture/layout-control.md`, spec: amendment §0 annotations + §6
 
@@ -661,6 +675,8 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
 - [ ] H3.5 [S] Interface hash includes layout directives; formatter + grammars + LSP; manual chapter "Layout".
       Check: interface-change cache test; manual-doctest
 - [ ] H3.6 [O] Phase end: reviewer high (ABI) + gates
+- [ ] Rhift need H3-2: GPU layout of `Simd` / `f16` / `bf16` fields (`@layout::gpu` rejects CPU / GPU layout mismatch) (rhift-design.md §7) **G1 gate**
+- Rhift G1 gate needs (P, already planned): H3-1, H3-4 (rhift-design.md §7)
 
 ## H4 Atomics + memory model + statics (after H3; before P2, R5, R8, G) — design: `docs/architecture/memory-model.md` (spec §12 gate), spec: amendment §7
 
@@ -689,6 +705,7 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       parsing. Check: 2-package graph tests; lock diff; cache invalidation
 - [ ] H5.4 [O] Conditions on block statements. Check: inactive block's missing SDK import never opened; E0122 tests
 - [ ] H5.5 [O] Phase end: security review (manifest parsing) + formatter / grammars / LSP + gates
+- [ ] Rhift need H5-2: gated enum variants (conditions on closed-enum variants, gated arms, exhaustiveness per configuration; U9) (rhift-design.md §7)
 
 ## H6 Codegen control (after H5, before R6 C interop) — design: `docs/architecture/codegen-control.md`, spec: amendment §2
 
@@ -753,6 +770,9 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [ ] L7 interface default method bodies
 - [ ] L8 `match` guards + or-patterns + range patterns + slice patterns
 - [ ] Sign-off "L": IR checks show zero-cost lowering per feature; manual chapter examples run
+- [ ] Rhift need L-3: test skip with reason (`std::test::skip(reason)`, reported as skipped, skip != pass) (rhift-design.md §7)
+- [ ] Rhift need L-6: native flag sets (`Flags<E>` over a fieldless enum with `BitOr`) (rhift-design.md §7)
+- [ ] Rhift need L-7: `const fn` v1 (struct literals, calls, `offset_of` / `size_of`) + `reflect` descriptors v1 (rhift-design.md §7)
 
 ## R5 Allocation + collections + owned text
 
@@ -772,6 +792,8 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [ ] V0 `params` variadics (`docs/architecture/variadics.md` V0, D615-D621, D624): last param `params x: Slice<T>`,
       call site builds stack array, explicit slice pass-through, LSP signature help. Check: variadics.md
       verification (0 / 1 / N, `own T` order, no allocator calls in IR); C variadic calls = V1 with C interop M3
+- [ ] `Store<T>` / `Handle<T>` (spec §6 Handles; Rhift R5-2): checked handle store, generation-exhaustion tests (rhift-design.md §7)
+- Rhift G1 gate needs (P, already planned): R5-1, R5-3, R5-4 (rhift-design.md §7)
 
 ## R6 OS layer (C interop M3a-c first) — split R6a (minimum for fmt + compiler) / R6b (rest), see Order
 
@@ -854,6 +876,9 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [ ] C header import tool (SDL3, Vulkan, OpenGL, platform APIs), C callbacks; imports keep calling conventions (H6),
       packed / aligned / bitfield records (H3), `_Atomic` as `Atomic<T>` (H4); generated headers + ABI manifest
       emit layout attrs + `_Static_assert(offsetof ...)` (amendment §6 rule 7)
+- [ ] Rhift need R6a-3: `os::WaitHandle` (owned Win32 HANDLE / fd, `wait(timeout)`) for waitable swapchains + host loops (rhift-design.md §7) **G1 gate**
+- [ ] Rhift need R6a-5: panic reachability gate for `export C` entries (`--deny-panic-from`, allowlist with reasons) (rhift-design.md §7)
+- Rhift G1 gate needs (P, already planned): R6a-1, R6a-2 (rhift-design.md §7)
 
 ## H8 Freestanding + bare metal (after R6, before H9 / G) — design: `docs/architecture/freestanding.md`, spec: amendment §1
 
@@ -889,6 +914,10 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [ ] H9.5 [O] Blocks ABI (stack / global / heap from `own Fn`). Check (macOS): `dispatch_sync` + NSArray
       enumerate with captured state
 - [ ] H9.6 [O] Phase end: security review (dylib search, binding inputs) + reviewer high + gates
+- [ ] Rhift need H9-2: SAL annotations + vk.xml `len` / `optional` -> pointer contracts in the binding tool (rhift-design.md §7) **G1 gate**
+- [ ] Rhift need H9-3: library + symbols bundle (`Library.load_table<T>()` owning library + fn table) (rhift-design.md §7) **G1 gate**
+- [ ] Rhift need H9-4: per-interface Share / Transfer in COM mode output (`unsafe impl` with SDK citation) (rhift-design.md §7)
+- Rhift G1 gate needs (P, already planned): H9-1 (rhift-design.md §7)
 
 ## HX Hardening passes (user 2026-11-20: one before each milestone prototype)
 - HX1: after R6a (+ lane B / C work merged so far), before S1 `crux fmt`. HX2: after H9 Win/Linux part, before G1 Rhift (light, see Order). HX3: after G2.
@@ -927,13 +956,13 @@ Readiness check at every milestone end -> tell user when met:
 Takeover (user 2026-11-19): Crux owns the Rhift repo (`C:/repos/rhift`). Rewrite in Crux there; C3 tree = reference
 only (goals, roadmap, design, test scenarios, sample output, perf baseline), never linked. G step 0: back up C3 state
 (push its unpushed commits / tag `c3-final`), move C3 tree to `reference/c3/`, new Crux project layout + design doc.
-- [ ] G0 Rhift design doc (in rhift repo; lane C now, user 2026-11-21; output also = "language needs" list per
+- [x] G0 Rhift design doc (in rhift repo; lane C now, user 2026-11-21; output also = "language needs" list per
       H phase, linked from each H2-H9 design doc step 0): native Crux API on paper first (device, queues, swapchain, resources,
       descriptors, frame graph, shaders); what C3 Rhift taught (its docs/architecture, ROADMAP); no C3 API copy.
       General-purpose (user 2026-11-20): useful for any project (games, tools, viewers, compute, editors), no
       Vortex-specific types or assumptions. Inputs: Vortex RHI call inventory (`ProjectVortex/src/Simulation/VortexRHI`
       + Renderer use sites) as one real client among others (Ptah, sample apps); doc shows each Vortex need met by a
-      general API and how V6 maps onto it
+      general API and how V6 maps onto it; accepted 2026-11-21, decisions U1-U10 in rhift-design.md §11, branch g0-crux-layout
 - [ ] G1 Crux calls Vulkan + D3D12 directly (header import + H9 COM): window + triangle, Windows + Linux
 - [ ] G2 Rhift core in Crux (device, swapchain, resources, frame graph) with generated D3D12/DXGI/Vulkan bindings
 - [ ] G3 Parity with C3 Rhift samples: frame-image compare + behavior tests ported from C3 scenarios; frame / CPU time
@@ -978,6 +1007,7 @@ build flag; perf vs C++ on Vortex's own scenarios.
       ownership, not data-race safety, spec §667); differential vs `Shared<T>` single-thread tests + litmus-style
       clone / drop races under TSan
 - [ ] Globals (spec §4; `static` itself = H4): `Once<T>`, `MainThread<T>`, `thread_local static`
+- [ ] Rhift need R8-5: scoped job returns a linear value (linear join handle, `join` moves the result out) (rhift-design.md §7)
 
 ## R9 Concurrency II: async + networking (own design gate)
 
@@ -986,6 +1016,8 @@ build flag; perf vs C++ on Vortex's own scenarios.
       engines' loops (curl multi, c-ares, nghttp2); cancellation; blocking + async API shapes
 - [ ] Then networking: sockets, DNS (c-ares), TLS (AWS-LC, OS cert store glue = own design step), HTTP client
       (libcurl) + server (llhttp/nghttp2), per std-standards wrapper rules
+- [ ] Rhift need R9-2: awaitable leaf futures without executor dependency (leaf-operation interface + waker + native-handle reactor hook) (rhift-design.md §7)
+- [ ] Rhift need R9-3: safe cancel on drop of a pending leaf operation (synchronous destructor, no async drop) (rhift-design.md §7)
 
 ## Open design questions (do not invent; ask user / amend spec)
 
