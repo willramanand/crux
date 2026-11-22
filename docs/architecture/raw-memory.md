@@ -95,7 +95,7 @@ Each lowered before the op, `P0008 unsafe precondition violated: <check>` + loca
 | Check | Ops | Lowering |
 |---|---|---|
 | alignment | `*p`, `read`, `write`, `read_volatile`, `write_volatile`, `drop_in_place`, `copy*`, `set_bytes`, `from_raw_parts` (D587) | `ptrtoaddr & (align-1) != 0` |
-| address overflow | `add`, `sub`, `offset` | `umul.with.overflow(n, size)` + `uadd/usub.with.overflow(addr, bytes)`; also bytes > isize::MAX |
+| address overflow | `add`, `sub`, `offset`; `copy*` / `set_bytes` count (D688) | `umul.with.overflow(n, size)` + `uadd/usub.with.overflow(addr, bytes)`; also bytes > isize::MAX (count alone for copy / fill) |
 | overlap | `copy_nonoverlapping` | `|dst - src| < count*size` |
 | zero address | `with_exposed_provenance`, `without_provenance` into `T*`, `transmute<T*>`, `from_raw_parts` data (D685) (direct pointer target only, D587) | `addr == 0`; `T*?` result exempt. Every safe pointer-making op is non-null by construction or returns `T*?` (D588) |
 | slice length | `from_raw_parts[_mut]` | `len * size_of<T> > isize::MAX` (D587) |
@@ -440,6 +440,10 @@ defined neighbour.
      Contract: `bytes` is well-formed UTF-8 (`// SAFETY:` comment by convention, manual ch. 14).
      The result drops the slice's loan, so outside shipped std it is a transient view (D557):
      E0902 on bind / return, allowed only as a call argument, `try` or `.byte_len()`.
+688. D688 (H2.6 security review) `memory::copy` / `copy_nonoverlapping` / `set_bytes` with
+     `count * size_of<T>() > isize::MAX` -> P0008 `address overflow` (no region of that size fits
+     one allocation; Rust's `copy_nonoverlapping` check alike). Checked after alignment, before
+     overlap: the wrapped byte count used to defeat the overlap test and copy a small prefix.
 
 ## Implementation notes
 ### H2.1a (branch `h2-1a-ptr`, D588-D592)

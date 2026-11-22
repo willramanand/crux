@@ -120,6 +120,8 @@ class Backend {
                         const std::string& op, Span span);
     void disjoint(const Value& source, const Value& dest, const Value& bytes, Span span);
     void slice_length(const Value& length, IrType element, Span span);
+    // H2.6 (D688): `memory::copy*` / `set_bytes` byte count beyond isize::MAX (address overflow).
+    void count_checked(const Value& count, IrType element, Span span);
     // Set while lowering a `&raw` operand: no access, so `*p` there is not alignment-checked.
     // Every value sub-expression (expression() / into()) clears it for its own extent.
     bool raw_place = false;

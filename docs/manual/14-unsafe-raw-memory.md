@@ -541,7 +541,7 @@ Checked contracts (`P0008: unsafe precondition violated: <check>`):
 |---|---|---|
 | `alignment` | `*p`, `read` / `write`, volatile forms, `drop_in_place`, `memory::copy*`, `memory::set_bytes`, `from_raw_parts` | the address is not a multiple of the pointee's `align_of` |
 | `zero address` | `memory::with_exposed_provenance` / `without_provenance` / `transmute` into a `T*`, `from_raw_parts` | the pointer would be address 0 (a `T*` is never null) |
-| `address overflow` | `add` / `sub` / `offset` | the result passes either end of the address space, or moves by more than `isize::MAX` bytes |
+| `address overflow` | `add` / `sub` / `offset`, `memory::copy*` / `memory::set_bytes` count | the result passes either end of the address space, or moves (or copies / fills) more than `isize::MAX` bytes |
 | `overlap` | `memory::copy_nonoverlapping` | the source and destination regions overlap |
 | `slice length` | `Slice.from_raw_parts` / `SliceMut.from_raw_parts_mut` | `len * size_of<T>()` exceeds `isize::MAX` bytes |
 

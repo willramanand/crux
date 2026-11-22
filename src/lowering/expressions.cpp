@@ -876,6 +876,7 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         if (!fill) {
             aligned(second, pointee, e.span);
         }
+        count_checked(count, element, e.span); // H2.6 (D688): before the overlap test
         if (op == "copy_nonoverlapping") {
             disjoint(base, second, bytes, e.span); // H2.4b (A13)
         }

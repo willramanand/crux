@@ -7126,6 +7126,12 @@ fn main():i32{
              "slice length"),  # A24
             ("let s=SliceMut.from_raw_parts_mut(base,9223372036854775807);", "slice length"),
             (null + "let s=Slice.from_raw_parts(n,1);", "zero address"),
+            # H2.6 (D688): a count whose byte size passes isize::MAX; `count * 4` wraps to 4,
+            # which old code copied / filled (and the overlap test passed). Old: exit 7.
+            ("memory::copy_nonoverlapping(base.add(1).cast_const(),base,4611686018427387905);",
+             "address overflow"),
+            ("memory::copy(base.add(1).cast_const(),base,4611686018427387905);", "address overflow"),
+            ("memory::set_bytes(base,0,4611686018427387905);", "address overflow"),
         ]
         for body, check in checked:
             for flags in ((), ("--release", "--unsafe-checks=on")):

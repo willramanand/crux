@@ -169,6 +169,18 @@ void Backend::slice_length(const Value& length, IrType element, Span span) {
     const auto limit = std::numeric_limits<int64_t>::max() / static_cast<int64_t>(size);
     guard(fn.icmp(Pred::Ugt, length, fn.integer(i64, std::to_string(limit))), "P0008.slice", span);
 }
+// H2.6 (D688): `count` elements of a copy / fill span at most isize::MAX bytes; a larger count
+// would wrap `count * size` to a small byte count (and defeat the overlap check).
+void Backend::count_checked(const Value& count, IrType element, Span span) {
+    const auto size = types.alloc_size(element);
+    if (!options.unsafe_checks || size == 0) {
+        return;
+    }
+    const auto i64 = types.i64();
+    const auto limit = std::numeric_limits<int64_t>::max() / static_cast<int64_t>(size);
+    guard(fn.icmp(Pred::Ugt, count, fn.integer(i64, std::to_string(limit))), "P0008.overflow",
+          span);
+}
 void Backend::copy(const Addr& dest, const Addr& from) {
     fn.memcpy(dest, from);
 }
