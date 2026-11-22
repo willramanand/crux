@@ -173,6 +173,13 @@ E0111, private methods via D569).
   parse ERROR in Zed. Alt: keep both until A4 migrates fixtures.
 - D-C105 (C2 default): a conformance list stays on its head line (no width wrap: `struct S impl A, B, .. {`),
   like a generic parameter list; both formatters agree. Alt: wrap long lists one per line.
+- D-C106 (C3 default): the E0412 quick fix inserts `fn T.m(..) {\n}` (empty body, the requirement's signature,
+  bare `Self` -> T, `Self.Name` kept) right after the struct / enum holding the list. Alt: after T's last method,
+  or a `todo` body.
+- D-C107 (C3 default): go-to-def / references on a requirement (name or bound call) = requirement + every method
+  meeting it; outline lists statements as `T impl I` (kind Interface) and assoc defs as `T.Name` (TypeParameter).
+- D-C108 (C3 default): no semantic token for interface names (list items, bounds alike): the legend has no
+  `interface` type and the grammars already colour them (C1). Alt: add `interface` to the legend.
 - D711 (A2 default): E0411 gone -> temporary gates: statement / `fn T.I<A>.m` / `unsafe Share` = E0901 (A3 / A6 /
   atomics); `fn m::T.f` = pre-IS1 E0003 "define functions inside their module" (D707; fixes A1's E0411 there).
 - D712 (A2 default): legacy `struct T: I` -> E0003 "write `struct T impl I`" (syntax error, `:` = c enum repr only).
@@ -341,3 +348,24 @@ E0111, private methods via D569).
   CRUX_INTERNAL_RECHECK_INSTANCES=1 is1 pass. Accepts fail on the A5-era binary by construction (gate refused all).
 - Not done (time box, debt rows): qualified call syntax, bound dispatch via conformance_methods, operator dispatch
   (no operator overloading in the compiler yet), statement-target qualifiers, lsp-incremental qualified recheck.
+### C3 (branch `is1-c3-lsp`)
+- First commit: c-debt-batch3 nits. Rename's collision check builds one `text_scan` per file per request
+  (was a byte-0 rescan per comment probe: 3000 qualified sites, 105 KB -> 27-39 s, now 0.04-0.6 s, scratch
+  bench Debug); its scanner copy is gone (text_scan skips char literals now, so `'"'` opens nothing, also for
+  folding / selection); dtor owner-note list skips `>=` / `>>=` tokens.
+- features_navigation.cpp: `conformance_site` (no SymbolReference exists for these): list item / statement
+  interface -> interface (hover = requirements + `T conforms to I (declaration list|statement)`), `type
+  T[.I<A>].Name` name -> interface `type Name;` (`associated_interface` = qualifier, else the one conformance of
+  T whose interface declares Name), requirement name -> itself + `requirement_methods` (legacy / statement via
+  Function::implementation, lists via Program::conformance_methods; deduped). `fn T.m` hover: `Satisfies
+  I.m.`; projection "Per impl" adds list-form definitions (statement ones are impl types already).
+  `Server::requirement_sites` feeds references (features_workspace.cpp) too (D-C107).
+- Completion (features_completion.cpp): `conformance_slot` = text before the cursor (`impl |`, `impl unsafe |`,
+  `impl A, |` on the head line, `fn S.|`), answered from the current analysis, no probe: local interfaces,
+  whole-module imports' pub interfaces as `alias::I`, `unsafe`; `fn S.` = unmet requirements (group 0) then
+  S's methods.
+- Quick fix E0412 (features_actions.cpp, D-C106) parses the A2 message (`T impl I is missing method 'm';
+  define `fn T.m``); outline (features_symbols.cpp) statements + assoc defs.
+- No checker / parser change. Legacy impl paths untouched (A5). Tests (test_lsp): requirement def / refs /
+  hover twin with list + `fn u32.m` + `fn q::Sq.m`, conformance items hover / def / projection / outline /
+  root recheck, completion slots, quick fix; all fail on the pre-C3 binary.

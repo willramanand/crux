@@ -690,7 +690,7 @@ Lane A (compiler):
 Lane C (tooling):
 - [x] C1 grammars (tree-sitter, Zed, VS Code) (done is1-c12-tools)
 - [x] C2 formatters (formatter.cpp, fmt-cx) (done is1-c12-tools)
-- [ ] C3 LSP (go-to-impl, hover, completion on new forms)
+- [x] C3 LSP (go-to-impl, hover, completion on new forms) (done is1-c3-lsp)
 - [ ] C4 drop impl_declaration + manual ch04 Interfaces + IMPLEMENTATION.md
 
 ## H2 Raw memory + unsafe (right after R4) — design: `docs/architecture/raw-memory.md`, spec: amendment §0 + §3

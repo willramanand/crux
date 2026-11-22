@@ -5586,6 +5586,13 @@ class LspTests(unittest.TestCase):
         outline=client.result('textDocument/documentSymbol',{'textDocument':{'uri':uri(main)}})
         names={(s['name'],s['kind']) for s in outline[0]['children']}
         self.assertTrue({('u32 impl Show',11),('Holder.Item',26),('u32.Item',26)}<=names,names)
+        # Root recheck: dropping the statement + its defs drops them from the projection.
+        fewer=text.replace('u32 impl Show;\n','').replace('type u32.Show.Item = u8;\n','')
+        fewer=fewer.replace('fn u32.get(self: &u32): u8 { return 1; }\n','')
+        self.assertEqual(self.recheck(client,main,fewer,2),[])
+        projection=(self.hover_at(client,main,fewer,'Item {',inside=0) or {}).get('contents',{}).get('value','')
+        self.assertIn(': `i32`',projection)
+        self.assertNotIn('u32',projection)
         self.assertEqual(client.stop(),0)
 
     def test_is1_completion_conformance_lists_and_methods(self):
