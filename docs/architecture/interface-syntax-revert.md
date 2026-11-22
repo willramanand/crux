@@ -1,4 +1,4 @@
-# IS1 Interface syntax revert: `struct T: I` + module-scope `fn T.m`
+# IS1 Interface syntax revert: `struct T impl I` + module-scope `fn T.m`
 
 ## Problem
 - Spec §11 + compiler use `impl I for T { .. }`: D390 / D391 / D568 = agent calls, never approved. User 2026-11-22
@@ -8,16 +8,17 @@
 ## Approach (syntax = user 2026-11-22; D-tagged = planner default)
 ```
 interface Drawable { fn draw(self: &Self, canvas: &mut Canvas); }
-struct Sprite: Drawable, Debug { texture: Handle<Texture>; position: Vec2; }
+struct Sprite impl Drawable, Debug { texture: Handle<Texture>; position: Vec2; }
 fn Sprite.draw(self: &Sprite, canvas: &mut Canvas) { ... }
-enum Shape: Drawable { circle, square }
-struct Holder<T: Score>: Score { item: T; }          // every instance; T bound-checked per instance (D478)
+enum Shape impl Drawable { circle, square }
+c enum Color: u32 impl Hash { red, green }       // `:` = representation only
+struct Holder<T: Score> impl Score { item: T; }      // every instance; T bound-checked per instance (D478)
 fn Holder.score(self: &Self): i32 { return self.item.score(); }
 type Bytes.Item = u8;                                // assoc type, module scope
-struct Vec3: Mul<f32>, Mul<Vec3> { x: f32; y: f32; z: f32; }
+struct Vec3 impl Mul<f32>, Mul<Vec3> { x: f32; y: f32; z: f32; }
 type Vec3.Mul<f32>.Output = Vec3;                    // qualified: two conformances declare Output
 fn Vec3.Mul<f32>.mul(self: Vec3, rhs: f32): Vec3 { .. }  // D701
-struct Foo: unsafe Share { p: u8*; }
+struct Foo impl unsafe Share { p: u8*; }
 u32 impl Hash;                                       // statement (user 2026-11-22): D700 placement
 fn u32.hash(self: &u32): u64 { .. }
 ```
@@ -31,7 +32,7 @@ fn u32.hash(self: &u32): u64 { .. }
 - Assoc types: `type T.Name = X;` in the conformance's module. Short form only if exactly one conformance of T declares
   `Name`, else E0416 "qualify: type T.I<A>.Name". `Self.Name` in any `fn T.m` uses the same lookup.
 - `unsafe` before an interface: only `Share` / `Transfer`; both are E0901 "lands with atomics" until they exist; on any
-  other interface -> E0102 (D703). `c enum S: u32, Hash {}`: the first item is the representation (§14) (D704).
+  other interface -> E0102 (D703). `c enum S: u32 impl Hash {}`: `:` = representation only, `impl` = conformances (D704 superseded by D709).
 - `pub` on a statement -> E0003. Exposure = I pub && T pub -> E0417 if a satisfying method is not `pub`.
 - Conditional conformance: none today (the impl grammar has no `<T>`; D479 = all instances). Later spelling, not
   built: statement `Holder<T: X> impl I;` in Holder's module (D705).
@@ -85,7 +86,7 @@ Lane A (compiler):
   args (:8626), prefix `crux-deep-4` (:8783), forget_root_checking (:8526) prune. Retire E0411: manual ch13 section +
   index row + regen .inc; syntax case `legacy_conformance_list_rejected` -> pass + re-pin. Check: full tests (soundness):
   each E0412-E0418 reject, bound met via list (E0414 gone), `Holder<T: Score>: Score` native O0+O2, one method / two
-  interfaces, LSP root recheck after removing `: Shape` -> E0414 (debt :555); G1,G2.
+  interfaces, LSP root recheck after removing `impl Shape` -> E0414 (debt :555); G1,G2.
 - A3 [O] Statements: primitives + foreign struct / enum per D700 placement, `fn u32.m` / `fn q::Sq.m`, interface_methods fill
   (logic from :7811), D569 import rule, link names (instances.cpp:363-404), prune root entries in interface_methods,
   D700 placement rule (module defines T, I or a type in I's args). Check: ports of multi-module tests 4811-4870 /
@@ -95,7 +96,7 @@ Lane A (compiler):
   manual ch13 E0412-E0418 code blocks + ch04 :332-345 (manual blocks are executed tests). Check: G1,G2 +
   test_manual_selftest + test_supplied_seed_cases.
 - A5 [S] Remove `impl` (needs A4, C2, C3): parser :1911-2010 -> E0701 "legacy implementation-block syntax; declare
-  `struct T: I` and define `fn T.m` at module scope" + skip the balanced block. Delete Implementation, implementations,
+  `struct T impl I` and define `fn T.m` at module scope" + skip the balanced block. Delete Implementation, implementations,
   check_implementations + implementation_* (:7749-8121), D566 block (:7166), interface_text impl lines, parser Self
   subst, formatter.cpp:83. Keep `impl` reserved (parser.cpp:22, project.cpp:909). Manual E0701 section + row + regen;
   syntax case `legacy_impl_block_rejected` + re-pin. Check: G1,G2; `grep implementations src` = 0.
@@ -112,7 +113,7 @@ Lane C (tooling):
   layout.cx heads / statement / dotted type / receiver; tests/formatter/interfaces.*, test_fmt_cx.py, test_formatter.py
   fixtures. Check: those tests + idempotence on every new form.
 - C3 [O] (after A3) LSP: go-to-impl (features_navigation.cpp:1105-1145) and "Per impl" hover (:739-754) read
-  conformance_methods + assoc defs; hover / def on list items, statements, `type T.Name`; completion after `struct S: `
+  conformance_methods + assoc defs; hover / def on list items, statements, `type T.Name`; completion after `struct S impl `
   (interfaces) and `fn S.` (unmet requirements first); test_lsp fixtures (4803-5196). Check: test_lsp targeted.
 - C4 [S] (after A5, A6) Drop impl_declaration (tree-sitter, Zed outline, VS Code, fmt-cx) + corpus `impl` = ERROR;
   manual ch04 "Interfaces" section (list, methods, assoc, qualified, statement, unsafe, `Holder<T>`); ch13 prose;
@@ -123,7 +124,7 @@ generic impls, assoc types in generic impls) until A5; their briefs are rewritte
 
 ## Risks
 - Generic + bounds: conformance key = template (conformance_key :990). `instance_bound_checks` wait (D478) at the same
-  seam. Interface args naming struct params (`struct Holder<T>: Conv<T>`) resolve under `TypeParameters` (pattern
+  seam. Interface args naming struct params (`struct Holder<T> impl Conv<T>`) resolve under `TypeParameters` (pattern
   :7778); if that fails -> E0901 + debt row.
 - Conditional conformance: D705 (later). `&I` dyn refs: still E0901 until R4d d1 (D594); conformance_methods = vtable
   source; R4d brief in the new syntax.
@@ -155,9 +156,12 @@ E0111, private methods via D569).
 - D700 (user 2026-11-22): one placement rule, no exceptions: module defines T, I or a type in I's arguments.
 - D701 (user 2026-11-22): qualified `fn T.I<A>.m` + E0416 on an ambiguous call.
 - D702: statement in T's own module -> E0415 (one spelling). D703: `unsafe` marker only for Share / Transfer.
-- D704: `c enum` representation first. D705: conditional conformance later as `Holder<T: X> impl I;`.
+- D704: superseded by D709 (`:` = c enum representation only). D705: conditional conformance later as `Holder<T: X> impl I;`.
 - D706: E0701 for impl (user), E0412-E0418 kept, E0411 retired. Alt: full E0701-E0708 block (move doc-check
   E0700/E0702/E0704/E0705/E0707 elsewhere).
 - D707: `fn u32.m` with no statement -> old E0003 message.
 - D708 (user 2026-11-22): standalone statement spelled `T impl I<..>;` (keyword, not bare `T: I;`); `impl I for T`
-  block stays E0701. Declarations keep `struct T: I`.
+  block stays E0701. Declarations: see D709.
+- D709 (user 2026-11-22): declarations use the same keyword: `struct T impl I, J { }`, `enum E impl I { }`,
+  `struct Foo impl unsafe Share`. `:` after a type name only for c enum representation. One spelling `X impl I`
+  everywhere; bounds stay `T: Score` (requirement vs promise).
