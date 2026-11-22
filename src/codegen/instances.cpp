@@ -300,10 +300,7 @@ class Instantiator {
         }
         const auto structure = program.structures->find(type.name);
         if (structure == program.structures->end()) {
-            fail(current_unit, "E0901",
-                 "bound method calls on " + display_type(type) +
-                     " in generic instances are not lowered yet (R4c c4 slice 2)",
-                 e.span);
+            return impl_method(e, type);
         }
         // An impl written in the interface's module (foreign type, c2 slice 2) links under that
         // module; otherwise the method lives in the type's own module (inherent or impl).
@@ -322,6 +319,38 @@ class Instantiator {
                  e.span);
         }
         return link;
+    }
+    // c4 slice 2 (D467): an enum's or a primitive's methods all come from impls (D570), written
+    // in the type's or the interface's module (coherence) and linked `crux_fn_<module>$<T>.<m>`.
+    // The one whose receiver is this type is the method (D118: one name per receiver type).
+    std::string impl_method(const Expr& e, const Type& type) const {
+        const std::string& name = type.name;
+        const auto dot = name.rfind('.');
+        const std::string suffix =
+            '$' + (dot == std::string::npos ? name : name.substr(dot + 1)) + '.' + e.text;
+        std::string found;
+        for (const auto& unit : program.units) {
+            const auto link = "crux_fn_" + unit->module.name + suffix;
+            const auto f = result.functions.find(link);
+            if (f == result.functions.end() || f->second->parameters.empty()) {
+                continue;
+            }
+            Type receiver = f->second->parameters[0].type;
+            while (receiver.reference()) {
+                receiver = *receiver.element;
+            }
+            if (receiver == type) {
+                found = link;
+                break;
+            }
+        }
+        if (found.empty()) {
+            fail(current_unit, "E0901",
+                 "no method '" + e.text + "' of " + display_type(type) +
+                     " found for a bound call in a generic instance",
+                 e.span);
+        }
+        return found;
     }
     E clone(const Expr& e) {
         auto c = std::make_unique<Expr>();

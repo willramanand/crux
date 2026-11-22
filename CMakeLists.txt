@@ -907,7 +907,8 @@ if(BUILD_TESTING)
   # complete + borrow check of the substituted body).
   add_test(NAME generic-recheck COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-generic-recheck-work"
     CompilerTests.test_generic_instances_lowered CompilerTests.test_generic_instances_cleanup
-    CompilerTests.test_generic_instance_foreign_impl CompilerTests.test_generic_instance_cache)
+    CompilerTests.test_generic_instance_foreign_impl CompilerTests.test_generic_instance_cache
+    CompilerTests.test_generic_instance_impl_bound)
   set_tests_properties(generic-recheck PROPERTIES ENVIRONMENT CRUX_INTERNAL_RECHECK_INSTANCES=1)
   # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
   set_tests_properties(type-parser doc-comment resolution-spans doc-markdown utf8-core utf8-oracle target-model analysis-cancel hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor compiler-rt-vendor runtime-embed build-id ${CRUX_FAST_SHARDS}

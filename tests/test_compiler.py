@@ -5172,6 +5172,19 @@ fn main():i32{
                       " impl Shape for geo::Sq { pub fn area(self: &geo::Sq): i32 { return self.side + 7; } }"
                       " pub fn area_of<T: Shape>(x: &T): i32 { return x.area(); }"}, exit_code=10)
 
+    def test_generic_instance_impl_bound(self):
+        # c4 slice 2 (D467): a bound call in an instance over an enum or a primitive links that
+        # type's impl method (was E0901), O0 + O2.
+        text = ("module tests::em;\ninterface Score { fn score(self: &Self): i32; }\n"
+                "enum Color { red, green, }\n"
+                "impl Score for Color { fn score(self: &Color): i32 { return match *self { .red => 3, .green => 4, }; } }\n"
+                "impl Score for i32 { fn score(self: &i32): i32 { return *self + 1; } }\n"
+                "fn total<T: Score>(x: &T): i32 { return x.score(); }\n"
+                "fn main(): i32 { let c = Color.green; let n: i32 = 10; return total(&c) + total(&n); }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(text, exit_code=15, mode=mode)
+
     def test_generic_instance_cache(self):
         # D116: an instance lives in the CGU that uses it, and that CGU's key folds the
         # provider's source: editing only the generic body (interface unchanged) rebuilds both
