@@ -767,7 +767,8 @@ std::vector<Candidate> conformance_candidates(const Analysis& analysis, Conforma
     const auto& root = *program.units.front();
     if (slot == ConformanceSlot::Interface) {
         for (const auto& interface : root.module.interfaces) {
-            out.push_back({interface.name, InterfaceItem, Items, "interface " + interface.name});
+            out.push_back(
+                {interface.name, InterfaceItem, Items, "interface " + interface.name, {}, {}});
         }
         // Whole-module imports: `alias::I` for each pub interface (spelled like a bound).
         for (const auto& [path, where] : analysis.imports) {
@@ -790,13 +791,21 @@ std::vector<Candidate> conformance_candidates(const Analysis& analysis, Conforma
             }
             for (const auto& interface : home->module.interfaces) {
                 if (interface.public_symbol) {
-                    out.push_back({binding + "::" + interface.name, InterfaceItem, Items,
-                                   "interface " + interface.name});
+                    out.push_back({binding + "::" + interface.name,
+                                   InterfaceItem,
+                                   Items,
+                                   "interface " + interface.name,
+                                   {},
+                                   {}});
                 }
             }
         }
-        out.push_back(
-            {"unsafe", KeywordItem, Keywords, "unsafe conformance marker (Share / Transfer)"});
+        out.push_back({"unsafe",
+                       KeywordItem,
+                       Keywords,
+                       "unsafe conformance marker (Share / Transfer)",
+                       {},
+                       {}});
         return out;
     }
     // Method slot: requirements of the owner's conformances with no `fn owner.m` yet (group
@@ -819,13 +828,20 @@ std::vector<Candidate> conformance_candidates(const Analysis& analysis, Conforma
         }
         for (const auto& requirement : interface->requirements) {
             if (!have.contains(requirement.name) && offered.insert(requirement.name).second) {
-                out.push_back({requirement.name, MethodItem, Locals,
-                               "unmet requirement of " + interface->name});
+                out.push_back({requirement.name,
+                               MethodItem,
+                               Locals,
+                               "unmet requirement of " + interface->name,
+                               {},
+                               {}});
             }
         }
     }
     for (const auto& name : have) {
-        out.push_back({name, MethodItem, Items, "fn " + owner + "." + name});
+        auto detail = "fn " + owner;
+        detail += '.';
+        detail += name;
+        out.push_back({name, MethodItem, Items, std::move(detail), {}, {}});
     }
     return out;
 }
