@@ -135,6 +135,12 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   `fails` wrapper can sit on top once the layout parser wants it.
 - D-C46 (slice 2): C++ E0002 (`$"` nesting over the stack-derived `depth_limits().nesting`) not
   ported: host-dependent limit; Crux recursion has no cap yet (harness skips E0002 inputs, debt).
+  Superseded by D-C48.
+- D-C48 (slice 3): `$"` nesting cap = fixed `lex::max_nesting` 32 (deeper -> `.invalid` error 2,
+  span = the `$"`, C++ E0002 shape). Fixed, not stack-derived: Crux has no stack-size query; 32 is
+  under the C++ Windows main-thread limit (42), so corpus inputs C++ accepts stay accepted. Harness:
+  C++ E0002 input -> Crux error 2, span not compared (limits differ). Depth 33..42 = Crux rejects,
+  C++ accepts (no corpus case).
 - D-C47 (slice 2): differential corpus = every `.cx` in the repo (minus `.git`, `.claude`,
   `third_party`, `build*`) + 44 inline snippets; files C++ rejects are negative cases (code + span
   must match), so fixture rejects (`char-rejects.cx`, `editors/.../invalid.cx`) count too.

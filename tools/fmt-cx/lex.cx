@@ -558,9 +558,18 @@ fn hole(src: Slice<u8>, at: usize, nesting: usize): Scan {
     return fail(7, at, i);
 }
 
+/// Deepest `$"` nesting the lexer accepts (D-C48): a fixed cap, so hostile input cannot overflow
+/// the stack through the `hole` / `interpolated` recursion. C++ derives its E0002 limit from the
+/// thread stack (42 on a Windows main thread); 32 stays under it on common hosts.
+const max_nesting: usize = 32;
+
 // `scan_interpolated_body`: `$"..."` / `$"""..."""` from its `$`. `{{` / `}}` = literal braces,
-// a lone `}` = E0007; escapes only in `$"..."`. The C++ nesting limit (E0002) is not ported.
+// a lone `}` = E0007; escapes only in `$"..."`. Nesting deeper than `max_nesting` = E0002 at the
+// `$"` (C++ span shape; the C++ limit itself is host-dependent).
 fn interpolated(src: Slice<u8>, start: usize, nesting: usize): Scan {
+    if (nesting > max_nesting) {
+        return fail(2, start, start + 2);
+    }
     let n = src.len();
     var i = start + 1;
     var quotes: usize = 0;

@@ -82,6 +82,8 @@ SNIPPETS = {
     "err-byte-non-ascii": b"let a = b'\xc3\xa9';\n",
     "err-hole-char": b"let a = $\"{''}\";\n",
     "err-unexpected": b"let a = 1 # 2;\n",
+    # Hostile `$"` nesting: both lexers must stop at their depth cap (E0002), not overflow the stack.
+    "err-interp-deep": b"let a = " + b'$"{' * 20000 + b"\n",
 }
 
 PROGRAM = """module fmt_cx_check;
@@ -133,7 +135,7 @@ fn main(): i32 {{
         }}
         at = t.end;
     }}
-    if (t.error != {code} || t.start != {start} || t.end != {end}) {{
+    if ({mismatch}) {{
         return 4;
     }}
     return 0;
@@ -169,12 +171,12 @@ def check(cruxc, probe, work, index, path):
         if expect == "ok-":
             return f"FAIL {path.name}: C++ rejects an ok- snippet ({fields})", False, 0
         code, start, end = (int(x) for x in fields[1:])
-        if code == 2:
-            # E0002: C++ nesting limit is stack-derived per host; not ported (D-C46).
-            return f"skip {path.name}: E0002 limit (D-C46)", True, 0
+        # E0002 (`$"` nesting): the C++ limit is stack-derived per host, the Crux one a fixed cap
+        # (D-C48), so only the code must match, not the span.
+        mismatch = (f"t.error != {code}" if code == 2 else
+                    f"t.error != {code} || t.start != {start} || t.end != {end}")
         status, detail = build_and_run(
-            cruxc, folder, ERROR_PROGRAM.format(n=len(data), src=src, code=code, start=start,
-                                                end=end))
+            cruxc, folder, ERROR_PROGRAM.format(n=len(data), src=src, mismatch=mismatch))
         if status is None:
             return f"FAIL {path.name}: {detail}", False, 0
         if status != 0:
