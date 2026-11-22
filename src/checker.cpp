@@ -6443,8 +6443,8 @@ class Checker {
                     if (arg.form != Type::Parameter) {
                         return arg.copyable();
                     }
-                    for (size_t j = 0; program.type_parameters && j < program.type_parameters->size();
-                         ++j) {
+                    for (size_t j = 0;
+                         program.type_parameters && j < program.type_parameters->size(); ++j) {
                         const auto& declared = (*program.type_parameters)[j];
                         if (declared.name == arg.name) {
                             return declared.copy_bound || declared.plain_bound;
