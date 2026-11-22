@@ -286,7 +286,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] manual | c-iface-codes review (should): docs/manual/13-diagnostics.md E0414 says 'not yet reported' + example fence `ignore`, but c3 slice 2 already rejects unmet bounds (src/checker.cpp generic_call -> unmet(), E0102 stand-in) -> fence `crux expect-error=E0102`, text 'Today `E0102`', index row fixed | docs/manual/13-diagnostics.md | (done r4c-c2e: fence `expect-error=E0414` with the swap)
 - [x] manual | c-iface-codes review nit: E0415 example's impl methods written `pub` (for E0417) -> add one line saying so, so only coherence fires | docs/manual/13-diagnostics.md | (done r4c-c2e)
 - [ ] compiler | r4c-c2e: `crux capabilities` still lists "interfaces" under "unsupported" though impls / bounds / generic interfaces run (only `&I` waits R4d d1) -> narrow the entry | src/main.cpp capabilities | R4c c8
-- [ ] docs | r4c-c2e: spec §11 diagnostics table still numbers E0701-E0708; compiler + manual use E0411-E0418 (D568) -> renumber the spec table | docs/Crux_Language_Spec.md:609-616 | R4c c8
+- [x] docs | r4c-c2e (done is1-a0-spec: table = E0701 + E0412-E0418): spec §11 diagnostics table still numbers E0701-E0708; compiler + manual use E0411-E0418 (D568) -> renumber the spec table | docs/Crux_Language_Spec.md:609-616 | R4c c8
 
 ## Parked
 - (none yet)
@@ -802,3 +802,4 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] editor | c-raw-mem-ed4 review nit (perf, hot path): plain_rule runs display_type(t) + builds reason strings on every plain_type call (why==nullptr too, recursive) -> build text only when why != nullptr; measure check time before/after | src/checker.cpp plain_rule | lane C next step first commit
 - [ ] editor | c-raw-mem-ed4 review nit: plain_rule Type::Parameter returns true if ANY same-name param has plain_bound (old: first) -> shadowed/duplicate names wrong; resolve exact param | src/checker.cpp plain_rule | lane C next step first commit
 - [ ] editor | c-raw-mem-ed4 review nit: index_qualifiers comment claims `Self { .. }` literal linked there; single-segment Self refused there, handled elsewhere -> fix comment | src/checker.cpp:6160 | lane C next step first commit
+- [ ] docs | IS1 A0: spec E0701 (legacy impl block, D706) still collides with the doc-check E0700-E0707 block (D391) -> move one side when E0701 is emitted | docs/Crux_Language_Spec.md §11 diagnostics, src/diagnostic_index.inc | IS1 A5

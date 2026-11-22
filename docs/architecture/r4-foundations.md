@@ -372,6 +372,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 565. D565 (c2): an impl method or associated type the interface does not declare = E0703 (spec names no code).
 566. D566 (c2): a method name is one per type: an impl method clashing with an inherent method or another impl's
      = E0706, even when the signatures agree (spec: no implementation chosen). Alt: share one compatible method.
+     Superseded (user 2026-11-22, IS1): an inherent `fn T.m` IS the implementation; no name-taken error (docs/architecture/interface-syntax-revert.md Approach, D706).
 567. D567 (c2 slice 1): interface text gains `interface` / `impl` lines (modules without them keep their bytes);
      the `crux-deep-3` prefix bump waits for slice 2 with generic signatures. `Self.Name` parses only after `Self`.
 568. D568 (c2): E0701-E0708 belong to the doc check (D391), and every code needs a manual ch. 13 row (lane C,
@@ -388,16 +389,19 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      `impl Mul<Vec3> for f32`). Their methods have no table: lookup scans impl fns of this module, the enum's module
      and this module's imports; two matches = E0101. Composite targets (`i32?`, `&T`, arrays) stay E0901.
      Alt: per-type method table on Program (stale across editor root rechecks).
+     Superseded (user 2026-11-22, IS1): statement `T impl I;` in a module defining T, I or a type in I's args, any target (D700).
 571. D571 (c2 slice 4): `interface I<T, ..>` takes unbounded type params (bounds / const params E0901); an impl
      must give exactly that many type args (E0102), each resolved in the impl's unit and substituted for the
      param in requirement compares; one impl per (interface, args, type). A primitive target may also live in a
      type argument's module (spec 11 operator rule `impl Mul<Vec3> for f32`). Two instances on one type that
      share a method name still clash (E0101) until operator dispatch by argument type (c2 leftover).
+     Superseded (user 2026-11-22, IS1): placement = D700 for every target; two instances sharing a name -> qualified `fn T.I<A>.m` (D701).
      Alt: allow the type-argument module exception for every target, not only primitives.
 593. D593 (c2 slice 5): the E0411-E0418 swap (D568) gives E0414 to an unmet interface bound only; an unmet `Copy`
      bound stays E0102 (Copy is a property, never an `impl`). `syntax_adjustment_cases.json` interface fixtures move
      to `impl` form + E041x and run as supported; `multiple_compatible_interfaces` flips from run to E0416 (spec 11:
      one method name per type). Alt: E0414 for Copy too.
+     Superseded (user 2026-11-22, IS1): one method may satisfy several conformances; `multiple_compatible_interfaces` runs again (docs/architecture/interface-syntax-revert.md A4).
 594. D594 (c2 slice 5): an interface named where a type goes (`value: &Scored`) is E0901 "used as a type (dynamic
      dispatch) is not implemented" until R4d d1, not E0100 unknown type; the `&Scored` seed case carries
      `pending_step: "R4d d1"` and stays unsupported.

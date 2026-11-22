@@ -153,9 +153,11 @@ comments keep resolving). `IMPLEMENTATION.md` / `PERFORMANCE.md`: drop per-step 
   addendum rule folded into §11 `### Interface conformance` (verification, exact signatures, visibility,
   same-name rejection, no inheritance, borrow-preserving interface refs, no hidden fields / layout change);
   the addendum's struct grammar + E0701 legacy-impl rejection are linked as superseded. User review.
+  Superseded (user 2026-11-22, IS1): conformance = `struct T impl I` list / `T impl I;` statement + module-scope `fn T.m`; `impl I for T` block = E0701 (docs/architecture/interface-syntax-revert.md D700-D709).
 - D391: addendum interface codes E0701-E0708 collide with the shipped doc-check block (`E0700`-`E0707`,
   `W07xx`, crux-doc.md D307+). Spec lists the eight meanings with the old numbers marked reassigned; real codes
   are picked when interfaces land (R4 c2, next to its planned E0404). User review.
+  Superseded (user 2026-11-22, IS1): codes = E0701 legacy impl block + E0412-E0418 (E0411 retired), D706 in docs/architecture/interface-syntax-revert.md.
 - D392: C Interop addendum folded whole into §14 as `###` subsections after the base text (Supported C surface,
   function declarations, foreign storage, header-only constants, scalars / aliases / qualifiers, enums, structs /
   unions / incomplete types, pointer + callback contracts, header binding, macros, headers + ABI manifests, C

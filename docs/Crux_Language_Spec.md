@@ -559,17 +559,20 @@ fn draw_one<T: Drawable>(value: &T, canvas: &mut Canvas) {
     value.draw(canvas);
 }
 
-impl Drawable for Sprite {
-    fn draw(self: &Sprite, canvas: &mut Canvas) {
-        // Implementation.
-    }
+struct Sprite impl Drawable {
+    texture: Handle<Texture>;
+    position: Vec2;
+}
+
+fn Sprite.draw(self: &Sprite, canvas: &mut Canvas) {
+    // Implementation.
 }
 ```
 
-Interfaces are nominal and implementations explicit. `Self` names the implementing type inside an interface. Specialization, higher-kinded types, implicit extension search, and `where` clauses are excluded initially.
+Interfaces are nominal and conformance explicit. `Self` names the conforming type inside an interface and in every `fn T.m` of a conforming type. Specialization, higher-kinded types, implicit extension search, and `where` clauses are excluded initially.
 
 - Bounds: a type parameter may list several interfaces joined by `+`: `fn insert<K: Hash + Eq, V>(map: &mut Map<K, V>, key: K, value: V)`.
-- Associated types: an interface may declare `type Name;` members, referenced as `Self.Name` or `T.Name`. An `impl` defines each exactly once (`type Item = u8;`). No defaults or bounds on associated types initially. Each implementing type therefore has one associated type per interface, which the range-`for` protocol relies on:
+- Associated types: an interface may declare `type Name;` members, referenced as `Self.Name` or `T.Name`. A conformance defines each exactly once, at module scope in the conformance's module: `type T.Name = X;` (`type Bytes.Item = u8;`). The short form is valid only while exactly one conformance of `T` declares `Name`; otherwise the definition and every use qualify it with the interface: `type Vec3.Mul<f32>.Output = Vec3;`, `Vec3.Mul<f32>.Output` (E0416 for an ambiguous short form). No defaults or bounds on associated types initially. Each implementing type therefore has one associated type per interface, which the range-`for` protocol relies on:
 
 ```c
 interface Iterator {
@@ -579,13 +582,13 @@ interface Iterator {
 ```
 
 - Const generics: integer parameters `const N: usize` (any integer type) on structs, functions and interfaces: `struct Mat<const R: usize, const C: usize> { m: f32[R][C]; }`, `fn sum<const N: usize>(values: &f32[N]): f32`. Arguments are constant expressions; no type-level computation beyond section 5 constant arithmetic.
-- Coherence: an `impl I for T` must be declared in the module defining `I` or the module defining `T`. At most one `impl` of an interface (with given type arguments) exists per type. Implementation lookup never searches other modules.
+- Coherence (one placement rule, no exceptions): a conformance of `T` to `I<..>` is declared in a module that defines one of its parts: `T`, `I`, or a type named in `I`'s arguments. In `T`'s own module it is listed on `T`'s declaration (`struct T impl I { .. }`); in any other allowed module it is a standalone statement `T impl I<..>;` (`u32 impl Hash;` in `Hash`'s module, `f32 impl Mul<Vec3>;` in `Vec3`'s module). A statement in `T`'s own module, or a conformance in a module that defines none of the parts, is E0415. At most one conformance of an interface (with given type arguments) exists per type across all modules (E0418). Conformance lookup never searches other modules.
 - Explicit type arguments in expressions use angle brackets with a deterministic rule: after an identifier or path, `<` starts a type-argument list when it parses as one and its matching `>` is followed by `(`, `.`, `::` or `{`; otherwise `<` is less-than. Examples: `size_of<T>()`, `ArrayList<u8>.create()`. The rule needs parser tests for every ambiguous form.
 - Methods on generic types (note, pending user review, D476): `fn Pair.m(..)` on `struct Pair<A, B>` has the struct's parameters in scope (no `<A, B>` repeated on the method; a method's own parameters follow as `fn Pair.m<C>(..)`), and `Self` in its signature is `Pair<A, B>`. A call binds them from the receiver (`p.m()`), from arguments written on the type (`Pair<u8, u64>.make()`), or by inference from the arguments (`Pair.make(1, 2)`). A generic alias names its target in literal and variant paths (`Twin<u8> { .. }`, `OptA<u8>.some { .. }`). Bounds on a struct / enum parameter (`struct Holder<T: Score>`) are checked at every instance; inside generic code the argument's own parameter must carry the bound.
 
 ### Interface conformance
 
-`impl I for T { ... }` is the one source form declaring that `T` conforms to `I`; its methods are the implementing methods (D390: the 2026-11-16 addendum form `struct Sprite: Drawable` with module-scope `fn Sprite.draw(...)` definitions is superseded by the later associated-type, coherence and operator rules above; user review). Do not keep both syntaxes as undocumented alternatives. The compiler may retain an internal conformance/implementation table; internal representation does not dictate source syntax. Interface names resolve through normal module paths. Recursive conformance constraints and interface inheritance are excluded.
+A conformance is spelled `X impl I` everywhere (user decision 2026-11-22): on a declaration, `struct T impl I, J { .. }` / `enum E impl I { .. }` / `c enum E: u32 impl I { .. }`; elsewhere, the statement `T impl I<..>;` (coherence above). A `:` after a type name only ever gives a `c enum`'s representation; bounds keep `T: I` (a requirement, not a promise). The implementing methods are ordinary module-scope methods `fn T.m(..)` in the conformance's module: requirement `m` of `I` for `T` is satisfied by `fn T.m`, and one method may satisfy the same-named requirement of several interfaces. When two conformances of `T` need different `m`s (`Mul<f32>` and `Mul<Vec3>`), each is qualified: `fn Vec3.Mul<f32>.mul(..)`, and an unqualified call that could mean either is E0416 (call `Vec3.Mul<f32>.mul(v, x)`). `fn u32.m` / `fn q::Sq.m` on a type the module does not define are legal only where a statement of that module names the type. The block form `impl I for T { .. }` is not Crux syntax (E0701); `impl` stays a reserved word. Conditional conformance (`Holder<T: X> impl I;`) is a later addition: a listed conformance on a generic type covers every instance, with the type's own bounds checked per instance. The compiler may retain an internal conformance/implementation table; internal representation does not dictate source syntax. Interface names resolve through normal module paths. Recursive conformance constraints and interface inheritance are excluded.
 
 The compiler must verify conformance before allowing the type to satisfy an interface constraint or form an interface reference. Merely having methods with matching names does not establish conformance.
 
@@ -603,20 +606,20 @@ At a typed borrowing boundary, a reference to a verified conforming concrete typ
 
 Declaring conformance adds no hidden fields or mandatory per-instance vtable pointer. It does not change a struct's copyability, ownership, destructor behavior, or C layout. A `c struct` may conform under the same rules without changing its foreign representation; native interface references still cannot cross a C ABI directly. Alias conformance and retroactive external conformance outside the coherence rule are not introduced.
 
-Interface diagnostics, added once the corresponding syntax/semantic capability is advertised (D391: the addendum numbers belong to doc checks now, manual ch. 13; new codes are assigned when interfaces land):
+Interface diagnostics:
 
-| Meaning | Addendum 0.3 code (reassigned) |
+| Meaning | Code |
 | --- | --- |
-| Interface source form not accepted (legacy or unsupported conformance syntax) | E0701 |
-| A declared interface requirement has no implementation | E0702 |
-| Implementing method has an incompatible signature or effects | E0703 |
-| Type has not explicitly declared the required conformance | E0704 |
-| Conformance is being attached outside a module the coherence rule allows | E0705 |
-| Same-named interface requirements have incompatible signatures | E0706 |
-| Public conformance has an insufficiently visible method | E0707 |
-| Interface conformance is declared more than once | E0708 |
+| Legacy implementation-block syntax `impl I for T { .. }` (declare `struct T impl I` and define `fn T.m` at module scope) | E0701 |
+| A conformance misses a required method or associated type | E0412 |
+| A conformance's method or associated type does not match the requirement, or names no requirement | E0413 |
+| A bound is met by a type with no declared conformance | E0414 |
+| A conformance is declared outside a module the coherence rule allows, or as a statement in the type's own module | E0415 |
+| Same-named requirements of two conformances are incompatible, or an associated type or method call is ambiguous (qualify it) | E0416 |
+| A public conformance has an insufficiently visible method | E0417 |
+| A conformance is declared more than once | E0418 |
 
-Related spans should point to the conformance declaration, the interface requirement, and the conflicting/missing method as appropriate. Existing schema-versioned JSON output remains applicable; no schema change is required by these codes. `syntax_adjustment_cases.json` supplements the core and C-interop seed cases; its interface fixtures use `impl I for T` and the compiler's E0411-E0418 block, which carries the meanings of this table (D390, D391, D568; `&I` cases wait for R4d).
+Related spans should point to the conformance declaration, the interface requirement, and the conflicting/missing method as appropriate. Existing schema-versioned JSON output remains applicable; no schema change is required by these codes. `syntax_adjustment_cases.json` supplements the core and C-interop seed cases with interface fixtures for this table (`&I` cases wait for R4d).
 
 ### Operators
 
@@ -633,7 +636,7 @@ Operators on user types are available only by implementing fixed `std::ops` inte
 | `< <= > >=` | `Order` (`fn compare(self: &Self, other: &Self): Ordering`); requires `Eq` |
 | `a[i]` read / write | `Index<I>` / `IndexMut<I>` (associated `Output`; return borrows per section 6) |
 
-- Mixed operand types are explicit implementations: `impl Mul<f32> for Vec3 { type Output = Vec3; ... }`. The left operand's type selects the implementation; `f32 * Vec3` needs its own `impl Mul<Vec3> for f32` in Vec3's module.
+- Mixed operand types are explicit conformances: `struct Vec3 impl Mul<f32>, Mul<Vec3> { .. }` with `type Vec3.Mul<f32>.Output = Vec3;` and `fn Vec3.Mul<f32>.mul(self: Vec3, rhs: f32): Vec3 { .. }` (qualified, since both conformances require `mul` and `Output`). The left operand's type selects the conformance; `2.0 * v` (`f32 * Vec3`) needs the statement `f32 impl Mul<Vec3>;` with `fn f32.mul(self: f32, rhs: Vec3): Vec3` in Vec3's module (coherence: `Vec3` is named in the interface's arguments).
 - Operator methods cannot declare `fails` or be `async`; they may trap like built-in arithmetic.
 - Compound assignment `a op= b` means `a = a op b` and is available when `a`'s type is copyable. In-place assignment interfaces for noncopyable types are a later addition.
 - Built-in numeric types keep their section 5 semantics. Floating-point types do not implement `Order` (NaN); `std` provides an explicit IEEE total-order comparison for sorting.
@@ -747,7 +750,8 @@ Rules:
 7. `Share` and `Transfer` (Shared safety model "share-safe" / "transfer-safe") are compiler-inferred structural properties
    published in interfaces.
    - Types containing raw pointers or `InteriorMut` have neither, unless they declare
-     `unsafe impl Share for T {}` with a `///` invariant comment (E0863 if missing).
+     `struct T impl unsafe Share { .. }` with a `///` invariant comment (E0863 if missing). `unsafe` in a
+     conformance list is valid only before `Share` / `Transfer` (E0102 on any other interface).
    - `Atomic<T>` is both `Share` and `Transfer`. [T1, T4]
 8. `static NAME: T = const_expr;` (section 4) lands with atomics.
    - `T` must be `Share` and the initializer constant (E0862).
@@ -1026,7 +1030,7 @@ export C fn crux_status(): Status {
 }
 ```
 
-A `c enum` is an open nominal integer type with named constants. An explicit supported integer representation is required. Every value representable by that integer is valid, including unnamed values and aliases. It has no payloads and no destructor. Equality and bitwise operators work between values of the same C enum; arithmetic requires explicit raw-integer conversion. No flag-specific second enum syntax is introduced.
+A `c enum` is an open nominal integer type with named constants. An explicit supported integer representation is required. Every value representable by that integer is valid, including unnamed values and aliases. It has no payloads and no destructor. Equality and bitwise operators work between values of the same C enum; arithmetic requires explicit raw-integer conversion. No flag-specific second enum syntax is introduced. A `c enum` may declare conformances after its representation: `c enum Status: u32 impl Hash { .. }` (the `:` gives the representation only; `impl` lists conformances, section 11).
 
 Compiler-known `Status.from_raw(value)` accepts the declared underlying integer type without requiring a named variant, and `value.raw()` returns that integer. Narrower/wider integer conversions remain checked separately. A `match` on a C enum must contain `_` even if all named constants are present; aliases cannot be treated as distinct exhaustive cases. Conversion to a closed native enum requires explicit validation, normally a match with a rejecting fallback. No unchecked `as NativeEnum` conversion is provided.
 
@@ -1784,7 +1788,7 @@ New stable codes (range E08xx was unused; envelope schema 1.0 unchanged):
 | E0860 | Atomic type not lock-free on the target |
 | E0861 | Invalid or non-constant memory order |
 | E0862 | `static` type not `Share` or initializer not constant |
-| E0863 | `Share` / `Transfer` violation, or `unsafe impl` without an invariant comment |
+| E0863 | `Share` / `Transfer` violation, or an `impl unsafe Share` / `impl unsafe Transfer` conformance without an invariant comment |
 | E0870 | Variadic argument without its C-promoted type |
 | E0871 | Variadic function definition |
 | E0872 | Dynamic symbol type is not a foreign function or raw pointer type |
@@ -1829,17 +1833,18 @@ module      = "module" module_path ";" { import } { declaration } ;
 import      = "import" module_path [ "as" identifier ] ";" ;
 module_path = identifier { "::" identifier } ;
 declaration = { target_annotation | directive } ( function | constant | static | struct | enum | distinct
-              | interface | impl | destructor | type_alias | c_storage | c_enum | c_union | c_opaque
+              | interface | conformance_stmt | assoc_def | destructor | type_alias | c_storage | c_enum | c_union | c_opaque
               | static_assert | global_asm ) ;
 directive   = "@" ( "build" | "link" | "codegen" | "layout" | "runtime" ) "::" identifier
               [ "(" [ const_expr { "," const_expr } ] ")" ] ;
 static_assert = "static_assert" "(" const_expr "," string_literal ")" ";" ;
 abi         = "C" | "sysv64" | "win64" | "efiapi" | "vectorcall" | "interrupt" ;
-function    = modifiers "fn" [ identifier "." ] identifier
+function    = modifiers "fn" [ receiver "." ] identifier
               [ generic_params ] "(" [ parameters ] ")"
               [ ":" type ] [ "fails" type ] [ "from" identifier ] ( block | "=>" expression ";" | ";" ) ;
 modifiers   = [ "pub" ] [ ( "export" | "extern" ) abi ] [ "unsafe" ] [ "async" ] [ "inline" | "noinline" ]
               [ "const" ] ;
+receiver    = module_path [ "." iface_ref ] ;
 generic_params = "<" generic_param { "," generic_param } ">" ;
 generic_param  = identifier [ ":" bound { "+" bound } ] [ "=" type ]
                | "const" identifier ":" type ;
@@ -1850,17 +1855,20 @@ parameter   = [ "var" ] identifier ":" type ;
 binding     = ( "let" | "var" ) identifier [ ":" type ] "=" expression ";" ;
 constant    = [ "pub" ] "const" identifier ":" type "=" const_expr ";" ;
 struct      = [ "pub" ] [ "c" | "reflect" | "linear" | "ref" | "linear" "ref" ] "struct" identifier [ generic_params ]
-              "{" { [ "pub" ] identifier ":" type [ "=" const_expr ] ";" } "}" ;
+              [ conf_list ] "{" { [ "pub" ] identifier ":" type [ "=" const_expr ] ";" } "}" ;
+conf_list   = "impl" conf_item { "," conf_item } ;
+conf_item   = [ "unsafe" ] iface_ref ;
+iface_ref   = module_path [ "<" generic_arg { "," generic_arg } ">" ] ;
 destructor  = "drop" identifier block ;
 static      = [ "pub" ] [ "thread_local" ] "static" identifier ":" type "=" const_expr ";" ;
-enum        = [ "pub" ] "enum" identifier [ generic_params ] "{" [ variant { "," variant } [ "," ] ] "}" ;
+enum        = [ "pub" ] "enum" identifier [ generic_params ] [ conf_list ] "{" [ variant { "," variant } [ "," ] ] "}" ;
 variant     = identifier [ "{" [ field_decl { "," field_decl } [ "," ] ] "}" | "wraps" type ] ;
 field_decl  = identifier ":" type ;
 distinct    = [ "pub" ] "distinct" identifier ":" type ";" ;
 interface   = [ "pub" ] "interface" identifier [ generic_params ]
               "{" { "type" identifier ";" | function } "}" ;
-impl        = [ "unsafe" ] "impl" module_path [ "<" type { "," type } ">" ] "for" type
-              "{" { "type" identifier "=" type ";" | function } "}" ;
+conformance_stmt = type conf_list ";" ;
+assoc_def   = "type" receiver "." identifier "=" type ";" ;
 global_asm  = "asm" "(" string_literal { "," ( string_literal | asm_operand | asm_options ) } ")" ";" ;
 target_annotation = "@" "target" "::" target_pred ;
 target_pred = ( "os" | "arch" | "family" | "abi" | "env" | "endian" | "pointer_width" | "feature" )
@@ -1878,7 +1886,7 @@ raw_pointee = "const" atom_type { "[" const_expr "]" } "*" { "*" | "[" const_exp
 type_alias  = [ "pub" ] "type" identifier "=" type ";" ;
 c_storage   = ( "extern" "C" ( "let" | "var" ) identifier ":" type
               | "export" "C" ( "let" | "var" | "const" ) identifier ":" type "=" const_expr ) ";" ;
-c_enum      = [ "pub" ] "c" "enum" identifier ":" type
+c_enum      = [ "pub" ] "c" "enum" identifier ":" type [ conf_list ]
               "{" [ c_enumerator { "," c_enumerator } [ "," ] ] "}" ;
 c_enumerator= identifier "=" const_expr ;
 c_union     = [ "pub" ] "c" "union" identifier "{" { [ "pub" ] identifier ":" type ";" } "}" ;
@@ -1901,7 +1909,7 @@ closure     = "fn" [ "[" "move" identifier { "," "move" identifier } "]" ] "(" [
               [ ":" type [ "fails" type ] ] ( block | "=>" expression ) ;
 ```
 
-Prefix type parsing consumes the reference/owner expression before an unparenthesized optional suffix, giving the grouping defined in section 5. `&mut` is two tokens, `&` followed by `mut`; the EBNF spelling is shorthand. `try await f()` parses as `try (await f())`. C interop items (section 14): `extern <abi>`/`export <abi>` functions use `function` with those modifiers (`abi` names, section 15 Codegen control; storage stays `C`); `directive` covers the built-in annotation namespaces (section 13), whose argument forms each directive defines; `asm(...)` statements and `global_asm` items follow section 15 Codegen control rule 6 (`asm_operand` / `asm_options` spelled there; module level takes `sym`/`const` operands only); `enum` = tagged unions (section 7), `distinct` = nominal value types (section 5), `interface` / `impl` = section 11, `static` = section 4 (`thread_local static` is reserved syntax, deferred to R8 with threads, section 12); `name wraps E` variants are error-enum wrapping variants (section 8); generic parameters, bounds, defaults (`Rhs = Self`) and const parameters follow section 11, as do `fn(...)` function-pointer types, `Fn` / `FnMut` / `FnOnce` closure interfaces and closure expressions; `pattern` covers the `match` and `if let` forms of section 7; `...` ends `extern` import parameters only (section 14 C variadic imports, E0871); `not` takes one predicate and conditions also precede block statements (section 16 Build conditions); `raw_pointee` spells `const T*`, `const T**` and `const T[N]*` (the `const` qualifies the innermost pointee; parenthesize it before `?`: `(const T*)?`); C item productions are `declaration` alternatives, so the grammar has one closed top level (statement and expression productions below `function` bodies are summarized, not exhaustive); function-pointer parameter names do not affect type identity. `T[N]*` is a pointer to a fixed array; explicit parentheses may be used for clarity. Angle-bracket nesting is parsed in type context without treating two closing generic brackets as a shift. Declaration modifier combinations are validated rather than accepting all permutations; the formatter emits `pub`, `export C`/`extern C`, `unsafe`, `async`, `inline`/`noinline`, `const` in that order where legal. Zero or more target annotations may precede an import/declaration and combine with AND semantics. Imports with no alias introduce the last path component as their module binding or selected symbol name.
+Prefix type parsing consumes the reference/owner expression before an unparenthesized optional suffix, giving the grouping defined in section 5. `&mut` is two tokens, `&` followed by `mut`; the EBNF spelling is shorthand. `try await f()` parses as `try (await f())`. C interop items (section 14): `extern <abi>`/`export <abi>` functions use `function` with those modifiers (`abi` names, section 15 Codegen control; storage stays `C`); `directive` covers the built-in annotation namespaces (section 13), whose argument forms each directive defines; `asm(...)` statements and `global_asm` items follow section 15 Codegen control rule 6 (`asm_operand` / `asm_options` spelled there; module level takes `sym`/`const` operands only); `enum` = tagged unions (section 7), `distinct` = nominal value types (section 5), `interface`, `conf_list`, `conformance_stmt`, `assoc_def` and qualified `receiver`s = section 11 (`impl` is reserved; the `impl I for T { .. }` block is E0701), `static` = section 4 (`thread_local static` is reserved syntax, deferred to R8 with threads, section 12); `name wraps E` variants are error-enum wrapping variants (section 8); generic parameters, bounds, defaults (`Rhs = Self`) and const parameters follow section 11, as do `fn(...)` function-pointer types, `Fn` / `FnMut` / `FnOnce` closure interfaces and closure expressions; `pattern` covers the `match` and `if let` forms of section 7; `...` ends `extern` import parameters only (section 14 C variadic imports, E0871); `not` takes one predicate and conditions also precede block statements (section 16 Build conditions); `raw_pointee` spells `const T*`, `const T**` and `const T[N]*` (the `const` qualifies the innermost pointee; parenthesize it before `?`: `(const T*)?`); C item productions are `declaration` alternatives, so the grammar has one closed top level (statement and expression productions below `function` bodies are summarized, not exhaustive); function-pointer parameter names do not affect type identity. `T[N]*` is a pointer to a fixed array; explicit parentheses may be used for clarity. Angle-bracket nesting is parsed in type context without treating two closing generic brackets as a shift. Declaration modifier combinations are validated rather than accepting all permutations; the formatter emits `pub`, `export C`/`extern C`, `unsafe`, `async`, `inline`/`noinline`, `const` in that order where legal. Zero or more target annotations may precede an import/declaration and combine with AND semantics. Imports with no alias introduce the last path component as their module binding or selected symbol name.
 
 ## 21. Conformance and validation gates
 
