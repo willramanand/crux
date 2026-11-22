@@ -3,8 +3,8 @@
 Usage: test_embed.py CRUXC CRUX WORK_DIR
 
 Accepts bytes, text and nested paths (and `..` that stays inside the package); refuses each
-package-escape / bad-input class at the trust boundary with its own code (E0840 refused path,
-E0841 missing / not a regular file, E0842 over the size bound, E0844 invalid UTF-8 for text); an
+package-escape / bad-input class at the trust boundary with its own code (E0890 refused path,
+E0891 missing / not a regular file, E0892 over the size bound, E0894 invalid UTF-8 for text); an
 edit to an embedded file rebuilds (no stale no-op or CGU hit) while an unchanged rebuild is a
 no-op. Project builds (crux.toml, `crux run`) bind each package, dependencies included, to its
 own root.
@@ -96,7 +96,7 @@ class Embed(unittest.TestCase):
             "lib/assets.cx": "module lib::assets;\n\npub fn size(): i32 {\n"
                              "    return @build::embed(\"../../outside.txt\").len() as i32;\n}\n"})
         codes, text = self.codes(escape)
-        self.assertIn("E0840", codes, text)
+        self.assertIn("E0890", codes, text)
 
     def test_empty_file(self):
         main = self.package("empty", {"main.cx": program(
@@ -115,33 +115,33 @@ class Embed(unittest.TestCase):
         self.assertEqual(self.run_exit(main), 2 * 10 + 5)
 
     def test_dotdot_escape(self):
-        self.refuse("dotdot", '@build::embed("../outside.txt")', "E0840", "outside the package root")
-        self.refuse("dotdot2", '@build::embed("sub/../../outside.txt")', "E0840", "outside the package root",
+        self.refuse("dotdot", '@build::embed("../outside.txt")', "E0890", "outside the package root")
+        self.refuse("dotdot2", '@build::embed("sub/../../outside.txt")', "E0890", "outside the package root",
                     {"sub/x": "x"})
-        # An escape stays E0840 when the target is missing: no probing outside the root.
-        self.refuse("dotdot3", '@build::embed("../nope.txt")', "E0840", "outside the package root")
+        # An escape stays E0890 when the target is missing: no probing outside the root.
+        self.refuse("dotdot3", '@build::embed("../nope.txt")', "E0890", "outside the package root")
 
     def test_absolute(self):
         outside = str((WORK / "absolute" / "outside.txt").as_posix())
-        self.refuse("absolute", '@build::embed("' + outside + '")', "E0840", "':' (drive")
-        self.refuse("rooted", '@build::embed("/etc/passwd")', "E0840", "absolute path")
+        self.refuse("absolute", '@build::embed("' + outside + '")', "E0890", "':' (drive")
+        self.refuse("rooted", '@build::embed("/etc/passwd")', "E0890", "absolute path")
 
     def test_backslash_and_unc(self):
-        self.refuse("backslash", '@build::embed("sub\\\\ok.txt")', "E0840", "use '/' separators")
-        self.refuse("unc", '@build::embed("\\\\\\\\?\\\\C:\\\\x")', "E0840", "use '/' separators")
-        self.refuse("stream", '@build::embed("ok.txt:secret")', "E0840", "':' (drive")
-        self.refuse("control", '@build::embed("ok\\t.txt")', "E0840", "control character")
+        self.refuse("backslash", '@build::embed("sub\\\\ok.txt")', "E0890", "use '/' separators")
+        self.refuse("unc", '@build::embed("\\\\\\\\?\\\\C:\\\\x")', "E0890", "use '/' separators")
+        self.refuse("stream", '@build::embed("ok.txt:secret")', "E0890", "':' (drive")
+        self.refuse("control", '@build::embed("ok\\t.txt")', "E0890", "control character")
 
     def test_device_names(self):
         for name in ("NUL", "con.txt", "COM1", "lpt9.bin", "AUX", "CONIN$", "sub/prn"):
             with self.subTest(name=name):
-                self.refuse("device", '@build::embed("' + name + '")', "E0840", "reserved device name")
+                self.refuse("device", '@build::embed("' + name + '")', "E0890", "reserved device name")
 
     def test_trailing_dot_and_empty_component(self):
-        self.refuse("dot", '@build::embed("ok.txt.")', "E0840", "ends with '.' or a space")
-        self.refuse("space", '@build::embed("ok.txt ")', "E0840", "ends with '.' or a space")
-        self.refuse("double", '@build::embed("sub//ok.txt")', "E0840", "empty path component")
-        self.refuse("empty", '@build::embed("")', "E0840", "the path is empty")
+        self.refuse("dot", '@build::embed("ok.txt.")', "E0890", "ends with '.' or a space")
+        self.refuse("space", '@build::embed("ok.txt ")', "E0890", "ends with '.' or a space")
+        self.refuse("double", '@build::embed("sub//ok.txt")', "E0890", "empty path component")
+        self.refuse("empty", '@build::embed("")', "E0890", "the path is empty")
 
     def test_symlink_escape(self):
         main = self.package("symlink", {"main.cx": program(
@@ -151,7 +151,7 @@ class Embed(unittest.TestCase):
         except (OSError, NotImplementedError) as error:
             self.skipTest(f"symlink creation not permitted on this host: {error}")
         codes, text = self.codes(main)
-        self.assertIn("E0840", codes, text)
+        self.assertIn("E0890", codes, text)
         self.assertIn("outside the package root", text)
 
     def test_symlink_inside_accepted(self):
@@ -171,25 +171,25 @@ class Embed(unittest.TestCase):
                                str(main.parent.parent)], capture_output=True, text=True)
         self.assertEqual(made.returncode, 0, made.stdout + made.stderr)
         codes, text = self.codes(main)
-        self.assertIn("E0840", codes, text)
+        self.assertIn("E0890", codes, text)
         self.assertIn("outside the package root", text)
 
     def test_directory(self):
-        self.refuse("directory", '@build::embed("sub")', "E0841", "is not a regular file", {"sub/x.txt": "x"})
+        self.refuse("directory", '@build::embed("sub")', "E0891", "is not a regular file", {"sub/x.txt": "x"})
 
     def test_missing(self):
-        self.refuse("missing", '@build::embed("nope.bin")', "E0841", "cannot find file")
+        self.refuse("missing", '@build::embed("nope.bin")', "E0891", "cannot find file")
 
     def test_over_size(self):
         env = dict(os.environ, CRUX_INTERNAL_EMBED_LIMIT="4")
-        self.refuse("size", '@build::embed("big.bin")', "E0842", "exceeds the embed limit", {"big.bin": b"12345"}, env)
+        self.refuse("size", '@build::embed("big.bin")', "E0892", "exceeds the embed limit", {"big.bin": b"12345"}, env)
         main = self.package("size_ok", {"main.cx": program(
             '    return @build::embed("four.bin").len() as i32;'), "four.bin": b"1234"})
         result = self.cruxc("run", main, cwd=main.parent, env=env)
         self.assertEqual(result.returncode, 4, result.stderr)
 
     def test_invalid_utf8_text(self):
-        self.refuse("utf8", '@build::embed_text("bad.txt")', "E0844", "is not valid UTF-8", {"bad.txt": b"ok\xff"})
+        self.refuse("utf8", '@build::embed_text("bad.txt")', "E0894", "is not valid UTF-8", {"bad.txt": b"ok\xff"})
         main = self.package("utf8_bytes", {"main.cx": program(
             '    return @build::embed("bad.bin").len() as i32;'), "bad.bin": b"ok\xff"})
         self.assertEqual(self.run_exit(main), 3)
@@ -295,7 +295,7 @@ class Embed(unittest.TestCase):
                                 "\").len() as i32;\n}\n")
                 result = self.tool("check", "--manifest-path", manifest)
                 self.assertNotEqual(result.returncode, 0, result.stdout)
-                self.assertIn("E0840", result.stdout + result.stderr)
+                self.assertIn("E0890", result.stdout + result.stderr)
 
     def test_project_dependency_bound_to_its_own_root(self):
         library = {"src/lib.cx": "module lib;\n\npub fn size(): i32 {\n"
@@ -312,7 +312,7 @@ class Embed(unittest.TestCase):
                                              {"src/lib.cx": library["src/lib.cx"].replace("../assets/d.bin", target)})
                 result = self.tool("check", "--manifest-path", manifest)
                 self.assertNotEqual(result.returncode, 0, result.stdout)
-                self.assertIn("E0840", result.stdout + result.stderr)
+                self.assertIn("E0890", result.stdout + result.stderr)
         manifest, lib = self.project("dep_symlink", "    return lib::size();", {"shared.txt": b"s"},
                                      {"src/lib.cx": library["src/lib.cx"].replace("../assets/d.bin", "link.txt")})
         try:
@@ -321,7 +321,7 @@ class Embed(unittest.TestCase):
             self.skipTest(f"symlink creation not permitted on this host: {error}")
         result = self.tool("check", "--manifest-path", manifest)
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn("E0840", result.stdout + result.stderr)
+        self.assertIn("E0890", result.stdout + result.stderr)
         self.assertIn("outside the package root", result.stdout + result.stderr)
 
 

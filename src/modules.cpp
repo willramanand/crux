@@ -106,7 +106,7 @@ class Loader {
         const std::string spelled =
             e.literal == Expr::Literal::Bytes ? "@build::embed" : "@build::embed_text";
         const auto refuse = [&](const std::string& why) {
-            source.fail("E0840", spelled + " path '" + written + "' refused: " + why, e.span);
+            source.fail("E0890", spelled + " path '" + written + "' refused: " + why, e.span);
         };
         if (written.empty()) {
             refuse("the path is empty");
@@ -145,7 +145,7 @@ class Loader {
         std::error_code error;
         const auto allowed = fs::canonical(embed_root(unit), error);
         if (error) {
-            source.fail("E0841", "cannot resolve the package root for " + spelled, e.span);
+            source.fail("E0891", "cannot resolve the package root for " + spelled, e.span);
         }
         const auto joined = fs::path(source.path).parent_path() /
                             fs::path(std::u8string(reinterpret_cast<const char8_t*>(written.data()),
@@ -159,7 +159,7 @@ class Loader {
             if (!lexical && !within_root(weak, allowed)) {
                 refuse("it resolves outside the package root");
             }
-            source.fail("E0841", "cannot find file '" + written + "' for " + spelled, e.span);
+            source.fail("E0891", "cannot find file '" + written + "' for " + spelled, e.span);
         }
         note(InputProbe::Canonical, joined, probe_path_bytes(path));
         if (!within_root(path, allowed)) {
@@ -168,24 +168,24 @@ class Loader {
         const bool regular = fs::is_regular_file(path, error);
         note(InputProbe::Regular, path, regular && !error);
         if (error || !regular) {
-            source.fail("E0841", "'" + written + "' is not a regular file (" + spelled + ")",
+            source.fail("E0891", "'" + written + "' is not a regular file (" + spelled + ")",
                         e.span);
         }
         auto read = read_bounded(path, embed_size_limit());
         if (read.status == BoundedRead::TooLarge) {
-            source.fail("E0842",
+            source.fail("E0892",
                         "'" + written + "' exceeds the embed limit of " +
                             std::to_string(embed_size_limit()) + " bytes (" + spelled + ")",
                         e.span);
         }
         if (read.status != BoundedRead::Ok) {
-            source.fail("E0841", "cannot read '" + written + "' (" + spelled + ")", e.span);
+            source.fail("E0891", "cannot read '" + written + "' (" + spelled + ")", e.span);
         }
         if (e.literal == Expr::Literal::Text) {
             const auto validation = crux_utf8_validate(
                 reinterpret_cast<const unsigned char*>(read.text.data()), read.text.size());
             if (!validation.valid) {
-                source.fail("E0844",
+                source.fail("E0894",
                             "'" + written + "' is not valid UTF-8 (byte " +
                                 std::to_string(validation.error_offset) +
                                 "); use @build::embed for bytes",

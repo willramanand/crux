@@ -145,7 +145,7 @@ fn main(): i32 {
 `@build::embed("path")` puts a file's bytes into the program at compile time as a static, read-only
 `Slice<u8>` (no allocation, no file read at run time; Zig `@embedFile`, Rust `include_bytes!`, C23
 `#embed`). `@build::embed_text("path")` gives a `StringView` instead and fails the build when the file is
-not valid UTF-8 (`E0844`). The path is relative to the source file.
+not valid UTF-8 (`E0894`). The path is relative to the source file.
 
 ```crux file=greeting.txt
 hello
@@ -166,12 +166,12 @@ fn main(): i32 {
 
 Build inputs are trusted only inside the package, so the path must stay in it: no absolute path, `/`
 separators only, no device names (`NUL`, `COM1`) or `:` streams, and the file it resolves to, after every `..`,
-symlink or junction, must lie inside the package root (`E0840`). A file in `src/` can embed
+symlink or junction, must lie inside the package root (`E0890`). A file in `src/` can embed
 `"../assets/logo.png"` from the package root; `"../../secret.txt"` past the root is refused. A missing file or a directory is
-`E0841`; a file over 4 GiB - 1 bytes is `E0842`. Editing an embedded file rebuilds what uses it, like editing
+`E0891`; a file over 4 GiB - 1 bytes is `E0892`. Editing an embedded file rebuilds what uses it, like editing
 source.
 
-```crux expect-error=E0840
+```crux expect-error=E0890
 module arrays::escape;
 
 fn main(): i32 {

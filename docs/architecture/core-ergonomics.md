@@ -194,12 +194,12 @@ Calls:
   position the table rows (`Expression` target, `EmbedPath` argument, listed by `capabilities`) give E0801.
 - Loader (`Loader::embed_file`, src/modules.cpp; trust boundary): lexical refusals first (empty, control char,
   `\`, `:`, leading `/`, empty component, trailing `.` / space, Windows device names incl.
-  `COM¹` / `CONIN$`; `..` is allowed) -> E0840; then `canonical(source dir / path)` (`..`, symlinks, junctions,
-  reparse points resolved; a missing target is checked with `weakly_canonical` first, so an escape is E0840 not
-  E0841) must lie inside canonical `embed_root` (package root in a project build, module root single-file,
-  std root for std) -> E0840; regular file -> E0841; `read_bounded(embed_size_limit())` -> E0842; text: UTF-8
-  -> E0844. Records the canonical-path and regular-file probes and `Unit::embedded` {canonical path, bytes}.
-- Checker: `Bytes` -> `Slice<u8>`; pending literal outside a load -> E0841. Borrowing: a shared loan on the
+  `COM¹` / `CONIN$`; `..` is allowed) -> E0890; then `canonical(source dir / path)` (`..`, symlinks, junctions,
+  reparse points resolved; a missing target is checked with `weakly_canonical` first, so an escape is E0890 not
+  E0891) must lie inside canonical `embed_root` (package root in a project build, module root single-file,
+  std root for std) -> E0890; regular file -> E0891; `read_bounded(embed_size_limit())` -> E0892; text: UTF-8
+  -> E0894. Records the canonical-path and regular-file probes and `Unit::embedded` {canonical path, bytes}.
+- Checker: `Bytes` -> `Slice<u8>`; pending literal outside a load -> E0891. Borrowing: a shared loan on the
   static-text root (like `text.bytes()` of a literal). Lowering: `text_view` (same `{ptr, len}` constant).
 - Cache: unit CGU key adds `embeds=N` + (path, BLAKE3 of bytes) per file only when the unit embeds (other keys
   unchanged); the input manifest lists the embedded bytes the build used (no re-read, so no race between build
@@ -211,8 +211,8 @@ Calls:
   inactive `@target` declaration never reads, edit rebuilds (no-op miss + 0 CGUs reused), same-size edit with
   mtime restored rebuilds, unchanged build is a no-op. Project mode (`crux run`, takes the `crux` binary):
   `../assets/x` from `src/` accepted, edit rebuilds, `..` past the package root refused; a path dependency is
-  bound to its own root (`..` or a symlink into the root package refused E0840). Manual: 11-arrays-views.md
-  "Embedding files" (run + E0840 doctests), E0840-E0844 rows.
+  bound to its own root (`..` or a symlink into the root package refused E0890). Manual: 11-arrays-views.md
+  "Embedding files" (run + E0890 doctests), E0890-E0894 rows.
 - Not done (docs/hardening-debt.md L4 rows): `align = N` (slice 2), returning an embed from a fn without a
   borrowed parameter (E0204: no static lifetime in signatures), TOCTOU between canonical check and read, hard
   links, bytes held twice in memory, tree-sitter expression rule (slice 2; Zed re-pin = lead).
@@ -224,4 +224,5 @@ Calls:
   `..` allowed (the standard `crux.toml` + `src/` layout embeds `../assets/x`; the canonical package-root check
   catches every escape, a lexical ban would only narrow the bound to the source directory), `/` only, `:` and
   Windows device names refused on every host (a package means the same everywhere); in-package symlinks allowed.
-  Fix round 1 revised the first cut (`..` refused anywhere).
+  Fix round 1 revised the first cut (`..` refused anywhere). Codes E0890-E0894 (E0893 unused; the first cut
+  took E084x, which belongs to layout: E0841 gpu, E0842 bits, E0843 over-aligned `new`).

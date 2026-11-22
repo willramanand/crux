@@ -7183,7 +7183,7 @@ class Checker {
         case Expr::Integer:
             if (e->embed_pending) {
                 // Only load_program reads embed files; a bare parse + check never does.
-                s.fail("E0841", "@build::embed file not read here (no package load)", e->span);
+                s.fail("E0891", "@build::embed file not read here (no package load)", e->span);
             }
             if (e->literal == Expr::Literal::Bytes) {
                 // L4: `@build::embed` bytes are a static read-only `Slice<u8>` view.

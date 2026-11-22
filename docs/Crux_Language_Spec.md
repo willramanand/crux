@@ -844,7 +844,7 @@ a user annotation (E0901 until the section 13 annotation design). Directives tha
 interface hash; `capabilities` lists all built-ins. [T7: one mechanism instead of a dozen keywords; T2; T4; T9]
 `@build::embed("path")` (`Slice<u8>`) and `@build::embed_text("path")` (UTF-8 `StringView`) are the one
 expression-position built-ins: a compile-time file embed, path relative to the module file, bound to the package root
-(core-ergonomics.md section 4, D-C231; E0840-E0844, manual chapter 11).
+(core-ergonomics.md section 4, D-C231; E0890-E0894, manual chapter 11).
 
 ### Static assertions and layout queries
 
