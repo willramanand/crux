@@ -5624,7 +5624,39 @@ struct Replay {
     bool out_of_budget = false;  // the dense replay ran out of the shared budget (E0002 dropped)
     bool addressed_miss = false; // D188: a loan root outside A; the body was rerun dense
     uint64_t miss_partial = 0;   // the sparse run's units before the miss (log `partial`)
+    bool small = false;          // D452: a small body checked by the dense engine
 };
+// D452 (R4a+ perf carry, D177 fallback): a body of at most this many source bytes is checked by
+// the dense engine (the D176 oracle), which skips the sparse engine's fixed per-body cost (phase
+// 2 re-run, region tables) that dominates small bodies. Dense work on a small body is bounded
+// by its size and the same per-body budget; a dense E0002 reruns the body sparse with a fresh
+// budget (D403-like, total <= 2 budgets). CRUX_INTERNAL_BORROW_SMALL=<bytes> sets the cutoff
+// (0 = off: every body sparse, what the sparse-engine tests pin). Off while a sparse test hook
+// runs (CROSSCHECK, SPARSE_FAULT) or an engine is forced (DENSE=1, the fuzz override).
+uint64_t small_body_bytes() {
+    static const uint64_t bytes = [] {
+        const auto value = environment_value("CRUX_INTERNAL_BORROW_SMALL");
+        if (!value || value->empty()) {
+            return uint64_t{2048};
+        }
+        uint64_t parsed = 0;
+        for (const char c : *value) {
+            if (c < '0' || c > '9' || parsed > UINT64_MAX / 10 - 1) {
+                return uint64_t{2048};
+            }
+            parsed = parsed * 10 + static_cast<uint64_t>(c - '0');
+        }
+        return parsed;
+    }();
+    return bytes;
+}
+bool small_dense(const Function& function) {
+    static const bool hooks =
+        environment_value("CRUX_INTERNAL_SPARSE_CROSSCHECK").value_or("") == "1" ||
+        sparse_fault() != Fault::off;
+    return !hooks && !engine_override() && borrow_engine() == Engine::sparse &&
+           function.span.end - function.span.start <= small_body_bytes();
+}
 uint64_t elapsed_micros(std::chrono::steady_clock::time_point start) {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
                                      std::chrono::steady_clock::now() - start)
@@ -5649,6 +5681,24 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
             }
         }
     } const mark;
+    if (small_dense(function)) {
+        try {
+            BorrowChecker(source, function, program, Engine::dense).run();
+            replay.small = true;
+            return;
+        } catch (const Stop&) {
+            if (source.diagnostics.size() <= first || last_failure().source != &source ||
+                source.diagnostics[first].code != "E0002") {
+                replay.small = true;
+                throw; // the dense verdict is the oracle's: the body's result
+            }
+        }
+        // Dense out of budget: the sparse run below decides, on a fresh meter (the log keeps
+        // only the sparse units; the refused dense attempt is bounded by one budget).
+        source.diagnostics.erase(source.diagnostics.begin() + static_cast<std::ptrdiff_t>(first),
+                                 source.diagnostics.end());
+        mark.cut();
+    }
     try {
         BorrowChecker(source, function, program, engine).run();
         return;
@@ -5789,9 +5839,9 @@ class BorrowLog {
         if (replay.addressed_miss) {
             line += ",\"miss\":true,\"partial\":" + std::to_string(replay.miss_partial);
         }
-        line += ",\"units\":" + std::to_string(units) +
-                ",\"engine\":" + (borrow_engine() == Engine::sparse ? "\"sparse\"" : "\"dense\"") +
-                "}\n";
+        line += ",\"units\":" + std::to_string(units) + ",\"engine\":" +
+                (borrow_engine() == Engine::sparse && !replay.small ? "\"sparse\"" : "\"dense\"") +
+                (replay.small ? ",\"small\":true" : "") + "}\n";
         out << line;
         out.flush();
     }

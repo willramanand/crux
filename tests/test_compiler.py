@@ -43,6 +43,10 @@ INVOKE_LOCK = threading.Lock()
 # dense oracle is superlinear there), never a loosened bound.
 ORACLE_FACTOR = 3 if os.environ.get("CRUX_INTERNAL_SPARSE_CROSSCHECK") == "1" else 1
 SHIPPED_ENGINE = {"CRUX_INTERNAL_SPARSE_CROSSCHECK": "0"}
+# D452: small bodies take the dense engine by default; these tests pin the sparse engine on every
+# body (units, scaling, hooks), so the cutoff is off unless a test asks for it
+# (test_borrow_harness.py SmallBodyTests covers the default).
+os.environ.setdefault("CRUX_INTERNAL_BORROW_SMALL", "0")
 
 
 def slot_ir(slot):

@@ -62,8 +62,10 @@ SHAPE_SIZES = (15, 60)
 SHOWN = 20
 CORPORA = ("model", "seeds", "examples", "shapes", "budget")
 # --oracle: both engine switches set on both sides, so an inherited variable cannot pick the engine.
+# D452: the candidate runs every body sparse (small-body dense cutoff off), or the oracle would compare
+# dense with dense on small bodies.
 ORACLE_ENV = {"reference": {"CRUX_INTERNAL_BORROW_DENSE": "1"},
-              "candidate": {"CRUX_INTERNAL_BORROW_DENSE": ""}}
+              "candidate": {"CRUX_INTERNAL_BORROW_DENSE": "", "CRUX_INTERNAL_BORROW_SMALL": "0"}}
 
 
 def baseline_tier(tier):

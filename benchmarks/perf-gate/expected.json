@@ -24,7 +24,7 @@
      "cgus_reused": 0,
      "processes_spawned": 1,
      "bytes_hashed": 1088486,
-     "borrow_work": 524746
+     "borrow_work": 384329
     },
     "noop": {
      "functions_lowered": 0,
@@ -42,11 +42,11 @@
      "cgus_reused": 20,
      "processes_spawned": 1,
      "bytes_hashed": 1088498,
-     "borrow_work": 524764
+     "borrow_work": 384341
     }
    },
-   "recorded_utc": "2026-11-21T23:30:00+00:00",
-   "reason": "R4a+ sp7 slice 4b D432 carried to Linux: escape / permit misses fold the region DAG, +20 borrow_work (524726 -> 524746, 524744 -> 524764); borrow_work is deterministic and platform-independent (Windows == Linux at every record since S1), derived from the Windows record like sp2 / sp6j, confirmed by the sp7f G4 perf-gate leg",
+   "recorded_utc": "2026-11-22T03:15:00+00:00",
+   "reason": "R4a+ perf carry D452 carried to Linux: bodies <= 2048 source bytes take the dense engine, borrow_work 524746 -> 384329, 524764 -> 384341; the cutoff reads body source bytes (gen_project writes LF on both platforms) and borrow_work is platform-independent, so derived from the Windows record like sp2 / sp7 4b (G4 not run in this step)",
    "crux_version": "crux 0.3.21-prototype"
   },
   "windows-amd64": {
@@ -62,7 +62,7 @@
      "cgus_reused": 0,
      "processes_spawned": 1,
      "bytes_hashed": 1088486,
-     "borrow_work": 524746
+     "borrow_work": 384329
     },
     "noop": {
      "functions_lowered": 0,
@@ -80,12 +80,12 @@
      "cgus_reused": 20,
      "processes_spawned": 1,
      "bytes_hashed": 1088498,
-     "borrow_work": 524764
+     "borrow_work": 384341
     }
    },
-   "recorded_utc": "2026-11-21T23:03:20+00:00",
-   "reason": "R4a+ sp7 slice 4b D432: escape / permit misses fold the region DAG (one charged unit per region visited instead of per reference of the materialized set): +20 borrow_work on the gate project",
-   "crux_version": "crux 0.3.21-prototype"
+   "recorded_utc": "2026-11-22T03:13:16+00:00",
+   "reason": "R4a+ perf carry D452: bodies <= 2048 source bytes take the dense engine (D177 fallback; the sparse phase 2 + region tables dominate small bodies): 350 of 361 gate-project bodies, borrow_work 524746 -> 384329, 524764 -> 384341",
+   "crux_version": "crux 0.3.22-prototype"
   }
  },
  "history": [
@@ -238,6 +238,16 @@
    "platform": "linux-x86_64",
    "recorded_utc": "2026-11-21T23:30:00+00:00",
    "reason": "R4a+ sp7 slice 4b D432 carried to Linux: escape / permit misses fold the region DAG, +20 borrow_work (524726 -> 524746, 524744 -> 524764); borrow_work is deterministic and platform-independent (Windows == Linux at every record since S1), derived from the Windows record like sp2 / sp6j, confirmed by the sp7f G4 perf-gate leg"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-22T03:13:16+00:00",
+   "reason": "R4a+ perf carry D452: bodies <= 2048 source bytes take the dense engine (D177 fallback; the sparse phase 2 + region tables dominate small bodies): 350 of 361 gate-project bodies, borrow_work 524746 -> 384329, 524764 -> 384341"
+  },
+  {
+   "platform": "linux-x86_64",
+   "recorded_utc": "2026-11-22T03:15:00+00:00",
+   "reason": "R4a+ perf carry D452 carried to Linux: bodies <= 2048 source bytes take the dense engine, borrow_work 524746 -> 384329, 524764 -> 384341; the cutoff reads body source bytes (gen_project writes LF on both platforms) and borrow_work is platform-independent, so derived from the Windows record like sp2 / sp7 4b (G4 not run in this step)"
   }
  ]
 }

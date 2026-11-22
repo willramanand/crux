@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
@@ -29,6 +30,9 @@ sys.argv[1:] = sys.argv[3:]
 
 # sp6j: the sparse engine is the default; the dense oracle (D176) is asked for by name.
 DENSE = {"CRUX_INTERNAL_BORROW_DENSE": "1"}
+# D452: the sparse-engine pins below run every body sparse (cutoff off); SmallBodyTests runs the
+# shipped default (small bodies dense).
+os.environ.setdefault("CRUX_INTERNAL_BORROW_SMALL", "0")
 REJECTED = "module hook; fn bad(): i32 { var x: i32 = 0; let r: &i32 = &x; x = 1; return *r; } fn good(): i32 { return 1; } fn main() {}"
 
 
@@ -403,6 +407,44 @@ class HookTests(unittest.TestCase):
         self.check("module hook; fn main() {}")
         self.check("module hook; fn main() { }", log="log2")
         self.assertNotEqual(self.lines()[0]["hash"], self.lines("log2")[0]["hash"])
+
+
+class SmallBodyTests(unittest.TestCase):
+    """D452: the shipped default checks bodies of <= CRUX_INTERNAL_BORROW_SMALL (2048) source bytes dense."""
+    setUp, check, lines = HookTests.setUp, HookTests.check, HookTests.lines
+
+    def shipped(self, text, log, **env):
+        with unittest.mock.patch.dict(os.environ):
+            os.environ.pop("CRUX_INTERNAL_BORROW_SMALL", None)
+            os.environ.pop("CRUX_INTERNAL_SPARSE_CROSSCHECK", None)
+            os.environ |= env
+            return self.check(text, log, engine_env={})
+
+    def test_small_bodies_dense_same_verdicts(self):
+        _, run = self.shipped(REJECTED, "small")
+        self.assertEqual(run.returncode, 1, run.stdout[:1500])
+        small = self.lines("small")
+        self.assertEqual({(l["engine"], l.get("small")) for l in small}, {("dense", True)})
+        _, run = self.check(REJECTED, "sparse", engine_env={})  # cutoff off (module default)
+        sparse = self.lines("sparse")
+        self.assertEqual({l["engine"] for l in sparse}, {"sparse"})
+        fields = ("function", "verdict", "errors", "code", "span", "message")
+        self.assertEqual([[l.get(f) for f in fields] for l in small], [[l.get(f) for f in fields] for l in sparse])
+
+    def test_large_body_stays_sparse(self):
+        g = borrow_shapes.breaks(60)
+        self.assertGreater(len(g), 2048)
+        text = "module hook; " + g + " fn h(): i32 { return 1; } fn main() {}"
+        _, run = self.shipped(text, "large")
+        self.assertEqual(run.returncode, 0, run.stdout[:1500])
+        engines = {l["function"]: (l["engine"], l.get("small")) for l in self.lines("large")}
+        self.assertEqual(engines, {"g": ("sparse", None), "h": ("dense", True), "main": ("dense", True)})
+
+    def test_cutoff_and_hooks_turn_it_off(self):
+        for i, env in enumerate(({"CRUX_INTERNAL_BORROW_SMALL": "1"}, {"CRUX_INTERNAL_SPARSE_CROSSCHECK": "1"})):
+            _, run = self.shipped(REJECTED, f"off{i}", **env)
+            self.assertEqual(run.returncode, 1, run.stdout[:1500])
+            self.assertEqual({l["engine"] for l in self.lines(f"off{i}")}, {"sparse"}, env)
 
 
 class CompareTests(unittest.TestCase):
