@@ -115,7 +115,20 @@ class Backend {
     void aligned(const Value& pointer, const Type& pointee, Span span);
     void nonzero(const Value& pointer, Span span);
     // Set while lowering a `&raw` operand: no access, so `*p` there is not alignment-checked.
+    // Every value sub-expression (expression() / into()) clears it for its own extent.
     bool raw_place = false;
+    struct ValueScope {
+        bool& flag;
+        bool saved;
+        explicit ValueScope(bool& f) : flag(f), saved(f) {
+            flag = false;
+        }
+        ~ValueScope() {
+            flag = saved;
+        }
+        ValueScope(const ValueScope&) = delete;
+        ValueScope& operator=(const ValueScope&) = delete;
+    };
     // Debug info (H1.1): the instructions that follow come from the byte `at`; a no-op when
     // debug is off. Returns the position it replaced (restore with locate()).
     std::pair<size_t, size_t> locate_at(size_t at);

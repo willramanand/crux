@@ -6757,6 +6757,9 @@ fn main():i32{
         # makers into `T*` (A1, A14). Old: no check (exit 0 / 7) and E0005 on the flag.
         def run(body, *flags):
             source = self.fixture("module main; import std::memory; struct S{a:u32;b:u32;} "
+                                  "fn g(x:u32):u32[4]{return [x,x,x,x];} "
+                                  "fn mk(a:usize):u32*?{unsafe{return memory::with_exposed_provenance<u32>(a);}} "
+                                  "fn take(q:u32*?):i32{if(q!=null){return 1;}return 0;} "
                                   "fn main():i32{var a:u32[4]=[0,0,0,0];let base=&raw mut a[0];"
                                   "unsafe{let p=base.cast<u8>().add(1).cast<u32>();"
                                   + body + "}return 7;}")
@@ -6784,6 +6787,9 @@ fn main():i32{
             ("let q=memory::with_exposed_provenance<u32>(0);", zero),  # A14
             ("let q=memory::without_provenance<u32>(0);", zero),
             ("let q=memory::transmute<u32*>(0 as usize);", zero),
+            # H2.4a nit: a value inside a `&raw` operand (call argument of an indexed
+            # temporary) is an access. Old: no check (exit 7).
+            ("let r=&raw g(*p)[0];", alignment),
         ]
         for body, message in checked:
             for flags in ((), ("--release", "--unsafe-checks=on")):
@@ -6799,7 +6805,11 @@ fn main():i32{
         for body in ("let v=p.read_unaligned();", "p.write_unaligned(3);", "let r=&raw mut *p;",
                      "let v=base.read(); *base=v+1;",
                      "let q:u32*?=memory::with_exposed_provenance<u32>(0);if(q!=null){return 1;}",
-                     "let q:u32*?=memory::without_provenance<u32>(0);if(q!=null){return 1;}"):
+                     "let q:u32*?=memory::without_provenance<u32>(0);if(q!=null){return 1;}",
+                     # D684 via return / call argument: None at 0, present otherwise.
+                     "if(mk(0)!=null||mk(8)==null){return 1;}",
+                     "if(take(memory::without_provenance<u32>(0))!=0){return 1;}"
+                     "if(take(memory::with_exposed_provenance<u32>(8))!=1){return 2;}"):
             with self.subTest(body=body):
                 out = run(body)
                 self.assertEqual(out.returncode, 7, out.stderr)

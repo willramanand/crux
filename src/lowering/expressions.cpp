@@ -13,11 +13,10 @@ Addr Backend::address(const Expr& e) {
     case Expr::Name:
         return e.link_name.empty() ? place(e.symbol) : constant(e.link_name);
     case Expr::Dereference: {
-        // The pointer operand is a value (loads in it are accesses, checked).
+        // The pointer operand is a value (loads in it are accesses, checked: expression()
+        // clears raw_place).
         const bool skip = raw_place;
-        raw_place = false;
         auto target = referent(*e.args[0], e.type);
-        raw_place = skip;
         if (e.args[0]->type.pointer() && !skip) {
             aligned(target.value(types), e.type, e.span); // H2.4a: `*p` accesses the pointee
         }
@@ -29,10 +28,7 @@ Addr Backend::address(const Expr& e) {
     }
     case Expr::Index: {
         auto [pointer, length] = array_storage(*e.args[0]);
-        const bool skip = raw_place;
-        raw_place = false; // the index is a value
-        const auto index = expression(*e.args[1]);
-        raw_place = skip;
+        const auto index = expression(*e.args[1]); // a value: raw_place cleared
         auto outside = fn.icmp(Pred::Uge, index, length);
         guard(outside, "P0006", e.span);
         if (e.args[0]->type.length == Type::unsized) {
@@ -291,6 +287,7 @@ Addr Backend::field(const Expr& e) {
 }
 // Writes `e`'s value into `dest`, which nothing else can reach until the consumer marks it live.
 void Backend::into(const Expr& e, const Addr& dest) {
+    const ValueScope value_scope(raw_place); // H2.4a nit: a value is never a `&raw` operand
     const DebugRestore at(*this, e.span.start);
     if (!memory(e.type)) {
         fn.store(expression(e), dest);
@@ -544,6 +541,7 @@ Value Backend::expression(const Expr& e) {
     if (memory(e.type)) {
         throw std::logic_error("internal error: memory value lowered as an SSA value");
     }
+    const ValueScope value_scope(raw_place); // H2.4a nit: a value is never a `&raw` operand
     const DebugRestore at(*this, e.span.start);
     // Claim the owned slot before the operands so slot numbering stays pre-order.
     const bool owned = e.kind != Expr::Temporary && e.type.needs_cleanup() && !e.is_place;
