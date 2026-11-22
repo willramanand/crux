@@ -109,6 +109,10 @@ Backend::Backend(const Program& program, const Partition& partition, size_t cgu,
             memory_names.insert(entry.first);
         }
     }
+    if (options.address_sanitizer) {
+        // H1.5 (D81): the `asan` pass instruments only functions with `sanitize_address`.
+        module.every_function.kinds.push_back(Attribute::SanitizeAddress);
+    }
     // A CGU declares only the named types it touches, each on first use.
     types.on_named = [this](IrType named) { define_named(named); };
     // A call into another CGU declares the callee from its signature (fast-builds-p1c 12a).

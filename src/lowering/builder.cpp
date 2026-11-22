@@ -25,6 +25,8 @@ const char* text(Attribute attribute) {
         return "noinline";
     case Attribute::NoReturn:
         return "noreturn";
+    case Attribute::SanitizeAddress:
+        return "sanitize_address";
     }
     return "";
 }
@@ -510,7 +512,7 @@ void ModuleBuilder::entry_point(const Callee& main) {
     // `define i32 @main()`: the call and the `ret`.
     ++counted.functions;
     counted.instructions += 2;
-    sink.entry_point(main);
+    sink.entry_point(main, every_function);
 }
 void ModuleBuilder::fuzz_entry_point(const Callee& target) {
     // A Slice<u8> view is one `{ ptr, i64 }` value (Passing::Scalar).
@@ -523,7 +525,7 @@ void ModuleBuilder::fuzz_entry_point(const Callee& target) {
     // Two `insertvalue`s (the view), the call and the `ret`.
     ++counted.functions;
     counted.instructions += 4;
-    sink.fuzz_entry_point(target);
+    sink.fuzz_entry_point(target, every_function);
 }
 void ModuleBuilder::define_type(IrType named, IrType body) {
     const auto* fields = types.fields(body);
@@ -599,7 +601,16 @@ void FunctionBuilder::define(const std::string& linkage, const Callee& callee,
         parameter_types[parameters[i].name] = callee.params[i];
     }
     ++module.counted.functions;
-    sink.define(linkage, callee, parameters, attributes);
+    if (module.every_function.empty()) {
+        sink.define(linkage, callee, parameters, attributes);
+    } else {
+        auto all = attributes;
+        all.kinds.insert(all.kinds.end(), module.every_function.kinds.begin(),
+                         module.every_function.kinds.end());
+        all.strings.insert(all.strings.end(), module.every_function.strings.begin(),
+                           module.every_function.strings.end());
+        sink.define(linkage, callee, parameters, all);
+    }
     open(callee.name, callee.result);
 }
 void FunctionBuilder::open(const std::string& function_name, IrType result_type) {

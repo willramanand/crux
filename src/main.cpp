@@ -1257,8 +1257,8 @@ static int run_compiler(int argc, char** argv) {
                     if (emit_llvm && outcome.parse_error.empty() && outcome.verify_error.empty()) {
                         if (address_sanitizer) {
                             // H1.5 (D513): the kept IR is the module the asan pass gets, with
-                            // its `sanitize_address` attributes (added on the LLVM API module
-                            // only); sanitize off keeps the TextSink text (G5 snapshots).
+                            // its `sanitize_address` attributes (the TextSink prints them
+                            // too, D689); sanitize off keeps the TextSink text (G5 snapshots).
                             char* printed = api.LLVMPrintModuleToString(built->module);
                             write_file(staged_irs / ir_name(cgu), printed);
                             api.LLVMDisposeMessage(printed);

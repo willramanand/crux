@@ -691,7 +691,7 @@ void LlvmSink::scope_close() {
         apply_location();
     }
 }
-void LlvmSink::entry_point(const lowering::Callee& main) {
+void LlvmSink::entry_point(const lowering::Callee& main, const lowering::Attributes& attributes) {
     if (di) {
         di_scopes.clear();
         api.LLVMSetCurrentDebugLocation2(builder, nullptr);
@@ -699,6 +699,8 @@ void LlvmSink::entry_point(const lowering::Callee& main) {
     auto* i32 = api.LLVMIntTypeInContext(context, 32);
     auto* entry_function =
         api.LLVMAddFunction(module, "main", api.LLVMFunctionType(i32, nullptr, 0, 0));
+    add_attributes(entry_function, nullptr, static_cast<unsigned>(LLVMAttributeFunctionIndex),
+                   attributes);
     api.LLVMPositionBuilderAtEnd(
         builder, api.LLVMAppendBasicBlockInContext(context, entry_function, "entry"));
     // The shim calls Crux `main` (which has a subprogram): its own artificial one gives the
@@ -711,7 +713,8 @@ void LlvmSink::entry_point(const lowering::Callee& main) {
                                       returns_status ? local_name("%status") : "");
     api.LLVMBuildRet(builder, returns_status ? status : api.LLVMConstInt(i32, 0, 0));
 }
-void LlvmSink::fuzz_entry_point(const lowering::Callee& target) {
+void LlvmSink::fuzz_entry_point(const lowering::Callee& target,
+                                const lowering::Attributes& attributes) {
     if (di) {
         di_scopes.clear();
         api.LLVMSetCurrentDebugLocation2(builder, nullptr);
@@ -721,6 +724,7 @@ void LlvmSink::fuzz_entry_point(const lowering::Callee& target) {
                             api.LLVMIntTypeInContext(context, 64)};
     auto* shim = api.LLVMAddFunction(module, "LLVMFuzzerTestOneInput",
                                      api.LLVMFunctionType(i32, params, 2, 0));
+    add_attributes(shim, nullptr, static_cast<unsigned>(LLVMAttributeFunctionIndex), attributes);
     api.LLVMPositionBuilderAtEnd(builder,
                                  api.LLVMAppendBasicBlockInContext(context, shim, "entry"));
     // As for `main`: an artificial subprogram keeps the call located when the target inlines.
@@ -1031,23 +1035,8 @@ LLVMModuleRef lower_to_llvm(const Program& program, const Partition& partition, 
     if (counts) {
         *counts = emitted;
     }
-    auto* module = sink.take();
-    if (options.address_sanitizer) {
-        // H1.5 (D81): the `asan` pass instruments only functions with `sanitize_address`.
-        const auto& api = llvm_api();
-        const unsigned kind = api.LLVMGetEnumAttributeKindForName("sanitize_address", 16);
-        if (kind == 0) {
-            throw std::runtime_error("LLVM has no attribute sanitize_address");
-        }
-        auto* attribute = api.LLVMCreateEnumAttribute(context, kind, 0);
-        for (auto* function = api.LLVMGetFirstFunction(module); function;
-             function = api.LLVMGetNextFunction(function)) {
-            if (api.LLVMCountBasicBlocks(function) != 0) {
-                api.LLVMAddAttributeAtIndex(
-                    function, static_cast<unsigned>(LLVMAttributeFunctionIndex), attribute);
-            }
-        }
-    }
-    return module;
+    // H1.5 (D81): `sanitize_address` (the `asan` pass instruments only functions carrying it)
+    // comes from lowering (ModuleBuilder::every_function), as in the TextSink.
+    return sink.take();
 }
 } // namespace crux

@@ -37,8 +37,9 @@ class LlvmSink final : public lowering::Sink {
                          const lowering::Init& init) override;
     void declare(const lowering::Callee& callee) override;
     void declare_external(const lowering::Callee& callee) override;
-    void entry_point(const lowering::Callee& main) override;
-    void fuzz_entry_point(const lowering::Callee& target) override;
+    void entry_point(const lowering::Callee& main, const lowering::Attributes& attributes) override;
+    void fuzz_entry_point(const lowering::Callee& target,
+                          const lowering::Attributes& attributes) override;
     void define(const std::string& linkage, const lowering::Callee& callee,
                 const std::vector<lowering::Parameter>& parameters,
                 const lowering::Attributes& attributes) override;

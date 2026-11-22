@@ -5725,6 +5725,27 @@ fn main():i32{
         run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=30 * SCALE)
         self.assertEqual(run.returncode, 42, run.stderr)
 
+    def test_sanitize_address_sinks_agree_on_glue(self):
+        # h2-6d (D689): `sanitize_address` comes from lowering, so the TextSink prints it on every
+        # definition the LlvmSink builds: generic drop glue (`Holder<own Item>`, an aggregate of
+        # owners), instance bodies and the `main` shim. The old LLVM-module-only pass left the
+        # text without it -> sink check E9000 on `crux_drop$...`.
+        source = self.fixture("module resources;\nstruct Item { value: i32; }\n"
+                              "struct Holder<T> { item: T; }\nstruct Pair { a: own Item; b: own Item; }\n"
+                              "fn wrap<T>(x: T): Holder<T> { return Holder { item: move x }; }\n"
+                              "fn main(): i32 { let h = wrap(new Item { value: 40 });"
+                              " let p = wrap(Pair { a: new Item { value: 1 }, b: new Item { value: 1 } });"
+                              " return h.item.value + p.item.a.value + p.item.b.value; }\n")
+        executable = source.parent / "glue.exe"
+        checked = dict(os.environ, CRUX_INTERNAL_SINK_CHECK="1")
+        data = self.envelope(self.invoke("build", source, "-o", executable, "--sanitize=address",
+                                         "--format", "json", env=checked))
+        if data["diagnostics"] and data["diagnostics"][0]["code"] == "E0816":
+            return  # no ASan runtime captured by this build
+        self.assertEqual(data["diagnostics"], [], data)
+        run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=30 * SCALE)
+        self.assertEqual(run.returncode, 42, run.stderr)
+
     def test_generic_instance_recheck(self):
         # D115 / D466: CRUX_INTERNAL_RECHECK_INSTANCES=1 rechecks every instance (substitution
         # complete + borrow check) and a correct program still builds and runs; `fault` keeps the

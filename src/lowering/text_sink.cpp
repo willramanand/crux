@@ -98,9 +98,15 @@ void TextSink::declare_external(const Callee& callee) {
     }
     declarations << ")\n";
 }
-void TextSink::entry_point(const Callee& main) {
+namespace {
+// ` <attributes>` after a header, or nothing.
+std::string spaced(const Attributes& attributes) {
+    return attributes.empty() ? std::string() : ' ' + attributes_text(attributes);
+}
+} // namespace
+void TextSink::entry_point(const Callee& main, const Attributes& attributes) {
     const bool returns_status = main.result == types.i32();
-    code << "define i32 @main() {\nentry:\n";
+    code << "define i32 @main()" << spaced(attributes) << " {\nentry:\n";
     if (returns_status) {
         code << "  %status = call i32 " << function_name(main.name) << "()\n  ret i32 %status\n";
     } else {
@@ -108,9 +114,10 @@ void TextSink::entry_point(const Callee& main) {
     }
     code << "}\n";
 }
-void TextSink::fuzz_entry_point(const Callee& target) {
+void TextSink::fuzz_entry_point(const Callee& target, const Attributes& attributes) {
     const auto view = target.params[0].text();
-    code << "define i32 @LLVMFuzzerTestOneInput(ptr %data, i64 %size) {\nentry:\n  %view.0 = "
+    code << "define i32 @LLVMFuzzerTestOneInput(ptr %data, i64 %size)" << spaced(attributes)
+         << " {\nentry:\n  %view.0 = "
          << "insertvalue " << view << " poison, ptr %data, 0\n  %view = insertvalue " << view
          << " %view.0, i64 %size, 1\n  call void " << function_name(target.name) << "(" << view
          << " %view)\n  ret i32 0\n}\n";

@@ -71,11 +71,12 @@ class Sink {
     // A function another CGU defines (fast-builds-p1c D34): `declare hidden` with the full
     // signature (sret and parameter attributes), so a call to it binds within the executable.
     virtual void declare_external(const Callee& callee) = 0;
-    // `define i32 @main()` calling the checked `main`.
-    virtual void entry_point(const Callee& main) = 0;
+    // `define i32 @main() <attributes>` calling the checked `main`.
+    virtual void entry_point(const Callee& main, const Attributes& attributes) = 0;
     // H1.5 slice 5d (D83): `define i32 @LLVMFuzzerTestOneInput(ptr, i64)` passing the bytes to
-    // `target` (a `(ptr, i64) -> void` Slice<u8> view) and returning 0.
-    virtual void fuzz_entry_point(const Callee& target) = 0;
+    // `target` (a `(ptr, i64) -> void` Slice<u8> view) and returning 0; `attributes` as for
+    // entry_point.
+    virtual void fuzz_entry_point(const Callee& target, const Attributes& attributes) = 0;
 
     // Function. `define` writes the header of a registered signature; `open` starts the body;
     // `close` ends it. Entry-block slots come before the body, in creation order. `linkage` is
@@ -194,8 +195,8 @@ class TextSink final : public Sink {
                const Init& init) override;
     void declare(const Callee& callee) override;
     void declare_external(const Callee& callee) override;
-    void entry_point(const Callee& main) override;
-    void fuzz_entry_point(const Callee& target) override;
+    void entry_point(const Callee& main, const Attributes& attributes) override;
+    void fuzz_entry_point(const Callee& target, const Attributes& attributes) override;
     void define(const std::string& linkage, const Callee& callee,
                 const std::vector<Parameter>& parameters, const Attributes& attributes) override;
     void open(const std::string& name, IrType result) override;

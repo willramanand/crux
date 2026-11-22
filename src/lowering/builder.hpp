@@ -195,7 +195,16 @@ struct Arg {
 // An enum attribute lowering puts on a parameter, a result or a function (fast-builds-p1b D28):
 // structured, so a sink that builds LLVM objects never parses attribute text. text() is the
 // TextSink spelling.
-enum class Attribute { NoAlias, ReadOnly, CapturesNone, ZeroExt, InlineHint, NoInline, NoReturn };
+enum class Attribute {
+    NoAlias,
+    ReadOnly,
+    CapturesNone,
+    ZeroExt,
+    InlineHint,
+    NoInline,
+    NoReturn,
+    SanitizeAddress
+};
 const char* text(Attribute attribute);
 
 // The attributes of one parameter, result or function: enum attributes in order, then string
@@ -306,6 +315,9 @@ class ModuleBuilder {
     // an external function (Sink::declare_external). Otherwise a miss throws.
     const Callee& callee(const std::string& name);
     std::function<std::optional<Callee>(const std::string&)> resolve;
+    // Function attributes every definition of this module carries, entry points included,
+    // after its own (H1.5 D81 `sanitize_address`): one path for both sinks (h2-6d D689).
+    Attributes every_function;
     // Records an LLVM intrinsic and declares it to the sink on first use.
     const Callee& intrinsic(const Callee& callee);
     // What this module emitted so far (the perf gate counters, lowering::IrCounts): FunctionBuilder
