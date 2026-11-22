@@ -129,6 +129,7 @@ std::optional<IrType> named_body(IrTypes& types, const Program& program, std::st
             }
             std::vector<IrType> fields;
             fields.reserve(found->second->fields.size());
+            const auto cap = layout::packed_cap(found->second->annotations);
             for (const auto& member : found->second->fields) {
                 auto value = field(member.type);
                 if (!value) {
@@ -138,7 +139,20 @@ std::optional<IrType> named_body(IrTypes& types, const Program& program, std::st
                 // zero-byte marker right before it, so LLVM places it at the next multiple of
                 // N; IrTypes::physical maps field numbers past the markers (D698).
                 const auto field_raise = layout::record_alignment(member.annotations);
-                if (field_raise > types.alignment(*value)) {
+                const auto natural = types.alignment(*value);
+                if (cap != 0 && natural > cap) {
+                    // H3.2a (D708): a field above the pack cap becomes a `[S x i8]` stand-in at
+                    // max(cap, raise) (a marker before it when > 1); LLVM's own layout then
+                    // equals the engine's and field access uses the field's shape
+                    // (IrTypes::set_packed).
+                    const auto want = std::max<uint64_t>(cap, field_raise);
+                    if (want > 1) {
+                        fields.push_back(types.align_marker(want));
+                    }
+                    fields.push_back(types.array(types.alloc_size(*value), types.i8()));
+                    continue;
+                }
+                if (field_raise > natural) {
                     fields.push_back(types.align_marker(field_raise));
                 }
                 fields.push_back(*value);
@@ -266,6 +280,24 @@ void Backend::define_named(IrType named) {
     module.define_type(named, *body);
     if (!union_members.empty()) {
         types.set_union(named, std::move(union_members));
+    }
+    // H3.2a: a packed record's fields keep their own shapes + capped place alignment.
+    if (program.structures) {
+        const auto found = program.structures->find(name);
+        const auto cap = found != program.structures->end() && !found->second->c_union
+                             ? layout::packed_cap(found->second->annotations)
+                             : 0;
+        if (cap != 0) {
+            std::vector<IrTypeNode::PackedMember> members;
+            for (const auto& member : found->second->fields) {
+                const auto shape = ir(member.type);
+                const auto natural = types.alignment(shape);
+                const auto align = std::max<uint64_t>(std::min<uint64_t>(natural, cap),
+                                                      layout::record_alignment(member.annotations));
+                members.push_back({shape, align < natural ? align : 0});
+            }
+            types.set_packed(named, std::move(members));
+        }
     }
 }
 namespace {

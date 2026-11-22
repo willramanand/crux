@@ -404,6 +404,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0830` | call to an `unsafe fn` (or unsafe operation) outside an `unsafe { }` block | [14](14-unsafe-raw-memory.md) |
 | `E0831` | `bitcast` / `transmute` source and target sizes differ (or are not known here) | [14](14-unsafe-raw-memory.md) |
 | `E0832` | byte-level operation or `T: Plain` bound on a non-`Plain` type | [14](14-unsafe-raw-memory.md) |
+| `E0833` | reference (`&`, `&mut`, method `self`) to a `@layout::packed` field below its type's alignment, or a packed field / struct that needs cleanup (copy the field out: `let v = s.f;`, or `&raw`) | [14](14-unsafe-raw-memory.md) |
 | `E0834` | `offset_of` path names an unknown field or steps through a pointer, view, enum or array | [14](14-unsafe-raw-memory.md) |
 | `E0835` | `static_assert` failed or its condition is not a constant | [14](14-unsafe-raw-memory.md) |
 | `E0836` | `&raw` operand is not a place | [14](14-unsafe-raw-memory.md) |

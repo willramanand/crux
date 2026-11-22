@@ -291,6 +291,16 @@ bool c_union_type(const Program& program, const Type& t) {
     const auto found = program.structures->find(t.name.str());
     return found != program.structures->end() && found->second->c_union;
 }
+// H3.2a: the `@layout::packed[(N)]` cap of the record `t` names, 0 when not packed.
+uint64_t packed_type_cap(const Program& program, const Type& t) {
+    if (t.form != Type::Named || !program.structures) {
+        return 0;
+    }
+    const auto found = program.structures->find(t.name.str());
+    return found != program.structures->end() && !found->second->c_union
+               ? layout::packed_cap(found->second->annotations)
+               : 0;
+}
 // H3.1b2 (spec section 15 C interop, D699): a `c struct` field type: fixed-width numbers, raw
 // pointers, sized arrays of those, other `c struct`s. Native bool / char / enums, views, owners,
 // references, results and native structs need a C-facing wrapper (E0609). `T*?` too for now:
@@ -2316,14 +2326,15 @@ Measured measure_layout(Program& program, std::set<std::string>& active, const T
     }
     active.insert(type.name);
     size_t depth = 1;
-    const auto record = [&](const std::vector<Field>& fields) {
+    const auto record = [&](const std::vector<Field>& fields, uint64_t cap) {
         StorageLayout out;
         for (const auto& field : fields) {
             auto [inner, field_depth] =
                 check(measure_layout(program, active, field.type, source, span));
-            // H3.1b2: a field `@layout::align(N)` raises the field's alignment, not its size.
-            append_field(out,
-                         layout::field_aligned(inner, layout::record_alignment(field.annotations)));
+            // H3.1b2: a field `@layout::align(N)` raises the field's alignment, not its size;
+            // H3.2a: a packed record caps it first (clang pack rule).
+            append_field(out, layout::field_aligned(layout::capped(inner, cap),
+                                                    layout::record_alignment(field.annotations)));
             depth = std::max(depth, field_depth + 1);
             check({out, depth});
         }
@@ -2333,7 +2344,7 @@ Measured measure_layout(Program& program, std::set<std::string>& active, const T
     if (type.traits && type.traits->enumeration) {
         result = {4, 4};
         for (const auto& variant : program.enumerations->at(type.name)->variants) {
-            append_field(result, record(variant.fields));
+            append_field(result, record(variant.fields, 0));
             check({result, depth});
         }
         result = finish_record(result);
@@ -2353,7 +2364,7 @@ Measured measure_layout(Program& program, std::set<std::string>& active, const T
             }
             natural = layout::union_of(members);
         } else {
-            natural = record(structure.fields);
+            natural = record(structure.fields, layout::packed_cap(structure.annotations));
         }
         // H3.1b: `@layout::align(N)` raises the record (one engine rule, src/layout.cpp).
         result = layout::aligned(natural, layout::record_alignment(structure.annotations));
@@ -2387,8 +2398,10 @@ std::string layout_report(const Program& program) {
             std::string fields;
             StorageLayout running;
             for (const auto& field : structure.fields) {
-                const auto own = layout::field_aligned(storage_layout(program, field.type),
-                                                       layout::record_alignment(field.annotations));
+                const auto own =
+                    layout::field_aligned(layout::capped(storage_layout(program, field.type),
+                                                         layout::packed_cap(structure.annotations)),
+                                          layout::record_alignment(field.annotations));
                 // A c union member sits at 0; a struct field where the engine's rule puts it.
                 const uint64_t offset = structure.c_union ? 0 : append_field(running, own);
                 fields += std::string(fields.empty() ? "" : ",") +
@@ -2571,6 +2584,9 @@ bool nominal_contains_array(const Program& program, const std::string& name, boo
             }
         }
     } else if (auto found = program.structures->find(name); found != program.structures->end()) {
+        // H3.2a: a packed body holds `[S x i8]` stand-ins, so it moves through memory
+        // (Passing::Indirect), never leaf by leaf.
+        found_array = layout::packed_cap(found->second->annotations) != 0;
         for (const auto& field : found->second->fields) {
             found_array = found_array || contains_array(program, field.type);
         }
@@ -4484,6 +4500,26 @@ class Checker {
         }
         return nullptr;
     }
+    // H3.2a (layout-control.md "Packed", spec section 15 rule 2): a reference promises its
+    // type's alignment, which a packed field place may not have.
+    uint64_t natural_alignment(const Type& type) {
+        std::set<std::string> open;
+        const auto laid = layout_type(type, open);
+        return laid ? layout_types.alignment(*laid) : 1;
+    }
+    void refuse_packed_borrow(const Expr& place, const std::string& what) {
+        if (place.packed_align == 0) {
+            return;
+        }
+        const std::string name =
+            place.kind == Expr::Member ? "field '" + place.text + "'" : "place";
+        s.fail("E0833",
+               "cannot borrow packed " + name + " for " + what + ": its type needs alignment " +
+                   std::to_string(natural_alignment(place.type)) + ", the packed place has " +
+                   std::to_string(place.packed_align) +
+                   "; copy the field out (`let v = s.f;`) or use `&raw`",
+               place.span);
+    }
     void receiver(E& e, const Type& expected) {
         if (expected.form == Type::Owner) {
             coerce(e, expected);
@@ -4522,6 +4558,7 @@ class Checker {
         if (expected.form == Type::MutableReference && !e->mutable_place) {
             s.fail("E0104", "exclusive receiver borrow requires a mutable place", e->span);
         }
+        refuse_packed_borrow(*e, "the method receiver");
         auto borrow = std::make_unique<Expr>();
         borrow->kind = Expr::Borrow;
         borrow->type = expected;
@@ -5654,6 +5691,9 @@ class Checker {
         allow_unsized = false;
         const Type operand = e->args[0]->type;
         array_place(e->args[0]);
+        if (!operand.reference()) {
+            refuse_packed_borrow(*e->args[0], "a view (`slice`)");
+        }
         const Type base = e->args[0]->type;
         bool mutable_view = false;
         if (operand.reference()) {
@@ -6422,6 +6462,11 @@ class Checker {
                        e->args[1]->span);
             }
             e->type = *base.element;
+            if (e->args[0]->packed_align != 0) {
+                // H3.2a: an element of an array field of a packed record.
+                const uint64_t natural = natural_alignment(e->type);
+                e->packed_align = e->args[0]->packed_align < natural ? e->args[0]->packed_align : 0;
+            }
             e->is_place = true;
             e->mutable_place = e->args[0]->mutable_place;
             raw_value_check(*e);
@@ -6504,6 +6549,7 @@ class Checker {
             if (e->text == "&mut" && !e->args[0]->mutable_place) {
                 s.fail("E0104", "an exclusive borrow requires a mutable place", e->span);
             }
+            refuse_packed_borrow(*e->args[0], "`" + e->text + "`");
             if (e->args[0]->type.contains_borrow()) {
                 s.fail("E0902", "references to reference-containing storage are not yet supported",
                        e->span);
@@ -6739,6 +6785,21 @@ class Checker {
                 e->union_member = true;
             }
             e->type = f->type;
+            // H3.2a: a field of a packed record (or any place inside one) may sit below its
+            // natural alignment.
+            if (const auto cap = packed_type_cap(program, e->args[0]->type);
+                cap != 0 || e->args[0]->packed_align != 0) {
+                const uint64_t natural = natural_alignment(f->type);
+                uint64_t align = natural;
+                if (cap != 0) {
+                    align =
+                        std::max(std::min(natural, cap), layout::record_alignment(f->annotations));
+                }
+                if (e->args[0]->packed_align != 0) {
+                    align = std::min(align, e->args[0]->packed_align);
+                }
+                e->packed_align = align < natural ? align : 0;
+            }
             e->field_indices.push_back(index);
             e->is_place = e->args[0]->is_place;
             e->mutable_place = e->args[0]->mutable_place;
@@ -10855,6 +10916,36 @@ class Phases {
             }
         } while (changed);
         program.traits_final = true;
+        // H3.2a (spec section 15 rule 2): packed fields are cleanup-free (dropping one would
+        // need a reference to an under-aligned place).
+        for (size_t index : units_in_index_order()) {
+            auto& unit = program.units[index];
+            for (auto& structure : unit->module.structures) {
+                if (structure.c_union || layout::packed_cap(structure.annotations) == 0) {
+                    continue;
+                }
+                each(*unit->source, structure, [&] {
+                    if (structure.destructor) {
+                        unit->source->fail("E0833",
+                                           "packed struct '" + structure.name +
+                                               "' cannot have a destructor (packed fields are "
+                                               "cleanup-free)",
+                                           structure.span);
+                    }
+                    for (const auto& field : structure.fields) {
+                        if (field.type.needs_cleanup()) {
+                            unit->source->fail(
+                                "E0833",
+                                "packed field '" + field.name + "' has type " +
+                                    display_type(field.type) +
+                                    ", which needs cleanup (packed fields are cleanup-free); "
+                                    "keep owning values outside the packed record",
+                                field.span);
+                        }
+                    }
+                });
+            }
+        }
         // H3.1c slice 1: a distinct carries a Copy representation (handles, ids, scalars);
         // moves / drops through `from_repr` / `repr` land later (hardening-debt.md H3.1c).
         for (size_t index : units_in_index_order()) {

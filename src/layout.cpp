@@ -31,6 +31,22 @@ StorageLayout field_aligned(StorageLayout natural, std::uint64_t alignment) {
     return natural;
 }
 
+std::uint64_t packed_cap(const std::vector<BuiltinAnnotation>& annotations) {
+    for (const auto& a : annotations) {
+        if (a.space == "layout" && a.name == "packed") {
+            return a.number ? *a.number : 1; // power of two (parser / const fold), one per record
+        }
+    }
+    return 0;
+}
+
+StorageLayout capped(StorageLayout natural, std::uint64_t cap) {
+    if (cap != 0) {
+        natural.align = std::min(natural.align, cap);
+    }
+    return natural;
+}
+
 StorageLayout union_of(const std::vector<StorageLayout>& members) {
     StorageLayout out{0, 1};
     for (const auto& member : members) {

@@ -76,6 +76,14 @@ struct IrTypeNode {
     // Named struct of a `c union` (H3.1b3): source member i has shape union_members[i] at
     // offset 0 (FunctionBuilder::field, field_offset); empty otherwise.
     std::vector<IrType> union_members = {};
+    // Named struct of a `@layout::packed[(N)]` record (H3.2a): source field i has shape
+    // packed_members[i].shape (its body member may be a `[S x i8]` stand-in) and the place
+    // alignment packed_members[i].align (< its natural alignment, 0 = natural).
+    struct PackedMember {
+        IrType shape;
+        uint64_t align;
+    };
+    std::vector<PackedMember> packed_members = {};
 };
 
 // A scalar inside a struct and the field indices that reach it.
@@ -138,6 +146,7 @@ class IrTypes {
     size_t physical(IrType type, size_t logical) const;
     // H3.1b3: registers the member shapes of named `c union` struct `named` (after set_body).
     void set_union(IrType named, std::vector<IrType> members);
+    void set_packed(IrType named, std::vector<IrTypeNode::PackedMember> members);
     // The member shapes of a `c union` named struct; nullptr for every other type.
     static const std::vector<IrType>* union_members(IrType type);
     static bool is_align_marker(IrType type);
@@ -187,6 +196,9 @@ struct Addr {
     Ref ptr;
     IrType pointee;
     Ref root;
+    // H3.2a: the place's guaranteed alignment when below the pointee's natural one (a field of a
+    // packed record, or inside one); loads / stores then carry `align N`. 0 = natural.
+    uint64_t align = 0;
     // Escape hatch (counted by scripts/check_lowering_escapes.py): a pointer whose pointee the IR
     // erases by design, such as slice data, allocation results and references. Its root is
     // itself.

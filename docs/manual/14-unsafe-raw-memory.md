@@ -401,6 +401,65 @@ fn main() {
 }
 ```
 
+## Packed records
+
+`@layout::packed` on a `struct` drops the padding: every field's alignment is capped at 1, so
+the fields sit back to back (clang `__attribute__((packed))`). `@layout::packed(N)` caps it
+at N instead (`#pragma pack(N)`): a field keeps `min(its alignment, N)` and the record aligns
+to the largest of those. Reading or writing a packed field is ordinary code (the compiler emits
+unaligned loads and stores). A reference promises its type's alignment, so `&s.f`, `&mut s.f`
+or a method call that borrows `s.f` as `self` is E0833 when the field's alignment is above
+the cap; copy the field out (`let v = s.f;`) or take `&raw s.f`. A field inside a packed
+record (a nested struct, an array element) has the same limit. Packed fields are
+cleanup-free: an `own T`, a type with `drop fn`, or a `drop fn` on the packed struct is E0833.
+`@layout::packed` on a `c struct` lands later (E0901).
+
+```crux run expect-exit=42
+module raw::packed;
+
+import std::memory;
+
+@layout::packed
+struct Wire {
+    tag: u8;
+    length: u32;
+    id: u16;
+}
+
+@layout::packed(2)
+struct Half {
+    tag: u8;
+    length: u32;
+}
+
+static_assert(memory::size_of<Wire>() == 7, "no padding");
+static_assert(memory::offset_of<Wire>(.id) == 5, "id right after length");
+static_assert(memory::size_of<Half>() == 6, "length at 2");
+
+fn main(): i32 {
+    var wire = Wire { tag: 1, length: 30, id: 9 };
+    wire.length = wire.length + 2;
+    let length = wire.length;
+    let half = Half { tag: 0, length: 1 };
+    return (length + half.length) as i32 + wire.id as i32;
+}
+```
+
+```crux expect-error=E0833
+module raw::packed_borrow;
+
+@layout::packed
+struct Wire {
+    tag: u8;
+    length: u32;
+}
+
+fn main() {
+    let wire = Wire { tag: 1, length: 30 };
+    let length = &wire.length;
+}
+```
+
 ## `Plain` types and byte operations
 
 A type is `Plain` when every bit pattern is a valid value: integers, floats, sized arrays of
@@ -578,6 +637,7 @@ fn main(): i32 {
 | `E0830` | unsafe operation (unsafe call, `*p`, pointer method, `transmute`, `assume_init`, raw view) outside `unsafe { }` |
 | `E0831` | `bitcast` / `transmute` sizes differ or are unknown |
 | `E0832` | byte operation or `T: Plain` bound on a non-`Plain` type |
+| `E0833` | reference to a packed field below its type's alignment, or a packed field that needs cleanup |
 | `E0834` | `offset_of` path names an unknown field or steps through a pointer, view, enum or array |
 | `E0835` | `static_assert` failed or its condition is not a constant |
 | `E0836` | `&raw` operand is not a place |

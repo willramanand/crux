@@ -834,6 +834,9 @@ struct Expr {
     std::optional<size_t> borrow_source;
     bool is_place = false, mutable_place = false;
     bool union_member = false; // H3.1b3: Member of a `c union` (a borrow takes the whole union)
+    // H3.2a: a place inside a packed record whose guaranteed alignment is below its type's
+    // natural one (0 = naturally aligned); a reference to it is E0833.
+    uint64_t packed_align = 0;
     bool terminates = false;
     bool statement_match = false;
     // Binary `+` built from `$"..."` (string-format.md F0): folded or refused per D600 / D607.

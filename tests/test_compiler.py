@@ -10563,8 +10563,8 @@ fn main():i32{
         # not landed is refused (E0901 naming the step), never accepted with no effect.
         # H3.1b: align is effective on struct, H3.1b2 on fields; static (H4.3) stays refused.
         not_yet=[('@layout::align(8) let X: i32 = 1;','align','H4.3'),
-                 ('@layout::packed struct S{x:i32;}','packed','H3.2'),
-                 ('@layout::packed(2) struct S{x:i32;}','packed','H3.2'),
+                 ('@layout::packed c struct S{x:i32;}','packed','H3.2b'),
+                 ('@layout::packed(2) c struct S{x:i32;}','packed','H3.2b'),
                  ('struct S{ @layout::bits(3) y:u8; }','bits','H3.3a')]
         for text,name,step in not_yet:
             with self.subTest(text=text):
@@ -10626,7 +10626,8 @@ fn main():i32{
                                     'layout::bits','layout::gpu','layout::vec','layout::cb_element'})
         self.assertEqual(rows['layout::gpu']['choices'],['std140','std430','scalar','hlsl_cbuffer'])
         self.assertEqual({name for name,row in rows.items() if row['effective']},
-                         {'target::os','target::arch','target::family','layout::align'})
+                         {'target::os','target::arch','target::family','layout::align',
+                          'layout::packed'})
 
     def test_layout_align_records(self):
         # H3.1b (layout-control.md L5, L6, L30): the size / offset bytes are pinned against
@@ -10686,6 +10687,84 @@ fn main():i32{
         self.assertEqual(data['status'],'success',data)
         ir=''.join(path.read_text() for path in (cache/'cache').glob('*/ir/*.ll'))
         self.assertIn('%crux_user_main.Fa = type {i8, [0 x <16 x i8>], i8, i8}',ir)
+    def test_layout_packed_records(self):
+        # H3.2a (layout-control.md "Packed", L9-L12, D708): native `@layout::packed[(N)]` caps
+        # field alignment at N (1 bare) like clang `__attribute__((packed))` / `#pragma pack(N)`;
+        # packed field reads / writes carry `align <cap>`; references to an under-aligned place
+        # are E0833. Old compilers: E0901 "(H3.2)" for every packed struct.
+        program=('module main;'
+                 '@layout::packed struct P{a:u8; b:u32; c:u16; d:u64;}'
+                 '@layout::packed(2) struct Q{a:u8; b:u32; c:u8; d:u64;}'
+                 'struct Inner{x:u32; y:u8;}'
+                 '@layout::packed struct N{t:u8; inner:Inner; arr:u32[2];}'
+                 'struct Outer{h:u8; q:Q; z:u8;}'
+                 'fn P.sum(self:&P):u64{ return (self.a as u64)+(self.b as u64)+(self.d as u64); }'
+                 'fn pass(p:P):P{ return P{a:p.a+1,b:p.b+1,c:p.c+1,d:p.d+1}; }'
+                 'fn main():i32{'
+                 ' var p=P{a:1,b:0x01020304,c:5,d:6}; p.b=p.b+1; p.d=p.d*7;'
+                 ' let q2=pass(p); if(q2.b!=0x01020306||q2.d!=43||q2.a!=2||q2.c!=6){return 1;}'
+                 ' let base=&raw p; let pb=&raw p.b; let pd=&raw p.d;'
+                 ' if(pb.addr()-base.addr()!=1||pd.addr()-base.addr()!=7){return 2;}'
+                 ' var q=Q{a:1,b:2,c:3,d:4}; let qb=&raw q; let qd=&raw q.d; let qbb=&raw q.b;'
+                 ' if(qbb.addr()-qb.addr()!=2||qd.addr()-qb.addr()!=8){return 3;}'
+                 ' var n=N{t:1,inner:Inner{x:7,y:8},arr:[9,10]}; n.inner.x=n.inner.x+1; n.arr[1]=n.arr[1]+1;'
+                 ' let v=n.inner.x; if(v!=8||n.arr[1]!=11||n.arr[0]!=9||n.inner.y!=8){return 4;}'
+                 ' var o=Outer{h:1,q:Q{a:5,b:6,c:7,d:8},z:9}; o.q.d=o.q.d+1; let ob=&raw o; let oq=&raw o.q;'
+                 ' if(oq.addr()-ob.addr()!=2||o.q.d!=9||o.z!=9){return 5;}'
+                 ' var arr:P[2]=[p,q2]; arr[1].d=99; if(arr[1].d!=99||arr[0].b!=0x01020305){return 6;}'
+                 ' if(p.sum()!=1+0x01020305+42){return 7;}'
+                 ' return 42; }')
+        for mode in ('debug','release'):
+            with self.subTest(mode=mode):
+                self.native(program,42,mode=mode)
+        source=self.fixture(program)
+        cache=source.parent/'cache'
+        report=source.parent/'layout.json'
+        output=source.parent/('pk.exe' if os.name=='nt' else 'pk')
+        data=self.envelope(self.invoke('build',source,'-o',output,'--cache-root',cache,'--format','json',
+                                       '--emit-llvm','--emit-layout',report))
+        self.assertEqual(data['status'],'success',data)
+        ir=''.join(path.read_text() for path in (cache/'cache').glob('*/ir/*.ll'))
+        self.assertIn('%crux_user_main.P = type {i8, [4 x i8], [2 x i8], [8 x i8]}',ir)
+        self.assertIn('%crux_user_main.Q = type {i8, [0 x <2 x i8>], [4 x i8], i8, [0 x <2 x i8>], [8 x i8]}',ir)
+        self.assertRegex(ir,r'load i32, ptr %v\d+, align 1')
+        self.assertRegex(ir,r'store i64 %v\d+, ptr %v\d+, align 1')
+        self.assertRegex(ir,r'store i64 4, ptr %v\d+, align 2')
+        # Offsets = clang pack: P 15/1 (1,5,7), Q pack(2) 16/2 (2,6,8), Outer q at 2, size 20.
+        records={r['name']:r for r in json.loads(report.read_text())['records']}
+        shape=lambda name:(records[name]['size'],records[name]['align'],
+                           [(f['offset'],f['align']) for f in records[name]['fields']])
+        self.assertEqual(shape('main.P'),(15,1,[(0,1),(1,1),(5,1),(7,1)]))
+        self.assertEqual(shape('main.Q'),(16,2,[(0,1),(2,2),(6,1),(8,2)]))
+        self.assertEqual(shape('main.N'),(17,1,[(0,1),(1,1),(9,1)]))
+        self.assertEqual(shape('main.Outer'),(20,2,[(0,1),(2,2),(18,1)]))
+        head=('module main; @layout::packed struct P{a:u8; b:u32;} struct I{x:u32;}'
+              ' @layout::packed struct N{t:u8; i:I; arr:u32[2];} fn I.get(self:&I):u32{ return self.x; }')
+        lit=' let s=N{t:1,i:I{x:2},arr:[1,2]};'
+        # L10 + copy-out: a u8 field (natural align 1) borrows; reads / writes / `&raw` are fine.
+        self.accept(head+' fn main():u32{ var p=P{a:1,b:2}; let r=&p.a; let v=p.b; p.b=v+1;'+lit+
+                    ' let w=&raw s.i; let x=s.i; let rv=*r; return x.get()+(rv as u32); }')
+        self.accept('module main; @layout::packed(4) struct Q{a:u8; b:u32; c:u64;}'
+                    ' fn main(){ let s=Q{a:1,b:2,c:3}; let r=&s.b; }')
+        rejects=[(' fn main(){ let p=P{a:1,b:2}; let r=&p.b; }','field \'b\' for `&`'),          # L9
+                 (' fn main(){ var p=P{a:1,b:2}; let r=&mut p.b; }','`&mut`'),                  # L9
+                 (' fn main(){'+lit+' let v=s.i.get(); }','for the method receiver'),          # L9
+                 (' fn main(){'+lit+' let r=&s.i; }','field \'i\''),                            # L12
+                 (' fn main(){'+lit+' let r=&s.i.x; }','field \'x\''),                          # L12
+                 (' fn main(){'+lit+' let r=&s.arr[0]; }','packed place'),
+                 (' fn main(){'+lit+' let v=s.arr.slice(0,1); }','a view (`slice`)'),
+                 (' fn P.get(self:&P):u32{ let r=&self.b; return *r; } fn main(){}','field \'b\''),
+                 (' struct D{v:u8;} drop fn D(self:&mut D){} @layout::packed struct O{a:u8; d:D;}'
+                  ' fn main(){}','needs cleanup'),                                              # L11
+                 (' @layout::packed struct O{a:u8; o:own u32;} fn main(){}','needs cleanup'),  # L11
+                 (' drop fn P(self:&mut P){} fn main(){}','cannot have a destructor')]
+        for text,needle in rejects:
+            with self.subTest(text=text):
+                data=self.reject(head+text,'E0833')
+                self.assertIn(needle,data['diagnostics'][0]['message'],data)
+        data=self.reject(head+' fn main(){ let p=P{a:1,b:2}; let r=&p.b; }','E0833')
+        self.assertIn('copy the field out (`let v = s.f;`) or use `&raw`',data['diagnostics'][0]['message'],data)
+        self.assertIn('needs alignment 4, the packed place has 1',data['diagnostics'][0]['message'],data)
 
     def test_c_struct_decls(self):
         # H3.1b2 (D-C57, D699): `c struct` decls (layout bytes pinned against clang in
@@ -10707,7 +10786,7 @@ fn main():i32{
                  ('c struct S{p:u8*?;}','E0609','has no C layout'),
                  ('c struct S<T>{v:T;}','E0609','cannot be generic'),
                  ('c struct S{v:u8;} drop fn S(self:&mut S){}','E0609','no custom destructor'),
-                 ('@layout::packed c struct S{v:u8;}','E0901','(H3.2)'),
+                 ('@layout::packed c struct S{v:u8;}','E0901','(H3.2b)'),
                  ('@layout::gpu("std140") c struct S{v:u8;}','E0901','(H3.4)'),
                  ('c enum E{a}','E0901',"'c'")]
         for text,code,needle in rejects:

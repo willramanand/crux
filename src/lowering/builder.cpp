@@ -345,6 +345,14 @@ void IrTypes::set_union(IrType named_type, std::vector<IrType> members) {
     }
     node.union_members = std::move(members);
 }
+void IrTypes::set_packed(IrType named_type, std::vector<IrTypeNode::PackedMember> members) {
+    auto& node = *nodes.at(named_type.text());
+    if (!node.named || !node.has_body) {
+        throw std::logic_error("internal error: IR type mismatch: packed members for " +
+                               node.spelling);
+    }
+    node.packed_members = std::move(members);
+}
 const std::vector<IrType>* IrTypes::union_members(IrType type) {
     return type->union_members.empty() ? nullptr : &type->union_members;
 }
@@ -743,12 +751,33 @@ Value FunctionBuilder::load(const Addr& from) {
     if (from.pointee->kind == IrTypeNode::Void) {
         mismatch("load", "a sized type", from.pointee);
     }
+    if (from.align != 0) {
+        // H3.2a: an under-aligned packed place.
+        return {from.pointee, emit().load_access(from.pointee, from.ptr,
+                                                 static_cast<unsigned>(from.align), false)};
+    }
     return {from.pointee, emit().load(from.pointee, from.ptr)};
 }
 void FunctionBuilder::store(const Value& value, const Addr& dest) {
     expect("store", dest.pointee, value.type);
+    if (dest.align != 0) {
+        emit().store_access(value.type, value.ref, dest.ptr, static_cast<unsigned>(dest.align),
+                            false);
+        return;
+    }
     emit().store(value.type, value.ref, dest.ptr);
 }
+namespace {
+// H3.2a: a place inside an under-aligned one (`base_align` != 0) keeps at most that alignment.
+uint64_t inner_align(const IrTypes& types, uint64_t base_align, uint64_t own, IrType target) {
+    const uint64_t natural = types.alignment(target);
+    uint64_t align = own != 0 ? own : natural;
+    if (base_align != 0) {
+        align = std::min(align, base_align);
+    }
+    return align < natural ? align : 0;
+}
+} // namespace
 void FunctionBuilder::memcpy(const Addr& dest, const Addr& from) {
     expect("memcpy", dest.pointee, from.pointee);
     auto ptr = types.ptr();
@@ -780,7 +809,8 @@ Addr FunctionBuilder::field(const Addr& base, size_t logical, std::optional<size
         if (logical >= members->size() || inner) {
             mismatch("union member " + std::to_string(logical), "a c union member", base.pointee);
         }
-        return {base.ptr, (*members)[logical], base.root};
+        return {base.ptr, (*members)[logical], base.root,
+                inner_align(types, base.align, 0, (*members)[logical])};
     }
     const auto* outer = types.fields(base.pointee);
     if (!outer) {
@@ -791,6 +821,13 @@ Addr FunctionBuilder::field(const Addr& base, size_t logical, std::optional<size
         mismatch("field " + std::to_string(index), field_count(index), base.pointee);
     }
     auto target = (*outer)[index];
+    uint64_t own = 0;
+    if (!base.pointee->packed_members.empty()) {
+        // H3.2a: the body member may be a byte stand-in; the place has the field's own shape.
+        const auto& member = base.pointee->packed_members.at(logical);
+        target = member.shape;
+        own = member.align;
+    }
     std::vector<std::pair<IrType, Ref>> indices{
         {types.i32(), sink.integer(types.i32(), "0")},
         {types.i32(), sink.integer(types.i32(), std::to_string(index))}};
@@ -802,10 +839,14 @@ Addr FunctionBuilder::field(const Addr& base, size_t logical, std::optional<size
         if (*inner >= fields->size()) {
             mismatch("field " + std::to_string(*inner), field_count(*inner), target);
         }
+        if (!target->packed_members.empty() || !base.pointee->packed_members.empty()) {
+            mismatch("field", "a two-level field path outside packed records", target);
+        }
         target = (*fields)[*inner];
         indices.emplace_back(types.i32(), sink.integer(types.i32(), std::to_string(*inner)));
     }
-    return {emit().gep(base.pointee, base.ptr, indices, false), target, base.root};
+    return {emit().gep(base.pointee, base.ptr, indices, false), target, base.root,
+            inner_align(types, base.align, own, target)};
 }
 Addr FunctionBuilder::at(const Addr& base, const std::vector<size_t>& path) {
     auto target = base.pointee;
@@ -815,10 +856,14 @@ Addr FunctionBuilder::at(const Addr& base, const std::vector<size_t>& path) {
         if (!fields || index >= fields->size()) {
             mismatch("field " + std::to_string(index), field_count(index), target);
         }
+        if (!target->packed_members.empty()) {
+            mismatch("field path", "no packed record on a physical path", target);
+        }
         target = (*fields)[index];
         indices.emplace_back(types.i32(), sink.integer(types.i32(), std::to_string(index)));
     }
-    return {emit().gep(base.pointee, base.ptr, indices, false), target, base.root};
+    return {emit().gep(base.pointee, base.ptr, indices, false), target, base.root,
+            inner_align(types, base.align, 0, target)};
 }
 void FunctionBuilder::store_leaves(const Value& flat, const Addr& dest) {
     expect("store_leaves", types.flat(dest.pointee), flat.type);
@@ -843,7 +888,7 @@ Addr FunctionBuilder::element(const Addr& array, const Value& index, bool inboun
     const std::vector<std::pair<IrType, Ref>> indices{{types.i64(), sink.integer(types.i64(), "0")},
                                                       {types.i64(), index.ref}};
     return {emit().gep(array.pointee, array.ptr, indices, inbounds), array.pointee->element,
-            array.root};
+            array.root, inner_align(types, array.align, 0, array.pointee->element)};
 }
 Addr FunctionBuilder::offset(const Addr& base, const Value& index) {
     expect("offset index", types.i64(), index.type);
