@@ -183,3 +183,155 @@ fn s(): StringView {
         (raw_string_literal))
       (return_statement
         (identifier)))))
+
+================================================================================
+Generic type instances in type slots, literals and variant paths (R4c c5)
+================================================================================
+
+struct Pair<A, B> { a: A; b: B; }
+enum Opt<T> { some { v: T }, none }
+struct Wrap<T> { inner: Opt<T>; n: u32; }
+
+fn f(p: Pair<u8, u64>, o: &Opt<Pair<u8, u32>>): Opt<i32> {
+    let a = Opt<u8>.some { v: 7 };
+    let w = Wrap<u8> { inner: Opt<u8>.some { v: 2 }, n: 1 };
+    let q: Pair<i32, bool> = { a: 5, b: true };
+    let n: Opt<u8> = Opt.none;
+    return .none;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier))
+      (type_parameter
+        (type_identifier)))
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (type_identifier))
+      (field_declaration
+        (field_identifier)
+        (type_identifier))))
+  (enum_declaration
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)))
+    (enum_variant_list
+      (enum_variant
+        (identifier)
+        (variant_field_list
+          (variant_field
+            (field_identifier)
+            (type_identifier))))
+      (enum_variant
+        (identifier))))
+  (struct_declaration
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)))
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier))))
+      (field_declaration
+        (field_identifier)
+        (type_identifier))))
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (reference_type
+          (generic_type
+            (type_identifier)
+            (type_arguments
+              (generic_type
+                (type_identifier)
+                (type_arguments
+                  (type_identifier)
+                  (type_identifier))))))))
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier)))
+    (block
+      (let_declaration
+        (identifier)
+        (struct_expression
+          (member_expression
+            (generic_expression
+              (identifier)
+              (type_arguments
+                (type_identifier)))
+            (field_identifier))
+          (initializer_list
+            (field_initializer
+              (field_identifier)
+              (integer_literal)))))
+      (let_declaration
+        (identifier)
+        (struct_expression
+          (generic_expression
+            (identifier)
+            (type_arguments
+              (type_identifier)))
+          (initializer_list
+            (field_initializer
+              (field_identifier)
+              (struct_expression
+                (member_expression
+                  (generic_expression
+                    (identifier)
+                    (type_arguments
+                      (type_identifier)))
+                  (field_identifier))
+                (initializer_list
+                  (field_initializer
+                    (field_identifier)
+                    (integer_literal)))))
+            (field_initializer
+              (field_identifier)
+              (integer_literal)))))
+      (let_declaration
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)
+            (type_identifier)))
+        (initializer_list
+          (field_initializer
+            (field_identifier)
+            (integer_literal))
+          (field_initializer
+            (field_identifier)
+            (boolean_literal))))
+      (let_declaration
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)))
+        (member_expression
+          (identifier)
+          (field_identifier)))
+      (return_statement
+        (variant_expression
+          (identifier))))))

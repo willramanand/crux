@@ -131,6 +131,11 @@ const Expr* folded_text(const Module& module, Span span) {
             exprs.push_back(constant.expr.get());
         }
     }
+    for (const auto& global : module.globals) {
+        if (global.initializer) {
+            exprs.push_back(global.initializer.get());
+        }
+    }
     while (!exprs.empty() || !stmts.empty()) {
         if (!stmts.empty()) {
             const auto* stmt = stmts.back();
@@ -359,10 +364,14 @@ std::vector<GenericSite> generic_sites(const Module& module) {
         add(function.generics, function.name, function.body ? function.body->span.end : 0);
     }
     for (const auto& structure : module.structures) {
-        add(structure.generics, structure.name);
+        if (!structure.instance_of) {
+            add(structure.generics, structure.name, GenericSite::braced);
+        }
     }
     for (const auto& enumeration : module.enumerations) {
-        add(enumeration.generics, enumeration.name);
+        if (!enumeration.instance_of) {
+            add(enumeration.generics, enumeration.name, GenericSite::braced);
+        }
     }
     for (const auto& alias : module.aliases) {
         add(alias.generics, alias.name);
@@ -381,7 +390,15 @@ std::vector<Span> generic_uses(const std::vector<Token>& tokens, const GenericSi
     }
     auto at = std::lower_bound(tokens.begin(), tokens.end(), param.span.end,
                                [](const Token& t, size_t offset) { return t.span.start < offset; });
+    int depth = 0; // braced: stop after the `}` that closes the declaration's first `{`
     for (; at != tokens.end() && at->span.end <= site.scope_end; ++at) {
+        if (site.scope_end == GenericSite::braced && at->kind == Token::Symbol) {
+            if (at->text == "{") {
+                ++depth;
+            } else if (at->text == "}" && --depth <= 0) {
+                break;
+            }
+        }
         if (at->kind == Token::Word && at->text == param.name &&
             (at == tokens.begin() || std::prev(at)->text != ".")) {
             uses.push_back(at->span);
@@ -389,6 +406,95 @@ std::vector<Span> generic_uses(const std::vector<Token>& tokens, const GenericSi
     }
     return uses;
 }
+namespace {
+// A generic struct / enum name written with arguments (`Pair<u8, u64>`, c5 D471): the
+// instance's text (args as written, `, `-joined) and its layout when the checker made it. The
+// instance is found by its key suffix `<args>` among the instances of the hovered template;
+// args naming a nominal type are written unqualified but keyed qualified, so those miss (the
+// hover then shows the written text only).
+struct InstanceHover {
+    std::string text, facts;
+};
+std::optional<InstanceHover> instance_hover(const Analysis& analysis, size_t offset,
+                                            const SymbolReference& found) {
+    if ((found.kind != SymbolReference::Structure && found.kind != SymbolReference::Enumeration) ||
+        !analysis.program) {
+        return std::nullopt;
+    }
+    const auto& tokens = analysis.layout.tokens;
+    auto at = std::partition_point(tokens.begin(), tokens.end(),
+                                   [&](const Token& t) { return t.span.end <= offset; });
+    if (at == tokens.end() || at->kind != Token::Word || at + 1 == tokens.end() ||
+        at[1].text != "<") {
+        return std::nullopt;
+    }
+    std::string args;
+    int depth = 0;
+    for (auto t = at + 1; t != tokens.end() && t->kind != Token::End; ++t) {
+        const int closes = t->text == ">" ? 1 : t->text == ">>" ? 2 : 0;
+        if (t->text == "<") {
+            if (depth++ == 0) {
+                continue;
+            }
+        } else if (closes) {
+            depth -= closes;
+            if (depth < 0) {
+                return std::nullopt;
+            }
+            if (depth == 0) {
+                args += std::string(static_cast<size_t>(closes - 1), '>');
+                break;
+            }
+        } else if (t->text == ";" || t->text == "{" || t->text == "(") {
+            return std::nullopt; // a comparison, not type arguments
+        }
+        args += t->text == "," ? ", " : t->text;
+    }
+    if (depth != 0 || args.empty()) {
+        return std::nullopt;
+    }
+    InstanceHover out{at->text + "<" + args + ">", {}};
+    if (at != tokens.begin() &&
+        (at[-1].text == "struct" || at[-1].text == "enum" || at[-1].text == "union")) {
+        return out; // the template's own header `struct Pair<A, B>`: no instance
+    }
+    const auto suffix = "<" + args + ">";
+    const auto& program = *analysis.program;
+    const auto matches = [&](const std::string& key, Span template_span) {
+        return template_span.start <= found.declaration.start &&
+               found.declaration.end <= template_span.end && key.size() > suffix.size() &&
+               key.ends_with(suffix) && key.find('<') == key.size() - suffix.size();
+    };
+    std::optional<std::string> key;
+    if (found.kind == SymbolReference::Structure && program.structures) {
+        for (const auto& [name, structure] : *program.structures) {
+            if (structure->instance_of && matches(name, structure->instance_of->span)) {
+                key = name;
+                break;
+            }
+        }
+    } else if (program.enumerations) {
+        for (const auto& [name, enumeration] : *program.enumerations) {
+            if (enumeration->instance_of && matches(name, enumeration->instance_of->span)) {
+                key = name;
+                break;
+            }
+        }
+    }
+    if (key && program.nominal_layouts) {
+        if (const auto layout = program.nominal_layouts->find(*key);
+            layout != program.nominal_layouts->end()) {
+            out.facts = "Instance `" + out.text + "`: size " + std::to_string(layout->second.size) +
+                        ", align " + std::to_string(layout->second.align) + " (" + analysis.target +
+                        ")";
+        }
+    }
+    if (out.facts.empty()) {
+        out.facts = "Instance `" + out.text + "`.";
+    }
+    return out;
+}
+} // namespace
 // A generic parameter's name (D559): `T: Hash + Eq` / `const N: usize` and its status; a use
 // inside its fn hovers the same (D468).
 std::optional<std::pair<Span, std::string>> Server::generic_site(Analysis& analysis,
@@ -449,6 +555,12 @@ Json Server::hover(Document& document, const Json& params) {
             // The parameter first; the E0901 explain text (first parameter) after it.
             at = generic->first;
             note = generic->second + (explained ? "\n\n---\n\n" + explained->second : "");
+        } else if (const auto flagged = explained ? builtin_site(*analysis, *offset) : std::nullopt;
+                   flagged) {
+            // A builtin under a diagnostic (e.g. `i32` in a runtime `$"` hole, E0901): its doc
+            // first, the explain text after it (like a generic parameter).
+            at = flagged->first;
+            note = flagged->second + "\n\n---\n\n" + explained->second;
         } else if (explained) {
             at = explained->first;
             note = explained->second;
@@ -492,6 +604,16 @@ Json Server::hover(Document& document, const Json& params) {
     // Systems block (D262): layout / constant value / `@target` state, between code and docs.
     if (auto systems = systems_block(*analysis, *found); !systems.empty()) {
         documentation = systems + (documentation.empty() ? "" : "\n\n" + documentation);
+    }
+    // `Pair<u8, u64>` (c5): the instance's text in the code block, its layout first.
+    if (const auto instance = instance_hover(*analysis, *offset, *found)) {
+        const auto name = instance->text.substr(0, instance->text.find('<'));
+        if (detail.ends_with(name)) {
+            detail += instance->text.substr(name.size());
+        }
+        if (!instance->facts.empty()) {
+            documentation = instance->facts + (documentation.empty() ? "" : "\n\n" + documentation);
+        }
     }
     // The 64 KiB response cap covers the documentation too, so the code block gives way.
     if (explained) { // the error under the name: explain text after the symbol's own docs

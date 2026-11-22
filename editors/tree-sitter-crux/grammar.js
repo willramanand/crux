@@ -78,8 +78,9 @@ module.exports = grammar({
     [$._scrutinee, $.generic_expression],
     // `x as T.name` is a cast then a member access; `Self.Unit` in a type slot is an associated type.
     [$._atom_type, $.associated_type_path],
-    // `&raw;` borrows a name `raw`; `&raw x` takes a raw address (D595).
-    [$.reference_expression, $.raw_address_expression],
+    // `&raw;` / `&raw.f` / `&raw(x)` borrow a name `raw`; `&raw x` / `&raw *p` take a raw
+    // address (D595): GLR keeps both, dynamic precedence picks (raw_address_expression).
+    [$._scrutinee, $.raw_address_expression],
   ],
 
   rules: {
@@ -531,6 +532,9 @@ module.exports = grammar({
     // `match` and `if let` scrutinees do not accept (src/parser.cpp: named_initializer).
     _scrutinee: $ => choice(
       $.identifier,
+      // `raw` is contextual (D595): a name everywhere but right before an `&raw` operand.
+      // Same static precedence as raw_address_expression so GLR keeps both readings.
+      prec(PREC.unary, alias($.raw_specifier, $.identifier)),
       $.scoped_identifier,
       $.integer_literal,
       $.float_literal,
@@ -580,7 +584,8 @@ module.exports = grammar({
       field('type_arguments', $.type_arguments),
     )),
 
-    parenthesized_expression: $ => seq('(', $._expression, ')'),
+    // prec.dynamic(-2): see raw_address_expression.
+    parenthesized_expression: $ => prec.dynamic(-2, seq('(', $._expression, ')')),
 
     array_expression: $ => seq('[', commaSep($._expression), ']'),
 
@@ -612,7 +617,8 @@ module.exports = grammar({
     )),
 
     // `.quit`, `.invalid` in `err(.invalid)`.
-    variant_expression: $ => seq('.', field('name', $.identifier)),
+    // prec.dynamic(-2): see raw_address_expression.
+    variant_expression: $ => prec.dynamic(-2, seq('.', field('name', $.identifier))),
 
     // `.resize { width: 1, height: 2 }`
     variant_initializer: $ => prec(PREC.postfix, seq(
@@ -654,17 +660,21 @@ module.exports = grammar({
     reference_expression: $ => prec(PREC.unary, seq(
       '&',
       optional($.mutable_specifier),
-      // A bare `&raw` borrows a name `raw` (D595); `&raw.f` / `&raw(x)` are not covered.
-      field('value', choice($._expression, alias($.raw_specifier, $.identifier))),
+      // `&raw;` / `&raw.f` / `&raw(x)` / `&raw as T` borrow a name `raw` (D595).
+      field('value', $._expression),
     )),
 
-    // `&raw x` / `&raw mut x` (H2.1b, D595: `raw` is contextual right after `&`).
-    raw_address_expression: $ => prec(PREC.unary, seq(
+    // `&raw x` / `&raw mut x` / `&raw *p` (H2.1b, D595: `raw` is contextual right after `&`; the
+    // compiler reads it as the raw form only before a word or `*`). GLR keeps both readings of
+    // `&raw *p` / `&raw.f` / `&raw(x)`: this rule's +1 picks the raw form before `*`; the -2 on
+    // `variant_expression` / `parenthesized_expression` hands `&raw.f` / `&raw(x)` back to the
+    // borrow of a name `raw` (`&raw (a).b` still reads raw: debt row).
+    raw_address_expression: $ => prec.dynamic(1, prec(PREC.unary, seq(
       '&',
       $.raw_specifier,
       optional($.mutable_specifier),
       field('value', $._expression),
-    )),
+    ))),
 
     raw_specifier: _ => 'raw',
 

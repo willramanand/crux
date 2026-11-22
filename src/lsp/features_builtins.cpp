@@ -71,7 +71,7 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
     if (at == tokens.end() || at->span.start > offset) {
         return std::nullopt;
     }
-    const auto previous = [&](auto from) -> const Token* {
+    const auto previous = [&](const auto& from) -> const Token* {
         return from == tokens.begin() ? nullptr : &*(from - 1);
     };
     const auto manual = [&](std::string_view chapter) {
@@ -81,7 +81,8 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
                    : "\n\nManual: [" + std::string(chapter.substr(0, chapter.find('#'))) + "](" +
                          directory + std::string(chapter) + ")";
     };
-    const auto answer = [&](std::string code, std::string_view doc, std::string_view chapter) {
+    const auto answer = [&](const std::string& code, std::string_view doc,
+                            std::string_view chapter) {
         return std::make_pair(at->span, "```crux\n" + code + "\n```\n\n" + std::string(doc) +
                                             manual(chapter));
     };
@@ -112,13 +113,58 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
             qualifier && qualifier->kind == Token::Word && qualifier->text == "const";
         const auto pointee = analysis.source->text.substr(path->start, path->end - path->start) +
                              std::string(stars - 1, '*');
-        const auto code = (read_only ? "const " : "") + pointee + "*";
+        // `T*?`: the `?` right after this star makes the pointer optional (may be `none`).
+        const auto after = at + 1;
+        const bool optional = after != tokens.end() && after->kind == Token::Symbol &&
+                              after->text == "?" && after->span.start == at->span.end;
+        const auto code = (read_only ? "const " : "") + pointee + "*" + (optional ? "?" : "");
         return answer(code,
-                      std::string("Raw pointer to `") + (read_only ? "const " : "") + pointee +
-                          "`: 8 bytes, align 8; never null (`T*?` may be). Reading or writing "
-                          "through it needs `unsafe`" +
+                      std::string(optional ? "Optional raw pointer to `" : "Raw pointer to `") +
+                          (read_only ? "const " : "") + pointee +
+                          (optional ? "`: 8 bytes, align 8; null is `none`, unwrap it before use. "
+                                      "Reading or writing through it needs `unsafe`"
+                                    : "`: 8 bytes, align 8; never null (`T*?` may be). Reading or "
+                                      "writing through it needs `unsafe`") +
                           (read_only ? "; the pointee is read-only." : "."),
                       unsafe_chapter);
+    }
+    if (at->kind == Token::Text && at->text.starts_with('$')) {
+        // A builtin type inside a `$"` hole (`{x as i32}`): the layout token is the whole
+        // literal, so descend through the holes (nested `$"` too) to the hole word.
+        Source scan;
+        scan.text = analysis.source->text;
+        size_t start = at->span.start;
+        try {
+            for (;;) {
+                const auto holes = interpolation_holes(scan, start);
+                const auto hole = std::find_if(holes.begin(), holes.end(), [&](const auto& h) {
+                    return h.open < offset && offset < h.close;
+                });
+                if (hole == holes.end()) {
+                    return std::nullopt;
+                }
+                const auto inner = lex_interpolation_hole(scan, hole->open + 1, hole->split);
+                const auto part = std::find_if(inner.begin(), inner.end(), [&](const Token& t) {
+                    return t.kind != Token::End && t.span.start <= offset && offset < t.span.end;
+                });
+                if (part == inner.end()) {
+                    return std::nullopt;
+                }
+                if (part->kind == Token::Text && scan.text.compare(part->span.start, 1, "$") == 0) {
+                    start = part->span.start;
+                    continue;
+                }
+                const auto* doc = part->kind == Token::Word ? builtin_doc(part->text) : nullptr;
+                if (!doc || doc->name == "raw") {
+                    return std::nullopt;
+                }
+                return std::make_pair(part->span, "```crux\n" + std::string(doc->code) +
+                                                      "\n```\n\n" + std::string(doc->doc) +
+                                                      manual(doc->chapter));
+            }
+        } catch (...) {
+            return std::nullopt;
+        }
     }
     if (at->kind != Token::Word) {
         return std::nullopt;
