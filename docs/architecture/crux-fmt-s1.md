@@ -83,8 +83,8 @@ Port the algorithm, not the lines. Crux-idiomatic shape:
 5. [x] slice 5 `s1-fmt-5` (+ slice 4 carries, statement ends): `Writer` + `render` with fixed
    output buffer; options default only; differential: Crux output bytes == `crux fmt` output on
    corpus (expected bytes embedded, compared in the program; stdout once R6a lands).
-6. slice 6: options (indent, width, tabs, braces, wrapping, commas, newline auto D206), signature +
-   fixpoint safety net (E0902).
+6. [x] slice 6 `s1-fmt-6` (+ slice 5 carries): options (indent, width, tabs, braces, wrapping,
+   commas, newline auto D206), signature + fixpoint safety net (E0902); D-C87-D-C89.
 7. after R5: switch tables to `ArrayList`, output to `String`; drop capacity limits (memory
    `no-arbitrary-limits`).
 8. after R6a: real CLI `fmt-cx` exe (files, `--check`, `--stdin`, config lookup); harness reads
@@ -177,6 +177,19 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   `)` forces a break), then Crux `layout.ends` + probe copy follow; regression test each side.
 - D-C86 (slice 5): probe `e <byte>` = a copy of the formatter's file-local `statement_ends` walk
   in `tests/lex_probe.cpp` (src/ stays untouched), dedup'd (methods repeat impl ends).
+- D-C87 (slice 6): option matrix (11 sets: each option non-default once + 2 combos) compares
+  length + a polynomial hash mod a 32-bit prime inside the one program per corpus file (default
+  options keep the exact byte compare): 12 embedded outputs do not fit the 1 MiB stack and 12
+  builds per file cost ~12x ctest time. Exit 230 + set index names the failing set.
+- D-C88 (slice 6): safety net = `writer::safety_net` after `format`: copy output + source splits
+  into a caller-owned `Check` (132 KiB, fixed until R5), `format` the copy again into the same
+  `Layout` / `Format`, then signature (logical tokens via `lex::piece` + splits, comments / BOM by
+  text, `,` before a closer skipped, as C++ `signature`) and fixpoint bytes. Refusal `failed` 6
+  (E0902); a cap the reformat hits keeps its own code (2 / 3 / 5), so caps never read as E0902.
+- D-C89 (slice 6): `Format.failed` codes: 5 = `$"` nesting cap (layout reports lex E0002 as 5),
+  6 = E0902, 7 = E0005 (widths outside indent 1..16 / line 40..240; enum fields cannot be
+  invalid). Forced trips test the public `safety_net` on a corrupted output (signature, fixpoint,
+  reparse), no test hook inside `format`.
 - D-C47 (slice 2): differential corpus = every `.cx` in the repo (minus `.git`, `.claude`,
   `third_party`, `build*`) + 44 inline snippets; files C++ rejects are negative cases (code + span
   must match), so fixture rejects (`char-rejects.cx`, `editors/.../invalid.cx`) count too.
@@ -272,3 +285,21 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   wrapping, CRLF + pattern signs, BOM, annotation ends), 29 refusals equal (C++-rejected corpus
   files + 17 deep / reject snippets + 3 indirect), `cap-items` / `cap-output` refuse `failed` 2,
   `deep-interpolation.cx` skipped (D-C83). ~13 s with lexer + layout tests (-j 3).
+
+### slice 6 (`s1-fmt-6`)
+- Slice 5 carries first: `load-verdicts` layout-only snippet (5000 `x = a < b;`, over
+  `max_verdicts` without `drop_verdicts`: exit 7 when the trim is removed); `$"` cap = own code
+  (layout / writer `failed` 5), render `CAP_REFUSALS` wants exactly exit 10.
+- `writer::Options` = C++ `FormatOptions` (enums `Braces` / `Wrapping` / `Commas` / `Newline`,
+  `defaults()`), `Format.options` read by `format`: indent width + tabs (one tab per level, column
+  still counts `indent_width`), line width, next-line braces on hard groups, preserve / always
+  wrapping on lists, multiline trailing commas (item flag `is_extra_comma`, C++ `extra_commas`,
+  repeat literals skipped), newline lf / crlf over D206 auto. Width validation = E0005 (`failed` 7).
+- Safety net `format_checked` / `safety_net` (D-C88): C++ E0902 inputs in the render corpus now
+  must refuse with `failed` 6 (none today; the slice 5 skip is gone).
+- ctest `fmt-cx-render` (110 ok): 74 files x 12 option sets equal `crux fmt` (+ `render-options`
+  snippet: multiline commas on enum / commented list / nested closer / repeat literal, preserve,
+  next-line braces), 29 refusals, 2 caps, 3 forced trips (`net-signature`, `net-fixpoint`,
+  `net-reparse`), 2 E0005 option refusals; mutating the tab pad fails `tabs` (exit 232).
+- Friction: enum `==` is E0102 ("operator requires numeric operands") -> `match` helpers
+  (`next_line_braces`, `multiline_commas`).
