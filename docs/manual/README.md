@@ -26,6 +26,16 @@ Static site: `python scripts/build_manual.py` (output `build/manual-site/`, offl
 | 14 | [Unsafe and raw memory](14-unsafe-raw-memory.md) | written |
 | 15 | [Interior mutability: `InteriorMut`, `Cell`](15-interior-mutability.md) | written |
 
+## "Which one" tables (simplicity-review.md D-C222)
+
+Where Crux keeps more than one tool for a job, the owning chapter carries one decision table (job -> tool -> why):
+
+- Cleanup (ch 07, with R4b b4 / b5): destructor `drop T { }` / `defer` / `errdefer` / `linear` must-finish.
+- Interior mutability (ch 15): `InteriorMut` / `Cell` / `Atomic` / `Mutex` / `Once` / `MainThread` / `Shared` +
+  `Weak` / `Store` + `Handle`. Ch 15 has the GE.1b table; later rows join it as each type lands.
+- Calls (functions chapter, with V0 / L): plain parameters / options struct with field defaults + contextual
+  initializer (L6 cut, D-C200) / `params` variadics / `$"..."` handlers.
+
 ## Authoring rules (short)
 
 - Every ` ```crux ` block is compiled by the `manual-doctest` ctest. Mark the mode in the fence:

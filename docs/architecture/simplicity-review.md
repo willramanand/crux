@@ -400,6 +400,29 @@ Doc-only phase SR (lane C). The restrictions become text in the owning design do
 - D-C224 L7 two-default ambiguity = E0416. Default: adopt.
 - D-C225 API diff flags short-name ambiguity. Default: adopt.
 
-## Implementation notes
+## Implementation notes (SR-a)
 
-(empty; filled by SR steps)
+Branch `sr-a-docs`, docs only. Steps 1, 3, 4, 5, 8 (step 2 = user calls in §12). No new D-ids.
+
+- Step 1 (spec sweep): §4 `=>` example -> `pub fn Player.is_alive(self: &Player)`; §10 "No range syntax" -> slicing
+  note (L1, D632, D-C205); §11 "no interface default bodies" -> L7 D648 / D-C224 (E0416); §13 built-in annotations
+  reworded: keyword exceptions listed (`inline` / `noinline`, `reflect`, `thread_local`; user keeps keywords);
+  variadics.md item 7 -> D-C208 / D-C200.
+- Step 3 (core-ergonomics.md): §1 D-C203 (`enumerate` fast path), D-C219 lint, D-C221 `while let`, D-C205 drop
+  `.slice`; §2 D-C202, D-C207, D-C223, D-C204, D-C206; §7 D-C224; §8 D-C220 (half-open patterns), D-C221 `if let`.
+  Verification plan: one named negative case per id.
+- Step 4 (D-C200 accepted): core-ergonomics.md §6 rewritten as the L6 removal (options struct + field defaults +
+  contextual initializer; D645-D647 withdrawn); phase-L step list marks L6 cut. variadics.md item 2 = D-C208
+  pass-through rule (bare `T[N]` -> error, fix `&arr`); item 7 = no defaults / named args, D-C208 bullets 2-3 and
+  D-C209 moot. Negative case `neg_params_bare_array`.
+- Step 5: spec §5 D-C218 (wrapping only via `+%` operators), §8 D-C210 + D-C211 (wraps paragraph), §9 D-C212 +
+  D-C213 (errdefer / deferred linear). r4-foundations.md b3 / b5 cite them + Verification negative cases; ROADMAP
+  R4 "Error wrapping" and "Destruction redesign" rows cite them.
+- Step 8 (D-C222): ROADMAP L sign-off, GE.4, HX1 / HX2 rows gain the concept ledger check (3 rows); manual README
+  plans the "which one" tables (cleanup ch 07, interior mut ch 15 = GE.1b table, calls).
+- Not done here: steps 6, 7 (SR-b). Ledger rule "every new feature row states concepts added / retired" lives in
+  this doc §5 D-C222 only; row-level enforcement is the 3 ledger checks.
+
+Files: `docs/Crux_Language_Spec.md`, `docs/architecture/core-ergonomics.md`, `docs/architecture/variadics.md`,
+`docs/architecture/r4-foundations.md`, `docs/architecture/simplicity-review.md`, `docs/manual/README.md`,
+`ROADMAP.md`, `STATE.md`.
