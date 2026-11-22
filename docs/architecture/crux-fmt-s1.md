@@ -77,8 +77,9 @@ Port the algorithm, not the lines. Crux-idiomatic shape:
 3. [x] slice 3 `s1-fmt-3` (+ slice 2 review: E0002 cap D-C48, git-tracked corpus, probe guard): `layout.cx` syntax-shape parser part 1: declarations (module / import / const / type /
    struct / enum / fn signatures / annotations) -> role table + logical token split (`>>`); C++ side:
    probe dumps `SyntaxLayout.roles` + logical tokens; compare.
-4. slice 4: layout part 2: statements + expressions (precedence, prefix / suffix, generics `<`,
-   match arms, statement ends); compare roles on whole corpus.
+4. [x] slice 4 `s1-fmt-4` (+ slice 3 nits): layout part 2: statements + expressions (precedence,
+   prefix / suffix, generics `<`, match arms, `T*` / `const T*`); compare roles on whole corpus.
+   Statement ends -> slice 5 (D-C82).
 5. slice 5: `Writer` + `render` with fixed output buffer; options default only; differential:
    Crux output bytes == `crux fmt` output on corpus (output compared via exit code + checksum, or
    via stdout once R6a lands).
@@ -148,6 +149,17 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
 - D-C50 (slice 3): parse errors are not ported: `Layout.failed` = 1 (parse) / 2 (table full), no
   code / span, no recovery; files the C++ parser rejects are skipped by the layout differential.
   The formatter refuses to edit on any parse error, so only accept / reject must match (slice 5).
+- D-C80 (slice 4): one nesting counter `layout::max_depth` 256 for every type level, `[N]` / `*`
+  suffix, expression, statement and block (C++ `Guard`); deeper = `failed` 3. C++ derives its cap
+  from the stack (~42 on a Windows main thread), so depth 43..256 = C++ E0002, Crux accepts (no
+  corpus case). C++ `tree_limit` (expression tree depth of long binary chains / dotted names) not
+  ported: chains are loops in both parsers, Crux accepts what C++ refuses there (debt).
+- D-C81 (slice 4): D560 scan memo = sorted verdict table (`max_verdicts` 4096, binary search) +
+  open candidates of one scan (`max_open` 1024, front / back indices = the C++ deque); overflow =
+  `failed` 2 (refuse, never a wrong role); fixed tables until R5 (slice 7).
+- D-C82 (slice 4): statement ends (match / annotation / initializer ends that force a break) not
+  produced yet: C++ computes them from the AST walk, the probe does not dump them, and only the
+  Writer (slice 5) reads them -> slice 5 adds probe `e <byte>` lines + the Crux side together.
 - D-C47 (slice 2): differential corpus = every `.cx` in the repo (minus `.git`, `.claude`,
   `third_party`, `build*`) + 44 inline snippets; files C++ rejects are negative cases (code + span
   must match), so fixture rejects (`char-rejects.cx`, `editors/.../invalid.cx`) count too.
@@ -199,3 +211,26 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   C++-rejected files skipped (D-C50). Mutation check: params `(` List -> Tight fails 55 of 58.
 - Not yet: statement ends (annotation ends belong to part 1 but need the item merge, slice 5),
   `type_paths` (LSP only, formatter does not read them).
+
+### slice 4 (`s1-fmt-4`)
+- Slice 3 review first: `$"` cap `>=` (exactly 32 levels; Crux-side tests `cap-32` / `cap-33`);
+  layout as strict as C++ on declarations: `@target` namespace / predicate / Text argument,
+  reserved words never identifiers (C++ `reserved_word` list), `Self.X` only on the one-segment
+  `Self`, `.` after a type path refused. The reserved list is one word string + loop: a 45-term
+  `||` chain hit the C++ expression depth cap (E0002) and made `layout.cx` itself unformattable.
+- Ported `Parser::expr` (precedence 1-11, `??` right-assoc, prefix `& * - -% + ! ~` Prefix, `move`,
+  `try`, `.variant` Prefix + `{` List, `new T<..> {` List, `[..]` / `[v; n]` List, `{` initializer
+  List after a name when `named`, call `(` List, index `[` Tight, `as` type with `in_cast` = no `*`
+  suffix (D591), member / dotted names), match (`{` Match, arms `_` / `ok(` Tight / `err(` /
+  literal + `..=` + `|` / `.v {` List, block or expr bodies; a statement match with block arms
+  ends the expression), `block` / `simple` / `stmt` (`(` Control for if / while / for; `if let`
+  without named initializers; `unsafe {`; assignment ops; C++ `later` words refused).
+- Types gain H2.1a raw pointers: `const` + `*` suffix (Suffix) per level, `(const T*)?` rule,
+  repeated `?` / suffix after `?` / `<` after a type refused. Array lengths parse as expressions.
+- D560 scan (`type_arguments_follow`) ported token for token over a re-lexing cursor; each scan
+  decides every `<` it opens (memo D-C81), so `a < b, c < d, ...` stays linear.
+- `$"` holes have no roles (C++ parses holes with a null layout sink): the literal is one atom.
+- Skips (D-C49) removed: `fmt-cx-layout` compares whole files. 59 corpus files + 6 snippets match
+  (3598 C++ roles), 17 refusals (6 deep: type / expr / prefix / block / pointer / `$"`; 11
+  `reject-*` C++-rejected shapes, Crux `failed` too), 10 C++-rejected corpus files skipped (D-C50).
+  Mutation check: `while (` Control -> List + D560 verdict "any" -> 15 of 82 fail.

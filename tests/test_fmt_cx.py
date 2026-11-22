@@ -186,10 +186,10 @@ fn main(): i32 {{
 """
 
 
-# `--layout` (slice 3): `layout::parse` roles + logical splits == C++ `SyntaxLayout` (from
-# `crux-lex-probe --roles`) outside the ranges part 1 skips (bodies, initializers, array lengths).
-# Exit: 6 Crux parse error, 7 table overflow, 20 + index (capped 210) first role mismatch among
-# the C++ roles outside skips, 8 Crux has extra roles, 9 split mismatch.
+# `--layout` (slices 3-4): `layout::parse` roles + logical splits == C++ `SyntaxLayout` (from
+# `crux-lex-probe --roles`) on the whole file (slice 4 dropped the D-C49 skips).
+# Exit: 6 Crux parse error, 7 table overflow, 8 depth cap, 20 + index (capped 210) first role
+# mismatch, 4 Crux has extra roles, 9 split mismatch.
 LAYOUT_PROGRAM = """module fmt_cx_check;
 import lex;
 import layout;
@@ -206,30 +206,26 @@ fn main(): i32 {{
     var i: usize = 0;
     while (i + 2 < roles.len()) {{
         let at = roles[i] as usize;
-        if (layout::skipped(&p, at) == false) {{
-            if (mine >= p.mark_count || p.marks[mine].at != at || p.marks[mine].role != roles[i + 1]) {{
-                if (mine > 190) {{
-                    return 210;
-                }}
-                return (20 + mine) as i32;
+        if (mine >= p.mark_count || p.marks[mine].at != at || p.marks[mine].role != roles[i + 1]) {{
+            if (mine > 190) {{
+                return 210;
             }}
-            mine += 1;
+            return (20 + mine) as i32;
         }}
+        mine += 1;
         i += 2;
     }}
     if (mine != p.mark_count) {{
-        return 8;
+        return 4;
     }}
     mine = 0;
     i = 0;
     while (i + 1 < splits.len()) {{
         let at = splits[i] as usize;
-        if (layout::skipped(&p, at) == false) {{
-            if (mine >= p.split_count || p.splits[mine] != at) {{
-                return 9;
-            }}
-            mine += 1;
+        if (mine >= p.split_count || p.splits[mine] != at) {{
+            return 9;
         }}
+        mine += 1;
         i += 1;
     }}
     if (mine != p.split_count) {{
@@ -254,6 +250,29 @@ LAYOUT_SNIPPETS = {
                b"drop fn S(self: &mut S) { }\n"),
     # Hostile type nesting: C++ E0002, Crux `failed` (depth cap), never a stack overflow.
     "deep-type": b"module m;\ntype A = " + b"& " * 3000 + b"i32;\n",
+    # Slice 4: statements + expressions (precedence, prefix / suffix, D560 `<`, match arms).
+    "expressions": (b"module m;\nconst K: i32 = -(1 + 2) * 3 << 1;\n"
+                    b"fn f(a: &mut S, b: i32*, c: const u8*, d: (const u8*)?): i32 {\n"
+                    b"    let x = a.b.c(1, -b[2], &mut q, *p, !t, ~u) as u64 * 2;\n"
+                    b"    var y = Box<i32>.make(1) ?? g<A, B>(c) + (a < b) as i32;\n"
+                    b"    let w = a < b && c > d;\n"
+                    b"    x += [1, 2][0]; y = [0; 4]; q = S { a: 1, b: .v { x: 2 } };\n"
+                    b"    let n = new Box<i32> { v: 1 }; defer close(x); discard try f(move s);\n"
+                    b"    if (a) { return 1; } else if (b) { break; } else { continue; }\n"
+                    b"    if let v = opt { } while (x > 0) { x -= 1; }\n"
+                    b"    for (var i = 0; i < n; i += 1) { } for (;;) { }\n"
+                    b"    unsafe { *p = 1; } { }\n"
+                    b"    match x { _ => 1, }\n"
+                    b"    let r = match e { .a => 1, .b { x, y: z } => 2, ok(v) => 3, err() => 4,"
+                    b" 1 | 2..=3 | -4 => { }, 'c' => 5, };\n"
+                    b"    return $\"{x + 1}\";\n}\n"),
+    "statement-match": (b"module m;\nfn f(): i32 {\n    match x { .a => { return 1; } _ => { } }\n"
+                        b"    match y { _ => 2, };\n    return 0;\n}\n"),
+    # Hostile expression / block nesting: C++ E0002, Crux `failed` 3, never a stack overflow.
+    "deep-expr": b"module m;\nconst a: i32 = " + b"(" * 3000 + b"1" + b")" * 3000 + b";\n",
+    "deep-prefix": b"module m;\nconst a: i32 = " + b"-" * 3000 + b"1;\n",
+    "deep-block": b"module m;\nfn f() " + b"{" * 3000 + b"}" * 3000 + b"\n",
+    "deep-pointer": b"module m;\ntype A = i32" + b"*" * 3000 + b";\n",
     # Inputs C++ rejects: Crux must refuse too (accept / reject must match, D-C50).
     "reject-annotation-arg": b"module m;\n@target::os(1) import a;\n",
     "reject-annotation-space": b"module m;\n@layout::os(\"windows\") import a;\n",
@@ -261,6 +280,11 @@ LAYOUT_SNIPPETS = {
     "reject-type-dot": b"module m;\ntype A = a.B;\n",
     "reject-self-path-dot": b"module m;\ntype A = Self::a.B;\n",
     "reject-reserved": b"module m;\ntype A = match;\n",
+    "reject-const-no-pointer": b"module m;\ntype A = const u8;\n",
+    "reject-const-optional": b"module m;\ntype A = const u8*?;\n",
+    "reject-unsized": b"module m;\ntype A = u8[];\n",
+    "reject-half-open": b"module m;\nfn f() { match x { 1..2 => 1, } }\n",
+    "reject-closure": b"module m;\nfn f() { let a = fn; }\n",
 }
 
 DEEP_PROGRAM = """module fmt_cx_check;
@@ -301,12 +325,14 @@ def check_layout(cruxc, probe, work, index, path):
     folder.mkdir(parents=True)
     data = path.read_bytes()
     if deep:
-        # C++ E0002 (nesting over its limit): Crux must refuse too (any `failed`), not crash.
+        # C++ E0002 (nesting over its limit) or a reject- snippet: Crux must refuse too (any
+        # `failed`), not crash.
+        why = "rejects" if path.name.startswith("reject-") else "E0002"
         program = DEEP_PROGRAM.format(n=len(data), src=", ".join(str(b) for b in data))
         status, detail = build_and_run(cruxc, folder, program)
         if status != 0:
-            return f"FAIL {path.name}: deep input exit {status} {detail}", False, 0
-        return f"ok {path.name}: refused (C++ E0002)", True, 0
+            return f"FAIL {path.name}: refusal input exit {status} {detail}", False, 0
+        return f"ok {path.name}: refused (C++ {why})", True, 0
     # A trailing sentinel keeps every array literal non-empty; the loops stop before it.
     status, detail = build_and_run(cruxc, folder, LAYOUT_PROGRAM.format(
         n=len(data), src=", ".join(str(b) for b in data), m=len(roles) + 2,

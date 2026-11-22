@@ -5,9 +5,9 @@
 /// the same byte wins) and the logical token splits (`>>` / `>=` closers of nested generics split
 /// into `>` + rest; a split = the byte where the rest starts).
 ///
-/// Part 1 does not parse expressions or statements: function bodies, constant / global
-/// initializers and array lengths are skipped by bracket depth and recorded as `skips`
-/// (half-open byte ranges); the roles the C++ parser marks inside them come with part 2.
+/// Part 2 (S1 slice 4) adds `Parser::expr` / `block` / `simple` / `stmt`: precedence climbing,
+/// prefix / postfix forms, match arms, the D560 type-argument scan (`<` after a name), statements,
+/// raw pointer suffixes (`T*`, `const T*`). Nothing is skipped any more (D-C49 dropped).
 module layout;
 import lex;
 
@@ -19,15 +19,20 @@ pub const angle_close: u32 = 4;
 pub const block: u32 = 5;
 pub const members: u32 = 6;
 pub const enumeration: u32 = 7;
+pub const match_role: u32 = 8;
 pub const list: u32 = 9;
+pub const control: u32 = 10;
 pub const tight: u32 = 11;
 
 /// Table capacities (fixed until R5 collections; overflow = `failed`, never a wrong table).
 pub const max_marks: usize = 8192;
 pub const max_splits: usize = 512;
-pub const max_skips: usize = 2048;
-/// Deepest type nesting (every type recursion passes `type_head`): hostile input fails with
-/// `failed` 3 instead of overflowing the stack (C++ fails E0002 at its stack-derived limit).
+/// `<` verdicts of the D560 scan (memo) and the candidates one scan holds open at once.
+pub const max_verdicts: usize = 4096;
+pub const max_open: usize = 1024;
+/// Deepest nesting (every type level, pointer / array suffix, expression, statement and block
+/// passes `enter`, like the C++ `Guard`): hostile input fails with `failed` 3 instead of
+/// overflowing the stack (C++ fails E0002 at its stack-derived limit).
 pub const max_depth: usize = 256;
 
 /// One role mark: token start byte + role number.
@@ -36,10 +41,11 @@ pub struct Mark {
     pub role: u32;
 }
 
-/// A skipped byte range [start, end) (part 2 parses it).
-pub struct Skip {
-    pub start: usize;
-    pub end: usize;
+/// One open `<` candidate of a D560 scan: its byte, angle height and paren depth at the `<`.
+pub struct Open {
+    pub at: usize;
+    pub height: i64;
+    pub parens: i64;
 }
 
 /// Parser state + result tables. `tok` = the current token (`peek`); after a split it starts one
@@ -52,9 +58,12 @@ pub struct Layout {
     pub mark_count: usize;
     pub splits: usize[max_splits];
     pub split_count: usize;
-    pub skips: Skip[max_skips];
-    pub skip_count: usize;
+    pub verdicts: Mark[max_verdicts];
+    pub verdict_count: usize;
+    pub open: Open[max_open];
     pub depth: usize;
+    pub in_cast: bool;
+    pub const_pointer: bool;
 }
 
 /// Empty tables, ready for `parse`.
@@ -66,9 +75,12 @@ pub fn empty(): Layout {
         mark_count: 0,
         splits: [0; max_splits],
         split_count: 0,
-        skips: [Skip { start: 0, end: 0 }; max_skips],
-        skip_count: 0,
+        verdicts: [Mark { at: 0, role: 0 }; max_verdicts],
+        verdict_count: 0,
+        open: [Open { at: 0, height: 0, parens: 0 }; max_open],
         depth: 0,
+        in_cast: false,
+        const_pointer: false,
     };
 }
 
@@ -114,13 +126,14 @@ fn mark_need(src: Slice<u8>, p: &mut Layout, word: Slice<u8>, role: u32) {
     mark(p, at, role);
 }
 
-fn skip_range(p: &mut Layout, start: usize, end: usize) {
-    if (p.skip_count == max_skips) {
-        p.failed = 2;
-        return;
+// C++ `Guard`: one nesting level; false (and `failed` 3) past `max_depth`.
+fn enter(p: &mut Layout): bool {
+    if (p.depth >= max_depth) {
+        p.failed = 3;
+        return false;
     }
-    p.skips[p.skip_count] = Skip { start: start, end: end };
-    p.skip_count += 1;
+    p.depth += 1;
+    return true;
 }
 
 fn ended(p: &mut Layout): bool {
@@ -209,47 +222,24 @@ fn path(src: Slice<u8>, p: &mut Layout) {
     }
 }
 
-fn opens(src: Slice<u8>, p: &mut Layout): bool {
-    return at(src, p, "(".bytes()) || at(src, p, "[".bytes()) || at(src, p, "{".bytes());
-}
-
-fn closes(src: Slice<u8>, p: &mut Layout): bool {
-    return at(src, p, ")".bytes()) || at(src, p, "]".bytes()) || at(src, p, "}".bytes());
-}
-
-// Skips an expression up to (not including) `stop` at bracket depth 0; records the range.
-fn skip_expression(src: Slice<u8>, p: &mut Layout, stop: Slice<u8>) {
-    let start = p.tok.start;
-    var depth: usize = 0;
-    while (ended(p) == false) {
-        if (depth == 0 && at(src, p, stop)) {
-            break;
-        }
-        if (opens(src, p)) {
-            depth += 1;
-        } else if (closes(src, p)) {
-            if (depth == 0) {
-                fail(p);
-                return;
-            }
-            depth -= 1;
-        }
-        take(src, p);
+// True when token `t` has exactly the text `word`.
+fn is(src: Slice<u8>, t: lex::Token, word: Slice<u8>): bool {
+    if (t.end - t.start != word.len() || lex::code(t.kind) == 4) {
+        return false;
     }
-    let end = p.tok.start;
-    skip_range(p, start, end);
+    var i: usize = 0;
+    while (i < word.len()) {
+        if (src[t.start + i] != word[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
 }
 
-// `block()` for part 1: marks the `{` (Block), skips to its matching `}` and takes it.
-fn body(src: Slice<u8>, p: &mut Layout) {
-    if (at(src, p, "{".bytes()) == false) {
-        fail(p);
-        return;
-    }
-    mark_here(p, block);
-    take(src, p);
-    skip_expression(src, p, "}".bytes());
-    need(src, p, "}".bytes());
+// The token after the current one (C++ `ts[pos + 1]`).
+fn following(src: Slice<u8>, p: &mut Layout): lex::Token {
+    return lex::next(src, p.tok.end);
 }
 
 // `close_angle`: one closing angle, splitting `>>` / `>=` / `>>=` into `>` + rest.
@@ -383,13 +373,40 @@ fn type_level(src: Slice<u8>, p: &mut Layout) {
         type_head(src, p);
         return;
     }
+    // H2.1a: `const T*` qualifies the innermost pointee: the first `*` suffix is const.
+    var pending = eat(src, p, "const".bytes());
+    var outer = false;
     type_atom(src, p);
-    while (p.failed == 0 && at(src, p, "[".bytes())) {
+    // Each `[N]` / `*` suffix is one nesting level (C++ `suffix_levels`); `*` is no suffix in a
+    // cast type (D591: `x as u64 * 2` multiplies).
+    let base = p.depth;
+    while (p.failed == 0 && (at(src, p, "[".bytes()) || (at(src, p, "*".bytes()) && p.in_cast == false))) {
+        if (enter(p) == false) {
+            return;
+        }
+        if (at(src, p, "*".bytes())) {
+            mark_here(p, suffix);
+            take(src, p);
+            outer = pending;
+            pending = false;
+            continue;
+        }
+        outer = false;
         mark_here(p, tight);
         take(src, p);
-        skip_expression(src, p, "]".bytes());
+        if (at(src, p, "]".bytes())) {
+            fail(p); // C++ E0102: unsized arrays only behind views
+            return;
+        }
+        expression(src, p, 1, true, false);
         need(src, p, "]".bytes());
     }
+    p.depth = base;
+    if (pending) {
+        fail(p); // `const` without a pointer suffix
+        return;
+    }
+    p.const_pointer = outer;
 }
 
 /// `Parser::type`: head + optional `?` (Suffix).
@@ -398,9 +415,17 @@ fn parse_type(src: Slice<u8>, p: &mut Layout) {
         return;
     }
     type_head(src, p);
+    if (p.const_pointer && at(src, p, "?".bytes())) {
+        fail(p); // write `(const T*)?`
+        return;
+    }
     if (at(src, p, "?".bytes())) {
         mark_here(p, suffix);
         take(src, p);
+    }
+    if (at(src, p, "?".bytes()) || at(src, p, "??".bytes()) || at(src, p, "[".bytes()) ||
+        (at(src, p, "*".bytes()) && p.in_cast == false) || at(src, p, "<".bytes())) {
+        fail(p); // repeated `?`, suffix after `?`, or generic type after the head
     }
 }
 
@@ -539,7 +564,7 @@ fn impl_declaration(src: Slice<u8>, p: &mut Layout) {
             need(src, p, "fn".bytes());
             identifier(src, p);
             signature(src, p);
-            body(src, p);
+            block_stmt(src, p);
         }
     }
     need(src, p, "}".bytes());
@@ -555,7 +580,7 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
         need(src, p, ":".bytes());
         parse_type(src, p);
         need(src, p, "=".bytes());
-        skip_expression(src, p, ";".bytes());
+        expression(src, p, 1, true, false);
         need(src, p, ";".bytes());
         return;
     }
@@ -589,7 +614,7 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
             parse_type(src, p);
         }
         need(src, p, "=".bytes());
-        skip_expression(src, p, ";".bytes());
+        expression(src, p, 1, true, false);
         need(src, p, ";".bytes());
         return;
     }
@@ -601,7 +626,7 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
         identifier(src, p);
     }
     signature(src, p);
-    body(src, p);
+    block_stmt(src, p);
 }
 
 /// Parses a whole module into `p` (C++ `Parser::module`). `p.failed` != 0 on a parse error or a
@@ -610,8 +635,10 @@ pub fn parse(src: Slice<u8>, p: &mut Layout) {
     p.failed = 0;
     p.mark_count = 0;
     p.split_count = 0;
-    p.skip_count = 0;
+    p.verdict_count = 0;
     p.depth = 0;
+    p.in_cast = false;
+    p.const_pointer = false;
     p.tok = lex::next(src, lex::first(src));
     if (lex::code(p.tok.kind) == 7) {
         fail(p);
@@ -634,14 +661,659 @@ pub fn parse(src: Slice<u8>, p: &mut Layout) {
     }
 }
 
-/// True when byte `at` lies in a skipped range (a role there belongs to part 2).
-pub fn skipped(p: &Layout, at: usize): bool {
-    var i: usize = 0;
-    while (i < p.skip_count) {
-        if (p.skips[i].start <= at && at < p.skips[i].end) {
-            return true;
+// ---- Part 2: expressions (C++ `Parser::expr`) ----
+
+// Expression results the callers need (no AST): a plain name path, a `match`, anything else.
+const shape_other: u32 = 0;
+const shape_name: u32 = 1;
+const shape_match: u32 = 2;
+// A statement `match` whose arms hold a block: `expr` returns it without postfix / binary parsing.
+const shape_statement_match: u32 = 3;
+
+// C++ `precedence`: binary operator levels, 0 = not a binary operator.
+fn precedence(src: Slice<u8>, p: &mut Layout): u32 {
+    if (lex::code(p.tok.kind) != 3) {
+        return 0;
+    }
+    if (at(src, p, "??".bytes())) {
+        return 1;
+    }
+    if (at(src, p, "||".bytes())) {
+        return 2;
+    }
+    if (at(src, p, "&&".bytes())) {
+        return 3;
+    }
+    if (at(src, p, "|".bytes())) {
+        return 4;
+    }
+    if (at(src, p, "^".bytes())) {
+        return 5;
+    }
+    if (at(src, p, "&".bytes())) {
+        return 6;
+    }
+    if (at(src, p, "==".bytes()) || at(src, p, "!=".bytes())) {
+        return 7;
+    }
+    if (at(src, p, "<".bytes()) || at(src, p, "<=".bytes()) || at(src, p, ">".bytes()) ||
+        at(src, p, ">=".bytes())) {
+        return 8;
+    }
+    if (at(src, p, "<<".bytes()) || at(src, p, ">>".bytes())) {
+        return 9;
+    }
+    if (at(src, p, "+".bytes()) || at(src, p, "-".bytes()) || at(src, p, "+%".bytes()) ||
+        at(src, p, "-%".bytes())) {
+        return 10;
+    }
+    if (at(src, p, "*".bytes()) || at(src, p, "/".bytes()) || at(src, p, "%".bytes()) ||
+        at(src, p, "*%".bytes())) {
+        return 11;
+    }
+    return 0;
+}
+
+// `initializer`: after its `{` (already marked List and taken): `name: expr, ...` up to `}`.
+fn initializer(src: Slice<u8>, p: &mut Layout) {
+    if (at(src, p, "}".bytes()) == false) {
+        while (p.failed == 0) {
+            identifier(src, p);
+            need(src, p, ":".bytes());
+            expression(src, p, 1, true, false);
+            if (eat(src, p, ",".bytes()) == false || at(src, p, "}".bytes())) {
+                break;
+            }
         }
+    }
+    need(src, p, "}".bytes());
+}
+
+// `pattern_literal`: an integer or char literal, optionally negated (a char never).
+fn pattern_literal(src: Slice<u8>, p: &mut Layout) {
+    let negative = eat(src, p, "-".bytes());
+    let kind = lex::code(p.tok.kind);
+    if (kind != 1 && kind != 6) {
+        fail(p);
+        return;
+    }
+    if (negative && kind == 6) {
+        fail(p);
+        return;
+    }
+    take(src, p);
+}
+
+// One match arm pattern + `=>` + body; true when the body is a block.
+fn match_arm(src: Slice<u8>, p: &mut Layout): bool {
+    if (eat(src, p, "_".bytes())) {
+    } else if (at(src, p, "ok".bytes()) || at(src, p, "err".bytes())) {
+        take(src, p);
+        mark_need(src, p, "(".bytes(), tight);
+        if (at(src, p, ")".bytes()) == false) {
+            identifier(src, p);
+        }
+        need(src, p, ")".bytes());
+    } else if (at(src, p, ".".bytes()) == false) {
+        // Integer / char literal and inclusive-range patterns, `|`-separated (D650).
+        while (p.failed == 0) {
+            pattern_literal(src, p);
+            if (at(src, p, "..".bytes())) {
+                fail(p);
+                return false;
+            }
+            if (eat(src, p, "..=".bytes())) {
+                pattern_literal(src, p);
+            }
+            if (eat(src, p, "|".bytes()) == false) {
+                break;
+            }
+        }
+    } else {
+        mark_need(src, p, ".".bytes(), prefix);
+        identifier(src, p);
+        if (at(src, p, "{".bytes())) {
+            mark_here(p, list);
+            take(src, p);
+            if (at(src, p, "}".bytes()) == false) {
+                while (p.failed == 0) {
+                    identifier(src, p);
+                    if (eat(src, p, ":".bytes())) {
+                        identifier(src, p);
+                    }
+                    if (eat(src, p, ",".bytes()) == false || at(src, p, "}".bytes())) {
+                        break;
+                    }
+                }
+            }
+            need(src, p, "}".bytes());
+        }
+    }
+    need(src, p, "=>".bytes());
+    if (at(src, p, "{".bytes())) {
+        block_stmt(src, p);
+        eat(src, p, ",".bytes());
+        return true;
+    }
+    expression(src, p, 1, true, false);
+    need(src, p, ",".bytes());
+    return false;
+}
+
+// `match value { arms }` after `match`; true when some arm body is a block.
+fn match_expression(src: Slice<u8>, p: &mut Layout): bool {
+    expression(src, p, 1, false, false);
+    mark_need(src, p, "{".bytes(), match_role);
+    var blocks = false;
+    while (p.failed == 0 && at(src, p, "}".bytes()) == false && lex::code(p.tok.kind) != 4) {
+        if (match_arm(src, p)) {
+            blocks = true;
+        }
+    }
+    need(src, p, "}".bytes());
+    return blocks;
+}
+
+// `[a, b]` / `[v; n]` after its `[` (marked List, taken).
+fn array_literal(src: Slice<u8>, p: &mut Layout) {
+    if (at(src, p, "]".bytes()) == false) {
+        expression(src, p, 1, true, false);
+        if (eat(src, p, ";".bytes())) {
+            expression(src, p, 1, true, false);
+        } else {
+            while (p.failed == 0 && eat(src, p, ",".bytes()) && at(src, p, "]".bytes()) == false) {
+                expression(src, p, 1, true, false);
+            }
+        }
+    }
+    need(src, p, "]".bytes());
+}
+
+// The primary (prefix) part of `expr`; returns its shape.
+fn primary(src: Slice<u8>, p: &mut Layout, named: bool, statement_match: bool): u32 {
+    let kind = lex::code(p.tok.kind);
+    if (at(src, p, "fn".bytes()) || at(src, p, "@".bytes())) {
+        fail(p); // closures not built; annotations only on declarations (E0122)
+        return shape_other;
+    }
+    if (eat(src, p, "match".bytes())) {
+        let blocks = match_expression(src, p);
+        if (statement_match && blocks) {
+            return shape_statement_match;
+        }
+        return shape_match;
+    }
+    if (eat(src, p, "try".bytes())) {
+        expression(src, p, 12, named, false);
+        return shape_other;
+    }
+    if (at(src, p, ".".bytes())) {
+        mark_here(p, prefix);
+        take(src, p);
+        identifier(src, p);
+        if (named && at(src, p, "{".bytes())) {
+            mark_here(p, list);
+            take(src, p);
+            initializer(src, p);
+        }
+        return shape_other;
+    }
+    if (eat(src, p, "new".bytes())) {
+        path(src, p);
+        if (at(src, p, "<".bytes())) {
+            type_arguments(src, p);
+        }
+        mark_need(src, p, "{".bytes(), list);
+        initializer(src, p);
+        return shape_other;
+    }
+    if (eat(src, p, "move".bytes())) {
+        expression(src, p, 12, named, false);
+        return shape_other;
+    }
+    if (at(src, p, "&".bytes()) || at(src, p, "*".bytes())) {
+        let borrow = at(src, p, "&".bytes());
+        mark_here(p, prefix);
+        take(src, p);
+        if (borrow) {
+            eat(src, p, "mut".bytes());
+        }
+        expression(src, p, 12, named, false);
+        return shape_other;
+    }
+    if (at(src, p, "-".bytes()) || at(src, p, "-%".bytes()) || at(src, p, "+".bytes()) ||
+        at(src, p, "!".bytes()) || at(src, p, "~".bytes())) {
+        mark_here(p, prefix);
+        take(src, p);
+        expression(src, p, 12, named, false);
+        return shape_other;
+    }
+    if (eat(src, p, "(".bytes())) {
+        expression(src, p, 1, true, false);
+        need(src, p, ")".bytes());
+        return shape_other;
+    }
+    if (at(src, p, "[".bytes())) {
+        mark_here(p, list);
+        take(src, p);
+        array_literal(src, p);
+        return shape_other;
+    }
+    if (at(src, p, "{".bytes())) {
+        mark_here(p, list);
+        take(src, p);
+        initializer(src, p);
+        return shape_other;
+    }
+    // Literals: number, float, text (incl. `$"` holes: the C++ hole parser has no layout sink),
+    // char.
+    if (kind == 1 || kind == 2 || kind == 5 || kind == 6 || at(src, p, "true".bytes()) ||
+        at(src, p, "false".bytes()) || at(src, p, "null".bytes())) {
+        take(src, p);
+        return shape_other;
+    }
+    if (kind != 0) {
+        fail(p); // expected expression
+        return shape_other;
+    }
+    path(src, p);
+    if (type_arguments_follow(src, p)) {
+        type_arguments(src, p);
+    }
+    return shape_name;
+}
+
+/// `Parser::expr(lowest, named_initializer, statement_match)`; returns the result's shape.
+fn expression(src: Slice<u8>, p: &mut Layout, lowest: u32, named: bool, statement_match: bool): u32 {
+    if (p.failed != 0 || enter(p) == false) {
+        return shape_other;
+    }
+    var shape = primary(src, p, named, statement_match);
+    if (shape == shape_statement_match) {
+        p.depth -= 1;
+        return shape_match;
+    }
+    while (p.failed == 0) {
+        if (at(src, p, "::".bytes())) {
+            fail(p); // `::` qualifies modules only
+            break;
+        }
+        if (named && shape == shape_name && at(src, p, "{".bytes())) {
+            mark_here(p, list);
+            take(src, p);
+            initializer(src, p);
+            shape = shape_other;
+            continue;
+        }
+        if (at(src, p, "(".bytes())) {
+            mark_here(p, list);
+            take(src, p);
+            if (at(src, p, ")".bytes()) == false) {
+                while (p.failed == 0) {
+                    expression(src, p, 1, true, false);
+                    if (eat(src, p, ",".bytes()) == false || at(src, p, ")".bytes())) {
+                        break;
+                    }
+                }
+            }
+            need(src, p, ")".bytes());
+            shape = shape_other;
+            continue;
+        }
+        if (eat(src, p, "as".bytes())) {
+            let outer = p.in_cast;
+            p.in_cast = true;
+            parse_type(src, p);
+            p.in_cast = outer;
+            shape = shape_other;
+            continue;
+        }
+        if (eat(src, p, ".".bytes())) {
+            identifier(src, p); // a name path stays a name (C++ folds `a.b` into the Name)
+            if (shape != shape_name) {
+                shape = shape_other;
+            }
+            continue;
+        }
+        if (at(src, p, "[".bytes())) {
+            mark_here(p, tight);
+            take(src, p);
+            expression(src, p, 1, true, false);
+            need(src, p, "]".bytes());
+            shape = shape_other;
+            continue;
+        }
+        let level = precedence(src, p);
+        if (level < lowest || level == 0) {
+            break;
+        }
+        let coalesce = at(src, p, "??".bytes());
+        take(src, p);
+        if (coalesce) {
+            expression(src, p, level, named, false);
+        } else {
+            expression(src, p, level + 1, named, false);
+        }
+        shape = shape_other;
+    }
+    p.depth -= 1;
+    return shape;
+}
+
+// ---- D560 type-argument scan (C++ `type_arguments_follow` / `scan_type_arguments`) ----
+
+// Sorted insert of a `<` verdict (1 type arguments, 2 less-than).
+fn set_verdict(p: &mut Layout, at: usize, verdict: u32) {
+    if (p.verdict_count == max_verdicts) {
+        p.failed = 2;
+        return;
+    }
+    var i = p.verdict_count;
+    while (i > 0 && p.verdicts[i - 1].at > at) {
+        p.verdicts[i] = p.verdicts[i - 1];
+        i -= 1;
+    }
+    p.verdicts[i] = Mark { at: at, role: verdict };
+    p.verdict_count += 1;
+}
+
+// The memoized verdict for the `<` at `at`, 0 when no scan decided it yet.
+fn verdict(p: &mut Layout, at: usize): u32 {
+    var low: usize = 0;
+    var high = p.verdict_count;
+    while (low < high) {
+        let mid = low + (high - low) / 2;
+        if (p.verdicts[mid].at < at) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    if (low < p.verdict_count && p.verdicts[low].at == at) {
+        return p.verdicts[low].role;
+    }
+    return 0;
+}
+
+// Ends every open candidate as less-than (`fail_all`).
+fn fail_open(p: &mut Layout, head: usize, count: usize) {
+    var i = head;
+    while (i < count) {
+        let at = p.open[i].at;
+        set_verdict(p, at, 2);
         i += 1;
     }
-    return false;
+}
+
+// True for a word the scan treats as ending a type argument list (reserved, not `mut` / `own`).
+fn scan_reserved(src: Slice<u8>, p: &mut Layout, t: lex::Token): bool {
+    let saved = p.tok;
+    p.tok = t;
+    let result = reserved(src, p) && is(src, t, "mut".bytes()) == false && is(src, t, "own".bytes()) == false;
+    p.tok = saved;
+    return result;
+}
+
+// One scan from the current `<`: decides every `<` it passes (open candidates live in
+// `p.open[head..count]`, front = `head`), linear in the tokens visited.
+fn scan_type_arguments(src: Slice<u8>, p: &mut Layout) {
+    var head: usize = 0;
+    var count: usize = 0;
+    var height: i64 = 0;
+    var parens: i64 = 0;
+    var t = p.tok;
+    var before = lex::Token { kind: .end, start: 0, end: 0, error: 0 };
+    var first = true;
+    while (p.failed == 0) {
+        let kind = lex::code(t.kind);
+        if (kind == 4 || kind == 7) {
+            fail_open(p, head, count);
+            return;
+        }
+        if (is(src, t, "<".bytes())) {
+            if (count == max_open) {
+                p.failed = 2;
+                return;
+            }
+            p.open[count] = Open { at: t.start, height: height, parens: parens };
+            count += 1;
+            height += 1;
+        } else if (kind == 3 && src[t.start] == b'>') {
+            var only = true;
+            var k = t.start;
+            while (k < t.end) {
+                if (src[k] != b'>') {
+                    only = false;
+                }
+                k += 1;
+            }
+            if (only == false) {
+                // `>=` / `>>=` never end a type-argument list.
+                fail_open(p, head, count);
+                head = count;
+            } else {
+                // A `>` inside parentheses opened after a candidate ends that candidate.
+                while (head < count && p.open[head].parens < parens) {
+                    let at = p.open[head].at;
+                    set_verdict(p, at, 2);
+                    head += 1;
+                }
+                height -= (t.end - t.start) as i64;
+                while (head < count && p.open[count - 1].height >= height) {
+                    var closes = p.open[count - 1].height == height;
+                    if (closes) {
+                        let next = lex::next(src, t.end);
+                        closes = is(src, next, "(".bytes()) || is(src, next, ".".bytes()) ||
+                            is(src, next, "::".bytes()) || is(src, next, "{".bytes());
+                    }
+                    let at = p.open[count - 1].at;
+                    if (closes) {
+                        set_verdict(p, at, 1);
+                    } else {
+                        set_verdict(p, at, 2);
+                    }
+                    count -= 1;
+                }
+            }
+        } else if (is(src, t, "(".bytes())) {
+            // Only a parenthesized type: never a call such as `f(b)`.
+            if (first == false && (is(src, before, "<".bytes()) || is(src, before, ",".bytes()) ||
+                is(src, before, "(".bytes()) || is(src, before, "&".bytes()) ||
+                is(src, before, "mut".bytes()) || is(src, before, "own".bytes()))) {
+                parens += 1;
+            } else {
+                fail_open(p, head, count);
+                head = count;
+            }
+        } else if (is(src, t, ")".bytes())) {
+            // A `)` that closes nothing opened after a candidate ends that candidate.
+            while (head < count && p.open[count - 1].parens >= parens) {
+                let at = p.open[count - 1].at;
+                set_verdict(p, at, 2);
+                count -= 1;
+            }
+            parens -= 1;
+        } else if (is(src, t, "-".bytes())) {
+            let next = lex::next(src, t.end);
+            if ((is(src, before, "<".bytes()) == false && is(src, before, ",".bytes()) == false) ||
+                lex::code(next.kind) != 1) {
+                fail_open(p, head, count);
+                head = count;
+            }
+        } else if (kind == 0) {
+            if (scan_reserved(src, p, t)) {
+                fail_open(p, head, count);
+                head = count;
+            }
+        } else if (kind != 1 && kind != 6 && is(src, t, "::".bytes()) == false &&
+            is(src, t, ",".bytes()) == false && is(src, t, "&".bytes()) == false &&
+            is(src, t, "?".bytes()) == false && is(src, t, "[".bytes()) == false &&
+            is(src, t, "]".bytes()) == false) {
+            fail_open(p, head, count);
+            head = count;
+        }
+        if (head == count) {
+            return;
+        }
+        before = t;
+        first = false;
+        t = lex::next(src, t.end);
+    }
+}
+
+// Spec section 11 (D560): after a name, `<` opens type arguments when the tokens up to its
+// matching `>` can form a list and that `>` is followed by `(`, `.`, `::` or `{`.
+fn type_arguments_follow(src: Slice<u8>, p: &mut Layout): bool {
+    if (at(src, p, "<".bytes()) == false) {
+        return false;
+    }
+    let at_byte = p.tok.start;
+    if (verdict(p, at_byte) == 0) {
+        scan_type_arguments(src, p);
+    }
+    return verdict(p, at_byte) == 1;
+}
+
+// ---- Part 2: statements (C++ `block` / `simple` / `stmt`) ----
+
+/// `Parser::block`: `{` (Block) statements `}`.
+fn block_stmt(src: Slice<u8>, p: &mut Layout) {
+    if (p.failed != 0 || enter(p) == false) {
+        return;
+    }
+    mark_need(src, p, "{".bytes(), block);
+    while (p.failed == 0 && at(src, p, "}".bytes()) == false && lex::code(p.tok.kind) != 4) {
+        statement(src, p);
+    }
+    need(src, p, "}".bytes());
+    p.depth -= 1;
+}
+
+fn assignment(src: Slice<u8>, p: &mut Layout): bool {
+    return at(src, p, "=".bytes()) || at(src, p, "+=".bytes()) || at(src, p, "-=".bytes()) ||
+        at(src, p, "*=".bytes()) || at(src, p, "/=".bytes()) || at(src, p, "%=".bytes()) ||
+        at(src, p, "&=".bytes()) || at(src, p, "|=".bytes()) || at(src, p, "^=".bytes()) ||
+        at(src, p, "<<=".bytes()) || at(src, p, ">>=".bytes()) || at(src, p, "+%=".bytes()) ||
+        at(src, p, "-%=".bytes()) || at(src, p, "*%=".bytes());
+}
+
+/// `Parser::simple`: a binding, an expression or an assignment, `;` when `semicolon`.
+fn simple(src: Slice<u8>, p: &mut Layout, semicolon: bool) {
+    if (eat(src, p, "let".bytes()) || eat(src, p, "var".bytes())) {
+        identifier(src, p);
+        if (eat(src, p, ":".bytes())) {
+            parse_type(src, p);
+        }
+        need(src, p, "=".bytes());
+        expression(src, p, 1, true, false);
+    } else {
+        expression(src, p, 1, true, false);
+        if (assignment(src, p)) {
+            take(src, p);
+            expression(src, p, 1, true, false);
+        }
+    }
+    if (semicolon) {
+        need(src, p, ";".bytes());
+    }
+}
+
+// Statement words `stmt` refuses before `simple` (C++ `later`).
+fn later(src: Slice<u8>, p: &mut Layout): bool {
+    return at(src, p, "unsafe".bytes()) || at(src, p, "tasks".bytes()) || at(src, p, "match".bytes()) ||
+        at(src, p, "discard".bytes()) || at(src, p, "drop".bytes()) || at(src, p, "const".bytes());
+}
+
+/// `Parser::stmt`.
+fn statement(src: Slice<u8>, p: &mut Layout) {
+    if (p.failed != 0 || enter(p) == false) {
+        return;
+    }
+    statement_body(src, p);
+    p.depth -= 1;
+}
+
+fn statement_body(src: Slice<u8>, p: &mut Layout) {
+    if (at(src, p, "{".bytes())) {
+        block_stmt(src, p);
+        return;
+    }
+    if (at(src, p, "unsafe".bytes()) && is(src, following(src, p), "{".bytes())) {
+        take(src, p);
+        block_stmt(src, p);
+        return;
+    }
+    if (at(src, p, "match".bytes())) {
+        if (expression(src, p, 1, true, true) == shape_match) {
+            eat(src, p, ";".bytes());
+        } else {
+            need(src, p, ";".bytes());
+        }
+        return;
+    }
+    if (eat(src, p, "if".bytes())) {
+        if (eat(src, p, "let".bytes())) {
+            identifier(src, p);
+            need(src, p, "=".bytes());
+            expression(src, p, 1, false, false);
+        } else {
+            mark_need(src, p, "(".bytes(), control);
+            expression(src, p, 1, true, false);
+            need(src, p, ")".bytes());
+        }
+        block_stmt(src, p);
+        if (eat(src, p, "else".bytes())) {
+            if (at(src, p, "if".bytes())) {
+                statement(src, p);
+            } else {
+                block_stmt(src, p);
+            }
+        }
+        return;
+    }
+    if (eat(src, p, "while".bytes())) {
+        mark_need(src, p, "(".bytes(), control);
+        expression(src, p, 1, true, false);
+        need(src, p, ")".bytes());
+        block_stmt(src, p);
+        return;
+    }
+    if (eat(src, p, "for".bytes())) {
+        mark_need(src, p, "(".bytes(), control);
+        if (at(src, p, ";".bytes()) == false) {
+            simple(src, p, false);
+        }
+        need(src, p, ";".bytes());
+        if (at(src, p, ";".bytes()) == false) {
+            expression(src, p, 1, true, false);
+        }
+        need(src, p, ";".bytes());
+        if (at(src, p, ")".bytes()) == false) {
+            simple(src, p, false);
+        }
+        need(src, p, ")".bytes());
+        block_stmt(src, p);
+        return;
+    }
+    if (eat(src, p, "discard".bytes()) || eat(src, p, "defer".bytes())) {
+        expression(src, p, 1, true, false);
+        need(src, p, ";".bytes());
+        return;
+    }
+    if (eat(src, p, "return".bytes())) {
+        if (at(src, p, ";".bytes()) == false) {
+            expression(src, p, 1, true, false);
+        }
+        need(src, p, ";".bytes());
+        return;
+    }
+    if (eat(src, p, "break".bytes()) || eat(src, p, "continue".bytes())) {
+        need(src, p, ";".bytes());
+        return;
+    }
+    if (later(src, p)) {
+        fail(p);
+        return;
+    }
+    simple(src, p, true);
 }
