@@ -442,6 +442,19 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
 - D451 (sp8, builder call; perf gate, lead / user review): A/B vs base borrow ms Debug 1.63x (10k) / 1.49x (100k),
   peak commit 1.09x / 0.97x, gate 1.05x missed; R4a+ phase end proceeds with the miss recorded and a perf carry
   (Release A/B vs a Release base first, then D177 fallback or setup cost). Alt: hold R4a+ open (blocks R4c c2).
+- D452 (perf carry slice 1, builder call; D177 fallback): a body of <= 2048 source bytes is checked by the dense
+  engine (the D176 oracle) in the shipped default; the sparse engine keeps every larger body. Profile (Release,
+  gen 10k, 361 bodies, ~1 KB each): sparse forward 16.5 ms = 2x dense (phase 2 re-runs every block) on bodies
+  where linearity buys nothing. Dense on a small body is bounded by its size + the same budget; a dense E0002
+  reruns the body sparse on a fresh budget (total <= 2 budgets). Off under CROSSCHECK / SPARSE_FAULT / a forced
+  engine; `CRUX_INTERNAL_BORROW_SMALL=<bytes>` (0 = off). Tests pin the sparse engine (test_compiler.py,
+  test_borrow_harness.py default SMALL=0; borrow_diff --oracle candidate SMALL=0) + SmallBodyTests cover the
+  default. perf-gate borrow_work 524746 -> 384329 (cold), 524764 -> 384341 (one-body). Alt: loop-free-only
+  cutoff (65 / 361 gen bodies, ~1.3 ms of 14 ms gap), cutoff 4096 (all gen bodies; same time), no fallback.
+- D453 (perf carry, lead / user review): after D452 Release borrow ms 1.47x (10k) / 1.37x (100k) vs base, Debug
+  1.14x / 1.00x; gate 1.05x still missed in Release. Residual = per-body setup the tip pays on both engines
+  (richer liveness, checker tables): slice 2. Alt: accept the residual (whole cold build CPU is dominated by
+  frontend / codegen; borrow = ~3-4% of it) and start R4c c2.
 ## Steps
 ### R4a+ (sp1-sp8; branches `r4ap-<n>-<name>`)
 - sp1 [S] Harness, no engine change. `CRUX_INTERNAL_BORROW_LOG=<dir>` in `check_borrow_functions` (:2707): one JSON
@@ -1698,3 +1711,31 @@ Build, fast ctest, full Win Debug on tip. borrow-diff `--oracle` fast + slow (CM
   The long borrowdiff campaign stays HX debt (sp7g line).
 - Review nit: `test_borrow_work_ceiling` fast pin now 266 KB (~3 s, still pins 8M); 1 MB case
   `test_borrow_work_ceiling_slow` in the borrow-scaling ctest.
+
+### R4a+ perf carry (branch `r4ap-perf`; D451 -> D452, D453)
+
+- Method: Release builds of base 2291c06 (scratch worktree) and the tip (main f22d21d7), `crux build --offline
+  --timings` cold (`.crux` removed), `reference_loans` phase seconds, peak job commit + job CPU (Windows job
+  object), paired interleaved, order alternating, medians; Windows CPU < 25% before each batch (one loaded batch
+  at 70-100% discarded). gen 10k: 361 bodies, 356 KB; gen 100k likewise generated.
+
+| Release (borrow s, median) | A/A | base -> tip (pre-fix) | ratio | base -> D452 | ratio | peak commit (D452) |
+|---|---|---|---|---|---|---|
+| gen 10k (5-6 pairs) | 0.0141 -> 0.0138 (0.98) | 0.0140 -> 0.0274 | **1.95** | 0.0133 -> 0.0196 | **1.47** | 384 -> 450 MiB (1.17) |
+| gen 100k (2-3 pairs) | 0.1408 -> 0.1429 (1.02) | 0.1409 -> 0.2684 | **1.90** | 0.1415 -> 0.1938 | **1.37** | 924 -> 960 MiB (1.04) |
+
+- Pre-fix tip -> D452 (Release 10k, 4 pairs): 0.0283 -> 0.0196 (0.69x). Debug (base = sp8's Debug 2291c06):
+  10k 0.280 -> 0.320 s (1.14x), 100k 3.12 -> 3.12 s (1.00x); peak 1.08x / 0.98x (sp8: 1.63x / 1.49x).
+- Profile (temporary steady_clock timers per body phase, reverted; no sampling profiler without elevation),
+  Release gen 10k totals: base 14 ms = cfg + liveness 5.4 + forward 8.2 + rest 0.6. Tip sparse 27.7 ms = cfg
+  4.7 + liveness 4.2 + forward 16.5 + checker ctor / dtor 2.1. Tip with DENSE=1: 20.5 ms (forward 9.2). Cause:
+  the sparse forward (phase 1 + phase 2 re-run of every block, region tables) costs 2x dense on small bodies,
+  and the richer liveness (loop forest, intervals, versions) + checker tables add ~5 ms on both engines.
+- D452 cutoff 2048 B: 350 / 361 gen 10k bodies dense (4096: all 361, same time on a quiet host).
+  Whole-build job CPU (codegen + link included) stays 1.43x / 1.45x vs base in Release: frontend + codegen
+  growth since base (lane B), not borrow (borrow = ~3% of the cold build).
+- Tests: borrow ctests green with CRUX_SLOW_TESTS=1 (conformance, borrow-harness incl. SmallBodyTests,
+  borrow-diff + borrow-diff-slow --oracle hard 0, borrow-scaling, borrow-model(-slow), loop-rounds, fuzz
+  replays, perf-gate re-recorded Windows; Linux derived, G4 not run).
+- Slice 2 (D453): per-body setup on both engines (liveness build, cfg, BorrowChecker tables: pool / reuse across
+  bodies, fewer per-body allocations), then A/B again vs the same base; or accept the residual.
