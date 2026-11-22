@@ -122,6 +122,20 @@ with forbidden edges (§2.3), not by rank.
 
 ## 2. Layers
 
+### 2.0 Core philosophy (D-V13, user 2026-11-22)
+**The game is never held back by the engine.** C++ Vortex was not built from this rule; kiln is, from day one.
+- Modern engine, next-gen features as first-class paths (not retrofits): GPU-driven rendering, bindless resources,
+  mesh / task shaders, hardware ray tracing, async compute, modern upscaling + frame pacing, high-core job
+  scaling. Feature tiers with fallbacks, never a lowest-common-denominator design. V0b lists the matrix.
+- Robust: no engine crash takes the game down silently; every engine API has a defined failure path; device lost,
+  streaming stalls and bad content are handled + tested (fault injection in the parity harness).
+- Performant: parity with C++ or better on every budget is a merge gate (§4.2); engine overhead per frame is
+  measured and budgeted, not assumed.
+- Excellent DX: fast edit-build (Crux core goal), hot reload of game code + assets, clear errors, built-in profiler
+  + debug views, samples per subsystem, docs per package, the LSP as good as Crux's best.
+- Escape hatches: the game can always go below an engine abstraction (raw Rhift, own passes, own jobs) without
+  forking the engine. An engine limit found by the game is an engine bug.
+
 ### 2.1 Dependency direction
 ```
 engine packages  <-  world package (voxel field, edits, meshing, streaming)  <-  game (Vortex)
@@ -131,7 +145,7 @@ engine packages  <-  world package (voxel field, edits, meshing, streaming)  <- 
 - Engine knows nothing of cells, blocks, chunks, faces, biomes, items. World knows nothing of RPG rules, content
   manifests, UI screens. Game knows both. Rhift is below the engine (own repo, own package).
 
-### 2.2 Engine packages (working name `kiln`, D-V2)
+### 2.2 Engine packages (`kiln`, D-V2 user 2026-11-22)
 | Package | Contents | Crux deps (roadmap) |
 |---|---|---|
 | `kiln_core` | allocators (frame / arena), handles + generations, logging, config, time, profiler hooks | R5, H4 |
@@ -288,6 +302,8 @@ client prediction of edits; scale to 1024 tall + far vistas; deterministic serve
   determinism, VortexECS replay model §1.6).
 - Golden frames: fixed camera tours (C++ `tools/measurement/live_terrain.py` framings + vision framings) rendered by
   both; compared by eye for rethought areas (world look), by image diff for kept ones (UI, sky, post).
+- **Perf rule (user 2026-11-22, hard gate): every budget at parity with C++ or better.** A step that regresses any
+  budget vs the C++ baseline does not merge; fix or measure-and-explain first (paired A/B, same box).
 - Perf budgets vs C++ on the same box (memory shared-bench-host rules): frame ms p50 / p95, server tick headroom,
   chunk / section gen p99, mesh us / section, motor us / tick, join bytes, memory.
 - Rules unit parity: combat / progression / crafting formulas tested with the C++ tests' expected values.
@@ -326,6 +342,10 @@ client prediction of edits; scale to 1024 tall + far vistas; deterministic serve
 
 ## 5. Steps (each one session; check per step)
 - [x] V0 This doc + ROADMAP V replaced. Check: `python -I scripts/check_doc_links.py` exit 0.
+- [ ] V0b Next-gen feature matrix (D-V13): per feature (GPU-driven, bindless, mesh shaders, RT, async compute,
+      upscaling, VRS, sparse / virtual textures, job scaling) -> tier, fallback, kiln package, Rhift requirement;
+      cross-check the Rhift design + G roadmap and add missing Rhift rows; DX plan (hot reload, profiler, debug
+      views); robustness plan (fault injection). Check: every feature has an owner row in ROADMAP G or V.
 - [ ] V1 Repo skeleton (after user calls D-V1 / D-V2 / D-V3): packages `kiln_core`, `kiln_math`, `strata`,
       `vortex`, `samples/orbit` as empty path packages; `layer_check` + CI edge allowlist. Check: forbidden edge
       (kiln -> strata import) fails `crux check`; layer_check red on a planted edge.
@@ -418,7 +438,7 @@ golden / differential checks show 0 diffs; swap behind a build flag; perf vs C++
   manifests and a CI edge check. Rhift stays in its own repository. The engine moves to its own repository later,
   when a second game or Git dependencies exist. Alternatives: three repositories now (strongest boundary, costly
   lockstep changes, needs Git dependencies), or engine inside the Rhift repository (not recommended).
-- **D-V2 [L] Engine name.** Default working name `kiln` (fits cairn / crux / rhift; no voxel meaning). Any name
+- **D-V2 [L] Engine name.** **User 2026-11-22: `kiln`.** Default working name `kiln` (fits cairn / crux / rhift; no voxel meaning). Any name
   works; it only has to say nothing about voxels or Vortex.
 - **D-V3 [L] Where the voxel world lives.** **User 2026-11-22: default accepted** (`strata` package). Default: its own reusable package (`strata`) between engine and game,
   with a building sandbox sample that uses no RPG code. Alternative: inside the game (simpler, but then the world tech
@@ -433,7 +453,7 @@ golden / differential checks show 0 diffs; swap behind a build flag; perf vs C++
 - **D-V6 [L] Start point.** **User 2026-11-22: after G4 as before** (all of V2+ waits for G4 full Rhift; design doc now). Default was: design now (this doc); headless world prototype (V2-V6) as soon as R5
   collections land, before G1 / G4; engine slice (V7+) after R6a + H9 + G2. This moves V ahead of the old "after G4"
   slot (proposal in ROADMAP Order, pending your call).
-- **D-V7 [L] ECS.** Default: an optional engine ECS package designed from VortexECS's lessons (stable addresses,
+- **D-V7 [L] ECS.** **User 2026-11-22: default accepted** (optional `kiln_ecs`). Default: an optional engine ECS package designed from VortexECS's lessons (stable addresses,
   explicit deferred mutation, release diagnostics); the rest of the engine never depends on it, and the game decides
   per system. Alternative: no ECS, plain data-oriented systems only.
 - **D-V8 [L] UI framework.** **User 2026-11-22: Ptah** (engine UI framework; Ptah resumes before the V UI steps). Default: Ptah (the paused Rhift-based UI toolkit) as the engine UI framework once it is

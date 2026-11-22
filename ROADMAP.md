@@ -1166,7 +1166,11 @@ no voxel / building / world-format assumptions) <- voxel world package (`strata`
 hybrid density-field terrain (surface nets, 1/8 m facets) + cell pieces / face parts for building (decided by
 experiments X1-X6). Old module-port plan: doc Appendix A. Position (user 2026-11-22, D-V6): after G4 as before (V2+ start once G4 full Rhift lands). C++ Vortex frozen
 fully during the rewrite (D-V5). Hybrid world (D-V4) + monorepo with `strata` package (D-V1 / D-V3) accepted.
+Engine `kiln` (D-V2), optional `kiln_ecs` (D-V7), UI = Ptah (D-V8). Perf: parity with C++ or better on every
+budget = merge gate (user 2026-11-22, doc §4.2).
 - [x] V0 Design doc `vortex-rewrite.md` (evidence, layers, world options, strategy, steps, Calls D-V1-D-V12)
+- [ ] V0b Next-gen feature matrix + Rhift requirements + DX / robustness plans (doc §2.0 D-V13: game never held
+      back by the engine; modern, robust, performant, excellent DX). Docs only; can run before G4
 - [ ] V1 Repo skeleton + layer check (after D-V1 / D-V2 / D-V3 calls); doc §5
 - [ ] V2 Field core headless (after G4, D-V6): sections, density, palettes, brushes, op + inverse; doc §5
 - [ ] V3 Meshing bake-off X1 + X2 (surface nets / DC / C++ greedy), OBJ dumps, user look call; doc §3.4
