@@ -4609,7 +4609,8 @@ class LspTests(unittest.TestCase):
 
     def test_builtin_type_and_keyword_hover(self):
         # c-lsp-interp: builtin types, the `*` of `T*` in a type slot and the keywords `unsafe` /
-        # `&raw` / `never` hover with one short doc; a dereference star and `&raw as T` do not.
+        # `&raw` / `never` hover with one short doc; a dereference star and a borrow of a name
+        # `raw` (`&raw;`, `&raw as T`, `&raw else`) do not.
         text=('module main;\n\nunsafe fn poke(p: u8*, v: u8) {\n    unsafe { *p = v; }\n}\n\n'
               'fn stop(): never {\n    while (true) {\n    }\n}\n\n'
               'fn main(): i32 {\n    var x: i32 = 1;\n    let q: const i32* = &raw x;\n'
@@ -4632,13 +4633,44 @@ class LspTests(unittest.TestCase):
         self.assertIn('Keyword: an `unsafe { }` block',hover('unsafe {',inside=0))
         self.assertIn('the place\'s address as a raw pointer',hover('raw x',inside=0))
         self.assertEqual(client.stop(),0)
-        # `&raw as T` borrows a name `raw`: no keyword hover (D595).
-        other=('module main;\n\nfn main(): i32 {\n    let raw = 1;\n    let r = &raw;\n    return 0;\n}\n')
+        # `&raw;` / `&raw as T` / `&raw else` borrow a name `raw`: no keyword hover (D595).
+        other=('module main;\n\nfn main(): i32 {\n    let raw = 1;\n    let r = &raw;\n'
+               '    let a = &raw as &i32;\n    let e = &raw else 0;\n    return 0;\n}\n')
         path=self.write('other.cx',other)
         client=self.client()
         client.open(path,other)
-        value=self.hover_at(client,path,other,'raw;',inside=0)
-        self.assertNotIn('Keyword',(value or {}).get('contents',{}).get('value',''))
+        for needle in ('raw;','raw as','raw else'):
+            value=self.hover_at(client,path,other,needle,inside=0)
+            self.assertNotIn('Keyword',(value or {}).get('contents',{}).get('value',''),needle)
+        self.assertEqual(client.stop(),0)
+
+    def test_builtin_hover_optional_pointer_and_hole(self):
+        # c-lsp-interp review nits: the `*` of `T*?` says optional, a builtin type inside a `$"`
+        # hole hovers its doc (not the outer literal).
+        text=('module main;\n\nfn f(p: u8*?): i32 { return 0; }\n\n'
+              'const X: i64 = 2;\n\nfn main(): i32 {\n    let s = $"v={X as i32}";\n    return 0;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        hover=lambda *args,**kw: (self.hover_at(client,main,text,*args,**kw) or {}).get('contents',{}).get('value','')
+        star=hover('*?',inside=0)
+        self.assertIn('```crux\nu8*?\n```\n\nOptional raw pointer to `u8`',star)
+        self.assertNotIn('never null',star)
+        self.assertIn('```crux\ni32\n```\n\nSigned 32-bit integer',hover('i32}',inside=1))
+        self.assertEqual(client.stop(),0)
+
+    def test_interpolated_text_folded_in_global(self):
+        # c-lsp-interp review SHOULD: folded_text seeds global initialisers too. Globals are
+        # E0901 today (target.cpp: no storage), so the checker never folds one: the hover is the
+        # literal's type only, no stale / wrong fold.
+        text=('module main;\n\nlet greeting: StringView = $"he{"ll"}o";\n\n'
+              'fn main(): i32 { return 0; }\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertIn('E0901',[d.get('code') for d in client.diagnostics(main)['diagnostics']])
+        value=self.hover_at(client,main,text,'$"he',inside=1)['contents']['value']
+        self.assertNotIn('folded: byte_len',value)
         self.assertEqual(client.stop(),0)
 
     def test_interpolated_hole_names_hover_definition_tokens(self):

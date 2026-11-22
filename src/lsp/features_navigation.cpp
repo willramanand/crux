@@ -131,6 +131,11 @@ const Expr* folded_text(const Module& module, Span span) {
             exprs.push_back(constant.expr.get());
         }
     }
+    for (const auto& global : module.globals) {
+        if (global.initializer) {
+            exprs.push_back(global.initializer.get());
+        }
+    }
     while (!exprs.empty() || !stmts.empty()) {
         if (!stmts.empty()) {
             const auto* stmt = stmts.back();
@@ -449,6 +454,12 @@ Json Server::hover(Document& document, const Json& params) {
             // The parameter first; the E0901 explain text (first parameter) after it.
             at = generic->first;
             note = generic->second + (explained ? "\n\n---\n\n" + explained->second : "");
+        } else if (const auto builtin = explained ? builtin_site(*analysis, *offset) : std::nullopt;
+                   builtin) {
+            // A builtin under a diagnostic (e.g. `i32` in a runtime `$"` hole, E0901): its doc
+            // first, the explain text after it (like a generic parameter).
+            at = builtin->first;
+            note = builtin->second + "\n\n---\n\n" + explained->second;
         } else if (explained) {
             at = explained->first;
             note = explained->second;
