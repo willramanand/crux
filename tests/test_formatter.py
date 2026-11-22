@@ -70,6 +70,16 @@ class FormatterTests(unittest.TestCase):
         self.assertEqual(formatted.count(b'fn value'),2)
         self.assertIn(b'@target::os("macos")\nvar unavailable',formatted)
 
+    def test_target_annotations_break_on_interfaces_and_impls(self):
+        # D-C85: interfaces and impls without methods carry annotation ends too.
+        source=('module targets;@target::os("linux") interface I{fn f();}'
+                'struct S{}@target::os("linux") impl I for S{}'
+                '@target::os("linux") impl J for S{fn g(){}}')
+        formatted=self.stable(source)
+        self.assertIn(b'@target::os("linux")\ninterface I',formatted)
+        self.assertIn(b'@target::os("linux")\nimpl I for S',formatted)
+        self.assertIn(b'@target::os("linux")\nimpl J for S',formatted)
+
     def test_invalid_target_annotations_refuse_edits(self):
         for annotation in ('@target::os("guess")','@target::family("guess")','@target::unknown("linux")','@target::os(false)'):
             path=self.root/'invalid-target.cx';content=f'module test;{annotation} fn f(){{}}'.encode();path.write_bytes(content)

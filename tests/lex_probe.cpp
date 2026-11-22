@@ -71,6 +71,8 @@ std::vector<size_t> module_ends(const crux::Module& module) {
     annotation_ends(module.constants);
     annotation_ends(module.globals);
     annotation_ends(module.aliases);
+    annotation_ends(module.interfaces);
+    annotation_ends(module.implementations);
     for (const auto& global : module.globals) {
         expression_ends(*global.initializer, ends);
     }

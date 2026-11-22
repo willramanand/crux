@@ -78,6 +78,9 @@ Syntax syntax(Source& source) {
     annotation_ends(module.constants);
     annotation_ends(module.globals);
     annotation_ends(module.aliases);
+    // D-C85: interfaces and impls too (an impl without methods has no function to carry them).
+    annotation_ends(module.interfaces);
+    annotation_ends(module.implementations);
     for (const auto& global : module.globals) {
         expression_ends(*global.initializer, result.statement_ends);
     }
