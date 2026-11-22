@@ -2837,11 +2837,20 @@ class Checker {
         const LocalNames locals = local_names();
         return resolve_type(program, unit, type, span, &locals);
     }
-    // D556: `StringView.from_utf8_unchecked(bytes)` exists only inside the shipped std; anywhere
-    // else the spelling is an ordinary (unknown) static call, so safe code has no path to it.
+    // D687 (H2.5, was D556 std-only): `StringView.from_utf8_unchecked(bytes)` is an ordinary
+    // unsafe operation (raw-memory.md list item 9) wherever `StringView` names the std type:
+    // imported (any alias) or, inside the shipped std, by its bare name.
     bool retype_primitive(const Expr& e) const {
-        return e.kind == Expr::Call && unit.shipped_std &&
-               e.text == "StringView.from_utf8_unchecked" && !local_root(e.text);
+        constexpr std::string_view member = ".from_utf8_unchecked";
+        if (e.kind != Expr::Call || e.type_args || !e.text.ends_with(member) ||
+            local_root(e.text)) {
+            return false;
+        }
+        const auto root = e.text.substr(0, e.text.size() - member.size());
+        if (const auto found = unit.builtin_types.find(root); found != unit.builtin_types.end()) {
+            return found->second == Type::string_view_name;
+        }
+        return unit.shipped_std && root == "StringView";
     }
     // H2.2c (D573): `Slice.from_raw_parts(..)` / `SliceMut.from_raw_parts_mut(..)`.
     bool raw_view_call(const Expr& e) const {
@@ -5748,8 +5757,8 @@ class Checker {
                 break;
             }
             if (retype_primitive(*e)) {
-                // D556: the one reviewed retype, std-internal and unsafe. The caller (only
-                // `std::string::utf8::view`) has validated `bytes` as UTF-8; the StringView
+                // D556 / D687: unsafe retype. The caller promises `bytes` is UTF-8 (std's
+                // `utf8::view` validates first); the StringView
                 // shares the slice's {ptr, len}, so lowering is the identity Cast `bytes()` uses.
                 if (unsafe_depth == 0) {
                     s.fail("E0830", "StringView.from_utf8_unchecked requires an `unsafe { }` block",
@@ -5764,6 +5773,10 @@ class Checker {
                 e->text.clear();
                 e->type = canonical_type(Type::string_view_name);
                 e->cast_type = e->type;
+                // The view keeps the slice's bytes but not its loan: user code gets the same
+                // transient-view rule as `utf8::view` (E0902 on bind / return, D557). Shipped
+                // std is audited and returns it from `utf8::view` itself.
+                e->transient_view = !unit.shipped_std;
                 break;
             }
             if (e->kind == Expr::Call && memory_intrinsic(e)) {

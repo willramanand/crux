@@ -4292,14 +4292,29 @@ fn main():i32{
         self.assertIn("unsafe", data["diagnostics"][0]["message"], data)
         self.reject(unsafe_fn + " unsafe fn outer(): i32 { return raw(); } fn main() {}", "E0830")
         self.reject(unsafe_fn + " fn main() { unsafe { } let x = raw(); }", "E0830")
-        # The retype primitive exists only inside the shipped std: safe code has no path to it,
-        # unsafe block or not.
-        for body in ("fn main() { var b: u8[1] = [65];"
-                     " unsafe { let v = StringView.from_utf8_unchecked(b.slice(0, 1)); } }",
-                     "fn main() { var b: u8[1] = [255];"
-                     " let v = StringView.from_utf8_unchecked(b.slice(0, 1)); }"):
+        # D687 (H2.5): the retype is a general unsafe operation (raw-memory.md list item 9):
+        # any unit that imports StringView (any alias) calls it inside `unsafe { }`, else E0830.
+        # Old (D556 std-only): E0110 in both.
+        retype = ("fn n(t: SV): usize { return t.byte_len(); }"
+                  "fn main(): i32 { var b: u8[2] = [65, 66]; let s = b.slice(0, 2);")
+        head = "module m; import std::string::StringView as SV; "
+        self.native(head + retype + " unsafe { return n(SV.from_utf8_unchecked(s)) as i32; } }",
+                    exit_code=2)
+        data = self.reject(head + retype + " return n(SV.from_utf8_unchecked(s)) as i32; }",
+                           "E0830")
+        self.assertIn("from_utf8_unchecked", data["diagnostics"][0]["message"], data)
+        # The result is a transient view like `utf8::view`'s (D557): it drops the slice's loan,
+        # so binding or returning it is E0902 (old: accepted, returned a view of a dead array).
+        for body in ("fn f(): SV { var b: u8[2] = [72, 105]; let s = b.slice(0, 2);"
+                     " unsafe { return SV.from_utf8_unchecked(s); } }",
+                     "fn f(): usize { var b: u8[2] = [72, 105]; let s = b.slice(0, 2);"
+                     " unsafe { let v = SV.from_utf8_unchecked(s); return v.byte_len(); } }"):
             with self.subTest(body=body):
-                self.reject("module m; import std::string::StringView; " + body, "E0110")
+                self.reject(head + body + " fn main() {}", "E0902", "unsupported")
+        # Without the import the spelling stays an unknown alias (std's bare name is std-only).
+        self.reject("module m; fn main() { var b: u8[1] = [65];"
+                    " unsafe { let v = StringView.from_utf8_unchecked(b.slice(0, 1)); } }",
+                    "E0110")
 
     def test_utf8_view_cannot_escape(self):
         # D557: the borrow engine does not track a StringView's loan yet, so a view of borrowed
