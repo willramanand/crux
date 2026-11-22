@@ -965,6 +965,7 @@ struct Constant {
     std::vector<TargetPredicate> target_conditions = {};
     bool poisoned = false;    // failed to check; uses abort silently (D201)
     bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)
+    bool late = false;        // D671 layout-query const: checked after signatures (D690)
     Span doc = {};            // `///` block directly above (doc::attach_doc_comments); empty = none
 };
 struct Import {

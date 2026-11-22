@@ -7514,10 +7514,42 @@ fn main():i32{
         for mode in ("debug", "release"):
             with self.subTest(chain=mode):
                 self.native(chain, 42, mode=mode)
+        # A cycle through a layout-query const (forward const refs unsupported): E0100, no hang.
+        self.reject("module main; import std::memory; struct S{a:u8;}"
+                    "const A: usize = memory::size_of<S>() + B; const B: usize = A;"
+                    "fn main(){}", "E0100")
         # Struct fields / signatures resolve before layouts: E0901 there, not a wrong value.
         self.reject("module main; import std::memory; struct S{a:u8;} "
                     "struct B{d:u8[memory::size_of<S>()];} fn main(){}", "E0901",
                     status="unsupported")
+
+    def test_layout_query_constants_across_modules(self):
+        # h2-3b-leftovers: a const naming another module's layout-query const (directly or via
+        # a chain there) folds after it, as a value, a static_assert and an array length,
+        # O0 + O2. Old compilers: E0100 on N (checked before d::SZ resolved).
+        source = self.module_fixture({
+            "main.cx": ("module app; import data as d;"
+                        "const N: usize = d::TWICE + 1; const M: usize = N * 2;"
+                        'static_assert(M == 66 && d::SZ == 16, "cross");'
+                        "fn main():i32{var xs:u8[N / 11]=[1,2,3];"
+                        "if(xs[2]!=3||M!=66){return 1;}return 42;}"),
+            "data.cx": ("module data; import std::memory; pub struct S{a:u8;b:u64;}"
+                        "pub const SZ: usize = memory::size_of<S>();"
+                        "pub const TWICE: usize = SZ * 2;"),
+        })
+        executable = source.parent / ("late.exe" if os.name == "nt" else "late")
+        for flags in ([], ["--release"]):
+            with self.subTest(flags=flags):
+                result = self.invoke("build", source, "-o", executable, "--format", "json", *flags)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
+        # A private late const stays private (E0111), not an unknown name.
+        source.parent.joinpath("data.cx").write_text(
+            "module data; import std::memory; pub struct S{a:u8;}"
+            "const SZ: usize = memory::size_of<S>(); pub const TWICE: usize = SZ * 2;")
+        source.write_text("module app; import data as d; const N: usize = d::SZ + 1; fn main(){}")
+        data = self.envelope(self.invoke("check", source, "--format", "json"))
+        self.assertEqual(data["diagnostics"][0]["code"], "E0111")
 
     def test_plain_byte_ops(self):
         # H2.3b (spec section 15 Raw memory rules 4 / 7, D672-D675): bitcast / transmute /

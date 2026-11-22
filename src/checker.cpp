@@ -7277,6 +7277,7 @@ class Checker {
             if (!c.placeholder && !c.poisoned && holds_layout_query(*c.expr)) {
                 late_constants.push_back(&c);
                 late_names.insert(c.name);
+                c.late = true;
                 continue;
             }
             check_constant(c);
@@ -7306,9 +7307,20 @@ class Checker {
     // A const naming a late const is late too, kept in module order (forward const-to-const
     // references stay unsupported), so a chain folds in dependency order.
     std::unordered_set<std::string> late_names;
+    // D690: a late const of an imported module (`d::SZ`, an item import) makes this one late
+    // too; imports check first (constants() and layout_constants() run deps first).
+    bool names_imported_late_constant(const Expr& e) {
+        const auto selected = module_member(program, unit, e.text);
+        if (!selected || selected->first == &module || !selected->first->constant_index) {
+            return false;
+        }
+        const Constant* found = find_constant(*selected->first, selected->second);
+        return found && found->late;
+    }
     bool holds_layout_query(const Expr& e) {
         if (layout_query_name(program, unit, e) ||
-            (e.kind == Expr::Name && late_names.contains(e.text))) {
+            (e.kind == Expr::Name &&
+             (late_names.contains(e.text) || names_imported_late_constant(e)))) {
             return true;
         }
         return std::any_of(e.args.begin(), e.args.end(),
