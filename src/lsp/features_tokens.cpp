@@ -134,34 +134,25 @@ std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, s
         if (span.end > text.size() || span.end <= span.start) {
             continue;
         }
-        // The span starts at the first `@target(...)` annotation when there is one: the
-        // keyword is the last whole word `import` in it (path segments and the alias are
-        // identifiers, never the keyword).
-        auto keyword = std::string::npos;
-        for (auto at = text.find("import", span.start); at != std::string::npos && at < span.end;
-             at = text.find("import", at + 1)) {
-            const auto word = [&](size_t i) {
-                return std::isalnum(static_cast<unsigned char>(text[i])) || text[i] == '_';
-            };
-            if ((at == 0 || !word(at - 1)) && (at + 6 >= text.size() || !word(at + 6))) {
-                keyword = at;
-            }
+        // The span starts at the first `@target(...)` annotation when there is one. Parser
+        // tokens, not a text scan (c-debt-batch2): comments are no tokens, so a comment
+        // holding `import` (or sitting between path segments) misleads nothing. The keyword is
+        // the first word `import` in the span; each word followed by `::` is a module prefix.
+        const auto& lexed = analysis->layout.tokens;
+        auto at = std::partition_point(lexed.begin(), lexed.end(), [&](const crux::Token& t) {
+            return t.span.start < span.start;
+        });
+        while (at != lexed.end() && at->span.start < span.end &&
+               !(at->kind == crux::Token::Word && at->text == "import")) {
+            ++at;
         }
-        if (keyword == std::string::npos) {
+        if (at == lexed.end() || at->span.start >= span.end) {
             continue;
         }
-        auto end = keyword + 6;
-        while (end < span.end && std::isspace(static_cast<unsigned char>(text[end]))) {
-            ++end;
-        }
-        const auto start = end;
-        while (end < span.end && (std::isalnum(static_cast<unsigned char>(text[end])) ||
-                                  text[end] == '_' || text[end] == ':')) {
-            ++end;
-        }
-        const auto segments = path_spans(text, start, end);
-        for (size_t i = 0; i + 1 < segments.size(); ++i) {
-            tokens.push_back({segments[i].start, segments[i].end, Namespace, 0});
+        for (++at; at != lexed.end() && at + 1 != lexed.end() && at->span.end <= span.end &&
+                   at->kind == crux::Token::Word && (at + 1)->text == "::";
+             at += 2) {
+            tokens.push_back({at->span.start, at->span.end, Namespace, 0});
         }
     }
     // Type paths the checker resolved (signatures, annotations): module segments + the type.

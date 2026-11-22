@@ -3463,6 +3463,18 @@ class LspTests(unittest.TestCase):
         full=client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(main)}})
         got=[(line,word,kind) for line,_,word,kind,_ in self.decoded(client,text,full['data'])]
         self.assertIn((1,'shapes','namespace'),got)
+        # c-debt-batch2 (D372 row): a comment holding `import`, or one between segments, is
+        # no token. Old: the prefix scan started after the commented `import` -> no namespace.
+        for spelled in ('import /* import */ shapes::geometry;','import shapes /*x*/ ::geometry;'):
+            with self.subTest(spelled=spelled):
+                other=f'module main;\n{spelled}\nfn main() {{}}\n'
+                second=self.write('other.cx',other)
+                client.open(second,other)
+                client.diagnostics(second)
+                full=client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(second)}})
+                got=[(line,word,kind) for line,_,word,kind,_ in self.decoded(client,other,full['data'])]
+                self.assertIn((1,'shapes','namespace'),got)
+                client.notify('textDocument/didClose',{'textDocument':{'uri':uri(second)}})
         self.assertEqual(client.stop(),0)
 
     def test_semantic_tokens_full_golden(self):
