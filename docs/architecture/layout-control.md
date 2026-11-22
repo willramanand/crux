@@ -315,6 +315,21 @@ Each row: case — expected — test (step).
   gives size / align / offsets equal to the engine, alloca / global / load alignment follow the type, field
   indices never shift (no GEP remap), optionals / arrays / enums of the record stay correct. Packed literal
   `<{..}>` + explicit pads arrive with packed (H3.2), where natural offsets no longer hold.
+- D698 (H3.1b2, lane B) Field `@layout::align(N)` above the field's natural alignment lowers as the same
+  zero-byte marker placed right before the field (`{i8, [0 x <16 x i8>], i8, i8}`), so LLVM's DataLayout
+  places it (engine == IR, like D697). This does shift member indices, unlike D697's trailing marker: source
+  field numbers stay the checker's, `IrTypes::physical` maps them past the markers in `FunctionBuilder::field`
+  + `field_offset`; leaf paths (`leaves()`, ABI) are member indices already and skip zero-length arrays.
+  Alternative (`<{..}>` + explicit pads) waits for packed (H3.2).
+- D699 (H3.1b2) `c struct` rules: fields = fixed-width numbers, raw pointers, sized arrays of those, other
+  `c struct`s; else E0609 (spec "Native type cannot be exposed in the requested C ABI"), also for a generic
+  `c struct` and a `drop fn` on one. `T*?` is refused for now: Crux lays it out `{flag, pointer}` (16 bytes),
+  not C's null pointer; it joins the allowed list when optional raw pointers get the null niche. `bool` stays
+  out (spec: native bool needs a wrapper). Natural C layout = native order + natural alignment, so the engine
+  needs no second algorithm until packed / bits (H3.2 / H3.3).
+- D700 (H3.1b2) Time-box split (FAST MODE): slice b2 = field align + `c struct` + twins + L30 private field;
+  `c union` (decl, max size / align, unsafe member access E0612, one-member init), const-expr directive args
+  (D692 leftover) and `--emit-layout` move to slice b3 before H3.1c.
 
 ## Implementation notes
 
@@ -358,3 +373,19 @@ Each row: case — expected — test (step).
   marker, L2 no marker, L6 E0843 / 16 ok); `test_layout_align_interface_cache` (L30: align 16 -> 32 changes
   the fingerprint, rebuilds, offset 16 -> 32); registry test updated (align effective, field H3.1b2, static
   H4.3, stack span start 12). L1 rows (align(3), align(0), named N) stay in the registry test (E0802).
+
+### H3.1b slice 2 (branch `h3-1b2-cstruct`)
+- Field align: registry `effective` = struct | c struct | field (`lands` H3.1b3 = c union; static H4.3).
+  `layout::field_aligned` (align = max, size kept, C `_Alignas` on a member) in checker `measure_layout` +
+  debug-info member offsets; `named_body` puts `align_marker(N)` before an over-aligned field (D698);
+  `IrTypeNode::field_markers` flags such bodies so `IrTypes::physical` is O(1) for every other struct.
+  Generic instances copy field directives.
+- `c struct`: parser `c` + `struct` -> `Structure::c_layout`, directives attach as `CStruct`;
+  `directive_attachable()` takes `c struct` / `c union`. Checker `c_compatible()` + E0609 rows (D699);
+  interface text gains `c=`. `c union` / `c enum` stay E0901 "declaration feature 'c'".
+- Tests: `test_layout_queries_vs_clang` + 11 size / align twins (Fa Fl Fn Fg<u16> Fs Fa[2], Ch Cm Cn Ca Cm[2])
+  and 16 offset twins (6 profiles, O0 + O2); `test_layout_align_records` field case (reads / writes /
+  literals / by-value / arrays / generic / `&raw` offset 64, O0 + O2, IR body pin); `test_c_struct_decls`
+  (spec `Vec2` + aligned field run O0 + O2, 10 reject rows); L30 private field in
+  `test_layout_align_interface_cache` (24 -> 96 after align 8 -> 32, fingerprint changes, cache hit when
+  unchanged); registry: field align accepted. fmt-cx reject snippet `c struct` -> `c union`.

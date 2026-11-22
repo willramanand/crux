@@ -977,5 +977,11 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] layout | h3-1a fix review nit: no test for static path `@layout::align(8) let X: i32 = 1;` (D695 E0901 vs unimplemented-globals E0901 overlap) -> pin message | tests/test_compiler.py:10105-10116 | H3.1b first commit (done h3-1b-engine: message pinned)
 - [ ] layout | H3.1b: align 2^32 marker `[0 x <2147483648 x i16>]` untested on LLVM (max-alignment edge); test or cap | src/lowering/builder.cpp align_marker | HX
 - [ ] layout | H3.1b: no explicit `align N` text on TextSink allocas (LLVM derives it from the marker type); L5 checked by runtime + IR type only, no asm `and rsp` check | src/lowering/text_sink.cpp frame_alloca | HX
-- [ ] layout | H3.1b: L30 private-field directive case waits field align (b2) | tests/test_compiler.py test_layout_align_interface_cache | H3.1b2
+- [x] layout | H3.1b: L30 private-field directive case waits field align (b2) | tests/test_compiler.py test_layout_align_interface_cache | H3.1b2 (done h3-1b2-cstruct)
+- [ ] layout | H3.1b2: const-expr directive args (`@layout::align(PAGE)`, D692) not done (D700) | src/parser.cpp builtin_annotation | H3.1b3
+- [ ] layout | H3.1b2: `c union` decl + E0612 + `--emit-layout` not done (D700) | src/parser.cpp, src/checker.cpp | H3.1b3
+- [ ] layout | H3.1b2 FAST: field-align debug info offsets (debug_types record) untested (no `-g` DWARF / PDB member-offset check) | src/lowering/debug_types.cpp record | HX
+- [ ] layout | H3.1b2 FAST: field markers + LLVM C API sink only run via default sink; no ir-sink-equivalence case with a field marker | tests/test_compiler.py | HX
+- [ ] interop | H3.1b2: `T*?` refused in `c struct` (16-byte `{flag, ptr}` layout, D699); null-niche optional raw pointer then allow + twin | src/checker.cpp c_compatible | R6a
+- [ ] fmt | H3.1b2: cx formatter / tree-sitter / VS Code / LSP know no `c struct` (C++ accepts it) -> grammar + round-trip | stdlib fmt, editors/ | lane C H3.5
 - [ ] layout | H3.1b: E0843 only at `new`; other heap paths (std containers, R5 allocator API) must pass alignment | src/checker.cpp Expr::New | R5
