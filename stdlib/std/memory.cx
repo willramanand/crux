@@ -62,3 +62,34 @@ pub unsafe fn Uninit.assume_init(self: &mut Self): T {
         return (&raw self.value).read();
     }
 }
+
+/// The one way to mutate through `&` (spec section 12 Atomics rule 6, GE.1b). A value whose type
+/// contains an `InteriorMut` is never given LLVM `noalias` / `readonly` (by-value parameter
+/// slots included), so a write through `get_ptr()` behind a shared `&` is defined. Single-thread
+/// core: it is not `Share` (H4.1). Safe wrappers (`std::cell::Cell<T>`) build on it.
+pub struct InteriorMut<T> {
+    value: T;
+}
+
+/// Wraps `value`.
+pub fn InteriorMut.new(value: T): Self {
+    return InteriorMut<T> { value: move value };
+}
+
+/// A writable pointer to the contents, from a shared `&`. Getting it is safe; reading or
+/// writing through it is `unsafe`: the caller keeps no other live `&` / `&mut` into the
+/// contents across the access (D-C126).
+pub fn InteriorMut.get_ptr(self: &Self): T* {
+    return (&raw self.value).cast_mut();
+}
+
+/// Unwraps the value (the owner has it exclusively).
+pub fn InteriorMut.into_inner(self: Self): T {
+    // A bitwise read, then the husk is forgotten (a by-value field move out of a generic
+    // parameter is not lowered yet: E9000 "partial move has no drop flag").
+    unsafe {
+        let value = (&raw self.value).read();
+        forget(move self);
+        return move value;
+    }
+}

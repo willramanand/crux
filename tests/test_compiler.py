@@ -8087,6 +8087,7 @@ fn main():i32{
         # The path form goes through the same check (no safe forget via `Uninit<T>.write`).
         self.reject(prelude + "fn f<T: Linear>(v: T){ var u = memory::Uninit<T>.new();"
                     " memory::Uninit<T>.write(&mut u, move v); } fn main(){}", "E0830")
+
         # D680: an Uninit is never Plain: no safe bitcast / bytes_of read of poison.
         for body in ("let s = memory::Uninit<u32>.new(); let x = memory::bitcast<u32>(s);",
                      "let s = memory::Uninit<u32>.new(); let b = memory::bytes_of(&s);",
@@ -8142,6 +8143,92 @@ fn main():i32{
                      " slice::swap<i32>(&mut arr, 0, 1); v[0] = 3;"):
             with self.subTest(body=body):
                 self.reject(prelude + "fn main() {" + body + "}", "E0202")
+
+    CELL_PRELUDE = ("module main; import std::cell::Cell; import std::memory::InteriorMut; "
+                    "struct Big { a: i64; b: i64; c: i64; d: i64; e: i64; n: Cell<i32>; } "
+                    "struct Nest { inner: Big; } "
+                    "struct Plain { a: i64; b: i64; c: i64; d: i64; e: i64; n: i32; } "
+                    "struct Item { v: i32; } drop fn Item(self: &mut Item) {} ")
+
+    def test_cell(self):
+        # GE.1b (spec 12 Atomics rule 6, D-C215): Cell<T> on InteriorMut<T>; mutation through
+        # `&` is visible after the call, two `&Cell` of one cell alias; O0 + O2.
+        program = self.CELL_PRELUDE + (
+            "fn bump(c: &Cell<i32>) { c.set(c.get() + 1); } "
+            "fn twice(x: &Cell<i32>, y: &Cell<i32>) { x.set(x.get() + 10); y.set(y.get() + 100); } "
+            "fn byval(b: Big): i32 { let k = b.n.get(); b.n.set(k + 1); return b.n.get(); } "
+            "fn nested(n: Nest): i32 { n.inner.n.set(7); return n.inner.n.get(); } "
+            "fn main(): i32 {"
+            " let c = Cell.new(1); bump(&c); if (c.get() != 2) { return 1; }"
+            " twice(&c, &c); if (c.get() != 112) { return 2; }"
+            " let old = c.replace(5); if (old != 112 || c.get() != 5) { return 3; }"
+            " let d = Cell<i32>.new(9); c.swap(&d); if (c.get() != 9 || d.get() != 5) { return 4; }"
+            " c.swap(&c); if (c.get() != 9) { return 5; }"
+            " let b = Big { a: 0, b: 0, c: 0, d: 0, e: 0, n: Cell.new(40) };"
+            " if (byval(b) != 41) { return 6; }"
+            " let n = Nest { inner: Big { a: 0, b: 0, c: 0, d: 0, e: 0, n: Cell.new(0) } };"
+            " if (nested(n) != 7) { return 7; }"
+            " let s = Cell.new(Item { v: 3 }); let i = s.replace(Item { v: 4 }); if (i.v != 3) { return 8; }"
+            " let t = Cell.new(Item { v: 8 }); s.swap(&t); s.set(Item { v: 9 });"
+            " if ((move t).into_inner().v != 4 || (move s).into_inner().v != 9) { return 9; }"
+            " let m = InteriorMut<i32>.new(1); unsafe { *m.get_ptr() = 41; }"
+            " return m.into_inner() + (c.into_inner() - 8); }")
+        self.native(program, 42)
+        self.native(program, 42, mode="release")
+        # IR scan: an Indirect by-value parameter holding an InteriorMut (directly, or nested
+        # in a field) gets no noalias / readonly; a plain twin keeps them; `&Cell` stays bare.
+        scan = self.CELL_PRELUDE + (
+            "fn byval(b: Big): i32 { b.n.set(3); return b.n.get(); } "
+            "fn nested(n: Nest): i32 { return n.inner.n.get(); } "
+            "fn plain(p: Plain): i32 { return p.n; } "
+            "fn by_ref(c: &Cell<i32>): i32 { return c.get(); } "
+            "fn main(): i32 { let c = Cell.new(1); "
+            " let b = Big { a: 0, b: 0, c: 0, d: 0, e: 0, n: Cell.new(1) };"
+            " let n = Nest { inner: Big { a: 0, b: 0, c: 0, d: 0, e: 0, n: Cell.new(1) } };"
+            " let p = Plain { a: 0, b: 0, c: 0, d: 0, e: 0, n: 1 };"
+            " return byval(b) + nested(n) + plain(p) + by_ref(&c); }")
+        for ir in self.generated_ir(scan):
+            heads = {}
+            for name in ("byval", "nested", "plain", "by_ref"):
+                head = re.search(r"define [^\n]*@crux_fn_main\$" + name + r"\(([^\n]*)", ir)
+                self.assertTrue(head, ir[:2000])
+                heads[name] = head.group(1)
+            for name in ("byval", "nested", "by_ref"):
+                self.assertNotIn("noalias", heads[name], name)
+                self.assertNotIn("readonly", heads[name], name)
+            self.assertIn("noalias readonly", heads["plain"])
+            self.assertNotIn("invariant.load", ir)
+
+    def test_cell_get_copy_bounded_param(self):
+        # A `T: Copy` parameter is Copy, so generic code over Cell<T> can call get (also through
+        # a field); an unbounded T is still refused. Was E0102 "'T' is not Copy" for the bounded one.
+        prelude = self.CELL_PRELUDE
+        self.native(prelude + (
+            "struct W<T> { c: Cell<T>; } "
+            "fn dup<T: Copy>(c: &Cell<T>): T { return c.get(); } "
+            "fn via<T: Copy>(w: &W<T>): T { return w.c.get(); } "
+            "fn main(): i32 { let c = Cell.new(40); let w = W { c: Cell.new(2) };"
+            " return dup(&c) + via(&w); }"), 42)
+        self.reject(prelude + "fn bad<T>(c: &Cell<T>): T { return c.get(); } fn main() {}",
+                    "E0102")
+
+    def test_cell_rejections(self):
+        prelude = self.CELL_PRELUDE
+        # get copies out: a non-Copy T is rejected (path form too).
+        for body in ("let s = Cell.new(Item { v: 1 }); let i = s.get();",
+                     "let s = Cell.new(Item { v: 1 }); let i = Cell<Item>.get(&s);"):
+            with self.subTest(body=body):
+                data = self.reject(prelude + "fn main(){" + body + "}", "E0102")
+                self.assertTrue(any("requires a Copy T" in d["message"]
+                                    for d in data["diagnostics"]), data)
+        # `&mut` of a Cell is still exclusive: no shared borrow while it lives.
+        self.reject(prelude + "fn main(){ var c = Cell.new(1); let a = &mut c; let b = &c;"
+                    " a.set(2); let k = b.get(); }", "E0202")
+        # Contents are private: no field access around the wrapper.
+        self.reject(prelude + "fn main(){ let c = Cell.new(1); let i = c.inner; }", "E0111")
+        # Deref of the raw pointer still needs unsafe.
+        self.reject(prelude + "fn main(){ let m = InteriorMut<i32>.new(1); *m.get_ptr() = 2; }",
+                    "E0830")
 
     def test_offset_of_paths(self):
         # D669: offset_of<T>(.field.path) walks by-value struct fields only; any other step,

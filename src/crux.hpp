@@ -357,6 +357,10 @@ struct TypeTraits {
     // H2.3c (spec 15 Raw memory rule 8): a `std::memory::Uninit<T>` instance: never dropped
     // (no cleanup whatever T holds) and never Linear (D589).
     bool never_drops = false;
+    // GE.1b (spec 12 Atomics rule 6): `interior_root` = a `std::memory::InteriorMut<T>` instance;
+    // `interior` = the value holds one (root or any field / payload, settled with the traits).
+    bool interior_root = false;
+    bool interior = false;
 };
 struct Expr;
 // Immutable, shared spelling of a type. A resolved name spells the whole type tree, so a chain
@@ -548,6 +552,14 @@ struct Type {
         return !reference() && !pointer() &&
                (form == Result || (traits && traits->results) ||
                 (element && element->contains_result()));
+    }
+    // GE.1b: whether a value of this type holds an InteriorMut (mutable behind `&`), so its
+    // storage may change while only shared borrows exist: never `readonly` / `noalias`. A
+    // reference or raw pointer does not (its own slot is not written through it).
+    bool contains_interior_mut() const {
+        return !reference() && !pointer() &&
+               ((traits && traits->interior) || (element && element->contains_interior_mut()) ||
+                (error && error->contains_interior_mut()));
     }
     bool reference() const {
         return form == SharedReference || form == MutableReference;

@@ -1,0 +1,64 @@
+/// Single-thread interior mutability (spec section 12 Atomics rule 6, GE.1b, D-C215).
+///
+/// `Cell<T>` copies values in and out; it never hands out a reference to its contents, so no
+/// runtime flag is needed. It is built only on `std::memory::InteriorMut<T>` and, like it, is
+/// not `Share`: it never crosses threads (H4.1 adds the check).
+module std::cell;
+
+import std::memory;
+import std::memory::InteriorMut;
+
+/// A mutable slot usable through a shared `&`.
+pub struct Cell<T> {
+    inner: InteriorMut<T>;
+}
+
+/// A cell holding `value`.
+pub fn Cell.new(value: T): Self {
+    return Cell<T> { inner: InteriorMut<T>.new(move value) };
+}
+
+/// A copy of the contents. `T` must be Copy (E0102 otherwise: use `replace` or `into_inner`).
+pub fn Cell.get(self: &Self): T {
+    unsafe {
+        return self.inner.get_ptr().read();
+    }
+}
+
+/// Stores `value`; the old contents are dropped (D-C125: any `T`).
+pub fn Cell.set(self: &Self, value: T) {
+    let old = self.replace(move value);
+}
+
+/// Stores `value` and returns the old contents.
+pub fn Cell.replace(self: &Self, value: T): T {
+    unsafe {
+        let p = self.inner.get_ptr();
+        let old = p.read();
+        p.write(move value);
+        return move old;
+    }
+}
+
+/// Exchanges the contents of two cells (the same cell twice is a no-op).
+pub fn Cell.swap(self: &Self, other: &Cell<T>) {
+    unsafe {
+        let a = self.inner.get_ptr();
+        let b = other.inner.get_ptr();
+        let x = a.read();
+        let y = b.read();
+        a.write(move y);
+        b.write(move x);
+    }
+}
+
+/// Unwraps the contents.
+pub fn Cell.into_inner(self: Self): T {
+    // Read + forget, as InteriorMut.into_inner (a field move out of a generic `self` is not
+    // lowered yet).
+    unsafe {
+        let value = self.inner.get_ptr().read();
+        memory::forget(move self);
+        return move value;
+    }
+}

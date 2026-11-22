@@ -1051,10 +1051,12 @@ template <typename Fields> void settle_traits(TypeTraits& traits, const Fields& 
     traits.copyable = !traits.destructor;
     traits.cleanup = traits.destructor;
     traits.results = false;
+    traits.interior = traits.interior_root;
     each_field([&](const Type& t) {
         traits.copyable = traits.copyable && t.copyable();
         traits.cleanup = traits.cleanup || (!traits.never_drops && t.needs_cleanup());
         traits.results = traits.results || t.contains_result();
+        traits.interior = traits.interior || t.contains_interior_mut();
     });
 }
 // R4c c5 (D471): `Pair<u8, u64>` -> the instance of template Pair for these arguments: an
@@ -1529,6 +1531,8 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         instance.type.traits->parametric = parametric;
         instance.type.traits->never_drops =
             structure->module_name == "std.memory" && structure->name == "Uninit";
+        instance.type.traits->interior_root =
+            structure->module_name == "std.memory" && structure->name == "InteriorMut";
         instance.type.traits->destructor = structure->destructor != nullptr;
         instance.instance_of = structure;
         instance.instance_args = std::move(args);
@@ -5197,7 +5201,8 @@ class Checker {
     // (text = the function name, args as written); false for any other call.
     std::optional<std::string> memory_intrinsic_name(const std::string& text) {
         // H2.3c: `uninit_value<T>()` = a T with no store (Uninit.new's body); std::memory only.
-        if (text == "uninit_value" && module.name == "std.memory") {
+        // GE.1b: std::memory's own bodies name its operations unqualified (`forget(..)`).
+        if (module.name == "std.memory" && (text == "uninit_value" || is_memory_operation(text))) {
             return text;
         }
         if (text.find('.') == std::string::npos || local_root(text)) {
@@ -6422,6 +6427,39 @@ class Checker {
                     s.fail("E0830",
                            "'Uninit.write' of a Linear value requires an `unsafe { }` block "
                            "(the Uninit never drops it; assume_init must take it out, D589)",
+                           e->span);
+                }
+            }
+            if (f.name == "Cell.get" && !e->args.empty()) {
+                // GE.1b (D-C215): `get` copies the contents out, so `T` must be Copy (a bitwise
+                // read of a non-Copy value would duplicate it). Method and path forms both.
+                auto base = e->args[0]->type;
+                while (base.reference() || base.form == Type::Owner) {
+                    base = Type(*base.element);
+                }
+                // A generic parameter is Copy when its declared bound says so (Copy or Plain),
+                // the same rule as the instantiation bound check; an unbounded `T` stays refused.
+                const auto cell_arg_copyable = [&](const Type& arg) {
+                    if (arg.form != Type::Parameter) {
+                        return arg.copyable();
+                    }
+                    for (size_t j = 0; program.type_parameters && j < program.type_parameters->size();
+                         ++j) {
+                        const auto& declared = (*program.type_parameters)[j];
+                        if (declared.name == arg.name) {
+                            return declared.copy_bound || declared.plain_bound;
+                        }
+                    }
+                    return false;
+                };
+                if (auto c = program.structures->find(base.name);
+                    c != program.structures->end() && c->second->module_name == "std.cell" &&
+                    c->second->instance_args.size() == 1 &&
+                    !cell_arg_copyable(c->second->instance_args[0])) {
+                    s.fail("E0102",
+                           "'Cell.get' requires a Copy T; '" +
+                               std::string(c->second->instance_args[0].name) +
+                               "' is not Copy (use replace or into_inner, D-C215)",
                            e->span);
                 }
             }
@@ -10027,17 +10065,21 @@ class Phases {
                     bool copyable = !structure.type.traits->destructor;
                     bool cleanup = structure.type.traits->destructor;
                     bool results = false;
+                    bool interior =
+                        structure.module_name == "std.memory" && structure.name == "InteriorMut";
                     for (const auto& field : structure.fields) {
                         copyable = copyable && field.type.copyable();
                         cleanup = cleanup || field.type.needs_cleanup();
                         results = results || field.type.contains_result();
+                        interior = interior || field.type.contains_interior_mut();
                     }
                     auto& traits = *structure.type.traits;
                     changed = changed || traits.copyable != copyable || traits.cleanup != cleanup ||
-                              traits.results != results;
+                              traits.results != results || traits.interior != interior;
                     traits.copyable = copyable;
                     traits.cleanup = cleanup;
                     traits.results = results;
+                    traits.interior = interior;
                 }
                 for (auto& enumeration : unit->module.enumerations) {
                     if (enumeration.poisoned) {
@@ -10045,19 +10087,22 @@ class Phases {
                     }
                     bool copyable = !enumeration.type.traits->destructor;
                     bool cleanup = enumeration.type.traits->destructor, results = false;
+                    bool interior = false;
                     for (const auto& variant : enumeration.variants) {
                         for (const auto& field : variant.fields) {
                             copyable = copyable && field.type.copyable();
                             cleanup = cleanup || field.type.needs_cleanup();
                             results = results || field.type.contains_result();
+                            interior = interior || field.type.contains_interior_mut();
                         }
                     }
                     auto& traits = *enumeration.type.traits;
                     changed = changed || traits.copyable != copyable || traits.cleanup != cleanup ||
-                              traits.results != results;
+                              traits.results != results || traits.interior != interior;
                     traits.copyable = copyable;
                     traits.cleanup = cleanup;
                     traits.results = results;
+                    traits.interior = interior;
                 }
             }
             // R4c c5: instances made while signatures resolved (fields concrete).
@@ -10072,7 +10117,8 @@ class Phases {
                 });
                 const auto& after = *instance->type.traits;
                 changed = changed || before.copyable != after.copyable ||
-                          before.cleanup != after.cleanup || before.results != after.results;
+                          before.cleanup != after.cleanup || before.results != after.results ||
+                          before.interior != after.interior;
             }
             for (auto& instance : program.enumeration_instances) {
                 const auto before = *instance->type.traits;
@@ -10087,7 +10133,8 @@ class Phases {
                 instance->type.traits->enumeration = true;
                 const auto& after = *instance->type.traits;
                 changed = changed || before.copyable != after.copyable ||
-                          before.cleanup != after.cleanup || before.results != after.results;
+                          before.cleanup != after.cleanup || before.results != after.results ||
+                          before.interior != after.interior;
             }
         } while (changed);
         program.traits_final = true;

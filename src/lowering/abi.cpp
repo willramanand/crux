@@ -76,7 +76,11 @@ void Backend::begin_function(const Function& f) {
         // outlives the call, so an immutable one without cleanup is readonly and not captured.
         // `&raw` of the parameter (catalogue A23) can carry its address past the call: then it
         // stays readonly (a write through `cast_mut` is UB, D586) but is not `captures(none)`.
-        if (passing(p.type) == Passing::Indirect) {
+        // GE.1b (spec 12 Atomics rule 6): a type holding an InteriorMut is written through `&`
+        // (`Cell.set` on the parameter), so its slot gets no `noalias` / `readonly` promise.
+        if (passing(p.type) == Passing::Indirect && p.type.contains_interior_mut()) {
+            parameters.push_back({{}, slot(p.symbol)});
+        } else if (passing(p.type) == Passing::Indirect) {
             const bool written = p.mutable_binding || p.type.needs_cleanup();
             Attributes kept = written ? Attributes{{Attribute::NoAlias}}
                               : p.raw_address
