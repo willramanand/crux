@@ -264,8 +264,29 @@ D-C109 (c-debt-batch4, widens D-C103): the SAFETY hint reads the comment lines a
      holding the block, also when the block is an expression (`let v = unsafe { .. }`), and a
      `/* .. */` comment ending the line above (starting its own line) counts. Blank-line
      separation still ends the search. User review.
+D-C110 (c-debt-batch5): the E0310 fill-arms action binds each result-bearing payload field of
+     a missing variant (owned scrutinee) and discards it: `.got { r } => { discard r; }`. A value
+     match with such a variant missing gets no action (an arm expression has no statement to
+     discard in; `{ discard r; v }` block arms not assumed). User review.
 
 ## Notes (filled per step)
+### c-debt-batch5 (rename "hang" + batch4 nits + R3c.6 E0310 payloads)
+- "Hang" (batch4 review): no server loop. Repro: the const-above-import subtest in
+  test_rename_to_a_name_only_qualified_elsewhere -> 10 failures, 250 s; the rename itself
+  answers in ~20 ms. Cause: `assertEqual(recheck(..)); version+=1` skipped the increment on a
+  failed assert, the next didChange reused the version, the server ignores a non-newer
+  didChange (documents.cpp:1087), every later wait ran TIMEOUT. Fix (test side): versions step
+  before the assert, `recheck` refuses a non-newer version at once (injected failure: 1 failure,
+  0.4 s); E0003 case pinned (E0003 reported, rename answered).
+- Nits: stub `.member` skip pinned (`Self.T` kept; old `Self.i64`),
+  test_stub_keeps_member_named_like_generic. SAFETY hint walks TextScan comment tokens (old
+  rfind("/*") took `src/*.c` inside the comment); a text ending `*/` is no comment.
+- E0310: result-bearing payloads bound + discarded (D-C110),
+  test_code_action_match_arms_discard_result_payloads (old: `.got => {}` -> E0301).
+- Left: E0310 value-match arm copies another arm's value + no `ok`/`err` arms (R3c.6 row); tag
+  removal on a whole `///` block (C batch 20 row); TextMate generic call nesting, tree-sitter
+  raw `"""` N >= 6 / `$"""` holes (external scanner), `offset_of` bare import, TextMate astral
+  char, is1-c12 nesting; checker-owned rows. Time box: 3 fixes + 1 test pin.
 ### c-debt-batch4 (is1-c3b nits + batch3 left list)
 - Nits: E0412 stub substitutes interface parameters on the requirement tail before `owner.`
   goes in, type positions only (`name:` and `.member` skipped) -> `struct T impl Into<u8>`
