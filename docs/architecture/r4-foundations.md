@@ -213,6 +213,13 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      generic iff that `>` is followed by `(`, `.`, `::` or `{`. So `g(a < b, c > (a))` is one generic call
      (spec-deterministic) and `a < h(a) > (a)` stays a comparison chain (E0004). No backtracking parse.
      Alt: speculative parse + rewind (needs parser state + layout rollback).
+564. D564 (c2): impl methods are ordinary `T.m` functions in the impl's module (`Function::implementation`), so
+     `find_method` finds them unchanged; no separate impl table yet. Alt: per-type impl table (needed for slice 2).
+565. D565 (c2): an impl method or associated type the interface does not declare = E0703 (spec names no code).
+566. D566 (c2): a method name is one per type: an impl method clashing with an inherent method or another impl's
+     = E0706, even when the signatures agree (spec: no implementation chosen). Alt: share one compatible method.
+567. D567 (c2 slice 1): interface text gains `interface` / `impl` lines (modules without them keep their bytes);
+     the `crux-deep-3` prefix bump waits for slice 2 with generic signatures. `Self.Name` parses only after `Self`.
 
 ## Steps
 ### R4a borrow engine + M2
@@ -526,3 +533,15 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   main 7fded95 still failed conformance + ir-sink-equivalence: `test_type_aliases` timeout (59ace31 made
   `stores_borrow` O(depth^2) per call -> 4000-deep alias 180 s Linux / 240 s Windows; one walk -> 2 s) and
   `test_unsupported_and_cli` listing `unsafe {}` / string literals, now implemented. Both fixed here.
+### c2 slice 1 (branch `r4c-c2`; D564-D567)
+- Parser: `[pub] interface I { fn m(..): R; type Name; }` (shared `signature()` helper), `impl I for T { type N = X; [pub] fn m(..) {..} }`;
+  impl methods become `T.m` functions, `Self` / `Self.Name` in their signatures replaced by the target / its associated type.
+- Checker: declare pass registers interfaces (dup members E0101), impl methods after inherent ones (clash E0706);
+  `check_implementations` after a unit's signatures: interface lookup (local or `alias::I`, private E0111), coherence E0705,
+  E0708 per (interface, target), associated types (missing E0702, extra E0703), methods (missing E0702, extra / mismatch
+  E0703 after Self substitution, explicit `from` position, unsafe), public interface + type -> `pub` methods (E0707).
+- Slice 2 (next): impl of a local interface for a foreign type (E0901 now; needs impl lookup in `find_method` from the
+  interface module), `crux-deep-3` bump, impls for enums / primitives, `Self` in impl bodies, interface generics, requirement
+  types validated without an impl, implicit `from` compare, `syntax_adjustment_cases.json` fixtures to `impl` form + E07xx
+  (D390/D391; only the legacy-impl case renamed to `legacy_conformance_list_rejected` here), parser placeholders for interface /
+  impl recovery, formatter golden, grammars (lane C).

@@ -41,7 +41,7 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
     LSP, manual chapter, conformance cases, fuzz seeds, bench / docs) go to lane C as a follow-up step once the
     core step lands; core-adjacent steps that only need the landed core go to lane B. Lead checks file overlap
     per brief (no two lanes in the same core file at once).
-    - R4c: A = (first [ ] R4a+ perf carry D451, then) c2 interfaces + impls, c3 checked-once, c4 monomorphize, c5 generic structs / associated types,
+    - R4c: A = (first [ ] R4a+ perf carry D451, then) c2 interfaces + impls ([x] slice 1 by lane B `r4c-c2`, D564-D567; [ ] slice 2 per r4-foundations.md Notes `### c2 slice 1`), c3 checked-once, c4 monomorphize, c5 generic structs / associated types,
       c6 const generics. B = [x] c1 parse + represent (parser / AST only, before c2; done `r4c-1-parse`, D559-D560), c7 operators table (after c4).
       Lane B runs c1 right after R2 step 5, before R2 steps 6-7 (lead 2026-11-21, user "do what's best"): lane A
       starts c2 the moment R4a+ (incl. the D451 perf carry) ends.
