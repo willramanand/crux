@@ -992,3 +992,4 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] docs | sr-a review nit: D-C221 note says spec `if let` grammar amended with L8 / L1 but spec grammar line has no forward note -> add one | docs/architecture/core-ergonomics.md:232-233, spec grammar | SR-b first commit
 - [ ] docs | sr-b: generics-borrowing.md paper code P4 `impl Finish for CommandBuffer` + Q2 `impl<T> I for ..` still pre-IS1 spelling (`struct T impl I`) | docs/architecture/generics-borrowing.md P4, Q2 | lane C docs batch
 - [ ] docs | sr-b: spec §11 grammar `generic_param` lacks `linear` / `ref` prefixes (D-C216, D122) -> add with the lane A migration slice | docs/Crux_Language_Spec.md:1865 | lane A c7
+- [ ] tidy | G8 check-cpp fails on main (clang-format violation, not from sr-b): src/checker.cpp:6446 `for (size_t j = 0; program.type_parameters ...` needs reformat | src/checker.cpp:6446 | next code lane
