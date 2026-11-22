@@ -288,11 +288,10 @@ fn f(p: i32*, s: S) {
             (field_identifier))))
       (let_declaration
         (identifier)
-        (reference_expression
-          (call_expression
-            (identifier)
-            (arguments
-              (integer_literal)))))
+        (raw_address_expression
+          (raw_specifier)
+          (parenthesized_expression
+            (integer_literal))))
       (let_declaration
         (identifier)
         (reference_expression
@@ -300,3 +299,152 @@ fn f(p: i32*, s: S) {
             (identifier)
             (reference_type
               (type_identifier))))))))
+
+================================================================================
+Raw address token set mirrors raw_address_follows (D595)
+================================================================================
+
+fn f(p: i32*) {
+    let a = &raw x;
+    let b = &raw mut x;
+    let c = &raw *p;
+    let d = &raw 1;
+    let e = &raw 'c';
+    let g = &raw "s";
+    let h = &raw true;
+    let i = &raw null;
+    let j = &raw move x;
+    let k = &raw new S { a: 1 };
+    let l = &raw match x { _ => y };
+    let m = &raw try x;
+    let n = &raw x.f;
+    let o = &raw (x).f;
+    let q = &raw - 1;
+    let r = &raw [0];
+    let t = &raw.f;
+    let u = &raw;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (pointer_type
+          (type_identifier))))
+    (block
+      (let_declaration
+        (identifier)
+        (raw_address_expression
+          (raw_specifier)
+          (identifier)))
+      (let_declaration
+        (identifier)
+        (raw_address_expression
+          (raw_specifier)
+          (mutable_specifier)
+          (identifier)))
+      (let_declaration
+        (identifier)
+        (raw_address_expression
+          (raw_specifier)
+          (dereference_expression
+            (identifier))))
+      (let_declaration
+        (identifier)
+        (raw_address_expression
+          (raw_specifier)
+          (integer_literal)))
+      (let_declaration
+        (identifier)
+        (raw_address_expression
+          (raw_specifier)
+          (char_literal)))
+      (let_declaration
+        (identifier)
+        (raw_address_expression
+          (raw_specifier)
+          (string_literal
+            (string_content))))
+      (let_declaration
+        (identifier)
+        (raw_address_expression
+          (raw_specifier)
+          (boolean_literal)))
+      (let_declaration
+        (identifier)
+        (raw_address_expression
+          (raw_specifier)
+          (null_literal)))
+      (let_declaration
+        (identifier)
+        (raw_address_expression
+          (raw_specifier)
+          (move_expression
+            (identifier))))
+      (let_declaration
+        (identifier)
+        (raw_address_expression
+          (raw_specifier)
+          (new_expression
+            (type_identifier)
+            (initializer_list
+              (field_initializer
+                (field_identifier)
+                (integer_literal))))))
+      (let_declaration
+        (identifier)
+        (raw_address_expression
+          (raw_specifier)
+          (match_expression
+            (identifier)
+            (match_block
+              (match_arm
+                (wildcard_pattern)
+                (identifier))))))
+      (let_declaration
+        (identifier)
+        (raw_address_expression
+          (raw_specifier)
+          (try_expression
+            (identifier))))
+      (let_declaration
+        (identifier)
+        (raw_address_expression
+          (raw_specifier)
+          (member_expression
+            (identifier)
+            (field_identifier))))
+      (let_declaration
+        (identifier)
+        (raw_address_expression
+          (raw_specifier)
+          (member_expression
+            (parenthesized_expression
+              (identifier))
+            (field_identifier))))
+      (let_declaration
+        (identifier)
+        (binary_expression
+          (reference_expression
+            (identifier))
+          (integer_literal)))
+      (let_declaration
+        (identifier)
+        (reference_expression
+          (index_expression
+            (identifier)
+            (integer_literal))))
+      (let_declaration
+        (identifier)
+        (reference_expression
+          (member_expression
+            (identifier)
+            (field_identifier))))
+      (let_declaration
+        (identifier)
+        (reference_expression
+          (identifier))))))
