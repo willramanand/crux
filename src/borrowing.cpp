@@ -4627,6 +4627,9 @@ class BorrowChecker {
                         result.references.add(borrow(e, place, mut && loan.mut, state));
                     }
                 } else {
+                    // places() evaluates index operands and borrow() reports a moved-from place
+                    // (`h.p` after `move h`) as E0201, so the operand is not also run through
+                    // expression(): that would evaluate `ps[idx(move h)]` twice.
                     const auto paths = places(*e.args[0], state);
                     if (state.reachable()) {
                         for (const auto& place : paths) {

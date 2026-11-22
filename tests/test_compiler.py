@@ -6121,23 +6121,29 @@ fn main():i32{
         # D584 / D659 (H2.2b review): safe forget checks the value's whole type, so a Linear T
         # wrapped in a struct, a generic wrapper, an enum payload or an optional is
         # still refused. Old compilers matched only a value typed exactly `T` and accepted these.
+        # The wrappers name their param `T` (O: `V`), the functions `U` / `V`, so a hit proves
+        # field substitution (W.v: T -> U), never a name collision with the wrapper's own `T`.
         prelude = ("module main; import std::memory; struct W<T>{v:T;} struct P<T>{p:T*;n:u32;}"
-                   "enum E<T>{some{v:T},none} struct O<U>{w:W<U>;n:u32;} ")
+                   "enum E<T>{some{v:T},none} struct O<V>{w:W<V>;n:u32;} ")
         for body in [
-            "fn f<T: Linear>(v:T){memory::forget(W<T>{v:move v});}",
-            "fn f<T: Linear>(v:W<T>){memory::forget(move v);}",
-            "fn f<T: Linear>(v:O<T>){memory::forget(move v);}",
-            "fn f<T: Linear>(v:W<W<T>>){memory::forget(move v);}",
-            "fn f<T: Linear>(v:E<T>){memory::forget(move v);}",
-            "fn f<T: Linear>(v:T?){memory::forget(move v);}",
+            "fn f<U: Linear>(v:U){memory::forget(W<U>{v:move v});}",
+            "fn f<U: Linear>(v:W<U>){memory::forget(move v);}",
+            "fn f<U: Linear>(v:O<U>){memory::forget(move v);}",
+            "fn f<V: Linear>(v:W<W<V>>){memory::forget(move v);}",
+            "fn f<U: Linear>(v:E<U>){memory::forget(move v);}",
+            "fn f<U: Linear>(v:U?){memory::forget(move v);}",
+            # Two params, only the second Linear: the W<U> forget is the refused one.
+            "fn f<V, U: Linear>(a:W<V>,v:W<U>){memory::forget(move v);memory::forget(move a);}",
         ]:
             with self.subTest(body=body):
                 self.reject(prelude + body + " fn main(){}", "E0102")
         # A pointer or a pointer-holding wrapper does not own the Linear value; plain T is fine.
         for body in [
-            "fn f<T: Linear>(p:T*){memory::forget(p);}",
-            "fn f<T: Linear>(v:P<T>){memory::forget(move v);}",
-            "fn f<T>(v:W<T>){memory::forget(move v);}",
+            "fn f<U: Linear>(p:U*){memory::forget(p);}",
+            "fn f<U: Linear>(v:P<U>){memory::forget(move v);}",
+            "fn f<U>(v:W<U>){memory::forget(move v);}",
+            # The wrapper's own `T` is not the function's Linear `U`.
+            "fn f<V, U: Linear>(a:W<V>,v:&W<U>){memory::forget(move a);}",
         ]:
             with self.subTest(body=body):
                 self.accept(prelude + body + " fn main(){}")
@@ -6180,6 +6186,11 @@ fn main():i32{
              "{let p=&raw xs[0];unsafe{s=Slice.from_raw_parts(p,2);}}let n=s.len();}", "E0204"),
             ("struct B{x:u32;} fn f(xs:&u32[2]){var s:Slice<u32>=xs.slice(0,1);let p=&raw xs[0];"
              "{let b=B{x:1};unsafe{s=Slice.from_raw_parts(&b,p,2);}}let n=s.len();}", "E0204"),
+            # The anchorless pointer operand's place is move-checked: `h.p` after `move h`.
+            ("struct I{v:u32;} struct H{p:const u32*;o:own I;} fn g(h:H){}"
+             "fn f(h:H){g(move h);unsafe{let s=Slice.from_raw_parts(h.p,1);}}", "E0201"),
+            ("struct I{v:u32;} struct H{p:const u32*;o:own I;} fn g(h:H){}"
+             "fn f(h:H){let k=move h;unsafe{let s=Slice.from_raw_parts(h.p,1);}}", "E0201"),
         ]:
             with self.subTest(body=body):
                 self.reject("module main; " + body + " fn main(){}", code,
