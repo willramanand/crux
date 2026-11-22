@@ -611,3 +611,4 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] unsafe | H2.2a: carries `&*p` E0902 + `&raw (*p).f` (D597) not taken (not natural in this slice) | src/borrowing.cpp, src/parser.cpp raw_address_follows | H2.2b
 - [ ] unsafe | H2.2a: `void*` arithmetic = E0102 (D653); A4 (cross-allocation compare) documented only; offset overflow / `offset(isize::MIN)` check = H2.4b | src/checker.cpp pointer_method | H2.4b
 - [ ] unsafe | H2.2a: `void*` through a generic (`nxt<T>(p:T*)` with T = void) is E0102 from the instance clone, spanned at the pointer method inside the generic body, not at the call site; no "instantiated here" note | src/codegen/instances.cpp clone | HX
+- [ ] unsafe | H2.2a review nit: instances.cpp ~391-398 E0102 text always says `void*`, also for `const void*` instances (e.g. `diff` on `const T*`, T = void) -> print the real pointer form | src/codegen/instances.cpp | lane B next step first commit
