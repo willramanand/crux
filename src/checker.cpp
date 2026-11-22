@@ -3580,15 +3580,17 @@ class Checker {
             !seen.insert(t.name.str()).second) {
             return false;
         }
-        if (auto s = program.structures->find(t.name); s != program.structures->end()) {
-            for (const auto& field : s->second->fields) {
+        if (auto structure = program.structures->find(t.name);
+            structure != program.structures->end()) {
+            for (const auto& field : structure->second->fields) {
                 if (holds_linear(field.type, seen)) {
                     return true;
                 }
             }
         }
-        if (auto e = program.enumerations->find(t.name); e != program.enumerations->end()) {
-            for (const auto& variant : e->second->variants) {
+        if (auto enumeration = program.enumerations->find(t.name);
+            enumeration != program.enumerations->end()) {
+            for (const auto& variant : enumeration->second->variants) {
                 for (const auto& field : variant.fields) {
                     if (holds_linear(field.type, seen)) {
                         return true;
@@ -3622,7 +3624,7 @@ class Checker {
         if (!found) {
             return false;
         }
-        const std::string name = *found;
+        const std::string& name = *found;
         const bool maker = name == "with_exposed_provenance" || name == "without_provenance";
         const std::string spelled = "memory::" + name;
         if (name != "forget" && unsafe_depth == 0) {
@@ -3650,10 +3652,10 @@ class Checker {
             s.fail("E0102", spelled + " needs the pointee type: " + spelled + "<T>(address)",
                    e->span);
         }
-        Type result{"void"};
+        Type call_type{"void"};
         if (maker) {
             expression(e->args[0], Type{"usize"});
-            result = Type::compose(Type::Pointer, *element);
+            call_type = Type::compose(Type::Pointer, *element);
         } else if (name == "forget") {
             if (element) {
                 expression(e->args[0], *element);
@@ -3700,7 +3702,7 @@ class Checker {
         }
         e->kind = Expr::PointerMethod;
         e->text = name;
-        e->type = result;
+        e->type = call_type;
         e->type_args.reset();
         e->is_place = false;
         return true;
