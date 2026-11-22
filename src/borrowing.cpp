@@ -5978,7 +5978,9 @@ void recheck_instance_borrows(Program& program, size_t unit, Function& instance)
     std::optional<Diagnostic> broken;
     try {
         recover(source, [&] { check_body(source, instance, program, replay); });
-    } catch (const Stop&) {}
+    } catch (const Stop&) { // NOLINT(bugprone-empty-catch): Stop follows a recorded diagnostic,
+                            // read just below and turned into the E9000 recheck report
+    }
     if (source.diagnostics.size() > first) {
         broken = source.diagnostics[first];
         source.diagnostics.resize(first);
