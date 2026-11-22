@@ -6726,12 +6726,17 @@ class Checker {
                 auto target = alias && alias->alias.resolved ? describe(alias->owner, alias->alias)
                                                              : describe(*owner, *found->second);
                 // c-c5g-ed (D485, D-C101): a bare generic literal `Pair { a: 1 as u8, b: 2 }`
-                // hovers the instance its fields inferred (`struct Pair<u8, i32>`).
-                const std::string shown = display_type(e.type);
-                if (!alias && found->second->instance_of && e.text.find('<') == std::string::npos &&
-                    shown.find('<') != std::string::npos &&
+                // hovers the instance its fields inferred (`struct Pair<u8, i32>`), built from
+                // the instance's own args (c-unsafe-ed: nested `Pair<Holder<u8>, i32>` too).
+                const auto& args = found->second->instance_args;
+                if (!alias && found->second->instance_of && !args.empty() &&
+                    e.text.find('<') == std::string::npos &&
                     target.detail.find('<') == std::string::npos) {
-                    target.detail += shown.substr(shown.find('<'));
+                    std::string shown = "<";
+                    for (size_t i = 0; i < args.size(); ++i) {
+                        shown += (i ? ", " : "") + display_type(args[i]);
+                    }
+                    target.detail += shown + '>';
                 }
                 index_link(segments.back(), std::move(target));
             }

@@ -4950,6 +4950,20 @@ class LspTests(unittest.TestCase):
         self.assertTrue(tokens and tokens.get('data'))
         self.assertEqual(client.stop(),0)
 
+    def test_inferred_literal_hover_nested_instance_args(self):
+        # c-unsafe-ed (c-c5g-ed review nit): the inferred literal's hover comes from the
+        # instance's args, so a nested generic arg shows whole.
+        text=('module main;\n\nstruct Holder<T> { v: T; }\nstruct Pair<A, B> { a: A; b: B; }\n'
+              'fn main(): i32 {\n    let h = Holder<u8> { v: 1 };\n'
+              '    let p = Pair { a: move h, b: 2 };\n    return p.b;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        shown=(self.hover_at(client,main,text,'Pair { a:') or {}).get('contents',{}).get('value','')
+        self.assertIn('struct Pair<main::Holder<u8>, i32>\n```',shown)
+        self.assertEqual(client.stop(),0)
+
     def test_generic_type_methods_navigation(self):
         # c-generic-methods (c5 slice 3, D476): methods on generic types hover with the instance's
         # args at the call site, go to `fn Pair.m`, complete after `p.` and nest under `Pair`.
