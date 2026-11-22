@@ -866,12 +866,16 @@ struct Field {
     bool public_symbol = false;
     Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
 };
+struct Module;
 struct Structure {
     std::string name, module_name;
     Type type;
     Span span;
     bool public_symbol = false;
     Function* destructor = nullptr;
+    // R4c c2 slice 2: methods from `impl I for T` in I's module (not T's), by method name, with
+    // the module that defines them (for visibility). The checker's signature pass fills it.
+    std::map<std::string, std::pair<Function*, const Module*>> interface_methods;
     std::vector<Field> fields;
     std::vector<GenericParam> generics; // R4c c1: parsed only, E0901 in the checker
     std::vector<TargetPredicate> target_conditions = {};
@@ -942,6 +946,7 @@ struct Implementation {
     Span span, interface_span, target_span;
     std::vector<AssociatedType> types;
     std::vector<TargetPredicate> target_conditions = {};
+    std::optional<Type> resolved_target; // set by the checker's signature pass
     bool poisoned = false;
     bool placeholder = false;
 };

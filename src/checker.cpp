@@ -1807,6 +1807,16 @@ class Checker {
                 }
             }
         }
+        // An impl of an interface for this type in the interface's module (R4c c2 slice 2).
+        if (auto found = structure->second->interface_methods.find(name);
+            found != structure->second->interface_methods.end()) {
+            auto [f, home] = found->second;
+            if (home != &module && !f->public_symbol) {
+                s.fail("E0111", "method '" + structure->second->name + '.' + name + "' is private",
+                       span);
+            }
+            return usable(f);
+        }
         return nullptr;
     }
     void receiver(E& e, const Type& expected) {
@@ -4329,6 +4339,13 @@ class Phases {
                     }
                 });
             }
+            // Impl targets first: their methods' signatures need the implementing type.
+            for (auto& impl : unit->module.implementations) {
+                each(*unit->source, impl, [&] {
+                    impl.resolved_target =
+                        resolve_type(program, *unit, impl.target, impl.target_span);
+                });
+            }
             for (auto& f : unit->module.functions) {
                 each(*unit->source, f, [&] {
                     const TypeParameters scope(program, f);
@@ -4365,15 +4382,14 @@ class Phases {
                         type.traits->destructor = true;
                         return;
                     }
-                    auto dot = f.name.find('.');
+                    auto dot = f.implementation ? f.name.rfind('.') : f.name.find('.');
                     if (dot != std::string::npos) {
                         auto owner = f.name.substr(0, dot), method = f.name.substr(dot + 1);
                         auto found = program.structures->find(unit->module.name + '.' + owner);
-                        if (method.find('.') != std::string::npos ||
-                            found == program.structures->end()) {
-                            if (f.implementation) {
-                                throw Poisoned{}; // check_implementations names the impl
-                            }
+                        if (f.implementation) {
+                            found = implementation_structure(*unit, f, owner, method);
+                        } else if (method.find('.') != std::string::npos ||
+                                   found == program.structures->end()) {
                             unit->source->fail(
                                 "E0111", "methods must be defined on a type in its defining module",
                                 f.span);
@@ -4547,6 +4563,54 @@ class Phases {
         }
         return requirement_matches(*want.element, *got.element, c, span);
     }
+    // The struct an impl method belongs to. A failing case poisons the method quietly:
+    // check_implementations names the impl (non-struct target, alias, self-qualified path).
+    // A foreign target (local interface, type elsewhere) registers the method on the struct,
+    // one name per type (D566).
+    std::map<std::string, Structure*>::iterator
+    implementation_structure(Unit& unit, Function& f, const std::string& owner,
+                             const std::string& method) {
+        auto& impl = unit.module.implementations[*f.implementation];
+        if (impl.poisoned || !impl.resolved_target) {
+            throw Poisoned{};
+        }
+        auto found = program.structures->find(impl.resolved_target->name);
+        if (found == program.structures->end()) {
+            throw Poisoned{};
+        }
+        auto& structure = *found->second;
+        if (structure.module_name == unit.module.name) {
+            if (unit.module.name + '.' + owner != found->first) {
+                throw Poisoned{};
+            }
+            return found;
+        }
+        if (owner.find('.') == std::string::npos) {
+            throw Poisoned{};
+        }
+        bool clash = structure.interface_methods.contains(method);
+        for (const auto& other : program.units) {
+            if (other->module.name != structure.module_name) {
+                continue;
+            }
+            for (const auto& g : other->module.functions) {
+                clash = clash || g.name == structure.name + '.' + method;
+            }
+        }
+        for (const auto& field : structure.fields) {
+            clash = clash || field.name == method;
+        }
+        if (clash) {
+            unit.source->fail("E0101",
+                              "method '" + method + "' is already defined for " +
+                                  display_type(*impl.resolved_target) +
+                                  " (inherent, field or another impl); interfaces sharing a "
+                                  "method name need distinct methods or an adapter type",
+                              f.span);
+        }
+        structure.interface_methods[method] = {&f, &unit.module};
+        return found;
+    }
     void check_implementations(Unit& unit) {
         auto& module = unit.module;
         auto& source = *unit.source;
@@ -4593,19 +4657,14 @@ class Phases {
                         owner = u.get();
                     }
                 }
-                const auto target = resolve_type(program, unit, impl.target, impl.target_span);
+                const auto& target = *impl.resolved_target;
                 auto structure = program.structures->find(target.name);
                 if (structure == program.structures->end()) {
                     source.fail("E0901", "impls for non-struct types are not implemented",
                                 impl.target_span);
                 }
-                if (structure->second->module_name != module.name) {
-                    if (home == &module) {
-                        source.fail("E0901",
-                                    "an impl of a local interface for a foreign type is not "
-                                    "implemented yet; implement it in the type's module",
-                                    impl.target_span);
-                    }
+                const bool foreign = structure->second->module_name != module.name;
+                if (foreign && home != &module) {
                     source.fail("E0111",
                                 "impl " + path + " for " + display_type(target) +
                                     " must be in the module defining the interface (" + home->name +
@@ -4613,9 +4672,16 @@ class Phases {
                                 impl.span);
                 }
                 // The parser names each method after the written target; only the bare local
-                // struct name finds its struct in the signature pass (an alias or a path through
-                // the module's own name poisons the methods quietly).
-                if (module.name + '.' + impl.target.name != target.name) {
+                // struct name, or a module path to a foreign struct, finds its struct in the
+                // signature pass (an alias or a path through the module's own name poisons the
+                // methods quietly).
+                if (foreign && impl.target.name.find('.') == std::string::npos) {
+                    source.fail("E0111",
+                                "conformance through an alias is not supported; name the struct "
+                                "by its module path",
+                                impl.target_span);
+                }
+                if (!foreign && module.name + '.' + impl.target.name != target.name) {
                     source.fail("E0111",
                                 std::string(impl.target.name.find('.') != std::string::npos
                                                 ? "conformance through a qualified path"

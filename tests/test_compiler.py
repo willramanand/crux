@@ -4798,6 +4798,30 @@ fn main():i32{
         self.assertEqual(result.returncode, 0, self.envelope(result))
         self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
 
+    def test_interface_impl_for_foreign_type(self):
+        # Spec 11 coherence, c2 slice 2: the interface's module implements it for a foreign
+        # struct; a third module calls the method through the struct's value.
+        files = {
+            "main.cx": "module app; import squares as q; import shapes as s; fn main(): i32 { let v = q::make(); return v.area() + s::twice(&v); }",
+            "shapes.cx": "module shapes; import squares as q; pub interface Shape { fn area(self: &Self): i32; } impl Shape for q::Sq { pub fn area(self: &q::Sq): i32 { return self.side + 10; } } pub fn twice(v: &q::Sq): i32 { return v.area() * 2; }",
+            "squares.cx": "module squares; pub struct Sq { pub side: i32; } pub fn make(): Sq { return Sq { side: 4 }; }",
+        }
+        source = self.module_fixture(files)
+        executable = source.parent / ("ifacef.exe" if os.name == "nt" else "ifacef")
+        result = self.invoke("build", source, "-o", executable, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
+        # D566: the foreign type's inherent method of the same name clashes (E0101).
+        clash = dict(files, **{"squares.cx": files["squares.cx"] + " pub fn Sq.area(self: &Sq): i32 { return 1; }"})
+        data = self.envelope(self.invoke("check", self.module_fixture(clash), "--format", "json"))
+        self.assertTrue(any(d["code"] == "E0101" and "already defined for" in d["message"]
+                            for d in data["diagnostics"]), data)
+        # A private impl method is not callable from a third module (E0111).
+        private = dict(files, **{"shapes.cx": files["shapes.cx"].replace("pub fn area", "fn area")})
+        data = self.envelope(self.invoke("check", self.module_fixture(private), "--format", "json"))
+        self.assertTrue(any(d["code"] == "E0111" and "is private" in d["message"]
+                            for d in data["diagnostics"]), data)
+
     def test_generics_parse_then_refused(self):
         # R4c c1 (D114): generic declarations and type arguments parse; the checker refuses each
         # use with E0901 (never a crash) until generics are checked. c3 slice 1 checks free generic
