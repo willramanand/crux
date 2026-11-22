@@ -206,6 +206,10 @@ E0111, private methods via D569).
   no plain `fn T.m` calls it; two -> E0416 listing each `T.I<A>.m(..)`. Bad qualifier: not an interface -> E0003,
   interface with no listed conformance (or other args) -> E0413. Alt: refuse `v.m()` whenever any member is qualified.
   D719 ends the D700-D719 block; next lane A id D720 (continues past the block).
+- D720 (A6 slice 2 default): `Vec3.Mul<f32>.mul(v, x)` resolves only when its written spelling
+  (`T.` + qualifier text + `.m`) equals a declared qualified key (D719); other spellings (alias,
+  module path, other args) fall to the generic-call path (E0901 / E0102). Receiver = first arg
+  (UFCS like `T.m(v)`). Alt: resolve the qualifier as a type and compare resolved args. Next D721.
 
 ## Implementation notes
 
@@ -369,3 +373,24 @@ E0111, private methods via D569).
 - No checker / parser change. Legacy impl paths untouched (A5). Tests (test_lsp): requirement def / refs /
   hover twin with list + `fn u32.m` + `fn q::Sq.m`, conformance items hover / def / projection / outline /
   root recheck, completion slots, quick fix; all fail on the pre-C3 binary.
+
+### A6 slice 2 (branch `is1-a6b-qualified`)
+- First commit (is1-a6 review): `qualified_candidate` shared by enum_method + find_method (one distinct key
+  -> it + privacy, several -> E0416; poisoned / duplicate-key candidates skipped). Enum native O0 + O2.
+- Bound dispatch: bound_method records `Function::bound_interface`; the call Expr carries it
+  (`Expr::bound_interface`, copied by instances.cpp clone); concrete_method looks up
+  `Program::conformance_methods` (interface, type name, "" args: bounds never name a generic interface,
+  name) before the name-based fallback. Generic instances keep template_method (qualified member has
+  `T.m` name). Statement conformances still dispatch by name (legacy impl path, no conformance_methods).
+- Qualified call syntax (D720): parser already read `Vec3.Mul<f32>.mul` as Name `Vec3.Mul.mul` + args on the
+  type (type_arguments_follow scan; `a < b`, `p.b < 4` tested unaffected), so no parser change.
+  checker `qualified_member_call` (top of validate_qualification) rewrites the text to the key when
+  `functions` holds it; `qualifier_text` shared with qualified_member_name. E0416 suggestion compiles (test).
+- Cascade (debt :858): a list conformance claims its qualified members before any check -> no follow-on E0413.
+- interface_text prints a pub qualified member under its key (plain -> qualified changed the link name but
+  not the deep hash -> stale dependent link failure; test failed on old); prefix `crux-deep-5`.
+- LSP: lsp-incremental shape `fn Tq.Tally.tally` add / remove / back (E0412 toggles, bound call).
+- Tests: test_interface_is1_a6_review_fixes, _qualified_bound_dispatch, _qualified_call_syntax,
+  _qualified_member_interface_hash; fixes each failed on old.
+- Not done (time box, slice 3): qualified members on statement targets (`fn u32.Score.score`,
+  `fn q::T.I<A>.m` keep E0901, debt :857), ambiguous short `Self.Name` -> E0416 (debt :839).
