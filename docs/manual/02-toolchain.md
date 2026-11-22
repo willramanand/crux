@@ -102,11 +102,74 @@ Inside the package directory:
 | `crux check` | check the package and its dependencies |
 | `crux build [--release]` | build to `.crux/build/dev/` (or `.crux/build/release/`) |
 | `crux run [--release]` | build, then run the entry program |
-| `crux test [--release]` | build and run every `tests/*.cx` as its own program; exit 0 = pass |
+| `crux test [FILTER] [--release]` | run the package's `test` declarations, then every `tests/*.cx` program |
 | `crux add ALIAS --path DIR` | add a local path dependency, imported as `ALIAS` |
 | `crux fetch`, `--locked`, `--offline` | prepare / freeze the lock; never fetch silently |
 
-A test is a plain program with `fn main(): i32`; returning non-zero fails it. A minimal `tests/smoke.cx`:
+### Tests
+
+A `test` declaration is a module item with a string name and a body. It sits next to the code it tests
+(it can call private functions) and is compiled only by `crux test`: `crux build` checks it but leaves it
+out of the program, so tests cost nothing in a normal build.
+
+```crux
+module main;
+
+fn add(a: i32, b: i32): i32 {
+    return a + b;
+}
+
+test "adds two numbers" {
+    assert(add(1, 2) == 3);
+    assert(add(-1, 1) == 0, "adding a negative");
+}
+
+test "overflow is caught" panics P0001 {
+    let big: i32 = 2147483647;
+    let _ = add(big, 1);
+}
+
+fn main(): i32 {
+    return 0;
+}
+```
+
+`assert(cond)` and `assert(cond, "message")` work in every build, inside tests and out. A false condition
+stops the program with `P0009` at the `assert` call; the panic text holds the message, then the condition
+as written:
+
+```crux run expect-panic="assertion failed: sizes match (1 + 1 == 3)"
+module main;
+
+fn main(): i32 {
+    assert(1 + 1 == 3, "sizes match");
+    return 0;
+}
+```
+
+A test passes when its body returns. `panics P0001` turns it around: the test passes only when the body
+stops with that panic code, and fails if it returns or panics with another code. Test names are unique per
+module (`E0880`).
+
+`crux test` builds the package with `cruxc --test`, runs the tests in source order and prints one line
+each, then a summary:
+
+```text
+test main::adds two numbers ... ok
+test main::overflow is caught ... ok
+test result: ok. 2 passed; 0 failed; 0 filtered out
+```
+
+A panic stops the test program (there is no unwinding), so after a failed test `crux test` starts the
+program again at the next test; one failure never hides the rest. `crux test NAME` runs only the tests
+whose `module::name` contains `NAME`. `--format json` adds `test_cases` (module, name, expected panic,
+status, message, the test's own stdout / stderr) and `test_summary` to the JSON report. Any failure exits
+1 (`PKG0010`).
+
+### Test programs
+
+A test program is a plain file in `tests/` with `fn main(): i32`; returning non-zero fails it. `crux test`
+runs them after the `test` declarations. A minimal `tests/smoke.cx`:
 
 ```crux run
 module smoke;
@@ -116,7 +179,6 @@ fn main(): i32 {
 }
 ```
 
-Not yet: a test framework with assertions and test functions (needs the standard library, ROADMAP R5).
 Not yet: registry packages; dependencies are local paths today.
 
 ## `crux fmt`

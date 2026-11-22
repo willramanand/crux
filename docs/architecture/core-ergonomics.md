@@ -140,3 +140,44 @@ semantic tokens), manual chapter section, conformance cases.
     fix "use an options struct with field defaults".
 - L3: runner restart-after-panic, filters, JSON schema, timeout; L4: package-escape refusals (`..`, symlink),
   cache invalidation on content edit (security review: untrusted path input at the build boundary).
+
+## Implementation notes
+
+### L3 (`l3-test-decls`)
+
+- Parser: `test` is contextual (a string literal must follow), so `let test = 1;` stays legal. A test becomes a
+  `Function` with `test = true`, the decoded name in `test_name`, the code in `test_panics` and the internal name
+  `$test<n>` (users cannot spell it). Empty / control-char names, repeats per module and a `panics` code not
+  `P` + 4 digits give E0880.
+- Checker: tests are checked in every build like any `() -> void` fn (D-C225). `assert` is a builtin only when
+  no function or local named `assert` is in scope; it becomes `PointerMethod "assert"` carrying the panic text
+  `assertion failed: msg (cond source)` (D-C228). Message must be a string literal today.
+- Lowering: test fns are declared / lowered only with `LoweringOptions::test` (`cruxc --test`, own cache key);
+  with tests they take hidden linkage so the entry CGU's `@.test.table` links across CGUs. The entry `main` then
+  calls the runtime `crux_test_main(argc, argv, count, table, list)` (runtime/panic.c), which answers
+  `--crux-test-list` and `--crux-test-run I J...` with begin / end markers on stdout. Normal builds: no test IR,
+  `crux_test_main` gc'd (function sections), hello-world size unchanged.
+- Runner (`crux test`, src/project_main.cpp `run_unit_tests`): build `tests/<pkg>-tests.exe`, list, filter
+  (D-C230), run the rest in one process; on a crash, symbolize stderr, read the `Pxxxx` code, record the open test
+  and restart at the next one. Human lines + summary; `--format json` adds `test_cases` / `test_summary` (D-C229).
+- Editors: tree-sitter `test_declaration` (+ corpus), keywords in tree-sitter / Zed / VS Code, Zed outline +
+  per-test runnable (D-C227); LSP outline shows `test "name"`; crux fmt needed no change. Zed pin re-pin after
+  merge.
+- Not done (docs/hardening-debt.md L3 rows): lazy `$"..."` messages, `try` in test bodies, `debug_assert`,
+  per-test timeouts, per-file filter, LSP run lens.
+
+Calls:
+
+- **D-C225 [L]:** test declarations are parsed and checked by every command (`check`, `build`), lowered only
+  by `crux test` / `cruxc --test`. Catches broken tests without running them; build output unchanged.
+- **D-C226:** test names: any non-empty string without control characters; uniqueness per module, compared after
+  escape decoding. The runner's `module::name` is the identity.
+- **D-C227:** Zed: one runnable per `test` runs `crux test <name>` (substring filter, may run look-alike names)
+  until the LSP lens lands.
+- **D-C228:** assertion panic = `P0009`, text `assertion failed: <msg> (<cond>)` or `assertion failed: <cond>`,
+  condition = its source text with newlines / tabs as spaces; location = the `assert` call.
+- **D-C229:** JSON via the existing `--format json` envelope (no new `--json` flag): `test_cases[]` {module, name,
+  expected_panic, status pass|fail, message, stdout, stderr} + `test_summary` {passed, failed, filtered}; any
+  failure -> PKG0010 and exit 1.
+- **D-C230:** `crux test FILTER` = substring of `module::name` (module spelled with `::`, package prefix
+  stripped); no glob / regex yet.

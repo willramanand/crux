@@ -409,6 +409,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0835` | `static_assert` failed or its condition is not a constant | [14](14-unsafe-raw-memory.md) |
 | `E0836` | `&raw` operand is not a place | [14](14-unsafe-raw-memory.md) |
 | `E0843` | `new` of a type aligned above the allocator's 16 bytes (`@layout::align(32)`; aligned allocation lands in R5) | 13 |
+| `E0880` | bad `test` declaration: empty name or control characters in it, duplicate name in the module, malformed `panics` code | [2](02-toolchain.md) |
 | `E0901` | unsupported feature or target route; generics parsed, not checked yet | [12](12-targets.md), [4](04-structs-methods.md) |
 | `E0902` | analysis cannot prove a pattern safe (conservative ownership limit) | [6](06-borrowing.md), [14](14-unsafe-raw-memory.md) |
 | `W0700` | doc check: `pub` item without a `///` doc comment | 13 |
@@ -434,6 +435,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `P0005` | runtime: allocation failed | [5](05-ownership.md) |
 | `P0006` | runtime: index out of bounds | [11](11-arrays-views.md) |
 | `P0008` | runtime: unsafe precondition violated (`--unsafe-checks`: alignment, zero address, address overflow, overlap, slice length) | [14](14-unsafe-raw-memory.md) |
+| `P0009` | runtime: assertion failed (`assert`) | [2](02-toolchain.md) |
 
 An `E9000` that says "internal compiler error" is a compiler bug: the message names the saved IR file to
 attach to a report. `crux` project commands add their own `PKG` codes (for example `PKG0901` for an

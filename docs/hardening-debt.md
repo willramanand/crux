@@ -1032,3 +1032,11 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] tests | c7 slice 2: Order-without-Eq checked only at a comparison use (D732), no declaration-site E0102 | src/checker.cpp operator_call | HX
 - [ ] lsp | c7 slice 2: go-to-def / hover on an interface symbol import (`import std::ops::Add;`) not described (resolution.cpp import targets skip interfaces) | src/resolution.cpp:371 | HX
 - [ ] editors | c7 slice 2: tree-sitter `type_parameter` parses neither `<linear T>` nor `<Rhs = Self>`; needs generate + corpus + Zed re-pin | editors/tree-sitter-crux/grammar.js:224 | lane C
+- [ ] lang | L3: `assert` message must be a string literal; lazy `$"..."` messages (D638 / D609) wait for string formatting | src/checker.cpp assertion | L later
+- [ ] lang | L3: `try` in test bodies (implicit `fails` any error, error fails the test with its trace) not done; tests are `() -> void` | src/lowering/builder.cpp test_entry_point | L later
+- [ ] lang | L3: `debug_assert` (dev / test profiles only) not done | src/checker.cpp assertion | L later
+- [ ] tools | L3: no per-test timeout and no per-file filter in `crux test` (D639; per-file closes the tests/*.cx gap too) | src/project_main.cpp run_unit_tests | R6a
+- [ ] tools | L3: no LSP run / debug lens on `test` (outline only); Zed runnable uses the substring filter (D-C227) | src/lsp/features_symbols.cpp | R3
+- [ ] tools | L3: runner passes all remaining test indexes on one command line (Windows 32 K limit at ~5000 tests); a test's own stdout without a trailing newline merges into the end marker line | src/project_main.cpp run_unit_tests, runtime/panic.c crux_test_main | HX
+- [ ] tools | L3: panic traces name test frames `$test<n>`, not the test name | src/lowering/abi.cpp emit_entry_point | HX
+- [ ] tests | L3: `@target`-conditioned tests and a generic instance used only by tests (may still be emitted in normal builds) not covered | tests/test_compiler.py test_test_declarations | HX

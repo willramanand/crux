@@ -892,7 +892,7 @@ Placement (lead D627 note): needs R4c generics + R4d interfaces / closures; befo
 Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, manual section, conformance cases.
 - [ ] L1 range `for (x in xs)` + `a..b` / `a..=b` ranges + slicing `xs[a..b]` (resolves r4-foundations D103 range-for)
 - [ ] L2 tuples + multiple returns + destructuring `let (a, b) = f();` / `let { x, y } = p;`; tuple Plain rule = raw-memory.md D691
-- [ ] L3 `test "name" { }` declarations + `assert` + runner (restart after panic, filters, json)
+- [x] L3 `test "name" { }` declarations + `assert` + runner (restart after panic, filters, json)
 - [ ] L4 `@embed("file")` / `@embed_text` (package-root bound, cache-key input; security review)
 - [ ] L5 labeled `break` / `continue`
 - [x] L6 CUT (user 2026-11-22, simplicity-review.md D-C200): no default params / named args; options struct +
