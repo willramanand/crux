@@ -1955,12 +1955,38 @@ Type project_associated(const Program& program, const GenericParam& parameter, c
     if (argument.form == Type::Parameter) {
         return projection_type(argument, parts->second);
     }
+    // is1-a2 review: a generic template's list conformance keys its associated types by the
+    // template; a template parameter maps to the instance's argument.
+    const std::vector<GenericParam>* template_params = nullptr;
+    const std::vector<Type>* instance_args = nullptr;
+    std::string template_key;
+    if (auto s = program.structures->find(argument.name);
+        s != program.structures->end() && s->second->instance_of) {
+        template_params = &s->second->instance_of->generics;
+        instance_args = &s->second->instance_args;
+        template_key = s->second->instance_of->type.name.str();
+    } else if (auto e = program.enumerations->find(argument.name);
+               e != program.enumerations->end() && e->second->instance_of) {
+        template_params = &e->second->instance_of->generics;
+        instance_args = &e->second->instance_args;
+        template_key = e->second->instance_of->type.name.str();
+    }
     for (const auto& [_, interface] : parameter.interfaces) {
         auto found = program.associated_types.find({interface, argument.name.str()});
+        if (found == program.associated_types.end() && !template_key.empty()) {
+            found = program.associated_types.find({interface, template_key});
+        }
         if (found == program.associated_types.end()) {
             continue;
         }
         if (auto type = found->second.find(parts->second); type != found->second.end()) {
+            if (template_params && type->second.form == Type::Parameter) {
+                for (size_t i = 0; i < template_params->size() && i < instance_args->size(); ++i) {
+                    if ((*template_params)[i].name == type->second.name.str()) {
+                        return (*instance_args)[i];
+                    }
+                }
+            }
             return type->second;
         }
     }
@@ -7217,8 +7243,9 @@ class Phases {
         // and fails to resolve).
         std::map<std::string, Type> associated;
         std::set<std::string> ambiguous;
+        // A legacy `impl I for T` method keeps the impl block's own `type Name` (parser).
         for (const auto& d : module.associated_definitions) {
-            if (d.owner.name == owner && !d.interface &&
+            if (!f.implementation && d.owner.name == owner && !d.interface &&
                 !associated.emplace(d.name, d.type).second) {
                 ambiguous.insert(d.name);
             }
@@ -8698,10 +8725,19 @@ class Phases {
         }
         std::vector<ListConformance> list;
         list.reserve(module.conformances.size());
+        // Targets with a conformance whose interface failed to resolve: their `type T.Name`
+        // cannot be matched, so it stays silent (one diagnostic per mistake).
+        std::set<std::string> failed_targets;
         for (auto& decl : module.conformances) {
             if (decl.statement) {
                 continue; // IS1 A3
             }
+            bool resolving = false;
+            const auto note_failure = [&] {
+                if (decl.poisoned && resolving) {
+                    failed_targets.insert(decl.target.name.str());
+                }
+            };
             each(source, decl, [&] {
                 const std::string path = decl.interface_type.name;
                 if (decl.unsafe_marker) {
@@ -8714,7 +8750,9 @@ class Phases {
                                 "'unsafe' marks only a Share / Transfer conformance (D703)",
                                 decl.span);
                 }
+                resolving = true;
                 auto resolved = resolve_interface(unit, decl.interface_type, decl.interface_span);
+                resolving = false;
                 decl.resolved_target = conformance_target(unit, decl.target, decl.target_span);
                 const auto& target = *decl.resolved_target;
                 auto& lists = declared[{resolved.instance, target.name.str()}];
@@ -8737,9 +8775,13 @@ class Phases {
                 Conformance c{resolved.owner, &target, {}, resolved.interface, resolved.arguments};
                 list.push_back({&decl, std::move(resolved), std::move(c), key, arguments});
             });
+            note_failure();
         }
         // `type T.Name = X;` / `type T.I<A>.Name = X;`: the short form belongs to the one
         // conformance of T whose interface declares Name (E0416 when several do).
+        // One diagnostic per mistake: an unresolved interface silences T's unmatched
+        // `type T.Name`, a failed `type T.Name` the missing-type report (is1-a2 review).
+        std::set<std::pair<std::string, std::string>> failed_definitions;
         for (auto& d : module.associated_definitions) {
             each(source, d, [&] {
                 if (d.owner.name.str().find('.') != std::string::npos) {
@@ -8765,6 +8807,9 @@ class Phases {
                                         [&](const auto& a) { return a.name == d.name; })) {
                         found.push_back(&entry);
                     }
+                }
+                if (found.empty() && failed_targets.contains(d.owner.name.str())) {
+                    throw Poisoned{};
                 }
                 if (found.empty()) {
                     source.fail("E0413",
@@ -8797,14 +8842,28 @@ class Phases {
                 auto [structure, enumeration] =
                     find_template(program, unit, d.owner.name.str(), &home);
                 const std::vector<GenericParam> none;
-                const TypeParameters scope(
-                    program,
-                    structure ? structure->generics : (enumeration ? enumeration->generics : none));
+                const auto& scope_generics =
+                    structure ? structure->generics : (enumeration ? enumeration->generics : none);
+                const TypeParameters scope(program, scope_generics);
                 d.resolved = resolve_type(program, unit, d.type, d.span);
+                // is1-a2 review: a bound's `T.Name` maps a bare template parameter to the
+                // instance's argument (project_associated); a compound one (`Pair<T>`) is not
+                // substituted yet (c5 rest) -> refuse instead of a late E0102.
+                if (!scope_generics.empty() && d.resolved->form != Type::Parameter &&
+                    type_mentions_parameter(*d.resolved)) {
+                    source.fail("E0901",
+                                "an associated type naming " + d.owner.name.str() +
+                                    "'s type parameters is not implemented (generic "
+                                    "associated types land with c5)",
+                                d.span);
+                }
                 if (!entry.c.types.emplace(d.name, *d.resolved).second) {
                     source.fail("E0101", "duplicate associated type '" + d.name + "'", d.span);
                 }
             });
+            if (d.poisoned) {
+                failed_definitions.emplace(d.owner.name.str(), d.name);
+            }
         }
         for (auto& entry : list) {
             auto& decl = *entry.decl;
@@ -8822,7 +8881,8 @@ class Phases {
                     source.fail(std::move(d));
                 };
                 for (const auto& r : interface.types) {
-                    if (!entry.c.types.contains(r.name)) {
+                    if (!entry.c.types.contains(r.name) &&
+                        !failed_definitions.contains({decl.target.name.str(), r.name})) {
                         requirement_site({"E0412",
                                           display_type(target) + " impl " + path +
                                               " is missing associated type '" + r.name +
@@ -8832,11 +8892,12 @@ class Phases {
                                          r.span, "associated type declared here");
                     }
                 }
+                // Keyed by the template for a generic target (project_associated maps it).
                 if (&unit == program.units[0].get() &&
-                    !program.associated_types.contains({&interface, target.name.str()})) {
-                    program.root_associated_types.emplace(&interface, target.name.str());
+                    !program.associated_types.contains({&interface, entry.key})) {
+                    program.root_associated_types.emplace(&interface, entry.key);
                 }
-                program.associated_types[{&interface, target.name.str()}] = entry.c.types;
+                program.associated_types[{&interface, entry.key}] = entry.c.types;
                 bool type_public = true;
                 if (auto s = program.structures->find(target.name);
                     s != program.structures->end()) {

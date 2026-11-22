@@ -20,7 +20,6 @@
   "diagnostic_codes": {
     "E0201": "Use of moved value",
     "E0205": "Explicit move required for an existing noncopyable value",
-    "E0411": "Legacy conformance list (struct Type: Interface) not accepted",
     "E0412": "Declared interface requirement has no implementation",
     "E0413": "Incompatible implementing method signature or effects",
     "E0414": "Required nominal conformance not declared",

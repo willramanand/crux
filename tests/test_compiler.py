@@ -4901,6 +4901,43 @@ fn main():i32{
         data = self.reject("module tests::is1; interface I {} struct X: I {} fn main() {}", "E0003")
         self.assertIn("struct T impl I", data["diagnostics"][0]["message"])
 
+    def test_interface_is1_a2_review_fixes(self):
+        # is1-a2 review SHOULD: a generic template's `type Holder.Item = T` maps through a bound
+        # to the instance's argument (native O0 + O2); a compound `Pair<T>` is refused (E0901).
+        generic = ("module tests::is1;\ninterface Get { type Item; fn get(self: &Self, v: Self.Item): Self.Item; }\n"
+                   "struct Holder<T> impl Get { item: T; }\ntype Holder.Item = T;\n"
+                   "fn Holder.get(self: &Self, v: T): T { return move v; }\n"
+                   "fn pull<T: Get>(x: &T, v: T.Item): T.Item { return x.get(move v); }\n"
+                   "fn main(): i32 { let h = Holder<i32> { item: 1 }; return pull(&h, 7); }\n")
+        self.native(generic, exit_code=7)
+        self.native(generic, exit_code=7, mode="release")
+        data = self.reject(generic.replace("type Holder.Item = T;", "struct Pair<A> { a: A; }\ntype Holder.Item = Pair<T>;"),
+                           "E0901", status="unsupported")
+        self.assertIn("type parameters", data["diagnostics"][0]["message"])
+        # A concrete associated type on a generic template still runs.
+        self.native(
+            "module tests::is1;\ninterface Get { type Item; fn get(self: &Self): Self.Item; }\n"
+            "struct Holder<T> impl Get { item: T; }\ntype Holder.Item = i32;\n"
+            "fn Holder.get(self: &Self): i32 { return 7; }\n"
+            "fn pull<T: Get>(x: &T): T.Item { return x.get(); }\n"
+            "fn main(): i32 { let h = Holder<u8> { item: 1 }; return pull(&h); }\n", exit_code=7)
+        # Nit: a legacy impl method keeps the block's own `type Unit` (not a list's short form).
+        self.native(
+            "module tests::is1;\ninterface A { type Unit; fn a(self: &Self): Self.Unit; }\n"
+            "interface B { type Unit; fn b(self: &Self): i32; }\n"
+            "struct S impl B { v: i32; }\ntype S.Unit = u8;\nfn S.b(self: &S): i32 { return 1; }\n"
+            "impl A for S { type Unit = i32; fn a(self: &S): Self.Unit { return 300; } }\n"
+            "fn main(): i32 { let s = S { v: 0 }; return s.a() - 293; }\n", exit_code=7)
+        # Nit: one diagnostic per mistake (no cascade from a failed conformance / type def).
+        head = "module tests::is1;\ninterface Shape { type Unit; fn area(self: &Self): i32; }\n"
+        for name, body, code in (
+                ("unknown interface", "struct Sq impl Nope { v: i32; }\ntype Sq.Unit = i32;\n", "E0102"),
+                ("bad type def", "struct Sq impl Shape { v: i32; }\ntype Sq.Unit = Nope;\n"
+                                 "fn Sq.area(self: &Sq): i32 { return 1; }\n", "E0100")):
+            with self.subTest(name=name):
+                data = self.reject(head + body + "fn main() {}\n", code)
+                self.assertEqual(len(data["diagnostics"]), 1, data["diagnostics"])
+
     def test_interface_is1_later_words_keep_e0901(self):
         # is1-a1 review SHOULD: the statement branch needs `T [args] impl`, so a `later`
         # declaration word (non-reserved `c` included) keeps its E0901, not E0003.
