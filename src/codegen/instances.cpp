@@ -388,6 +388,14 @@ class Instantiator {
         c->count = e.count;
         c->type = substitute(e.type);
         c->cast_type = substitute(e.cast_type);
+        // The checker saw `T*`, not `void*`: an instance with T = void must not reach the GEP.
+        if (e.kind == Expr::PointerMethod && pointer_arithmetic_method(e.text) &&
+            c->args[0]->type.pointer() && *c->args[0]->type.element == Type{"void"}) {
+            fail(current_unit, "E0102",
+                 "pointer arithmetic needs a sized pointee; this generic instance makes '" +
+                     e.text + "' act on `void*`; cast to a sized type with cast<u8>() first",
+                 e.span);
+        }
         c->constant = e.constant;
         c->floating_constant = e.floating_constant;
         c->symbol = e.symbol;

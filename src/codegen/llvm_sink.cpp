@@ -106,6 +106,8 @@ LLVMOpcode opcode(lowering::BinOp op) {
         return LLVMFMul;
     case lowering::BinOp::FDiv:
         return LLVMFDiv;
+    case lowering::BinOp::ExactSDiv:
+        return LLVMSDiv;
     }
     internal("unknown binary operator");
 }
@@ -129,6 +131,12 @@ LLVMOpcode opcode(lowering::CastOp op) {
         return LLVMFPTrunc;
     case lowering::CastOp::FPExt:
         return LLVMFPExt;
+    case lowering::CastOp::PtrToInt:
+        return LLVMPtrToInt;
+    case lowering::CastOp::PtrToAddr:
+        return LLVMPtrToAddr;
+    case lowering::CastOp::IntToPtr:
+        return LLVMIntToPtr;
     }
     internal("unknown cast");
 }
@@ -913,6 +921,9 @@ Ref LlvmSink::fcmp(lowering::FPred pred, IrType, Ref a, Ref b) {
     return make(api.LLVMBuildFCmp(builder, predicate(pred), value(a), value(b), temporary_name()));
 }
 Ref LlvmSink::binary(lowering::BinOp op, IrType, Ref a, Ref b) {
+    if (op == lowering::BinOp::ExactSDiv) {
+        return make(api.LLVMBuildExactSDiv(builder, value(a), value(b), temporary_name()));
+    }
     return make(api.LLVMBuildBinOp(builder, opcode(op), value(a), value(b), temporary_name()));
 }
 Ref LlvmSink::fneg(IrType, Ref a) {

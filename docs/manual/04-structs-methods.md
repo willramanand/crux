@@ -266,4 +266,46 @@ fn main() {
 }
 ```
 
-Not yet: pointer methods and the manual's own unsafe chapter (ROADMAP H2).
+Pointer arithmetic is a method, never an operator: `p.add(n)` / `p.sub(n)` (`usize`) and
+`p.offset(n)` (`isize`) move by whole elements and are unsafe (the result must stay inside one
+allocation, or one past its end); `q.diff(p)` counts the elements between two pointers into one
+allocation, also unsafe. The `wrapping_add` / `wrapping_sub` / `wrapping_offset` forms are safe and
+return `T*?`: none when the address wraps to 0. `p.addr()` reads the address without exposing it,
+`p.with_addr(a)` (safe, `T*?`) builds a pointer at address `a` that keeps `p`'s allocation, and
+`p.expose_provenance()` gives the address and lets integer code reach the allocation later.
+`p.cast<U>()`, `p.cast_mut()` (on `const T*`) and `p.cast_const()` (on `T*`) change only the type.
+
+```crux run expect-exit=100
+module structs::raw_walk;
+
+fn sum(first: const i32*, count: usize): i32 {
+    var total: i32 = 0;
+    var i: usize = 0;
+    while (i < count) {
+        unsafe {
+            total = total + *(first.add(i));
+        }
+        i = i + 1;
+    }
+    return total;
+}
+
+fn main(): i32 {
+    let values: i32[4] = [10, 20, 30, 40];
+    return sum(&raw values[0], 4);
+}
+```
+
+```crux expect-error=E0830
+module structs::raw_add_safe;
+
+fn next(p: i32*): i32* {
+    return p.add(1);
+}
+
+fn main() {
+}
+```
+
+Not yet: `memory::with_exposed_provenance` / `without_provenance`, reads and writes by method, and
+the manual's own unsafe chapter (ROADMAP H2).

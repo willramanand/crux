@@ -272,6 +272,9 @@ class Backend {
     Addr referent(const Expr& reference, const Type& type);
     std::pair<Addr, Value> array_storage(const Expr& base);
     Value subslice(const Expr& e);
+    // H2.2a `p.add(n)` .. `p.cast<U>()` (Expr::PointerMethod). `present`: the D588 null test of a
+    // `T*?` result (wrapping_* / with_addr), set when non-null.
+    Value pointer_method(const Expr& e, Value* present);
     // Producers return the value with the IR type of the instruction that made it; expression()
     // checks it against the Crux type (void: no value).
     Value cast(const Value& value, const Type& from, const Type& to, Span span);

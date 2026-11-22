@@ -2582,6 +2582,127 @@ class Checker {
         }
         return {};
     }
+    // H2.2a built-in methods on `T*` / `const T*` (raw-memory.md Provenance lowering, Unsafe
+    // operations row 3; D588 for the `T*?` results).
+    enum class PointerOperand : uint8_t { None, Count, Offset, Origin, Address };
+    struct PointerMethodInfo {
+        bool unsafe;
+        bool arithmetic; // needs a sized pointee (GEP element / size_of divisor)
+        PointerOperand operand;
+    };
+    static std::optional<PointerMethodInfo> pointer_method_info(const std::string& name) {
+        using O = PointerOperand;
+        static const std::map<std::string, PointerMethodInfo, std::less<>> table{
+            {"add", {true, true, O::Count}},
+            {"sub", {true, true, O::Count}},
+            {"offset", {true, true, O::Offset}},
+            {"wrapping_add", {false, true, O::Count}},
+            {"wrapping_sub", {false, true, O::Count}},
+            {"wrapping_offset", {false, true, O::Offset}},
+            {"diff", {true, true, O::Origin}},
+            {"addr", {false, false, O::None}},
+            {"with_addr", {false, false, O::Address}},
+            {"expose_provenance", {false, false, O::None}},
+            {"cast", {false, false, O::None}},
+            {"cast_mut", {false, false, O::None}},
+            {"cast_const", {false, false, O::None}},
+        };
+        const auto found = table.find(name);
+        return found == table.end() ? std::nullopt : std::optional{found->second};
+    }
+    // The result type of `receiver.name(..)` (receiver a pointer, name in the table); nothing
+    // when it depends on a missing or wrong `cast<U>` argument or a wrong cast direction.
+    std::optional<Type> pointer_method_type(const Type& receiver, const std::string& name,
+                                            const TypeArguments* type_args) {
+        if (name == "add" || name == "sub" || name == "offset") {
+            return receiver;
+        }
+        if (name.starts_with("wrapping_") || name == "with_addr") {
+            return Type::compose(Type::Optional, receiver);
+        }
+        if (name == "diff") {
+            return Type{"isize"};
+        }
+        if (name == "addr" || name == "expose_provenance") {
+            return Type{"usize"};
+        }
+        if (name == "cast") {
+            if (!type_args || type_args->size() != 1 || (*type_args)[0].value) {
+                return {};
+            }
+            return Type::compose(receiver.form,
+                                 resolve_local((*type_args)[0].type, (*type_args)[0].span));
+        }
+        if (name == "cast_mut" && receiver.form == Type::ConstPointer) {
+            return Type::compose(Type::Pointer, *receiver.element);
+        }
+        if (name == "cast_const" && receiver.form == Type::Pointer) {
+            return Type::compose(Type::ConstPointer, *receiver.element);
+        }
+        return {};
+    }
+    void pointer_method(E& e) {
+        const auto info = *pointer_method_info(e->text);
+        expression(e->args[0]);
+        const Type receiver_type = e->args[0]->type;
+        if (!receiver_type.pointer()) {
+            s.fail("E0102", "'" + e->text + "' is a pointer method", e->span);
+        }
+        if (info.unsafe && unsafe_depth == 0) {
+            s.fail("E0830",
+                   "'p." + e->text + "' requires an `unsafe { }` block (" +
+                       (e->text == "diff"
+                            ? std::string("both pointers must be in one allocation")
+                            : "the result must stay inside one allocation; wrapping_" + e->text +
+                                  " is the safe form") +
+                       ")",
+                   e->span);
+        }
+        if (e->type_args && e->text != "cast") {
+            s.fail("E0102", "'" + e->text + "' is not generic; drop the type arguments", e->span);
+        }
+        const size_t want = info.operand == PointerOperand::None ? 1 : 2;
+        if (e->args.size() != want) {
+            s.fail("E0102",
+                   e->text + (want == 1 ? "() takes no arguments" : "() takes one argument"),
+                   e->span);
+        }
+        const Type& pointee = *receiver_type.element;
+        if (info.arithmetic && pointee == Type{"void"}) {
+            s.fail("E0102",
+                   "pointer arithmetic needs a sized pointee; cast `void*` with cast<u8>() first",
+                   e->span);
+        }
+        switch (info.operand) {
+        case PointerOperand::Count:
+        case PointerOperand::Address:
+            expression(e->args[1], Type{"usize"});
+            break;
+        case PointerOperand::Offset:
+            expression(e->args[1], Type{"isize"});
+            break;
+        case PointerOperand::Origin:
+            expression(e->args[1], Type::compose(Type::ConstPointer, pointee));
+            break;
+        case PointerOperand::None:
+            break;
+        }
+        auto result = pointer_method_type(receiver_type, e->text, e->type_args.get());
+        if (!result) {
+            if (e->text == "cast") {
+                s.fail("E0102", "cast takes one type argument: p.cast<U>()", e->span);
+            }
+            s.fail("E0102",
+                   e->text == "cast_mut"
+                       ? "cast_mut() turns a `const T*` into `T*`; this pointer is already `T*`"
+                       : "cast_const() turns a `T*` into `const T*`; this pointer is already const",
+                   e->span);
+        }
+        e->kind = Expr::PointerMethod;
+        e->type = *result;
+        e->type_args.reset();
+        e->is_place = false;
+    }
     // Set while generic_call infers from an argument's hint: a nested generic call's own
     // parameters then hint nothing (see hint()).
     bool infer_hint = false;
@@ -2726,6 +2847,10 @@ class Checker {
                 object->text = e->text.substr(0, dot);
                 object->span = e->span;
                 auto type = hint(object);
+                const auto method = e->text.substr(dot + 1);
+                if (type && type->pointer() && pointer_method_info(method)) {
+                    return pointer_method_type(*type, method, e->type_args.get());
+                }
                 if (auto builtin =
                         type ? array_method(*type, e->text.substr(dot + 1)) : std::nullopt) {
                     return builtin;
@@ -2764,6 +2889,9 @@ class Checker {
         }
         if (e->kind == Expr::MethodCall) {
             auto type = hint(e->args[0]);
+            if (type && type->pointer() && pointer_method_info(e->text)) {
+                return pointer_method_type(*type, e->text, e->type_args.get());
+            }
             if (auto builtin = type ? array_method(*type, e->text) : std::nullopt) {
                 return builtin;
             }
@@ -2793,7 +2921,13 @@ class Checker {
         if (e->kind == Expr::Length) {
             return Type{"usize"};
         }
-        if (e->kind == Expr::Subslice) {
+        if (e->kind == Expr::RawAddress) {
+            auto place = hint(e->args[0]);
+            return place ? std::optional<Type>{Type::compose(
+                               e->text == "&raw mut" ? Type::Pointer : Type::ConstPointer, *place)}
+                         : std::nullopt;
+        }
+        if (e->kind == Expr::Subslice || e->kind == Expr::PointerMethod) {
             return e->type;
         }
         if (e->kind == Expr::Index) {
@@ -3418,6 +3552,13 @@ class Checker {
             for (auto i = scopes.rbegin(); i != scopes.rend(); ++i) {
                 if (!instance && i->contains(e->text)) {
                     s.fail("E0102", "binding '" + e->text + "' is not callable", e->span);
+                }
+            }
+            if (instance && pointer_method_info(e->text)) {
+                if (auto receiver_type = hint(e->args[0]);
+                    receiver_type && receiver_type->pointer()) {
+                    pointer_method(e);
+                    break;
                 }
             }
             Function* function = nullptr;

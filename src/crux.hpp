@@ -678,6 +678,12 @@ struct InstanceCall {
     const Function* generic;
     std::vector<Type> args;
 };
+// H2.2a: the pointer methods that need a sized pointee (GEP element / size_of divisor); a `void*`
+// receiver is E0102 (D653), also after a generic instance substitutes `T = void`.
+inline bool pointer_arithmetic_method(std::string_view name) {
+    return name == "add" || name == "sub" || name == "offset" || name == "wrapping_add" ||
+           name == "wrapping_sub" || name == "wrapping_offset" || name == "diff";
+}
 // D116: link name of a generic fn's instance = base + `$g` + 32 hex of BLAKE3(canonical args).
 std::string instance_link_name(const std::string& base, const std::vector<Type>& args);
 struct Expr {
@@ -713,7 +719,11 @@ struct Expr {
         Subslice,
         // `&raw place` / `&raw mut place` (spec 15 Raw memory rule 2): text "&raw" or
         // "&raw mut"; args = {place}. The place's address as `const T*` / `T*`, never a loan.
-        RawAddress
+        RawAddress,
+        // H2.2a built-in pointer method (raw-memory.md Provenance lowering): text = the method
+        // (`add`, `wrapping_sub`, `diff`, `addr`, `with_addr`, `expose_provenance`, `cast`, ..);
+        // args = {receiver pointer, operand?}. Made by the checker from a MethodCall.
+        PointerMethod
     } kind;
     Span span;
     std::string text;

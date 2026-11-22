@@ -341,9 +341,26 @@ enum class BinOp {
     FAdd,
     FSub,
     FMul,
-    FDiv
+    FDiv,
+    // `sdiv exact`: the remainder is known to be zero (pointer diff, raw-memory.md).
+    ExactSDiv
 };
-enum class CastOp { Sext, Zext, Trunc, SIToFP, UIToFP, FPToSI, FPToUI, FPTrunc, FPExt };
+// PtrToAddr drops provenance without exposing it; PtrToInt exposes it; IntToPtr picks up an
+// exposed provenance (raw-memory.md Provenance lowering, D580).
+enum class CastOp {
+    Sext,
+    Zext,
+    Trunc,
+    SIToFP,
+    UIToFP,
+    FPToSI,
+    FPToUI,
+    FPTrunc,
+    FPExt,
+    PtrToInt,
+    PtrToAddr,
+    IntToPtr
+};
 enum class Overflow { SAdd, UAdd, SSub, USub, SMul, UMul };
 
 // The spelling of each operator in the textual IR (mismatch messages, TextSink).
@@ -419,6 +436,9 @@ class FunctionBuilder {
     Addr element(const Addr& array, const Value& index, bool inbounds);
     // `getelementptr inbounds T, ptr base, i64 index`: `index` elements of T past `base`.
     Addr offset(const Addr& base, const Value& index);
+    // `getelementptr [inbounds] T, ptr base, i64 index` on a raw pointer value (H2.2a pointer
+    // arithmetic): `inbounds` only for add / sub / offset, plain for the wrapping forms.
+    Value pointer_offset(const Value& base, IrType element, const Value& index, bool inbounds);
 
     // Constants.
     // Not const: the sink interns (or builds) the constant.

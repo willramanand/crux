@@ -139,6 +139,8 @@ const char* text(BinOp op) {
         return "fmul";
     case BinOp::FDiv:
         return "fdiv";
+    case BinOp::ExactSDiv:
+        return "sdiv exact";
     }
     return "";
 }
@@ -162,6 +164,12 @@ const char* text(CastOp op) {
         return "fptrunc";
     case CastOp::FPExt:
         return "fpext";
+    case CastOp::PtrToInt:
+        return "ptrtoint";
+    case CastOp::PtrToAddr:
+        return "ptrtoaddr";
+    case CastOp::IntToPtr:
+        return "inttoptr";
     }
     return "";
 }
@@ -733,6 +741,14 @@ Addr FunctionBuilder::offset(const Addr& base, const Value& index) {
     return {emit().gep(base.pointee, base.ptr, indices, true), base.pointee, base.root};
 }
 
+Value FunctionBuilder::pointer_offset(const Value& base, IrType element, const Value& index,
+                                      bool inbounds) {
+    expect("pointer offset base", types.ptr(), base.type);
+    expect("pointer offset index", types.i64(), index.type);
+    const std::vector<std::pair<IrType, Ref>> indices{{types.i64(), index.ref}};
+    return {types.ptr(), emit().gep(element, base.ref, indices, inbounds)};
+}
+
 Value FunctionBuilder::integer(IrType type, const std::string& digits) {
     if (!lowering::integer(type)) {
         mismatch("integer constant", "an integer type", type);
@@ -813,6 +829,16 @@ Value FunctionBuilder::cast(CastOp op, const Value& value, IrType to) {
         break;
     case CastOp::FPExt:
         ok = floating(from) && floating(to) && float_rank(from) < float_rank(to);
+        break;
+    case CastOp::PtrToInt:
+        ok = from->kind == IrTypeNode::Ptr && lowering::integer(to);
+        break;
+    case CastOp::PtrToAddr:
+        // The address type of addrspace 0 is i64 (the only data layout Crux targets).
+        ok = from->kind == IrTypeNode::Ptr && to == types.i64();
+        break;
+    case CastOp::IntToPtr:
+        ok = lowering::integer(from) && to->kind == IrTypeNode::Ptr;
         break;
     }
     if (!ok) {

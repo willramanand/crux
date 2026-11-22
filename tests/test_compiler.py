@@ -5521,6 +5521,125 @@ fn main():i32{
         self.native("module main; fn f(p:i32*):const i32*{return &raw *p;}"
                     "fn main():i32{var x:i32=42;let p=f(&raw mut x);unsafe{return *p;}}", 42)
 
+    def test_raw_pointer_arithmetic(self):
+        # H2.2a (raw-memory.md Provenance lowering, catalogue A2-A5 / A7 / A20 / A22): built-in
+        # pointer methods. Old compilers refused every one with E0100 (no method on a pointer).
+        program = ("module main; struct Z{}"
+                   "fn walk(p:const i32*,n:usize):i32{var s:i32=0;var i:usize=0;"
+                   "while(i<n){unsafe{s=s+*(p.add(i));}i=i+1;}return s;}"
+                   "fn main():i32{var a:i32[4]=[10,20,30,40];let p=&raw mut a[0];"
+                   # Walk an array through `&raw mut a[0]` + add (T* widens to const T*).
+                   "if(walk(p,4)!=100){return 1;}"
+                   "unsafe{let last=p.add(3);if(*last!=40){return 2;}"
+                   "if(*(last.sub(1))!=30){return 3;}if(*(last.offset(-2))!=20){return 4;}"
+                   # A22: diff inside one allocation, both signs.
+                   "if(last.diff(p)!=3||p.diff(last)!=-3){return 5;}*(p.add(1))=21;}"
+                   "if(a[1]!=21){return 6;}"
+                   # A2: wrapping out of the allocation and back = the same address.
+                   "let far=p.wrapping_add(1000)??p;let back=far.wrapping_sub(1000)??far;"
+                   "if(back!=p||far==p){return 7;}"
+                   "let w=(p.wrapping_offset(-1)??p).wrapping_offset(1)??p;if(w!=p){return 8;}"
+                   # A5: with_addr round trip keeps p's provenance; address 0 = None (D588).
+                   "let q=p.with_addr(p.addr()+8)??p;unsafe{if(*q!=30){return 9;}}"
+                   "if(p.with_addr(0)!=null){return 10;}"
+                   "if(p.expose_provenance()!=p.addr()){return 11;}"
+                   "let b=p.cast<u8>();unsafe{if(*b!=10){return 12;}}"
+                   # A7: cast_mut of `&raw x` needs nothing else (writing through it is UB-doc).
+                   "let m=b.cast_const().cast_mut();let x:i32=5;let mp=(&raw x).cast_mut();"
+                   # A20: ZST pointee: add = same address, diff = 0 (no sdiv by 0, D590).
+                   "var z=Z{};let pz=&raw mut z;let pz2=pz.wrapping_add(5)??pz;"
+                   "if(pz2!=pz){return 13;}unsafe{if(pz.add(3).diff(pz)!=0){return 14;}}"
+                   "return 42;}")
+        self.native(program, 42)
+        self.native(program, 42, mode="release")
+        # IR shape: `inbounds` only on add / sub / offset; ptrtoaddr (D580) for addr / with_addr /
+        # diff / the D588 null test; ptrtoint only for expose_provenance; no inttoptr anywhere.
+        shapes = ("module main; struct Z{}"
+                  "fn ia(p:i32*,n:usize):i32*{unsafe{return p.add(n);}}"
+                  "fn isub(p:i32*,n:usize):i32*{unsafe{return p.sub(n);}}"
+                  "fn io(p:i32*,n:isize):i32*{unsafe{return p.offset(n);}}"
+                  "fn wa(p:i32*,n:usize):i32*?{return p.wrapping_add(n);}"
+                  "fn wo(p:i32*,n:isize):i32*?{return p.wrapping_offset(n);}"
+                  "fn ad(p:i32*):usize{return p.addr();}"
+                  "fn ex(p:i32*):usize{return p.expose_provenance();}"
+                  "fn wd(p:i32*,a:usize):i32*?{return p.with_addr(a);}"
+                  "fn df(p:i32*,q:i32*):isize{unsafe{return p.diff(q);}}"
+                  "fn dz(p:Z*,q:Z*):isize{unsafe{return p.diff(q);}}"
+                  "fn ca(p:i32*):const u8*{return p.cast<u8>().cast_const();}"
+                  "fn main(){}")
+        source = self.fixture(shapes)
+        executable = source.parent / ("ir.exe" if os.name == "nt" else "ir")
+        result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(executable)]
+        self.assertTrue(records)
+        ir = slot_ir(records[0].parent)
+        self.assertNotIn("inttoptr", ir)
+        for name in ["ia", "isub", "io"]:
+            body = function_body(ir, "crux_fn_main$" + name)
+            self.assertRegex(body, r"getelementptr inbounds i32, ptr %v\d+, i64 %v\d+", name)
+        for name in ["wa", "wo"]:
+            body = function_body(ir, "crux_fn_main$" + name)
+            self.assertRegex(body, r"getelementptr i32, ptr %v\d+, i64 %v\d+", name)
+            self.assertNotIn("getelementptr inbounds i32", body, name)
+            self.assertRegex(body, r"ptrtoaddr ptr %v\d+ to i64", name)
+        for name in ["ia", "isub", "io", "wa", "wo", "ad", "wd", "df", "dz", "ca"]:
+            self.assertNotIn("ptrtoint", function_body(ir, "crux_fn_main$" + name), name)
+        self.assertRegex(function_body(ir, "crux_fn_main$ad"), r"ptrtoaddr ptr %v\d+ to i64")
+        self.assertRegex(function_body(ir, "crux_fn_main$ex"), r"ptrtoint ptr %v\d+ to i64")
+        self.assertNotIn("ptrtoaddr", function_body(ir, "crux_fn_main$ex"))
+        with_addr = function_body(ir, "crux_fn_main$wd")
+        self.assertRegex(with_addr, r"getelementptr i8, ptr %v\d+, i64 %v\d+")
+        self.assertNotIn("getelementptr inbounds i8", with_addr)
+        self.assertRegex(function_body(ir, "crux_fn_main$df"), r"sdiv exact i64 %v\d+, 4")
+        zst = function_body(ir, "crux_fn_main$dz")
+        self.assertNotIn("sdiv", zst)
+        self.assertRegex(zst, r"ret i64 0")
+        self.assertNotIn("getelementptr", function_body(ir, "crux_fn_main$ca"))
+        for body, code in [
+            # Unsafe operations row 3: add / sub / offset / diff outside `unsafe { }`.
+            ("fn f(p:i32*):i32*{return p.add(1);}", "E0830"),
+            ("fn f(p:i32*):i32*{return p.sub(1);}", "E0830"),
+            ("fn f(p:i32*):i32*{return p.offset(-1);}", "E0830"),
+            ("fn f(p:i32*,q:i32*):isize{return p.diff(q);}", "E0830"),
+            ("unsafe fn f(p:i32*):i32*{return p.add(1);}", "E0830"),
+            # Shapes: cast direction, cast arguments, void pointee, operand types, arity.
+            ("fn f(p:i32*):i32*{return p.cast_mut();}", "E0102"),
+            ("fn f(p:const i32*):const i32*{return p.cast_const();}", "E0102"),
+            ("fn f(p:i32*):i32*{return p.cast();}", "E0102"),
+            ("fn f(p:i32*):usize{return p.addr<u8>();}", "E0102"),
+            ("fn f(p:void*):void*?{return p.wrapping_add(1);}", "E0102"),
+            ("fn f(p:i32*,n:i32):i32*?{return p.wrapping_add(n);}", "E0102"),
+            ("fn f(p:i32*,q:u8*):isize{unsafe{return p.diff(q);}}", "E0102"),
+            ("fn f(p:i32*):usize{return p.addr(1);}", "E0102"),
+            ("fn f(p:i32*):i32*?{return p.with_addr();}", "E0102"),
+        ]:
+            with self.subTest(body=body):
+                self.reject("module main; " + body + " fn main(){}", code)
+        data = self.reject("module main; fn f(p:i32*):i32*{return p.add(1);} fn main(){}",
+                           "E0830")
+        self.assertIn("wrapping_add", data["diagnostics"][0]["message"])
+        # D653 through a generic: `T*` passes the generic body's check (`check` accepts); the
+        # instance with T = void is E0102 at build (old compilers: E9000 "GEP into unsized type"
+        # from LLVM).
+        for method in ["p.add(1)", "p.wrapping_add(1)??p"]:
+            with self.subTest(generic=method):
+                source = self.fixture("module main; fn nxt<T>(p:T*):T*{unsafe{return " + method +
+                                      ";}}fn main(){var x:i32=1;let p=&raw mut x;"
+                                      "let q=nxt(p.cast<void>());}")
+                self.accept(source.read_text())
+                result = self.invoke("build", source, "-o", source.parent / "nxt.exe",
+                                     "--format", "json")
+                data = self.envelope(result)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0102"], data)
+                self.assertIn("cast<u8>()", data["diagnostics"][0]["message"])
+        # Safe ops (D588 / D586): wrapping_* / with_addr / addr / expose / cast* need no unsafe.
+        self.accept("module main; fn f(p:const i32*):usize{let q=p.wrapping_sub(2)??p;"
+                    "let r=q.with_addr(q.addr())??q;let m=r.cast_mut();let b=m.cast<u8>();"
+                    "return b.expose_provenance();} fn main(){}")
+
     def test_never_result(self):
         # H2.1d (spec 7 "`never` result"): a call to a `never` fn ends the path (no E0108 after
         # it, no maybe-moved join, no cleanup after it); a `never` body that can reach its end or

@@ -423,6 +423,14 @@ void Backend::construct(const Expr& e, const Addr& dest) {
     case Expr::Null:
         fn.store(fn.boolean(false), fn.field(dest, 0));
         return;
+    case Expr::PointerMethod: {
+        // `T*?` from wrapping_* / with_addr (D588): None when the address is 0.
+        Value present;
+        auto pointer = pointer_method(e, &present);
+        fn.store(present, fn.field(dest, 0));
+        fn.store(pointer, fn.field(dest, 1));
+        return;
+    }
     case Expr::Match:
         matching(e, dest);
         return;
@@ -577,6 +585,8 @@ Value Backend::expression_value(const Expr& e) {
         return array_storage(*e.args[0]).second;
     case Expr::Subslice:
         return subslice(e);
+    case Expr::PointerMethod:
+        return pointer_method(e, nullptr);
     case Expr::Initializer:
     case Expr::ArrayLiteral:
     case Expr::ArrayRepeat:
@@ -657,6 +667,55 @@ Value Backend::expression_value(const Expr& e) {
 // `x.slice(start, end)`: base storage, then start, then end; `start > end` or `end > len`
 // (unsigned, compared before subtracting) panics P0006. The view is `{ data + start, end -
 // start }`, the representation shared by Slice and SliceMut.
+// raw-memory.md Provenance lowering: `inbounds` GEP only for add / sub / offset; `addr` /
+// `with_addr` / `diff` read the address with `ptrtoaddr` (no expose, D580); `ptrtoint` only for
+// `expose_provenance`; casts are no-ops on the opaque `ptr`.
+Value Backend::pointer_method(const Expr& e, Value* present) {
+    const auto& op = e.text;
+    auto base = expression(*e.args[0]);
+    if (op == "cast" || op == "cast_mut" || op == "cast_const") {
+        return base;
+    }
+    const auto i64 = types.i64();
+    const auto address_of = [&](const Value& pointer) {
+        return fn.cast(CastOp::PtrToAddr, pointer, i64);
+    };
+    if (op == "addr") {
+        return address_of(base);
+    }
+    if (op == "expose_provenance") {
+        return fn.cast(CastOp::PtrToInt, base, i64);
+    }
+    if (op == "with_addr") {
+        // A byte GEP from p (keeps p's provenance), never inbounds: the target may lie outside.
+        auto target = expression(*e.args[1]);
+        auto delta = fn.binary(BinOp::Sub, target, address_of(base));
+        auto result = fn.pointer_offset(base, types.i8(), delta, false);
+        if (present) {
+            *present = fn.icmp(Pred::Ne, target, fn.integer(i64, "0"));
+        }
+        return result;
+    }
+    const auto element = ir(*e.args[0]->type.element);
+    if (op == "diff") {
+        auto origin = expression(*e.args[1]);
+        if (types.alloc_size(element) == 0) {
+            return fn.integer(i64, "0"); // D590: ZST pointee, no division by 0
+        }
+        auto bytes = fn.binary(BinOp::Sub, address_of(base), address_of(origin));
+        return fn.binary(BinOp::ExactSDiv, bytes, fn.size_of(element));
+    }
+    auto count = expression(*e.args[1]);
+    if (op == "sub" || op == "wrapping_sub") {
+        count = fn.binary(BinOp::Sub, fn.integer(i64, "0"), count);
+    }
+    const bool inbounds = !op.starts_with("wrapping_");
+    auto result = fn.pointer_offset(base, element, count, inbounds);
+    if (present) {
+        *present = fn.icmp(Pred::Ne, address_of(result), fn.integer(i64, "0"));
+    }
+    return result;
+}
 Value Backend::subslice(const Expr& e) {
     const auto& base = *e.args[0];
     auto [pointer, length] = array_storage(base);
