@@ -4856,6 +4856,17 @@ fn main():i32{
         self.native(text, exit_code=7)
         self.native(text, exit_code=7, mode="release")
 
+    def test_capabilities_list_interfaces_as_supported(self):
+        # IS1 C4 slice 2 (debt r4c-c2e): conformances run, so "interfaces" is a feature; only
+        # `&Interface` values wait (old output listed "interfaces" under "unsupported").
+        caps = json.loads(self.invoke("capabilities", "--format", "json").stdout)
+        for feature in ("interfaces", "conformance_lists", "conformance_statements",
+                        "associated_types", "qualified_conformance_members"):
+            self.assertIn(feature, caps["features"])
+        self.assertNotIn("interfaces", caps["unsupported"])
+        self.assertIn("dynamic_interfaces", caps["unsupported"])
+        self.assertIn("E0701", caps["unsupported_details"]["dynamic_interfaces"])
+
     def test_interface_is1_list_conformance_rules(self):
         # IS1 A2: one reject per rule (E0412-E0418) for the list form.
         head = ("module tests::is1;\n"
