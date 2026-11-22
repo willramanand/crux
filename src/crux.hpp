@@ -742,6 +742,9 @@ struct Expr {
     // `size_of<T>()`, `ArrayList<u8>.create()`: explicit type arguments on a Name (spec section
     // 11 expression rule, D560); refused by the checker (E0901) until generics are checked.
     std::shared_ptr<const TypeArguments> type_args;
+    // The args were written before a later `.member` (`Pair<u8>.make()`): they belong to the
+    // type, not to a generic method (`Box.pick<i32>()`, D468).
+    bool type_args_on_type = false;
     std::shared_ptr<const InstanceCall> instance_call; // R4c c4: set on a generic fn's call
     std::string link_name;
     std::optional<size_t> borrow_source;

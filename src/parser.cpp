@@ -1442,6 +1442,7 @@ class Parser {
             }
             if (at(".") && left->kind == Expr::Name) {
                 take();
+                left->type_args_on_type = left->type_args_on_type || left->type_args != nullptr;
                 left->text += '.' + identifier().text;
                 left->span.end = ts[pos - 1].span.end;
                 // The checker expands a local-rooted dotted name into one Member node per
@@ -1453,6 +1454,12 @@ class Parser {
                            "expression tree depth exceeds the compiler's stack-derived limit of " +
                                std::to_string(limits.expression),
                            left->span);
+                }
+                // `S.m<T>(..)` / `value.m<T>(..)` (D468): a generic method's explicit args.
+                // `Type<T>.m` keeps its args on the type.
+                if (!left->type_args && type_arguments_follow()) {
+                    left->type_args = type_arguments();
+                    left->span.end = ts[pos - 1].span.end;
                 }
                 continue;
             }

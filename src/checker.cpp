@@ -1584,14 +1584,12 @@ class Checker {
         e = std::move(base);
     }
     void validate_qualification(const E& e) {
-        const auto declared =
-            e->type_args && e->kind == Expr::Call ? functions.find(e->text) : functions.end();
-        if (declared != functions.end() && declared->second->generics.empty()) {
-            s.fail("E0102", "'" + e->text + "' is not generic; drop the type arguments", e->span);
-        }
-        if (e->type_args && declared == functions.end()) {
-            // R4c c1 (D114): `f<T>()` / `Type<T>.member` parse; c3 slice 2 checks `f<T>()` on
-            // a local free fn (generic_call); qualified paths wait (D459).
+        // R4c c1 (D114): `f<T>()` / `Type<T>.member` parse. A call's explicit args (local,
+        // qualified `m::f<T>()`, method `S.m<T>()` / `v.m<T>()`; c3 slices 2-3, D468) are
+        // checked where the call resolves its callee (generic_call); other uses wait.
+        if (e->type_args && (e->kind != Expr::Call || e->type_args_on_type ||
+                             ((e->text.find('.') == std::string::npos || !local_root(e->text)) &&
+                              !find_function(e->text, e->span)))) {
             s.fail("E0901", "explicit type arguments are parsed but not checked yet", e->span);
         }
         if (e->kind != Expr::Name && e->kind != Expr::Call && e->kind != Expr::Initializer) {
@@ -1926,7 +1924,7 @@ class Checker {
         }
         return program.conformances.contains({interface, type.name});
     }
-    Type generic_call(E& e, const Function& f, const std::optional<Type>& expected) {
+    Type generic_call(E& e, const Function& f, const std::optional<Type>& expected, bool instance) {
         Bindings bound(f.generics.size());
         if (e->type_args) {
             const auto& written = *e->type_args;
@@ -1965,7 +1963,9 @@ class Checker {
         };
         const auto infer_from = [&](size_t i, bool deferrable) {
             const Type& pattern = f.parameters[i].type;
-            if (!mentions_unbound(f, pattern, bound)) {
+            // A method's receiver never mentions the method's own parameters (D468); it is
+            // checked as a receiver below.
+            if ((instance && i == 0) || !mentions_unbound(f, pattern, bound)) {
                 return false;
             }
             // A name, borrow or typed literal tells its type without being checked; anything
@@ -2045,6 +2045,8 @@ class Checker {
             auto want = substitute(f, f.parameters[i].type, bound);
             if (checked[i]) {
                 coerce(e->args[i], want);
+            } else if (instance && i == 0) {
+                receiver(e->args[i], want);
             } else {
                 consume_view(e->args[i], want);
             }
@@ -2637,6 +2639,14 @@ class Checker {
             e = std::move(temporary);
         }
     }
+    // A generic method's result binds only at the checked call (D468): no hint when it
+    // mentions the method's parameters.
+    static std::optional<Type> method_hint(const Function* f) {
+        if (!f || (!f->generics.empty() && mentions_parameter(f->result))) {
+            return {};
+        }
+        return f->result;
+    }
     std::optional<Type> hint(const E& e) {
         validate_qualification(e);
         if (e->kind == Expr::Try) {
@@ -2704,7 +2714,7 @@ class Checker {
                     return builtin;
                 }
                 auto f = type ? find_method(*type, e->text.substr(dot + 1), e->span) : nullptr;
-                return f ? std::optional<Type>{f->result} : std::optional<Type>{};
+                return method_hint(f);
             }
             auto f = find_function(e->text, e->span);
             // A generic result binds only at the checked call. Shape hints (`T?` vs a payload)
@@ -2741,7 +2751,7 @@ class Checker {
                 return builtin;
             }
             auto f = type ? find_method(*type, e->text, e->span) : nullptr;
-            return f ? std::optional<Type>{f->result} : std::optional<Type>{};
+            return method_hint(f);
         }
         if (e->kind == Expr::Cast) {
             return resolve_local(e->cast_type, e->span);
@@ -3362,6 +3372,10 @@ class Checker {
             Function* function = nullptr;
             const auto builtin =
                 instance ? array_method(hint(e->args[0]).value_or(Type{}), e->text) : std::nullopt;
+            if (builtin && e->type_args) {
+                s.fail("E0102", "'" + e->text + "' is not generic; drop the type arguments",
+                       e->span);
+            }
             if (builtin && e->text == "slice") {
                 subslice(e, expected);
                 break;
@@ -3424,10 +3438,14 @@ class Checker {
                 s.fail("E0102", "wrong argument count for '" + e->text + "'", e->span);
             }
             Type result_type = f.result;
+            if (e->type_args && f.generics.empty()) {
+                s.fail("E0102", "'" + e->text + "' is not generic; drop the type arguments",
+                       e->span);
+            }
             if (!f.generics.empty()) {
                 // D115: the body checked once at its definition; the call binds each type
                 // parameter (explicit, expected type, arguments) and checks its bounds.
-                result_type = generic_call(e, f, expected);
+                result_type = generic_call(e, f, expected, instance);
             } else {
                 for (size_t i = 0; i < e->args.size(); ++i) {
                     if (instance && i == 0) {
@@ -4377,15 +4395,13 @@ class Phases {
                         generics.front().span);
         }
     }
-    // R4c c3 slice 1 (D115): a free fn's type parameters become opaque Type::Parameter leaves.
-    // Methods, const parameters and the other generic declarations stay E0901 (c3 slice 2 / c5
-    // / c6). Bounds resolve in the signature pass (interfaces of every unit are parsed by then).
+    // R4c c3 slice 1 (D115): a fn's type parameters become opaque Type::Parameter leaves;
+    // slice 3 (D468): inherent methods (`fn S.m<T>`) too. Const parameters and the other
+    // generic declarations stay E0901 (c5 / c6). Bounds resolve in the signature pass (interfaces
+    // of every unit are parsed by then).
     static void declare_generics(Source& source, Function& f) {
         if (f.generics.empty()) {
             return;
-        }
-        if (f.name.find('.') != std::string::npos) {
-            source.fail("E0901", "generic methods are not checked yet", f.generics.front().span);
         }
         std::set<std::string> names;
         for (auto& p : f.generics) {

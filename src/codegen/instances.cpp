@@ -396,6 +396,7 @@ class Instantiator {
         c->tree_depth = e.tree_depth;
         c->module_segments = e.module_segments;
         c->type_args = e.type_args;
+        c->type_args_on_type = e.type_args_on_type;
         c->link_name = e.link_name;
         c->borrow_source = e.borrow_source;
         c->is_place = e.is_place;

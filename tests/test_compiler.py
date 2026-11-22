@@ -4962,10 +4962,10 @@ fn main():i32{
     def test_generics_parse_then_refused(self):
         # R4c c1 (D114): generic declarations and type arguments parse; the checker refuses each
         # use with E0901 (never a crash) until generics are checked. c3 slice 1 checks free generic
-        # fns (test_generic_fn_checked_once); const params, generic methods stay E0901.
+        # fns (test_generic_fn_checked_once); const params, impl methods with type params stay E0901 (D468).
         refused = [
             "fn id<const N: usize>(x: i32): i32 { return x; } fn main() {}",
-            "struct S { a: i32; } fn S.get<T>(self: &S): i32 { return self.a; } fn main() {}",
+            "interface I { fn get(self: &Self): i32; } struct S { a: i32; } impl I for S { fn get<T>(self: &S): i32 { return self.a; } } fn main() {}",
             "struct Pair<A, B> { a: A; b: B; } fn main() {}",
             "enum Maybe<T> { Some { v: T }, None } fn main() {}",
             "type Bytes<const N: usize> = u8[N]; fn main() {}",
@@ -5172,6 +5172,45 @@ fn main():i32{
         data = self.envelope(self.invoke("build", source, "-o", source.parent / "fault.exe", "--format", "json", env=fault))
         self.assertEqual([d["code"] for d in data["diagnostics"]], ["E9000"], data)
         self.assertIn("keeps a type parameter", data["diagnostics"][0]["message"])
+
+    def test_generic_methods(self):
+        # c3 slice 3 (D468): inherent methods with type params check once and lower through
+        # c4: inferred from args, explicit `S.m<T>()` / `v.m<T>()`, bound calls with params,
+        # qualified `m::f<T>()` across modules. O0 + O2.
+        head = ("module tests::gm;\n"
+                "interface Shape { fn area(self: &Self): i32; fn scaled(self: &Self, k: i32): i32; }\n"
+                "struct Sq { side: i32; }\n"
+                "impl Shape for Sq { fn area(self: &Sq): i32 { return self.side * self.side; }"
+                " fn scaled(self: &Sq, k: i32): i32 { return self.side * k; } }\n"
+                "struct Box { n: i32; }\n"
+                "fn Box.add<T: Shape>(self: &Box, x: &T): i32 { return self.n + x.area() + x.scaled(2); }\n"
+                "fn Box.pick<T>(a: T, b: T, first: bool): T { if (first) { return move a; } return move b; }\n"
+                "fn Box.plain(self: &Box): i32 { return self.n; }\n")
+        main = ("fn main(): i32 { let b = Box { n: 1 }; let s = Sq { side: 3 };"
+                " let z = Box.pick<i64>(1, 2, true); let w = b.add<Sq>(&s);"
+                " return b.add(&s) + Box.pick(4, 5, false) + (z as i32) + w - 16; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(head + main, exit_code=22, mode=mode)
+        cases = {
+            "binding clash": ("fn g() { let x = Box.pick(1, true, false); }", "expected i32, found bool"),
+            "unsatisfied bound": ("fn g(b: &Box) { let x = b.add(&b); }", "does not implement Shape"),
+            "not generic": ("fn g(b: &Box) { let x = b.plain<i32>(); }", "is not generic"),
+            "wrong arity": ("fn g() { let x = Box.pick<i32, i32>(1, 2, true); }", "takes 1 type argument"),
+            # Builtin array / StringView methods are not generic either (was accepted silently).
+            "builtin len": ("fn g() { let a: i32[3] = [1, 2, 3]; let n = a.len<i32>(); }", "is not generic"),
+            "builtin byte_len": ("fn g(s: std::string::StringView) { let n = s.byte_len<u8>(); }", "is not generic"),
+        }
+        for label, (body, message) in cases.items():
+            with self.subTest(rule=label):
+                data = self.reject(head + body + "\nfn main() {}\n", "E0102")
+                self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
+        self.import_program({
+            "main.cx": "module app; import sc; fn main(): i32 { let b = sc::Bag { n: 2 };"
+                       " return sc::id<i32>(3) + (b.put<i64>(4) as i32) + (sc::Bag.make<u8>(5) as i32) + b.put(b.n); }",
+            "sc.cx": "module sc; pub fn id<T>(x: T): T { return move x; } pub struct Bag { pub n: i32; }"
+                     " pub fn Bag.put<T>(self: &Bag, x: T): T { return move x; }"
+                     " pub fn Bag.make<T>(x: T): T { return move x; }"}, exit_code=14)
 
     def test_generic_member_on_call_result(self):
         # Debt BUG (c3 slice 3): a member on a generic call result (`first(&q, &r).v`) took the
