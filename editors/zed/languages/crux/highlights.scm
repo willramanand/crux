@@ -130,6 +130,7 @@
   "new" "move" "drop" "defer" "discard" "from" "static_assert" "test" "panics"
 ] @keyword
 
+(label) @label
 (visibility_modifier) @keyword
 (mutable_specifier) @keyword
 (raw_specifier) @keyword
