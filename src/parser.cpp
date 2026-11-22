@@ -1169,6 +1169,10 @@ class Parser {
                     param.bounds.push_back(path());
                 } while (eat("+"));
             }
+            // R4c c7: `Rhs = Self` default (spec grammar generic_param); interfaces only.
+            if (!constant && eat("=")) {
+                param.default_type = type();
+            }
             params.push_back(std::move(param));
         } while (eat(",") && !at(">"));
         close_angle();

@@ -12,6 +12,11 @@ Addr Backend::address(const Expr& e) {
     switch (e.kind) {
     case Expr::Name:
         return e.link_name.empty() ? place(e.symbol) : constant(e.link_name);
+    case Expr::PlaceValue:
+        if (!compound_place) {
+            throw std::logic_error("internal error: compound operand outside its assignment");
+        }
+        return *compound_place;
     case Expr::Dereference: {
         // The pointer operand is a value (loads in it are accesses, checked: expression()
         // clears raw_place).
@@ -353,6 +358,9 @@ std::optional<Init> Backend::constant_init(const Expr& e) {
 // Builds the memory-typed rvalue `e` in the fresh slot `dest`.
 void Backend::construct(const Expr& e, const Addr& dest) {
     switch (e.kind) {
+    case Expr::PlaceValue: // c7: `a op= b`'s old value (a copyable type)
+        copy(dest, address(e));
+        return;
     case Expr::Initializer:
         if (e.args.empty()) {
             zero(dest);
@@ -657,6 +665,7 @@ Value Backend::expression_value(const Expr& e) {
         return value;
     }
     case Expr::Temporary:
+    case Expr::PlaceValue: // c7: `a op= b`'s old value
         return fn.load(address(e));
     case Expr::OptionalTest: {
         auto optional = view(*e.args[0]);

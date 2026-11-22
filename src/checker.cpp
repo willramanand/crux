@@ -5799,6 +5799,136 @@ class Checker {
         st.statements.push_back(std::move(last));
         return true;
     }
+    // R4c c7 (spec 11 Operators): MethodCall nodes made from an operator on a user type, each
+    // with the std::ops conformance method the operand types chose.
+    std::unordered_map<const Expr*, Function*> operator_methods;
+    const Interface* ops_interface(std::string_view name) const {
+        for (const auto& u : program.units) {
+            if (u->module.name != "std.ops") {
+                continue;
+            }
+            for (const auto& i : u->module.interfaces) {
+                if (i.name == name) {
+                    return &i;
+                }
+            }
+        }
+        return nullptr;
+    }
+    bool user_operand(const Type& t) const {
+        return t.form == Type::Named &&
+               (program.structures->contains(t.name) || program.enumerations->contains(t.name));
+    }
+    // A Binary / Unary whose left (only) operand is a user struct / enum becomes a call of its
+    // std::ops conformance method (`a * b` -> `Vec3.Mul<f32>.mul(a, b)`): the left type selects
+    // the conformances, the right operand's type picks among them. Returns false when the
+    // operator stays built in. `!=` = `!a.eq(&b)`.
+    bool operator_call(E& e, const std::optional<Type>& expected) {
+        static const std::map<std::string, std::pair<std::string_view, std::string_view>,
+                              std::less<>>
+            binary = {{"+", {"Add", "add"}},     {"-", {"Sub", "sub"}},
+                      {"*", {"Mul", "mul"}},     {"/", {"Div", "div"}},
+                      {"%", {"Rem", "rem"}},     {"&", {"BitAnd", "bitand"}},
+                      {"|", {"BitOr", "bitor"}}, {"^", {"BitXor", "bitxor"}},
+                      {"<<", {"Shl", "shl"}},    {">>", {"Shr", "shr"}},
+                      {"==", {"Eq", "eq"}},      {"!=", {"Eq", "eq"}}},
+            unary = {{"-", {"Neg", "neg"}}, {"~", {"BitNot", "bitnot"}}};
+        const bool is_unary = e->kind == Expr::Unary;
+        auto left = hint(e->args[0]);
+        if (!left || !user_operand(*left)) {
+            return false;
+        }
+        const std::string op = e->text;
+        const auto& table = is_unary ? unary : binary;
+        const auto entry = table.find(op);
+        if (entry == table.end()) {
+            if (op == "<" || op == "<=" || op == ">" || op == ">=") {
+                s.fail("E0901",
+                       "ordering operator '" + op + "' on " + display_type(*left) +
+                           " waits for ops::Order (R4c c7 slice 2)",
+                       e->span);
+            }
+            s.fail("E0102",
+                   "operator '" + op + "' cannot be overloaded (spec 11 Operators); " +
+                       display_type(*left) + " has no built-in '" + op + "'",
+                   e->span);
+        }
+        const auto [interface_name, method] = entry->second;
+        const Interface* interface = ops_interface(interface_name);
+        const auto key = conformance_key(program, *left);
+        std::vector<Function*> candidates;
+        if (interface) {
+            for (auto it = program.conformance_methods.lower_bound({interface, key, "", ""});
+                 it != program.conformance_methods.end() && std::get<0>(it->first) == interface &&
+                 std::get<1>(it->first) == key;
+                 ++it) {
+                if (std::get<3>(it->first) == method) {
+                    candidates.push_back(it->second.first);
+                }
+            }
+        }
+        const std::string what = "ops::" + std::string(interface_name);
+        if (candidates.empty()) {
+            s.fail("E0102",
+                   "operator '" + op + "' needs " + display_type(*left) + " to implement " + what +
+                       " (spec 11 Operators)",
+                   e->span);
+        }
+        Function* chosen = candidates.size() == 1 ? candidates[0] : nullptr;
+        if (!chosen) {
+            // Several `Mul<A>` conformances: the right operand's type picks one; an untyped
+            // literal picks the only integer / floating right operand type.
+            const auto right = hint(e->args[1]);
+            const bool floating = floating_literal(e->args[1]);
+            const bool integral = !floating && e->args[1]->kind == Expr::Integer &&
+                                  e->args[1]->literal == Expr::Literal::Number;
+            for (auto* f : candidates) {
+                const auto& want = f->parameters[1].type;
+                const bool fits = right      ? *right == want
+                                  : floating ? want.floating()
+                                  : integral ? want.integer()
+                                             : false;
+                if (fits) {
+                    if (chosen) {
+                        s.fail("E0102",
+                               "operator '" + op + "': the right operand fits several " + what +
+                                   " conformances of " + display_type(*left) + "; give it a type",
+                               e->args[1]->span);
+                    }
+                    chosen = f;
+                }
+            }
+            if (!chosen) {
+                s.fail("E0102",
+                       "operator '" + op + "': no " + what + " conformance of " +
+                           display_type(*left) + " takes this right operand" +
+                           (right ? " (" + display_type(*right) + ")" : std::string()),
+                       e->args[1]->span);
+            }
+        }
+        if (e->args[0]->kind == Expr::PlaceValue && !left->copyable()) {
+            s.fail("E0102",
+                   "compound assignment '" + op + "=' needs a copyable " + display_type(*left) +
+                       " (spec 11 Operators); write `a = a " + op + " b`",
+                   e->span);
+        }
+        auto call = std::make_unique<Expr>();
+        call->kind = Expr::MethodCall;
+        call->text = std::string(method);
+        call->span = e->span;
+        call->args = std::move(e->args);
+        operator_methods[call.get()] = chosen;
+        if (op == "!=") {
+            e->args.clear();
+            e->kind = Expr::Unary;
+            e->text = "!";
+            e->args.push_back(std::move(call));
+        } else {
+            e = std::move(call);
+        }
+        expression_value(e, expected);
+        return true;
+    }
     std::optional<Type> hint(const E& e) {
         validate_qualification(e);
         if (e->kind == Expr::Try) {
@@ -6765,7 +6895,12 @@ class Checker {
                 e->type = Type{"usize"};
                 break;
             }
-            if (instance) {
+            const auto operator_method = operator_methods.find(e.get());
+            const bool from_operator = operator_method != operator_methods.end();
+            if (from_operator) {
+                expression(e->args[0]);
+                function = operator_method->second; // c7: the operand types chose it
+            } else if (instance) {
                 expression(e->args[0]);
                 function = find_method(e->args[0]->type, e->text, e->span);
                 if (function && !function->receiver) {
@@ -6810,6 +6945,10 @@ class Checker {
             } else {
                 for (size_t i = 0; i < e->args.size(); ++i) {
                     if (instance && i == 0) {
+                        receiver(e->args[i], f.parameters[i].type);
+                    } else if (from_operator && f.parameters[i].type.reference()) {
+                        // `a == b` passes `b` as `&b` (ops::Eq takes `other: &Self`).
+                        expression(e->args[i], *f.parameters[i].type.element);
                         receiver(e->args[i], f.parameters[i].type);
                     } else {
                         consume_view(e->args[i], f.parameters[i].type);
@@ -6933,6 +7072,9 @@ class Checker {
             break;
         }
         case Expr::Unary: {
+            if (e->text != "!" && operator_call(e, expected)) {
+                break; // R4c c7: ops::Neg / ops::BitNot on a user type
+            }
             Type target =
                 e->text == "!" ? Type{"bool"}
                 : expected && expected->numeric()
@@ -7021,6 +7163,9 @@ class Checker {
                 e->kind = Expr::OptionalTest;
                 e->type = Type{"bool"};
                 break;
+            }
+            if (operator_call(e, expected)) {
+                break; // R4c c7: a std::ops method call on a user type
             }
             bool logical = op == "&&" || op == "||";
             bool compare =
@@ -9133,6 +9278,12 @@ class Phases {
             p.copy_bound = p.plain_bound = false;
             p.linear_bound = p.linear; // D-C216: `<linear T>` prefix
             p.type.traits = nullptr;
+            if (p.default_type) {
+                source.fail("E0102",
+                            "type parameter '" + p.name +
+                                "' cannot have a default (defaults are for interface parameters)",
+                            p.span);
+            }
             for (const auto& path : p.bounds) {
                 // D-C130: the old bound spelling is an error whose fix is the prefix.
                 if (path == "Linear") {
@@ -9491,7 +9642,9 @@ class Phases {
         std::vector<Type> instance_arguments;
         bool local_argument = false;
     };
-    ResolvedInterface resolve_interface(Unit& unit, const Type& written, Span span) {
+    // `self_type` yields the implementing type for a defaulted `Rhs = Self` argument (c7).
+    ResolvedInterface resolve_interface(Unit& unit, const Type& written, Span span,
+                                        const std::function<Type()>& self_type = {}) {
         auto& module = unit.module;
         auto& source = *unit.source;
         const std::string path = written.name;
@@ -9533,7 +9686,12 @@ class Phases {
         std::vector<Type> instance_arguments;
         bool local_argument = false;
         const size_t given = written.args ? written.args->size() : 0;
-        if (given != interface->generics.size()) {
+        // R4c c7: trailing parameters with a default (`Rhs = Self`) may be left out.
+        size_t required = interface->generics.size();
+        while (required > 0 && interface->generics[required - 1].default_type) {
+            --required;
+        }
+        if (given < required || given > interface->generics.size()) {
             source.fail("E0102",
                         "interface " + path + " takes " +
                             std::to_string(interface->generics.size()) + " type argument(s), " +
@@ -9554,6 +9712,29 @@ class Phases {
                 e != program.enumerations->end()) {
                 local_argument = local_argument || e->second->module_name == module.name;
             }
+            arguments.emplace(interface->generics[i].name, std::move(resolved));
+        }
+        for (size_t i = given; i < interface->generics.size(); ++i) {
+            const auto& fallback = *interface->generics[i].default_type;
+            Type resolved;
+            if (fallback.form == Type::Named && fallback.name == "Self" && !fallback.args) {
+                if (!self_type) {
+                    source.fail("E0102",
+                                "interface " + path + " needs its type argument(s) written here",
+                                span);
+                }
+                resolved = self_type();
+            } else {
+                // A concrete default resolves where the interface is declared.
+                Unit* declaring = &unit;
+                for (auto& u : program.units) {
+                    if (&u->module == home) {
+                        declaring = u.get();
+                    }
+                }
+                resolved = resolve_type(program, *declaring, fallback, span);
+            }
+            instance_arguments.push_back(resolved);
             arguments.emplace(interface->generics[i].name, std::move(resolved));
         }
         if (home != &module && !interface->public_symbol) {
@@ -9993,7 +10174,8 @@ class Phases {
             auto& impl = module.statement_records[index];
             each(source, impl, [&] {
                 const std::string path = impl.interface_type.name;
-                auto resolved = resolve_interface(unit, impl.interface_type, impl.interface_span);
+                auto resolved = resolve_interface(unit, impl.interface_type, impl.interface_span,
+                                                  [&] { return *impl.resolved_target; });
                 Interface* interface = resolved.interface;
                 Module* home = resolved.home;
                 Unit* owner = resolved.owner;
@@ -10208,7 +10390,9 @@ class Phases {
                 continue;
             }
             enter(source, f, [&] {
-                auto resolved = resolve_interface(unit, *f.conformance_qualifier, f.span);
+                auto resolved = resolve_interface(unit, *f.conformance_qualifier, f.span, [&] {
+                    return conformance_target(unit, *f.receiver_path, f.span);
+                });
                 std::string arguments;
                 for (const auto& a : resolved.instance_arguments) {
                     arguments += display_type(a) + ',';
@@ -10263,7 +10447,9 @@ class Phases {
                     if (generics && !generics->empty()) {
                         scope.emplace(program, *generics);
                     }
-                    return resolve_interface(unit, decl.interface_type, decl.interface_span);
+                    return resolve_interface(unit, decl.interface_type, decl.interface_span, [&] {
+                        return conformance_target(unit, decl.target, decl.target_span);
+                    });
                 }();
                 resolving = false;
                 decl.resolved_target = conformance_target(unit, decl.target, decl.target_span);
@@ -10304,7 +10490,9 @@ class Phases {
             each(source, d, [&] {
                 std::optional<ResolvedInterface> qualifier;
                 if (d.interface) {
-                    qualifier = resolve_interface(unit, *d.interface, d.span);
+                    qualifier = resolve_interface(unit, *d.interface, d.span, [&] {
+                        return conformance_target(unit, d.owner, d.span);
+                    });
                 }
                 std::vector<ListConformance*> found;
                 for (auto& entry : list) {

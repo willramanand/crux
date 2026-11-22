@@ -409,6 +409,20 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   since it is the "could wrap one type twice" case; E0305 = bad target form + use-site chain. Alt: own code.
 - D-C133 (b3): `wraps` is contextual (only after a variant name), not a reserved word, so existing `wraps`
   identifiers keep working. Alt: reserve it (spec keyword list).
+728. D728 (c7): interface generic params take a trailing default (`interface Add<Rhs = Self>`, spec grammar
+     `generic_param [ "=" type ]`); an omitted argument fills from it, `Self` = the conformance target. A default on a
+     fn / struct / enum param -> E0102. Alt: write `Add<Vec3>` always.
+729. D729 (c7): operator dispatch = the left operand's (hinted) type is a user struct / enum -> its `std::ops`
+     conformance methods for the operator (Program::conformance_methods); one -> it; several (`Mul<f32>`, `Mul<V>`)
+     -> the right operand's hint picks, an untyped literal picks the only integer / floating Rhs; none / several ->
+     E0102. `!=` = `!a.eq(&b)` (Eq's `other: &Self` auto-borrowed). `a op= b` on a user type = `a = a.op(b)`, left
+     must be copyable (E0102), lowered through the assignment target (no double evaluation). Alt: E0405-style
+     explicit method calls for mixed Rhs.
+730. D730 (c7): non-overloadable operators on a user type (`&&`, `||`, `+%`, `-%`, `*%`, unary `-%`) -> E0102
+     "cannot be overloaded" (no new code). Ordering operators on a user type -> E0901 until `ops::Order` (slice 2).
+731. D731 (c7): user code names the interfaces module-qualified (`import std::ops;` + `impl ops::Add`,
+     `fn V.ops::Mul<f32>.mul`, `type V.ops::Add.Output`): symbol imports (`import std::ops::Add;`) cover structs /
+     enums / fns / constants / aliases, not interfaces (modules.cpp `symbol`). Alt: extend symbol imports (slice 2).
 
 ## Steps
 ### R4a borrow engine + M2
@@ -1061,3 +1075,34 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   `match .io { cause }`; generic sole wrap instance exit 42; rejections E0304 x2, E0305 x4 incl. chain,
   E0302 / E0102 no wrap, explicit err). Manual 09 "Wrapping errors" (run exit 7, E0304 block).
   `examples/results.cx` wraps. Old compiler: E0003 on `wraps`.
+
+### c7 slice 1 (branch `r4c-c7-ops`; D728-D731)
+
+- First commit = D-C216 migration (simplicity-review.md `## Implementation notes (SR-b)`): parser takes
+  `linear` before a generic param name (`GenericParam::linear`), checker `resolve_bounds` sets `linear_bound`
+  from it; `T: Linear` -> E0102 "write the prefix `<linear T>`" (D-C130, no alias); `<linear T: Copy>` /
+  `<linear T: Plain>` -> E0102. Spec grammar `generic_param` gains `[ "linear" ] [ "ref" ]`; tests / manual ch 14 /
+  LSP hover respelled. `<linear ref T>` (D-C131) not parsed until `<ref T>` exists.
+- `stdlib/std/ops.cx` (module `std::ops`): Add Sub Mul Div Rem (`<Rhs = Self>`, `type Output`), Neg, BitAnd BitOr
+  BitXor Shl Shr (`<Rhs = Self>`), BitNot, Eq (`eq(self: &Self, other: &Self): bool`). D121: `Copy` stays the
+  compiler marker bound (no `Linear` interface). No `Order` / `Ordering` yet (slice 2).
+- Defaults (D728): parser `generic_params` reads `= type` into `GenericParam::default_type`;
+  `resolve_interface(.., self_type)` fills omitted trailing args (`Self` -> conformance target via a thunk at its 4
+  callers; a concrete default resolves in the interface's unit).
+- Dispatch (D729): `operator_call` in checker.cpp (before `hint`) runs from the Binary / Unary cases; rewrites the
+  node to a MethodCall recorded in `operator_methods`, which the MethodCall path uses instead of `find_method`
+  (so two qualified `mul`s never hit E0405); a reference parameter after the receiver (Eq's `other`) goes through
+  `receiver()` (auto-borrow / temporary). Compound `a op= b` keeps the PlaceValue operand; lowering
+  (`statements.cpp` Assign) sets `Backend::compound_place` = the target and lowers the call as the new value.
+- Tests: `test_operator_interfaces_run` (O0 + O2: every operator incl. `Mul<i32>` + `Mul<V>` by Rhs type, `!=`,
+  chains, `+=` / `*=`, bit ops on a u8 wrapper; trapping `Div` impl -> P0002 panic), `test_operator_interfaces_rejected`
+  (`&&` / `+%` not overloadable, missing conformance, no Rhs match, `<` E0901, fn param default, compound on a
+  noncopyable type). Fail-on-old: `std::ops` does not exist before this branch. `test_generic_call_checked` gains
+  the `<linear T: Copy>` + old-`Linear` rows.
+- Left (slice 2): `ops::Order` + std `Ordering` + `< <= > >=` dispatch (Q5 `compare(&x)` default) + floats never
+  `Order` (bound check) + float / int `Eq` / `Add`.. for builtin types under bounds (D127 "float Eq": `T: ops::Eq`
+  with f32 / i32 args, `satisfies_interface` for primitives); `f32 * Vec3` via a statement `f32 impl Mul<Vec3>`
+  (statement methods are not in `conformance_methods`; left builtin operand stays built in today); operators on a
+  type parameter with an ops bound inside generic bodies; `Index` / `IndexMut`; symbol imports of interfaces
+  (D731); `hint` of a user-type Binary assumes Output = left type; operator methods' `fails` / `async` ban not
+  enforced; manual chapter + grammars (lane C).

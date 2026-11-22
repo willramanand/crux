@@ -1,0 +1,87 @@
+/// Operator interfaces (spec section 11 Operators, R4c c7). A user type gets an operator only by
+/// implementing the matching interface: `struct Vec3 impl ops::Add { .. }` makes `a + b` call
+/// `fn Vec3.add`. The left operand's type selects the conformance; mixed operand types are
+/// explicit conformances (`impl ops::Mul<f32>`) with qualified methods
+/// (`fn Vec3.Mul<f32>.mul`). Operator methods cannot declare `fails`; they may trap like
+/// built-in arithmetic. `&&`, `||`, `??`, assignment, `move`, `&` and `as` are not overloadable.
+///
+/// `Copy` stays a compiler-known marker bound (D121); linear admission is the `<linear T>`
+/// parameter prefix (D-C216), not an interface.
+module std::ops;
+
+/// `a + b`.
+pub interface Add<Rhs = Self> {
+    type Output;
+    fn add(self: Self, rhs: Rhs): Self.Output;
+}
+
+/// `a - b`.
+pub interface Sub<Rhs = Self> {
+    type Output;
+    fn sub(self: Self, rhs: Rhs): Self.Output;
+}
+
+/// `a * b`.
+pub interface Mul<Rhs = Self> {
+    type Output;
+    fn mul(self: Self, rhs: Rhs): Self.Output;
+}
+
+/// `a / b`.
+pub interface Div<Rhs = Self> {
+    type Output;
+    fn div(self: Self, rhs: Rhs): Self.Output;
+}
+
+/// `a % b`.
+pub interface Rem<Rhs = Self> {
+    type Output;
+    fn rem(self: Self, rhs: Rhs): Self.Output;
+}
+
+/// Unary `-a`.
+pub interface Neg {
+    type Output;
+    fn neg(self: Self): Self.Output;
+}
+
+/// `a & b`.
+pub interface BitAnd<Rhs = Self> {
+    type Output;
+    fn bitand(self: Self, rhs: Rhs): Self.Output;
+}
+
+/// `a | b`.
+pub interface BitOr<Rhs = Self> {
+    type Output;
+    fn bitor(self: Self, rhs: Rhs): Self.Output;
+}
+
+/// `a ^ b`.
+pub interface BitXor<Rhs = Self> {
+    type Output;
+    fn bitxor(self: Self, rhs: Rhs): Self.Output;
+}
+
+/// `a << b`.
+pub interface Shl<Rhs = Self> {
+    type Output;
+    fn shl(self: Self, rhs: Rhs): Self.Output;
+}
+
+/// `a >> b`.
+pub interface Shr<Rhs = Self> {
+    type Output;
+    fn shr(self: Self, rhs: Rhs): Self.Output;
+}
+
+/// Unary `~a`.
+pub interface BitNot {
+    type Output;
+    fn bitnot(self: Self): Self.Output;
+}
+
+/// `a == b` and `a != b` (`!=` is `!a.eq(&b)`).
+pub interface Eq {
+    fn eq(self: &Self, other: &Self): bool;
+}

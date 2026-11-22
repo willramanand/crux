@@ -325,17 +325,24 @@ void Backend::lower_statement(const Stmt& st) {
         Value value;
         Addr built;
         const bool in_memory = memory(st.type);
+        // R4c c7: `a op= b` on a user type is `a = a.op(b)`; its PlaceValue reads `target`.
+        const bool operator_call = st.op != "=" && st.expr->kind != Expr::Binary;
+        std::optional<Addr> outer = std::exchange(compound_place, std::nullopt);
+        if (operator_call) {
+            compound_place = target;
+        }
         if (in_memory) {
             // The target is live and may be read by the right side (`p = P{a: p.b, b: p.a}`).
             built = scratch(st.type);
             into(*st.expr, built);
-        } else if (st.op == "=") {
+        } else if (st.op == "=" || operator_call) {
             value = expression(*st.expr);
         } else {
             auto old = fn.load(target);
             auto rhs = expression(*st.expr->args[1]);
             value = arithmetic(*st.expr, old, rhs);
         }
+        compound_place = outer;
         if (st.type.needs_cleanup()) {
             int symbol = -1;
             std::vector<size_t> path;

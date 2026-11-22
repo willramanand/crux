@@ -5050,6 +5050,80 @@ fn main():i32{
                 self.assertEqual(result.returncode, 0, self.envelope(result))
                 self.assertEqual(subprocess.run([str(executable)]).returncode, 53)
 
+    # R4c c7 (spec 11 Operators): user types get operators through std::ops conformances.
+    OPS_PRELUDE = (
+        "module main; import std::ops;\n"
+        "struct V impl ops::Add, ops::Sub, ops::Mul<i32>, ops::Mul<V>, ops::Div, ops::Rem, ops::Neg, ops::Eq {"
+        " x: i32; y: i32; }\n"
+        "type V.ops::Add.Output = V; type V.ops::Sub.Output = V; type V.ops::Mul<i32>.Output = V;\n"
+        "type V.ops::Mul<V>.Output = V; type V.ops::Div.Output = V; type V.ops::Rem.Output = V;\n"
+        "type V.ops::Neg.Output = V;\n"
+        "fn V.add(self: V, rhs: V): V { return V { x: self.x + rhs.x, y: self.y + rhs.y }; }\n"
+        "fn V.sub(self: V, rhs: V): V { return V { x: self.x - rhs.x, y: self.y - rhs.y }; }\n"
+        "fn V.ops::Mul<i32>.mul(self: V, rhs: i32): V { return V { x: self.x * rhs, y: self.y * rhs }; }\n"
+        "fn V.ops::Mul<V>.mul(self: V, rhs: V): V { return V { x: self.x * rhs.x, y: self.y * rhs.y }; }\n"
+        # The trapping impls: integer division by a zero component panics like built-in `/`.
+        "fn V.div(self: V, rhs: V): V { return V { x: self.x / rhs.x, y: self.y / rhs.y }; }\n"
+        "fn V.rem(self: V, rhs: V): V { return V { x: self.x % rhs.x, y: self.y % rhs.y }; }\n"
+        "fn V.neg(self: V): V { return V { x: -self.x, y: -self.y }; }\n"
+        "fn V.eq(self: &V, other: &V): bool { return self.x == other.x && self.y == other.y; }\n"
+        "struct B impl ops::BitAnd, ops::BitOr, ops::BitXor, ops::Shl<u32>, ops::Shr<u32>, ops::BitNot { m: u8; }\n"
+        "type B.ops::BitAnd.Output = B; type B.ops::BitOr.Output = B; type B.ops::BitXor.Output = B;\n"
+        "type B.ops::Shl<u32>.Output = B; type B.ops::Shr<u32>.Output = B; type B.ops::BitNot.Output = B;\n"
+        "fn B.bitand(self: B, rhs: B): B { return B { m: self.m & rhs.m }; }\n"
+        "fn B.bitor(self: B, rhs: B): B { return B { m: self.m | rhs.m }; }\n"
+        "fn B.bitxor(self: B, rhs: B): B { return B { m: self.m ^ rhs.m }; }\n"
+        "fn B.shl(self: B, rhs: u32): B { return B { m: self.m << rhs }; }\n"
+        "fn B.shr(self: B, rhs: u32): B { return B { m: self.m >> rhs }; }\n"
+        "fn B.bitnot(self: B): B { return B { m: ~self.m }; }\n")
+
+    def test_operator_interfaces_run(self):
+        # One check per operator (+ - * by two Rhs types, / % unary - == != & | ^ << >> ~ and
+        # compound += *= on a copyable type); each failing check returns its own code.
+        body = (
+            "fn main(): i32 { let a = V { x: 7, y: 9 }; let b = V { x: 2, y: 3 };\n"
+            "if (a + b != V { x: 9, y: 12 }) { return 1; }\n"
+            "if (!(a - b == V { x: 5, y: 6 })) { return 2; }\n"
+            "if (a * 2 != V { x: 14, y: 18 }) { return 3; }\n"
+            "if (a * b != V { x: 14, y: 27 }) { return 4; }\n"
+            "if (a / b != V { x: 3, y: 3 }) { return 5; }\n"
+            "if (a % b != V { x: 1, y: 0 }) { return 6; }\n"
+            "if (-a != V { x: -7, y: -9 }) { return 7; }\n"
+            "if ((a + b) * 2 - b != V { x: 16, y: 21 }) { return 8; }\n"
+            "var c = a; c += b; c *= 2; if (c != V { x: 18, y: 24 }) { return 9; }\n"
+            "let p = B { m: 12 }; let q = B { m: 10 };\n"
+            "if ((p & q).m != 8 || (p | q).m != 14 || (p ^ q).m != 6) { return 10; }\n"
+            "if ((p << 2).m != 48 || (p >> 2).m != 3 || (~p).m != 243) { return 11; }\n"
+            "return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(self.OPS_PRELUDE + body, 42, mode=mode)
+                # A trapping operator impl panics like the built-in operator it wraps.
+                self.native(self.OPS_PRELUDE + "fn main(): i32 { let z = V { x: 0, y: 1 };"
+                            " let r = V { x: 1, y: 1 } / z; return r.y; }\n", panic="P0002", mode=mode)
+
+    def test_operator_interfaces_rejected(self):
+        cases = {
+            # Not overloadable (spec 11 Operators): logical / wrapping operators.
+            "&&": ("fn f(a: V, b: V): bool { return a && b; }", "E0102", "cannot be overloaded"),
+            "+%": ("fn f(a: V, b: V): V { return a +% b; }", "E0102", "cannot be overloaded"),
+            # No conformance for the operator / for the right operand type.
+            "missing": ("struct W { n: i32; } fn f(a: W): W { return a + a; }", "E0102",
+                        "to implement ops::Add"),
+            "rhs type": ("fn f(a: V): V { return a * true; }", "E0102", "takes this right operand"),
+            "order": ("fn f(a: V, b: V): bool { return a < b; }", "E0901", "ops::Order"),
+            "default on fn": ("fn f<T = i32>(x: T) {}", "E0102", "cannot have a default"),
+            # Compound assignment needs a copyable left operand.
+            "compound": ("struct H impl ops::Add { p: own i32; } type H.ops::Add.Output = H;\n"
+                         "fn H.add(self: H, rhs: H): H { return self; }\n"
+                         "fn f(var a: H, b: H) { a += b; }", "E0102", "needs a copyable"),
+        }
+        for label, (body, code, message) in cases.items():
+            with self.subTest(case=label):
+                data = self.reject(self.OPS_PRELUDE + body + "\nfn main() {}\n", code,
+                                   "unsupported" if code == "E0901" else "error")
+                self.assertIn(message, data["diagnostics"][0]["message"])
+
     def test_interface_is1_statement_rules(self):
         # IS1 A3: placement (D700 / D702), duplicates (E0418), visibility, import (D569).
         files = self.IS1_STATEMENT_FILES

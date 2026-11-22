@@ -126,6 +126,9 @@ class Backend {
     // Set while lowering a `&raw` operand: no access, so `*p` there is not alignment-checked.
     // Every value sub-expression (expression() / into()) clears it for its own extent.
     bool raw_place = false;
+    // R4c c7: the target of `a op= b` lowered as an operator method call; its PlaceValue
+    // operand (the old value of `a`) reads here.
+    std::optional<Addr> compound_place;
     struct ValueScope {
         bool& flag;
         bool saved;
