@@ -991,6 +991,29 @@ static int run_compiler(int argc, char** argv) {
             const auto links = module_vendor_links(unit->module.name, unit->shipped_std);
             vendor_needed.insert(vendor_needed.end(), links.begin(), links.end());
         }
+        // 6c review: the vendored install files (DEPS / ARCHIVES / NOTICE.txt, every linked
+        // archive) join the link identity, so a changed archive or notice with unchanged Crux
+        // objects relinks and rewrites the notices instead of taking the CGU-hit path. The
+        // output's own notices file is a product, not an input (its absence relinks, D-C36).
+        if (!vendor_needed.empty() && !link_identity.empty()) {
+            const auto vendor_dir = vendor_root();
+            const auto link = vendor_link_inputs(vendor_needed, vendor_dir);
+            link_identity += "\nvendor-inputs";
+            const auto notices = third_party_notices_path(output);
+            for (const auto& file : vendor_noop_inputs(link, vendor_dir, output)) {
+                if (file == notices) {
+                    continue;
+                }
+                const auto digest = file_product_digest(secret, file, source_size_limit());
+                link_identity +=
+                    "\n" + file.string() + "=" +
+                    (digest ? std::to_string(digest->size) + ":" + to_hex(digest->digest)
+                            : std::string("unreadable"));
+                if (digest) {
+                    timings.counters.bytes_hashed += digest->size;
+                }
+            }
+        }
         const bool hit = timings.measure("artifact_validation", [&] {
             keys = cgu_keys(secret,
                             {compiler_identity, llvm_identity, target_description_json(*selected),

@@ -129,6 +129,11 @@ def main():
         run, exe, line = build(cruxc, work, "uses", src / "uses.cx", env)
         expect("changed vendored file misses the no-op", run.returncode == 0
                and not took_noop(work, "uses"), run.stdout + run.stderr)
+        # 6c review: the vendored install files join the link identity, so a changed NOTICE.txt
+        # (Crux objects unchanged) relinks and rewrites the notices instead of a CGU hit.
+        text = notices.read_text(encoding="utf-8") if notices.is_file() else ""
+        expect("changed vendored file relinks + rewrites notices",
+               line != [] and "fix-dep license text v2" in text, f"{line}\n{text}")
         run, exe, line = build(cruxc, work, "uses", src / "uses.cx", env)
         expect("rebuilt vendored program takes the no-op", run.returncode == 0 and took_noop(work, "uses"),
                run.stdout + run.stderr)
