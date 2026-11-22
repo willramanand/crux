@@ -7338,6 +7338,36 @@ fn main(): i32 {
                 self.assertNotEqual(data["checks"].get("code_generation"), "passed", data)
                 self.assertFalse(executable.exists())
 
+    def test_syntax_recovery_interface_impl(self):
+        # c2 slice 4: a failed interface / impl member resyncs inside its block, so later members
+        # keep Self in scope and the block's uses stay quiet (no cascade); others still report.
+        def codes(text):
+            data = self.envelope(self.invoke("check", self.fixture(text), "--format", "json"))
+            self.assertEqual(data["status"], "error", data)
+            return [d["code"] for d in data["diagnostics"]]
+        head = "module p; interface I { fn a(self: &Self): i32; fn b(): Self; }\nstruct S { v: i32; }\n"
+        cases = {
+            # Body error in a(): b() still parses with Self; a() keeps its signature.
+            "impl body": head + "impl I for S { fn a(self: &S): i32 { let x = ; return 1; } "
+                         "fn b(): Self { return Self { v: 1 }; } }\nfn main() { let s = S.b(); let n: i32 = s.a(); }",
+            # Broken signature: a placeholder keeps the name (no 'missing method').
+            "impl signature": head + "impl I for S { fn a(self: ): i32 { return 1; } fn b(): Self { return Self { v: 1 }; } }\nfn main() {}",
+            # Broken requirement: the interface is a quiet placeholder for its impl.
+            "requirement": "module p; interface I { fn a(self: &Self,): ; fn b(): Self; }\nstruct S { v: i32; }\n"
+                           "impl I for S { fn b(): Self { return Self { v: 1 }; } }\nfn main() {}",
+            # Cut off by the end of input.
+            "unclosed impl": head + "fn main() {}\nimpl I for S { fn a(self: &S): i32 { return 1; }",
+            "unclosed interface": "module p; struct S { v: i32; } impl J for S {} interface J { fn a(self: &Self): i32;",
+        }
+        for label, text in cases.items():
+            with self.subTest(case=label):
+                found = codes(text)
+                self.assertTrue(found and all(c == "E0003" for c in found), found)
+        # A type error after the broken impl member still reports.
+        self.assertEqual(codes(head + "impl I for S { fn a(self: &S): i32 { let x = ; return 1; } "
+                               "fn b(): Self { let k: bool = 1; return Self { v: 1 }; } }\nfn main() {}"),
+                         ["E0003", "E0102"])
+
     def test_syntax_addendum_seeds(self):
         capabilities=json.loads(self.invoke("capabilities","--format","json").stdout)
         self.assertEqual(capabilities["syntax_addendum_version"],"0.3-draft")

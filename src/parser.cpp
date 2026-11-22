@@ -475,6 +475,44 @@ class Parser {
         }
         return eat("pub");
     }
+    // c2 slice 4: a failed member of the interface / impl block opened at token `open` resyncs
+    // to the next member (`fn`, `pub`, `type` between members) or the block's `}`, so later
+    // members still parse in the block (Self in scope) instead of as top-level declarations.
+    void recover_member(size_t open, size_t member_start) {
+        const auto& code = s.diagnostics.back().code;
+        if (code != "E0003" && code != "E0004" && code != "E0106") {
+            throw Stop{};
+        }
+        if (const size_t limit = error_limit(); limit != 0 && s.diagnostics.size() >= limit) {
+            s.fail("E0002", error_limit_note(limit), peek().span);
+        }
+        int depth = 0; // braces open inside the member at the error point
+        for (size_t i = open + 1; i < pos; ++i) {
+            depth += ts[i].text == "{" ? 1 : ts[i].text == "}" ? -1 : 0;
+        }
+        while (peek().kind != Token::End) {
+            if (depth <= 0) {
+                if (at("}")) {
+                    return;
+                }
+                if (pos > member_start && (at("fn") || at("pub") || at("type"))) {
+                    return;
+                }
+                if (eat(";")) {
+                    return;
+                }
+            }
+            if (eat("{")) {
+                ++depth;
+            } else if (eat("}")) {
+                if (--depth <= 0) {
+                    return;
+                }
+            } else {
+                take();
+            }
+        }
+    }
     void recover(size_t origin, bool declaration) {
         const auto& code = s.diagnostics.back().code;
         if (code != "E0003" && code != "E0004" && code != "E0106") {
@@ -492,8 +530,9 @@ class Parser {
             "break", "continue", "match", "defer", "discard"};
         while (peek().kind != Token::End) {
             if (braces == 0) {
-                if (declaration && (at("fn") || at("pub") || at("public") || at("const") ||
-                                    at("type") || at("struct") || at("enum") || at("drop"))) {
+                if (declaration &&
+                    (at("fn") || at("pub") || at("public") || at("const") || at("type") ||
+                     at("struct") || at("enum") || at("drop") || at("interface") || at("impl"))) {
                     return;
                 }
                 if (!declaration && (at("}") || statement_starts.contains(peek().text))) {
@@ -1691,22 +1730,35 @@ class Parser {
                     interface.public_symbol = f.public_symbol;
                     interface.target_conditions = std::move(f.target_conditions);
                     interface.generics = generic_params();
+                    const size_t open = pos;
                     mark(need("{"), SyntaxLayout::Members);
                     while (!at("}") && peek().kind != Token::End) {
-                        if (eat("type")) {
-                            interface.types.push_back(associated_type(false));
-                            continue;
+                        const size_t member_start = pos;
+                        try {
+                            if (eat("type")) {
+                                interface.types.push_back(associated_type(false));
+                                continue;
+                            }
+                            Function requirement;
+                            requirement.span = need("fn").span;
+                            auto name = identifier();
+                            requirement.name = name.text;
+                            signature(requirement);
+                            requirement.span.end = need(";").span.end;
+                            interface.requirements.push_back(std::move(requirement));
+                        } catch (const Stop&) {
+                            // c2 slice 4: a failed member resyncs to the next one; the
+                            // interface stays poisoned so impls and uses of it stay quiet.
+                            recover_member(open, member_start);
+                            interface.poisoned = interface.placeholder = true;
                         }
-                        Function requirement;
-                        requirement.span = need("fn").span;
-                        auto name = identifier();
-                        requirement.name = name.text;
-                        signature(requirement);
-                        requirement.span.end = need(";").span.end;
-                        interface.requirements.push_back(std::move(requirement));
                     }
-                    interface.span.end = need("}").span.end;
+                    // An interface cut off by the end of input stays by name, poisoned (D227).
+                    if (!at("}")) {
+                        interface.poisoned = interface.placeholder = true;
+                    }
                     m.interfaces.push_back(std::move(interface));
+                    m.interfaces.back().span.end = need("}").span.end;
                     continue;
                 }
                 if (eat("impl")) {
@@ -1725,39 +1777,66 @@ class Parser {
                     implementation.target_span.end = ts[pos - 1].span.end;
                     if (implementation.target.form != Type::Named || implementation.target.args) {
                         s.fail("E0901",
-                               "impls for this type form are not implemented (a struct name)",
+                               "impls for this type form are not implemented (name a struct, "
+                               "enum or primitive)",
                                implementation.target_span);
                     }
                     implementation.target_conditions = f.target_conditions;
                     const size_t index = m.implementations.size();
                     const size_t first = m.functions.size();
+                    const size_t open = pos;
                     mark(need("{"), SyntaxLayout::Members);
                     while (!at("}") && peek().kind != Token::End) {
-                        if (eat("type")) {
-                            implementation.types.push_back(associated_type(true));
-                            continue;
-                        }
+                        const size_t member_start = pos;
                         Function method;
-                        method.span = peek().span;
-                        method.public_symbol = visibility();
-                        need("fn");
-                        auto name = identifier();
-                        method.name = implementation.target.name + '.' + name.text;
-                        method.implementation = index;
-                        method.target_conditions = f.target_conditions;
-                        signature(method);
-                        struct SelfScope {
-                            Parser& p;
-                            ~SelfScope() {
-                                p.self_target = nullptr;
-                                p.self_types = nullptr;
+                        bool named = false, signed_up = false;
+                        try {
+                            if (eat("type")) {
+                                implementation.types.push_back(associated_type(true));
+                                continue;
                             }
-                        } scope{*this};
-                        self_target = &implementation.target;
-                        self_types = &implementation.types;
-                        method.body = block();
-                        method.span.end = method.body->span.end;
-                        m.functions.push_back(std::move(method));
+                            method.span = peek().span;
+                            method.public_symbol = visibility();
+                            need("fn");
+                            auto name = identifier();
+                            method.name = implementation.target.name + '.' + name.text;
+                            method.implementation = index;
+                            method.target_conditions = f.target_conditions;
+                            named = true;
+                            signature(method);
+                            signed_up = true;
+                            struct SelfScope {
+                                Parser& p;
+                                ~SelfScope() {
+                                    p.self_target = nullptr;
+                                    p.self_types = nullptr;
+                                }
+                            } scope{*this};
+                            self_target = &implementation.target;
+                            self_types = &implementation.types;
+                            method.body = block();
+                            method.span.end = method.body->span.end;
+                            m.functions.push_back(std::move(method));
+                        } catch (const Stop&) {
+                            // c2 slice 4: resync to the next member; a method whose signature
+                            // parsed keeps it (body partial), else a poisoned placeholder
+                            // keeps its name so the impl reports no missing method (D227).
+                            recover_member(open, member_start);
+                            if (named) {
+                                method.body = std::make_unique<Stmt>();
+                                method.body->kind = Stmt::Block;
+                                method.body->span = {ts[pos - 1].span.end, ts[pos - 1].span.end};
+                                method.span.end = ts[pos - 1].span.end;
+                                if (signed_up) {
+                                    method.partial_body = true;
+                                } else {
+                                    method.result = Type{"void"};
+                                    method.parameters.clear();
+                                    method.poisoned = method.placeholder = true;
+                                }
+                                m.functions.push_back(std::move(method));
+                            }
+                        }
                     }
                     for (size_t i = first; i < m.functions.size(); ++i) {
                         auto& method = m.functions[i];
@@ -1768,8 +1847,14 @@ class Parser {
                         method.result = replace_self(method.result, implementation.target,
                                                      implementation.types);
                     }
-                    implementation.span.end = need("}").span.end;
+                    // Pushed before the `}`: its methods already name this index; an impl cut
+                    // off by the end of input stays as a poisoned placeholder.
                     m.implementations.push_back(std::move(implementation));
+                    if (!at("}")) {
+                        m.implementations.back().poisoned = m.implementations.back().placeholder =
+                            true;
+                    }
+                    m.implementations.back().span.end = need("}").span.end;
                     continue;
                 }
                 if (!at("fn")) {
