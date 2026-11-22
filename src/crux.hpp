@@ -1178,8 +1178,6 @@ struct Program {
     // an ordinary nominal type in `structures` / `enumerations` under its instance name.
     std::vector<std::unique_ptr<Structure>> structure_instances;
     std::vector<std::unique_ptr<Enumeration>> enumeration_instances;
-    // forget_root_checking dropped instances: the root recheck then asks for a full check.
-    bool instances_forgotten = false;
     // P1c 15: every file-system probe the loader made (path, result), replayed by the no-op
     // fast path (D42): a probe whose answer changes would resolve the build differently.
     std::vector<InputProbe> inputs_log;
@@ -1210,14 +1208,16 @@ struct Program {
     int instance_nesting = 0;
     std::vector<std::string> unsettled_instances;
     std::vector<DeferredStorageCheck> deferred_storage;
-    bool root_rechecking = false;
-    bool reclaim_failed = false;
-    // R4c c3 (D115): the generic fn whose signature / body is being resolved; its parameter
-    // names resolve to their opaque Type::Parameter types before module lookup.
-    const std::vector<GenericParam>* type_parameters = nullptr;
     // R4c c5: > 0 while a generic struct / enum template's own fields resolve (instances over
     // its parameters, `next: Opt<T>`, are check-only shapes there).
     int template_fields = 0;
+    bool root_rechecking = false;
+    bool reclaim_failed = false;
+    // R4c c5: forget_root_checking dropped instances, so the root recheck asks for a full check.
+    bool instances_forgotten = false;
+    // R4c c3 (D115): the generic fn whose signature / body is being resolved; its parameter
+    // names resolve to their opaque Type::Parameter types before module lookup.
+    const std::vector<GenericParam>* type_parameters = nullptr;
     // R4c c3 slice 2: each checked `impl I for T` as (interface, canonical target name), for
     // bound satisfaction at a generic call; and whether this check builds an executable (a
     // generic call then stays E0901 until c4 lowers instances).

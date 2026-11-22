@@ -615,9 +615,12 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
     bool parametric = false;
     for (size_t i = 0; i < args.size(); ++i) {
         parametric = parametric || type_mentions_parameter(args[i]);
-        name += (i ? ", " : "") + args[i].name.str();
+        if (i) {
+            name += ", ";
+        }
+        name += args[i].name.str();
     }
-    name += ">";
+    name += '>';
     if (auto s = program.structures->find(name); s != program.structures->end()) {
         if (s->second->poisoned && !program.navigating) {
             throw Poisoned{};
@@ -2096,8 +2099,8 @@ class Checker {
         Module* owner = nullptr;
         if (auto* generic = find_template(program, unit, e.text, &owner).first;
             generic && expected) {
-            if (auto s = program.structures->find(expected->name);
-                s != program.structures->end() && s->second->instance_of == generic) {
+            if (auto found = program.structures->find(expected->name);
+                found != program.structures->end() && found->second->instance_of == generic) {
                 return *expected;
             }
         }
@@ -2402,9 +2405,9 @@ class Checker {
         if (t.form != Type::Named || !t.traits) {
             return {};
         }
-        if (auto s = program.structures->find(t.name);
-            s != program.structures->end() && s->second->instance_of) {
-            return {s->second->instance_of, &s->second->instance_args};
+        if (auto found = program.structures->find(t.name);
+            found != program.structures->end() && found->second->instance_of) {
+            return {found->second->instance_of, &found->second->instance_args};
         }
         if (auto e = program.enumerations->find(t.name);
             e != program.enumerations->end() && e->second->instance_of) {
