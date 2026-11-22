@@ -114,5 +114,32 @@ fn main(): i32 {
 }
 ```
 
-Not yet: growable arrays and owned buffers (std collections, ROADMAP R5), range `for` loops over views (spec
-open question; use the C `for` above), and text views (ROADMAP R2).
+## Swapping
+
+Two `&mut` into one array (`&mut a[i]`, `&mut a[j]`) conflict (`E0202`): dynamic indexes may be equal.
+The std swaps split the borrow for you:
+
+- `memory::swap(&mut a, &mut b)` exchanges two whole places of any type (like Rust `mem::swap`), so
+  double-buffered state is two variables and a swap.
+- `slice::swap<T>(view, i, j)` exchanges two elements of an array (`&mut array`) or view; an index past
+  the end traps (`P0006`), `i == j` changes nothing. Elements must be `Copy`. Write the element type
+  (`slice::swap<i32>(..)`) until generic calls infer it from an array.
+
+```crux run expect-exit=42
+module arrays::swaps;
+
+import std::memory;
+import std::slice;
+
+fn main(): i32 {
+    var front: i32[2] = [1, 2];
+    var back: i32[2] = [40, 2];
+    memory::swap(&mut front, &mut back);
+    slice::swap<i32>(&mut back, 0, 1);
+    return front[0] + back[1] + 1;
+}
+```
+
+Not yet: `get_two_mut(i, j)` and `split_at_mut(mid)` (two live `&mut` into one array; they need
+`ref struct`, ROADMAP GE.1 slice 2). Growable arrays and owned buffers (std collections, ROADMAP R5),
+range `for` loops over views (spec open question; use the C `for` above), and text views (ROADMAP R2).

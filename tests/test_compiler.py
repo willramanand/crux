@@ -8049,6 +8049,51 @@ fn main():i32{
                     "fn g<T: Linear>(){ let u = memory::Uninit<T>.new(); memory::forget(move u); }"
                     "fn main(){}")
 
+    def test_std_swap(self):
+        # GE.1a (spec section 6 split-borrow ops, D-C123): memory::swap<T> on two places (any T,
+        # drop types moved bitwise, nothing dropped early) and slice::swap<T: Copy>(view, i, j)
+        # on arrays + subviews; O0 + O2. Old: E0102 (no such std function).
+        prelude = ("module main; import std::memory; import std::slice;"
+                   "struct Holder<T> { value: T; }"
+                   "struct D { n: i32; c: i32*; }"
+                   "drop fn D(self: &mut D) { unsafe { *self.c = *self.c + self.n; } } ")
+        program = prelude + (
+            "fn main(): i32 { var a: i32 = 1; var b: i32 = 2; memory::swap(&mut a, &mut b);"
+            " if (a != 2 || b != 1) { return 1; }"
+            " var h1 = Holder<u64> { value: 5 }; var h2 = Holder<u64> { value: 9 };"
+            " memory::swap(&mut h1, &mut h2); if (h1.value != 9 || h2.value != 5) { return 2; }"
+            " var drops: i32 = 0; let c = &raw mut drops;"
+            " { var d1 = D { n: 1, c: c }; var d2 = D { n: 10, c: c };"
+            "   memory::swap(&mut d1, &mut d2); if (drops != 0 || d1.n != 10 || d2.n != 1) { return 3; } }"
+            " if (drops != 11) { return 4; }"
+            " var arr: i32[4] = [1, 2, 3, 4];"
+            " slice::swap<i32>(&mut arr, 0, 3); slice::swap<i32>(arr.slice(1, 3), 0, 1);"
+            " slice::swap<i32>(&mut arr, 2, 2);"
+            " if (arr[0] != 4 || arr[1] != 3 || arr[2] != 2 || arr[3] != 1) { return 5; }"
+            " var hs: Holder<i32>[2] = [Holder<i32> { value: 7 }, Holder<i32> { value: 8 }];"
+            " slice::swap<Holder<i32>>(&mut hs, 0, 1); if (hs[0].value != 8) { return 6; }"
+            " return 42; }")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        # Out of bounds: the checked index inside slice::swap panics (P0006).
+        source = self.fixture("module main; import std::slice; fn main(): i32 {"
+                              " var arr: i32[2] = [1, 2]; slice::swap<i32>(&mut arr, 0, 2);"
+                              " return 0; }")
+        executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+        result = self.invoke("build", source, "-o", executable, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("P0006: index out of bounds", run.stderr)
+        # Aliasing stays rejected: one place twice, two indexes of one array (use slice::swap).
+        for body in ("var a: i32 = 1; memory::swap(&mut a, &mut a);",
+                     "var arr: i32[2] = [1, 2]; memory::swap(&mut arr[0], &mut arr[1]);",
+                     "var arr: i32[2] = [1, 2]; let v: SliceMut<i32> = &mut arr;"
+                     " slice::swap<i32>(&mut arr, 0, 1); v[0] = 3;"):
+            with self.subTest(body=body):
+                self.reject(prelude + "fn main() {" + body + "}", "E0202")
+
     def test_offset_of_paths(self):
         # D669: offset_of<T>(.field.path) walks by-value struct fields only; any other step,
         # unknown field, non-path operand or generic T is E0834. Old compilers: E0901 / E0100.

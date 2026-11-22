@@ -1,0 +1,12 @@
+/// Split-borrow operations on arrays and views (spec section 6: dynamic indices overlap unless
+/// a checked library operation explicitly splits them). Exchanging two whole places is
+/// `memory::swap`.
+module std::slice;
+
+/// Exchanges elements `i` and `j` of `view` (an array passes as `&mut array`); panics (index
+/// out of bounds) unless both are below `view.len()`. `i == j` leaves the view unchanged.
+pub fn swap<T: Copy>(view: SliceMut<T>, i: usize, j: usize) {
+    let t = view[i];
+    view[i] = view[j];
+    view[j] = t;
+}
