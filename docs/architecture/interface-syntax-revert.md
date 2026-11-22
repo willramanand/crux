@@ -394,3 +394,14 @@ E0111, private methods via D569).
   _qualified_member_interface_hash; fixes each failed on old.
 - Not done (time box, slice 3): qualified members on statement targets (`fn u32.Score.score`,
   `fn q::T.I<A>.m` keep E0901, debt :857), ambiguous short `Self.Name` -> E0416 (debt :839).
+### C3b (branch `is1-c3b-fixtures`)
+- Review fixes (is1-c3): conformance_site covers the interface path only (`T` in `impl Tag<T>` -> generic site);
+  E0412 stub inserts after `fn` + blanks, substitutes interface params with the item's spelled args (message
+  names the bare interface); truncated rename scan -> collision (refuse); assoc-def hover head as spelled;
+  no interface completion inside an open `<`. One test, fails on the pre-fix binary (def + hover head).
+- Fixtures migrated to `struct T impl I` / `T impl I;` / `fn T.m` / `type T.Name`: test_lsp 3 tests (4 blocks),
+  test_lsp_incremental 1 (statement on lib::Held), test_fmt_cx 4 cases (associated-types, generic-impl-bound,
+  annotation-ends, statement-ends -> annotated statements), test_formatter 1, tests/formatter/interfaces.* 2 blocks.
+- Kept + marked: "IS1 A5/C4 flips" test_lsp requirement_definition_lists_every_impl (new-form twin exists),
+  test_fmt_cx render-options (impl next-line brace); "IS1 C4 flips" 5 tree-sitter corpus cases (titles) +
+  VS Code scopes/interfaces.cx impl block (impl_declaration scopes). No grammar edit.
