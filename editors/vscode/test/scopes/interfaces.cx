@@ -1,0 +1,39 @@
+// SYNTAX TEST "source.crux" "interface, impl, Self and associated types"
+pub interface Shape {
+//  ^^^^^^^^^ storage.type.interface.crux
+//            ^^^^^ entity.name.type.crux
+    type Unit;
+//  ^^^^ storage.type.type.crux
+//       ^^^^ entity.name.type.crux
+    fn area(self: &Self): Self.Unit;
+//                 ^^^^ storage.type.self.crux
+//                        ^^^^ storage.type.self.crux
+//                            ^ punctuation.accessor.crux
+//                             ^^^^ entity.name.type.crux
+}
+interface Conv<T> {
+    fn conv(self: &Self): T;
+}
+impl Shape for Square {
+// <---- storage.type.impl.crux
+//   ^^^^^ entity.name.type.crux
+//         ^^^ keyword.other.for.crux
+//             ^^^^^^ entity.name.type.crux
+    type Unit = i32;
+//  ^^^^ storage.type.type.crux
+//       ^^^^ entity.name.type.crux
+//              ^^^ storage.type.primitive.crux
+    pub fn area(self: &Square): i32 {
+//  ^^^ storage.modifier.crux
+        return self.side * self.side;
+    }
+}
+impl Conv<u32> for S {
+// <---- storage.type.impl.crux
+//   ^^^^ entity.name.type.crux
+//        ^^^ storage.type.primitive.crux
+//             ^^^ keyword.other.for.crux
+}
+for (var i = 0; i < 3; i += 1) {
+// <--- keyword.control.loop.crux
+}
