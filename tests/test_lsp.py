@@ -6333,6 +6333,26 @@ class LspTests(unittest.TestCase):
         self.assertEqual(fixed.split('\n')[:2],['module main;','import geo::Point;'])
         self.assertEqual(client.stop(),0)
 
+    def test_completion_type_slot_in_uninitialized_let(self):
+        # c-debt-batch11 (batch10 Left): `let p: Po;` with no initializer still completes the
+        # type slot (old: no items at all).
+        project=self.root/'slotlet'
+        subprocess.run([str(TOOL),'new',str(project)],check=True,capture_output=True,timeout=60*SCALE)
+        (project/'src/geo.cx').write_text('module geo;\n\npub struct Point {\n    x: i32;\n}\n\n'
+                                          'pub fn pointer(): i32 {\n    return 1;\n}\n')
+        main=project/'src/main.cx'
+        text='module main;\n\nfn main(): i32 {\n    let p: Po;\n    return 0;\n}\n'
+        main.write_text(text)
+        client=self.client(folders=[self.root])
+        client.open(main,text)
+        client.diagnostics(main)
+        offset=text.index('Po;')+2
+        got=client.result('textDocument/completion',{'textDocument':{'uri':uri(main)},
+                                                      'position':position(text,offset,False)})
+        imports=sorted(i['label'] for i in got['items'] if 'additionalTextEdits' in i)
+        self.assertEqual(imports,['Point'],[i['label'] for i in got['items']])
+        self.assertEqual(client.stop(),0)
+
     def test_completion_auto_imports_capped_at_50(self):
         # c-debt-batch9 (R3c.6 slice 2 row "50-item cap"): 60 modules with a pub `answerNN`
         # -> 50 auto-import items.

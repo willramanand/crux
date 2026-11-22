@@ -344,6 +344,33 @@ std::optional<std::string> type_slot(const std::string& text, size_t start) {
         }
     }
 }
+// The `;` right after the type word at `start` when that word ends a `let` / `var` binding's
+// annotation with no initializer (`let p: Po;`), else npos. Textual: the statement is read
+// back to the previous `;` `{` `}`.
+size_t uninitialized_binding_end(const std::string& text, size_t start) {
+    constexpr auto none = std::string::npos;
+    size_t after = start;
+    while (after < text.size() && identifier_char(text[after])) {
+        ++after;
+    }
+    while (after < text.size() && std::isspace(static_cast<unsigned char>(text[after]))) {
+        ++after;
+    }
+    if (after >= text.size() || text[after] != ';') {
+        return none;
+    }
+    const auto statement = text.find_last_of(";{}", start == 0 ? 0 : start - 1);
+    size_t first = statement == none ? 0 : statement + 1;
+    while (first < start && std::isspace(static_cast<unsigned char>(text[first]))) {
+        ++first;
+    }
+    size_t word_end = first;
+    while (word_end < start && identifier_char(text[word_end])) {
+        ++word_end;
+    }
+    const std::string_view keyword(text.data() + first, word_end - first);
+    return keyword == "let" || keyword == "var" ? after : none;
+}
 // `text` with `type __crux_probe_slot = <qualifier>__crux_probe;` after the imports (or the
 // module declaration) and the probe identifier's offset in it, or nullopt when the cursor is not
 // past that point.
@@ -368,7 +395,15 @@ std::optional<std::pair<std::string, size_t>> slot_probe_text(const std::string&
     }
     auto head = text.substr(0, insert) + "\ntype " + std::string(slot_alias) + " = " + qualifier;
     const size_t focus = head.size();
-    return std::pair{head + std::string(probe_identifier) + ";\n" + text.substr(insert), focus};
+    auto tail = text.substr(insert);
+    // c-debt-batch11: `let p: Po;` (no initializer) is E0901 in the parser, which no
+    // statement recovery skips, so the whole probe text failed to load; the probe gives the
+    // binding a placeholder initializer (only the alias above is read).
+    if (const auto semicolon = uninitialized_binding_end(text, start);
+        semicolon != std::string::npos) {
+        tail.insert(semicolon - insert, " = 0");
+    }
+    return std::pair{head + std::string(probe_identifier) + ";\n" + tail, focus};
 }
 // A hover detail without its `module m` first line.
 std::string short_detail(std::string detail) {
