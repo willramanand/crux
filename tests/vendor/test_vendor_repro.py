@@ -1,10 +1,12 @@
 """ctest vendor-repro (vendored-c.md step 7, D-C41): two cold builds -> byte-identical outputs.
 
-Usage: python -I tests/vendor/test_vendor_repro.py <cruxc> <work_dir> <cache_dir>
+Usage: python -I tests/vendor/test_vendor_repro.py <cruxc> <work_dir> <cache_dir> [lib ...]
 
-Leg 1, vendored archives: zlib-ng built twice from the pinned tarball into fresh out dirs under two
-different parents (`<work>/a`, `<work>/b`); every output file outside src/ + obj/ (archive, installed
-headers, notice) must hash the same. Leg 2, final binaries: each build is staged into its own vendor
+Leg 1, vendored archives: each lib (default zlib-ng; deps first, as sibling dirs) built twice from
+the pinned tarball into fresh out dirs under two different parents (`<work>/a`, `<work>/b`); every
+output file outside src/ + obj/ (archives, installed headers, notice) must hash the same. ctest
+vendor-repro-net passes `aws-lc nghttp2 c-ares curl` (aws-lc = the NASM `--reproducible` asm path)
+and runs leg 1 only. Leg 2 (zlib-ng default only), final binaries: each build is staged into its own vendor
 root, then cruxc links a program whose imported module binds zlib-ng (test-only
 CRUX_INTERNAL_VENDOR_LINKS / CRUX_INTERNAL_VENDOR_ROOT, as ctest vendor-cruxc-link) with a fresh
 cache root per build, release + O0 + `--debug=full`; the exes and their THIRD_PARTY_NOTICES must be
@@ -66,20 +68,25 @@ def cruxc_build(cruxc, tree, label, flags):
 
 def main():
     cruxc, work, cache = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve()
+    libs = sys.argv[4:] or ["zlib-ng"]
     shutil.rmtree(work, ignore_errors=True)
-    code, out = vendor("fetch", "zlib-ng", "--cache", cache)
-    if not expect("fetch zlib-ng", code == 0, out):
-        return 1
     trees = [work / "a", work / "b" / "nested"]  # different absolute parents, same layout below
-    for tree in trees:
-        code, out = vendor("build", "zlib-ng", "--out", tree / "build" / "zlib-ng", "--cache", cache)
-        if not expect(f"cold build {tree.relative_to(work).as_posix()}", code == 0, out):
+    for lib in libs:
+        code, out = vendor("fetch", lib, "--cache", cache)
+        if not expect(f"fetch {lib}", code == 0, out):
             return 1
-    first, second = (digests(tree / "build" / "zlib-ng") for tree in trees)
-    expect("archive + headers + notice present", any(k.endswith(".a") for k in first) and "include" in
-           {k.split("/")[0] for k in first}, str(sorted(first)))
-    diff = sorted(k for k in first.keys() | second.keys() if first.get(k) != second.get(k))
-    expect(f"vendored outputs byte-identical ({len(first)} files)", not diff, "differ: " + ", ".join(diff[:20]))
+        for tree in trees:
+            code, out = vendor("build", lib, "--out", tree / "build" / lib, "--cache", cache)
+            if not expect(f"cold build {lib} {tree.relative_to(work).as_posix()}", code == 0, out):
+                return 1
+        first, second = (digests(tree / "build" / lib) for tree in trees)
+        expect(f"{lib} archive + headers + notice present", any(k.endswith(".a") for k in first) and "include" in
+               {k.split("/")[0] for k in first}, str(sorted(first)))
+        diff = sorted(k for k in first.keys() | second.keys() if first.get(k) != second.get(k))
+        expect(f"{lib} vendored outputs byte-identical ({len(first)} files)", not diff,
+               "differ: " + ", ".join(diff[:20]))
+    if libs != ["zlib-ng"]:
+        return report()
 
     for tree in trees:
         code, out = vendor("stage", "zlib-ng", "--built", tree / "build" / "zlib-ng", "--into", tree / "vendor")
@@ -110,7 +117,10 @@ def main():
             for stale in built[0].parent.glob(f"{label}.*"):
                 stale.unlink()
             run, exe = cruxc_build(cruxc, trees[0], label, flags)
-            expect(f"{label} cold rebuild at the same path", run.returncode == 0, (run.stdout + run.stderr)[-3000:])
+            # Old exe / PDB deleted above: a failed rebuild must report its stderr, not a FileNotFoundError.
+            if not expect(f"{label} cold rebuild at the same path", run.returncode == 0 and exe.is_file(),
+                          (run.stdout + run.stderr)[-3000:]):
+                return report()
             expect(f"{label} exe byte-identical (same path)", exe.read_bytes() == first_bytes, str(exe))
             expect(f"{label} pdb byte-identical (same path)", pdb.is_file() and pdb.read_bytes() == first_pdb, str(pdb))
         else:
@@ -118,6 +128,10 @@ def main():
         notices = [Path(f"{exe}.THIRD_PARTY_NOTICES.txt") for exe in built]
         expect(f"{label} notices present + identical", all(n.is_file() for n in notices)
                and notices[0].read_bytes() == notices[1].read_bytes(), str(notices))
+    return report()
+
+
+def report():
     if failures:
         print(f"test_vendor_repro: {len(failures)} failed")
         return 1
