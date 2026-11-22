@@ -207,14 +207,19 @@
     {
       "name": "conformance_cases.json",
       "original_path": "archive/original/conformance_cases.json",
-      "bytes": 11894,
-      "sha256": "abf8a737b5c9669608b5de0f04aadfedc159fb6cb9db34c6269b7e340b44a193",
-      "authority": "User decision, 2026-11-22: rename example type Box to Holder (Crux has no Box; own T is the heap owner)",
+      "bytes": 11924,
+      "sha256": "394228dd2f6710001a9d96e71f596422d03f5c6f52140df0349cf2b22698581a",
+      "authority": "Live spec (user-approved raw-memory amendment section 3, H2): unsafe operations outside unsafe report E0830; the v0 seed's E0401 code is renumbered, case unchanged otherwise",
+      "prior_authorities": [
+        "User decision, 2026-11-22: rename example type Box to Holder (Crux has no Box; own T is the heap owner)"
+      ],
       "sections": [
         "use_after_move",
         "duplicate_ownership_argument",
         "explicit_ownership_transfer",
-        "branch_dependent_move"
+        "branch_dependent_move",
+        "diagnostic_codes: E0401 -> E0830",
+        "raw_pointer_dereference_requires_unsafe: E0401 -> E0830"
       ],
       "original_name": "conformance_cases.json"
     }

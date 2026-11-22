@@ -13,8 +13,8 @@
     "E0205": "Explicit move required for an owning value",
     "E0301": "Fallible result is unhandled",
     "E0302": "Incompatible error type without explicit mapping",
-    "E0401": "Unsafe operation outside an unsafe block",
     "E0501": "Invalid constant arithmetic or conversion",
+    "E0830": "Raw-memory operation outside an unsafe block, or pointer operator used",
     "E0901": "Feature unsupported by this compiler build",
     "E0902": "Conservative ownership implementation cannot establish a permitted pattern",
     "P0001": "Runtime integer overflow"
@@ -171,7 +171,7 @@
       },
       "expected": {
         "status": "compile_error",
-        "diagnostic_code": "E0401"
+        "diagnostic_code": "E0830"
       }
     },
     {
