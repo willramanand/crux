@@ -55,6 +55,11 @@ class LlvmSink final : public lowering::Sink {
     std::optional<bool> known_bool(lowering::Ref value) const override;
     lowering::Ref load(lowering::IrType type, lowering::Ref from) override;
     void store(lowering::IrType type, lowering::Ref value, lowering::Ref dest) override;
+    lowering::Ref load_access(lowering::IrType type, lowering::Ref from, unsigned align,
+                              bool is_volatile) override;
+    lowering::Ref null_pointer() override;
+    void store_access(lowering::IrType type, lowering::Ref value, lowering::Ref dest,
+                      unsigned align, bool is_volatile) override;
     lowering::Ref gep(lowering::IrType source, lowering::Ref base,
                       const std::vector<std::pair<lowering::IrType, lowering::Ref>>& indices,
                       bool inbounds) override;

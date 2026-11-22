@@ -219,6 +219,19 @@ Ref TextSink::load(IrType type, Ref from) {
 void TextSink::store(IrType type, Ref value, Ref dest) {
     line("store " + type.text() + " " + spelling(value) + ", ptr " + spelling(dest));
 }
+Ref TextSink::null_pointer() {
+    return named("null");
+}
+Ref TextSink::load_access(IrType type, Ref from, unsigned align, bool is_volatile) {
+    return instruction(std::string("load ") + (is_volatile ? "volatile " : "") + type.text() +
+                       ", ptr " + spelling(from) +
+                       (align ? ", align " + std::to_string(align) : std::string()));
+}
+void TextSink::store_access(IrType type, Ref value, Ref dest, unsigned align, bool is_volatile) {
+    line(std::string("store ") + (is_volatile ? "volatile " : "") + type.text() + " " +
+         spelling(value) + ", ptr " + spelling(dest) +
+         (align ? ", align " + std::to_string(align) : std::string()));
+}
 Ref TextSink::gep(IrType source, Ref base, const std::vector<std::pair<IrType, Ref>>& indices,
                   bool inbounds) {
     auto instruction_text = std::string("getelementptr ") + (inbounds ? "inbounds " : "") +

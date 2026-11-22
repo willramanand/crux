@@ -104,6 +104,12 @@ class Sink {
     // Operations: the types are the operands' (checked by the builder).
     virtual Ref load(IrType type, Ref from) = 0;
     virtual void store(IrType type, Ref value, Ref dest) = 0;
+    // H2.2b raw access: an explicit `align` (0 = natural) and the volatile flag.
+    virtual Ref load_access(IrType type, Ref from, unsigned align, bool is_volatile) = 0;
+    // `ptr null` (H2.2a `memory::without_provenance`: a GEP from null, no inttoptr).
+    virtual Ref null_pointer() = 0;
+    virtual void store_access(IrType type, Ref value, Ref dest, unsigned align,
+                              bool is_volatile) = 0;
     // One `getelementptr` of `source` from `base` by the typed indices.
     virtual Ref gep(IrType source, Ref base, const std::vector<std::pair<IrType, Ref>>& indices,
                     bool inbounds) = 0;
@@ -205,6 +211,9 @@ class TextSink final : public Sink {
     std::optional<bool> known_bool(Ref value) const override;
     Ref load(IrType type, Ref from) override;
     void store(IrType type, Ref value, Ref dest) override;
+    Ref load_access(IrType type, Ref from, unsigned align, bool is_volatile) override;
+    Ref null_pointer() override;
+    void store_access(IrType type, Ref value, Ref dest, unsigned align, bool is_volatile) override;
     Ref gep(IrType source, Ref base, const std::vector<std::pair<IrType, Ref>>& indices,
             bool inbounds) override;
     Ref icmp(Pred pred, IrType type, Ref a, Ref b) override;

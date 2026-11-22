@@ -1,0 +1,13 @@
+/// Raw memory (spec section 15 Raw memory). The functions below are compiler-provided; this
+/// module documents them and later holds `Uninit<T>` (H2.3c).
+///
+/// - `unsafe` `with_exposed_provenance<T>(address: usize): T*` - integer to pointer
+///   (`inttoptr`); the address must belong to an exposed allocation or to non-Crux memory.
+/// - `unsafe` `without_provenance<T>(address: usize): T*` - a pointer with no provenance
+///   (sentinels, ZST pointers); reading or writing through it is undefined.
+/// - `unsafe` `copy<T>(source: const T*, dest: T*, count: usize)` - memmove of `count` elements.
+/// - `unsafe` `copy_nonoverlapping<T>(source: const T*, dest: T*, count: usize)` - memcpy.
+/// - `unsafe` `set_bytes<T>(dest: T*, value: u8, count: usize)` - memset of `count` elements.
+/// - `forget<T>(value: T)` - ends `value` without running its destructor (safe; rejects a
+///   Linear `T`, D584).
+module std::memory;

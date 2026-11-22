@@ -748,6 +748,30 @@ Value FunctionBuilder::pointer_offset(const Value& base, IrType element, const V
     const std::vector<std::pair<IrType, Ref>> indices{{types.i64(), index.ref}};
     return {types.ptr(), emit().gep(element, base.ref, indices, inbounds)};
 }
+Value FunctionBuilder::raw_load(IrType type, const Value& pointer, unsigned align,
+                                bool is_volatile) {
+    expect("raw load pointer", types.ptr(), pointer.type);
+    if (type->kind == IrTypeNode::Void) {
+        mismatch("raw load", "a sized type", type);
+    }
+    return {type, emit().load_access(type, pointer.ref, align, is_volatile)};
+}
+void FunctionBuilder::raw_store(const Value& value, const Value& pointer, unsigned align,
+                                bool is_volatile) {
+    expect("raw store pointer", types.ptr(), pointer.type);
+    emit().store_access(value.type, value.ref, pointer.ref, align, is_volatile);
+}
+void FunctionBuilder::raw_memory(const char* intrinsic, const Value& dest, const Value& source,
+                                 const Value& bytes) {
+    expect("raw memory dest", types.ptr(), dest.type);
+    expect("raw memory size", types.i64(), bytes.type);
+    const auto& callee = module.intrinsic({intrinsic,
+                                           types.void_type(),
+                                           {types.ptr(), source.type, types.i64(), types.i1()},
+                                           {{}, {}, {}, {}},
+                                           {}});
+    call(callee, {dest, source, bytes, boolean(false)});
+}
 
 Value FunctionBuilder::integer(IrType type, const std::string& digits) {
     if (!lowering::integer(type)) {
@@ -766,6 +790,9 @@ Value FunctionBuilder::boolean(bool value) {
 }
 Value FunctionBuilder::poison(IrType type) {
     return {type, sink.poison(type)};
+}
+Value FunctionBuilder::null_pointer() {
+    return {types.ptr(), sink.null_pointer()};
 }
 Value FunctionBuilder::size_of(IrType type) {
     return {types.i64(), sink.integer(types.i64(), std::to_string(types.alloc_size(type)))};

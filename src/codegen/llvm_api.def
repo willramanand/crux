@@ -201,5 +201,6 @@ CRUX_LLVM_FN(LLVMGetValueName2)
 CRUX_LLVM_FN(LLVMGetLinkage)
 CRUX_LLVM_FN(LLVMSetComdatSelectionKind)
 CRUX_LLVM_FN(LLVMBuildExactSDiv)
+CRUX_LLVM_FN(LLVMSetVolatile)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT

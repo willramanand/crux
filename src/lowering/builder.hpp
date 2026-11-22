@@ -439,6 +439,13 @@ class FunctionBuilder {
     // `getelementptr [inbounds] T, ptr base, i64 index` on a raw pointer value (H2.2a pointer
     // arithmetic): `inbounds` only for add / sub / offset, plain for the wrapping forms.
     Value pointer_offset(const Value& base, IrType element, const Value& index, bool inbounds);
+    // H2.2b `p.read*()` / `p.write*(v)` through a raw pointer value: `align` 0 = natural.
+    Value raw_load(IrType type, const Value& pointer, unsigned align, bool is_volatile);
+    void raw_store(const Value& value, const Value& pointer, unsigned align, bool is_volatile);
+    // `llvm.memmove` / `llvm.memcpy` (`source` a ptr) or `llvm.memset` (`source` an i8) over
+    // `bytes` (i64) bytes at raw `dest`.
+    void raw_memory(const char* intrinsic, const Value& dest, const Value& source,
+                    const Value& bytes);
 
     // Constants.
     // Not const: the sink interns (or builds) the constant.
@@ -447,6 +454,7 @@ class FunctionBuilder {
     Value floating_constant(IrType type, const std::string& bits);
     Value boolean(bool value);
     Value poison(IrType type);
+    Value null_pointer();
     // The alloc size of `type` as an i64 literal (IrTypes::alloc_size).
     Value size_of(IrType type);
     // `i1` constant of a value: true / false when `value` is a constant `i1` (`true` / `false` /

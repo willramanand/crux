@@ -899,6 +899,28 @@ Ref LlvmSink::load(IrType ir, Ref from) {
 void LlvmSink::store(IrType, Ref stored, Ref dest) {
     api.LLVMBuildStore(builder, value(stored), value(dest));
 }
+Ref LlvmSink::null_pointer() {
+    return make(api.LLVMConstNull(api.LLVMPointerTypeInContext(context, 0)));
+}
+Ref LlvmSink::load_access(IrType ir, Ref from, unsigned align, bool is_volatile) {
+    auto* built = api.LLVMBuildLoad2(builder, type(ir), value(from), temporary_name());
+    if (align != 0) {
+        api.LLVMSetAlignment(built, align);
+    }
+    if (is_volatile) {
+        api.LLVMSetVolatile(built, 1);
+    }
+    return make(built);
+}
+void LlvmSink::store_access(IrType, Ref stored, Ref dest, unsigned align, bool is_volatile) {
+    auto* built = api.LLVMBuildStore(builder, value(stored), value(dest));
+    if (align != 0) {
+        api.LLVMSetAlignment(built, align);
+    }
+    if (is_volatile) {
+        api.LLVMSetVolatile(built, 1);
+    }
+}
 Ref LlvmSink::gep(IrType source, Ref base, const std::vector<std::pair<IrType, Ref>>& indices,
                   bool inbounds) {
     std::vector<LLVMValueRef> operands;

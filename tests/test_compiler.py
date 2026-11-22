@@ -5782,6 +5782,107 @@ fn main():i32{
                     "let r=q.with_addr(q.addr())??q;let m=r.cast_mut();let b=m.cast<u8>();"
                     "return b.expose_provenance();} fn main(){}")
 
+    def test_raw_memory_access(self):
+        # H2.2a slice 2 + H2.2b (raw-memory.md Provenance lowering, Unsafe operations rows 4-6,
+        # catalogue A3 / A19 / A21): `std::memory` makers + copy family + forget, pointer
+        # read / write / unaligned / volatile / drop_in_place. Old compilers: E0100 / E0110.
+        program = ("module main; import std::memory;"
+                   "fn main():i32{var x:u32=7;let p=&raw mut x;var r:i32=0;"
+                   "unsafe{let a=p.expose_provenance();"
+                   # A3: expose -> with_exposed round trip reaches x.
+                   "let q=memory::with_exposed_provenance<u32>(a);"
+                   "q.write(q.read()+1);if(x!=8){return 1;}"
+                   "q.write_volatile(9);q.write_volatile(10);let v=q.read_volatile();"
+                   "q.write_unaligned(v+1);if(q.read_unaligned()!=11){return 2;}"
+                   "var ys:u32[4]=[0,0,0,0];let d=&raw mut ys[0];"
+                   "memory::set_bytes(d,1,4);if(ys[3]!=16843009){return 3;}"
+                   "memory::copy_nonoverlapping(q.cast_const(),d,1);"
+                   # memmove: overlapping shift by one element.
+                   "memory::copy(d.cast_const(),d.add(1),2);"
+                   "if(ys[0]!=11||ys[1]!=11||ys[2]!=16843009){return 4;}"
+                   "let z=memory::without_provenance<u8>(16);if(z.addr()!=16){return 5;}"
+                   "r=40;}memory::forget(r);return r+2;}")
+        for mode in ["debug", "release"]:
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        # drop_in_place runs the owner's destructor once; forget then skips the scope-end drop.
+        for mode in ["debug", "release"]:
+            with self.subTest(owner=mode):
+                self.resources("import std::memory; struct Item{value:i32;}"
+                               "fn main():i32{var x=new Item{value:42};let v=x.value;"
+                               "let p=&raw mut x;unsafe{p.drop_in_place();}"
+                               "memory::forget(move x);return v;}", frees=[1], mode=mode)
+        # IR: inttoptr only from with_exposed_provenance; without_provenance = GEP from null;
+        # unaligned = `align 1`; volatile flags; llvm.memmove / memcpy / memset.
+        shapes = ("module main; import std::memory;"
+                  "fn we(a:usize):u32*{unsafe{return memory::with_exposed_provenance<u32>(a);}}"
+                  "fn wo(a:usize):u32*{unsafe{return memory::without_provenance<u32>(a);}}"
+                  "fn ru(p:const u32*):u32{unsafe{return p.read_unaligned();}}"
+                  "fn wu(p:u32*,v:u32){unsafe{p.write_unaligned(v);}}"
+                  "fn rv(p:const u32*):u32{unsafe{return p.read_volatile();}}"
+                  "fn wv(p:u32*){unsafe{p.write_volatile(370081);p.write_volatile(370082);}}"
+                  "fn cp(s:const u32*,d:u32*,n:usize){unsafe{memory::copy(s,d,n);}}"
+                  "fn cn(s:const u32*,d:u32*,n:usize){unsafe{memory::copy_nonoverlapping(s,d,n);}}"
+                  "fn sb(d:u32*,n:usize){unsafe{memory::set_bytes(d,0,n);}}"
+                  "fn main(){}")
+        source = self.fixture(shapes)
+        executable = source.parent / ("ir.exe" if os.name == "nt" else "ir")
+        result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(executable)]
+        ir = slot_ir(records[0].parent)
+        self.assertRegex(function_body(ir, "crux_fn_main$we"), r"inttoptr i64 %v\d+ to ptr")
+        self.assertEqual(ir.count("inttoptr"), 1, ir)
+        wo = function_body(ir, "crux_fn_main$wo")
+        self.assertRegex(wo, r"getelementptr i8, ptr null, i64 %v\d+")
+        self.assertNotIn("inttoptr", wo)
+        self.assertRegex(function_body(ir, "crux_fn_main$ru"), r"load i32, ptr %v\d+, align 1")
+        self.assertRegex(function_body(ir, "crux_fn_main$wu"),
+                         r"store i32 %v\d+, ptr %v\d+, align 1")
+        self.assertRegex(function_body(ir, "crux_fn_main$rv"), r"load volatile i32, ptr %v\d+")
+        self.assertEqual(function_body(ir, "crux_fn_main$wv").count("store volatile i32"), 2)
+        self.assertIn("@llvm.memmove.p0.p0.i64", function_body(ir, "crux_fn_main$cp"))
+        self.assertIn("@llvm.memcpy.p0.p0.i64", function_body(ir, "crux_fn_main$cn"))
+        self.assertIn("@llvm.memset.p0.i64", function_body(ir, "crux_fn_main$sb"))
+        # A19: both volatile stores survive O2 (a plain write pair merges to the last store).
+        objdump = shutil.which("llvm-objdump") or next(
+            (str(p) for p in [Path("C:/Program Files/LLVM/bin/llvm-objdump.exe")] if p.exists()),
+            None)
+        if objdump:
+            volatile = ("module main; fn vv(p:u32*){unsafe{p.write_volatile(370081);"
+                        "p.write_volatile(370082);}}fn pp(p:u32*){unsafe{p.write(370091);"
+                        "p.write(370092);}}fn main():i32{var x:u32=0;vv(&raw mut x);"
+                        "pp(&raw mut x);return (x-370092) as i32;}")
+            source = self.fixture(volatile)
+            executable = source.parent / ("vol.exe" if os.name == "nt" else "vol")
+            result = self.invoke("build", source, "-o", executable, "--release")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            listing = subprocess.run([objdump, "-d", str(executable)], capture_output=True,
+                                     text=True).stdout
+            self.assertIn("$0x5a5a1,", listing)
+            self.assertIn("$0x5a5a2,", listing)
+            self.assertNotIn("$0x5a5ab,", listing)
+        for body, code in [
+            ("fn f(p:u32*):u32{return p.read();}", "E0830"),
+            ("fn f(p:u32*){p.write(1);}", "E0830"),
+            ("fn f(p:u32*){p.write_volatile(1);}", "E0830"),
+            ("fn f(p:u32*){p.drop_in_place();}", "E0830"),
+            ("fn f(a:usize):u32*{return memory::with_exposed_provenance<u32>(a);}", "E0830"),
+            ("fn f(a:usize):u32*{return memory::without_provenance<u32>(a);}", "E0830"),
+            ("fn f(s:const u32*,d:u32*){memory::copy(s,d,1);}", "E0830"),
+            ("fn f(d:u32*){memory::set_bytes(d,0,1);}", "E0830"),
+            ("fn f(p:const u32*){unsafe{p.write(1);}}", "E0102"),
+            ("fn f(p:void*){unsafe{let x=p.read();}}", "E0102"),
+            ("fn f(a:usize){unsafe{let p=memory::with_exposed_provenance(a);}}", "E0102"),
+            # A21 / D584: safe forget of a Linear value.
+            ("fn f<T: Linear>(v:T){memory::forget(v);}", "E0102"),
+        ]:
+            with self.subTest(body=body):
+                self.reject("module main; import std::memory; " + body + " fn main(){}", code)
+        # A21: unsafe read / drop_in_place of a Linear T stay allowed (caller contract).
+        self.accept("module main; fn f<T: Linear>(p:T*){unsafe{p.drop_in_place();}} fn main(){}")
+
     def test_never_result(self):
         # H2.1d (spec 7 "`never` result"): a call to a `never` fn ends the path (no E0108 after
         # it, no maybe-moved join, no cleanup after it); a `never` body that can reach its end or

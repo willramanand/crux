@@ -672,11 +672,56 @@ Value Backend::expression_value(const Expr& e) {
 // `expose_provenance`; casts are no-ops on the opaque `ptr`.
 Value Backend::pointer_method(const Expr& e, Value* present) {
     const auto& op = e.text;
+    if (op == "drop_in_place") {
+        // A raw pointer erases its pointee like a reference: the same referent Addr.
+        drop_at(*e.args[0]->type.element, referent(*e.args[0], *e.args[0]->type.element));
+        return {};
+    }
     auto base = expression(*e.args[0]);
     if (op == "cast" || op == "cast_mut" || op == "cast_const") {
         return base;
     }
     const auto i64 = types.i64();
+    // `std::memory` (H2.2a slice 2): `inttoptr` only here; without_provenance is a byte GEP
+    // from null (no provenance, no inttoptr).
+    if (op == "with_exposed_provenance") {
+        return fn.cast(CastOp::IntToPtr, base, types.ptr());
+    }
+    if (op == "without_provenance") {
+        return fn.pointer_offset(fn.null_pointer(), types.i8(), base, false);
+    }
+    if (op == "forget") {
+        consume(*e.args[0]); // the operand's owned temporary is never dropped
+        return {};
+    }
+    if (op == "copy" || op == "copy_nonoverlapping" || op == "set_bytes") {
+        const bool fill = op == "set_bytes";
+        auto second = expression(*e.args[1]);
+        auto count = expression(*e.args[2]);
+        const auto element = ir(fill ? *e.args[0]->type.element : *e.args[1]->type.element);
+        auto bytes = fn.binary(BinOp::Mul, count, fn.size_of(element));
+        if (fill) {
+            fn.raw_memory("llvm.memset.p0.i64", base, second, bytes);
+        } else {
+            // memory::copy(src, dst, count): the intrinsic takes (dest, source).
+            fn.raw_memory(op == "copy" ? "llvm.memmove.p0.p0.i64" : "llvm.memcpy.p0.p0.i64", second,
+                          base, bytes);
+        }
+        return {};
+    }
+    if (op.starts_with("read") || op.starts_with("write")) {
+        const auto pointee = ir(*e.args[0]->type.element);
+        const unsigned align = op.ends_with("_unaligned") ? 1 : 0;
+        const bool is_volatile = op.ends_with("_volatile");
+        if (op.starts_with("read")) {
+            return fn.raw_load(pointee, base, align, is_volatile);
+        }
+        fn.raw_store(expression(*e.args[1]), base, align, is_volatile);
+        return {};
+    }
+    if (op == "drop_in_place") {
+        return {}; // lowered before `base` (needs the pointer as a referent Addr)
+    }
     const auto address_of = [&](const Value& pointer) {
         return fn.cast(CastOp::PtrToAddr, pointer, i64);
     };

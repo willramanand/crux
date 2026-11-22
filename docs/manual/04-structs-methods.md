@@ -351,5 +351,44 @@ fn main(): i32 {
 }
 ```
 
-Not yet: `memory::with_exposed_provenance` / `without_provenance`, reads and writes by method, and
-the manual's own unsafe chapter (ROADMAP H2).
+Reads and writes by method are unsafe: `p.read()` / `p.write(v)` (the old value is not
+dropped), `read_unaligned` / `write_unaligned` (any address), `read_volatile` / `write_volatile`
+(one access each, never merged or removed) and `p.drop_in_place()` (runs the pointee's
+destructor). `import std::memory;` adds `memory::copy(src, dst, count)` (memmove),
+`memory::copy_nonoverlapping` (memcpy), `memory::set_bytes(dst, byte, count)`,
+`memory::with_exposed_provenance<T>(address)` (integer to pointer, for exposed allocations and
+device memory), `memory::without_provenance<T>(address)` (a sentinel pointer that never reads
+or writes) and the safe `memory::forget(move v)` (ends a value without its destructor).
+Reads and writes take scalar and pointer pointees for now.
+
+```crux run expect-exit=42
+module structs::raw_access;
+
+import std::memory;
+
+fn main(): i32 {
+    var x: u32 = 40;
+    let p = &raw mut x;
+    var ys: u32[2] = [0, 0];
+    unsafe {
+        let q = memory::with_exposed_provenance<u32>(p.expose_provenance());
+        q.write(q.read() + 1);
+        q.write_volatile(q.read_volatile() + 1);
+        memory::copy_nonoverlapping(q.cast_const(), &raw mut ys[0], 1);
+    }
+    return ys[0] as i32;
+}
+```
+
+```crux expect-error=E0830
+module structs::raw_write_safe;
+
+fn put(p: u32*) {
+    p.write(1);
+}
+
+fn main() {
+}
+```
+
+Not yet: aggregate reads and writes, and the manual's own unsafe chapter (ROADMAP H2).

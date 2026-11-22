@@ -2127,7 +2127,7 @@ class Checker {
         if (e->type_args && !template_path(*e) && e->kind != Expr::MethodCall &&
             (e->kind != Expr::Call || e->type_args_on_type ||
              ((e->text.find('.') == std::string::npos || !local_root(e->text)) &&
-              !find_function(e->text, e->span)))) {
+              !memory_intrinsic_name(e->text) && !find_function(e->text, e->span)))) {
             s.fail("E0901", "explicit type arguments are parsed but not checked yet", e->span);
         }
         if (e->kind != Expr::Name && e->kind != Expr::Call && e->kind != Expr::Initializer) {
@@ -3145,7 +3145,7 @@ class Checker {
     }
     // H2.2a built-in methods on `T*` / `const T*` (raw-memory.md Provenance lowering, Unsafe
     // operations row 3; D588 for the `T*?` results).
-    enum class PointerOperand : uint8_t { None, Count, Offset, Origin, Address };
+    enum class PointerOperand : uint8_t { None, Count, Offset, Origin, Address, Value };
     struct PointerMethodInfo {
         bool unsafe;
         bool arithmetic; // needs a sized pointee (GEP element / size_of divisor)
@@ -3167,6 +3167,14 @@ class Checker {
             {"cast", {false, false, O::None}},
             {"cast_mut", {false, false, O::None}},
             {"cast_const", {false, false, O::None}},
+            // H2.2b access (spec 15 Raw memory rule 3): all unsafe, all need a sized pointee.
+            {"read", {true, true, O::None}},
+            {"read_unaligned", {true, true, O::None}},
+            {"read_volatile", {true, true, O::None}},
+            {"write", {true, true, O::Value}},
+            {"write_unaligned", {true, true, O::Value}},
+            {"write_volatile", {true, true, O::Value}},
+            {"drop_in_place", {true, true, O::None}},
         };
         const auto found = table.find(name);
         return found == table.end() ? std::nullopt : std::optional{found->second};
@@ -3183,6 +3191,12 @@ class Checker {
         }
         if (name == "diff") {
             return Type{"isize"};
+        }
+        if (name.starts_with("read")) {
+            return *receiver.element;
+        }
+        if (name.starts_with("write") || name == "drop_in_place") {
+            return Type{"void"};
         }
         if (name == "addr" || name == "expose_provenance") {
             return Type{"usize"};
@@ -3209,15 +3223,38 @@ class Checker {
         if (!receiver_type.pointer()) {
             s.fail("E0102", "'" + e->text + "' is a pointer method", e->span);
         }
+        const bool access = e->text.starts_with("read") || e->text.starts_with("write") ||
+                            e->text == "drop_in_place";
         if (info.unsafe && unsafe_depth == 0) {
             s.fail("E0830",
                    "'p." + e->text + "' requires an `unsafe { }` block (" +
-                       (e->text == "diff"
+                       (access ? std::string("p must point to a live, initialized value")
+                        : e->text == "diff"
                             ? std::string("both pointers must be in one allocation")
                             : "the result must stay inside one allocation; wrapping_" + e->text +
                                   " is the safe form") +
                        ")",
                    e->span);
+        }
+        if (access && !e->text.starts_with("read") && receiver_type.form != Type::Pointer) {
+            s.fail("E0102",
+                   "'" + e->text +
+                       "' writes through the pointer; it needs a `T*`, not `const T*` "
+                       "(cast_mut() if the memory is mutable)",
+                   e->span);
+        }
+        // H2.2b slice: scalar / pointer pointees only; aggregates (Plain structs, arrays) and
+        // owners via read / write land with the aggregate access slice.
+        if (access && e->text != "drop_in_place") {
+            const Type& target = *receiver_type.element;
+            if (!(target.bits() || target.pointer() || target.name == "bool" ||
+                  target.character() || target == Type{"void"})) {
+                s.fail("E0901",
+                       "'" + e->text +
+                           "' on an aggregate or owning pointee is not implemented; access a "
+                           "scalar or pointer field",
+                       e->span);
+            }
         }
         if (e->type_args && e->text != "cast") {
             s.fail("E0102", "'" + e->text + "' is not generic; drop the type arguments", e->span);
@@ -3245,6 +3282,9 @@ class Checker {
         case PointerOperand::Origin:
             expression(e->args[1], Type::compose(Type::ConstPointer, pointee));
             break;
+        case PointerOperand::Value:
+            expression(e->args[1], pointee);
+            break;
         case PointerOperand::None:
             break;
         }
@@ -3263,6 +3303,115 @@ class Checker {
         e->type = *result;
         e->type_args.reset();
         e->is_place = false;
+    }
+    // H2.2a slice 2 + H2.2b: the compiler-provided `std::memory` functions (raw-memory.md
+    // Unsafe operations rows 5 / 6, Provenance lowering). Rewritten to Expr::PointerMethod
+    // (text = the function name, args as written); false for any other call.
+    std::optional<std::string> memory_intrinsic_name(const std::string& text) {
+        if (text.find('.') == std::string::npos || local_root(text)) {
+            return std::nullopt;
+        }
+        const auto selected = module_member(program, unit, text);
+        if (!selected || selected->first->name != "std.memory") {
+            return std::nullopt;
+        }
+        static const std::set<std::string, std::less<>> names{
+            "with_exposed_provenance", "without_provenance", "copy",
+            "copy_nonoverlapping",     "set_bytes",          "forget"};
+        if (!names.contains(selected->second)) {
+            return std::nullopt;
+        }
+        return selected->second;
+    }
+    bool memory_intrinsic(E& e) {
+        const auto found = memory_intrinsic_name(e->text);
+        if (!found) {
+            return false;
+        }
+        const std::string name = *found;
+        const bool maker = name == "with_exposed_provenance" || name == "without_provenance";
+        const std::string spelled = "memory::" + name;
+        if (name != "forget" && unsafe_depth == 0) {
+            s.fail("E0830",
+                   "'" + spelled + "' requires an `unsafe { }` block (" +
+                       (maker ? "the address must belong to an exposed allocation or "
+                                "non-Crux memory"
+                              : "both ranges must be live and aligned for count elements") +
+                       ")",
+                   e->span);
+        }
+        const size_t want = maker || name == "forget" ? 1 : 3;
+        if (e->args.size() != want) {
+            s.fail("E0102",
+                   spelled + (want == 1 ? " takes one argument" : " takes three arguments"),
+                   e->span);
+        }
+        std::optional<Type> element;
+        if (e->type_args) {
+            if (e->type_args->size() != 1 || (*e->type_args)[0].value) {
+                s.fail("E0102", spelled + " takes one type argument", e->span);
+            }
+            element = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
+        } else if (maker) {
+            s.fail("E0102", spelled + " needs the pointee type: " + spelled + "<T>(address)",
+                   e->span);
+        }
+        Type result{"void"};
+        if (maker) {
+            expression(e->args[0], Type{"usize"});
+            result = Type::compose(Type::Pointer, *element);
+        } else if (name == "forget") {
+            if (element) {
+                expression(e->args[0], *element);
+            } else {
+                expression(e->args[0]);
+            }
+            // D584: a Linear value ends only through its consuming API, never a safe leak.
+            if (program.type_parameters) {
+                for (const auto& parameter : *program.type_parameters) {
+                    if (parameter.linear_bound && parameter.type == e->args[0]->type) {
+                        s.fail("E0102",
+                               "memory::forget cannot end a Linear value; use its consuming "
+                               "API (D584)",
+                               e->span);
+                    }
+                }
+            }
+        } else {
+            // copy(src: const T*, dst: T*, count) / set_bytes(dst: T*, value: u8, count).
+            const bool fill = name == "set_bytes";
+            if (element) {
+                expression(e->args[0],
+                           Type::compose(fill ? Type::Pointer : Type::ConstPointer, *element));
+            } else {
+                expression(e->args[0]);
+                if (!e->args[0]->type.pointer()) {
+                    s.fail("E0102", spelled + " takes a pointer first", e->args[0]->span);
+                }
+                element = *e->args[0]->type.element;
+            }
+            if (fill && e->args[0]->type.form != Type::Pointer) {
+                s.fail("E0102", "memory::set_bytes writes; it needs a `T*`, not `const T*`",
+                       e->args[0]->span);
+            }
+            if (*element == Type{"void"}) {
+                s.fail("E0102",
+                       spelled + " needs a sized pointee; cast `void*` with cast<u8>() first",
+                       e->span);
+            }
+            if (fill) {
+                expression(e->args[1], Type{"u8"});
+            } else {
+                expression(e->args[1], Type::compose(Type::Pointer, *element));
+            }
+            expression(e->args[2], Type{"usize"});
+        }
+        e->kind = Expr::PointerMethod;
+        e->text = name;
+        e->type = result;
+        e->type_args.reset();
+        e->is_place = false;
+        return true;
     }
     // Set while generic_call infers from an argument's hint: a nested generic call's own
     // parameters then hint nothing (see hint()).
@@ -4103,6 +4252,9 @@ class Checker {
                 e->text.clear();
                 e->type = canonical_type(Type::string_view_name);
                 e->cast_type = e->type;
+                break;
+            }
+            if (e->kind == Expr::Call && memory_intrinsic(e)) {
                 break;
             }
             if (e->kind == Expr::Call && local_root(e->text) &&
