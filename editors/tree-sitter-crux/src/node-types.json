@@ -1271,6 +1271,10 @@
         "required": true,
         "types": [
           {
+            "type": "array_type",
+            "named": true
+          },
+          {
             "type": "associated_type_path",
             "named": true
           },
@@ -3448,6 +3452,10 @@
         "multiple": false,
         "required": true,
         "types": [
+          {
+            "type": "generic_expression",
+            "named": true
+          },
           {
             "type": "identifier",
             "named": true

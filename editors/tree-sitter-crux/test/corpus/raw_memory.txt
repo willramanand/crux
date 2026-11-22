@@ -448,3 +448,30 @@ fn f(p: i32*) {
         (identifier)
         (reference_expression
           (identifier))))))
+
+================================================================================
+Const pointee arrays (spec raw_pointee, c-debt-batch3)
+================================================================================
+
+fn f(p: const u32[4]*, q: const u8**) { }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (pointer_type
+          (const_pointee
+            (array_type
+              (type_identifier)
+              (integer_literal)))))
+      (parameter
+        (identifier)
+        (pointer_type
+          (pointer_type
+            (const_pointee
+              (type_identifier))))))
+    (block)))

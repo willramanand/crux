@@ -1,0 +1,16 @@
+// SYNTAX TEST "source.crux" "wrapping arithmetic operators (R1d.4)"
+fn mix(a: u8, b: u8): u8 {
+    var c = a +% b -% 1 *% a;
+//            ^^ keyword.operator.arithmetic.wrapping.crux
+//                 ^^ keyword.operator.arithmetic.wrapping.crux
+//                      ^^ keyword.operator.arithmetic.wrapping.crux
+    c +%= 1;
+//    ^^^ keyword.operator.assignment.compound.crux
+    c -%= b;
+//    ^^^ keyword.operator.assignment.compound.crux
+    c *%= 2;
+//    ^^^ keyword.operator.assignment.compound.crux
+    c %= 3;
+//    ^^ keyword.operator.assignment.compound.crux
+    return c;
+}

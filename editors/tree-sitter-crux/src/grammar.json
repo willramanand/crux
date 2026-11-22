@@ -2345,21 +2345,34 @@
       }
     },
     "const_pointee": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "STRING",
-          "value": "const"
-        },
-        {
-          "type": "FIELD",
-          "name": "type",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_atom_type"
+      "type": "PREC",
+      "value": 2,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "STRING",
+            "value": "const"
+          },
+          {
+            "type": "FIELD",
+            "name": "type",
+            "content": {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "_atom_type"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "array_type"
+                }
+              ]
+            }
           }
-        }
-      ]
+        ]
+      }
     },
     "array_type": {
       "type": "PREC",
@@ -3380,6 +3393,15 @@
           "name": "scoped_identifier"
         },
         {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_generic_scoped_identifier"
+          },
+          "named": true,
+          "value": "scoped_identifier"
+        },
+        {
           "type": "SYMBOL",
           "name": "integer_literal"
         },
@@ -3549,6 +3571,31 @@
                 "value": "identifier"
               }
             ]
+          }
+        }
+      ]
+    },
+    "_generic_scoped_identifier": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "FIELD",
+          "name": "path",
+          "content": {
+            "type": "SYMBOL",
+            "name": "generic_expression"
+          }
+        },
+        {
+          "type": "STRING",
+          "value": "::"
+        },
+        {
+          "type": "FIELD",
+          "name": "name",
+          "content": {
+            "type": "SYMBOL",
+            "name": "identifier"
           }
         }
       ]
