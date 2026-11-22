@@ -559,59 +559,140 @@ class Parser {
     // statement branch and recovery both use it, so `u32 impl Hash;`, `Vec<i32> impl I;` and
     // `m::T impl I;` resync at their target (not at `impl`, the legacy block keyword), and a
     // `later` word such as `c fn` keeps its E0901. Linear token scan, no recursion.
+    //
+    // IS1 phase-end security review: recover() asks at every skipped token, so a fresh scan per
+    // token was quadratic (`a<a<a<..`, `a::a::..`, `; a<[ ; a<[ ..`: 4 KB took 0.44 s). Each
+    // path end and each `<` group's close is now computed once per parse (memo below), so all
+    // calls together stay linear in the token count.
     bool conformance_statement_start() const {
-        size_t i = pos;
-        auto word = [&](size_t k) {
-            return k < ts.size() && ts[k].kind == Token::Word && !reserved_word(ts[k].text);
-        };
-        if (!word(i)) {
+        if (!statement_word(pos)) {
             return false;
         }
-        ++i;
-        while (i + 1 < ts.size() && ts[i].text == "::" && word(i + 1)) {
-            i += 2;
-        }
+        size_t i = path_end(pos);
         if (i < ts.size() && ts[i].text == "<") {
-            long long angle_depth = 0;
-            // Balanced `(..)` / `[..]` inside the args (`Vec<(A, B)>`, `Holder<[u8; 4]>`);
-            // `;` only inside brackets.
-            std::vector<char> nested;
-            for (; i < ts.size(); ++i) {
-                const auto& x = ts[i].text;
-                if (ts[i].kind == Token::End || x == "{" || x == "}" || x == "=" ||
-                    (x == ";" && (nested.empty() || nested.back() != ']'))) {
-                    return false;
-                }
-                if (x == "(" || x == "[") {
-                    nested.push_back(x == "(" ? ')' : ']');
-                    continue;
-                }
-                if (x == ")" || x == "]") {
-                    if (nested.empty() || nested.back() != x.front()) {
-                        return false;
-                    }
-                    nested.pop_back();
-                    continue;
-                }
-                if (!nested.empty()) {
-                    continue;
-                }
-                if (x == "<") {
-                    ++angle_depth;
-                } else if (!x.empty() && x.front() == '>' &&
-                           x.find_first_not_of('>') == std::string::npos) {
-                    angle_depth -= static_cast<long long>(x.size());
-                    if (angle_depth < 0) {
-                        return false;
-                    }
-                    if (angle_depth == 0) {
-                        ++i;
-                        break;
-                    }
-                }
+            const auto [close, rem] = angle_group(i);
+            if (close < 0 || rem != 0) {
+                return false; // aborted, or a `>>` run closed past the group (old: depth < 0)
             }
+            i = static_cast<size_t>(close) + 1;
         }
         return i < ts.size() && ts[i].text == "impl";
+    }
+    bool statement_word(size_t k) const {
+        return k < ts.size() && ts[k].kind == Token::Word && !reserved_word(ts[k].text);
+    }
+    // Tokens the statement-head scans visited (CRUX_INTERNAL_TYPE_SCAN hook, `statement-scan`).
+    mutable uint64_t statement_scanned = 0;
+    // Index after the path `Word {:: Word}` starting at word k; memoized per chain.
+    mutable std::vector<size_t> path_ends;
+    size_t path_end(size_t k) const {
+        if (path_ends.empty()) {
+            path_ends.assign(ts.size(), 0);
+        }
+        std::vector<size_t> chain;
+        size_t j = k;
+        while (path_ends[j] == 0 && j + 2 < ts.size() && ts[j + 1].text == "::" &&
+               statement_word(j + 2)) {
+            chain.push_back(j);
+            ++statement_scanned;
+            j += 2;
+        }
+        const size_t end = path_ends[j] != 0 ? path_ends[j] : j + 1;
+        path_ends[j] = end;
+        for (const size_t c : chain) {
+            path_ends[c] = end;
+        }
+        return end;
+    }
+    // The `<` group opened at token q: (index of the `>`-run token that closes it, levels that
+    // run closes beyond this group), or close -1 when a terminator / unbalanced bracket / End
+    // comes first. Balanced `(..)` / `[..]` inside the args (`Vec<(A, B)>`, `Holder<[u8; 4]>`);
+    // `;` only directly inside `[..]`; `<` / `>` inside brackets are not angles. Every nested
+    // group (angle or bracket) is a frame on an explicit stack (any depth, no recursion) and its
+    // outcome depends only on the tokens after its opener, so it is memoized (close index or
+    // -1) and a later scan jumps over it: each token is scanned directly by at most one angle
+    // group and one bracket group. Angle frames sit below bracket frames (a `<` inside
+    // brackets opens no frame of this scan; asked on its own it starts a fresh one).
+    struct AngleClose {
+        long long close = -2; // -2 = not computed yet
+        long long rem = 0;
+    };
+    mutable std::vector<AngleClose> angle_closes; // per opener token: `<`, `(` or `[`
+    AngleClose angle_group(size_t q0) const {
+        if (angle_closes.empty()) {
+            angle_closes.assign(ts.size(), AngleClose{});
+        }
+        if (angle_closes[q0].close != -2) {
+            return angle_closes[q0];
+        }
+        struct Frame {
+            size_t q;
+            long long depth; // angle frames
+            char closer;     // bracket frames: ')' / ']'; 0 = angle frame
+        };
+        std::vector<Frame> frames{{q0, 1, 0}};
+        const auto abort_all = [&] {
+            for (const auto& f : frames) {
+                angle_closes[f.q] = {-1, 0};
+            }
+            frames.clear();
+        };
+        // The top frame lost `levels` at token c: close every frame that reaches depth <= 0.
+        const auto drop = [&](size_t c, long long levels) {
+            while (!frames.empty()) {
+                frames.back().depth -= levels;
+                if (frames.back().depth > 0) {
+                    return;
+                }
+                levels = -frames.back().depth;
+                angle_closes[frames.back().q] = {static_cast<long long>(c), levels};
+                frames.pop_back();
+            }
+        };
+        size_t i = q0 + 1;
+        while (!frames.empty()) {
+            ++statement_scanned;
+            if (i >= ts.size()) {
+                abort_all();
+                break;
+            }
+            const auto& x = ts[i].text;
+            const char closer = frames.back().closer;
+            if (ts[i].kind == Token::End || x == "{" || x == "}" || x == "=" ||
+                (x == ";" && closer != ']')) {
+                abort_all();
+                break;
+            }
+            if (x == "(" || x == "[" || (closer == 0 && x == "<")) {
+                if (const auto known = angle_closes[i]; known.close == -1) {
+                    abort_all();
+                    break;
+                } else if (known.close >= 0) {
+                    i = static_cast<size_t>(known.close);
+                    if (x == "<") {
+                        drop(i, known.rem);
+                    }
+                } else if (x == "<") {
+                    frames.push_back({i, 1, 0});
+                } else {
+                    frames.push_back({i, 0, x == "(" ? ')' : ']'});
+                }
+            } else if (x == ")" || x == "]") {
+                if (closer != x.front()) {
+                    abort_all();
+                    break;
+                }
+                angle_closes[frames.back().q] = {static_cast<long long>(i), 0};
+                frames.pop_back();
+            } else if (closer != 0) {
+                // inside brackets: `<` / `>` are not angles
+            } else if (!x.empty() && x.front() == '>' &&
+                       x.find_first_not_of('>') == std::string::npos) {
+                drop(i, static_cast<long long>(x.size()));
+            }
+            ++i;
+        }
+        return angle_closes[q0];
     }
     void recover(size_t origin, bool declaration) {
         builtins.clear(); // H3.1a: a failed declaration's stack is not "unattached" (E0801)
@@ -1939,6 +2020,9 @@ class Parser {
     uint64_t type_scan_tokens() const {
         return scanned;
     }
+    uint64_t statement_scan_tokens() const {
+        return statement_scanned;
+    }
     Module module() {
         Module m;
         need("module");
@@ -2615,6 +2699,7 @@ Module parse(Source& source, const std::vector<Token>& tokens, SyntaxLayout* lay
     static const bool report = environment_value("CRUX_INTERNAL_TYPE_SCAN").value_or("") == "1";
     if (report) {
         std::cerr << "type-scan " << parser.type_scan_tokens() << '\n';
+        std::cerr << "statement-scan " << parser.statement_scan_tokens() << '\n';
     }
     return result;
 }

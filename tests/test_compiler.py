@@ -6870,6 +6870,35 @@ fn main():i32{
                 self.assertGreater(small, 0)
                 self.assertLessEqual(large / small, 4.4)
 
+    def test_interface_is1_statement_head_scan_linear(self):
+        # IS1 phase-end security review: recover() asks conformance_statement_start at every
+        # skipped token, and each ask rescanned its `<` group / `a::b` path -> quadratic on
+        # `a<a<..` (4 KB took 0.44 s, 1 MB hours). Groups + paths are memoized now; the
+        # `statement-scan` line counts the tokens those scans visit (old: ratio ~16).
+        env = dict(os.environ, CRUX_INTERNAL_TYPE_SCAN="1")
+        forms = {
+            "angles": lambda n: "a<" * n,
+            "paths": lambda n: "a::" * n + "a",
+            "brackets": lambda n: "; a<[" * n,
+            "mixed": lambda n: "a<(b, [c; a<d>>], " * n,
+        }
+        for form, make in forms.items():
+            def visited(n):
+                source = self.fixture("module scan;\nfn main() {}\n@@ " + make(n) + "\n", f"stmt_scan_{form}_{n}")
+                result = self.invoke("check", source, "--format", "json", env=env)
+                self.assertNotEqual(result.returncode, 0)
+                lines = [l for l in result.stderr.splitlines() if l.startswith("statement-scan ")]
+                self.assertEqual(len(lines), 1, result.stderr[-2000:])
+                return int(lines[0].split()[1])
+            with self.subTest(form=form):
+                small, large = visited(2000), visited(8000)
+                self.assertGreater(small, 0)
+                self.assertLessEqual(large / small, 4.4)
+        # Memoized heads still resync recovery at a later statement (a second error reports).
+        data = self.reject("module scan;\ninterface I { fn m(self: &Self): i32; }\nstruct S<T> { v: T; }\n"
+                           "@@ a<[b; 2]> x\nS<u8[4]> impl I;\n@@\nfn main() {}\n", "E0003")
+        self.assertEqual([d["primary_span"]["start_line"] for d in data["diagnostics"]][:2], [4, 6], data)
+
     def test_raw_pointer_types(self):
         # H2.1a (raw-memory.md Types): `T*` / `const T*` / `T*?` parse, resolve, copy, compare as
         # addresses (icmp on ptr, unsigned order) and lower to `ptr` with no attributes (D582).

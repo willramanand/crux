@@ -1,0 +1,9 @@
+module seed;
+interface I { fn m(self: &Self): i32; }
+interface G<A> { type Out; fn g(self: &Self, a: A): i32; }
+struct S impl I { v: i32; }
+struct H<T> impl G<i32> { v: T; }
+struct L impl I, G<u8[4]>, G<H<H<u8>>> { v: i32; }
+enum E<T> impl I, G<T> { A, B }
+fn S.m(self: &S): i32 { return 1; }
+fn main() {}
