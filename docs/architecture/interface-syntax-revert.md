@@ -188,6 +188,12 @@ E0111, private methods via D569).
 - D716 (A3 default): one placement rule for statements AND legacy impls (D700): a foreign struct with a local
   interface argument now qualifies too (legacy allowed only primitives). Generic instance targets
   (`Holder<u8> impl I;`) stay E0901 (debt); conditional conformance = D705.
+- D717 (A4 default): syntax case `legacy_conformance_list_rejected` renamed `conformance_list_module_method`
+  (case file + capabilities list in main.cpp); `multiple_compatible_interfaces` -> run_success exit 14 (one
+  `fn Player.score` through both bounds), reverses D593.
+- D718 (A4 default): manual E0416 example = two interfaces requiring `area` with different signatures on one
+  list (an inherent method is the implementation now, so the old "name taken" example accepts); E0418 example =
+  `struct Square impl Shape, Shape`; E0415 = third-module statement. Heading "Interface and conformance errors".
 
 ## Implementation notes
 
@@ -297,3 +303,16 @@ E0111, private methods via D569).
   E0412, E0417, D569 import, `fn q::Sq.extra` E0413, generic-instance E0901), `test_interface_is1_a2_review_fixes`;
   A1 parse / recovery expectations moved from the removed gate to the real codes; lsp-incremental "statements
   removed" -> E0414. New accepts fail on the A2 binary by construction (the gate refused every statement).
+
+### A4 (branch `is1-a4-fixtures`)
+- syntax_adjustment_cases.json: header decisions + E041x meanings + 11 cases in list form (D717), manifest re-pinned.
+- Manual ch13 E0412-E0418 blocks, ch14 unsafe requirement block in the new form (D718), index rows reworded,
+  diagnostic_index.inc regenerated; ch04 has no impl code block (plan :332-345 drifted) -> one word reworded.
+- test_compiler.py: 26 tests migrated; `extra` / `clash` / `twice` accept (twice via an enum list: two
+  statements for one type still split methods, debt row 849); composite statement target = E0003 (D710).
+  Kept legacy-block cases are marked "A5 flips to E0701" (impl_rules accept, list twice-with-impl, a2 nit,
+  statement + impl, generics_parse_then_refused, syntax_recovery_interface_impl).
+- D715 messages: statement E0412 / E0415 read `u32 impl Shape is missing ..` (was `impl Shape for u32`);
+  test asserts the wording (fails on the A3 binary).
+- Not done (time box): debt rows 847 (generic instance statement), 850 (cross-module E0418), 851 (compound
+  generic assoc); examples / std / tools .cx had no legacy blocks; lane C test files listed in debt.
