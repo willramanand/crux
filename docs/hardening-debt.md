@@ -963,10 +963,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] docs | ge-1a review nit: swap doc + D-C123 say 'any T' but borrow-holding T refused (E0902 / D665) -> say so | stdlib/std/memory.cx:15, docs/architecture/game-ergonomics.md D-C123 | lane C batch 13
 - [ ] tests | ge-1a review nit: slice::swap OOB P0006 case debug only -> also --release | tests/test_compiler.py:8078 | lane C batch 13
 - [ ] std | ge-1a builder: SliceMut<T> inference friction at swap call sites; ASan run on swap tests; linear-T swap run test (compile-only now) | stdlib/std/slice.cx, tests | lane C batch 13
-- [ ] layout | H3.1a: directive args literal only (D692); const-expr args (`@layout::align(PAGE)`) + checker fold | src/parser.cpp builtin_annotation | H3.1b first commit
 - [x] layout | H3.1a: directive args literal only (D692); const-expr args (`@layout::align(PAGE)`) + checker fold | src/parser.cpp builtin_annotation | H3.1b first commit (dup: moved to the H3.1b2 row below, D696)
-- [ ] layout | H3.1a: directives not in interface_text / interface hash yet (D693); fold + L30 cache test + cache prefix bump | src/checker.cpp interface_text | H3.1b
-- [ ] layout | H3.1a: directive args literal only (D692); const-expr args (`@layout::align(PAGE)`) + checker fold | src/parser.cpp builtin_annotation | H3.1b2 (moved D696)
 - [x] layout | H3.1a: directives not in interface_text / interface hash yet (D693); fold + L30 cache test + cache prefix bump | src/checker.cpp interface_text | H3.1b (done h3-1b-engine: struct + field directives, crux-cgu-unit-2, L30 test)
 - [ ] fmt | H3.1a: formatter / tree-sitter / LSP not checked on field-level `@layout::` stacks (struct-body Prefix marks only) -> round-trip test | src/parser.cpp field_builtins | lane C H3.5
 - [ ] layout | H3.1a: no fail-on-old run shown for E0801-E0803 rejections (fast mode; old binary gives E0901) | tests/test_compiler.py test_builtin_layout_annotations_registry | HX
@@ -990,3 +987,6 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] interior | GE.1b: by-value field move out of a generic `self` (`move self.value`) is E9000 "partial move has no drop flag" in lowering; InteriorMut / Cell into_inner use read + forget instead | src/lowering (drop flags) | HX
 - [ ] interior | GE.1b: shared constant borrows lower to immutable globals; a `const` holding an InteriorMut would be written through `&` (no const can build one today: private fields, no const fn) -> refuse or emit mutable when const fn lands | src/lowering constants | H4.3
 - [ ] interior | GE.1b: IR scan covers by-value params only (refs already bare); no exploit test showing O2 miscompile on old code (feature, FAST MODE) | tests/test_compiler.py test_cell | HX
+- [ ] docs | sr-a review nit: §5 D-C218 bullet + next bullet both say saturating = library op -> drop duplicate | docs/Crux_Language_Spec.md:174-175 | SR-b first commit
+- [ ] docs | sr-a review nit: L-simplicity row says 'SR-a: steps 1, 2, 3, 4, 5, 8' -> '1, 3, 4, 5, 8' (step 2 = user calls) | ROADMAP.md:894 | SR-b first commit
+- [ ] docs | sr-a review nit: D-C221 note says spec `if let` grammar amended with L8 / L1 but spec grammar line has no forward note -> add one | docs/architecture/core-ergonomics.md:232-233, spec grammar | SR-b first commit
