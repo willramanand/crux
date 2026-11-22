@@ -252,8 +252,30 @@ D-C101 (c-c5g-ed): const params count as checked only on structs / enums (D484):
      without a layout line (the instance hover with written args keeps size / align). Enum
      destructors nest under their enum as `drop` like struct ones; enum methods stay top-level
      `Opt.m` (unchanged). User review.
+D-C102 (c-unsafe-ed): no `--unsafe-checks` editor setting / LSP init option: `crux lsp` only
+     checks (never lowers or builds), and the Run lens runs `crux run`, whose checks come from the
+     build mode until the manifest `unsafe_checks` setting lands (raw-memory.md H2.5 Left, debt
+     HX). Add it to the Run task once the manifest has it. User review.
+D-C103 (c-unsafe-ed): the `unsafe { }` hover's SAFETY hint looks only at the `//` comment lines
+     directly above a block that starts its line (no blank line between, any line holding
+     `SAFETY:`); a trailing same-line or doc comment does not count. The `unsafe { }` completion
+     (snippet clients only, kind Snippet) inserts `// SAFETY: ..` above the block. User review.
 
 ## Notes (filled per step)
+### c-unsafe-ed (H2.4b / H2.5 editors: ch. 14 links, unsafe hovers, SAFETY snippet; c-c5g-ed nits)
+- Nits: inferred-literal hover built from `instance_args` (`index_initializer`, display_type per
+  arg); nested `Pair<Holder<u8>, i32>` test passes on old too (the first-`<` splice was right,
+  the change is structural). plain_rule perf number was already in `### c-c5g-ed`.
+- Links: lane B's ch. 14 regen already pointed E0830-E0836 / P0008 at ch. 14 (hover table
+  `features_builtins.cpp` too); E0902 row gains `[14]` (Views from raw parts, raw-view escape).
+  `test_explain` pins the four anchors (E0902 fails on old).
+- Hovers (`builtin_site`): `unsafe fn` / `unsafe { }` split (was one keyword line) + SAFETY hint
+  (D-C103); `<alias>.from_utf8_unchecked` = contract + E0830 / E0902 + ch. 14 link (a user method
+  of that name resolves first). Completion: `unsafe { }` snippet (D-C103). `--unsafe-checks`
+  setting: none (D-C102).
+- No grammar change (unsafe already a keyword in tree-sitter / Zed / VS Code) -> no Zed re-pin.
+  Impl blocks / interface syntax untouched (IS1 in flight).
+
 ### c-c5g-ed (c5 slice 7 editors: plain_rule perf + nits, const params, literal inference, enum dtors)
 - plain_rule (src/checker.cpp): reason / `shown` / field label are lazies run only when `why` is
   set. Debug `cruxc check`, generated 2000-struct Plain-heavy file (zeroed / bitcast / bytes_of /

@@ -441,6 +441,9 @@ Design doc: `docs/architecture/r2-text.md` (steps 1-7, lane split, D534-D543).
       `### c-raw-mem-ed4`)
 - [x] Lane C c5 slice 7 editors: plain_rule perf + nits; const param hover / uses, inferred literal
       instance hover, enum dtor symbols (D484-D486, D-C101) (done `c-c5g-ed`, editor-r3d.md `### c-c5g-ed`)
+- [x] Lane C H2.4b / H2.5 editors: ch. 14 links (E0902 row), `unsafe fn` / `unsafe { }` /
+      `from_utf8_unchecked` hovers + SAFETY hint, `unsafe { }` SAFETY snippet; c-c5g-ed nits (D-C102,
+      D-C103) (done `c-unsafe-ed`, editor-r3d.md `### c-unsafe-ed`)
 - [ ] F0 text syntax (`docs/architecture/string-format.md` F0): `$"..."` / raw `"""` / `$"""` lexing (`$$` deferred, D626) +
       AST, const `+` + const interpolation folding (D601, D607), runtime holes = error until R5 (D600),
       formatter + grammars + LSP inside holes. Check: string-format.md verification (lexer tables, fold IR)
