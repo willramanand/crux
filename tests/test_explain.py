@@ -28,6 +28,14 @@ class ExplainTests(unittest.TestCase):
         self.assertEqual(explain("e0202").stdout, explain("E0202").stdout)
         self.assertIn("P0006: runtime: index out of bounds", explain("P0006").stdout)
 
+    def test_unsafe_codes_point_at_chapter_14(self):
+        # c-unsafe-ed (H2.5 ch. 14): every unsafe code + the raw-view escape (E0902) cite ch. 14.
+        for code, anchor in [("E0830", "unsafe-blocks-and-functions"),
+                             ("E0836", "raw-pointers"), ("P0008", "unsafe-checks"),
+                             ("E0902", "views-from-raw-parts")]:
+            out = explain(code).stdout
+            self.assertIn("14-unsafe-raw-memory.md#" + anchor, out, code)
+
     def test_code_without_a_chapter_points_at_the_index(self):
         result = explain("E0001")
         self.assertEqual(result.returncode, 0)
