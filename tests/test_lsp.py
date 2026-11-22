@@ -5618,6 +5618,32 @@ class LspTests(unittest.TestCase):
         self.assertNotIn(('label','0'),got)
         self.assertEqual(client.stop(),0)
 
+    def test_is1_missing_requirement_quick_fix_adds_stub(self):
+        # IS1 C3: E0412 "missing method" on a list item offers `fn T.m` from the requirement's
+        # signature (Self -> T, `Self.Name` kept), placed after the declaration; applying it
+        # clears the error.
+        text=('module main;\n\n'
+              'interface Draw { type Item; fn draw(self: &Self, other: &Self); fn get(self: &Self): Self.Item; }\n'
+              'struct Pad impl Draw {\n    n: i32;\n}\n'
+              'type Pad.Item = i32;\n'
+              'fn Pad.get(self: &Self): i32 { return self.n; }\n'
+              'fn main(): i32 { return 0; }\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual([d.get('code') for d in errors(client.diagnostics(main))],['E0412'])
+        got=self.actions(client,main,text)
+        self.assertIn('Add `fn Pad.draw` stub',got)
+        fixed=self.applied(text,got['Add `fn Pad.draw` stub'][0])
+        self.assertIn('struct Pad impl Draw {\n    n: i32;\n}\n\nfn Pad.draw(self: &Pad, other: &Pad) {\n}\n',fixed)
+        self.assertEqual(self.recheck(client,main,fixed,2),[])
+        # `Self.Item` stays (it resolves inside `fn T.m`).
+        missing=fixed.replace('fn Pad.get(self: &Self): i32 { return self.n; }\n','')
+        self.assertEqual([d.get('code') for d in self.recheck(client,main,missing,3)],['E0412'])
+        got=self.actions(client,main,missing)
+        self.assertIn('fn Pad.get(self: &Pad): Self.Item {\n}',self.applied(missing,got['Add `fn Pad.get` stub'][0]))
+        self.assertEqual(client.stop(),0)
+
     def test_static_assert_hover_cut_failing_and_focused_probe(self):
         # c-static-assert-ed4 (ed3 review nits): the snippet cut never splits a UTF-8 scalar; a
         # failing / non-constant assertion hovers its E0835 only (no "holds"); a focused probe

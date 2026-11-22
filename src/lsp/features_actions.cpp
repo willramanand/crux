@@ -597,6 +597,84 @@ Json Server::code_actions(Document& document, const Json& params) {
             }
             action("Remove the unreachable match arm", source.path, text, {{Span{start, end}, ""}},
                    true);
+        } else if (diagnostic.code == "E0412" && root && analysis->program &&
+                   message.find(" is missing method '") != std::string::npos) {
+            // IS1 C3: `S impl I is missing method 'm'; define `fn S.m`` -> a stub of the
+            // requirement's signature (Self -> S; `Self.Name` kept: it resolves in `fn S.m`),
+            // after the declaration holding the list (or the statement).
+            const auto impl = message.find(" impl ");
+            const auto missing = message.find(" is missing method '");
+            const auto define = message.find("define `fn ");
+            const auto name = quoted_after(message.substr(missing + 1), "is missing method ");
+            if (impl == std::string::npos || impl > missing || define == std::string::npos ||
+                !name) {
+                continue;
+            }
+            const auto path = message.substr(impl + 6, missing - impl - 6);
+            const auto owner_end = message.rfind('.' + *name + '`');
+            if (owner_end == std::string::npos || owner_end < define + 11) {
+                continue;
+            }
+            const auto owner = message.substr(define + 11, owner_end - define - 11);
+            const Unit* home = root;
+            auto interface_name = path.substr(0, path.find('<'));
+            if (const auto dot = interface_name.rfind('.'); dot != std::string::npos) {
+                home = exact_unit(*analysis->program, *root, interface_name.substr(0, dot));
+                interface_name.erase(0, dot + 1);
+            }
+            const Function* requirement = nullptr;
+            for (const auto& interface : home ? home->module.interfaces : root->module.interfaces) {
+                if (home && interface.name == interface_name) {
+                    for (const auto& r : interface.requirements) {
+                        if (r.name == *name) {
+                            requirement = &r;
+                        }
+                    }
+                }
+            }
+            if (!requirement) {
+                continue;
+            }
+            const auto& their = home->source->text;
+            const auto begin = their.rfind("fn", requirement->span.start + 2);
+            const auto end = begin == std::string::npos ? begin : their.find(';', begin);
+            if (end == std::string::npos) {
+                continue;
+            }
+            auto signature = their.substr(begin, end - begin);
+            const auto named = signature.find(*name);
+            if (named == std::string::npos) {
+                continue;
+            }
+            signature.insert(named, owner + ".");
+            for (auto self = signature.find("Self"); self != std::string::npos;
+                 self = signature.find("Self", self + 1)) {
+                const bool word_start = self == 0 || !identifier_char(signature[self - 1]);
+                const bool word_end =
+                    self + 4 >= signature.size() || !identifier_char(signature[self + 4]);
+                if (word_start && word_end &&
+                    (self + 4 >= signature.size() || signature[self + 4] != '.')) {
+                    signature.replace(self, 4, owner);
+                }
+            }
+            // After the struct / enum whose list holds the item, else after the statement.
+            size_t at = std::string::npos;
+            for (const auto& s : root->module.structures) {
+                if (s.span.start <= span.start && span.end <= s.span.end) {
+                    at = s.span.end;
+                }
+            }
+            for (const auto& e : root->module.enumerations) {
+                if (e.span.start <= span.start && span.end <= e.span.end) {
+                    at = e.span.end;
+                }
+            }
+            if (at == std::string::npos) {
+                const auto semicolon = text.find(';', span.end);
+                at = semicolon == std::string::npos ? text.size() : semicolon + 1;
+            }
+            action("Add `fn " + owner + "." + *name + "` stub", source.path, text,
+                   {{Span{at, at}, "\n\n" + signature + " {\n}"}}, true);
         } else if (diagnostic.code == "E0006") {
             action("Close the block comment", source.path, text,
                    {{Span{text.size(), text.size()}, "*/"}}, true);
