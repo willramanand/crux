@@ -3237,11 +3237,21 @@ class LspTests(unittest.TestCase):
         # the same line) must not hide the symbol import -> still refused.
         version=3
         # Batch 19 review BUG: a `/*` inside a line comment (`// src/*.cx`) opens no block comment.
+        # c-debt-batch5 (batch4 "rename hang"): the version steps before the assert, so one failed
+        # subtest no longer resends its version (didChange ignored as not newer) and stalls every
+        # later wait for TIMEOUT; recheck refuses a stale version at once.
         for above in ('// helpers\n','/* uses shared */ ','// src/*.cx\n'):
             with self.subTest(above=above):
                 text=bare.replace('import shared::answer;',above+'import shared::answer;')
-                self.assertEqual(self.recheck(client,helper,text,version),[]); version+=1
+                version+=1
+                self.assertEqual(self.recheck(client,helper,text,version),[])
                 self.refused(self.rename(client,helper,text,'twice','answer'),"'answer' already names")
+        # The batch4 probe: a const above the import (E0003) answers the rename promptly; the
+        # misplaced import binds nothing, so the rename applies.
+        text=bare.replace('import shared::answer;','const k: i32 = 1;\nimport shared::answer;')
+        version+=1
+        self.assertEqual([d['code'] for d in self.recheck(client,helper,text,version)],['E0003'])
+        self.assertNotIn('error',self.rename(client,helper,text,'twice','answer'))
         # c-debt-batch2 (C batch 18 row): a block comment between path segments still reads as
         # the symbol import. Old: `import shared /*x*/ ::answer;` counted as qualified -> applied.
         # c-debt-batch3: a line comment holding `*/` (old: read as a block-comment end -> applied).
@@ -3249,10 +3259,12 @@ class LspTests(unittest.TestCase):
                         'import shared // see a */\n::answer;','import shared:: // c\nanswer;'):
             with self.subTest(spelled=spelled):
                 text=bare.replace('import shared::answer;',spelled)
-                self.assertEqual(self.recheck(client,helper,text,version),[]); version+=1
+                version+=1
+                self.assertEqual(self.recheck(client,helper,text,version),[])
                 self.refused(self.rename(client,helper,text,'twice','answer'),"'answer' already names")
         # Batch 18 review: a comment ending in the word `import` right before a qualified path
         # (`// see import\nshared::answer()`) is no symbol import -> the rename still applies.
+        version+=1
         self.assertEqual(self.recheck(client,helper,files[helper],version),[])
         commented=files[main].replace(' + shared::answer()',' +\n        // see import\n        shared::answer()')
         client.open(main,commented)
@@ -4170,6 +4182,11 @@ class LspTests(unittest.TestCase):
         self.assertEqual(client.stop(),0)
 
     def recheck(self,client,path,text,version):
+        # The server ignores a didChange that is not newer, so a reused version would wait out
+        # TIMEOUT (c-debt-batch5: a failed subtest skipping `version+=1` cascaded > 120 s).
+        sent=client.__dict__.setdefault('rechecked',{})
+        assert version>sent.get(uri_key(uri(path)),0),f'recheck version {version} is not newer'
+        sent[uri_key(uri(path))]=version
         client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':version},
                                                 'contentChanges':[{'text':text}]})
         return errors(client.diagnostics(path,version))
