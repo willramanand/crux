@@ -160,7 +160,7 @@ void capabilities(const TargetDescription& selected) {
            "\"matching_methods_do_not_imply_conformance\",\"missing_interface_method\","
            "\"incompatible_receiver_capability\",\"incompatible_shared_method_name\","
            "\"public_interface_method_visibility\",\"duplicate_conformance\","
-           "\"legacy_conformance_list_rejected\",\"interface_call_preserves_explicit_transfer\"],"
+           "\"conformance_list_module_method\",\"interface_call_preserves_explicit_transfer\"],"
            "\"unsupported\":[\"cyclic_imports\",\"interfaces\",\"partial_"
            "moves\","
            "\"nested_reference_storage\",\"loop_carried_reborrow_cycles\",\"optional_match\","

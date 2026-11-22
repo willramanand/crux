@@ -4,8 +4,8 @@
   "base_language_version": "0.2-draft",
   "status": "designed_not_executed",
   "decisions": {
-    "interface_declaration": "impl Interface for Type",
-    "interface_methods": "fn method inside impl",
+    "interface_declaration": "struct Type impl Interface",
+    "interface_methods": "module-scope fn Type.method",
     "explicit_move": "retained",
     "implicit_move": "not_adopted",
     "inline": "optional_optimizer_hint_not_header_linkage"
@@ -20,13 +20,13 @@
   "diagnostic_codes": {
     "E0201": "Use of moved value",
     "E0205": "Explicit move required for an existing noncopyable value",
-    "E0412": "Declared interface requirement has no implementation",
-    "E0413": "Incompatible implementing method signature or effects",
+    "E0412": "Declared conformance requirement has no implementation",
+    "E0413": "Incompatible conformance method signature or effects",
     "E0414": "Required nominal conformance not declared",
-    "E0415": "Conformance implementation outside defining module",
-    "E0416": "Method name already defined for the type",
+    "E0415": "Conformance declared in a module owning none of its parts",
+    "E0416": "Same-named requirements incompatible or ambiguous",
     "E0417": "Insufficient method visibility for public conformance",
-    "E0418": "Duplicate implementation of an interface for a type",
+    "E0418": "Duplicate conformance of a type to an interface",
     "P0001": "Runtime integer overflow"
   },
   "cases": [
@@ -34,7 +34,7 @@
       "id": "declared_interface_static_dispatch",
       "minimum_stage": "M4",
       "files": {
-        "main.crn": "module tests.declared_interface;\ninterface Scored { fn score(self: &Self): u32; }\nstruct Player { points: u32; }\nimpl Scored for Player {\n    fn score(self: &Player): u32 { return self.points; }\n}\nfn read_score<T: Scored>(value: &T): u32 { return value.score(); }\nfn main(): i32 {\n    let player: Player = { points: 7 };\n    return read_score(&player) as i32;\n}\n"
+        "main.crn": "module tests.declared_interface;\ninterface Scored { fn score(self: &Self): u32; }\nstruct Player impl Scored { points: u32; }\nfn Player.score(self: &Player): u32 { return self.points; }\nfn read_score<T: Scored>(value: &T): u32 { return value.score(); }\nfn main(): i32 {\n    let player: Player = { points: 7 };\n    return read_score(&player) as i32;\n}\n"
       },
       "expected": {
         "status": "run_success",
@@ -46,7 +46,7 @@
       "minimum_stage": "M4",
       "pending_step": "R4d d1",
       "files": {
-        "main.crn": "module tests.dynamic_interface;\ninterface Scored { fn score(self: &Self): u32; }\nstruct Player { points: u32; }\nimpl Scored for Player {\n    fn score(self: &Player): u32 { return self.points; }\n}\nfn read_score(value: &Scored): u32 { return value.score(); }\nfn main(): i32 {\n    let player: Player = { points: 7 };\n    return read_score(&player) as i32;\n}\n"
+        "main.crn": "module tests.dynamic_interface;\ninterface Scored { fn score(self: &Self): u32; }\nstruct Player impl Scored { points: u32; }\nfn Player.score(self: &Player): u32 { return self.points; }\nfn read_score(value: &Scored): u32 { return value.score(); }\nfn main(): i32 {\n    let player: Player = { points: 7 };\n    return read_score(&player) as i32;\n}\n"
       },
       "expected": {
         "status": "run_success",
@@ -58,7 +58,7 @@
       "id": "mutable_interface_receiver",
       "minimum_stage": "M4",
       "files": {
-        "main.crn": "module tests.mutable_interface;\ninterface Resettable { fn reset(self: &mut Self); }\nstruct Counter { value: u32; }\nimpl Resettable for Counter {\n    fn reset(self: &mut Counter) { self.value = 0; }\n}\nfn reset_any<T: Resettable>(value: &mut T) { value.reset(); }\nfn main(): i32 {\n    var counter: Counter = { value: 9 };\n    reset_any(&mut counter);\n    return counter.value as i32;\n}\n"
+        "main.crn": "module tests.mutable_interface;\ninterface Resettable { fn reset(self: &mut Self); }\nstruct Counter impl Resettable { value: u32; }\nfn Counter.reset(self: &mut Counter) { self.value = 0; }\nfn reset_any<T: Resettable>(value: &mut T) { value.reset(); }\nfn main(): i32 {\n    var counter: Counter = { value: 9 };\n    reset_any(&mut counter);\n    return counter.value as i32;\n}\n"
       },
       "expected": {
         "status": "run_success",
@@ -69,11 +69,11 @@
       "id": "multiple_compatible_interfaces",
       "minimum_stage": "M4",
       "files": {
-        "main.crn": "module tests.multiple_interfaces;\ninterface Scored { fn score(self: &Self): u32; }\ninterface Rated { fn score(self: &Self): u32; }\nstruct Player { points: u32; }\nimpl Scored for Player {\n    fn score(self: &Player): u32 { return self.points; }\n}\nimpl Rated for Player {\n    fn score(self: &Player): u32 { return self.points; }\n}\nfn main() { }\n"
+        "main.crn": "module tests.multiple_interfaces;\ninterface Scored { fn score(self: &Self): u32; }\ninterface Rated { fn score(self: &Self): u32; }\nstruct Player impl Scored, Rated { points: u32; }\nfn Player.score(self: &Player): u32 { return self.points; }\nfn scored<T: Scored>(value: &T): u32 { return value.score(); }\nfn rated<T: Rated>(value: &T): u32 { return value.score(); }\nfn main(): i32 {\n    let player: Player = { points: 7 };\n    return (scored(&player) + rated(&player)) as i32;\n}\n"
       },
       "expected": {
-        "status": "compile_error",
-        "diagnostic_code": "E0416"
+        "status": "run_success",
+        "exit_code": 14
       }
     },
     {
@@ -91,7 +91,7 @@
       "id": "missing_interface_method",
       "minimum_stage": "M4",
       "files": {
-        "main.crn": "module tests.missing_method;\ninterface Scored { fn score(self: &Self): u32; }\nstruct Player { points: u32; }\nimpl Scored for Player {\n}\nfn main() { }\n"
+        "main.crn": "module tests.missing_method;\ninterface Scored { fn score(self: &Self): u32; }\nstruct Player impl Scored { points: u32; }\nfn main() { }\n"
       },
       "expected": {
         "status": "compile_error",
@@ -102,7 +102,7 @@
       "id": "incompatible_receiver_capability",
       "minimum_stage": "M4",
       "files": {
-        "main.crn": "module tests.receiver_mismatch;\ninterface Scored { fn score(self: &Self): u32; }\nstruct Player { points: u32; }\nimpl Scored for Player {\n    fn score(self: &mut Player): u32 { return self.points; }\n}\nfn main() { }\n"
+        "main.crn": "module tests.receiver_mismatch;\ninterface Scored { fn score(self: &Self): u32; }\nstruct Player impl Scored { points: u32; }\nfn Player.score(self: &mut Player): u32 { return self.points; }\nfn main() { }\n"
       },
       "expected": {
         "status": "compile_error",
@@ -113,7 +113,7 @@
       "id": "incompatible_shared_method_name",
       "minimum_stage": "M4",
       "files": {
-        "main.crn": "module tests.conflicting_requirements;\ninterface Scored { fn value(self: &Self): u32; }\ninterface Enabled { fn value(self: &Self): bool; }\nstruct Player { points: u32; }\nimpl Scored for Player {\n    fn value(self: &Player): u32 { return self.points; }\n}\nimpl Enabled for Player {\n    fn value(self: &Player): bool { return true; }\n}\nfn main() { }\n"
+        "main.crn": "module tests.conflicting_requirements;\ninterface Scored { fn value(self: &Self): u32; }\ninterface Enabled { fn value(self: &Self): bool; }\nstruct Player impl Scored, Enabled { points: u32; }\nfn Player.value(self: &Player): u32 { return self.points; }\nfn main() { }\n"
       },
       "expected": {
         "status": "compile_error",
@@ -124,7 +124,7 @@
       "id": "public_interface_method_visibility",
       "minimum_stage": "M4",
       "files": {
-        "main.crn": "module tests.public_visibility;\npublic interface Scored { fn score(self: &Self): u32; }\npublic struct Player { points: u32; }\nimpl Scored for Player {\n    fn score(self: &Player): u32 { return self.points; }\n}\nfn main() { }\n"
+        "main.crn": "module tests.public_visibility;\npublic interface Scored { fn score(self: &Self): u32; }\npublic struct Player impl Scored { points: u32; }\nfn Player.score(self: &Player): u32 { return self.points; }\nfn main() { }\n"
       },
       "expected": {
         "status": "compile_error",
@@ -135,7 +135,7 @@
       "id": "duplicate_conformance",
       "minimum_stage": "M4",
       "files": {
-        "main.crn": "module tests.duplicate_conformance;\ninterface Scored { fn score(self: &Self): u32; }\nstruct Player { points: u32; }\nimpl Scored for Player {\n    fn score(self: &Player): u32 { return self.points; }\n}\nimpl Scored for Player {\n    fn score(self: &Player): u32 { return self.points; }\n}\nfn main() { }\n"
+        "main.crn": "module tests.duplicate_conformance;\ninterface Scored { fn score(self: &Self): u32; }\nstruct Player impl Scored, Scored { points: u32; }\nfn Player.score(self: &Player): u32 { return self.points; }\nfn main() { }\n"
       },
       "expected": {
         "status": "compile_error",
@@ -143,10 +143,10 @@
       }
     },
     {
-      "id": "legacy_conformance_list_rejected",
+      "id": "conformance_list_module_method",
       "minimum_stage": "M4",
       "files": {
-        "main.crn": "module tests.legacy_conformance;\ninterface Scored { fn score(self: &Self): u32; }\nstruct Player impl Scored { points: u32; }\nfn Player.score(self: &Player): u32 { return self.points; }\nfn main(): i32 {\n    let player = Player { points: 7 };\n    return player.score() as i32;\n}\n"
+        "main.crn": "module tests.conformance_list;\ninterface Scored { fn score(self: &Self): u32; }\nstruct Player impl Scored { points: u32; }\nfn Player.score(self: &Player): u32 { return self.points; }\nfn main(): i32 {\n    let player = Player { points: 7 };\n    return player.score() as i32;\n}\n"
       },
       "expected": {
         "status": "run_success",
@@ -223,7 +223,7 @@
       "id": "interface_call_preserves_explicit_transfer",
       "minimum_stage": "M4",
       "files": {
-        "main.crn": "module tests.interface_owned_argument;\nstruct Item { value: u32; }\ninterface Sink { fn accept(self: &mut Self, item: own Item); }\nstruct Counter { value: u32; }\nimpl Sink for Counter {\n    fn accept(self: &mut Counter, item: own Item) { self.value += item.value; }\n}\nfn main() {\n    var counter: Counter = { value: 0 };\n    let item = new Item { value: 1 };\n    counter.accept(item);\n}\n"
+        "main.crn": "module tests.interface_owned_argument;\nstruct Item { value: u32; }\ninterface Sink { fn accept(self: &mut Self, item: own Item); }\nstruct Counter impl Sink { value: u32; }\nfn Counter.accept(self: &mut Counter, item: own Item) { self.value += item.value; }\nfn main() {\n    var counter: Counter = { value: 0 };\n    let item = new Item { value: 1 };\n    counter.accept(item);\n}\n"
       },
       "expected": {
         "status": "compile_error",

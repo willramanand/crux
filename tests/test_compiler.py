@@ -9986,7 +9986,8 @@ fn main(): i32 {
                         for mode in ("debug","release"):
                             self.native(text,expected.get("exit_code"),expected.get("diagnostic_code"),mode)
                     results.append({"id":case["id"],"status":"passed"})
-        # R4c c2 (D593): the M4 interface cases run in `impl` form; `pending_step` ones wait (R4d d1 `&I`).
+        # IS1 A4: the M4 interface cases run in the conformance form (`struct T impl I` + `fn T.m`);
+        # multiple_compatible_interfaces now runs (reverses D593); `pending_step` ones wait (R4d d1 `&I`).
         self.assertEqual(supported,{case["id"] for case in SYNTAX["cases"] if case["minimum_stage"] in ("M1","M2","M4") and "pending_step" not in case})
         (REPORT_WORK/"syntax-seed-results.json").write_text(json.dumps({"schema_version":"0.1","cases":results},indent=2))
 
