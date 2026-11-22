@@ -3,6 +3,7 @@
 #include "codegen/llvm_api.hpp"
 #include "crash.hpp"
 
+#include <algorithm>
 #include <iterator>
 #include <mutex>
 #include <string>
@@ -54,7 +55,14 @@ bool initialize_target(const LlvmApi& api, std::string_view triple) {
 // it; ELF = `.text.<name>`, so --gc-sections can. Functions that already have a comdat (drop
 // helpers, sanitizer ctors) or a section keep theirs; private functions have no COFF symbol to
 // key a COMDAT and stay in `.text` (internal ones are COMDAT leaders like clang's statics).
-void function_sections(const LlvmApi& api, LLVMModuleRef module, bool coff) {
+// Mach-O: nothing to do; `.subsections_via_symbols` (LLVM's default there) already lets ld64
+// -dead_strip drop each function, and a `.text.<name>` section is a fatal "segment,section"
+// specifier error.
+void function_sections(const LlvmApi& api, LLVMModuleRef module, ObjectFormat format) {
+    if (format == ObjectFormat::mach_o) {
+        return;
+    }
+    const bool coff = format == ObjectFormat::coff;
     for (LLVMValueRef fn = api.LLVMGetFirstFunction(module); fn; fn = api.LLVMGetNextFunction(fn)) {
         if (api.LLVMIsDeclaration(fn) || api.LLVMGetComdat(fn)) {
             continue;
@@ -143,6 +151,33 @@ void ctors_to_init_array(const LlvmApi& api, LLVMModuleRef module) {
 }
 } // namespace
 
+ObjectFormat object_format(std::string_view triple) {
+    // arch-vendor-os[-env]: match whole components, so a vendor or env named e.g. "windowsfoo"
+    // never counts.
+    bool coff = false;
+    bool mach_o = false;
+    size_t start = 0;
+    for (int index = 0; start <= triple.size(); ++index) {
+        const size_t end = std::min(triple.find('-', start), triple.size());
+        const std::string_view part = triple.substr(start, end - start);
+        if (index == 1 && part == "apple") {
+            mach_o = true;
+        }
+        if (index >= 2) {
+            if (part.starts_with("darwin") || part.starts_with("macos") ||
+                part.starts_with("ios") || part.starts_with("tvos") ||
+                part.starts_with("watchos")) {
+                mach_o = true;
+            } else if (part == "windows" || part == "win32" || part == "cygwin") {
+                coff = true;
+            } else if (part == "elf") {
+                return ObjectFormat::elf; // llvm::Triple: an `-elf` env overrides the OS default
+            }
+        }
+        start = end + 1;
+    }
+    return mach_o ? ObjectFormat::mach_o : coff ? ObjectFormat::coff : ObjectFormat::elf;
+}
 bool initialize_llvm_target(std::string_view triple) {
     return initialize_target(llvm_api(), triple);
 }
@@ -224,7 +259,7 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
         options.triple.find("linux") != std::string::npos) {
         ctors_to_init_array(api, module);
     }
-    function_sections(api, module, options.triple.find("windows") != std::string::npos);
+    function_sections(api, module, object_format(options.triple));
     if (options.verify_after_passes) {
         char* verify_message = nullptr;
         const bool broken = api.LLVMVerifyModule(module, LLVMReturnStatusAction, &verify_message);

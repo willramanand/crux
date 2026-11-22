@@ -93,6 +93,50 @@ void emit_link_run(const crux::LlvmApi& api, bool optimize) {
     const int status = crux::process({program.string()});
     require(status == 42, level + " program exit " + std::to_string(status) + ", want 42");
 }
+// 6c D-C40: the per-function section scheme follows the triple's object format. Emits a module
+// with one defined function for each x86_64 format (cross emission needs only the X86 target):
+// a Mach-O triple must not take the ELF `.text.<fn>` branch (fatal "segment,section" error).
+void emit_each_object_format(const crux::LlvmApi& api) {
+    require(crux::object_format("x86_64-pc-windows-msvc") == crux::ObjectFormat::coff, "msvc");
+    require(crux::object_format("x86_64-w64-windows-gnu") == crux::ObjectFormat::coff, "mingw");
+    require(crux::object_format("x86_64-unknown-linux-gnu") == crux::ObjectFormat::elf, "linux");
+    require(crux::object_format("x86_64-apple-darwin") == crux::ObjectFormat::mach_o, "darwin");
+    require(crux::object_format("arm64-apple-darwin") == crux::ObjectFormat::mach_o, "arm64");
+    require(crux::object_format("x86_64-apple-macosx14.0") == crux::ObjectFormat::mach_o, "macosx");
+    require(crux::object_format("x86_64-pc-windows-elf") == crux::ObjectFormat::elf, "win elf");
+    require(crux::object_format("x86_64-windowsx-linux-gnu") == crux::ObjectFormat::elf,
+            "component match");
+    struct Case {
+        const char* triple;
+        std::string_view magic, section;
+    };
+    const Case cases[] = {
+        {"x86_64-pc-windows-msvc", std::string_view("\x64\x86", 2), ""},
+        {"x86_64-unknown-linux-gnu", std::string_view("\x7f" "ELF", 4), ".text.smoke_fn"},
+        {"x86_64-apple-darwin", std::string_view("\xcf\xfa\xed\xfe", 4), ""},
+    };
+    for (const Case& item : cases) {
+        LLVMContextRef context = api.LLVMContextCreate();
+        LLVMModuleRef module = api.LLVMModuleCreateWithNameInContext("format", context);
+        LLVMTypeRef i32 = api.LLVMInt32TypeInContext(context);
+        LLVMValueRef function =
+            api.LLVMAddFunction(module, "smoke_fn", api.LLVMFunctionType(i32, nullptr, 0, 0));
+        LLVMBuilderRef builder = api.LLVMCreateBuilderInContext(context);
+        api.LLVMPositionBuilderAtEnd(builder,
+                                     api.LLVMAppendBasicBlockInContext(context, function, "entry"));
+        api.LLVMBuildRet(builder, api.LLVMConstInt(i32, 7, 0));
+        api.LLVMDisposeBuilder(builder);
+        const crux::EmitResult emitted = crux::emit_object(module, {item.triple, false, true});
+        api.LLVMDisposeModule(module);
+        api.LLVMContextDispose(context);
+        const std::string label = item.triple;
+        require(emitted.error.empty(), label + " emit_object: " + emitted.error);
+        require(std::string_view(emitted.object).starts_with(item.magic), label + " object magic");
+        require(item.section.empty() ||
+                    emitted.object.find(item.section) != std::string::npos,
+                label + " lacks section " + std::string(item.section));
+    }
+}
 // `--emit IN.ll OUT.o O0|O2`: parses a textual module and writes emit_object's host object.
 int emit_tool(const char* input, const char* output, std::string_view level) {
     require(level == "O0" || level == "O2", "level must be O0 or O2");
@@ -177,6 +221,7 @@ int main(int argc, char** argv) {
 
         emit_link_run(api, false);
         emit_link_run(api, true);
+        emit_each_object_format(api);
         // A triple with no initialized target is refused before any target-machine call.
         LLVMContextRef other_context = api.LLVMContextCreate();
         LLVMModuleRef other_module = api.LLVMModuleCreateWithNameInContext("other", other_context);
