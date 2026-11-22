@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cctype>
 #include <charconv>
 #include <cmath>
@@ -7912,7 +7913,8 @@ class Phases {
                         source.fail("E0416",
                                     "method '" + key +
                                         "' is already defined for this type (inherent or by "
-                                        "another impl); interfaces sharing a method name need "
+                                        "another conformance); interfaces sharing a method "
+                                        "name need "
                                         "distinct methods or an adapter type",
                                     f.span);
                     }
@@ -8510,9 +8512,9 @@ class Phases {
     bool names_struct(Unit& unit, const std::string& written, const Structure& structure) {
         return names_type(unit, written, structure.name, structure.module_name);
     }
-    // An impl method on an enum or a primitive (D570): no method table, find_method scans impl
-    // functions. One method name per type in a module. A struct target -> nullopt; an
-    // unsupported target poisons quietly (check_statements names the impl).
+    // A statement method on an enum or a primitive (D570): no method table, find_method scans
+    // statement methods. One method name per type in a module. A struct target -> nullopt; an
+    // unsupported target poisons quietly (check_statements names the statement).
     // c5 slice 4 (D479): `impl I for Holder` on a local generic struct / enum targets the
     // template; its params are implicit (as for `fn Holder.m`, D476), so the resolved target is
     // the parametric shape `Holder<T>`. Args on the target (one instance) are E0102; a generic
@@ -8568,18 +8570,18 @@ class Phases {
             if (&g != &f && g.conformance_statement && g.method_type && *g.method_type == target &&
                 !g.conformance_qualifier && !f.conformance_qualifier &&
                 g.name.substr(g.name.rfind('.') + 1) == method) {
-                unit.source->fail("E0416",
-                                  "method '" + method + "' is already defined for " +
-                                      display_type(target) +
-                                      " (another impl); interfaces sharing a method name need "
-                                      "distinct methods or an adapter type",
-                                  f.span);
+                unit.source->fail(
+                    "E0416",
+                    "method '" + method + "' is already defined for " + display_type(target) +
+                        " (another conformance); interfaces sharing a method name need "
+                        "distinct methods or an adapter type",
+                    f.span);
             }
         }
         return target;
     }
-    // The struct an impl method belongs to. A failing case poisons the method quietly:
-    // check_statements names the impl (non-struct target, alias, self-qualified path).
+    // The struct a statement method belongs to. A failing case poisons the method quietly:
+    // check_statements names the statement (non-struct target, alias, self-qualified path).
     // A foreign target (local interface, type elsewhere) registers the method on the struct,
     // one name per type (D566).
     std::map<std::string, Structure*>::iterator statement_structure(Unit& unit, Function& f,
@@ -8646,7 +8648,7 @@ class Phases {
             unit.source->fail("E0416",
                               "method '" + method + "' is already defined for " +
                                   display_type(*impl.resolved_target) +
-                                  " (inherent, field or another impl); interfaces sharing a "
+                                  " (inherent, field or another conformance); interfaces sharing a "
                                   "method name need distinct methods or an adapter type",
                               f.span);
         }
@@ -8790,7 +8792,7 @@ class Phases {
     // one StatementRecord (statement = true) and the module's `fn T.m` / `fn q::Sq.m` /
     // `type T.Name` naming T join the statement whose interface declares that name (the first
     // statement for T when none does; check_statements then reports E0413). The decl
-    // keeps its implementation index, so a recheck does not add it again.
+    // keeps its statement record index, so a recheck does not add it again.
     const Interface* written_interface(Unit& unit, const Type& written) {
         const std::string path = written.name;
         Module* home = &unit.module;
@@ -8834,7 +8836,7 @@ class Phases {
                    std::ranges::any_of(module.enumerations,
                                        [&](const auto& e) { return e.name == name; });
         };
-        // (target spelling, implementation index) of each checked statement; failed targets.
+        // (target spelling, statement record index) of each checked statement; failed targets.
         std::vector<std::pair<std::string, size_t>> made;
         std::set<std::string> failed;
         for (auto& decl : module.conformances) {
@@ -9285,6 +9287,9 @@ class Phases {
                 // are keyed by the declaration's own GenericParam addresses.
                 const std::vector<GenericParam>* generics = nullptr;
                 if (decl.owner) {
+                    assert(decl.owner_enumeration
+                               ? module.enumerations[*decl.owner].name == decl.target.name
+                               : module.structures[*decl.owner].name == decl.target.name);
                     generics = decl.owner_enumeration ? &module.enumerations[*decl.owner].generics
                                                       : &module.structures[*decl.owner].generics;
                 }

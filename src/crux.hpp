@@ -1115,9 +1115,11 @@ struct ConformanceDecl {
     std::optional<Type> resolved_target = {}; // checker (A2)
     // IS1 A3: a statement's Module::statement_records index (checker, once per parse).
     std::optional<size_t> statement_record = {};
-    // is1-a5 nit: a list item's declaration (index in Module::structures, or enumerations when
+    // A list item's declaration: index in Module::structures (Module::enumerations when
     // owner_enumeration); its generics (`struct Wrap<T> impl Tag<T>`) are in scope in the
-    // interface arguments. Unset for statements.
+    // interface arguments. Unset for statements. Invariant: the index stays valid because a
+    // module's declaration vectors are append-only after parse (check_conformances asserts
+    // the indexed declaration's name equals target.name).
     std::optional<size_t> owner = {};
     bool owner_enumeration = false;
     bool poisoned = false;
