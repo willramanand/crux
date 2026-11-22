@@ -1014,3 +1014,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] tooling | r4b-b3: spec 8 'crux doc / LSP hover list wrapped types under the enum and @fails' not built (hover shows the variant as a `cause` field) | src/lsp/features_navigation.cpp, src/doc
 - [ ] errors | r4b-b3: E0305 target diagnostic points at the `wraps` keyword, not the type span | src/parser.cpp enum loop (keyword.span)
 - [ ] tests | r4b-b3: own-payload cause tested (exit 42, trace 2/2 by hand, not asserted); no test for a Text cause, cross-module wrapping enum, alias-named target | tests/test_compiler.py test_wraps_error_variants
+- [ ] interop | H3.1c: distinct C twins (param / result / field / aggregate, Win + Linux) + L31 aapcs64 HFA of `{H, H}` wait for `extern C`; today IR = T checked only | tests/test_compiler.py test_distinct_types | H3.2b / R6a
+- [ ] layout | H3.1c (D706): non-Copy representation + `drop fn D` refused E0901; needs move through `from_repr` / `repr` + drop glue = T's | src/checker.cpp traits() distinct loop | H3 later
+- [ ] layout | H3.1c: `from_repr` / `repr` not const-evaluable yet (const item of type D = E0901 "function evaluation"); D-C63 says const-evaluable | src/checker.cpp distinct_conversion | HX
+- [ ] layout | H3.1c: user `fn D.repr` / `fn D.from_repr` silently shadowed by the built-ins (no decl error); directive before `distinct` gives E0801 via attach, not directive_attachable | src/checker.cpp distinct_conversion, src/parser.cpp:945 | HX

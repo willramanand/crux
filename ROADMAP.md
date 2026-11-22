@@ -772,7 +772,7 @@ Lane C (tooling):
       `capabilities`), one layout engine `src/layout.*`, clang `_Static_assert` + `-fdump-record-layouts` oracle on
       6 profiles, GPU mapping, catalogue L1-L32, Rhift H3-1..H3-4 + R-G7 answered (D-C51-D-C64). Check: doc
       reviewed (user review of [L] Calls pending)
-- [ ] H3.1 [O] Annotation framework + `@layout::align` (struct / field / static), `distinct` = repr ABI.
+- [x] H3.1 [O] Annotation framework + `@layout::align` (struct / field / static), `distinct` = repr ABI.
       Slices (layout-control.md Steps): a registry + E0801-E0803, b engine + `c struct` decls (D-C57) + align,
       c `distinct` (D-C63). Check: oracle vs `_Alignas` twins, 6 profiles; E0801-E0803 tests
       [x] a `h3-1a-registry`: registry + parse + E0801-E0803 + `capabilities` rows, literal args (D692-D694);
@@ -784,6 +784,8 @@ Lane C (tooling):
       (D699), C twins 6 profiles, L30 private field (layout-control.md `### H3.1b slice 2`).
       [x] b3 `h3-1b3-cunion`: `c union` decls + unsafe member access (E0612), const-name directive args
       (D692), `--emit-layout` (D701-D704, layout-control.md `### H3.1b slice 3`).
+      [x] c `h3-1c-distinct`: `distinct D: T` = T in the IR, `from_repr` / `repr`, `==` / `!=` only, Copy T
+      (D705-D707, layout-control.md `### H3.1c`); C twins wait for `extern C` (hardening-debt.md H3.1c).
 - [ ] H3.2 [O] `@layout::packed[(N)]` native + `c struct`, by-value unaligned access, E0833.
       Slices: a native + E0833, b `c struct` + C by value (after `extern C`).
       Check: oracle vs `packed` / `#pragma pack` twins; C round trip Win + Linux; rejection tests

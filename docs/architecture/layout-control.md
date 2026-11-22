@@ -345,6 +345,13 @@ Each row: case — expected — test (step).
   offset / size / align (union offsets 0). Text format = JSON (doc: oracle input), not a C header.
 - D704 (H3.1b3) The 2 pure-Crux c union seed cases of `docs/c_interop_cases.json` run against their
   expected outcome (exit 7 / E0612); `supported_c_interop_seed_cases` stays empty (no mixed-language run).
+- D705 (H3.1c, lane B) `distinct D: T` = a `Structure` with `distinct` set and one hidden field `repr: T`
+  (reuses struct indexes, imports, interface text, layout engine); lowering maps D to T's IR type
+  everywhere. Field access / initializer on D = E0102 "has no fields" (points at the conversions).
+- D706 (H3.1c) Slice 1 needs a Copy T (handles, ids, scalars, Copy arrays): non-Copy T and `drop fn D` =
+  E0901 until moves through `from_repr` / `repr` and drop glue land. Directives on `distinct` = E0801.
+- D707 (H3.1c) Mismatch / operator codes reuse E0102 (no new code); debug info = D's own name as a
+  one-member record (`repr` at 0), not a DWARF typedef.
 
 ## Implementation notes
 
@@ -419,3 +426,16 @@ Each row: case — expected — test (step).
   struct, struct in union, 6 profiles, O0 + O2); `test_layout_directive_constants` (local + cross-module
   const, generic field, O0 + O2, 9 rejects); `test_emit_layout` (check, build, repeat build, input guard);
   c-interop seed cases (D704). fmt-cx reject snippet `c union` -> `c enum`.
+
+### H3.1c (branch `h3-1c-distinct`)
+- Parser: `[pub] distinct D: T;` -> `Structure::distinct` + field `repr` (out of the E0901 "later" set). Checker:
+  `distinct_structure`, `distinct_conversion` (Call `D.from_repr` / MethodCall `repr` -> PointerMethod
+  `distinct_repr`), `distinct_conversion_type` (hint), `distinct_compare` (`==` / `!=` wrap both operands, others
+  E0102), `field()` refuses D, `c_compatible` = T's, Copy check after `traits()`; interface text ` distinct`;
+  `--emit-layout` kind "distinct". Lowering: `ir_type(types, program, t)` maps D to T, `named_body` = T's shape,
+  `memory_names` holds D iff T is memory, PointerMethod `distinct_repr` = identity (value + into).
+- Tests: `test_distinct_types` (run O0 + O2: methods on D, D in struct / c struct, D over D / f32 / array, ref
+  receiver; IR = T for u64 / f32 / pointer (VkBuffer / VkDevice shapes), c struct field i64 (L32), emit-layout;
+  15 rejects), `test_distinct_interface_cache` (u32 -> u64 changes the fingerprint, dependent rebuilds).
+- Left (hardening-debt.md H3.1c rows): C twins Win + Linux + aapcs64 HFA (L31) after `extern C`, non-Copy T,
+  const-item `from_repr`.
