@@ -405,6 +405,10 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 594. D594 (c2 slice 5): an interface named where a type goes (`value: &Scored`) is E0901 "used as a type (dynamic
      dispatch) is not implemented" until R4d d1, not E0100 unknown type; the `&Scored` seed case carries
      `pending_step: "R4d d1"` and stays unsupported.
+- D-C132 (b3): D-C210 (type-parameter wrap not the sole `wraps` variant) reports E0304, the duplicate-wrap code,
+  since it is the "could wrap one type twice" case; E0305 = bad target form + use-site chain. Alt: own code.
+- D-C133 (b3): `wraps` is contextual (only after a variant name), not a reserved word, so existing `wraps`
+  identifiers keep working. Alt: reserve it (spec keyword list).
 
 ## Steps
 ### R4a borrow engine + M2
@@ -1039,3 +1043,21 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   every `=>` body.
 - Left: closure `=>` bodies (closure stage 1); formatter line-width wrap of a long `=>` body
   (kept on one line as written).
+
+### b3 (branch `r4b-b3-wraps`; D-C132, D-C133)
+- Done: parser enum loop: `name wraps T` -> `Variant::wraps` + field `cause: T` (pub). Declare phase
+  (`Phases::check_wrap_target` / `check_wraps`): E0305 non-nominal target (optional / ref / owner /
+  pointer / array / Result), E0304 two variants wrap one type, E0304 type-parameter wrap not sole (D-C210,
+  at the declaration). Instances copy the flag (`make_instance`). Checker `wrap_variant` (exact type match,
+  then a one-step chain probe -> E0305). `try`: error != fn error -> `Expr::wrap` = variant index, else
+  E0302. `return` / `=>` (`wrap_return`): a hinted `Result<T, E>` (name, call, method call; D-C211) with
+  equal T and a wrapping variant becomes `return ok(try r);` (void T: block `try r; return ok();`), so the
+  only lowering is `Backend::attempt`: tag store + `transfer` into payload field 0. Explicit `err(..)`
+  never wraps (mismatch E0102). Interface text `name wraps{..}`, key `crux-deep-7` (was 6; doc's "-2" was stale).
+- Editors: tree-sitter `enum_variant` `wraps` field + corpus, highlights (tree-sitter, Zed, pin bumped),
+  TextMate `wraps` before a type name; fmt-cx enum layout. C++ token formatter unchanged (round trip ok).
+- Traces: none yet (no error-return trace support in the compiler / runtime) -> debt row.
+- Tests: `test_wraps_error_variants` (O0 + O2 exit 33: try, return call, return local, `=>`, void fn,
+  `match .io { cause }`; generic sole wrap instance exit 42; rejections E0304 x2, E0305 x4 incl. chain,
+  E0302 / E0102 no wrap, explicit err). Manual 09 "Wrapping errors" (run exit 7, E0304 block).
+  `examples/results.cx` wraps. Old compiler: E0003 on `wraps`.
