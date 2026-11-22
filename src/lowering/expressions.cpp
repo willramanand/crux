@@ -424,6 +424,19 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         fn.store(fn.boolean(false), fn.field(dest, 0));
         return;
     case Expr::PointerMethod: {
+        if (e.text.starts_with("read")) {
+            // H2.2b slice 2 (D663, A15): a bitwise copy out of `*p`; the pointee keeps its
+            // bytes, so the caller owns the only live copy by contract.
+            const auto pointer = expression(*e.args[0]);
+            const auto type = ir(e.type);
+            if (e.text == "read") {
+                copy(dest, Addr::assume(pointer, type));
+            } else {
+                const unsigned align = e.text == "read_unaligned" ? 1 : 0;
+                fn.store(fn.raw_load(type, pointer, align, e.text == "read_volatile"), dest);
+            }
+            return;
+        }
         // `T*?` from wrapping_* / with_addr (D588): None when the address is 0.
         Value present;
         auto pointer = pointer_method(e, &present);
@@ -692,6 +705,18 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         auto view = fn.insert(fn.poison(ir(e.type)), data, 0);
         return fn.insert(view, length, 1);
     }
+    if (op == "forget") {
+        // The operand's owned temporary is never dropped; an aggregate is built in scratch
+        // (H2.2b slice 2: `forget(move h)` of a struct is a memory value, never SSA).
+        const auto& value = *e.args[0];
+        if (memory(value.type)) {
+            into(value, scratch(value.type));
+        } else {
+            expression(value);
+        }
+        consume(value);
+        return {};
+    }
     auto base = expression(*e.args[0]);
     if (op == "cast" || op == "cast_mut" || op == "cast_const") {
         return base;
@@ -704,10 +729,6 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
     }
     if (op == "without_provenance") {
         return fn.pointer_offset(fn.null_pointer(), types.i8(), base, false);
-    }
-    if (op == "forget") {
-        consume(*e.args[0]); // the operand's owned temporary is never dropped
-        return {};
     }
     if (op == "copy" || op == "copy_nonoverlapping" || op == "set_bytes") {
         const bool fill = op == "set_bytes";
@@ -729,9 +750,23 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         const unsigned align = op.ends_with("_unaligned") ? 1 : 0;
         const bool is_volatile = op.ends_with("_volatile");
         if (op.starts_with("read")) {
-            return fn.raw_load(pointee, base, align, is_volatile);
+            return fn.raw_load(pointee, base, align, is_volatile); // memory reads: construct()
         }
-        fn.raw_store(expression(*e.args[1]), base, align, is_volatile);
+        // H2.2b slice 2 (D663, A16): the old value is overwritten, never dropped. An aggregate
+        // is built in scratch first, so a value that reads `*p` sees the old bytes.
+        const auto& value = *e.args[1];
+        if (memory(value.type)) {
+            auto staged = scratch(value.type);
+            into(value, staged);
+            if (align == 0 && !is_volatile) {
+                copy(Addr::assume(base, pointee), staged);
+            } else {
+                fn.raw_store(fn.load(staged), base, align, is_volatile);
+            }
+        } else {
+            fn.raw_store(expression(value), base, align, is_volatile);
+        }
+        consume(value); // the pointee owns a written resource now
         return {};
     }
     if (op == "drop_in_place") {

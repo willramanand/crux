@@ -41,6 +41,33 @@ fn main(): i32 {
     return item.value - 3;
 }
 """
+# raw-memory.md A15: `p.read()` bitwise-copies the owner; `v` and `o` both free it.
+A15_SOURCE = """module main;
+struct Item{value:i32;}
+fn main():i32{
+    let o=new Item{value:1};
+    let p=&raw o;
+    unsafe{
+        let v=p.read();
+    }
+    return 0;
+}
+"""
+# raw-memory.md A17: `&raw` of a local outlives its function (raw pointers are untracked).
+A17_SOURCE = """module main;
+fn leak():const i32*{
+    let x:i32=5;
+    return &raw x;
+}
+fn main():i32{
+    let p=leak();
+    var y:i32=0;
+    unsafe{
+        y=p.read();
+    }
+    return y-5;
+}
+"""
 # The asan pass's out-of-line report call for a 4-byte load (Crux `item.value`).
 ASAN_CHECK = b"__asan_report_load4"
 
@@ -169,6 +196,23 @@ def main() -> int:
         (out / DLL).unlink()
         f.check(not build(*asan), "build with the ASan DLL deleted must miss")
         f.check((out / DLL).is_file(), "deleted ASan DLL not restored")
+    # raw-memory.md A15 / A17 (H2.2b slice 2, D664): UB the compiler accepts in `unsafe`, which
+    # ASan reports in dev: `p.read()` of an owner then both copies drop (double free), and a
+    # `&raw` of a returned function's local read later (stack-use-after-return; the runtime
+    # option turns the fake stack on). A block-scoped local is not caught (no lifetime markers).
+    for name, text, kind, line, extra in (
+            ("a15", A15_SOURCE, "attempting double-free", None, {}),
+            ("a17", A17_SOURCE, "stack-use-after-return", "a17.cx:10",
+             {"ASAN_OPTIONS": "detect_stack_use_after_return=1"})):
+        program_source, program = work / f"{name}.cx", out / f"{name}{suffix}"
+        program_source.write_text(text, encoding="utf-8")
+        result = cruxc_run(cruxc, "build", str(program_source), "-o", str(program), "--cache-root",
+                           str(cache), "--format", "json", *asan)
+        f.check(result.returncode == 0, f"{name} build: {result.stdout}{result.stderr}")
+        report = run(extra, program=program)
+        f.check(report.returncode != 0 and f"AddressSanitizer: {kind}" in report.stderr,
+                f"{name}: no {kind} report: exit {report.returncode}: {report.stderr[-2000:]}")
+        f.check(not line or line in report.stderr, f"{name}: report names no {line}: {report.stderr[-2000:]}")
     # D508: sets that do not build here, and check.
     # Fuzzer sets without --fuzz-target are E0005 (slice 5d; tests/test_fuzzer.py builds them).
     for flag, code in (("--sanitize=thread", "E0816"), ("--sanitize=fuzzer", "E0005"),

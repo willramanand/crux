@@ -3561,19 +3561,9 @@ class Checker {
                        "(cast_mut() if the memory is mutable)",
                    e->span);
         }
-        // H2.2b slice: scalar / pointer pointees only; aggregates (Plain structs, arrays) and
-        // owners via read / write land with the aggregate access slice.
-        if (access && e->text != "drop_in_place") {
-            const Type& target = *receiver_type.element;
-            if (!(target.bits() || target.pointer() || target.name == "bool" ||
-                  target.character() || target == Type{"void"})) {
-                s.fail("E0901",
-                       "'" + e->text +
-                           "' on an aggregate or owning pointee is not implemented; access a "
-                           "scalar or pointer field",
-                       e->span);
-            }
-        }
+        // H2.2b slice 2 (D663): every sized pointee reads / writes, aggregates and owners too
+        // (read = bitwise move out, write = no drop of the old value, A15 / A16); an unsized
+        // array pointee never forms (E0102 "unsized arrays exist only behind views").
         if (e->type_args && e->text != "cast") {
             s.fail("E0102", "'" + e->text + "' is not generic; drop the type arguments", e->span);
         }

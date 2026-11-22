@@ -6117,6 +6117,68 @@ fn main():i32{
         # A21: unsafe read / drop_in_place of a Linear T stay allowed (caller contract).
         self.accept("module main; fn f<T: Linear>(p:T*){unsafe{p.drop_in_place();}} fn main(){}")
 
+    def test_raw_memory_aggregates(self):
+        # H2.2b slice 2 (D663, raw-memory.md A16): read / write / unaligned / volatile on struct,
+        # array, enum, generic-instance and owner pointees, O0 + O2; a write builds its value
+        # before storing (reads of `*p` inside it see the old bytes). Old compilers: E0901.
+        program = ("module main; import std::memory as m;"
+                   "struct S{a:u32;b:u64;c:u8;} enum E{one{v:u32},two{x:u64,y:u64}}"
+                   "struct G<T>{v:T;n:u32;} struct Item{value:i32;}"
+                   "fn rd<T>(p:const T*):T{unsafe{return p.read();}}"
+                   "fn wr<T>(p:T*,v:T){unsafe{p.write(move v);}}"
+                   "fn main():i32{var s=S{a:1,b:2,c:3};let p=&raw mut s;var r:i32=0;"
+                   "unsafe{let t=p.read();if(t.a!=1||t.b!=2||t.c!=3){return 1;}"
+                   "p.write(S{a:10,b:20,c:30});if(s.a!=10||s.b!=20){return 2;}"
+                   "p.write(S{a:p.read().b as u32,b:p.read().a as u64,c:0});"
+                   "if(s.a!=20||s.b!=10){return 3;}"
+                   "p.write_volatile(S{a:5,b:6,c:7});let v=p.read_volatile();"
+                   "if(v.a!=5||v.c!=7){return 4;}"
+                   "p.write_unaligned(S{a:8,b:9,c:1});if(p.read_unaligned().b!=9){return 5;}"
+                   "var xs:u32[3]=[1,2,3];let q=&raw mut xs;let ys=q.read();q.write([7,8,9]);"
+                   "if(ys[2]!=3||xs[0]!=7){return 6;}"
+                   "var e=E.one{v:4};let pe=&raw mut e;pe.write(E.two{x:40,y:2});"
+                   "match pe.read(){.two{x,y}=>{r=(x+y) as i32;} .one{v}=>{return 7;}}"
+                   "var g=G<u32>{v:3,n:4};let pg=&raw mut g;wr<G<u32>>(pg,G<u32>{v:30,n:12});"
+                   "let gv=rd<G<u32>>(pg.cast_const());if(gv.v!=30||g.n!=12){return 8;}"
+                   "var o=new Item{value:5};let po=&raw mut o;let taken=po.read();"
+                   "po.write(new Item{value:9});m::forget(taken.value);"
+                   "if(o.value!=9){return 9;}}return r;}")
+        for mode in ["debug", "release"]:
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        drop = "struct D{value:i32;} struct Marker{} drop fn D(self:&mut D){new Marker{};} "
+        for mode in ["debug", "release"]:
+            with self.subTest(owner=mode):
+                # A16: a write over a live value never drops it: one D drop (the new value).
+                self.resources(drop + "fn main():i32{var d:D={value:1};let p=&raw mut d;"
+                               "unsafe{p.write(D{value:41});}return d.value+1;}",
+                               frees=[1], drops=["D"], mode=mode)
+                # Read moves the owner out bitwise; the write puts a fresh one back: each of
+                # the three items is freed exactly once.
+                self.resources("import std::memory; struct Item{value:i32;}"
+                               "fn main():i32{var x=new Item{value:40};let p=&raw mut x;"
+                               "var v:i32=0;unsafe{let old=p.read();v=old.value;"
+                               "p.write(new Item{value:2});}return v+x.value;}",
+                               frees=[1, 2], mode=mode)
+                # drop_in_place on an aggregate runs its drop glue (each field's owner, in
+                # the scope-end glue's reverse field order); forget(move h) of the struct
+                # then skips the scope-end drop.
+                self.resources("import std::memory; struct Item{value:i32;}"
+                               "struct H{a:own Item;b:own Item;}"
+                               "fn main():i32{var h=H{a:new Item{value:40},b:new Item{value:2}};"
+                               "let v=h.a.value+h.b.value;let p=&raw mut h;"
+                               "unsafe{p.drop_in_place();}memory::forget(move h);return v;}",
+                               frees=[2, 1], drops=["H"], mode=mode)
+                self.resources("import std::memory; " + drop +
+                               "fn main():i32{var d:D={value:42};let v=d.value;let p=&raw mut d;"
+                               "unsafe{p.drop_in_place();}memory::forget(move d);return v;}",
+                               frees=[1], drops=["D"], mode=mode)
+        # The full `std::memory::name` path works like `memory::name`.
+        self.accept("module main; import std::memory; fn main(){let x:i32=1;std::memory::forget(x);}")
+        # An owner write still needs `move`.
+        self.reject("module main; struct Item{value:i32;} fn f(v:own Item){var x=new Item{value:1};"
+                    "let p=&raw mut x;unsafe{p.write(v);}} fn main(){}", "E0205")
+
     def test_raw_memory_forget_linear(self):
         # D584 / D659 (H2.2b review): safe forget checks the value's whole type, so a Linear T
         # wrapped in a struct, a generic wrapper, an enum payload or an optional is
