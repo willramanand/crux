@@ -133,7 +133,8 @@ class Loader {
             if (component.empty()) {
                 refuse("empty path component");
             }
-            if (component != "." && component != ".." && (component.back() == '.' || component.back() == ' ')) {
+            if (component != "." && component != ".." &&
+                (component.back() == '.' || component.back() == ' ')) {
                 refuse("a component ends with '.' or a space");
             }
             if (device_name(component)) {
