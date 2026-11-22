@@ -4028,6 +4028,16 @@ fn main():i32{
                                    tail + ";\n}\n", "E0002")
                 self.assertIn("interpolated literal nesting", data["diagnostics"][0]["message"])
 
+    def test_interpolated_nesting_linear(self):
+        # Audit T3: each parse level re-scanned (and copied) everything inside it, O(size x
+        # depth): 100 levels around 10 MB took 35 s Debug. One shared scan per literal: < 1 s.
+        source = self.fixture("module nest;\nfn main(): i32 {\n    let s = " + '$"{' * 200 +
+                              '"' + "a" * 2_000_000 + '"' + '}"' * 200 +
+                              ";\n    return s.byte_len() as i32;\n}\n")
+        result = self.invoke("check", source, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        self.assertLess(self.last_cpu, 6.0, "nested interpolation must check in linear time")
+
     def test_text_diagnostic_spans(self):
         # Step 6 slice 2 review nit: escape / segment errors point at the real offset inside
         # the literal (were the literal's start; raw `$"""` drifted after the first hole).

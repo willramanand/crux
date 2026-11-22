@@ -2356,9 +2356,18 @@ class Checker {
                    "target or String.append (R5)",
                    operand->span);
         }
-        // Append to the left text in place: a long left chain folds in linear time.
-        auto folded = std::move(e->args[0]->text);
-        folded += e->args[1]->text;
+        // Grow the longer side in place: a long left chain folds in linear time, and a deep
+        // `$"{...}"` nest moves its inner text up instead of copying it per level.
+        auto& left = e->args[0]->text;
+        auto& right = e->args[1]->text;
+        std::string folded;
+        if (left.size() >= right.size()) {
+            left += right;
+            folded = std::move(left);
+        } else {
+            right.insert(0, left);
+            folded = std::move(right);
+        }
         e->args.clear();
         e->kind = Expr::Integer;
         e->literal = Expr::Literal::Text;

@@ -3,6 +3,8 @@
 
 #include <cctype>
 #include <deque>
+#include <memory>
+#include <unordered_map>
 
 namespace crux {
 static bool alpha(char c) {
@@ -86,11 +88,19 @@ static size_t scan_plain_text(Source& s, size_t start) {
 struct InterpolationHole {
     size_t open, split, close;
 };
+// Extent + holes of each interpolated literal one parse scanned, by its `$` offset: a nested
+// literal is scanned once, not again at every enclosing level (linear in the literal).
+struct InterpolationScan {
+    size_t end;
+    std::vector<InterpolationHole> holes;
+};
+using InterpolationScans = std::unordered_map<size_t, InterpolationScan>;
 static size_t scan_interpolated(Source& s, size_t start, std::vector<InterpolationHole>* holes,
-                                size_t depth = 0);
+                                size_t depth = 0, InterpolationScans* scans = nullptr);
 // Hole starting at its `{` (`at`): skips nested literals and brackets, splits at `,` / `:` at
 // depth 0 (`::` never splits, D604), format text runs to the closing `}` (C#).
-static InterpolationHole scan_hole(Source& s, size_t at, size_t nesting) {
+static InterpolationHole scan_hole(Source& s, size_t at, size_t nesting,
+                                   InterpolationScans* scans) {
     const size_t n = s.text.size();
     InterpolationHole hole{at, std::string::npos, 0};
     size_t i = at + 1, depth = 0;
@@ -111,7 +121,7 @@ static InterpolationHole scan_hole(Source& s, size_t at, size_t nesting) {
             }
             i = end + 2;
         } else if (c == '$' && s.text.compare(i, 2, "$\"") == 0) {
-            i = scan_interpolated(s, i, nullptr, nesting + 1);
+            i = scan_interpolated(s, i, nullptr, nesting + 1, scans);
         } else if (c == '"') {
             i = s.text.compare(i, 3, "\"\"\"") == 0 ? scan_raw_text(s, i) : scan_plain_text(s, i);
         } else if (c == '\'') {
@@ -151,8 +161,8 @@ static InterpolationHole scan_hole(Source& s, size_t at, size_t nesting) {
 }
 // Extent of `$"..."` / `$"""..."""` starting at its `$`; records each hole when `holes` is set.
 // Text segments: `{{` / `}}` = literal braces, a lone `}` = E0007; escapes only in `$"..."`.
-static size_t scan_interpolated(Source& s, size_t start, std::vector<InterpolationHole>* holes,
-                                size_t depth) {
+static size_t scan_interpolated_body(Source& s, size_t start, std::vector<InterpolationHole>* holes,
+                                     size_t depth, InterpolationScans* scans) {
     // Holes nest literals (`$"{$"{...}"}"`): the scan recurses per level and the parser
     // re-scans each level, so the shared stack-derived nesting limit bounds both (E0002).
     if (const size_t limit = depth_limits().nesting; depth > limit) {
@@ -209,7 +219,7 @@ static size_t scan_interpolated(Source& s, size_t start, std::vector<Interpolati
             s.fail("E0007", "a literal '}' in an interpolated text literal is written '}}'",
                    {i, i + 1});
         } else if (c == '{') {
-            const auto hole = scan_hole(s, i, depth);
+            const auto hole = scan_hole(s, i, depth, scans);
             if (holes) {
                 holes->push_back(hole);
             }
@@ -219,9 +229,31 @@ static size_t scan_interpolated(Source& s, size_t start, std::vector<Interpolati
         }
     }
 }
+static size_t scan_interpolated(Source& s, size_t start, std::vector<InterpolationHole>* holes,
+                                size_t depth, InterpolationScans* scans) {
+    if (!scans) {
+        return scan_interpolated_body(s, start, holes, depth, nullptr);
+    }
+    if (const auto found = scans->find(start); found != scans->end()) {
+        if (holes) {
+            *holes = found->second.holes;
+        }
+        return found->second.end;
+    }
+    std::vector<InterpolationHole> own;
+    const size_t end = scan_interpolated_body(s, start, &own, depth, scans);
+    if (holes) {
+        *holes = own;
+    }
+    scans->emplace(start, InterpolationScan{end, std::move(own)});
+    return end;
+}
 // Lexes s.text[i, n): the whole file, or one interpolation hole's expression (string-format.md
 // F0; the hole's extent was already scanned, so no token crosses n).
-static std::vector<Token> lex_range(Source& s, size_t i, size_t n, std::vector<Trivia>* trivia) {
+// With `scans` (a hole), a nested `$"` token keeps only its opener as text: the parser reads
+// it by span, and copying the whole literal at every level would be quadratic.
+static std::vector<Token> lex_range(Source& s, size_t i, size_t n, std::vector<Trivia>* trivia,
+                                    InterpolationScans* scans = nullptr) {
     std::vector<Token> out;
     while (i < n) {
         char c = s.text[i];
@@ -263,7 +295,7 @@ static std::vector<Token> lex_range(Source& s, size_t i, size_t n, std::vector<T
             // Interpolated `$"..."` / `$"""..."""` (string-format.md F0): one Text token; the
             // parser splits it into text segments and hole expressions.
             kind = Token::Text;
-            i = scan_interpolated(s, start, nullptr);
+            i = scan_interpolated(s, start, nullptr, 0, scans);
         } else if (s.text.compare(i, 3, "\"\"\"") == 0) {
             kind = Token::Text;
             i = scan_raw_text(s, start);
@@ -335,7 +367,10 @@ static std::vector<Token> lex_range(Source& s, size_t i, size_t n, std::vector<T
                 ++i;
             }
         }
-        out.push_back({s.text.substr(start, i - start), {start, i}, kind});
+        const size_t kept = scans && c == '$' && kind == Token::Text
+                                ? (s.text.compare(start, 4, "$\"\"\"") == 0 ? 4 : 2)
+                                : i - start;
+        out.push_back({s.text.substr(start, kept), {start, i}, kind});
     }
     out.push_back({"<eof>", {i, i}, Token::End});
     return out;
@@ -386,6 +421,8 @@ class Parser {
     std::optional<Function> partial;
     std::optional<Token> type_remainder;
     size_t depth = 0;
+    // Interpolated literal scans this parse and its hole parsers share (made on first use).
+    std::shared_ptr<InterpolationScans> scans;
     // Recursion guards derived from this thread's stack (stack.hpp). Later passes recurse once
     // per syntax level too, so these also bound the checker, borrow analysis and lowering.
     const DepthLimits limits = depth_limits();
@@ -942,7 +979,10 @@ class Parser {
     // when every hole is constant text (D607) and refuses runtime holes (D600).
     E interpolated(const Token& t) {
         std::vector<InterpolationHole> holes;
-        scan_interpolated(s, t.span.start, &holes);
+        if (!scans) {
+            scans = std::make_shared<InterpolationScans>();
+        }
+        scan_interpolated(s, t.span.start, &holes, 0, scans.get());
         std::vector<std::string> segments;
         if (t.text.starts_with("$\"\"\"")) {
             // Each hole byte reads as U+0001, so decode_raw sees the line structure (newlines
@@ -1011,13 +1051,14 @@ class Parser {
                        "D600)",
                        {hole.split, hole.close});
             }
-            const auto tokens = lex_range(s, hole.open + 1, hole.split, nullptr);
+            const auto tokens = lex_range(s, hole.open + 1, hole.split, nullptr, scans.get());
             if (tokens.size() == 1) {
                 s.fail("E0007", "an interpolation hole needs an expression",
                        {hole.open, hole.close + 1});
             }
             Parser inner(s, tokens, nullptr);
             inner.depth = depth;
+            inner.scans = scans;
             auto value = inner.expr();
             if (inner.peek().kind != Token::End) {
                 s.fail("E0003", "unexpected '" + inner.peek().text + "' in an interpolation hole",
