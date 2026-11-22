@@ -27,9 +27,13 @@ pub const tight: u32 = 11;
 /// Table capacities (fixed until R5 collections; overflow = `failed`, never a wrong table).
 pub const max_marks: usize = 8192;
 pub const max_splits: usize = 512;
-/// `<` verdicts of the D560 scan (memo) and the candidates one scan holds open at once.
+/// `<` verdicts of the D560 scan (memo; verdicts behind the parser are dropped before each scan,
+/// so the cap bounds one scan, not the file) and the candidates one scan holds open at once.
 pub const max_verdicts: usize = 4096;
 pub const max_open: usize = 1024;
+/// Statement ends (C++ `Syntax::statement_ends`: statement `match` ends + `@target` annotation
+/// ends, the bytes after which the Writer forces a line break).
+pub const max_ends: usize = 4096;
 /// Deepest nesting (every type level, pointer / array suffix, expression, statement and block
 /// passes `enter`, like the C++ `Guard`): hostile input fails with `failed` 3 instead of
 /// overflowing the stack (C++ fails E0002 at its stack-derived limit).
@@ -61,6 +65,10 @@ pub struct Layout {
     pub verdicts: Mark[max_verdicts];
     pub verdict_count: usize;
     pub open: Open[max_open];
+    pub ends: usize[max_ends];
+    pub end_count: usize;
+    /// End byte of the last token `take` consumed.
+    pub last_end: usize;
     pub depth: usize;
     pub in_cast: bool;
     pub const_pointer: bool;
@@ -78,6 +86,9 @@ pub fn empty(): Layout {
         verdicts: [Mark { at: 0, role: 0 }; max_verdicts],
         verdict_count: 0,
         open: [Open { at: 0, height: 0, parens: 0 }; max_open],
+        ends: [0; max_ends],
+        end_count: 0,
+        last_end: 0,
         depth: 0,
         in_cast: false,
         const_pointer: false,
@@ -126,6 +137,18 @@ fn mark_need(src: Slice<u8>, p: &mut Layout, word: Slice<u8>, role: u32) {
     mark(p, at, role);
 }
 
+// Records the end of the last taken token as a statement end (appends arrive in byte order:
+// inner `match` statements close before outer ones).
+fn add_end(p: &mut Layout) {
+    if (p.end_count == max_ends) {
+        p.failed = 2;
+        return;
+    }
+    let at = p.last_end;
+    p.ends[p.end_count] = at;
+    p.end_count += 1;
+}
+
 // C++ `Guard`: one nesting level; false (and `failed` 3) past `max_depth`.
 fn enter(p: &mut Layout): bool {
     if (p.depth >= max_depth) {
@@ -160,6 +183,7 @@ fn take(src: Slice<u8>, p: &mut Layout) {
     if (lex::code(p.tok.kind) == 4) {
         return;
     }
+    p.last_end = p.tok.end;
     p.tok = lex::next(src, p.tok.end);
     if (lex::code(p.tok.kind) == 7) {
         fail(p);
@@ -472,6 +496,7 @@ fn annotations(src: Slice<u8>, p: &mut Layout) {
         }
         take(src, p);
         need(src, p, ")".bytes());
+        add_end(p); // `target_conditions` span end
     }
 }
 
@@ -567,7 +592,10 @@ fn interface_declaration(src: Slice<u8>, p: &mut Layout) {
     need(src, p, "}".bytes());
 }
 
-fn impl_declaration(src: Slice<u8>, p: &mut Layout) {
+// True when the impl has a method (C++ copies the impl's annotations onto each method, and only
+// functions carry annotation ends).
+fn impl_declaration(src: Slice<u8>, p: &mut Layout): bool {
+    var methods = false;
     parse_type(src, p);
     need(src, p, "for".bytes());
     parse_type(src, p);
@@ -584,13 +612,16 @@ fn impl_declaration(src: Slice<u8>, p: &mut Layout) {
             identifier(src, p);
             signature(src, p);
             block_stmt(src, p);
+            methods = true;
         }
     }
     need(src, p, "}".bytes());
+    return methods;
 }
 
-// One declaration after its annotations and `pub` (C++ `Parser::module` loop body).
-fn declaration(src: Slice<u8>, p: &mut Layout) {
+// One declaration after its annotations and `pub` (C++ `Parser::module` loop body); false when
+// C++ drops its annotation ends (interfaces, impls without methods).
+fn declaration(src: Slice<u8>, p: &mut Layout): bool {
     if (at(src, p, "inline".bytes()) || at(src, p, "noinline".bytes())) {
         take(src, p);
     }
@@ -601,7 +632,7 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
         need(src, p, "=".bytes());
         expression(src, p, 1, true, false);
         need(src, p, ";".bytes());
-        return;
+        return true;
     }
     if (eat(src, p, "type".bytes())) {
         identifier(src, p);
@@ -609,23 +640,22 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
         need(src, p, "=".bytes());
         parse_type(src, p);
         need(src, p, ";".bytes());
-        return;
+        return true;
     }
     if (eat(src, p, "enum".bytes())) {
         enum_declaration(src, p);
-        return;
+        return true;
     }
     if (eat(src, p, "struct".bytes())) {
         struct_declaration(src, p);
-        return;
+        return true;
     }
     if (eat(src, p, "interface".bytes())) {
         interface_declaration(src, p);
-        return;
+        return false;
     }
     if (eat(src, p, "impl".bytes())) {
-        impl_declaration(src, p);
-        return;
+        return impl_declaration(src, p);
     }
     if (eat(src, p, "var".bytes()) || eat(src, p, "let".bytes())) {
         identifier(src, p);
@@ -635,7 +665,7 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
         need(src, p, "=".bytes());
         expression(src, p, 1, true, false);
         need(src, p, ";".bytes());
-        return;
+        return true;
     }
     eat(src, p, "drop".bytes());
     eat(src, p, "unsafe".bytes());
@@ -646,6 +676,7 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
     }
     signature(src, p);
     block_stmt(src, p);
+    return true;
 }
 
 /// Parses a whole module into `p` (C++ `Parser::module`). `p.failed` != 0 on a parse error or a
@@ -655,6 +686,8 @@ pub fn parse(src: Slice<u8>, p: &mut Layout) {
     p.mark_count = 0;
     p.split_count = 0;
     p.verdict_count = 0;
+    p.end_count = 0;
+    p.last_end = 0;
     p.depth = 0;
     p.in_cast = false;
     p.const_pointer = false;
@@ -666,6 +699,7 @@ pub fn parse(src: Slice<u8>, p: &mut Layout) {
     path(src, p);
     need(src, p, ";".bytes());
     while (ended(p) == false) {
+        let before = p.end_count;
         annotations(src, p);
         if (eat(src, p, "import".bytes())) {
             path(src, p);
@@ -675,7 +709,9 @@ pub fn parse(src: Slice<u8>, p: &mut Layout) {
             need(src, p, ";".bytes());
         } else {
             eat(src, p, "pub".bytes());
-            declaration(src, p);
+            if (declaration(src, p) == false) {
+                p.end_count = before;
+            }
         }
     }
 }
@@ -688,6 +724,8 @@ const shape_name: u32 = 1;
 const shape_match: u32 = 2;
 // A statement `match` whose arms hold a block: `expr` returns it without postfix / binary parsing.
 const shape_statement_match: u32 = 3;
+// A member access on a non-name (`f().x`, `a[0].b`): C++ `Expr::Member`, callable.
+const shape_member: u32 = 4;
 
 // C++ `precedence`: binary operator levels, 0 = not a binary operator.
 fn precedence(src: Slice<u8>, p: &mut Layout): u32 {
@@ -908,9 +946,13 @@ fn primary(src: Slice<u8>, p: &mut Layout, named: bool, statement_match: bool): 
         return shape_other;
     }
     if (eat(src, p, "(".bytes())) {
-        expression(src, p, 1, true, false);
+        // C++ returns the inner node: `(a)` stays a Name (`(a) { x: 1 }`, `(a).b` folds).
+        var inner = expression(src, p, 1, true, false);
         need(src, p, ")".bytes());
-        return shape_other;
+        if (inner == shape_statement_match) {
+            inner = shape_match;
+        }
+        return inner;
     }
     if (at(src, p, "[".bytes())) {
         mark_here(p, list);
@@ -965,6 +1007,10 @@ fn expression(src: Slice<u8>, p: &mut Layout, lowest: u32, named: bool, statemen
             continue;
         }
         if (at(src, p, "(".bytes())) {
+            if (shape != shape_name && shape != shape_member) {
+                fail(p); // C++ E0901: indirect function calls (`a[0](1)`, `f()(x)`)
+                break;
+            }
             mark_here(p, list);
             take(src, p);
             if (at(src, p, ")".bytes()) == false) {
@@ -990,7 +1036,7 @@ fn expression(src: Slice<u8>, p: &mut Layout, lowest: u32, named: bool, statemen
         if (eat(src, p, ".".bytes())) {
             identifier(src, p); // a name path stays a name (C++ folds `a.b` into the Name)
             if (shape != shape_name) {
-                shape = shape_other;
+                shape = shape_member;
             }
             continue;
         }
@@ -1052,6 +1098,24 @@ fn verdict(p: &mut Layout, at: usize): u32 {
         return p.verdicts[low].role;
     }
     return 0;
+}
+
+// Drops the verdicts before `at` (the parser never looks behind itself), so `max_verdicts`
+// bounds the `<` one scan decides instead of every `<` in the file.
+fn drop_verdicts(p: &mut Layout, at: usize) {
+    var keep: usize = 0;
+    while (keep < p.verdict_count && p.verdicts[keep].at < at) {
+        keep += 1;
+    }
+    if (keep == 0) {
+        return;
+    }
+    var i: usize = 0;
+    while (keep + i < p.verdict_count) {
+        p.verdicts[i] = p.verdicts[keep + i];
+        i += 1;
+    }
+    p.verdict_count -= keep;
 }
 
 // Ends every open candidate as less-than (`fail_all`).
@@ -1188,6 +1252,7 @@ fn type_arguments_follow(src: Slice<u8>, p: &mut Layout): bool {
     }
     let at_byte = p.tok.start;
     if (verdict(p, at_byte) == 0) {
+        drop_verdicts(p, at_byte);
         scan_type_arguments(src, p);
     }
     return verdict(p, at_byte) == 1;
@@ -1264,6 +1329,7 @@ fn statement_body(src: Slice<u8>, p: &mut Layout) {
     }
     if (at(src, p, "match".bytes())) {
         if (expression(src, p, 1, true, true) == shape_match) {
+            add_end(p); // C++ `Stmt::Match`: the match's `}`
             eat(src, p, ";".bytes());
         } else {
             need(src, p, ";".bytes());

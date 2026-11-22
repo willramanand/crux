@@ -189,7 +189,7 @@ fn main(): i32 {{
 # `--layout` (slices 3-4): `layout::parse` roles + logical splits == C++ `SyntaxLayout` (from
 # `crux-lex-probe --roles`) on the whole file (slice 4 dropped the D-C49 skips).
 # Exit: 6 Crux parse error, 7 table overflow, 8 depth cap, 20 + index (capped 210) first role
-# mismatch, 4 Crux has extra roles, 9 split mismatch.
+# mismatch, 4 Crux has extra roles, 9 split mismatch, 11 statement-end mismatch (slice 5).
 LAYOUT_PROGRAM = """module fmt_cx_check;
 import lex;
 import layout;
@@ -197,6 +197,7 @@ fn main(): i32 {{
     var src: u8[{n}] = [{src}];
     var roles: u32[{m}] = [{roles}];
     var splits: u32[{k}] = [{splits}];
+    var ends: u32[{e}] = [{ends}];
     var p = layout::empty();
     layout::parse(&src, &mut p);
     if (p.failed != 0) {{
@@ -230,6 +231,16 @@ fn main(): i32 {{
     }}
     if (mine != p.split_count) {{
         return 9;
+    }}
+    if (p.end_count + 1 != ends.len()) {{
+        return 11;
+    }}
+    i = 0;
+    while (i < p.end_count) {{
+        if (p.ends[i] != ends[i] as usize) {{
+            return 11;
+        }}
+        i += 1;
     }}
     return 0;
 }}
@@ -266,6 +277,16 @@ LAYOUT_SNIPPETS = {
                     b"    let r = match e { .a => 1, .b { x, y: z } => 2, ok(v) => 3, err() => 4,"
                     b" 1 | 2..=3 | -4 => { }, 'c' => 5, };\n"
                     b"    return $\"{x + 1}\";\n}\n"),
+    # Slice 5 statement ends: annotations (dropped on interfaces / method-less impls), nested
+    # statement matches; `(a)` keeps the Name shape; method calls on members.
+    "statement-ends": (b"module m;\n@target::os(\"windows\") import a;\n"
+                       b"@target::os(\"linux\") @target::arch(\"x86_64\") struct S { }\n"
+                       b"@target::os(\"linux\") interface I { fn f(); }\n"
+                       b"@target::os(\"linux\") impl I for S { }\n"
+                       b"@target::os(\"linux\") impl J for S { fn g() { } fn h() { } }\n"
+                       b"fn f() {\n    match x { _ => { match y { _ => { } } } }\n"
+                       b"    let q = (a) { v: 1 }; let r = (a).b(1); let s = f().g(2).h(3);\n"
+                       b"    let t = a[0].m(1); let u = match z { _ => 1, }.n();\n}\n"),
     "statement-match": (b"module m;\nfn f(): i32 {\n    match x { .a => { return 1; } _ => { } }\n"
                         b"    match y { _ => 2, };\n    return 0;\n}\n"),
     # `*=` after a pointer type splits into `*` Suffix + `=` (H2.1a review); `as (T*)` parses `*`.
@@ -288,6 +309,10 @@ LAYOUT_SNIPPETS = {
     "reject-unsized": b"module m;\ntype A = u8[];\n",
     "reject-half-open": b"module m;\nfn f() { match x { 1..2 => 1, } }\n",
     "reject-closure": b"module m;\nfn f() { let a = fn; }\n",
+    # Slice 4 review carries: C++ E0901 indirect calls; `(a)` stays a Name.
+    "reject-indirect-index": b"module m;\nfn f() { a[0](1); }\n",
+    "reject-indirect-call": b"module m;\nfn f() { f()(x); }\n",
+    "reject-indirect-variant": b"module m;\nfn f() { let a = .v(1); }\n",
 }
 
 DEEP_PROGRAM = """module fmt_cx_check;
@@ -316,11 +341,13 @@ def check_layout(cruxc, probe, work, index, path):
         return f"skip {path.name}: C++ rejects ({probe_run.stdout.strip()})", True, 0
     if probe_run.returncode != 0 and not deep:
         return f"FAIL {path.name}: probe {probe_run.returncode} {probe_run.stderr.strip()}", False, 0
-    roles, splits = [], []
+    roles, splits, ends = [], [], []
     for line in probe_run.stdout.splitlines() if not deep else []:
         fields = line.split()
         if fields[0] == "r":
             roles += [int(fields[1]), int(fields[2])]
+        elif fields[0] == "e":
+            ends.append(int(fields[1]))
         else:
             splits.append(int(fields[1]))
     folder = work / f"{index:03d}_{path.stem}"
@@ -340,7 +367,8 @@ def check_layout(cruxc, probe, work, index, path):
     status, detail = build_and_run(cruxc, folder, LAYOUT_PROGRAM.format(
         n=len(data), src=", ".join(str(b) for b in data), m=len(roles) + 2,
         roles=", ".join(str(v) for v in roles + [0, 0]), k=len(splits) + 1,
-        splits=", ".join(str(v) for v in splits + [0])))
+        splits=", ".join(str(v) for v in splits + [0]), e=len(ends) + 1,
+        ends=", ".join(str(v) for v in ends + [0])))
     if status is None:
         return f"FAIL {path.name}: {detail}", False, 0
     if status != 0:

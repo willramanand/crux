@@ -4,6 +4,7 @@
 // Crux formatter lexer in tools/fmt-cx/. On a lex error: `error <code> <start> <end>`, exit 1.
 #include "crux.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -12,6 +13,71 @@
 #include <vector>
 
 namespace {
+// Copy of the formatter's `statement_ends` walk (src/formatter.cpp, file-local there): statement
+// `match` ends + `@target` annotation ends, the bytes after which the Writer breaks the line.
+void statement_ends(const crux::Stmt& statement, std::vector<size_t>& ends);
+void expression_ends(const crux::Expr& expression, std::vector<size_t>& ends) {
+    for (const auto& argument : expression.args) {
+        expression_ends(*argument, ends);
+    }
+    for (const auto& arm : expression.arms) {
+        if (arm->expr) {
+            expression_ends(*arm->expr, ends);
+        }
+        if (arm->body) {
+            statement_ends(*arm->body, ends);
+        }
+    }
+}
+void statement_ends(const crux::Stmt& statement, std::vector<size_t>& ends) {
+    if (statement.kind == crux::Stmt::Match) {
+        ends.push_back(statement.expr->span.end);
+    }
+    for (const auto& child : statement.statements) {
+        statement_ends(*child, ends);
+    }
+    for (const auto* child : {statement.body.get(), statement.otherwise.get(), statement.init.get(),
+                              statement.increment.get()}) {
+        if (child) {
+            statement_ends(*child, ends);
+        }
+    }
+    for (const auto* expression :
+         {statement.expr.get(), statement.place.get(), statement.condition.get()}) {
+        if (expression) {
+            expression_ends(*expression, ends);
+        }
+    }
+}
+std::vector<size_t> module_ends(const crux::Module& module) {
+    std::vector<size_t> ends;
+    for (const auto& function : module.functions) {
+        statement_ends(*function.body, ends);
+    }
+    for (const auto& constant : module.constants) {
+        expression_ends(*constant.expr, ends);
+    }
+    auto annotation_ends = [&](const auto& declarations) {
+        for (const auto& declaration : declarations) {
+            for (const auto& condition : declaration.target_conditions) {
+                ends.push_back(condition.span.end);
+            }
+        }
+    };
+    annotation_ends(module.imports);
+    annotation_ends(module.functions);
+    annotation_ends(module.structures);
+    annotation_ends(module.enumerations);
+    annotation_ends(module.constants);
+    annotation_ends(module.globals);
+    annotation_ends(module.aliases);
+    for (const auto& global : module.globals) {
+        expression_ends(*global.initializer, ends);
+    }
+    std::sort(ends.begin(), ends.end());
+    ends.erase(std::unique(ends.begin(), ends.end()), ends.end());
+    return ends;
+}
 // `--roles` (S1 slice 3): the parser's SyntaxLayout as `r <byte> <role>` lines (roles sorted by
 // byte), then `s <byte>` per logical token split (a logical token starting where no lexer token
 // does: the rest of a split `>>` / `>=`). A lex or parse error: `error <code> <start> <end>`.
@@ -20,9 +86,14 @@ int dump_roles(crux::Source& source) {
         source.validate();
         const auto tokens = crux::lex(source);
         crux::SyntaxLayout layout;
-        crux::parse(source, tokens, &layout);
+        const auto module = crux::parse(source, tokens, &layout);
         if (!source.diagnostics.empty()) {
             throw crux::Stop{};
+        }
+        // `e <byte>` (S1 slice 5): statement ends, sorted, duplicates dropped (impl methods
+        // repeat their impl's annotation ends).
+        for (const size_t end : module_ends(module)) {
+            std::printf("e %zu\n", end);
         }
         for (const auto& [byte, role] : layout.roles) {
             std::printf("r %zu %d\n", byte, static_cast<int>(role));
