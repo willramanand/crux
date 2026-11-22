@@ -67,6 +67,18 @@ def run(command, env=None):
         raise RuntimeError(f"{Path(command[0]).name} failed (exit {result.returncode})")
 
 
+def tidy_files(command, sources, build, env, root=ROOT):
+    """Runs clang-tidy (`command` + source + -p build) on every source, then raises once naming
+    every failing file, not just the first: one red file used to hide the rest."""
+    failed=[]
+    for source in sources:
+        print(f"Checking {source.relative_to(root)}",flush=True)
+        result=subprocess.run([*command,str(source),"-p",str(build),"--quiet"],cwd=root,env=env)
+        if result.returncode: failed.append(source.relative_to(root).as_posix())
+    if failed:
+        raise RuntimeError(f"clang-tidy failed in {len(failed)} file(s):\n"+"\n".join(f"  {name}" for name in failed))
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir",type=Path,default=ROOT/("build" if os.name=="nt" else "build-linux"))
@@ -105,14 +117,7 @@ def main():
         env=dict(os.environ)
         if os.name=="nt" and cache.get("CRUX_HOST_INCLUDE"):
             env["INCLUDE"]=cache["CRUX_HOST_INCLUDE"]
-        failed=[]
-        for source in sources:
-            print(f"Checking {source.relative_to(ROOT)}",flush=True)
-            result=subprocess.run([tidy,str(source),"-p",str(build),"--quiet"],cwd=ROOT,env=env)
-            if result.returncode: failed.append(source.relative_to(ROOT).as_posix())
-        # Report every failing file, not just the first: one red file used to hide the rest.
-        if failed:
-            raise RuntimeError(f"clang-tidy failed in {len(failed)} file(s):\n"+"\n".join(f"  {name}" for name in failed))
+        tidy_files([tidy],sources,build,env)
     if args.format_only: print("C++ formatting checks passed.")
     elif args.tidy_only: print("clang-tidy checks passed.")
     else: print("C++ formatting and clang-tidy checks passed.")
