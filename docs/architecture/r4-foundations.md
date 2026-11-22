@@ -242,6 +242,9 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      E07xx names in D565 / D566 / the c2 notes are the spec table's meanings. Proposed real block (lane C rows,
      then a lane B swap): E0411 legacy form, E0412 missing, E0413 mismatch, E0414 undeclared conformance (c3),
      E0415 coherence, E0416 shared name, E0417 visibility, E0418 duplicate.
+569. D569 (c2 slice 2): a method from an impl in the interface's module (foreign target) is callable only from
+     modules importing that module (else E0102 naming it), so the caller's deep interface hash covers the impl.
+     Alt: callable everywhere + fold every impl-providing module into dependents' keys (wider rebuilds).
 
 ## Steps
 ### R4a borrow engine + M2
@@ -567,6 +570,19 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   types validated without an impl, implicit `from` compare, `syntax_adjustment_cases.json` fixtures to `impl` form + E07xx
   (D390/D391; only the legacy-impl case renamed to `legacy_conformance_list_rejected` here), parser placeholders for interface /
   impl recovery, formatter golden, grammars (lane C).
+
+### c2 slice 2 (branch `r4c-c2b`; D569)
+- Slice 1 nit: alias vs qualified-path impl targets get distinct E0111 messages (`self path` case proves its branch).
+- Foreign target: the signature pass resolves each impl target first (`Implementation::resolved_target`, reused by
+  `check_implementations`); `implementation_structure` maps an impl method to its struct and, for a foreign struct (written
+  as a module path), registers it in `Structure::interface_methods` (clash with an inherent method, field or other impl =
+  E0101, D566). `find_method` falls back to that map: private = E0111, caller not importing the impl's module = E0102 (D569).
+  Third-module impls stay E0111. Deep-hash prefix `crux-deep-3`.
+- `Self` in impl bodies: the parser holds the impl target + associated types while a method body parses; `Self` as an
+  expression name (literal, `Self.f()`) and `Self` / `Self.Name` as a type are substituted there.
+- Slice 3 (next): impls for enums / primitives, interface generics, requirement types validated without an impl, implicit
+  `from` compare, `syntax_adjustment_cases.json` fixtures to `impl` form + E07xx (D390/D391), parser placeholders for
+  interface / impl recovery, formatter golden; lane C: grammars, manual rows E0411-E0418 (then lane B swaps codes).
 ### c3 (branch `r4c-c3`; D454-D457)
 - Slice 1 done: free generic fns check once (D115). `declare_generics` (declare pass) gives each parameter its
   opaque `Type::Parameter` (D454); `resolve_bounds` (signature pass) binds bounds to interfaces;
