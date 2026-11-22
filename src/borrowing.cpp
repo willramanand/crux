@@ -4601,10 +4601,13 @@ class BorrowChecker {
             // H2.2c (D574, D660): a raw view borrows its anchor (a reborrow of each of the
             // anchor's loans, like a call's `from` input), else its pointer's own place (scoped
             // like `&p`), so storing or returning it past that source is E0204.
+            // H2.3b: `bytes_of[_mut](&v)` borrows its reference operand the same way (an anchor).
+            const bool bytes_view =
+                e.kind == Expr::PointerMethod && (e.text == "bytes_of" || e.text == "bytes_of_mut");
             if (e.kind == Expr::PointerMethod &&
-                (e.text == "from_raw_parts" || e.text == "from_raw_parts_mut")) {
-                const bool mut = e.text == "from_raw_parts_mut";
-                const bool anchored = e.args.size() == 3;
+                (bytes_view || e.text == "from_raw_parts" || e.text == "from_raw_parts_mut")) {
+                const bool mut = e.text == "from_raw_parts_mut" || e.text == "bytes_of_mut";
+                const bool anchored = bytes_view || e.args.size() == 3;
                 if (anchored) {
                     // A `&mut` local anchor is reborrowed like a call argument, not moved.
                     const auto& arg = *e.args[0];

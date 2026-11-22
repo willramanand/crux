@@ -638,6 +638,8 @@ struct GenericParam {
     std::vector<std::pair<Unit*, const Interface*>> interfaces = {};
     // c3 slice 2 (D458): the builtin marker bounds `Copy` / `Linear` (std_ops.cx waits for c7).
     bool copy_bound = false, linear_bound = false;
+    // H2.3b (D575): the builtin marker bound `Plain` (spec section 15 Raw memory rule 7).
+    bool plain_bound = false;
 };
 // Bytes of distinct composite type names this thread has spelled (the interning cache's text).
 size_t interned_type_name_bytes();

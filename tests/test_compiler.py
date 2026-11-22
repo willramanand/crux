@@ -6518,6 +6518,78 @@ fn main():i32{
                     "struct B{d:u8[memory::size_of<S>()];} fn main(){}", "E0901",
                     status="unsupported")
 
+    def test_plain_byte_ops(self):
+        # H2.3b (spec section 15 Raw memory rules 4 / 7, D672-D675): bitcast / transmute /
+        # bytes_of[_mut] / zeroed / read_from, O0 + O2. Old compilers: E0100 (unknown names).
+        prelude = ("module main; import std::memory; struct P{a:u16;b:u16;} "
+                   "struct Pad{a:u8;b:u32;} enum E{one,two} ")
+        program = prelude + (
+            "fn sum<T: Plain>(bytes: Slice<u8>, at: usize): T { return memory::read_from<T>(bytes, at); }"
+            "fn main():i32{"
+            "let one: f32 = 1.0; let f = memory::bitcast<u32>(one);"
+            "if(f != 0x3f800000){return 1;}"
+            "let word: u32 = 0x04030201; let arr = memory::bitcast<u8[4]>(word);"
+            "if(arr[3] != 4){return 2;}"
+            "let pw: u32 = 0x00050007; let p = memory::bitcast<P>(pw);"
+            "if(p.a != 7 || p.b != 5){return 3;}"
+            "var v: u32 = 0x11223344; let bs = memory::bytes_of(&v);"
+            "if(bs.len() != 4 || bs[0] != 0x44){return 4;}"
+            "let z = memory::zeroed<P>(); let zi = memory::zeroed<u64>();"
+            "if(z.a != 0 || z.b != 0 || zi != 0){return 5;}"
+            "let raw: u8[6] = [9, 1, 2, 3, 4, 8];"
+            "let w = memory::read_from<u32>(raw.slice(0, 6), 1); if(w != 0x04030201){return 6;}"
+            "let q = sum<P>(raw.slice(0, 6), 2); if(q.a != 0x0302){return 7;}"
+            "var m: u16 = 0; let mb = memory::bytes_of_mut(&mut m); mb[1] = 1;"
+            "if(m != 256){return 8;}"
+            "var t: i32 = 0; let all: u32 = 0xffffffff; unsafe { t = memory::transmute<i32>(all); } if(t != -1){return 9;}"
+            "return 42;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        # A25: read_from past the end panics P0006 (also an offset beyond len).
+        for at in ("3", "7"):
+            with self.subTest(at=at):
+                self.native("module main; import std::memory; fn main(){"
+                            "let raw: u8[6] = [1, 2, 3, 4, 5, 6]; let n: usize = " + at + ";"
+                            "let w = memory::read_from<u32>(raw.slice(0, 6), n);}",
+                            panic="P0006")
+        for body, code in [
+            ("let b = memory::bitcast<bool>(two);", "E0832"),          # A8
+            ("let b = memory::bitcast<u8>(true);", "E0832"),
+            ("let x = Pad{a:1,b:2}; let b = memory::bytes_of(&x);", "E0832"),  # A10
+            ("let z = memory::zeroed<u32*>();", "E0832"),              # A11
+            ("let z = memory::zeroed<&u32>();", "E0832"),
+            ("let z = memory::zeroed<E>();", "E0832"),
+            ("let z = memory::zeroed<char>();", "E0832"),
+            ("let b = memory::bitcast<u16>(one);", "E0831"),
+            ("unsafe { let b = memory::transmute<u16>(one); }", "E0831"),
+            ("let b = memory::transmute<i32>(one);", "E0830"),
+            ("var x: u32 = 1; let b = memory::bytes_of_mut(&x);", "E0102"),
+        ]:
+            with self.subTest(body=body):
+                self.reject(prelude + "fn main(){let two: u8 = 2; let one: u32 = 1;" + body + "}", code)
+        # `T: Plain` checked per instance; the view borrows its operand (E0204 past it).
+        self.reject(prelude + "fn z<T: Plain>(): T { return memory::zeroed<T>(); }"
+                    "fn main(){let p = z<Pad>();}", "E0832")
+        self.reject(prelude + "fn z<T>(): T { return memory::zeroed<T>(); } fn main(){}",
+                    "E0832")
+        self.reject(prelude + "impl Plain for Pad {} fn main(){}", "E0832")
+        self.reject(prelude + "struct W<T: Plain>{v:T;} fn main(){let w = W<bool>{v:true};}",
+                    "E0832")
+        self.accept(prelude + "struct W<T: Plain>{v:T;} fn main(){let w = W<P>{v:P{a:1,b:2}};}")
+        # Rhift H2-3: parse a header out of a byte buffer through a `T: Plain` helper.
+        self.native("module main; import std::memory; struct Hdr{magic:u32;count:u16;kind:u16;}"
+                    "fn parse<T: Plain>(bytes: Slice<u8>, at: usize): T {"
+                    "return memory::read_from<T>(bytes, at); }"
+                    "fn main():i32{var h = Hdr{magic:0x46524843,count:3,kind:7};"
+                    "var buf: u8[12] = [0; 12]; let src = memory::bytes_of(&h);"
+                    "var i: usize = 0; while(i < 8){buf[i + 4] = src[i]; i = i + 1;}"
+                    "let got = parse<Hdr>(buf.slice(0, 12), 4);"
+                    "if(got.magic != 0x46524843 || got.count != 3 || got.kind != 7){return 1;}"
+                    "return 42;}", 42, mode="release")
+        self.reject(prelude + "fn f(): Slice<u8> { let x: u32 = 1; return memory::bytes_of(&x); }"
+                    "fn main(){}", "E0204")
+
     def test_offset_of_paths(self):
         # D669: offset_of<T>(.field.path) walks by-value struct fields only; any other step,
         # unknown field, non-path operand or generic T is E0834. Old compilers: E0901 / E0100.

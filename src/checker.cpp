@@ -122,6 +122,66 @@ std::optional<lowering::IrType> laid_out(lowering::IrTypes& types, const Program
     };
     return lowering::ir_shape(types, t, named, true);
 }
+// H2.3b (spec section 15 Raw memory rule 7, D672): whether every bit pattern of `t` is a valid
+// value. Plain = integers, floats, sized arrays of Plain, structs (incl. instances) of all-Plain
+// fields with no padding bytes and no destructor; a type parameter is Plain when bounded
+// `T: Plain`. Not Plain: bool, char, enums, pointers, references, owners, optionals, results,
+// views, void. Inferred from the layout the interface already carries (D673).
+bool plain_type(const Program& program, const Type& t, std::set<std::string>& open) {
+    switch (t.form) {
+    case Type::Parameter:
+        if (program.type_parameters) {
+            for (const auto& p : *program.type_parameters) {
+                if (p.name == t.name) {
+                    return p.plain_bound;
+                }
+            }
+        }
+        return false;
+    case Type::Array:
+        return t.length != Type::unsized && plain_type(program, *t.element, open);
+    case Type::Named:
+        break;
+    default:
+        return false;
+    }
+    if (t.integer() || t.floating()) {
+        return true;
+    }
+    if (!program.structures || (t.traits && t.traits->parametric)) {
+        return false;
+    }
+    const std::string name = t.name.str();
+    const auto found = program.structures->find(name);
+    if (found == program.structures->end() || found->second->destructor ||
+        !open.insert(name).second) {
+        return false;
+    }
+    lowering::IrTypes types;
+    uint64_t packed = 0;
+    bool plain = true;
+    for (const auto& field : found->second->fields) {
+        std::set<std::string> layout_open;
+        const auto laid = laid_out(types, program, field.type, layout_open);
+        if (!laid || !plain_type(program, field.type, open)) {
+            plain = false;
+            break;
+        }
+        packed += types.alloc_size(*laid);
+    }
+    open.erase(name);
+    if (!plain) {
+        return false;
+    }
+    // Padding: all-Plain fields have none inside, so any gap shows as a larger struct size.
+    std::set<std::string> layout_open;
+    const auto whole = laid_out(types, program, t, layout_open);
+    return whole && types.alloc_size(*whole) == packed;
+}
+bool plain_type(const Program& program, const Type& t) {
+    std::set<std::string> open;
+    return plain_type(program, t, open);
+}
 // D671: `memory::size_of` / `align_of` / `offset_of` named by a call, else empty.
 std::optional<std::string> layout_query_name(Program& program, Unit& unit, const Expr& e) {
     if (e.kind != Expr::Call || e.text.find('.') == std::string::npos) {
@@ -894,6 +954,9 @@ void check_instance_bounds(Program& program, const std::vector<GenericParam>& ge
         if (p.copy_bound && !(declared ? declared->copy_bound : argument.copyable())) {
             unmet("Copy", "E0102");
         }
+        if (p.plain_bound && !(declared ? declared->plain_bound : plain_type(program, argument))) {
+            unmet("Plain", "E0832");
+        }
         for (const auto& [_, interface] : p.interfaces) {
             if (!satisfies_interface(program, argument, interface)) {
                 unmet(interface->name, "E0414");
@@ -908,7 +971,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
     if (use && !program.navigating) {
         bool bounded = false;
         for (const auto& p : generics) {
-            bounded = bounded || p.copy_bound || !p.interfaces.empty();
+            bounded = bounded || p.copy_bound || p.plain_bound || !p.interfaces.empty();
         }
         bool concrete = true;
         for (const auto& a : args) {
@@ -3114,6 +3177,9 @@ class Checker {
             if (p.copy_bound && !argument.copyable()) {
                 unmet("Copy", "E0102");
             }
+            if (p.plain_bound && !plain_type(program, argument)) {
+                unmet("Plain", "E0832");
+            }
             for (const auto& [_, interface] : p.interfaces) {
                 if (!satisfies(argument, interface)) {
                     unmet(interface->name, "E0414");
@@ -4024,6 +4090,122 @@ class Checker {
         e->constant = Wide(1);
         e->is_place = false;
     }
+    // H2.3b (spec section 15 Raw memory rules 3 / 4 / 7): the byte-level operations, rewritten
+    // to Expr::PointerMethod (text = the name, cast_type = the target / element type).
+    // `bitcast<U>(v)` / `zeroed<T>()` / `bytes_of[_mut](&v)` / `read_from<T>(bytes, offset)`
+    // are safe for Plain types only (E0832); `transmute<U>(v)` is unsafe (E0830) for any type.
+    // A size mismatch is E0831; a generic side cannot be sized here, so it is E0831 too (D674).
+    static inline const std::set<std::string, std::less<>> byte_operation_names{
+        "bitcast", "transmute", "bytes_of", "bytes_of_mut", "zeroed", "read_from"};
+    void byte_operation(E& e, const std::string& name) {
+        const std::string spelled = "memory::" + name;
+        const bool cast = name == "bitcast" || name == "transmute";
+        const bool view = name == "bytes_of" || name == "bytes_of_mut";
+        if (name == "transmute" && unsafe_depth == 0) {
+            s.fail("E0830",
+                   "'memory::transmute' requires an `unsafe { }` block (the bytes must be a "
+                   "valid value of the target type); use memory::bitcast for Plain types",
+                   e->span);
+        }
+        const size_t want = name == "zeroed" ? 0 : name == "read_from" ? 2 : 1;
+        if (e->args.size() != want) {
+            s.fail("E0102",
+                   spelled + " takes " +
+                       (want == 0   ? std::string("no arguments")
+                        : want == 1 ? std::string("one argument")
+                                    : std::string("two arguments: (bytes, offset)")),
+                   e->span);
+        }
+        std::optional<Type> target;
+        if (e->type_args) {
+            if (e->type_args->size() != 1 || (*e->type_args)[0].value) {
+                s.fail("E0102", spelled + " takes one type argument", e->span);
+            }
+            target = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
+        } else if (!view) {
+            s.fail("E0102", spelled + " needs its type argument: " + spelled + "<T>(..)", e->span);
+        }
+        const auto not_plain = [&](const Type& t, Span span) {
+            s.fail("E0832",
+                   spelled +
+                       " needs a Plain type (every bit pattern valid: integers, floats, "
+                       "arrays and padding-free structs of them); `" +
+                       display_type(t) + "` is not Plain",
+                   span);
+        };
+        const auto sized = [&](const Type& t) -> std::optional<uint64_t> {
+            std::set<std::string> open;
+            if (auto laid = layout_type(t, open)) {
+                return layout_types.alloc_size(*laid);
+            }
+            return std::nullopt;
+        };
+        Type result{"void"};
+        if (cast) {
+            if (target && *target == Type{"void"}) {
+                s.fail("E0102", spelled + " needs a sized target type", e->span);
+            }
+            expression(e->args[0]);
+            const Type& from = e->args[0]->type;
+            if (name == "bitcast") {
+                if (!plain_type(program, from)) {
+                    not_plain(from, e->args[0]->span);
+                }
+                if (!plain_type(program, *target)) {
+                    not_plain(*target, e->span);
+                }
+            }
+            const auto a = sized(from), b = sized(*target);
+            if (!a || !b || *a != *b) {
+                s.fail("E0831",
+                       spelled + " needs equal sizes: `" + display_type(from) + "` is " +
+                           (a ? std::to_string(*a) + " bytes" : std::string("not sized here")) +
+                           ", `" + display_type(*target) + "` is " +
+                           (b ? std::to_string(*b) + " bytes" : std::string("not sized here")),
+                       e->span);
+            }
+            result = *target;
+        } else if (view) {
+            const bool mut = name == "bytes_of_mut";
+            expression(e->args[0]);
+            const Type& reference = e->args[0]->type;
+            if (mut ? reference.form != Type::MutableReference : !reference.reference()) {
+                s.fail("E0102",
+                       spelled + " takes " + (mut ? "a `&mut` reference" : "a reference") + ": " +
+                           spelled + (mut ? "(&mut v)" : "(&v)"),
+                       e->args[0]->span);
+            }
+            const Type& pointee = *reference.element;
+            if (target && *target != pointee) {
+                s.fail("E0102",
+                       spelled + "<" + display_type(*target) + "> takes a reference to `" +
+                           display_type(*target) + "`",
+                       e->args[0]->span);
+            }
+            if (!plain_type(program, pointee)) {
+                not_plain(pointee, e->args[0]->span);
+            }
+            target = pointee;
+            result = Type::compose(mut ? Type::MutableReference : Type::SharedReference,
+                                   Type::array(Type{"u8"}, Type::unsized));
+        } else {
+            if (!plain_type(program, *target)) {
+                not_plain(*target, e->span);
+            }
+            if (name == "read_from") {
+                expression(e->args[0], Type::compose(Type::SharedReference,
+                                                     Type::array(Type{"u8"}, Type::unsized)));
+                expression(e->args[1], Type{"usize"});
+            }
+            result = *target;
+        }
+        e->kind = Expr::PointerMethod;
+        e->text = name;
+        e->type = result;
+        e->cast_type = *target;
+        e->type_args.reset();
+        e->is_place = false;
+    }
     // H2.2a slice 2 + H2.2b: the compiler-provided `std::memory` functions (raw-memory.md
     // Unsafe operations rows 5 / 6, Provenance lowering). Rewritten to Expr::PointerMethod
     // (text = the function name, args as written); false for any other call.
@@ -4043,7 +4225,13 @@ class Checker {
                                                               "forget",
                                                               "size_of",
                                                               "align_of",
-                                                              "offset_of"};
+                                                              "offset_of",
+                                                              "bitcast",
+                                                              "transmute",
+                                                              "bytes_of",
+                                                              "bytes_of_mut",
+                                                              "zeroed",
+                                                              "read_from"};
         if (!names.contains(selected->second)) {
             return std::nullopt;
         }
@@ -4061,6 +4249,10 @@ class Checker {
         }
         if (name == "offset_of") {
             offset_query(e);
+            return true;
+        }
+        if (byte_operation_names.contains(name)) {
+            byte_operation(e, name);
             return true;
         }
         const bool maker = name == "with_exposed_provenance" || name == "without_provenance";
@@ -6919,9 +7111,18 @@ class Phases {
         auto& source = *unit.source;
         for (auto& p : generics) {
             p.interfaces.clear();
-            p.copy_bound = p.linear_bound = false;
+            p.copy_bound = p.linear_bound = p.plain_bound = false;
             p.type.traits = nullptr;
             for (const auto& path : p.bounds) {
+                // H2.3b (D575): `Plain` = builtin marker bound, satisfied exactly when the
+                // inferred property holds (plain_type); no impl can grant it.
+                if (path == "Plain") {
+                    if (p.plain_bound) {
+                        source.fail("E0101", "duplicate bound 'Plain'", p.span);
+                    }
+                    p.plain_bound = true;
+                    continue;
+                }
                 // D458: `Copy` / `Linear` are builtin marker bounds (std_ops.cx waits for c7).
                 if (path == "Copy" || path == "Linear") {
                     bool& marker = path == "Copy" ? p.copy_bound : p.linear_bound;
@@ -7246,6 +7447,13 @@ class Phases {
                     if (candidate.name == name) {
                         interface = &candidate;
                     }
+                }
+                if (!interface && path == "Plain") {
+                    // D575: Plain holds exactly when inferred (spec section 15 rule 7).
+                    source.fail("E0832",
+                                "'Plain' is inferred from the type's layout and cannot be "
+                                "implemented",
+                                impl.interface_span);
                 }
                 if (!interface) {
                     source.fail("E0102", "unknown interface '" + path + "'", impl.interface_span);

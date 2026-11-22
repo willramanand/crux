@@ -539,5 +539,70 @@ fn main() {
 }
 ```
 
-Not yet: layout queries in struct field and signature array lengths, and the manual's own
-unsafe chapter (ROADMAP H2).
+### `Plain` types and byte operations
+
+A type is `Plain` when every bit pattern is a valid value: integers, floats, sized arrays of
+Plain, and structs whose fields are all Plain with no padding bytes and no destructor. The
+compiler infers it; `impl Plain` is E0832. `bool`, `char`, enums, pointers, references, owners,
+optionals and views are not Plain. Plain types get safe byte-level operations from
+`std::memory`:
+
+- `bitcast<U>(v)` rereads `v`'s bytes as `U` (both Plain, same size);
+- `bytes_of(&v)` / `bytes_of_mut(&mut v)` view `v` as `Slice<u8>` / `SliceMut<u8>` (the view
+  borrows `v`);
+- `zeroed<T>()` is an all-zero `T`;
+- `read_from<T>(bytes, offset)` copies a `T` out of a byte view at any offset, bounds-checked
+  (past the end panics P0006).
+
+A byte operation on a non-Plain type is E0832; a size mismatch is E0831. `transmute<U>(v)` is
+the unchecked form for any equal-sized types and needs `unsafe { }` (E0830). A generic
+parameter bounded `T: Plain` works with `zeroed`, `bytes_of` and `read_from`; each instance
+checks the bound (E0832).
+
+```crux run expect-exit=42
+module structs::plain_bytes;
+
+import std::memory;
+
+struct Pixel {
+    r: u8;
+    g: u8;
+    b: u8;
+    a: u8;
+}
+
+fn load<T: Plain>(bytes: Slice<u8>, at: usize): T {
+    return memory::read_from<T>(bytes, at);
+}
+
+fn main(): i32 {
+    let word: u32 = 0x2a000000;
+    let px = memory::bitcast<Pixel>(word);
+    let raw: u8[6] = [0, 0, 7, 0, 0, 0];
+    let n = load<u32>(raw.slice(0, 6), 2);
+    let empty = memory::zeroed<Pixel>();
+    if (n != 7 || empty.a != 0 || px.a != 42) {
+        return 1;
+    }
+    return 42;
+}
+```
+
+```crux expect-error=E0832
+module structs::plain_padding;
+
+import std::memory;
+
+struct Padded {
+    tag: u8;
+    value: u32;
+}
+
+fn main() {
+    let p = Padded { tag: 1, value: 2 };
+    let bytes = memory::bytes_of(&p);
+}
+```
+
+Not yet: layout queries in struct field and signature array lengths, `bitcast` inside generic
+bodies (E0831: sizes unknown there), and the manual's own unsafe chapter (ROADMAP H2).

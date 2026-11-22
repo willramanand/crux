@@ -424,6 +424,10 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         fn.store(fn.boolean(false), fn.field(dest, 0));
         return;
     case Expr::PointerMethod: {
+        if (auto bytes = byte_operation(e)) {
+            fn.store(*bytes, dest); // an aggregate target (Plain array / struct)
+            return;
+        }
         if (e.text.starts_with("read")) {
             // H2.2b slice 2 (D663, A15): a bitwise copy out of `*p`; the pointee keeps its
             // bytes, so the caller owns the only live copy by contract.
@@ -685,8 +689,54 @@ Value Backend::expression_value(const Expr& e) {
 // raw-memory.md Provenance lowering: `inbounds` GEP only for add / sub / offset; `addr` /
 // `with_addr` / `diff` read the address with `ptrtoaddr` (no expose, D580); `ptrtoint` only for
 // `expose_provenance`; casts are no-ops on the opaque `ptr`.
+std::optional<Value> Backend::byte_operation(const Expr& e) {
+    const auto& op = e.text;
+    if (op == "bytes_of" || op == "bytes_of_mut") {
+        // The view covers the referent's bytes: {&v, size_of(T)}.
+        auto data = expression(*e.args[0]);
+        auto view = fn.insert(fn.poison(ir(e.type)), data, 0);
+        return fn.insert(view, fn.size_of(ir(e.cast_type)), 1);
+    }
+    const auto target = ir(e.cast_type);
+    if (op == "read_from") {
+        // Bounds-checked unaligned copy (P0006): offset > len || len - offset < size_of(T),
+        // compared before subtracting.
+        const auto bytes = expression(*e.args[0]);
+        const auto at = expression(*e.args[1]);
+        const auto length = fn.extract(bytes, 1);
+        const auto beyond = fn.icmp(Pred::Ugt, at, length);
+        const auto rest = fn.binary(BinOp::Sub, length, at);
+        const auto short_tail = fn.icmp(Pred::Ult, rest, fn.size_of(target));
+        guard(fn.binary(BinOp::Or, beyond, short_tail), "P0006", e.span);
+        const auto start = fn.pointer_offset(fn.extract(bytes, 0), types.i8(), at, true);
+        return fn.raw_load(target, start, 1, false);
+    }
+    if (op == "zeroed") {
+        auto slot = scratch(e.cast_type);
+        fn.raw_memory("llvm.memset.p0.i64", slot.value(types), fn.integer(types.i8(), "0"),
+                      fn.size_of(target));
+        return fn.raw_load(target, slot.value(types), 0, false);
+    }
+    if (op == "bitcast" || op == "transmute") {
+        // Through memory: the source's bytes reread as the (equal-sized) target type; align 1
+        // because the target may need more alignment than the source slot has.
+        const auto& value = *e.args[0];
+        auto slot = scratch(value.type);
+        if (memory(value.type)) {
+            into(value, slot);
+        } else {
+            fn.store(expression(value), slot);
+        }
+        consume(value);
+        return fn.raw_load(target, slot.value(types), 1, false);
+    }
+    return std::nullopt;
+}
 Value Backend::pointer_method(const Expr& e, Value* present) {
     const auto& op = e.text;
+    if (auto bytes = byte_operation(e)) {
+        return *bytes;
+    }
     if (op == "drop_in_place") {
         // A raw pointer erases its pointee like a reference: the same referent Addr.
         drop_at(*e.args[0]->type.element, referent(*e.args[0], *e.args[0]->type.element));
