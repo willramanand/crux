@@ -5128,6 +5128,27 @@ class LspTests(unittest.TestCase):
         self.assertNotIn('E0832',user)
         self.assertEqual(client.stop(),0)
 
+    def test_uninit_type_hover_in_expression(self):
+        # c-raw-mem-ed2: `memory::Uninit<u32>` in expression form (`.new()` call) hovers the
+        # std struct doc and goes to its declaration (old: nothing recorded there).
+        text=('module main;\nimport std::memory;\n\n'
+              'fn main(): i32 {\n    var u = memory::Uninit<u32>.new();\n    u.write(7);\n'
+              '    var v: u32 = 0;\n    unsafe {\n        v = u.assume_init();\n    }\n'
+              '    return v as i32;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        hover=(self.hover_at(client,main,text,'Uninit<u32>') or {}).get('contents',{}).get('value','')
+        self.assertIn('struct Uninit',hover)
+        self.assertIn('never dropped',hover)
+        got=client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},
+            'position':position(text,text.index('Uninit<u32>')+1,False)})
+        self.assertIsNotNone(got)
+        got=got[0] if isinstance(got,list) else got
+        self.assertTrue(got['uri'].endswith('memory.cx'),got['uri'])
+        self.assertEqual(client.stop(),0)
+
     def test_memory_module_completion(self):
         # c-raw-mem-ed2: `memory::` lists the compiler-provided ops (layout queries, byte ops,
         # raw copies; old: none, they have no declaration) beside std/memory.cx's `Uninit`.

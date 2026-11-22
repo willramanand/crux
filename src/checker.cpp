@@ -6209,6 +6209,37 @@ class Checker {
             if (const auto at = on_type_member(e.span, f.name.substr(f.name.rfind('.') + 1));
                 at.end > at.start) {
                 index_link(at, describe(*owner, f));
+                index_generic_type_path(e);
+            }
+        }
+    }
+    // `m::Pair<u8>.make()`: path_spans stops at `<`, so index_qualifiers never matched; link the
+    // module and type segments before the type args (c-raw-mem-ed2, `memory::Uninit<u32>.new()`).
+    void index_generic_type_path(const Expr& e) {
+        const auto segments = path_spans(s.text, e.span.start, e.span.end);
+        const auto parts = path_parts(e.text);
+        if (segments.empty() || segments.size() + 1 != parts.size()) {
+            return;
+        }
+        std::string prefix;
+        for (size_t i = 0; i < segments.size(); ++i) {
+            const auto& segment = segments[i];
+            if (segment.end - segment.start != parts[i].size() ||
+                s.text.compare(segment.start, segment.end - segment.start, parts[i]) != 0) {
+                return;
+            }
+        }
+        for (size_t i = 0; i < segments.size(); ++i) {
+            prefix += (i ? "." : "") + parts[i];
+            if (local_root(prefix)) {
+                return;
+            }
+            if (auto* target = exact_module(program, unit, prefix)) {
+                if (const auto* owner = unit_named(target->name)) {
+                    index_link(segments[i], describe_module(*owner));
+                }
+            } else if (auto nominal = index_nominal(prefix)) {
+                index_link(segments[i], std::move(*nominal));
             }
         }
     }
