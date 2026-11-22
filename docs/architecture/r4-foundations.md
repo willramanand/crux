@@ -444,6 +444,18 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      `type T.Output = X;` meets both (no E0416 for that pair); differing qualified Outputs -> E0102 at `a[i]`.
      Writing without IndexMut -> E0104. Several `Index<X>`: the index type picks, a literal picks `usize`. Alt:
      IndexMut without its own Output (needs interface inheritance); Rust-style `IndexMut: Index`.
+737. D737 (c7 slice 5): bounds take interface args (`T: ops::Mul<f32>`, omitted ones = defaults, `Self` = the
+     bound type); a bound is met by the conformance with exactly those args (conformance_homes key), so
+     `T: ops::Mul` (= `Mul<T>`) is no longer met by a `Mul<i32>`-only type (E0414 names `Mul<f32>`). A scalar
+     meets it when every arg is the scalar, else through its statement conformance (`f32 impl ops::Mul<V>;`;
+     `T.Output` and the call then use that conformance, instances.cpp `statement_conformance`). Args are concrete types (one naming a type parameter -> E0901);
+     no associated-type constraints (`Output = T`, spec 11 "no bounds on associated types"), so chains `a + b
+     + c` on T stay unsupported. Operator methods declaring `fails` -> E0413 with the spec 11 reason (`async`
+     fns do not parse yet). Alt: own code for the fails ban; bound args by parameter (`Mul<T>`) now.
+738. D738 (c7 slice 5): the hint of an operator on a user type is its chosen std::ops method's result (the
+     Output), not the left type; an operand with no hint (a generic call, result `T.Output`) beside an untyped
+     number literal is checked first and types the literal (`sum(f, f) != 4.0`, f: f32). Alt: keep the f64
+     literal fallback and require a typed `let`.
 
 ## Steps
 ### R4a borrow engine + M2
@@ -1235,3 +1247,31 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 - Left: builtin arrays / slices do not meet `T: ops::Index` bounds; a call result base (`make()[0] = v` on a
   temporary) untested; `hint` of a generic call returning `&T.Output` stays unprojected (`*get(&b, 1) != 10`
   -> E0102; bind with a type first); IndexMut Output check skipped for type parameters.
+
+### c7 slice 5 (branch `r4c-c7e-ops`; D737-D738)
+
+- Bound args (D737): parser `generic_params` reads `<..>` after a bound path into
+  `GenericParam::bound_args`; `resolve_bounds` resolves them into `interface_args` (parallel to
+  `interfaces`; arg count E0102, an arg naming a parameter E0901). `satisfies_bound` (checker.cpp, next to
+  `satisfies_interface`) matches the full args text (`bound_arguments_text`, crux.hpp: written args, then
+  defaults with `Self` = the type) against `Program::conformance_homes`; generic-instance targets keep the
+  old args-free check. Both bound checks (generic call, `check_instance_bounds`) use it; E0414 prints
+  `Mul<f32>`.
+- `bound_method` substitutes written args into the requirement signature (`rhs: Rhs` -> f32);
+  `Function::bound_arguments` / `Expr::bound_arguments` carry them to the instance, where
+  `concrete_method` (instances.cpp) looks the conformance method up by its args text (reaches a qualified
+  `fn V.ops::Mul<f32>.mul`, also for an args-free `T: ops::Mul` met by `Mul<V>`).
+- Associated types: both conformance checks also key `Program::associated_types` by `target|args`
+  (root-pruned like the plain key); `project_associated` tries that first, so `T.Output` of `T: ops::Mul<f32>`
+  is `Mul<f32>.Output` beside a `Mul<V>`.
+- Hint (D738): `operator_hint` (beside `hint`) = the chosen method's result for Binary / Unary on a user
+  type (same candidate choice as `operator_call`, no diagnostics) and for a scalar left with a statement
+  method; Binary checks an unhinted operand beside an untyped literal first (`checked[]`), only when it
+  holds no untyped literal or is a call of a generic fn with a projection result (`checkable_first`), so
+  `1 + 2 == 3.0` and `id(2) == 2.0` keep the literal fallback.
+- `fails` ban: `operator_method_fails` before `signature_matches` at the statement + list conformance checks.
+- Tests: `test_operator_bound_args_run` (O0 + O2: `Mul<f32>` with V + f32, `Mul` default, Output = W hint,
+  Neg Output, `sum(f, f) != 4.0` both sides), `test_operator_bound_args_rejected` (E0414 x 3, E0102 count,
+  E0901 parameter arg, E0413 fails). Manual ch 16 "Generic code" (run doctest), ch 13 E0413 / E0414 rows.
+- Left (c7 open, needs a design call): chains `a + b + c` on T (needs `Output = T` constraints, spec 11
+  says no bounds on associated types initially); bound args naming type parameters; debt rows below.
