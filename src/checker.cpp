@@ -4812,7 +4812,8 @@ class Checker {
     // H3.3a (layout-control.md "Bitfields", L18): a constant written to a `@layout::bits(W)`
     // field must fit W bits (run-time values: P0004 in lowering).
     void bit_constant(uint64_t width, const Type& field, const Expr& value) {
-        if (width == 0 || !value.constant || !field.integer() || width >= field.bits()) {
+        if (width == 0 || !value.constant || !field.integer() ||
+            width >= static_cast<uint64_t>(field.bits())) {
             return;
         }
         const bool is_signed = field.signed_int();
