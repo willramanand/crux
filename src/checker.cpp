@@ -8314,6 +8314,9 @@ class Phases {
         return (t.element && mentions_self(interface, *t.element)) ||
                (t.error && mentions_self(interface, *t.error));
     }
+    // Implicit move reaches MSVC's allocating std::map move; only bad_alloc can escape (as in
+    // Program, crux.hpp).
+    // NOLINTNEXTLINE(bugprone-exception-escape)
     struct Conformance {
         Unit* owner;
         const Type* self;
@@ -8526,6 +8529,7 @@ class Phases {
     }
     // An interface reference (`I`, `m::I`, `I<A>`) of an impl or a conformance item: the
     // interface, its module and unit, and its resolved type arguments (D571).
+    // NOLINTNEXTLINE(bugprone-exception-escape): std::map move allocates on MSVC (Conformance)
     struct ResolvedInterface {
         Interface* interface = nullptr;
         Module* home = nullptr;
@@ -8962,9 +8966,9 @@ class Phases {
                                     "'" + a.name + "' is not an associated type of " + path,
                                     a.span);
                     }
-                    auto resolved = resolve_type(program, unit, *a.type, a.span);
-                    a.resolved = resolved;
-                    if (!c.types.emplace(a.name, resolved).second) {
+                    auto assoc_type = resolve_type(program, unit, *a.type, a.span);
+                    a.resolved = assoc_type;
+                    if (!c.types.emplace(a.name, assoc_type).second) {
                         source.fail("E0101", "duplicate associated type '" + a.name + "'", a.span);
                     }
                 }
@@ -9035,6 +9039,7 @@ class Phases {
     // construction, so coherence holds) and module-scope `type T.Name = X;`. Requirement `m`
     // of (I, T) is the inherent `fn T.m`; one method may meet several interfaces. Runs after
     // the unit's signature pass, before instance bounds are checked (D478).
+    // NOLINTNEXTLINE(bugprone-exception-escape): std::map move allocates on MSVC (Conformance)
     struct ListConformance {
         ConformanceDecl* decl;
         ResolvedInterface interface;

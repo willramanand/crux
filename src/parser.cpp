@@ -528,12 +528,12 @@ class Parser {
         if (const size_t limit = error_limit(); limit != 0 && s.diagnostics.size() >= limit) {
             s.fail("E0002", error_limit_note(limit), peek().span);
         }
-        int depth = 0; // braces open inside the member at the error point
+        int brace_depth = 0; // braces open inside the member at the error point
         for (size_t i = open + 1; i < pos; ++i) {
-            depth += ts[i].text == "{" ? 1 : ts[i].text == "}" ? -1 : 0;
+            brace_depth += ts[i].text == "{" ? 1 : ts[i].text == "}" ? -1 : 0;
         }
         while (peek().kind != Token::End) {
-            if (depth <= 0) {
+            if (brace_depth <= 0) {
                 if (at("}")) {
                     return;
                 }
@@ -545,9 +545,9 @@ class Parser {
                 }
             }
             if (eat("{")) {
-                ++depth;
+                ++brace_depth;
             } else if (eat("}")) {
-                if (--depth <= 0) {
+                if (--brace_depth <= 0) {
                     return;
                 }
             } else {
@@ -572,7 +572,7 @@ class Parser {
             i += 2;
         }
         if (i < ts.size() && ts[i].text == "<") {
-            long long depth = 0;
+            long long angle_depth = 0;
             // Balanced `(..)` / `[..]` inside the args (`Vec<(A, B)>`, `Holder<[u8; 4]>`);
             // `;` only inside brackets.
             std::vector<char> nested;
@@ -597,14 +597,14 @@ class Parser {
                     continue;
                 }
                 if (x == "<") {
-                    ++depth;
+                    ++angle_depth;
                 } else if (!x.empty() && x.front() == '>' &&
                            x.find_first_not_of('>') == std::string::npos) {
-                    depth -= static_cast<long long>(x.size());
-                    if (depth < 0) {
+                    angle_depth -= static_cast<long long>(x.size());
+                    if (angle_depth < 0) {
                         return false;
                     }
-                    if (depth == 0) {
+                    if (angle_depth == 0) {
                         ++i;
                         break;
                     }
@@ -1005,12 +1005,10 @@ class Parser {
         if (layout) {
             layout->type_paths.push_back({path_start, ts[pos - 1].span.end});
         }
-        if (name == "Self" && at(".")) {
-            // R4c c2 (spec 11): `Self.Name` names an associated type.
-            take();
-            name += '.' + identifier().text;
-        } else if (at(".") &&
-                   std::ranges::find(type_parameter_names, name) != type_parameter_names.end()) {
+        // R4c c2 (spec 11): `Self.Name` (or `T.Name` for a type parameter) names an associated
+        // type.
+        if (at(".") && (name == "Self" || std::ranges::find(type_parameter_names, name) !=
+                                              type_parameter_names.end())) {
             take();
             name += '.' + identifier().text;
         }
@@ -2284,7 +2282,7 @@ class Parser {
     // (`fn Vec3.Mul<f32>.mul`), false for a method's own generics (`fn Pair.m<C>(..)`). A
     // linear token scan that stops at the first token no type-argument list holds.
     bool qualifier_follows() const {
-        long long depth = 0;
+        long long angle_depth = 0;
         for (size_t i = pos; i < ts.size(); ++i) {
             const auto& x = ts[i].text;
             if (ts[i].kind == Token::End || x == "(" || x == ")" || x == "{" || x == "}" ||
@@ -2292,16 +2290,16 @@ class Parser {
                 return false;
             }
             if (x == "<") {
-                ++depth;
+                ++angle_depth;
             } else if (!x.empty() && x.front() == '>') {
                 if (x.find_first_not_of('>') != std::string::npos) {
                     return false;
                 }
-                depth -= static_cast<long long>(x.size());
-                if (depth < 0) {
+                angle_depth -= static_cast<long long>(x.size());
+                if (angle_depth < 0) {
                     return false;
                 }
-                if (depth == 0) {
+                if (angle_depth == 0) {
                     return i + 1 < ts.size() && ts[i + 1].text == ".";
                 }
             }
@@ -2325,7 +2323,7 @@ class Parser {
             module_qualified = true;
         }
         if (!module_qualified && !at(".") && !(at("<") && qualifier_follows())) {
-            tail.name = first;
+            tail.name = std::move(first);
             return tail;
         }
         Type qualifier{path};
