@@ -412,7 +412,6 @@ or a method call that borrows `s.f` as `self` is E0833 when the field's alignmen
 the cap; copy the field out (`let v = s.f;`) or take `&raw s.f`. A field inside a packed
 record (a nested struct, an array element) has the same limit. Packed fields are
 cleanup-free: an `own T`, a type with `drop fn`, or a `drop fn` on the packed struct is E0833.
-`@layout::packed` on a `c struct` lands later (E0901).
 
 ```crux run expect-exit=42
 module raw::packed;
@@ -457,6 +456,47 @@ struct Wire {
 fn main() {
     let wire = Wire { tag: 1, length: 30 };
     let length = &wire.length;
+}
+```
+
+### Packed `c struct`
+
+On a `c struct` the same directives follow the target's C compiler, byte for byte:
+`@layout::packed` is `__attribute__((packed))` and `@layout::packed(N)` is `#pragma pack(N)`.
+The rules above match C except one corner: a field `@layout::align(M)` (C `_Alignas`) inside a
+`packed(N)` record. On Linux and macOS (GCC / clang) the pack caps that field at N too; on
+Windows (MSVC) the field keeps M. So `@layout::packed(2) c struct S { a: u8;
+@layout::align(8) b: u64; }` puts `b` at offset 2 on Linux and at 8 on Windows, exactly as the
+C twin does there. A bare `@layout::packed` keeps the raise on every target. E0833 follows
+the target's answer: `&s.b` is refused only where `b` sits below its alignment.
+
+```crux run expect-exit=42
+module raw::packed_c;
+
+import std::memory;
+
+@layout::packed(2)
+c struct Header {
+    tag: u8;
+    length: u32;
+    stamp: u64;
+}
+
+@layout::packed
+c struct Record {
+    kind: u8;
+    @layout::align(8) value: u64;
+}
+
+static_assert(memory::size_of<Header>() == 14, "#pragma pack(2)");
+static_assert(memory::offset_of<Header>(.stamp) == 6, "stamp at 6");
+static_assert(memory::offset_of<Record>(.value) == 8, "the raise survives a bare packed");
+
+fn main(): i32 {
+    var header = Header { tag: 1, length: 30, stamp: 9 };
+    header.stamp = header.stamp + 2;
+    let record = Record { kind: 0, value: 1 };
+    return (header.length as u64 + header.stamp + record.value) as i32;
 }
 ```
 

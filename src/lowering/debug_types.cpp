@@ -80,12 +80,15 @@ std::shared_ptr<const DebugType> Backend::debug_type(const Type& type) {
         return shared;
     };
     // Members laid out naturally after `offset` bytes (struct fields, variant payloads).
-    const auto record = [&](DebugType& into, const std::vector<Field>& fields, uint64_t cap) {
+    const auto record = [&](DebugType& into, const std::vector<Field>& fields,
+                            const Structure* owner) {
         uint64_t offset = 0, align = 1;
         for (size_t i = 0; i < fields.size(); ++i) {
+            const auto natural = storage_layout(program, fields[i].type);
             const auto field_layout =
-                layout::field_aligned(layout::capped(storage_layout(program, fields[i].type), cap),
-                                      layout::record_alignment(fields[i].annotations));
+                owner ? layout::field_layout(natural, *owner, fields[i], *program.target)
+                      : layout::field_aligned(natural,
+                                              layout::record_alignment(fields[i].annotations));
             offset = align_up(offset, field_layout.align);
             align = std::max<uint64_t>(align, field_layout.align);
             auto name = fields[i].name.empty() ? "_" + std::to_string(i) : fields[i].name;
@@ -196,7 +199,7 @@ std::shared_ptr<const DebugType> Backend::debug_type(const Type& type) {
                 body->kind = DebugType::Struct;
                 body->key = key + "::" + variant.name;
                 body->name = body->key;
-                record(*body, variant.fields, 0);
+                record(*body, variant.fields, nullptr);
                 offset = align_up(offset, body->align_bits / 8);
                 if (!variant.fields.empty()) {
                     made->members.push_back({variant.name, offset * 8, body});
@@ -210,7 +213,7 @@ std::shared_ptr<const DebugType> Backend::debug_type(const Type& type) {
         made->kind = DebugType::Struct;
         const auto& structure = *program.structures->at(type.name.str());
         debug_types_open.emplace(key, made.get());
-        record(*made, structure.fields, layout::packed_cap(structure.annotations));
+        record(*made, structure.fields, &structure);
         if (structure.c_union) {
             for (auto& member : made->members) {
                 member.offset_bits = 0; // H3.1b3: overlapping members (DWARF union kind: debt)

@@ -10605,9 +10605,8 @@ fn main():i32{
         # these were E0901 (only @target parsed). D695: a valid layout directive whose engine has
         # not landed is refused (E0901 naming the step), never accepted with no effect.
         # H3.1b: align is effective on struct, H3.1b2 on fields; static (H4.3) stays refused.
+        # H3.2b: packed effective on c struct too (test_layout_c_packed_vs_clang).
         not_yet=[('@layout::align(8) let X: i32 = 1;','align','H4.3'),
-                 ('@layout::packed c struct S{x:i32;}','packed','H3.2b'),
-                 ('@layout::packed(2) c struct S{x:i32;}','packed','H3.2b'),
                  ('struct S{ @layout::bits(3) y:u8; }','bits','H3.3a')]
         for text,name,step in not_yet:
             with self.subTest(text=text):
@@ -10809,6 +10808,134 @@ fn main():i32{
         self.assertIn('copy the field out (`let v = s.f;`) or use `&raw`',data['diagnostics'][0]['message'],data)
         self.assertIn('needs alignment 4, the packed place has 1',data['diagnostics'][0]['message'],data)
 
+    # H3.2b twins: (crux decl, C decl, name, fields). packed(N) = #pragma pack(N), bare packed =
+    # __attribute__((packed)), field @layout::align = _Alignas (clang-cl: __declspec(align)).
+    C_PACKED_TWINS = [
+        ('@layout::packed(2) c struct L13{a:u8; @layout::align(8) b:u64; c:u8;}',
+         '#pragma pack(push,2)\nstruct L13{char a;_Alignas(8) long long b;char c;};\n#pragma pack(pop)\n',
+         'L13', ['a', 'b', 'c']),
+        ('@layout::packed(2) c struct Lb{a:u8; @layout::align(8) b:u8;}',
+         '#pragma pack(push,2)\nstruct Lb{char a;_Alignas(8) char b;};\n#pragma pack(pop)\n',
+         'Lb', ['a', 'b']),
+        ('@layout::packed(2) c struct Pk2{a:u8; b:u32; c:u8; d:u64;}',
+         '#pragma pack(push,2)\nstruct Pk2{char a;int b;char c;long long d;};\n#pragma pack(pop)\n',
+         'Pk2', ['a', 'b', 'c', 'd']),
+        ('@layout::packed(1) c struct Pk1{a:u8; @layout::align(4) b:u32;}',
+         '#pragma pack(push,1)\nstruct Pk1{char a;_Alignas(4) int b;};\n#pragma pack(pop)\n',
+         'Pk1', ['a', 'b']),
+        ('@layout::packed(4) c struct Pk4{a:u8; @layout::align(16) b:u32; c:u64;}',
+         '#pragma pack(push,4)\nstruct Pk4{char a;_Alignas(16) int b;long long c;};\n#pragma pack(pop)\n',
+         'Pk4', ['a', 'b', 'c']),
+        ('@layout::packed c struct Pa{a:u8; @layout::align(8) b:u64; c:u8;}',
+         'struct __attribute__((packed)) Pa{char a;_Alignas(8) long long b;char c;};\n',
+         'Pa', ['a', 'b', 'c']),
+        ('@layout::packed c struct Pb{a:u8; b:u32; c:u16; d:f64[2];}',
+         'struct __attribute__((packed)) Pb{char a;int b;short c;double d[2];};\n',
+         'Pb', ['a', 'b', 'c', 'd']),
+        ('@layout::align(8) @layout::packed(2) c struct Pr{a:u8; b:u32;}',
+         '#pragma pack(push,2)\nstruct __attribute__((aligned(8))) Pr{char a;int b;};\n#pragma pack(pop)\n',
+         'Pr', ['a', 'b']),
+        ('c struct Ou{h:u8; l:L13; t:Pk2;}', 'struct Ou{char h;struct L13 l;struct Pk2 t;};\n',
+         'Ou', ['h', 'l', 't']),
+    ]
+    C_PACKED_PROFILES = {'windows-x64': 'x86_64-pc-windows-msvc',
+                         'windows-arm64': 'aarch64-pc-windows-msvc',
+                         'linux-x64': 'x86_64-unknown-linux-gnu',
+                         'linux-arm64': 'aarch64-unknown-linux-gnu',
+                         'macos-x64': 'x86_64-apple-macosx',
+                         'macos-arm64': 'arm64-apple-macosx'}
+
+    def test_layout_c_packed_vs_clang(self):
+        # H3.2b (layout-control.md "Packed", L13): `@layout::packed[(N)]` on a `c struct`
+        # follows clang per target: Itanium (linux / macos) `#pragma pack(N)` caps a field
+        # `_Alignas` too, MSVC (clang-cl) lets `__declspec(align)` raise past the pack; a bare
+        # packed keeps the raise on both. size_of / align_of / offset_of fold to clang's answers
+        # under `check --target` for all 6 profiles; the host runs reads / writes / `&raw`
+        # offsets O0 + O2. Old compilers: E0901 "(H3.2b)" for every packed c struct.
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import benchmark_compile
+        clang = benchmark_compile.cache_values(COMPILER.parent).get("CRUX_CLANG")
+        if not clang:
+            self.skipTest("compiler build has no CMakeCache.txt naming CRUX_CLANG")
+        folder = RUN / "c_packed_twins"
+        folder.mkdir(exist_ok=True)
+        c_source = folder / "twins.c"
+        queries = []  # (crux query, C expression)
+        for _, _, name, fields in self.C_PACKED_TWINS:
+            queries.append((f'memory::size_of<{name}>()', f'sizeof(struct {name})'))
+            queries.append((f'memory::align_of<{name}>()', f'_Alignof(struct {name})'))
+            for f in fields:
+                queries.append((f'memory::offset_of<{name}>(.{f})',
+                                f'__builtin_offsetof(struct {name},{f})'))
+        c_source.write_text("".join(c for _, c, _, _ in self.C_PACKED_TWINS) + "".join(
+            f"unsigned long long q{i}={c};\n" for i, (_, c) in enumerate(queries)))
+        decls = "".join(crux for crux, _, _, _ in self.C_PACKED_TWINS)
+        per_profile = {}
+        for profile, triple in self.C_PACKED_PROFILES.items():
+            with self.subTest(profile=profile):
+                emitted = subprocess.run([clang, "-target", triple, "-x", "c", "-S", "-emit-llvm",
+                                          "-o", "-", str(c_source)], capture_output=True, text=True)
+                self.assertEqual(emitted.returncode, 0, emitted.stderr)
+                found = dict(re.findall(r"^@(q\d+) = .*global i64 (\d+)", emitted.stdout, re.M))
+                self.assertEqual(len(found), len(queries), emitted.stdout)
+                answers = [int(found[f"q{i}"]) for i in range(len(queries))]
+                per_profile[profile] = answers
+                asserts = "".join(f'static_assert({q} == {answers[i]}, "q{i}");'
+                                  for i, (q, _) in enumerate(queries))
+                source = self.fixture("module main; import std::memory;" + decls + asserts +
+                                      "fn main(){}")
+                data = self.envelope(self.invoke("check", source, "--target", profile,
+                                                 "--format", "json"))
+                self.assertEqual(data["status"], "success", (profile, data))
+        # The two rules really differ (L13 on windows: b at 8, size 24; linux: b at 2, size 12).
+        self.assertEqual(per_profile['windows-x64'][:5], [24, 8, 0, 8, 16])
+        self.assertEqual(per_profile['linux-x64'][:5], [12, 2, 0, 2, 10])
+        self.assertEqual(per_profile['macos-arm64'], per_profile['linux-x64'])
+        self.assertEqual(per_profile['windows-arm64'], per_profile['windows-x64'])
+        # E0833 follows the target's rule: L13.b is under-aligned only on Itanium profiles.
+        borrow = self.fixture("module main;" + decls +
+                              "fn main(){ let l=L13{a:1,b:2,c:3}; let r=&l.b; }")
+        windows = self.envelope(self.invoke("check", borrow, "--target", "windows-x64",
+                                            "--format", "json"))
+        self.assertEqual(windows["status"], "success", windows)
+        linux = self.envelope(self.invoke("check", borrow, "--target", "linux-x64",
+                                          "--format", "json"))
+        self.assertEqual([d["code"] for d in linux["diagnostics"]], ["E0833"], linux)
+        self.assertIn("needs alignment 8, the packed place has 2",
+                      linux["diagnostics"][0]["message"], linux)
+        data = self.reject("module main;" + decls +
+                           "fn main(){ let p=Pk2{a:1,b:2,c:3,d:4}; let r=&p.d; }", "E0833")
+        self.assertIn("field 'd'", data["diagnostics"][0]["message"], data)
+        # Host run: values round-trip, `&raw` offsets = clang's for the host profile.
+        host = per_profile['windows-x64' if os.name == 'nt' else 'linux-x64']
+        at = {}
+        index = 0
+        for _, _, name, fields in self.C_PACKED_TWINS:
+            index += 2
+            for f in fields:
+                at[(name, f)] = host[index]
+                index += 1
+        program = ("module main; import std::memory;" + decls +
+                   "fn main():i32{"
+                   " var l=L13{a:1,b:0x0102030405060708,c:3}; l.b=l.b+1; l.c=l.c+1;"
+                   " let lb=&raw l; let pb=&raw l.b; let pc=&raw l.c;"
+                   f" if(pb.addr()-lb.addr()!={at[('L13','b')]}||pc.addr()-lb.addr()!={at[('L13','c')]}){{return 1;}}"
+                   " if(l.b!=0x0102030405060709||l.c!=4||l.a!=1){return 2;}"
+                   " var p=Pk2{a:1,b:2,c:3,d:4}; p.d=p.d*5; p.b=p.b+1;"
+                   " let pp=&raw p; let pd=&raw p.d;"
+                   f" if(pd.addr()-pp.addr()!={at[('Pk2','d')]}||p.d!=20||p.b!=3){{return 3;}}"
+                   " var o=Ou{h:9,l:l,t:p}; o.l.b=o.l.b+1; o.t.d=o.t.d+1;"
+                   " if(o.l.b!=0x010203040506070a||o.t.d!=21||o.h!=9||o.l.c!=4){return 4;}"
+                   " var k=Pk1{a:1,b:7}; k.b=k.b*2; let kb=&raw k; let kbb=&raw k.b;"
+                   f" if(k.b!=14||kbb.addr()-kb.addr()!={at[('Pk1','b')]}){{return 5;}}"
+                   " var b=Pb{a:1,b:2,c:3,d:[1.5,2.5]}; b.d[1]=b.d[1]+1.0;"
+                   " if(b.d[1]!=3.5||b.c!=3){return 6;}"
+                   " var arr:Pk2[2]=[p,p]; arr[1].d=99; if(arr[1].d!=99||arr[0].d!=20){return 7;}"
+                   " return 42; }")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
     def test_c_struct_decls(self):
         # H3.1b2 (D-C57, D699): `c struct` decls (layout bytes pinned against clang in
         # test_layout_queries_vs_clang Ch .. Cn). Old compilers: E0901 "declaration feature 'c'".
@@ -10829,7 +10956,6 @@ fn main():i32{
                  ('c struct S{p:u8*?;}','E0609','has no C layout'),
                  ('c struct S<T>{v:T;}','E0609','cannot be generic'),
                  ('c struct S{v:u8;} drop fn S(self:&mut S){}','E0609','no custom destructor'),
-                 ('@layout::packed c struct S{v:u8;}','E0901','(H3.2b)'),
                  ('@layout::gpu("std140") c struct S{v:u8;}','E0901','(H3.4)'),
                  ('c enum E{a}','E0901',"'c'")]
         for text,code,needle in rejects:

@@ -138,22 +138,23 @@ std::optional<IrType> named_body(IrTypes& types, const Program& program, std::st
                 // H3.1b2: a field `@layout::align(N)` above its natural alignment puts a
                 // zero-byte marker right before it, so LLVM places it at the next multiple of
                 // N; IrTypes::physical maps field numbers past the markers (D698).
-                const auto field_raise = layout::record_alignment(member.annotations);
                 const auto natural = types.alignment(*value);
+                // H3.2b: the engine's per-target rule (src/layout.hpp field_alignment, L13).
+                const auto want =
+                    layout::field_alignment(natural, *found->second, member, *program.target);
                 if (cap != 0 && natural > cap) {
                     // H3.2a (D708): a field above the pack cap becomes a `[S x i8]` stand-in at
-                    // max(cap, raise) (a marker before it when > 1); LLVM's own layout then
-                    // equals the engine's and field access uses the field's shape
+                    // the engine's alignment (a marker before it when > 1); LLVM's own layout
+                    // then equals the engine's and field access uses the field's shape
                     // (IrTypes::set_packed).
-                    const auto want = std::max<uint64_t>(cap, field_raise);
                     if (want > 1) {
                         fields.push_back(types.align_marker(want));
                     }
                     fields.push_back(types.array(types.alloc_size(*value), types.i8()));
                     continue;
                 }
-                if (field_raise > natural) {
-                    fields.push_back(types.align_marker(field_raise));
+                if (want > natural) {
+                    fields.push_back(types.align_marker(want));
                 }
                 fields.push_back(*value);
             }
@@ -292,8 +293,8 @@ void Backend::define_named(IrType named) {
             for (const auto& member : found->second->fields) {
                 const auto shape = ir(member.type);
                 const auto natural = types.alignment(shape);
-                const auto align = std::max<uint64_t>(std::min<uint64_t>(natural, cap),
-                                                      layout::record_alignment(member.annotations));
+                const auto align =
+                    layout::field_alignment(natural, *found->second, member, *program.target);
                 members.push_back({shape, align < natural ? align : 0});
             }
             types.set_packed(named, std::move(members));

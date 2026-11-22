@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <string_view>
 
 namespace crux::layout {
 
@@ -40,10 +41,26 @@ std::uint64_t packed_cap(const std::vector<BuiltinAnnotation>& annotations) {
     return 0;
 }
 
-StorageLayout capped(StorageLayout natural, std::uint64_t cap) {
-    if (cap != 0) {
-        natural.align = std::min(natural.align, cap);
+std::uint64_t field_alignment(std::uint64_t natural, const Structure& record, const Field& field,
+                              const TargetDescription& target) {
+    const auto raise = record_alignment(field.annotations);
+    const auto cap = record.c_union ? 0 : packed_cap(record.annotations);
+    if (cap == 0) {
+        return std::max(natural, raise);
     }
+    const bool pragma =
+        std::any_of(record.annotations.begin(), record.annotations.end(), [](const auto& a) {
+            return a.space == "layout" && a.name == "packed" && a.number;
+        });
+    if (record.c_layout && pragma && std::string_view{target.abi} != "msvc") {
+        return std::min(std::max(natural, raise), cap); // Itanium: the pack caps the raise (L13)
+    }
+    return std::max(std::min(natural, cap), raise);
+}
+
+StorageLayout field_layout(StorageLayout natural, const Structure& record, const Field& field,
+                           const TargetDescription& target) {
+    natural.align = field_alignment(natural.align, record, field, target);
     return natural;
 }
 

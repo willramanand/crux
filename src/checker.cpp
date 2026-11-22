@@ -306,15 +306,16 @@ bool c_union_type(const Program& program, const Type& t) {
     const auto found = program.structures->find(t.name.str());
     return found != program.structures->end() && found->second->c_union;
 }
-// H3.2a: the `@layout::packed[(N)]` cap of the record `t` names, 0 when not packed.
-uint64_t packed_type_cap(const Program& program, const Type& t) {
+// H3.2a: the record `t` names when it is `@layout::packed[(N)]`, else null.
+const Structure* packed_record(const Program& program, const Type& t) {
     if (t.form != Type::Named || !program.structures) {
-        return 0;
+        return nullptr;
     }
     const auto found = program.structures->find(t.name.str());
-    return found != program.structures->end() && !found->second->c_union
-               ? layout::packed_cap(found->second->annotations)
-               : 0;
+    return found != program.structures->end() && !found->second->c_union &&
+                   layout::packed_cap(found->second->annotations) != 0
+               ? found->second
+               : nullptr;
 }
 // H3.1b2 (spec section 15 C interop, D699): a `c struct` field type: fixed-width numbers, raw
 // pointers, sized arrays of those, other `c struct`s. Native bool / char / enums, views, owners,
@@ -2341,15 +2342,16 @@ Measured measure_layout(Program& program, std::set<std::string>& active, const T
     }
     active.insert(type.name);
     size_t depth = 1;
-    const auto record = [&](const std::vector<Field>& fields, uint64_t cap) {
+    const auto record = [&](const std::vector<Field>& fields, const Structure* owner) {
         StorageLayout out;
         for (const auto& field : fields) {
             auto [inner, field_depth] =
                 check(measure_layout(program, active, field.type, source, span));
             // H3.1b2: a field `@layout::align(N)` raises the field's alignment, not its size;
-            // H3.2a: a packed record caps it first (clang pack rule).
-            append_field(out, layout::field_aligned(layout::capped(inner, cap),
-                                                    layout::record_alignment(field.annotations)));
+            // H3.2a / H3.2b: a packed record caps it (clang pack rule per target, L13).
+            append_field(out, owner ? layout::field_layout(inner, *owner, field, *program.target)
+                                    : layout::field_aligned(
+                                          inner, layout::record_alignment(field.annotations)));
             depth = std::max(depth, field_depth + 1);
             check({out, depth});
         }
@@ -2359,7 +2361,7 @@ Measured measure_layout(Program& program, std::set<std::string>& active, const T
     if (type.traits && type.traits->enumeration) {
         result = {4, 4};
         for (const auto& variant : program.enumerations->at(type.name)->variants) {
-            append_field(result, record(variant.fields, 0));
+            append_field(result, record(variant.fields, nullptr));
             check({result, depth});
         }
         result = finish_record(result);
@@ -2379,7 +2381,7 @@ Measured measure_layout(Program& program, std::set<std::string>& active, const T
             }
             natural = layout::union_of(members);
         } else {
-            natural = record(structure.fields, layout::packed_cap(structure.annotations));
+            natural = record(structure.fields, &structure);
         }
         // H3.1b: `@layout::align(N)` raises the record (one engine rule, src/layout.cpp).
         result = layout::aligned(natural, layout::record_alignment(structure.annotations));
@@ -2413,10 +2415,8 @@ std::string layout_report(const Program& program) {
             std::string fields;
             StorageLayout running;
             for (const auto& field : structure.fields) {
-                const auto own =
-                    layout::field_aligned(layout::capped(storage_layout(program, field.type),
-                                                         layout::packed_cap(structure.annotations)),
-                                          layout::record_alignment(field.annotations));
+                const auto own = layout::field_layout(storage_layout(program, field.type),
+                                                      structure, field, *program.target);
                 // A c union member sits at 0; a struct field where the engine's rule puts it.
                 const uint64_t offset = structure.c_union ? 0 : append_field(running, own);
                 fields += std::string(fields.empty() ? "" : ",") +
@@ -6818,13 +6818,12 @@ class Checker {
             e->type = f->type;
             // H3.2a: a field of a packed record (or any place inside one) may sit below its
             // natural alignment.
-            if (const auto cap = packed_type_cap(program, e->args[0]->type);
-                cap != 0 || e->args[0]->packed_align != 0) {
+            if (const auto* packed = packed_record(program, e->args[0]->type);
+                packed || e->args[0]->packed_align != 0) {
                 const uint64_t natural = natural_alignment(f->type);
                 uint64_t align = natural;
-                if (cap != 0) {
-                    align =
-                        std::max(std::min(natural, cap), layout::record_alignment(f->annotations));
+                if (packed) {
+                    align = layout::field_alignment(natural, *packed, *f, *program.target);
                 }
                 if (e->args[0]->packed_align != 0) {
                     align = std::min(align, e->args[0]->packed_align);

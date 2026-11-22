@@ -25,10 +25,17 @@ StorageLayout field_aligned(StorageLayout natural, std::uint64_t alignment);
 // H3.2a (layout-control.md "Packed"): the record's `@layout::packed[(N)]` cap, 0 when not
 // packed, 1 for a bare `@layout::packed`.
 std::uint64_t packed_cap(const std::vector<BuiltinAnnotation>& annotations);
-// A field of a record packed at `cap` (0 = not packed): align = min(natural, cap) (clang
-// `#pragma pack(N)` / `__attribute__((packed))`), size unchanged. A field `@layout::align`
-// applied after it raises again (field_aligned).
-StorageLayout capped(StorageLayout natural, std::uint64_t cap);
+// H3.2b (layout-control.md "Packed", L13): the alignment of `field` (natural alignment
+// `natural`) inside `record` on `target`, the one rule every layout site uses. Not packed:
+// max(natural, raise). Native records and MSVC `c struct`s (clang-cl): max(min(natural, cap),
+// raise), so a field `@layout::align` raises past the cap. Itanium `c struct` (linux / macos)
+// with `packed(N)` = `#pragma pack(N)`: min(max(natural, raise), N), the pack caps the raise
+// too; a bare `packed` = `__attribute__((packed))` keeps the raise.
+std::uint64_t field_alignment(std::uint64_t natural, const Structure& record, const Field& field,
+                              const TargetDescription& target);
+// `natural` with field_alignment's align, size unchanged.
+StorageLayout field_layout(StorageLayout natural, const Structure& record, const Field& field,
+                           const TargetDescription& target);
 // H3.1b3 (D701): a `c union` of `members` (each already field_aligned): every member at offset
 // 0, align = max, size = max rounded up to the align (C11 6.7.2.1).
 StorageLayout union_of(const std::vector<StorageLayout>& members);
