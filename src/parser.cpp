@@ -837,6 +837,19 @@ class Parser {
                    a.span);
         }
     }
+    // Whether the declaration after an `@` stack can take built-in directives: `[pub] struct`,
+    // `[pub] let` / `var`. Any other kind refuses the stack before it parses (E0801).
+    bool directive_attachable() const {
+        size_t at_token = pos;
+        if (at_token < ts.size() && ts[at_token].text == "pub") {
+            ++at_token;
+        }
+        if (at_token >= ts.size()) {
+            return false;
+        }
+        const auto& word = ts[at_token].text;
+        return word == "struct" || word == "let" || word == "var";
+    }
     // A struct field's `@` stack: `@target` stays top-level only (E0122).
     std::vector<BuiltinAnnotation> field_builtins() {
         auto conditions = target_annotations();
@@ -1939,9 +1952,12 @@ class Parser {
             partial.reset();
             try {
                 refuse_unattached();
+                // h3-1a nit: a stacked declaration starts at its first `@`, built-in or target.
+                const auto declaration_start = peek().span.start;
                 auto conditions = target_annotations();
-                auto declaration_start =
-                    conditions.empty() ? peek().span.start : conditions.front().span.start;
+                if (!builtins.empty() && !directive_attachable()) {
+                    refuse_unattached(); // E0801 before the declaration parses (h3-1a nit)
+                }
                 pending.start = declaration_start;
                 pending.conditions = conditions;
                 if (eat("import")) {

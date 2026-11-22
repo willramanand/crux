@@ -10130,6 +10130,14 @@ fn main():i32{
         self.assertEqual((span['start_byte'],span['end_byte']),(30,44),span)
         # A decl at end of file keeps its unattached directive refused too.
         self.reject('module bad; @layout::align(8) fn main(){}','E0801')
+        # h3-1a nit: E0801 fires before the declaration parses, so a syntax error in its body no
+        # longer drops it (old: E0003 only).
+        data=self.reject('module bad; @layout::align(8) fn f(){ ) } fn main(){}','E0801')
+        self.assertEqual(data['diagnostics'][0]['code'],'E0801',data)
+        # h3-1a nit: a static's directive is the D695 refusal (the parser's), pinned by message.
+        data=self.reject('module bad; @layout::align(8) let X: i32 = 1; fn main(){}','E0901','unsupported')
+        self.assertIn("'@layout::align' parsed but has no layout effect yet (H3.1b)",
+                      data['diagnostics'][0]['message'],data)
         caps=json.loads(self.invoke('capabilities','--format','json').stdout)
         rows={row['name']:row for row in caps['builtin_annotations']}
         self.assertEqual(set(rows),{'target::os','target::arch','target::family','layout::align','layout::packed',
