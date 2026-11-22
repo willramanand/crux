@@ -6007,6 +6007,31 @@ fn main():i32{
         # A21: unsafe read / drop_in_place of a Linear T stay allowed (caller contract).
         self.accept("module main; fn f<T: Linear>(p:T*){unsafe{p.drop_in_place();}} fn main(){}")
 
+    def test_raw_memory_forget_linear(self):
+        # D584 / D659 (H2.2b review): safe forget checks the value's whole type, so a Linear T
+        # wrapped in a struct, a generic wrapper, an enum payload or an optional is
+        # still refused. Old compilers matched only a value typed exactly `T` and accepted these.
+        prelude = ("module main; import std::memory; struct W<T>{v:T;} struct P<T>{p:T*;n:u32;}"
+                   "enum E<T>{some{v:T},none} struct O<U>{w:W<U>;n:u32;} ")
+        for body in [
+            "fn f<T: Linear>(v:T){memory::forget(W<T>{v:move v});}",
+            "fn f<T: Linear>(v:W<T>){memory::forget(move v);}",
+            "fn f<T: Linear>(v:O<T>){memory::forget(move v);}",
+            "fn f<T: Linear>(v:W<W<T>>){memory::forget(move v);}",
+            "fn f<T: Linear>(v:E<T>){memory::forget(move v);}",
+            "fn f<T: Linear>(v:T?){memory::forget(move v);}",
+        ]:
+            with self.subTest(body=body):
+                self.reject(prelude + body + " fn main(){}", "E0102")
+        # A pointer or a pointer-holding wrapper does not own the Linear value; plain T is fine.
+        for body in [
+            "fn f<T: Linear>(p:T*){memory::forget(p);}",
+            "fn f<T: Linear>(v:P<T>){memory::forget(move v);}",
+            "fn f<T>(v:W<T>){memory::forget(move v);}",
+        ]:
+            with self.subTest(body=body):
+                self.accept(prelude + body + " fn main(){}")
+
     def test_never_result(self):
         # H2.1d (spec 7 "`never` result"): a call to a `never` fn ends the path (no E0108 after
         # it, no maybe-moved join, no cleanup after it); a `never` body that can reach its end or

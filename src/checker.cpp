@@ -3450,7 +3450,9 @@ class Checker {
         const Type& pointee = *receiver_type.element;
         if (info.arithmetic && pointee == Type{"void"}) {
             s.fail("E0102",
-                   "pointer arithmetic needs a sized pointee; cast `void*` with cast<u8>() first",
+                   std::string(access ? "'" + e->text + "' needs a sized pointee to access"
+                                      : "pointer arithmetic needs a sized pointee") +
+                       "; cast `void*` with cast<u8>() first",
                    e->span);
         }
         switch (info.operand) {
@@ -3470,8 +3472,8 @@ class Checker {
         case PointerOperand::None:
             break;
         }
-        auto result = pointer_method_type(receiver_type, e->text, e->type_args.get());
-        if (!result) {
+        auto method_type = pointer_method_type(receiver_type, e->text, e->type_args.get());
+        if (!method_type) {
             if (e->text == "cast") {
                 s.fail("E0102", "cast takes one type argument: p.cast<U>()", e->span);
             }
@@ -3482,9 +3484,52 @@ class Checker {
                    e->span);
         }
         e->kind = Expr::PointerMethod;
-        e->type = *result;
+        e->type = *method_type;
         e->type_args.reset();
         e->is_place = false;
+    }
+    // D584 / D659: whether a value of `t` owns a Linear value: a `T: Linear` parameter, or an
+    // aggregate (array, optional, result, `own`, struct field, enum payload) holding one.
+    // Pointers and references never own their referent. `seen` stops recursive instances.
+    bool holds_linear(const Type& t, std::unordered_set<std::string>& seen) const {
+        if (t.pointer() || t.reference()) {
+            return false;
+        }
+        if (t.form == Type::Parameter) {
+            if (program.type_parameters) {
+                for (const auto& parameter : *program.type_parameters) {
+                    if (parameter.linear_bound && parameter.type == t) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        if ((t.element && holds_linear(*t.element, seen)) ||
+            (t.error && holds_linear(*t.error, seen))) {
+            return true;
+        }
+        if (t.form != Type::Named || !t.traits || !t.traits->parametric ||
+            !seen.insert(t.name.str()).second) {
+            return false;
+        }
+        if (auto s = program.structures->find(t.name); s != program.structures->end()) {
+            for (const auto& field : s->second->fields) {
+                if (holds_linear(field.type, seen)) {
+                    return true;
+                }
+            }
+        }
+        if (auto e = program.enumerations->find(t.name); e != program.enumerations->end()) {
+            for (const auto& variant : e->second->variants) {
+                for (const auto& field : variant.fields) {
+                    if (holds_linear(field.type, seen)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
     // H2.2a slice 2 + H2.2b: the compiler-provided `std::memory` functions (raw-memory.md
     // Unsafe operations rows 5 / 6, Provenance lowering). Rewritten to Expr::PointerMethod
@@ -3549,15 +3594,13 @@ class Checker {
                 expression(e->args[0]);
             }
             // D584: a Linear value ends only through its consuming API, never a safe leak.
-            if (program.type_parameters) {
-                for (const auto& parameter : *program.type_parameters) {
-                    if (parameter.linear_bound && parameter.type == e->args[0]->type) {
-                        s.fail("E0102",
-                               "memory::forget cannot end a Linear value; use its consuming "
-                               "API (D584)",
-                               e->span);
-                    }
-                }
+            // D659: checked on the value's whole type, so wrapping it does not hide it.
+            std::unordered_set<std::string> seen;
+            if (holds_linear(e->args[0]->type, seen)) {
+                s.fail("E0102",
+                       "memory::forget cannot end a Linear value (or one holding a Linear "
+                       "value); use its consuming API (D584)",
+                       e->span);
             }
         } else {
             // copy(src: const T*, dst: T*, count) / set_bytes(dst: T*, value: u8, count).
@@ -4293,6 +4336,7 @@ class Checker {
             break;
         case Expr::Present:
         case Expr::OptionalTest:
+        case Expr::PointerMethod: // made from a checked Call / MethodCall, never re-checked
             throw std::logic_error("internal error: expression checked twice");
         case Expr::Integer:
             if (e->literal == Expr::Literal::Text) {
