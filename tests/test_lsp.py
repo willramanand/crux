@@ -6205,6 +6205,27 @@ class LspTests(unittest.TestCase):
         self.assertEqual([i['label'] for i in got['items'] if 'additionalTextEdits' in i],[])
         self.assertEqual(client.stop(),0)
 
+    def test_completion_auto_imports_capped_at_50(self):
+        # c-debt-batch9 (R3c.6 slice 2 row "50-item cap"): 60 modules with a pub `answerNN`
+        # -> 50 auto-import items.
+        project=self.root/'wide'
+        subprocess.run([str(TOOL),'new',str(project)],check=True,capture_output=True,timeout=60*SCALE)
+        for i in range(60):
+            (project/f'src/m{i:02}.cx').write_text(f'module m{i:02};\n\npub fn answer{i:02}(): i32 {{\n    return {i};\n}}\n')
+        main=project/'src/main.cx'
+        text='module main;\n\nfn main(): i32 {\n    return answer;\n}\n'
+        main.write_text(text)
+        client=self.client(folders=[self.root])
+        client.open(main,text)
+        client.diagnostics(main)
+        offset=text.index('answer;')+6
+        got=client.result('textDocument/completion',{'textDocument':{'uri':uri(main)},
+                                                      'position':position(text,offset,False)})
+        imports=[i['label'] for i in got['items'] if 'additionalTextEdits' in i]
+        self.assertEqual(len(imports),50,imports)
+        self.assertTrue(all(label.startswith('answer') for label in imports))
+        self.assertEqual(client.stop(),0)
+
     def test_completion_auto_import_module_already_imported_is_qualified(self):
         # Bug carry (R3c.6 slice 2 nit): `import shared;` present -> offer `shared::answer`,
         # never a second `import shared::answer;`; an alias binds its own name.
@@ -6266,6 +6287,37 @@ class LspTests(unittest.TestCase):
                                                                  'position':position(files[main],main_index,False)})
         outgoing=client.result('callHierarchy/outgoingCalls',{'item':items[0]})
         self.assertEqual(sorted(c['to']['name'] for c in outgoing),['answer','twice'])
+        self.assertEqual(client.stop(),0)
+
+    def test_call_hierarchy_method_after_astral_char(self):
+        # c-debt-batch9 (R3c.6 slice 2 row "multibyte / method tests"): a method is an item;
+        # its call after a U+1F600 literal on the same line has a UTF-16 fromRange.
+        project=self.root/'calls'
+        subprocess.run([str(TOOL),'new',str(project)],check=True,capture_output=True,timeout=60*SCALE)
+        main=project/'src/main.cx'
+        text=('module main;\n\nstruct Point {\n    x: i32;\n}\n\nfn Point.get(self: &Point): i32 {\n'
+              '    return self.x;\n}\n\nfn main(): i32 {\n    let p = Point { x: 1 };\n'
+              '    let s = "\U0001F600"; return p.get();\n}\n')
+        main.write_text(text,encoding='utf-8')
+        client=self.client(folders=[self.root])
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        index=text.index('get(self')
+        items=client.result('textDocument/prepareCallHierarchy',{'textDocument':{'uri':uri(main)},
+                                                                 'position':position(text,index,False)})
+        self.assertEqual(len(items),1,items)
+        incoming=client.result('callHierarchy/incomingCalls',{'item':items[0]})
+        self.assertEqual([c['from']['name'] for c in incoming],['main'],incoming)
+        call=text.index('get();')
+        self.assertEqual(incoming[0]['fromRanges'],[{'start':position(text,call,False),
+                                                     'end':position(text,call+3,False)}])
+        items=client.result('textDocument/prepareCallHierarchy',{'textDocument':{'uri':uri(main)},
+                                                                 'position':position(text,text.index('main()')+1,False)})
+        outgoing=client.result('callHierarchy/outgoingCalls',{'item':items[0]})
+        self.assertIn(items[0]['name'],{'main'})
+        self.assertEqual(len(outgoing),1,outgoing)
+        self.assertEqual(outgoing[0]['fromRanges'],[{'start':position(text,call,False),
+                                                     'end':position(text,call+3,False)}])
         self.assertEqual(client.stop(),0)
 
     def at_range(self,r):
