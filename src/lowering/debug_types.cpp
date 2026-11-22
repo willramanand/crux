@@ -86,6 +86,7 @@ std::shared_ptr<const DebugType> Backend::debug_type(const Type& type) {
         // H3.3a: a bitfield record's members at the engine's places (bit offsets).
         if (owner && layout::has_bitfields(*owner)) {
             std::vector<StorageLayout> own;
+            own.reserve(fields.size());
             for (const auto& field : fields) {
                 own.push_back(layout::field_layout(storage_layout(program, field.type), *owner,
                                                    field, *program.target));

@@ -700,6 +700,7 @@ uint64_t offset_path(const Program& program, const Unit& unit, const Type& root,
         }
         if (const auto* record = bitfield_record(parents[i])) {
             std::vector<StorageLayout> own;
+            own.reserve(record->fields.size());
             for (const auto& member : record->fields) {
                 std::set<std::string> member_open;
                 const auto shape = laid_out(types, program, member.type, member_open);
@@ -2538,6 +2539,7 @@ std::string layout_report(const Program& program) {
             std::string fields;
             StorageLayout running;
             std::vector<StorageLayout> owns;
+            owns.reserve(structure.fields.size());
             for (const auto& field : structure.fields) {
                 owns.push_back(layout::field_layout(storage_layout(program, field.type), structure,
                                                     field, *program.target));

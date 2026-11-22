@@ -131,6 +131,7 @@ std::optional<IrType> named_body(IrTypes& types, const Program& program, std::st
                 // H3.3a slice 1: a bitfield record is its engine bytes `[size x i8]` + an
                 // alignment marker (field access lands in slice 2, E0901 until then).
                 std::vector<StorageLayout> own;
+                own.reserve(found->second->fields.size());
                 for (const auto& member : found->second->fields) {
                     auto value = field(member.type);
                     if (!value) {
