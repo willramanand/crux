@@ -918,6 +918,11 @@ struct Function {
     std::optional<Type> method_type;
     // R4c c2: a method of `impl I for T` (index in Module::implementations).
     std::optional<size_t> implementation;
+    // IS1 A1 (spec 20 `receiver`): `fn q::Sq.m` keeps the module-qualified receiver path
+    // (`q.Sq`); `fn Vec3.Mul<f32>.mul` keeps the interface qualifier. Plain `fn T.m` sets
+    // neither. Parsed only; the checker rejects both forms (E0411) until A3 / A6.
+    std::optional<Type> receiver_path;
+    std::optional<Type> conformance_qualifier;
     Type result;
     std::vector<Parameter> parameters;
     std::vector<bool> replaces_parameters;
@@ -1087,6 +1092,30 @@ struct Implementation {
     // A member failed before its name parsed: no "missing method / type" report (D227).
     bool unnamed_failure = false;
 };
+// IS1 A1 (spec 11 / 20 `conf_list`, `conformance_stmt`): one `impl [unsafe] I<..>` item of a
+// struct / enum head (`struct T impl I, J { .. }`) or of a module-scope statement
+// (`u32 impl Hash;`, statement = true). Parsed only; the checker rejects it (E0411) until A2.
+struct ConformanceDecl {
+    Type interface_type, target;
+    Span span, interface_span, target_span;
+    bool unsafe_marker = false;
+    bool statement = false;
+    std::vector<TargetPredicate> target_conditions = {};
+    std::optional<Type> resolved_target = {}; // checker (A2)
+    bool poisoned = false;
+};
+// IS1 A1 (spec 20 `assoc_def`): `type T.Name = X;` / `type T.I<A>.Name = X;` at module scope.
+// owner = the receiver path (`q.Sq` for `q::Sq`); interface = the qualifier when written.
+struct AssociatedDefinition {
+    Type owner;
+    std::optional<Type> interface;
+    std::string name;
+    Type type;
+    Span span;
+    std::vector<TargetPredicate> target_conditions = {};
+    std::optional<Type> resolved = {}; // checker (A2)
+    bool poisoned = false;
+};
 // `[pub] type Name = Target;`: a transparent name for Target, resolved on first use in the
 // declaring unit and memoized; `active` detects cycles.
 struct TypeAlias {
@@ -1118,6 +1147,9 @@ struct Module {
     std::vector<GlobalDeclaration> globals;
     std::vector<Interface> interfaces;
     std::vector<Implementation> implementations;
+    // IS1 A1: conformance list items + statements, and module-scope `type T.Name = X;`.
+    std::vector<ConformanceDecl> conformances;
+    std::vector<AssociatedDefinition> associated_definitions;
     // H2.3a: module-level `static_assert(cond, "msg");` items, each a Call the checker folds.
     std::vector<StaticAssertion> static_asserts;
     // Name -> position in `constants` / `aliases`, filled by the checker's declare pass so

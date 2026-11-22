@@ -7548,9 +7548,41 @@ class Phases {
                     }
                 });
             }
+            // IS1 A1 temporary gate (E0411 until A2 / A3 / A6 check them): the new conformance
+            // forms parse into the tree for tools but are refused here, each at its own span.
+            for (auto& c : unit->module.conformances) {
+                each(source, c, [&] {
+                    source.fail("E0411",
+                                c.statement ? "conformance statement `T impl I;` is not checked "
+                                              "yet; use `impl I for T { .. }` (IS1 A3)"
+                                            : "conformance list `impl I` is not checked yet; use "
+                                              "`impl I for T { .. }` (IS1 A2)",
+                                c.span);
+                });
+            }
+            for (auto& d : unit->module.associated_definitions) {
+                each(source, d, [&] {
+                    source.fail("E0411",
+                                "module-scope associated type `type T.Name = X;` is not checked "
+                                "yet; define it inside `impl I for T { .. }` (IS1 A2)",
+                                d.span);
+                });
+            }
             // Impl methods after inherent ones: a clash names the impl (D566).
             for (auto& f : unit->module.functions) {
                 if (f.implementation) {
+                    continue;
+                }
+                if (f.receiver_path) {
+                    enter(source, f, [&] {
+                        source.fail("E0411",
+                                    f.conformance_qualifier
+                                        ? "qualified member `fn T.I<A>.m` is not checked yet "
+                                          "(IS1 A6)"
+                                        : "module-qualified receiver `fn m::T.f` is not checked "
+                                          "yet (IS1 A3)",
+                                    f.span);
+                    });
                     continue;
                 }
                 enter(source, f, [&] {

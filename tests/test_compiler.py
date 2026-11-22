@@ -4749,6 +4749,63 @@ fn main():i32{
         result = self.invoke("check", source, "--format", "json")
         self.assertEqual(result.returncode, 0, self.envelope(result))
 
+    def _is1_spans(self, text):
+        data = self.reject(text, "E0411")
+        return [(d["code"], d["primary_span"]["start_line"], d["primary_span"]["start_column"])
+                for d in data["diagnostics"]]
+
+    def test_interface_is1_forms_parse(self):
+        # IS1 A1: every new conformance form parses; the checker's temporary gate refuses each
+        # node with E0411 at its own span (A2 / A3 / A6 check them).
+        spans = self._is1_spans(
+            "module tests::is1;\n"
+            "interface Score { fn score(self: &Self): i32; }\n"
+            "struct Holder<T: Score> impl Score, unsafe Share { item: T; }\n"
+            "enum Shape impl Score { circle, square }\n"
+            "u32 impl Score;\n"
+            "type Holder.Item = u8;\n"
+            "type Vec3.Mul<f32>.Output = Vec3;\n"
+            "fn Vec3.Mul<f32>.mul(self: i32): i32 { return self; }\n"
+            "fn q::Sq.m(self: i32) {}\n"
+            "fn main() {}\n")
+        self.assertEqual(spans, [("E0411", 3, 30), ("E0411", 3, 37), ("E0411", 4, 17),
+                                 ("E0411", 5, 10), ("E0411", 6, 1), ("E0411", 7, 1),
+                                 ("E0411", 8, 1), ("E0411", 9, 1)])
+        # A method's own generics stay generics (`<C>` is followed by `(`, not `.`).
+        self.accept("module tests::is1; struct Pair { a: i32; }\n"
+                    "fn Pair.m<C>(self: &Pair, x: C): i32 { return self.a; }\n"
+                    "fn main(): i32 { let p = Pair { a: 1 }; return p.m(2); }\n")
+        # `pub` has no meaning on a statement or a module-scope associated type (spec 11).
+        self.reject("module tests::is1; interface I {} pub u32 impl I; fn main() {}", "E0003")
+        self.reject("module tests::is1; pub type T.N = u8; fn main() {}", "E0003")
+        # The legacy colon list keeps its own refusal.
+        self.reject("module tests::is1; interface I {} struct X: I {} fn main() {}", "E0411")
+
+    def test_interface_is1_parse_recovery(self):
+        # IS1 A1 security (untrusted parse): broken lists / statements resync and the parse
+        # always progresses; well-formed items after each break still reach the checker.
+        spans = self._is1_spans(
+            "module tests::is1;\n"
+            "interface Score { fn score(self: &Self): i32; }\n"
+            "struct A impl , { x: i32; }\n"
+            "struct B impl Score { x: i32; }\n"
+            "u32 impl ;\n"
+            "i64 impl Score\n"
+            "fn Vec3.Mul<f32.mul() {}\n"
+            "type T. = u8;\n"
+            "struct C impl Score Score {}\n"
+            "u16 impl Score;\n"
+            "fn main() {}\n")
+        self.assertIn(("E0003", 3, 15), spans)
+        self.assertIn(("E0411", 4, 15), spans)   # struct B after the broken list
+        self.assertIn(("E0411", 10, 10), spans)  # statement after the broken struct C
+        # Hostile nesting goes through type()'s depth bound (no new count caps).
+        n = 100000
+        self.reject("module tests::is1;\nu8 impl " + "I<" * n + "u8" + ">" * n + ";\nfn main() {}\n",
+                    "E0002")
+        self.reject("module tests::is1;\nfn V." + "I<" * n + "u8" + ">" * n + ".m() {}\n"
+                    "fn main() {}\n", "E0002")
+
     def test_interface_impl_concrete(self):
         # R4c c2 slice 1: interface + impl on a concrete struct; methods resolve through the
         # ordinary method lookup, Self / Self.Name substitute the implementing type.

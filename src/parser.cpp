@@ -555,6 +555,11 @@ class Parser {
             }
         }
     }
+    // IS1 A1: `u32 impl Hash;` resyncs at its target, not at `impl` (the legacy block keyword).
+    bool conformance_statement_start() const {
+        return peek().kind == Token::Word && !reserved_word(peek().text) && pos + 1 < ts.size() &&
+               ts[pos + 1].text == "impl";
+    }
     void recover(size_t origin, bool declaration) {
         const auto& code = s.diagnostics.back().code;
         if (code != "E0003" && code != "E0004" && code != "E0106") {
@@ -574,7 +579,8 @@ class Parser {
             if (braces == 0) {
                 if (declaration &&
                     (at("fn") || at("pub") || at("public") || at("const") || at("type") ||
-                     at("struct") || at("enum") || at("drop") || at("interface") || at("impl"))) {
+                     at("struct") || at("enum") || at("drop") || at("interface") || at("impl") ||
+                     conformance_statement_start())) {
                     return;
                 }
                 if (!declaration && (at("}") || statement_starts.contains(peek().text))) {
@@ -1790,6 +1796,31 @@ class Parser {
                 }
                 if (eat("type")) {
                     auto name = identifier();
+                    if (at(".") || at("::")) {
+                        // IS1 A1 (spec 20 `assoc_def`): `type T.Name = X;`,
+                        // `type T.I<A>.Name = X;`, `type q::Sq.Name = X;`.
+                        if (f.public_symbol) {
+                            s.fail("E0003",
+                                   "an associated type definition has no 'pub'; exposure "
+                                   "follows the conformance",
+                                   f.span);
+                        }
+                        AssociatedDefinition definition;
+                        std::string owner = name.text;
+                        while (eat("::")) {
+                            owner += '.' + identifier().text;
+                        }
+                        definition.owner = Type{owner};
+                        auto tail = receiver_tail();
+                        definition.interface = std::move(tail.qualifier);
+                        definition.name = tail.name.text;
+                        need("=");
+                        definition.type = type();
+                        definition.span = {f.span.start, need(";").span.end};
+                        definition.target_conditions = std::move(f.target_conditions);
+                        m.associated_definitions.push_back(std::move(definition));
+                        continue;
+                    }
                     expect(Pending::Kind::Alias, name.text);
                     auto generics = generic_params();
                     need("=");
@@ -1805,12 +1836,17 @@ class Parser {
                 if (eat("enum")) {
                     Enumeration enumeration;
                     enumeration.span.start = f.span.start;
-                    enumeration.name = identifier().text;
+                    const auto enumeration_name = identifier();
+                    enumeration.name = enumeration_name.text;
                     expect(Pending::Kind::Enumeration, enumeration.name);
                     enumeration.module_name = m.name;
                     enumeration.public_symbol = f.public_symbol;
                     enumeration.target_conditions = std::move(f.target_conditions);
                     enumeration.generics = generic_params();
+                    if (eat("impl")) {
+                        conformance_list(m, Type{enumeration.name}, enumeration_name.span, false,
+                                         enumeration.target_conditions);
+                    }
                     mark(need("{"), SyntaxLayout::Enum);
                     while (!at("}") && peek().kind != Token::End) {
                         auto name = identifier();
@@ -1841,15 +1877,21 @@ class Parser {
                 if (eat("struct")) {
                     Structure structure;
                     structure.span.start = f.span.start;
-                    structure.name = identifier().text;
+                    const auto structure_name = identifier();
+                    structure.name = structure_name.text;
                     expect(Pending::Kind::Structure, structure.name);
                     structure.module_name = m.name;
                     structure.public_symbol = f.public_symbol;
                     structure.target_conditions = std::move(f.target_conditions);
                     structure.generics = generic_params();
                     if (at(":")) {
-                        s.fail("E0411", "interface conformance lists are not implemented",
+                        s.fail("E0411",
+                               "legacy conformance list (`struct T: I`); write `struct T impl I`",
                                peek().span);
+                    }
+                    if (eat("impl")) {
+                        conformance_list(m, Type{structure.name}, structure_name.span, false,
+                                         structure.target_conditions);
                     }
                     mark(need("{"), SyntaxLayout::Members);
                     while (!at("}") && peek().kind != Token::End) {
@@ -2033,6 +2075,23 @@ class Parser {
                         f.destructor_target = "<pending>";
                     }
                 }
+                if (peek().kind == Token::Word && !reserved_word(peek().text) &&
+                    f.destructor_target.empty() && f.inline_hint.empty()) {
+                    // IS1 A1 (spec 20 `conformance_stmt`): `T impl I<..>;` at module scope.
+                    // An item that starts with a type name: a type, then keyword `impl`.
+                    const Span start = peek().span;
+                    Type target = type();
+                    const Span target_span{start.start, ts[pos - 1].span.end};
+                    if (!eat("impl")) {
+                        s.fail("E0003", "expected function or constant declaration", start);
+                    }
+                    if (f.public_symbol) {
+                        s.fail("E0003", "a conformance statement has no 'pub'", f.span);
+                    }
+                    conformance_list(m, target, target_span, true, f.target_conditions);
+                    need(";");
+                    continue;
+                }
                 if (at("unsafe") && pos + 1 < ts.size() && ts[pos + 1].text == "fn") {
                     take();
                     f.unsafe_function = true;
@@ -2051,13 +2110,19 @@ class Parser {
                 need("fn");
                 size_t definition_qualifiers = 0;
                 f.name = path(&definition_qualifiers);
-                if (definition_qualifiers) {
+                if (at(".")) {
+                    // IS1 A1: `fn q::Sq.m` (module-qualified receiver) and
+                    // `fn Vec3.Mul<f32>.mul` (interface qualifier) keep their paths.
+                    auto tail = receiver_tail();
+                    if (definition_qualifiers || tail.qualifier) {
+                        f.receiver_path = Type{f.name};
+                        f.conformance_qualifier = std::move(tail.qualifier);
+                    }
+                    f.name += '.' + tail.name.text;
+                } else if (definition_qualifiers) {
                     s.fail("E0003",
                            "define functions inside their module; members use 'Type.member'",
                            {f.span.start, ts[pos - 1].span.end});
-                }
-                if (eat(".")) {
-                    f.name += '.' + member_name().text;
                 }
                 if (at(".") || at("::")) {
                     s.fail("E0003", "define a member with 'fn Type.member', inside its module",
@@ -2139,6 +2204,83 @@ class Parser {
         }
         a.span.end = need(";").span.end;
         return a;
+    }
+    // IS1 A1 (spec 20 `conf_list`): `[unsafe] I<..> {, [unsafe] I<..>}` after `impl` (the
+    // caller ate it), on a struct / enum head or a module-scope statement. Interface paths go
+    // through type(), so its depth bound covers hostile input; no count cap (D-none).
+    void conformance_list(Module& m, const Type& target, Span target_span, bool statement,
+                          const std::vector<TargetPredicate>& conditions) {
+        do {
+            ConformanceDecl c;
+            c.target = target;
+            c.target_span = target_span;
+            c.statement = statement;
+            c.target_conditions = conditions;
+            c.span.start = peek().span.start;
+            c.unsafe_marker = eat("unsafe");
+            c.interface_span = peek().span;
+            c.interface_type = type();
+            c.interface_span.end = ts[pos - 1].span.end;
+            c.span.end = c.interface_span.end;
+            m.conformances.push_back(std::move(c));
+        } while (eat(","));
+    }
+    // IS1 A1: at a `<` after a receiver segment, true when its matching `>` is followed by `.`
+    // (`fn Vec3.Mul<f32>.mul`), false for a method's own generics (`fn Pair.m<C>(..)`). A
+    // linear token scan that stops at the first token no type-argument list holds.
+    bool qualifier_follows() const {
+        long long depth = 0;
+        for (size_t i = pos; i < ts.size(); ++i) {
+            const auto& x = ts[i].text;
+            if (ts[i].kind == Token::End || x == "(" || x == ")" || x == "{" || x == "}" ||
+                x == ";" || x == "=") {
+                return false;
+            }
+            if (x == "<") {
+                ++depth;
+            } else if (!x.empty() && x.front() == '>') {
+                if (x.find_first_not_of('>') != std::string::npos) {
+                    return false;
+                }
+                depth -= static_cast<long long>(x.size());
+                if (depth < 0) {
+                    return false;
+                }
+                if (depth == 0) {
+                    return i + 1 < ts.size() && ts[i + 1].text == ".";
+                }
+            }
+        }
+        return false;
+    }
+    // IS1 A1 (spec 20 `receiver`): after a receiver path, `. [iface_ref .] name`. The qualifier
+    // is `I`, `m::I` or `I<A>`; without one the first segment is the member name.
+    struct ReceiverTail {
+        std::optional<Type> qualifier;
+        Token name;
+    };
+    ReceiverTail receiver_tail() {
+        need(".");
+        ReceiverTail tail;
+        auto first = member_name();
+        std::string path = first.text;
+        bool module_qualified = false;
+        while (eat("::")) {
+            path += '.' + identifier().text;
+            module_qualified = true;
+        }
+        if (!module_qualified && !at(".") && !(at("<") && qualifier_follows())) {
+            tail.name = first;
+            return tail;
+        }
+        Type qualifier{path};
+        if (at("<")) {
+            qualifier.args = type_arguments();
+        }
+        tail.qualifier = std::move(qualifier);
+        need(".");
+        tail.name = member_name();
+        return tail;
     }
     // R4c c2: `Self` -> the impl target, `Self.Name` -> the impl's associated type, in impl
     // method signatures (spec 11). Unresolved trees: plain copies, never interned.
