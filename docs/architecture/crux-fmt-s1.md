@@ -74,7 +74,7 @@ Port the algorithm, not the lines. Crux-idiomatic shape:
    holes with nested literals (port `scan_interpolated` rules), char literal validation, error codes
    E0006 / E0007 / E0100 as `fails LexError`; hex byte constants -> `b'x'`; negative tests (each C++
    lex error -> same code). Corpus: + `tests/fixtures` / manual examples, + `runtime`.
-3. slice 3: `layout.cx` syntax-shape parser part 1: declarations (module / import / const / type /
+3. [x] slice 3 `s1-fmt-3` (+ slice 2 review: E0002 cap D-C48, git-tracked corpus, probe guard): `layout.cx` syntax-shape parser part 1: declarations (module / import / const / type /
    struct / enum / fn signatures / annotations) -> role table + logical token split (`>>`); C++ side:
    probe dumps `SyntaxLayout.roles` + logical tokens; compare.
 4. slice 4: layout part 2: statements + expressions (precedence, prefix / suffix, generics `<`,
@@ -141,6 +141,13 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   under the C++ Windows main-thread limit (42), so corpus inputs C++ accepts stay accepted. Harness:
   C++ E0002 input -> Crux error 2, span not compared (limits differ). Depth 33..42 = Crux rejects,
   C++ accepts (no corpus case).
+- D-C49 (slice 3): layout part 1 skips what it does not parse yet (function bodies inside the
+  `{` Block mark, const / global initializers, array lengths) by bracket depth and records the
+  ranges; the differential compares C++ roles + splits outside those ranges only. Part 2 replaces
+  each skip with the real statement / expression parse and drops the filter.
+- D-C50 (slice 3): parse errors are not ported: `Layout.failed` = 1 (parse) / 2 (table full), no
+  code / span, no recovery; files the C++ parser rejects are skipped by the layout differential.
+  The formatter refuses to edit on any parse error, so only accept / reject must match (slice 5).
 - D-C47 (slice 2): differential corpus = every `.cx` in the repo (minus `.git`, `.claude`,
   `third_party`, `build*`) + 44 inline snippets; files C++ rejects are negative cases (code + span
   must match), so fixture rejects (`char-rejects.cx`, `editors/.../invalid.cx`) count too.
@@ -167,3 +174,28 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
 - Probe prints tokens + trivia merged in source order, or `error <code> <start> <end>`.
 - Corpus (D-C47): 66 repo files + 44 snippets (7 ok, 37 err); 21218 pieces equal; 42 error
   cases equal code + span; `deep-interpolation.cx` skipped (E0002). Harness ~3.5 s, all cores.
+
+### slice 3 (`s1-fmt-3`)
+- Slice 2 review first: `lex::max_nesting` 32 -> error 2 (D-C48; hostile `$"{` x 20000 was a
+  stack overflow 0xC00000FD, now E0002; `deep-interpolation.cx` checked, code only); corpus =
+  `git ls-files` (untracked / ignored .cx never count); probe guards empty diagnostics on Stop.
+- `tools/fmt-cx/layout.cx` (module `layout`): `parse(src, &mut Layout)` = C++ `Parser::module`
+  declaration grammar: module / import (`as`) / `@target::..(..)` annotations / `pub` / `inline`
+  / const / type alias / enum (payload variants) / struct / interface (assoc types, requirement
+  signatures) / impl (assoc types, methods) / global var / let / drop / unsafe / fn signatures
+  (generic params with bounds + `const N: T`, `var` params, `:` result, `fails`, `from`), types
+  (`&` / `&mut` / `own` / `(T)` / paths / `Self.X` / `Result` / `Slice` / `SliceMut` / type
+  args incl. negated literal args / `[N]` suffixes / `?`). Roles: Prefix (`&`, `@`, `-` arg),
+  Suffix `?`, AngleOpen / AngleClose, Block (body `{`), Members, Enum, List (params `(`, variant
+  `{`), Tight (`[`, annotation `(`). `close_angle` splits `>>` / `>=` / `>>=` (split byte list).
+  `mark` = `SyntaxLayout::mark` (sorted, later mark on a byte wins).
+- Probe `crux-lex-probe --roles <file>`: `r <byte> <role>` + `s <byte>` (logical token starting
+  where no lexer token starts) or `error <code> <start> <end>` on a lex / parse error.
+- Type nesting cap `layout::max_depth` 256 (`failed` 3; every type recursion passes
+  `type_head`): C++ E0002 inputs (`& ` x 3000, deep `$"`) must be refused by Crux too (without
+  the cap Crux accepted the 3000-deep type).
+- ctest `fmt-cx-layout` (`test_fmt_cx.py --layout`): 58 corpus files + 4 declaration snippets
+  match (1906 C++ roles total, compared outside skips, D-C49) + 2 deep inputs refused; 10
+  C++-rejected files skipped (D-C50). Mutation check: params `(` List -> Tight fails 55 of 58.
+- Not yet: statement ends (annotation ends belong to part 1 but need the item merge, slice 5),
+  `type_paths` (LSP only, formatter does not read them).

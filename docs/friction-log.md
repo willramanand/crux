@@ -69,3 +69,26 @@ Entry format:
 - Proposal: generic `Result` + `?`-style propagation for value-returning scanners after R4c;
   `std` integer `min` / `max`.
 - Outcome:
+
+## 2026-11-21 S1 slice 3 (fmt-cx layout) no `&mut T` -> `&T` at call sites
+- Hurt: read-only helpers (`at`, `ended`, `opens`) taking `p: &Layout` cannot be called with the
+  `p: &mut Layout` the parser threads (E0102 expected &Layout, found &mut Layout).
+- Workaround: every helper takes `&mut Layout`, even pure reads.
+- Proposal: implicit shared reborrow of `&mut T` where `&T` is expected (as `SliceMut` -> `Slice`).
+- Outcome:
+
+## 2026-11-21 S1 slice 3 (fmt-cx layout) no two-phase borrow for `f(p, p.field)`
+- Hurt: `mark(p, p.tok.start, role)` = E0202: the `&mut p` argument loan starts before the later
+  argument reads `p.tok`; same for `mark(p, need(src, p, ..), role)`.
+- Workaround: `mark_here` / `mark_need` wrappers that hoist the read into a `let` first.
+- Proposal: two-phase borrows (`&mut` argument activates at the call) or evaluate plain-value
+  arguments before the loan starts.
+- Outcome:
+
+## 2026-11-21 S1 slice 3 (fmt-cx layout) role tables = fixed arrays in one big struct
+- Hurt: no `ArrayList` (R5), generic calls E0901: marks / splits / skips are fixed arrays inside
+  `Layout` (~170 KB), overflow = `failed` 2; parser state cannot hold the source view (`ref
+  struct` not built), so `src` is threaded beside `p` through every function.
+- Workaround: capacity consts + `layout::empty()` with `[x; N]` repeat literals; `(src, p)` pairs.
+- Proposal: R5 `ArrayList<Mark>`; `ref struct Parser { src: Slice<u8>, .. }`.
+- Outcome:
