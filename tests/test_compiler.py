@@ -2781,7 +2781,8 @@ class CompilerTests(unittest.TestCase):
         # the sparse default (DENSE unset) it is accepted, not refused. sp7g (D446): the
         # 480-level nested loops chain is linear now (sp7 slices 3b-4b: 157988 units, 3% of the
         # 5.2M floor; sp6e4 4.67M), so it is an accept pin under SPARSE. Every case keeps a CPU
-        # cap: D87 10 s, except DENSE=1 nested loops (7-13 s Debug to refuse, the D181 cap: 20 s).
+        # cap: D87 10 s, except DENSE=1 nested loops (7-13 s Debug to refuse): a new DENSE-only 20 s
+        # cap (the D181 15 s cap is gone, borrow-stopgap.md; no ctest runs DENSE).
         sparse=not os.environ.get("CRUX_INTERNAL_BORROW_DENSE")  # sp6j: sparse is the default
         for name,(function,text) in shapes.budget_cases().items():
             with self.subTest(case=name):

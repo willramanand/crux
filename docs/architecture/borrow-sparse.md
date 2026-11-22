@@ -434,8 +434,8 @@ Same rules, new representation + scheduler. Rule code (`evaluate` / `simple` / `
   measured on a linear twin; out of the borrow budget's reach -> hardening-debt). A unit costs more CPU in a body
   with ~10^5 locals (0.36 -> ~1.3 us), hence 8M not 16M (16M: 1.3 MB 8.4 s). Legit corpus: largest body 3227
   units (F / it = 1611x); a body at the corpus's 1.97 u/B keeps 2x headroom up to ~2 MB. `--borrow-work-scale`
-  still multiplies the capped value. Test `test_borrow_work_ceiling` (1 MB body: budget 8000000, units < 1.01
-  x it, < 10 s). Alt: C = F (k dead), or C = 16M.
+  still multiplies the capped value. Tests: `test_borrow_work_ceiling` (fast pin, 266 KB body: budget
+  8000000, units < 1.01 x it) + `test_borrow_work_ceiling_slow` (1 MB body, same + < 10 s; borrow-scaling ctest). Alt: C = F (k dead), or C = 16M.
 - D450 (sp8, builder call; security): borrow hooks (DENSE, CROSSCHECK, FAULT, LOG, CLOSE_CHECK, LIVENESS_WORK)
   stay env-gated in Release: env is trusted (R4a / H1 trust model), no source / manifest / LSP path reaches
   them, Release ctest runs the fault tests. Alt: compile out under NDEBUG, skip those tests in Release.
