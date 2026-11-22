@@ -71,7 +71,7 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
     if (at == tokens.end() || at->span.start > offset) {
         return std::nullopt;
     }
-    const auto previous = [&](auto from) -> const Token* {
+    const auto previous = [&](const auto& from) -> const Token* {
         return from == tokens.begin() ? nullptr : &*(from - 1);
     };
     const auto manual = [&](std::string_view chapter) {
@@ -81,7 +81,8 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
                    : "\n\nManual: [" + std::string(chapter.substr(0, chapter.find('#'))) + "](" +
                          directory + std::string(chapter) + ")";
     };
-    const auto answer = [&](std::string code, std::string_view doc, std::string_view chapter) {
+    const auto answer = [&](const std::string& code, std::string_view doc,
+                            std::string_view chapter) {
         return std::make_pair(at->span, "```crux\n" + code + "\n```\n\n" + std::string(doc) +
                                             manual(chapter));
     };
