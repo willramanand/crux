@@ -1,0 +1,143 @@
+// Hover on builtin types and keywords (c-lsp-interp, R3 best-editor bar): one table of short docs
+// (size / align / range, one line each) with the manual section that explains them. Sizes are the
+// 64-bit layouts every target uses today (manual ch. 3 "Scalar types").
+#include "server.hpp"
+
+namespace crux::lsp {
+namespace {
+struct BuiltinDoc {
+    std::string_view name, code, doc, chapter;
+};
+constexpr std::string_view scalars = "03-types.md#scalar-types";
+constexpr std::string_view unsafe_chapter = "04-structs-methods.md#unsafe-blocks";
+constexpr std::array<BuiltinDoc, 20> builtin_docs = {{
+    {"i8", "i8", "Signed 8-bit integer: 1 byte, align 1; -128 to 127.", scalars},
+    {"i16", "i16", "Signed 16-bit integer: 2 bytes, align 2; -32768 to 32767.", scalars},
+    {"i32", "i32", "Signed 32-bit integer: 4 bytes, align 4; -2147483648 to 2147483647.", scalars},
+    {"i64", "i64",
+     "Signed 64-bit integer: 8 bytes, align 8; -9223372036854775808 to 9223372036854775807.",
+     scalars},
+    {"i128", "i128", "Signed 128-bit integer: 16 bytes, align 16; -2^127 to 2^127 - 1.", scalars},
+    {"u8", "u8", "Unsigned 8-bit integer: 1 byte, align 1; 0 to 255.", scalars},
+    {"u16", "u16", "Unsigned 16-bit integer: 2 bytes, align 2; 0 to 65535.", scalars},
+    {"u32", "u32", "Unsigned 32-bit integer: 4 bytes, align 4; 0 to 4294967295.", scalars},
+    {"u64", "u64", "Unsigned 64-bit integer: 8 bytes, align 8; 0 to 18446744073709551615.",
+     scalars},
+    {"u128", "u128", "Unsigned 128-bit integer: 16 bytes, align 16; 0 to 2^128 - 1.", scalars},
+    {"isize", "isize",
+     "Signed pointer-width integer: 8 bytes, align 8 (64-bit on every target today); range of "
+     "`i64`.",
+     scalars},
+    {"usize", "usize",
+     "Unsigned pointer-width integer: 8 bytes, align 8 (64-bit on every target today); range of "
+     "`u64`. Sizes, lengths and indexes.",
+     scalars},
+    {"f32", "f32", "IEEE 754 binary32 float: 4 bytes, align 4; about 7 decimal digits.",
+     "03-types.md#floating-point"},
+    {"f64", "f64", "IEEE 754 binary64 float: 8 bytes, align 8; about 15-17 decimal digits.",
+     "03-types.md#floating-point"},
+    {"bool", "bool", "`true` / `false`: 1 byte, align 1; not an integer.",
+     "03-types.md#bool-and-comparisons"},
+    {"char", "char",
+     "One Unicode scalar value: 4 bytes, align 4; U+0000 to U+D7FF and U+E000 to U+10FFFF.",
+     "03-types.md#char"},
+    {"void", "void", "No result: size 0; only as a return type.", scalars},
+    {"never", "never",
+     "The result type of a function that does not return: no value, a call ends the path.",
+     "01-tour.md#control-flow"},
+    {"unsafe", "unsafe",
+     "Keyword: an `unsafe { }` block vouches for its raw-pointer operations; an `unsafe fn` is "
+     "called only inside one.",
+     unsafe_chapter},
+    {"raw", "&raw place / &raw mut place",
+     "Keyword after `&`: the place's address as a raw pointer (`const T*` / `T*`); making it is "
+     "safe, using it needs `unsafe`.",
+     unsafe_chapter},
+}};
+const BuiltinDoc* builtin_doc(std::string_view name) {
+    for (const auto& doc : builtin_docs) {
+        if (doc.name == name) {
+            return &doc;
+        }
+    }
+    return nullptr;
+}
+} // namespace
+std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analysis,
+                                                                 size_t offset) {
+    const auto& tokens = analysis.layout.tokens;
+    const auto at = std::partition_point(
+        tokens.begin(), tokens.end(), [&](const Token& token) { return token.span.end <= offset; });
+    if (at == tokens.end() || at->span.start > offset) {
+        return std::nullopt;
+    }
+    const auto previous = [&](auto from) -> const Token* {
+        return from == tokens.begin() ? nullptr : &*(from - 1);
+    };
+    const auto manual = [&](std::string_view chapter) {
+        const auto directory = manual_uri(analysis.source->path);
+        return directory.empty()
+                   ? std::string()
+                   : "\n\nManual: [" + std::string(chapter.substr(0, chapter.find('#'))) + "](" +
+                         directory + std::string(chapter) + ")";
+    };
+    const auto answer = [&](std::string code, std::string_view doc, std::string_view chapter) {
+        return std::make_pair(at->span, "```crux\n" + code + "\n```\n\n" + std::string(doc) +
+                                            manual(chapter));
+    };
+    if (at->kind == Token::Symbol && at->text == "*") {
+        // `T*` / `const T*` in a type slot: the star right after a type the checker resolved
+        // (or after another such star, `T**`). A dereference `*p` follows no type path.
+        size_t stars = 1;
+        auto before = at;
+        while (before != tokens.begin() && (before - 1)->kind == Token::Symbol &&
+               (before - 1)->text == "*" && (before - 1)->span.end == before->span.start) {
+            --before, ++stars;
+        }
+        const auto* type = previous(before);
+        if (!type) {
+            return std::nullopt;
+        }
+        const auto path =
+            std::find_if(analysis.layout.type_paths.begin(), analysis.layout.type_paths.end(),
+                         [&](const Span& span) { return span.end == type->span.end; });
+        if (path == analysis.layout.type_paths.end() || path->end > analysis.source->text.size()) {
+            return std::nullopt;
+        }
+        const auto* qualifier =
+            previous(std::partition_point(tokens.begin(), tokens.end(), [&](const Token& token) {
+                return token.span.start < path->start;
+            }));
+        const bool read_only =
+            qualifier && qualifier->kind == Token::Word && qualifier->text == "const";
+        const auto pointee = analysis.source->text.substr(path->start, path->end - path->start) +
+                             std::string(stars - 1, '*');
+        const auto code = (read_only ? "const " : "") + pointee + "*";
+        return answer(code,
+                      std::string("Raw pointer to `") + (read_only ? "const " : "") + pointee +
+                          "`: 8 bytes, align 8; never null (`T*?` may be). Reading or writing "
+                          "through it needs `unsafe`" +
+                          (read_only ? "; the pointee is read-only." : "."),
+                      unsafe_chapter);
+    }
+    if (at->kind != Token::Word) {
+        return std::nullopt;
+    }
+    const auto* doc = builtin_doc(at->text);
+    if (!doc) {
+        return std::nullopt;
+    }
+    if (doc->name == "raw") {
+        // Contextual (D595): `&raw` followed by an operand (`&raw x`, `&raw mut x`, `&raw *p`);
+        // `&raw as T` / `&raw else` / `&raw;` / `&raw.f` / `&raw(x)` borrow a name `raw`.
+        const auto* amp = previous(at);
+        const auto next = at + 1;
+        if (!amp || amp->text != "&" || next == tokens.end() || next->kind == Token::End ||
+            (next->kind == Token::Symbol && next->text != "*") ||
+            (next->kind == Token::Word && (next->text == "as" || next->text == "else"))) {
+            return std::nullopt;
+        }
+    }
+    return answer(std::string(doc->code), doc->doc, doc->chapter);
+}
+} // namespace crux::lsp

@@ -219,6 +219,9 @@ class Server {
     std::optional<std::pair<Span, std::string>> new_site(Analysis& analysis, size_t offset);
     std::optional<std::pair<Span, std::string>> literal_site(Analysis& analysis, size_t offset);
     std::optional<std::pair<Span, std::string>> generic_site(Analysis& analysis, size_t offset);
+    // Builtin type (`i32`, `char`, `never`, the `*` of `T*`) or keyword (`unsafe`, `&raw`) under
+    // the cursor: one short doc from features_builtins.cpp's table + a manual link.
+    std::optional<std::pair<Span, std::string>> builtin_site(Analysis& analysis, size_t offset);
     Json hover(Document& document, const Json& params);
     Json definition(Document& document, const Json& params);
     Json type_definition(Document& document, const Json& params);

@@ -455,6 +455,9 @@ Json Server::hover(Document& document, const Json& params) {
         } else if (const auto site = new_site(*analysis, *offset); site) {
             at = site->first;
             note = site->second;
+        } else if (const auto builtin = builtin_site(*analysis, *offset); builtin) {
+            at = builtin->first;
+            note = builtin->second;
         } else if (const auto literal = literal_site(*analysis, *offset); literal) {
             at = literal->first;
             note = literal->second;

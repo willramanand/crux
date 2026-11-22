@@ -4607,6 +4607,40 @@ class LspTests(unittest.TestCase):
                                   (7,'$"x'),(7,'$"y'),(7,'"z"'),(7,'"'),(7,'"')])
         self.assertEqual(client.stop(),0)
 
+    def test_builtin_type_and_keyword_hover(self):
+        # c-lsp-interp: builtin types, the `*` of `T*` in a type slot and the keywords `unsafe` /
+        # `&raw` / `never` hover with one short doc; a dereference star and `&raw as T` do not.
+        text=('module main;\n\nunsafe fn poke(p: u8*, v: u8) {\n    unsafe { *p = v; }\n}\n\n'
+              'fn stop(): never {\n    while (true) {\n    }\n}\n\n'
+              'fn main(): i32 {\n    var x: i32 = 1;\n    let q: const i32* = &raw x;\n'
+              '    let c: char = \'a\';\n    return 0;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        hover=lambda *args,**kw: (self.hover_at(client,main,text,*args,**kw) or {}).get('contents',{}).get('value','')
+        self.assertIn('```crux\ni32\n```\n\nSigned 32-bit integer: 4 bytes, align 4; -2147483648 to 2147483647.',
+                      hover('i32 {',inside=0))
+        self.assertIn('One Unicode scalar value: 4 bytes',hover('char =',inside=0))
+        self.assertIn('Unsigned 8-bit integer',hover('u8)',inside=0))
+        self.assertIn('```crux\nu8*\n```\n\nRaw pointer to `u8`: 8 bytes, align 8',hover('u8*',inside=2))
+        self.assertIn('```crux\nconst i32*\n```',hover('i32* =',inside=3))
+        self.assertIn('the pointee is read-only',hover('i32* =',inside=3))
+        self.assertEqual(hover('*p =',inside=0),'')
+        self.assertIn('does not return',hover('never',inside=0))
+        self.assertIn('Keyword: an `unsafe { }` block',hover('unsafe fn',inside=0))
+        self.assertIn('Keyword: an `unsafe { }` block',hover('unsafe {',inside=0))
+        self.assertIn('the place\'s address as a raw pointer',hover('raw x',inside=0))
+        self.assertEqual(client.stop(),0)
+        # `&raw as T` borrows a name `raw`: no keyword hover (D595).
+        other=('module main;\n\nfn main(): i32 {\n    let raw = 1;\n    let r = &raw;\n    return 0;\n}\n')
+        path=self.write('other.cx',other)
+        client=self.client()
+        client.open(path,other)
+        value=self.hover_at(client,path,other,'raw;',inside=0)
+        self.assertNotIn('Keyword',(value or {}).get('contents',{}).get('value',''))
+        self.assertEqual(client.stop(),0)
+
     def test_interpolated_hole_names_hover_definition_tokens(self):
         # A name in a hole resolves like code (hover, definition, variable token); a runtime
         # hole (E0901) hovers its literal as type only.
