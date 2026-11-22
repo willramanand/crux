@@ -1872,7 +1872,7 @@ class Checker {
         if (e->type_args) {
             const auto& written = *e->type_args;
             if (written.size() != f.generics.size()) {
-                // D459: E0401 (D115) is not indexed yet; E0102 until the E04xx rows land.
+                // D459: D115 names an E04xx code, not indexed yet; E0102 until it lands.
                 s.fail("E0102",
                        "'" + e->text + "' takes " + std::to_string(f.generics.size()) +
                            " type argument" + (f.generics.size() == 1 ? "" : "s") + ", got " +
@@ -1954,7 +1954,7 @@ class Checker {
         }
         for (size_t i = 0; i < f.generics.size(); ++i) {
             if (!bound[i]) {
-                // D459: E0401 (D115) is not indexed yet.
+                // D459: D115 names an E04xx code, not indexed yet.
                 s.fail("E0102",
                        "cannot infer type parameter '" + f.generics[i].name + "' of '" + e->text +
                            "'; write it explicitly: " + e->text + "<..>(..)",
@@ -1963,7 +1963,7 @@ class Checker {
             const auto& p = f.generics[i];
             const Type& argument = *bound[i];
             const auto unmet = [&](const std::string& bound_name) {
-                // D460: spec E0704 (no declared conformance) is not indexed yet.
+                // D460: the spec's "no declared conformance" code is not indexed yet.
                 s.fail("E0102",
                        "type " + display_type(argument) + " does not implement " + bound_name +
                            ", required by the bound of '" + p.name + "' in '" + e->text + "'",
