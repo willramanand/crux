@@ -1,0 +1,27 @@
+// SYNTAX TEST "source.crux" "Plain bound, std::memory byte operations, Uninit<T>"
+fn zero<T: Copy + Plain, U: Plain>(): T { return memory::zeroed<T>(); }
+//                ^^^^^ support.type.builtin.crux
+//                          ^^^^^ support.type.builtin.crux
+//                                                       ^^^^^^ support.function.builtin.crux
+
+fn read(a: Plain, b: i32): i32 { return 0; }
+//         ^^^^^ - support.type.builtin.crux
+
+fn main(): i32 {
+    var u = memory::Uninit<u32>.new();
+//                  ^^^^^^ entity.name.type.crux
+    unsafe { v = u.assume_init(); }
+//  ^^^^^^ storage.modifier.crux
+//                 ^^^^^^^^^^^ entity.name.function.member.crux
+    let w = memory::bitcast<u32>(1.0 as f32);
+//                  ^^^^^^^ support.function.builtin.crux
+    let x = std::memory::bitcast<u32>(1.0 as f32);
+//                       ^^^^^^^ support.function.builtin.crux
+    let b = memory::bytes_of(&w);
+//                  ^^^^^^^^ support.function.builtin.crux
+    let m = memory::bytes_of_mut(&mut w);
+//                  ^^^^^^^^^^^^ support.function.builtin.crux
+    let t = bitcast(1);
+//          ^^^^^^^ entity.name.function.call.crux
+    return 0;
+}
