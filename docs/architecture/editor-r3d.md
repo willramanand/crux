@@ -260,8 +260,26 @@ D-C103 (c-unsafe-ed): the `unsafe { }` hover's SAFETY hint looks only at the `//
      directly above a block that starts its line (no blank line between, any line holding
      `SAFETY:`); a trailing same-line or doc comment does not count. The `unsafe { }` completion
      (snippet clients only, kind Snippet) inserts `// SAFETY: ..` above the block. User review.
+D-C109 (c-debt-batch4, widens D-C103): the SAFETY hint reads the comment lines above the line
+     holding the block, also when the block is an expression (`let v = unsafe { .. }`), and a
+     `/* .. */` comment ending the line above (starting its own line) counts. Blank-line
+     separation still ends the search. User review.
 
 ## Notes (filled per step)
+### c-debt-batch4 (is1-c3b nits + batch3 left list)
+- Nits: E0412 stub substitutes interface parameters on the requirement tail before `owner.`
+  goes in, type positions only (`name:` and `.member` skipped) -> `struct T impl Into<u8>`
+  gives `fn T.f(self: &T, T: u8): u8`; item matched on c.span (`unsafe I<A>`: unreachable
+  today, E0102 first). Test `test_is1_c3b_stub_generic_named_like_struct`.
+- SAFETY hint: block comments + expression blocks (D-C109). Test
+  `test_unsafe_safety_hint_block_comment_and_expression_block`.
+- Unreachable (annotated, kept open): D362 alias receiver (`Spot.pick` = E0110 in the
+  checker), rename text-literal `/*` above an import (imports precede items, E0003), slice
+  range fixture (`t[1..3]` still E0003).
+- Left: E0310 result-bearing payload arms (needs bindings that handle the Result), plus the
+  batch3 left list (TextMate generic call nesting, tree-sitter raw `"""` N >= 6, `$"""` holes,
+  `offset_of` bare import, TextMate astral char, is1-c12 nesting) and checker-owned rows.
+- Time box hit after 2 fixes (75 min); no grammar change, no perf claims.
 ### c-unsafe-ed (H2.4b / H2.5 editors: ch. 14 links, unsafe hovers, SAFETY snippet; c-c5g-ed nits)
 - Nits: inferred-literal hover built from `instance_args` (`index_initializer`, display_type per
   arg); nested `Pair<Holder<u8>, i32>` test passes on old too (the first-`<` splice was right,
