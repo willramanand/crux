@@ -256,6 +256,17 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      Not a type re-check (the checked AST cannot be re-typed). Alt: re-run the checker on the source body.
 467. D467 (c4 slice 2): a bound call in an instance over an enum / primitive links the impl method under
      `crux_fn_<module>$<T>.<m>` (type's or interface's module) whose receiver is that type.
+468. D468 (c3 slice 3): inherent methods (`fn S.m<T>`) check once and lower like free generic fns; the
+     receiver never binds a method parameter. Explicit args are checked wherever the call resolves its
+     callee: `m::f<T>()`, `S.m<T>()`, `v.m<T>()`; args written before a member (`Pair<u8>.make()`) belong
+     to the type (`Expr::type_args_on_type`) and stay E0901 until c5. Method hints skip results that
+     mention the method's parameters (as free calls, D459).
+469. D469 (c3 slice 3): interface requirements with type params and impl methods with type params stay
+     E0901: a generic requirement has no `&Interface` dispatch (R4d decides object safety), and an impl
+     method can only match its requirement. Alt: allow generic requirements for static bounds only now.
+470. D470 (c3 slice 3): LSP type-parameter uses = word tokens spelling the name after its declaration up
+     to the fn body's end, not after a `.`; a value named like the parameter also matches (rare). Alt:
+     checker-recorded reference spans per Type leaf (types carry no spans yet).
 559. D559 (c1): a type argument is a type, or an integer / char literal (optionally `-`) for a `const` parameter
      (`Mat<3, -4>`); a bare name (`Mat<R, C>`) parses as a type and the checker decides later whether it names a
      const parameter. Braced `{ expr }` const arguments wait for c6. Bounds are `+`-joined paths; no `where`.
@@ -703,10 +714,21 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   inference fail, wrong arity, unsatisfied interface / Copy bound, explicit arg mismatch, unforwarded bound,
   argument shape, explicit args on a non-generic fn, Copy + Linear; E0205 without Copy; per-leaf Copy;
   build = E0901 per call). `test_generic_fn_checked_once` body-error-once now sees only the one E0102.
-- Slice 3 (next): generic methods (`fn S.m<T>`) + impl methods with params (D457), LSP hover / tokens on
-  parameter uses, explicit args on qualified paths (`m::f<T>()`), indexed E04xx rows (manual, lane C) to swap
-  in for the E0102s (D459, D460), then `T.Name` associated types (with c5) and the
-  `CRUX_INTERNAL_RECHECK_INSTANCES` hook stub for c4.
+- Slice 3 done (branch `r4c-c3c`; D468-D470): generic inherent methods (`declare_generics` no longer
+  refuses `S.m`; `generic_call(.., instance)` checks the receiver as a receiver), explicit args on
+  qualified / method paths (`validate_qualification` defers to the call's callee lookup; parser takes
+  `<..>` after a dotted segment), `method_hint`, LSP hover + typeParameter tokens on parameter uses
+  (`generic_uses`, src/lsp/features_navigation.cpp). First commits: debt BUG `first(&q, &r).v` (member
+  hint over a parameter leaf -> no hint) and c4 slice 2 nits (recheck walks let annotations / cast
+  targets; impl_method early E0901 for non-named; impl links keep a qualified target `sc$col.Color.m`,
+  found by the new cross-module enum test). E04xx: lane B's c2e swapped the unmet bound to E0414; arity /
+  inference stay E0102 (E0401 etc. not indexed).
+- Tests: `test_generic_methods` (O0 + O2 exit 22, cross-module qualified + method explicit args exit 14,
+  binding clash / E0414 / not generic / arity), `test_generic_member_on_call_result` (fails on old),
+  `test_generic_instance_impl_bound` cross-module enum, `test_generics_parse_then_refused` now refuses an
+  impl method with type params (D469), lsp `test_generic_parameter_uses_hover_and_tokens`.
+- Left: `T.Name` associated types (c5), generic requirements / impl methods (D469, R4d), args on the type
+  (`Pair<u8>.make()`, c5).
 ### c4 (branch `r4c-c4`; D462-D464)
 - Slice 1 done: free generic fns with type params, called from non-generic code, build + run O0 / O2.
   Checker `generic_call` sets `Expr::instance_call` {generic, bound args} and, when concrete, the mangled
