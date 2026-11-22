@@ -6271,6 +6271,32 @@ class LspTests(unittest.TestCase):
         self.assertEqual([i['label'] for i in got['items'] if 'additionalTextEdits' in i],[])
         self.assertEqual(client.stop(),0)
 
+    def test_completion_auto_imports_type_slot_types_only(self):
+        # c-debt-batch10 (R3c.6 slice 2 row "type-slot path"): in a type slot only pub types
+        # of other modules are offered (struct, enum), never a same-prefix function; the
+        # import line lands after the module line.
+        project=self.root/'slot'
+        subprocess.run([str(TOOL),'new',str(project)],check=True,capture_output=True,timeout=60*SCALE)
+        (project/'src/geo.cx').write_text('module geo;\n\npub struct Point {\n    x: i32;\n}\n\n'
+                                          'pub enum Pole {\n    north,\n    south,\n}\n\n'
+                                          'pub fn pointer(): i32 {\n    return 1;\n}\n')
+        main=project/'src/main.cx'
+        text='module main;\n\nfn take(p: Po): i32 {\n    return 0;\n}\n\nfn main(): i32 {\n    return 0;\n}\n'
+        main.write_text(text)
+        client=self.client(folders=[self.root])
+        client.open(main,text)
+        client.diagnostics(main)
+        offset=text.index('Po)')+2
+        got=client.result('textDocument/completion',{'textDocument':{'uri':uri(main)},
+                                                      'position':position(text,offset,False)})
+        imports={i['label']:i for i in got['items'] if 'additionalTextEdits' in i}
+        self.assertEqual(sorted(imports),['Point','Pole'],list(imports))
+        self.assertEqual(imports['Point']['detail'],'import geo::Point')
+        completed=text.replace('Po)','Point)')
+        fixed=self.applied(completed,{'edits':imports['Point']['additionalTextEdits']})
+        self.assertEqual(fixed.split('\n')[:2],['module main;','import geo::Point;'])
+        self.assertEqual(client.stop(),0)
+
     def test_completion_auto_imports_capped_at_50(self):
         # c-debt-batch9 (R3c.6 slice 2 row "50-item cap"): 60 modules with a pub `answerNN`
         # -> 50 auto-import items.
@@ -6353,6 +6379,27 @@ class LspTests(unittest.TestCase):
                                                                  'position':position(files[main],main_index,False)})
         outgoing=client.result('callHierarchy/outgoingCalls',{'item':items[0]})
         self.assertEqual(sorted(c['to']['name'] for c in outgoing),['answer','twice'])
+        self.assertEqual(client.stop(),0)
+
+    def test_call_hierarchy_incoming_capped_at_1000(self):
+        # c-debt-batch10 (R3c.6 slice 2 row "no cap test"): 1001 callers of one function ->
+        # 1000 incoming entries plus a showMessage naming the cut.
+        project=self.root/'many'
+        subprocess.run([str(TOOL),'new',str(project)],check=True,capture_output=True,timeout=60*SCALE)
+        main=project/'src/main.cx'
+        callers=''.join(f'fn c{i:04}(): i32 {{\n    return target();\n}}\n\n' for i in range(1001))
+        text='module main;\n\nfn target(): i32 {\n    return 1;\n}\n\n'+callers+'fn main(): i32 {\n    return 0;\n}\n'
+        main.write_text(text)
+        client=self.client(folders=[self.root])
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        items=client.result('textDocument/prepareCallHierarchy',{'textDocument':{'uri':uri(main)},
+                                                                 'position':position(text,text.index('target')+1,False)})
+        self.assertEqual([i['name'] for i in items],['target'])
+        incoming=client.result('callHierarchy/incomingCalls',{'item':items[0]})
+        self.assertEqual(len(incoming),1000)
+        message=client.wait(lambda m: m.get('method')=='window/showMessage')
+        self.assertIn('1001 results, showing the first 1000',message['params']['message'])
         self.assertEqual(client.stop(),0)
 
     def test_call_hierarchy_method_after_astral_char(self):
