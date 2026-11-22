@@ -410,6 +410,8 @@ Design doc: `docs/architecture/r2-text.md` (steps 1-7, lane split, D534-D543).
       member examples (done `c-syntax-tools`; H2.5 grammars part; fmt-cx roles + generic structs left)
 - [x] Lane C LSP `$"` + builtin hover: hole semantic tokens / hover / definition, folded `$"` value + byte_len,
       builtin type + `unsafe` / `&raw` / `never` hover table, c-syntax-tools nits (done `c-lsp-interp`, D-C90)
+- [x] Lane C generic editors: c-lsp-interp review fixes, tree-sitter `&raw.f` / `&raw(x)` names, generic struct /
+      enum params + instance hover (layout), corpus + scope tests (done `c-generic-editors`, D-C91); fmt-cx T* roles left
 - [ ] F0 text syntax (`docs/architecture/string-format.md` F0): `$"..."` / raw `"""` / `$"""` lexing (`$$` deferred, D626) +
       AST, const `+` + const interpolation folding (D601, D607), runtime holes = error until R5 (D600),
       formatter + grammars + LSP inside holes. Check: string-format.md verification (lexer tables, fold IR)

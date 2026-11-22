@@ -211,6 +211,9 @@ D-C90 (c-lsp-interp): `$"` / `$"""` hover keeps the type `StringView` (the plan 
      `string` type, a text literal is a `StringView`) and adds the folded value + byte_len only when the
      checker folded the literal (D607); builtin hover sizes are the 64-bit layouts (every target today), no
      `string` row. User review.
+D-C91 (c-generic-editors): a builtin type under a diagnostic (e.g. `i32` in a runtime `$"` hole, E0901)
+     hovers its doc first and the explain text after it (like a generic parameter), not the explain text
+     alone. User review.
 
 ## Notes (filled per step)
 ### R3d.1 slice 1 latency (D259, D270, D271)
@@ -302,3 +305,22 @@ Verification: test_lsp `test_hints_last_good_per_declaration` (break fn A's body
 - Hover (`literal_site`): descends into the hole under the cursor to its literal; `folded_text` walks the root module (functions + constants) for the outermost node with the literal span: folded Text -> value (quoted, cut ~77 bytes, in a code block) + byte_len; unfolded join (runtime hole, E0901) -> type only. Names in holes already had checker references (hover / definition worked; now tested).
 - `features_builtins.cpp`: one table (ints, floats, bool, char, void, never, `unsafe`, `raw`), `*` after a resolved type path = raw pointer doc (`const` read-only), `&raw` contextual like the VS Code rule. Manual link via `manual_uri` (none outside a repo with docs/manual).
 - Tests: `test_interpolated_text_hover_and_tokens` (expectations changed: old whole-line `a{"b"}` token), `test_interpolated_hole_names_hover_definition_tokens`, `test_builtin_type_and_keyword_hover`, `test_signature_help_ranges_unsafe_and_never_fn`; scope cases `&raw as` / `&raw else` (raw_memory.cx, failed on old grammar).
+
+### c-generic-editors (review fixes, `&raw` names, generic types, D-C91)
+- Review fixes: `folded_text` seeds global initialisers (globals are E0901 in target.cpp, never checked: test pins
+  no fold); `builtin_site` descends `$"` holes (nested too) to the hole word; `T*?` star = optional pointer doc;
+  hover order: builtin under a diagnostic = doc + `---` + explain (D-C91).
+- Tree-sitter (D595): `raw` = also a plain name in `_scrutinee` (`prec(PREC.unary, alias(raw_specifier, identifier))`,
+  same static prec as `raw_address_expression` -> GLR conflict `[_scrutinee, raw_address_expression]`); dynamic prec
+  picks: raw_address +1 (`&raw *p` raw), `variant_expression` / `parenthesized_expression` -2 (`&raw.f` member,
+  `&raw(x)` call on the name). `&raw as T` now `&(raw as T)` (cast binds tighter than unary, as for any `&x as T`).
+  Zed `rev` re-pinned in its own commit (merge with a merge commit).
+- Generic types: c5 syntax already parsed in both grammars; now pinned (corpus `generics.txt`, scope test
+  `generic_types.cx`). LSP: struct / enum `GenericSite::braced` scope = uses up to the declaration's closing `}`
+  (hover "Type parameter of `Pair`." + typeParameter tokens); `instance_hover`: name + `<args>` tokens -> code
+  block `struct Pair<u8, u64>` + `Instance ...: size, align (target)` from `nominal_layouts` (key = template key +
+  `<args>`, matched by suffix among the template's instances).
+- Tests: `test_builtin_hover_optional_pointer_and_hole`, `test_interpolated_text_folded_in_global`,
+  `test_generic_type_parameters_and_instances`, `&raw as` / `&raw else` cases in `test_builtin_type_and_keyword_hover`;
+  corpus `Borrow of a name raw vs raw address (D595)`, `Generic type instances ... (R4c c5)`.
+- Left (time box): tools/fmt-cx roles (debt H2.1a), go-to-def on struct generic param uses, nominal-arg instances.
