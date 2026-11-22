@@ -5160,9 +5160,14 @@ class LspTests(unittest.TestCase):
         result=client.result('textDocument/completion',{'textDocument':{'uri':uri(main)},
             'position':position(text,text.index('memory::;')+8,False)})
         items={i['label']:i for i in result['items']}
-        for label in ('Uninit','size_of','align_of','offset_of','bitcast','transmute','bytes_of',
-                      'bytes_of_mut','zeroed','read_from','forget'):
+        # c-raw-mem-ed3: one table (src/memory_ops.hpp) feeds the checker and this list, so
+        # every op the checker accepts completes (copy / set_bytes / provenance makers too).
+        ops=('size_of','align_of','offset_of','bitcast','transmute','bytes_of','bytes_of_mut',
+             'zeroed','read_from','forget','copy','copy_nonoverlapping','set_bytes',
+             'with_exposed_provenance','without_provenance')
+        for label in ('Uninit',)+ops:
             self.assertIn(label,items)
+        self.assertEqual(sum(1 for i in result['items'] if i['label'] in ops),len(ops))
         self.assertIn('Slice<u8>',items['bytes_of'].get('detail',''))
         self.assertNotIn('main',items)
         self.assertEqual(client.stop(),0)

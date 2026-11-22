@@ -7,6 +7,9 @@ fn zero<T: Copy + Plain, U: Plain>(): T { return memory::zeroed<T>(); }
 fn read(a: Plain, b: i32): i32 { return 0; }
 //         ^^^^^ - support.type.builtin.crux
 
+fn wrap(a: Holder<lib::Plain>): i32 { return 0; }
+//                     ^^^^^ - support.type.builtin.crux
+
 fn main(): i32 {
     var u = memory::Uninit<u32>.new();
 //                  ^^^^^^ entity.name.type.crux

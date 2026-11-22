@@ -1,6 +1,7 @@
 #include "crux.hpp"
 #include "hash.hpp"
 #include "lowering/layout.hpp"
+#include "memory_ops.hpp"
 #include "stack.hpp"
 
 #include <cctype>
@@ -4370,22 +4371,8 @@ class Checker {
         if (!selected || selected->first->name != "std.memory") {
             return std::nullopt;
         }
-        static const std::set<std::string, std::less<>> names{"with_exposed_provenance",
-                                                              "without_provenance",
-                                                              "copy",
-                                                              "copy_nonoverlapping",
-                                                              "set_bytes",
-                                                              "forget",
-                                                              "size_of",
-                                                              "align_of",
-                                                              "offset_of",
-                                                              "bitcast",
-                                                              "transmute",
-                                                              "bytes_of",
-                                                              "bytes_of_mut",
-                                                              "zeroed",
-                                                              "read_from"};
-        if (!names.contains(selected->second)) {
+        // One table with the LSP completion (src/memory_ops.hpp, c-raw-mem-ed3).
+        if (!is_memory_operation(selected->second)) {
             return std::nullopt;
         }
         return selected->second;

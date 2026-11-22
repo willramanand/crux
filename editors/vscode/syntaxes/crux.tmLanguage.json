@@ -429,8 +429,8 @@
           "captures": { "1": { "name": "support.function.builtin.crux" } }
         },
         {
-          "comment": "`T: Plain` / `T: Copy + Plain` bound (H2.3b): after `:` / `+`, followed by `>` / `+` / the next type parameter (`, U`). A parameter `x: Plain` of a user struct stays a type.",
-          "match": "(?<=[:+])\\s*(Plain)\\b(?=\\s*(?:>|\\+|,\\s*(?:const\\s+)?[A-Z]))",
+          "comment": "`T: Plain` / `T: Copy + Plain` bound (H2.3b): after `:` / `+`, followed by `>` / `+` / the next type parameter (`, U`). A parameter `x: Plain` of a user struct stays a type; a path `m::Plain>` is not a bound (c-raw-mem-ed3).",
+          "match": "(?<=[^:]:|\\+)\\s*(Plain)\\b(?=\\s*(?:>|\\+|,\\s*(?:const\\s+)?[A-Z]))",
           "captures": { "1": { "name": "support.type.builtin.crux" } }
         },
         {

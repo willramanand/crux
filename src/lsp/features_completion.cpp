@@ -1,6 +1,7 @@
 // textDocument/completion (editor-tooling-r3.md R3b.6, D207, D208, D232): the text is
 // re-analyzed with the probe identifier at the cursor; the checker records what it knew where
 // that lookup failed (CompletionProbe) and the candidates are read from the checked Program.
+#include "../memory_ops.hpp"
 #include "docs.hpp"
 #include "server.hpp"
 #include "text_scan.hpp"
@@ -44,26 +45,6 @@ struct Candidate {
 constexpr std::array<std::string_view, 20> body_keywords = {
     "let",  "var",   "if",  "else", "while", "return", "break",   "continue", "true", "false",
     "null", "match", "try", "move", "new",   "defer",  "discard", "drop",     "as",   "unsafe"};
-// Compiler-provided `std::memory` functions (layout queries H2.3a, byte operations H2.3b,
-// raw copies / provenance H2.2): completion after `memory::` (c-raw-mem-ed2).
-constexpr std::array<std::pair<std::string_view, std::string_view>, 15> memory_operations = {{
-    {"size_of", "size_of<T>(): usize"},
-    {"align_of", "align_of<T>(): usize"},
-    {"offset_of", "offset_of<T>(.field): usize"},
-    {"bitcast", "bitcast<U>(v: T): U"},
-    {"transmute", "unsafe transmute<U>(v: T): U"},
-    {"bytes_of", "bytes_of(v: &T): Slice<u8>"},
-    {"bytes_of_mut", "bytes_of_mut(v: &mut T): SliceMut<u8>"},
-    {"zeroed", "zeroed<T>(): T"},
-    {"read_from", "read_from<T>(bytes: Slice<u8>, offset: usize): T"},
-    {"forget", "forget<T>(value: T)"},
-    {"copy", "unsafe copy<T>(source: const T*, dest: T*, count: usize)"},
-    {"copy_nonoverlapping",
-     "unsafe copy_nonoverlapping<T>(source: const T*, dest: T*, count: usize)"},
-    {"set_bytes", "unsafe set_bytes<T>(dest: T*, value: u8, count: usize)"},
-    {"with_exposed_provenance", "unsafe with_exposed_provenance<T>(address: usize): T*"},
-    {"without_provenance", "unsafe without_provenance<T>(address: usize): T*"},
-}};
 // `unsafe` starts an `unsafe fn` item (D556) as well as a body block.
 constexpr std::array<std::string_view, 8> item_keywords = {"fn",     "pub",  "const",  "type",
                                                            "struct", "enum", "import", "unsafe"};
@@ -689,7 +670,7 @@ class Collector {
         }
         if (name == "std.memory") {
             // Compiler-provided std::memory operations (no declaration in std/memory.cx).
-            for (const auto& [label, detail] : memory_operations) {
+            for (const auto& [label, detail] : crux::memory_operations) {
                 add(entry(std::string(label), FunctionItem, Items, std::string(detail)));
             }
         }
