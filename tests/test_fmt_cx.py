@@ -260,7 +260,8 @@ LAYOUT_SNIPPETS = {
                b"pub struct S<T: A + B, const N: usize> { pub a: &mut T?; b: own u8[N * 2][3]; }\n"
                b"enum E { a, b { x: i32, y: Slice<u8> }, }\n"
                b"interface I<T> { type Item; fn get(self: &Self): Self.Item?; }\n"
-               b"impl I<i32> for S { type Item = i32; pub fn get(self: &Self): i32 { return 1; } }\n"
+               # IS1 A5: was a legacy `impl I<i32> for S { .. }` block (now E0701).
+               b"u8 impl I<i32>;\ntype S.I<i32>.Item = i32;\npub fn S.I<i32>.get(self: &Self): i32 { return 1; }\n"
                b"inline fn f<T>(var a: T, b: (i32)): i32 fails E from a { return 0; }\n"
                b"drop fn S(self: &mut S) { }\n"),
     # Hostile type nesting: C++ E0002, Crux `failed` (depth cap), never a stack overflow.
@@ -408,13 +409,13 @@ RENDER_SNIPPETS = {
     "cap-items": b"module m;\n" + b"const a: i32 = 1;\n" * 3000,
     "cap-output": b"module m;\n//" + b"x" * 140000 + b"\n",
     # Slice 6 option shapes: multiline commas (enum, list ending in a comment, nested closer,
-    # repeat literal), preserve wrapping (broken vs flat call), next-line braces on match / impl.  # IS1 A5/C4 flips: legacy `impl I for T` block kept on purpose
+    # repeat literal), preserve wrapping (broken vs flat call), next-line braces on match / conformance list (IS1 A5: was a legacy `impl I for S` block).
     "render-options": (b"module m;\nenum E { a, b { x: i32 } }\nfn f() {\n"
                        b"    g(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb,\n"
                        b"      h(cccccccccccccccccccccc, ddddddddddddddddd) // tail\n    );\n"
                        b"    let z = [eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee; 4096000000000000];\n"
                        b"    k(1,\n      2);\n    match x { _ => { } }\n}\n"
-                       b"impl I for S { fn m() { } }\n"),
+                       b"struct S impl I { }\nfn S.m() { }\n"),
     "render-annotations": (b"module m;\n@target::os(\"linux\") import a; @target::os(\"windows\") fn f() {"
                            b" match x { _ => { } } let y = 1; }\n"),
 }

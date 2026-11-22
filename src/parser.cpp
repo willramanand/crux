@@ -615,7 +615,7 @@ class Parser {
     }
     void recover(size_t origin, bool declaration) {
         const auto& code = s.diagnostics.back().code;
-        if (code != "E0003" && code != "E0004" && code != "E0106") {
+        if (code != "E0003" && code != "E0004" && code != "E0106" && code != "E0701") {
             throw Stop{};
         }
         if (const size_t limit = error_limit(); limit != 0 && s.diagnostics.size() >= limit) {
@@ -2004,105 +2004,31 @@ class Parser {
                     m.interfaces.back().span.end = need("}").span.end;
                     continue;
                 }
-                if (eat("impl")) {
-                    Implementation implementation;
-                    implementation.span.start = f.span.start;
-                    if (f.public_symbol) {
-                        s.fail("E0003", "an impl has no 'pub' modifier; mark its methods 'pub'",
-                               f.span);
+                if (at("impl")) {
+                    // IS1 A5: the legacy `impl I for T { .. }` block is gone (D706). Skip its
+                    // head and balanced body (iterative, any depth) so recovery resumes at the
+                    // next item, then report once.
+                    Span head = take().span;
+                    while (peek().kind != Token::End && !at("{") && !at(";") && !at("}")) {
+                        head.end = take().span.end;
                     }
-                    implementation.interface_span = peek().span;
-                    implementation.interface_type = type();
-                    implementation.interface_span.end = ts[pos - 1].span.end;
-                    need("for");
-                    implementation.target_span = peek().span;
-                    implementation.target = type();
-                    implementation.target_span.end = ts[pos - 1].span.end;
-                    if (implementation.target.form != Type::Named || implementation.target.args) {
-                        s.fail("E0901",
-                               "impls for this type form are not implemented (name a struct, "
-                               "enum or primitive)",
-                               implementation.target_span);
-                    }
-                    implementation.target_conditions = f.target_conditions;
-                    const size_t index = m.implementations.size();
-                    const size_t first = m.functions.size();
-                    const size_t open = pos;
-                    mark(need("{"), SyntaxLayout::Members);
-                    while (!at("}") && peek().kind != Token::End) {
-                        const size_t member_start = pos;
-                        Function method;
-                        bool named = false, signed_up = false;
-                        try {
-                            if (eat("type")) {
-                                implementation.types.push_back(associated_type(true));
-                                continue;
+                    if (eat("{")) {
+                        size_t depth = 1;
+                        while (depth > 0 && peek().kind != Token::End) {
+                            if (at("{")) {
+                                ++depth;
+                            } else if (at("}")) {
+                                --depth;
                             }
-                            method.span = peek().span;
-                            method.public_symbol = visibility();
-                            method.unsafe_function = eat("unsafe");
-                            need("fn");
-                            auto name = identifier();
-                            method.name = implementation.target.name + '.' + name.text;
-                            method.implementation = index;
-                            method.target_conditions = f.target_conditions;
-                            named = true;
-                            signature(method);
-                            signed_up = true;
-                            struct SelfScope {
-                                Parser& p;
-                                ~SelfScope() {
-                                    p.self_target = nullptr;
-                                    p.self_types = nullptr;
-                                    p.type_parameter_names.clear();
-                                }
-                            } scope{*this};
-                            self_target = &implementation.target;
-                            self_types = &implementation.types;
-                            method.body = block();
-                            method.span.end = method.body->span.end;
-                            m.functions.push_back(std::move(method));
-                        } catch (const Stop&) {
-                            // c2 slice 4: resync to the next member; a method whose signature
-                            // parsed keeps it (body partial), else a poisoned placeholder
-                            // keeps its name so the impl reports no missing method (D227).
-                            recover_member(open, member_start);
-                            implementation.unnamed_failure =
-                                implementation.unnamed_failure || !named;
-                            if (named) {
-                                method.body = std::make_unique<Stmt>();
-                                method.body->kind = Stmt::Block;
-                                method.body->span = {ts[pos - 1].span.end, ts[pos - 1].span.end};
-                                method.span.end = ts[pos - 1].span.end;
-                                if (signed_up) {
-                                    method.partial_body = true;
-                                } else {
-                                    method.result = Type{"void"};
-                                    method.parameters.clear();
-                                    method.poisoned = method.placeholder = true;
-                                }
-                                m.functions.push_back(std::move(method));
-                            }
+                            take();
                         }
+                    } else {
+                        eat(";");
                     }
-                    for (size_t i = first; i < m.functions.size(); ++i) {
-                        auto& method = m.functions[i];
-                        for (auto& p : method.parameters) {
-                            p.type =
-                                replace_self(p.type, implementation.target, implementation.types);
-                        }
-                        method.result = replace_self(method.result, implementation.target,
-                                                     implementation.types);
-                    }
-                    // Pushed before the `}`: its methods already name this index; an impl cut
-                    // off by the end of input stays as a poisoned placeholder.
-                    m.implementations.push_back(std::move(implementation));
-                    if (!at("}")) {
-                        m.implementations.back().poisoned = m.implementations.back().placeholder =
-                            true;
-                    }
-                    m.implementations.back().span.end = need("}").span.end;
-                    continue;
+                    s.fail("E0701",
+                           "legacy implementation-block syntax; declare `struct T impl I` and "
+                           "define `fn T.m` at module scope",
+                           head);
                 }
                 if (!at("fn")) {
                     if (at("var") || at("let")) {

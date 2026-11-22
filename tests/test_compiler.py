@@ -4881,10 +4881,10 @@ fn main():i32{
                         "E0417", "must be 'pub'"),
             "twice": ("pub struct Sq impl Shape, Shape { side: i32; }\n" + ok,
                       "E0418", "already declared"),
-            # A5 flips to E0701: legacy `impl` block kept until the block is removed.
+            # IS1 A5: the legacy `impl` block is E0701.
             "twice with impl": ("pub struct Sq impl Shape { side: i32; }\n" + ok +
                                 "impl Shape for Sq { type Unit = i32; fn area(self: &Sq): i32 { return 1; } }\n",
-                                "E0418", "already"),
+                                "E0701", "legacy implementation-block syntax"),
             "unsafe marker": ("pub struct Sq impl unsafe Shape { side: i32; }\n" + ok,
                               "E0102", "Share / Transfer"),
         }
@@ -4923,14 +4923,13 @@ fn main():i32{
             "fn Holder.get(self: &Self): i32 { return 7; }\n"
             "fn pull<T: Get>(x: &T): T.Item { return x.get(); }\n"
             "fn main(): i32 { let h = Holder<u8> { item: 1 }; return pull(&h); }\n", exit_code=7)
-        # Nit: a legacy impl method keeps the block's own `type Unit` (not a list's short form).
-        # A5 flips to E0701 (legacy `impl` block kept until the block is removed).
-        self.native(
+        # Nit: a legacy impl block (own `type Unit`) is E0701 since IS1 A5.
+        self.reject(
             "module tests::is1;\ninterface A { type Unit; fn a(self: &Self): Self.Unit; }\n"
             "interface B { type Unit; fn b(self: &Self): i32; }\n"
             "struct S impl B { v: i32; }\ntype S.Unit = u8;\nfn S.b(self: &S): i32 { return 1; }\n"
             "impl A for S { type Unit = i32; fn a(self: &S): Self.Unit { return 300; } }\n"
-            "fn main(): i32 { let s = S { v: 0 }; return s.a() - 293; }\n", exit_code=7)
+            "fn main(): i32 { let s = S { v: 0 }; return s.b(); }\n", "E0701")
         # Nit: one diagnostic per mistake (no cascade from a failed conformance / type def).
         head = "module tests::is1;\ninterface Shape { type Unit; fn area(self: &Self): i32; }\n"
         for name, body, code in (
@@ -4988,7 +4987,7 @@ fn main():i32{
         own = dict(files, **{"squares.cx": files["squares.cx"] + "interface Local { fn l(self: &Self); }\n"
                                                                  "Sq impl Local;\nfn Sq.l(self: &Sq) {}\n"})
         twice = dict(files, **{"shapes.cx": files["shapes.cx"] + "u32 impl Shape;\n"})
-        # A5 flips to E0701: legacy `impl` block kept until the block is removed.
+        # IS1 A5: a legacy `impl` block beside the statement is E0701.
         with_impl = dict(files, **{"shapes.cx": files["shapes.cx"] +
                                    "interface Two { fn two(self: &Self): i32; }\nu32 impl Two;\npub fn u32.two(self: &u32): i32 { return 2; }\n"
                                    "impl Two for u32 { fn two(self: &u32): i32 { return 2; } }\n"})
@@ -5001,7 +5000,7 @@ fn main():i32{
             "third module": (third, "E0415", "one of its parts"),
             "own module": (own, "E0415", "list it on the declaration"),
             "twice": (twice, "E0418", "already"),
-            "statement + impl": (with_impl, "E0418", "already"),
+            "statement + impl": (with_impl, "E0701", "legacy implementation-block syntax"),
             "missing": (missing, "E0412", "u32 impl Shape is missing method 'area'"),  # D715 wording
             "private": (private, "E0417", "must be 'pub'"),
             "unimported": (unimported, "E0102", "import shapes"),
@@ -5355,8 +5354,8 @@ fn main():i32{
         # IS1 A4: an extra inherent method is no error, and an inherent `fn Sq.area` IS the
         # implementation (the old `extra` E0413 / `clash` E0416 cases now accept).
         self.accept(head + sq + ok + " fn Sq.other(self: &Sq) {}\nfn main() {}\n")
-        # A5 flips to E0701: legacy `impl` block, kept until the block is removed.
-        self.accept(head + "struct Sq { side: i32; }\nimpl Shape for Sq { type Unit = i32; fn area(self: &Sq): i32 { return 1; } }\nfn main() {}\n")
+        # IS1 A5: the legacy `impl` block is E0701.
+        self.reject(head + "struct Sq { side: i32; }\nimpl Shape for Sq { type Unit = i32; fn area(self: &Sq): i32 { return 1; } }\nfn main() {}\n", "E0701")
         # c2 slice 3: requirement types resolve without any conformance.
         for body, code, message in [("interface Bad { fn f(self: &Self, x: Nope); }", "E0100", "unknown type 'Nope'"),
                                     ("interface Bad { fn f(self: &Self): Self.Missing; }", "E0102", "no associated type 'Missing'")]:
@@ -5536,8 +5535,6 @@ fn main():i32{
         # c5 slice 1 checks generic structs / enums (test_generic_types); args on a non-generic type stay E0901.
         refused = [
             "fn id<const N: usize>(x: i32): i32 { return x; } fn main() {}",
-            # A5 flips to E0701: legacy `impl` block kept until the block is removed.
-            "interface I { fn get(self: &Self): i32; } struct S { a: i32; } impl I for S { fn get<T>(self: &S): i32 { return self.a; } } fn main() {}",
             "type Bytes<const N: usize> = u8[N]; fn main() {}",
             "struct Holder { x: i32; } fn f(b: &Map<u8, Holder>) {} fn main() {}",
             "fn f(m: Mat<3, -4>) {} fn main() {}",
@@ -5560,6 +5557,10 @@ fn main():i32{
         for body in refused:
             with self.subTest(body=body):
                 self.reject("module tests::generic;\n" + body, "E0901", "unsupported")
+        # IS1 A5 (was a legacy impl block, E0901): a generic `fn S.get<T>` meeting a non-generic
+        # requirement is a signature mismatch.
+        self.reject("module tests::generic;\ninterface I { fn get(self: &Self): i32; } struct S impl I { a: i32; }"
+                    " fn S.get<T>(self: &S): i32 { return self.a; } fn main() {}", "E0413")
 
     def test_generic_fn_checked_once(self):
         # R4c c3 slice 1 (D115): a free generic fn's body is checked (and borrow-checked) once at
@@ -10214,36 +10215,37 @@ fn main(): i32 {
     def test_syntax_recovery_interface_impl(self):
         # c2 slice 4: a failed interface / impl member resyncs inside its block, so later members
         # keep Self in scope and the block's uses stay quiet (no cascade); others still report.
-        # A5 flips to E0701: legacy `impl` blocks kept until the block is removed (then only
-        # the interface cases stay).
+        # IS1 A5: a legacy `impl` block is one E0701 (head to its balanced `}`, any depth or
+        # broken member inside) and parsing resumes at the next item.
         def codes(text):
             data = self.envelope(self.invoke("check", self.fixture(text), "--format", "json"))
             self.assertEqual(data["status"], "error", data)
             return [d["code"] for d in data["diagnostics"]]
-        head = "module p; interface I { fn a(self: &Self): i32; fn b(): Self; }\nstruct S { v: i32; }\n"
+        head = "module p; interface I { fn a(self: &Self): i32; fn b(): Self; }\nstruct S impl I { v: i32; }\n"
         cases = {
-            # Body error in a(): b() still parses with Self; a() keeps its signature.
-            "impl body": head + "impl I for S { fn a(self: &S): i32 { let x = ; return 1; } "
-                         "fn b(): Self { return Self { v: 1 }; } }\nfn main() { let s = S.b(); let n: i32 = s.a(); }",
-            # Broken signature: a placeholder keeps the name (no 'missing method').
-            "impl signature": head + "impl I for S { fn a(self: ): i32 { return 1; } fn b(): Self { return Self { v: 1 }; } }\nfn main() {}",
-            # Failed before its name parsed: no 'missing method' cascade for that member.
-            "impl unnamed": head + "impl I for S { fn (self: &S): i32 { return 1; } fn b(): Self { return Self { v: 1 }; } }\nfn main() {}",
-            # Broken requirement: the interface is a quiet placeholder for its impl.
-            "requirement": "module p; interface I { fn a(self: &Self,): ; fn b(): Self; }\nstruct S { v: i32; }\n"
-                           "impl I for S { fn b(): Self { return Self { v: 1 }; } }\nfn main() {}",
-            # Cut off by the end of input.
-            "unclosed impl": head + "fn main() {}\nimpl I for S { fn a(self: &S): i32 { return 1; }",
-            "unclosed interface": "module p; struct S { v: i32; } impl J for S {} interface J { fn a(self: &Self): i32;",
+            # Broken requirement: the interface is a quiet placeholder for its conformance.
+            "requirement": "module p; interface I { fn a(self: &Self,): ; fn b(): Self; }\nstruct S impl I { v: i32; }\n"
+                           "fn S.b(): Self { return Self { v: 1 }; }\nfn main() {}",
+            "unclosed interface": "module p; struct S impl J { v: i32; } interface J { fn a(self: &Self): i32;",
         }
         for label, text in cases.items():
             with self.subTest(case=label):
                 found = codes(text)
                 self.assertTrue(found and all(c == "E0003" for c in found), found)
-        # A type error after the broken impl member still reports.
-        self.assertEqual(codes(head + "impl I for S { fn a(self: &S): i32 { let x = ; return 1; } "
-                               "fn b(): Self { let k: bool = 1; return Self { v: 1 }; } }\nfn main() {}"),
-                         ["E0003", "E0102"])
+        methods = "fn S.a(self: &S): i32 { return 1; }\nfn S.b(): Self { return Self { v: 1 }; }\n"
+        legacy = {
+            "broken member": "impl I for S { fn a(self: &S): i32 { let x = ; return 1; } }\n",
+            "deep nesting": "impl I for S { fn a(self: &S): i32 { " + "{ " * 3000 + "}" * 3000 + " return 1; } }\n",
+            "pub": "pub impl I for S { }\n",
+            "generic": "impl<T> I for S { fn a(self: &S): i32 { return 1; } }\n",
+        }
+        for label, block in legacy.items():
+            with self.subTest(legacy=label):
+                # A type error after the block still reports (recovery progressed).
+                self.assertEqual(codes(head + methods + block + "fn main() { let k: bool = 1; }"),
+                                 ["E0701", "E0102"])
+        self.assertEqual(codes(head + methods + "fn main() {}\nimpl I for S { fn a(self: &S): i32 { return 1; }"),
+                         ["E0701"])
 
     def test_syntax_addendum_seeds(self):
         capabilities=json.loads(self.invoke("capabilities","--format","json").stdout)

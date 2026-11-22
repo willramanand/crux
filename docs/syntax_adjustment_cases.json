@@ -154,6 +154,17 @@
       }
     },
     {
+      "id": "legacy_impl_block_rejected",
+      "minimum_stage": "M4",
+      "files": {
+        "main.crn": "module tests.legacy_impl_block;\ninterface Scored { fn score(self: &Self): u32; }\nstruct Player { points: u32; }\nimpl Scored for Player { fn score(self: &Player): u32 { return self.points; } }\nfn main(): i32 {\n    return 0;\n}\n"
+      },
+      "expected": {
+        "status": "compile_error",
+        "diagnostic_code": "E0701"
+      }
+    },
+    {
       "id": "explicit_owner_transfer",
       "minimum_stage": "M2",
       "files": {

@@ -304,8 +304,35 @@ fn main(): i32 {
 }
 ```
 
-The language spec's table (section 11) names the same rules `E0701`-`E0708`; D568 moves them to this block because
-`E07xx` belongs to the doc check.
+**`E0701`, legacy implementation block.** The old `impl I for T { .. }` block is gone (D706). Declare the
+conformance on the type (`struct T impl I`, or a statement `T impl I;` for a foreign type) and define each
+method at module scope as `fn T.m`. The parser skips the whole block and resumes at the next item.
+
+```crux expect-error=E0701
+module diagnostics::legacy;
+
+interface Shape {
+    fn area(self: &Self): i32;
+}
+
+struct Square {
+    side: i32;
+}
+
+impl Shape for Square {
+    fn area(self: &Square): i32 {
+        return self.side;
+    }
+}
+
+fn main(): i32 {
+    return 0;
+}
+```
+
+The language spec's table (section 11) names these rules `E0701`-`E0708`; D568 moves them to the block above
+because `E07xx` belongs to the doc check. `E0701` alone stays here (D706, user); the doc check uses `E0700`,
+`E0702`, `E0704`, `E0705`, `E0707` and never promotes `W0701` (D723).
 
 ## Code index
 
@@ -376,6 +403,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `W0700` | doc check: `pub` item without a `///` doc comment | 13 |
 | `E0700` | doc check: `W0700` in a `std` module (an error there) | 13 |
 | `W0701` | doc check: `///` block not directly above an item (blank line, `import`, after code) | 13 |
+| `E0701` | legacy `impl I for T { .. }` block (write `struct T impl I` + `fn T.m`) | 13 |
 | `E0702` | doc check: `@param` names no parameter, or repeats one | 13 |
 | `W0703` | doc check: `@returns` on a function that returns nothing | 13 |
 | `E0704` | doc check: `@fails` names no `fails` case, repeats one, or the function has no `fails` | 13 |
