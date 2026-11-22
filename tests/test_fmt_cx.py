@@ -324,6 +324,8 @@ LAYOUT_SNIPPETS = {
     "reject-type-dot": b"module m;\ntype A = a.B;\n",
     "reject-self-path-dot": b"module m;\ntype A = Self::a.B;\n",
     "reject-reserved": b"module m;\ntype A = match;\n",
+    # IS1 C4: the legacy impl block (C++ E0701) is refused, never laid out or crashed on.
+    "reject-legacy-impl": b"module m;\nimpl I for S {\n    fn f(self: &S) { }\n}\n",
     "reject-const-no-pointer": b"module m;\ntype A = const u8;\n",
     "reject-const-optional": b"module m;\ntype A = const u8*?;\n",
     "reject-unsized": b"module m;\ntype A = u8[];\n",
