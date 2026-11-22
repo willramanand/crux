@@ -2830,6 +2830,9 @@ class Checker {
     // R4c c3 (D115): `value.m(..)` on a type parameter: only its bounds give methods. The
     // requirement's signature with Self = the parameter, synthesized once per (param, name).
     std::map<std::pair<const GenericParam*, std::string>, std::unique_ptr<Function>> bound_methods;
+    // Each synthesized bound method's interface requirement + its unit, for the editor index
+    // (c-static-assert-ed4: `x.m()` on a `T: I` goes to I's `fn m`).
+    std::map<const Function*, std::pair<const Unit*, const Function*>> bound_requirements;
     Type bound_signature_type(const Type& want, const Type& self, Unit& owner, Span span) {
         if (want.form == Type::Named && want.name == "Self") {
             return self;
@@ -2924,6 +2927,7 @@ class Checker {
             f->result = bound_signature_type(requirement->result, param->type, *owner, span);
         }
         f->replaces_parameters.assign(f->parameters.size(), false);
+        bound_requirements[f.get()] = {owner, requirement};
         slot = std::move(f);
         return slot.get();
     }
@@ -4057,6 +4061,39 @@ class Checker {
                                                  : layout_types.alignment(*laid));
         }
     }
+    // c-static-assert-ed4: each `.f` of a checked offset_of path links to its field
+    // declaration (go-to-def / hover / references), like `x.f` (index_member); offset_path
+    // already proved every step a visible struct field.
+    void index_offset_path(const Expr& path, Type at) {
+        if (!program.resolutions) {
+            return;
+        }
+        std::vector<const Expr*> steps;
+        for (const Expr* step = &path; step;
+             step = step->kind == Expr::Member ? step->args[0].get() : nullptr) {
+            steps.push_back(step);
+        }
+        std::reverse(steps.begin(), steps.end());
+        for (const Expr* step : steps) {
+            const auto found = program.structures->find(at.name);
+            if (at.form != Type::Named || found == program.structures->end()) {
+                return;
+            }
+            const auto& structure = *found->second;
+            const auto name = step->kind == Expr::Member ? step->text : step->text.substr(1);
+            const auto field = std::find_if(structure.fields.begin(), structure.fields.end(),
+                                            [&](const Field& f) { return f.name == name; });
+            if (field == structure.fields.end()) {
+                return;
+            }
+            const auto use = member_after(
+                s.text, step->kind == Expr::Member ? step->args[0]->span.end : step->span.start);
+            if (const auto* owner = unit_named(structure.module_name)) {
+                index_link(use, describe(*owner, structure, *field));
+            }
+            at = field->type;
+        }
+    }
     // `memory::offset_of<T>(.field.path)`: a usize constant (offset_path, D669).
     void offset_query(E& e) {
         if (!e->type_args || e->type_args->size() != 1 || (*e->type_args)[0].value) {
@@ -4068,6 +4105,7 @@ class Checker {
         }
         const Type root = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
         const uint64_t offset = offset_path(program, unit, root, *e);
+        index_offset_path(*e->args[0], root);
         e->kind = Expr::Integer;
         e->literal = Expr::Literal::Number;
         e->text = std::to_string(offset);
@@ -6020,6 +6058,18 @@ class Checker {
     }
     void index_call(const Expr& e, const Function& f, bool instance) {
         if (!program.resolutions) {
+            return;
+        }
+        if (const auto bound = bound_requirements.find(&f); bound != bound_requirements.end()) {
+            // A bound call links to the interface requirement (the LSP adds the impls).
+            if (instance) {
+                const auto segments = path_spans(s.text, e.span.start, e.span.end);
+                const auto at = !e.args.empty() && e.args[0]->span.end < e.span.end
+                                    ? member_after(s.text, e.args[0]->span.end)
+                                : segments.empty() ? Span{}
+                                                   : segments.back();
+                index_link(at, describe(*bound->second.first, *bound->second.second));
+            }
             return;
         }
         const auto* owner = unit_owning(f, &Module::functions);

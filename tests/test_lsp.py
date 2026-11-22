@@ -4996,6 +4996,44 @@ class LspTests(unittest.TestCase):
         self.assertIn(('static_assert','"pair size"'),items)
         self.assertEqual(client.stop(),0)
 
+    def test_offset_of_path_and_generic_impl_definition(self):
+        # c-static-assert-ed4: each `.f` of an offset_of path goes to its field; a method call on
+        # a generic struct instance (`b.score()`, `impl Score for Box`) goes to the impl method.
+        text=('module main;\nimport std::memory;\n\n'
+              'interface Score { fn score(self: &Self): i32; }\n'
+              'struct Pair {\n    a: u8;\n    b: u32;\n}\n\n'
+              'struct Outer {\n    p: Pair;\n    c: u64;\n}\n\n'
+              'struct Box<T> { item: T; n: i32; }\n'
+              'impl Score for Box { fn score(self: &Self): i32 { return self.n; } }\n\n'
+              'static_assert(memory::offset_of<Outer>(.c) == 8, "c offset");\n\n'
+              'fn total<T: Score>(x: &T): i32 { return x.score(); }\n'
+              'fn main(): i32 {\n    let o = memory::offset_of<Outer>(.p.b);\n'
+              '    let bx = Box<u8> { item: 1, n: 2 };\n'
+              '    return (o as i32) + bx.score() + total(&bx);\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        def target(needle,inside=1):
+            got=client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},
+                'position':position(text,text.index(needle)+inside,False)})
+            self.assertIsNotNone(got,needle)
+            self.assertEqual(got['uri'],uri(main))
+            return got['range']['start']
+        self.assertEqual(target('p.b)',0),position(text,text.index('p: Pair'),False))
+        self.assertEqual(target('b)',0),position(text,text.index('b: u32'),False))
+        self.assertEqual(target('c) ==',0),position(text,text.index('c: u64'),False))
+        self.assertEqual(target('score() +'),position(text,text.index('score(self: &Self): i32 { return'),False))
+        # A bound call `x.score()` on `T: Score`: the requirement first, then each impl method.
+        got=client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},
+            'position':position(text,text.index('score(); }')+1,False)})
+        self.assertEqual([g['range']['start'] for g in got],
+                         [position(text,text.index('score(self: &Self): i32; }'),False),
+                          position(text,text.index('score(self: &Self): i32 { return'),False)])
+        hover=self.hover_at(client,main,text,'score(); }')['contents']['value']
+        self.assertIn('fn score',hover)
+        self.assertEqual(client.stop(),0)
+
     def test_static_assert_hover_cut_failing_and_focused_probe(self):
         # c-static-assert-ed4 (ed3 review nits): the snippet cut never splits a UTF-8 scalar; a
         # failing / non-constant assertion hovers its E0835 only (no "holds"); a focused probe

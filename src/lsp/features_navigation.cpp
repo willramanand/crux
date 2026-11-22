@@ -1099,6 +1099,56 @@ Json Server::hover(Document& document, const Json& params) {
                                             (documentation.empty() ? "" : "\n\n" + documentation))))
         .set("range", lines.range(found->span, utf8));
 }
+namespace {
+// The `impl I for X` methods implementing the interface requirement `found` names (its
+// declaration), in every unit; empty when `found` is not a requirement (c-static-assert-ed4).
+std::vector<Location> interface_impl_methods(const std::optional<Program>& program,
+                                             const SymbolReference& found) {
+    std::vector<Location> out;
+    if (!program || found.kind != SymbolReference::Function) {
+        return out;
+    }
+    const Interface* owner = nullptr;
+    const Function* requirement = nullptr;
+    for (const auto& unit : program->units) {
+        if (unit->source->path != found.target) {
+            continue;
+        }
+        for (const auto& interface : unit->module.interfaces) {
+            for (const auto& r : interface.requirements) {
+                const auto at = describe(*unit, r).declaration;
+                if (at.start == found.declaration.start && at.end == found.declaration.end) {
+                    owner = &interface;
+                    requirement = &r;
+                }
+            }
+        }
+    }
+    if (!requirement) {
+        return out;
+    }
+    const auto suffix = "." + requirement->name;
+    for (const auto& unit : program->units) {
+        for (const auto& function : unit->module.functions) {
+            if (!function.implementation || !function.name.ends_with(suffix) ||
+                *function.implementation >= unit->module.implementations.size()) {
+                continue;
+            }
+            const auto& implementation = unit->module.implementations[*function.implementation];
+            if (interface_named(*program, *unit, implementation.interface_type.name).first !=
+                owner) {
+                continue;
+            }
+            const auto described = describe(*unit, function);
+            Location where;
+            where.file = described.target;
+            where.bytes = described.declaration;
+            out.push_back(std::move(where));
+        }
+    }
+    return out;
+}
+} // namespace
 Json Server::definition(Document& document, const Json& params) {
     auto* analysis = current(document);
     if (!analysis) {
@@ -1140,7 +1190,17 @@ Json Server::definition(Document& document, const Json& params) {
     Location where;
     where.file = found->target;
     where.bytes = found->declaration;
-    return location(*analysis, where);
+    // A bound call (`x.m()` on `T: I`) links to I's requirement `fn m`; every `impl I for X`
+    // method `m` follows it, so the editor offers the implementations too (D-C98).
+    const auto impls = interface_impl_methods(analysis->program, *found);
+    if (impls.empty()) {
+        return location(*analysis, where);
+    }
+    auto all = Json::array().push(location(*analysis, where));
+    for (const auto& impl : impls) {
+        all.push(location(*analysis, impl));
+    }
+    return all;
 }
 namespace {
 bool type_word_char(char c) {
