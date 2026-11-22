@@ -301,6 +301,23 @@ D-C116 (c-debt-batch7): TextMate: the D-C115 continuation also stops before a li
      at the next line's end and accept a broken multi-comment hole. User review.
 
 ## Notes (filled per step)
+### c-debt-batch10 (branch `c-debt-batch10`, base `main`)
+- First commit (batch9 nits): StringView type hover skips the alias name an import declares
+  (`import .. as Text;` -> walk back from `as` to `import` before `;` `{` `}`; fails on old); a
+  `StringView:` field label already resolves to the field (pinned); duplicate ticked rows from
+  batch9 deleted (originals kept); call hierarchy astral test exact name + len.
+- Hover: spelled `std::string::StringView` (import path's last segment, qualified type) shows the
+  type hover; `x::StringView` / `.StringView` not matched. Fails on old.
+- `new mod::T` allocation hover spells the written path (`allocates own geo::Pair`);
+  new_allocation(.., spelled). test_systems_hover_edges pin changed (fails on old).
+- Test-only: type-slot auto-import (param slot: struct + enum, no same-prefix fn), incoming call
+  hierarchy 1000 cap + showMessage (1001 callers).
+- clang-tidy 0 findings on features_builtins / features_systems / features_navigation .cpp. No
+  grammar edits.
+- Left (batch 11): `let p: Po;` (no initializer) gets no completion items (unchecked),
+  auto-import probe fallback / `#` `@` labels, c-lsp-interp nested scans (parser.cpp), IS1 C3
+  requirement references / completion probe, VS Code `T.Name` heuristic rows (705 / 716 / 730),
+  Plain / Uninit editor coverage, static_assert / offset_of editor rows, `new T {` type-name hover.
 ### c-debt-batch9 (branch `c-debt-batch9`, base `c-debt-batch8`)
 - Completion: builtin_types + `i128` / `u128` (type slots; test fails on old).
 - Hover: `StringView` type name (same receiver rule as the from_utf8_unchecked contract: import

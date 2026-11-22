@@ -698,6 +698,7 @@ Lane C (tooling):
 - [x] Lane C tooling debt batch 7: is1-c4b nits (E0412 statement stub, TextMate unclosed hole D-C116), capabilities generics, `////` hover + astral char pins (done c-debt-batch7)
 - [x] Lane C tooling debt batch 8: batch7 nits (E0412 stub after code on its line, `a::B` path stub), Docs huge `///` line bound, check_cpp.py all-failures test, inlay cap + multibyte pins (done c-debt-batch8)
 - [x] Lane C tooling debt batch 9: i128 / u128 type completion, StringView type-name hover, code action roots / range / 20-cap pins, auto-import 50 cap, method call hierarchy + astral pins, wrapping operators over LSP, 5 stale rows ticked (done c-debt-batch9)
+- [x] Lane C tooling debt batch 10: batch9 nits (StringView alias-name hover, hierarchy test, dup rows), `std::string::StringView` path hover, type-slot auto-import + hierarchy 1000 cap pins, `new mod::T` hover spelling (done c-debt-batch10)
 
 ## H2 Raw memory + unsafe (right after R4) — design: `docs/architecture/raw-memory.md`, spec: amendment §0 + §3
 
