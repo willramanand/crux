@@ -5350,8 +5350,8 @@ fn main():i32{
         for name, (body, code) in cases.items():
             with self.subTest(case=name):
                 self.reject(prelude + body, code)
-        for body in ("struct S<T: Copy> { a: T; } fn main() {}",
-                     "struct S<const N: usize> { a: u8; } fn main() {}",
+        # Bounds on struct params check since c5 slice 3 (test_generic_type_bounds).
+        for body in ("struct S<const N: usize> { a: u8; } fn main() {}",
                      "struct Box { a: u8; } fn main() { let b = new Box<u8> { a: 1 }; }"):
             with self.subTest(body=body):
                 self.reject("module tests::gbad;\n" + body, "E0901", "unsupported")
@@ -5530,6 +5530,116 @@ fn main():i32{
         counters = build()
         self.assertEqual(counters["cgus_reused"], 0, counters)
         self.assertEqual(subprocess.run([str(executable)]).returncode, 300)
+
+    def test_generic_type_methods(self):
+        # c5 slice 3 (D476-D477): methods on a generic struct take its params (`Self` =
+        # `Pair<A, B>`): receiver inference `p.m()`, args on the type `Pair<i32, u8>.make()`,
+        # inference from args `Pair.make(..)`, the method's own params `p.pick<i64>()`,
+        # method -> method in a template body, alias literal / variant paths; O0 + O2.
+        text = ("module tests::gm;\n"
+                "struct Pair<A, B> { a: A; b: B; }\n"
+                "type Twin<T> = Pair<T, T>;\n"
+                "enum Opt<T> { some { v: T }, none }\n"
+                "type OptA<T> = Opt<T>;\n"
+                "fn Pair.first(self: &Pair<A, B>): &A { return &self.a; }\n"
+                "fn Pair.second(self: &Self): &B { return &self.b; }\n"
+                "fn Pair.make(a: A, b: B): Self { return Pair<A, B> { a: move a, b: move b }; }\n"
+                "fn Pair.swap(self: Self): Pair<B, A> { return Pair<B, A> { a: move self.b, b: move self.a }; }\n"
+                "fn Pair.pick<C>(self: &Self, c: C): C { return move c; }\n"
+                "fn Pair.both(self: &Self): i32 { return self.first_n() + 1; }\n"
+                "fn Pair.first_n(self: &Self): i32 { return 3; }\n"
+                "fn get(o: Opt<u8>): i32 { match (o) { .some { v } => { return v as i32; } .none => { return 0; } } }\n"
+                "fn main(): i32 {\n"
+                " let p = Pair<u8, u64> { a: 3, b: 40 };\n"
+                " let q = Pair<i32, u8>.make(5, 6);\n"
+                " let r = Pair.make(true, 7);\n"
+                " let t = Twin<u8> { a: 1, b: 2 };\n"
+                " let o = OptA<u8>.some { v: 9 };\n"
+                " let n = OptA<u8>.none;\n"
+                " let w = q.swap();\n"
+                " let k = p.pick(11);\n"
+                " let k2 = p.pick<i64>(12);\n"
+                " if (!r.a) { return 1; }\n"
+                " return ((*p.first()) as i32) + ((*p.second()) as i32) + q.a + ((*q.second()) as i32) + r.b"
+                " + (t.a as i32) + (t.b as i32) + get(o) + get(n) + (w.a as i32) + w.b + k + (k2 as i32) + p.both();\n}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(text, exit_code=111, mode=mode)
+        prelude = ("module tests::gmbad; struct Pair<A, B> { a: A; b: B; } type Twin<T> = Pair<T, T>;\n"
+                   "fn Pair.make(a: A, b: B): Self { return Pair<A, B> { a: move a, b: move b }; }\n"
+                   "fn Pair.zero(): i32 { return 0; }\n")
+        cases = {
+            "type arity": ("fn main() { let q = Pair<u8>.make(1, 2); }", "takes 2 type arguments on its type", "E0102"),
+            "uninferable": ("fn main() { let z = Pair.zero(); }", "cannot infer type parameter 'A'", "E0102"),
+            "arg clash": ("fn main() { let q = Pair<u8, bool>.make(1, 2); }", "", "E0102"),
+            "own args": ("fn main() { let q = Pair.make<u8>(1, 2); }", "takes 0 type arguments", "E0102"),
+            "alias field": ("fn main() { let t = Twin<u8> { a: 1, b: true }; }", "", "E0102"),
+            "duplicate param": ("fn Pair.dup<A>(self: &Self): i32 { return 0; } fn main() {}", "duplicate type parameter", "E0101"),
+        }
+        for label, (body, message, code) in cases.items():
+            with self.subTest(rule=label):
+                data = self.reject(prelude + body, code)
+                self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
+        # Across modules: `dep::Pair<..>.make()`, receiver inference on an imported instance.
+        self.import_program({
+            "main.cx": "module app; import dep; fn main(): i32 { let p = dep::Pair<i32, u8>.make(4, 5);"
+                       " let q = dep::Pair.make(1, 2); return p.sum() + q.sum(); }",
+            "dep.cx": "module dep; pub struct Pair<A, B> { pub a: A; pub b: B; }"
+                      " pub fn Pair.make(a: A, b: B): Self { return Pair<A, B> { a: move a, b: move b }; }"
+                      " pub fn Pair.sum(self: &Self): i32 { return 9; }"}, exit_code=18)
+
+    def test_generic_type_bounds(self):
+        # c5 slice 3 (D478): bounds on a generic struct's params: a method calls the bound's
+        # method, a generic fn over `&Box<T>` dispatches through it, instances check their
+        # args (E0414 interface / E0102 Copy, also one written before the impl, and a param
+        # arg without the bound); O0 + O2.
+        text = ("module tests::gb;\n"
+                "interface Score { fn score(self: &Self): i32; }\n"
+                "struct Sq { side: i32; }\n"
+                "struct Holder { h: Box<Sq>; }\n"
+                "impl Score for Sq { fn score(self: &Sq): i32 { return self.side * 2; } }\n"
+                "struct Box<T: Score> { item: T; n: i32; }\n"
+                "fn Box.total(self: &Self): i32 { return self.item.score() + self.n; }\n"
+                "struct Cp<T: Copy> { v: T; }\n"
+                "fn Cp.twice(self: &Self): T { let a = self.v; return a; }\n"
+                "fn sum<T: Score>(b: &Box<T>): i32 { return b.total(); }\n"
+                "fn main(): i32 { let b = Box<Sq> { item: Sq { side: 4 }, n: 1 }; let c = Cp<i32> { v: 5 };"
+                " let h = Holder { h: Box<Sq> { item: Sq { side: 1 }, n: 0 } };"
+                " return b.total() + sum(&b) + c.twice() + h.h.total(); }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(text, exit_code=25, mode=mode)
+        prelude = ("module tests::gbbad; interface Score { fn score(self: &Self): i32; } struct Item { v: i32; }\n"
+                   "struct Box<T: Score> { item: T; } struct Cp<T: Copy> { v: T; }\n")
+        cases = {
+            "interface": ("fn main() { let b = Box<i32> { item: 3 }; }", "does not implement Score", "E0414"),
+            "copy before impls": ("struct W { c: Cp<own Item>; } fn main() {}", "does not implement Copy", "E0102"),
+            "param without bound": ("fn bad<T>(b: &Box<T>): i32 { return 0; } fn main() {}", "type T does not implement Score", "E0414"),
+            "unknown bound": ("struct S<T: Nope> { a: T; } fn main() {}", "unknown interface", "E0102"),
+        }
+        for label, (body, message, code) in cases.items():
+            with self.subTest(rule=label):
+                data = self.reject(prelude + body, code)
+                self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
+
+    def test_generic_type_method_cache(self):
+        # c5 slice 3 (D476): main's instance of `dep::Pair.get` clones the template method's
+        # body; editing only that body (interface unchanged) rebuilds main's CGU too.
+        source = self.module_fixture({
+            "main.cx": "module app; import dep; fn main(): i32 { let p = dep::Pair<i32, u8> { a: 1, b: 2 }; return p.get(); }",
+            "dep.cx": "module dep; pub struct Pair<A, B> { pub a: A; pub b: B; }"
+                      " pub fn Pair.get(self: &Self): i32 { return 1; }"})
+        dep = source.parent / "dep.cx"; executable = source.parent / "gtm.exe"; timing = source.parent / "t.json"
+        def build():
+            result = self.invoke("build", source, "-o", executable, "--timings", timing, "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(timing.read_text())["counters"]
+        build()
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 1)
+        dep.write_text(dep.read_text().replace("return 1;", "return 2;"))
+        counters = build()
+        self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (2, 0))
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 2)
 
     def test_generic_expression_rule(self):
         # Spec section 11 (D560): after a name, `<` starts type arguments when the list parses and

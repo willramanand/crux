@@ -876,6 +876,9 @@ struct Function {
     // R4c c4 (D116): a monomorphized clone of a generic fn (codegen::partition owns it).
     bool instance = false;
     std::vector<GenericParam> generics; // R4c c1: parsed only, E0901 in the checker
+    // R4c c5 slice 3 (D476): a method of a generic struct `fn Pair.m(..)` takes the template's
+    // parameters as its first `owner_generics` generics (copied in at declare).
+    size_t owner_generics = 0;
     std::optional<Type> method_type;
     // R4c c2: a method of `impl I for T` (index in Module::implementations).
     std::optional<size_t> implementation;
@@ -1220,6 +1223,10 @@ struct Program {
     int instance_nesting = 0;
     std::vector<std::string> unsettled_instances;
     std::vector<DeferredStorageCheck> deferred_storage;
+    // R4c c5 slice 3 (D478): concrete instances of a template with bounded params, written
+    // before every impl was seen, wait here (name, use unit, use span) for their bound check.
+    bool instance_bounds_ready = false;
+    std::vector<std::tuple<std::string, Unit*, Span>> instance_bound_checks;
     // R4c c5: > 0 while a generic struct / enum template's own fields resolve (instances over
     // its parameters, `next: Opt<T>`, are check-only shapes there).
     int template_fields = 0;

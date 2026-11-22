@@ -698,9 +698,74 @@ TypeAlias* find_generic_alias(Program& program, Unit& unit, const std::string& n
 }
 // The instance of a template for resolved arguments: found by name, else made (fields
 // re-resolved from the template's written types with the parameters bound).
+// R4c c5 slice 3 (D478): an instance's args meet its template's bounds. A parameter arg
+// (`S<T>` in generic code) needs the same bound on its own declaration; a concrete one needs
+// Copy / a conformance (checked once every impl is known: Program::instance_bound_checks).
+void check_instance_bounds(Program& program, const std::vector<GenericParam>& generics,
+                           const std::vector<Type>& args, const std::string& name, Unit& use,
+                           Span span) {
+    for (size_t i = 0; i < generics.size() && i < args.size(); ++i) {
+        const auto& p = generics[i];
+        const auto& argument = args[i];
+        const GenericParam* declared = nullptr;
+        if (argument.form == Type::Parameter) {
+            for (size_t j = 0; program.type_parameters && j < program.type_parameters->size();
+                 ++j) {
+                if ((*program.type_parameters)[j].name == argument.name) {
+                    declared = &(*program.type_parameters)[j];
+                }
+            }
+            if (!declared) {
+                continue; // a projection `T.Name` or a parameter outside any scope: not checked
+            }
+        } else if (type_mentions_parameter(argument)) {
+            continue; // a parametric composite (`S<Opt<T>>`): checked per concrete instance
+        }
+        const auto unmet = [&](const std::string& bound_name, const char* code) {
+            use.source->fail(code,
+                             "type " + display_type(argument) + " does not implement " +
+                                 bound_name + ", required by the bound of '" + p.name + "' in " +
+                                 display_type(Type{name}),
+                             span);
+        };
+        if (p.copy_bound && !(declared ? declared->copy_bound : argument.copyable())) {
+            unmet("Copy", "E0102");
+        }
+        for (const auto& [_, interface] : p.interfaces) {
+            bool met = false;
+            if (declared) {
+                for (const auto& [__, have] : declared->interfaces) {
+                    met = met || have == interface;
+                }
+            } else {
+                met = program.conformances.contains({interface, argument.name});
+            }
+            if (!met) {
+                unmet(interface->name, "E0414");
+            }
+        }
+    }
+}
 Type make_instance(Program& program, const Structure* structure, const Enumeration* enumeration,
                    std::vector<Type> args, Unit* use, Span use_span) {
     const auto& generics = structure ? structure->generics : enumeration->generics;
+    bool defer_bounds = false;
+    if (use && !program.navigating) {
+        bool bounded = false;
+        for (const auto& p : generics) {
+            bounded = bounded || p.copy_bound || !p.interfaces.empty();
+        }
+        bool concrete = true;
+        for (const auto& a : args) {
+            concrete = concrete && !type_mentions_parameter(a);
+        }
+        if (bounded && (!concrete || program.instance_bounds_ready)) {
+            check_instance_bounds(program, generics, args,
+                                  (structure ? structure->name : enumeration->name), *use,
+                                  use_span);
+        }
+        defer_bounds = bounded && concrete && !program.instance_bounds_ready;
+    }
     std::string name = (structure ? structure->type.name : enumeration->type.name).str() + "<";
     bool parametric = false;
     for (size_t i = 0; i < args.size(); ++i) {
@@ -711,6 +776,9 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         name += args[i].name.str();
     }
     name += '>';
+    if (defer_bounds) {
+        program.instance_bound_checks.emplace_back(name, use, use_span);
+    }
     if (auto s = program.structures->find(name); s != program.structures->end()) {
         if (s->second->poisoned && !program.navigating) {
             throw Poisoned{};
@@ -1830,7 +1898,8 @@ class Checker {
             moves.insert(place, std::move(entry));
         }
     }
-    Enumeration* enum_named(const std::string& name, Span span) {
+    Enumeration* enum_named(const std::string& name, Span span,
+                            std::shared_ptr<const TypeArguments> args = nullptr) {
         Module* target = &module;
         auto member = name;
         if (auto selected = module_member(program, unit, name)) {
@@ -1840,8 +1909,11 @@ class Checker {
             return nullptr;
         }
         if (find_alias(*target, member)) {
-            // `Alias.variant` qualifies through the alias like any other type use.
-            auto type = resolve_type(program, unit, Type{name}, span);
+            // `Alias.variant` qualifies through the alias like any other type use; a generic
+            // alias takes the path's args (`OptA<u8>.some`, D477).
+            Type written{name};
+            written.args = std::move(args);
+            auto type = resolve_type(program, unit, written, span);
             auto aliased = program.enumerations->find(type.name);
             return aliased == program.enumerations->end() ? nullptr : aliased->second;
         }
@@ -1873,7 +1945,8 @@ class Checker {
                 s.fail("E0102", "a contextual enum variant requires an expected enum type", span);
             }
         } else {
-            enumeration = enum_named(name.substr(0, dot), span);
+            enumeration = enum_named(name.substr(0, dot), span,
+                                     path && path->type_args_on_type ? path->type_args : nullptr);
         }
         if (!enumeration) {
             return {};
@@ -2285,21 +2358,36 @@ class Checker {
             return false;
         }
         Module* owner = nullptr;
+        // D477: a generic alias names its target's instance in a literal / variant path
+        // (`Twin<u8> { .. }`, `OptA<u8>.some { .. }`); what it expands to is checked there.
         if (!e.type_args_on_type) {
             return e.kind == Expr::Initializer &&
-                   find_template(program, unit, e.text, &owner).first;
+                   (find_template(program, unit, e.text, &owner).first ||
+                    find_generic_alias(program, unit, e.text, &owner));
         }
         const auto dot = e.text.find_last_of('.');
         return dot != std::string::npos && dot != 0 &&
-               find_template(program, unit, e.text.substr(0, dot), &owner).second;
+               (find_template(program, unit, e.text.substr(0, dot), &owner).second ||
+                find_generic_alias(program, unit, e.text.substr(0, dot), &owner));
     }
     void validate_qualification(const E& e) {
         // R4c c1 (D114): `f<T>()` / `Type<T>.member` parse. A call's explicit args (local,
         // qualified `m::f<T>()`, method `S.m<T>()` / `v.m<T>()`; c3 slices 2-3, D468) are
         // checked where the call resolves its callee (generic_call); other uses wait.
         // A method of a call result (`p.f().cast<u8>()`) resolves its args like `v.m<T>()`.
+        // D476: `Pair<u8>.make()` binds a generic struct's params on its method.
+        const auto owner_args = [&] {
+            const auto dot = e->text.find_last_of('.');
+            Module* owner = nullptr;
+            if (dot == std::string::npos ||
+                !find_template(program, unit, e->text.substr(0, dot), &owner).first) {
+                return false;
+            }
+            const auto* f = find_function(e->text, e->span);
+            return f && f->owner_generics;
+        };
         if (e->type_args && !template_path(*e) && e->kind != Expr::MethodCall &&
-            (e->kind != Expr::Call || e->type_args_on_type ||
+            (e->kind != Expr::Call || (e->type_args_on_type && !owner_args()) ||
              ((e->text.find('.') == std::string::npos || !local_root(e->text)) &&
               !memory_intrinsic_name(e->text) && !find_function(e->text, e->span)))) {
             s.fail("E0901", "explicit type arguments are parsed but not checked yet", e->span);
@@ -2433,7 +2521,17 @@ class Checker {
         }
         auto [target, member] = qualified(name, span);
         if (member.find('.') != std::string::npos) {
-            resolve_type(program, unit, Type{name.substr(0, name.find_last_of('.'))}, span);
+            // A generic struct's method (`m::Pair<u8>.make()`, D476): the bare template is no
+            // type, so only its visibility checks (the method's own E0111 below).
+            Module* owner = nullptr;
+            const auto prefix = name.substr(0, name.find_last_of('.'));
+            if (auto* generic = find_template(program, unit, prefix, &owner).first) {
+                if (generic->module_name != module.name && !generic->public_symbol) {
+                    s.fail("E0111", "struct '" + prefix + "' is private", span);
+                }
+            } else {
+                resolve_type(program, unit, Type{prefix}, span);
+            }
         }
         for (auto& f : target->functions) {
             if (f.name == member) {
@@ -2694,19 +2792,41 @@ class Checker {
         Bindings bound(f.generics.size());
         if (e->type_args) {
             const auto& written = *e->type_args;
-            if (written.size() != f.generics.size()) {
+            // D476: args written on the type (`Pair<u8>.make()`) bind the template's params;
+            // args on the method (`p.m<T>()` / `Pair.m<T>()`) bind the method's own.
+            const size_t first = e->type_args_on_type ? 0 : f.owner_generics;
+            const size_t want =
+                e->type_args_on_type ? f.owner_generics : f.generics.size() - f.owner_generics;
+            if (written.size() != want) {
                 // D459: D115 names an E04xx code, not indexed yet; E0102 until it lands.
                 s.fail("E0102",
-                       "'" + e->text + "' takes " + std::to_string(f.generics.size()) +
-                           " type argument" + (f.generics.size() == 1 ? "" : "s") + ", got " +
-                           std::to_string(written.size()),
+                       "'" + e->text + "' takes " + std::to_string(want) + " type argument" +
+                           (want == 1 ? "" : "s") + (e->type_args_on_type ? " on its type" : "") +
+                           ", got " + std::to_string(written.size()),
                        e->span);
             }
             for (size_t i = 0; i < written.size(); ++i) {
                 if (written[i].value) {
                     s.fail("E0901", "const generic arguments are not checked yet", written[i].span);
                 }
-                bound[i] = resolve_local(written[i].type, written[i].span);
+                bound[first + i] = resolve_local(written[i].type, written[i].span);
+            }
+        }
+        if (instance && f.owner_generics && !e->args.empty()) {
+            // D476: the receiver's instance binds the template's params (`p.m()` on a
+            // `Pair<u8, u64>`), seen through references / owners on both sides.
+            Type pattern = f.parameters[0].type, told = e->args[0]->type;
+            while (pattern.reference() || pattern.form == Type::Owner) {
+                pattern = *pattern.element;
+            }
+            while (told.reference() || told.form == Type::Owner) {
+                told = *told.element;
+            }
+            if (!unify(f, pattern, told, bound)) {
+                s.fail("E0102",
+                       "receiver of '" + e->text + "' is " + display_type(e->args[0]->type) +
+                           ", which does not fit " + display_type(f.parameters[0].type),
+                       e->args[0]->span);
             }
         }
         if (expected && mentions_unbound(f, f.result, bound)) {
@@ -2903,7 +3023,10 @@ class Checker {
             if (target->module.name != structure->second->module_name) {
                 continue;
             }
-            auto qualified_name = structure->second->name + '.' + name;
+            // D476: an instance's methods are its template's (generic over the template params).
+            const auto* named =
+                structure->second->instance_of ? structure->second->instance_of : structure->second;
+            auto qualified_name = named->name + '.' + name;
             for (auto& f : target->module.functions) {
                 if (f.name != qualified_name) {
                     continue;
@@ -5669,18 +5792,85 @@ class Phases {
             p.type.form = Type::Parameter;
         }
     }
+    // R4c c5 slice 3 (D476): `fn Pair.m(..)` on a generic struct takes the template's params
+    // (bounds included) as its leading generics; `Self` in its signature is `Pair<A, B>`.
+    static void replace_self(Type& t, const Type& with) {
+        if (t.form == Type::Named && t.name == "Self" && !t.args) {
+            t = with;
+            return;
+        }
+        if (t.element) {
+            Type element = *t.element;
+            replace_self(element, with);
+            t.element = std::make_shared<const Type>(std::move(element));
+        }
+        if (t.error) {
+            Type error = *t.error;
+            replace_self(error, with);
+            t.error = std::make_shared<const Type>(std::move(error));
+        }
+        if (t.args) {
+            auto args = *t.args;
+            for (auto& a : args) {
+                replace_self(a.type, with);
+            }
+            t.args = std::make_shared<const std::vector<TypeArgument>>(std::move(args));
+        }
+    }
+    static void adopt_owner_generics(Module& module, Function& f) {
+        const auto dot = f.name.find('.');
+        if (f.implementation || dot == std::string::npos || !f.destructor_target.empty()) {
+            return;
+        }
+        const auto owner = f.name.substr(0, dot);
+        const Structure* template_owner = nullptr;
+        for (const auto& s : module.structures) {
+            if (s.name == owner && !s.generics.empty()) {
+                template_owner = &s;
+            }
+        }
+        if (!template_owner) {
+            return;
+        }
+        if (f.owner_generics) {
+            f.generics.erase(f.generics.begin(),
+                             f.generics.begin() + static_cast<ptrdiff_t>(f.owner_generics));
+        }
+        std::vector<GenericParam> generics;
+        auto self = std::make_shared<std::vector<TypeArgument>>();
+        for (const auto& p : template_owner->generics) {
+            GenericParam copy;
+            copy.name = p.name;
+            copy.span = p.span;
+            copy.bounds = p.bounds;
+            copy.const_type = p.const_type;
+            generics.push_back(std::move(copy));
+            self->push_back(TypeArgument{Type{p.name}, nullptr, p.span});
+        }
+        f.owner_generics = generics.size();
+        for (auto& p : f.generics) {
+            generics.push_back(std::move(p));
+        }
+        f.generics = std::move(generics);
+        Type with{owner};
+        with.args = std::move(self);
+        for (auto& parameter : f.parameters) {
+            replace_self(parameter.type, with);
+        }
+        replace_self(f.result, with);
+    }
     // R4c c5 (D471): a generic struct / enum's type parameters become Type::Parameter leaves
     // for its own field check; bounds and const parameters stay E0901 (slice 2 / c6).
-    static bool declare_type_generics(Source& source, std::vector<GenericParam>& generics) {
+    static bool declare_type_generics(Source& source, std::vector<GenericParam>& generics,
+                                      bool bounds = true) {
         std::set<std::string> names;
         for (auto& p : generics) {
             if (p.const_type) {
                 source.fail("E0901", "const generic parameters are not checked yet", p.span);
             }
-            if (!p.bounds.empty()) {
-                source.fail("E0901",
-                            "bounds on generic struct / enum parameters are not "
-                            "checked yet (R4c c5 slice 2)",
+            // D478: struct / enum param bounds resolve in the signature pass; alias ones wait.
+            if (!bounds && !p.bounds.empty()) {
+                source.fail("E0901", "bounds on generic alias parameters are not checked yet",
                             p.span);
             }
             if (!names.insert(p.name).second) {
@@ -5894,7 +6084,7 @@ class Phases {
                     declare(module.aliases[i].name, module.aliases[i].span,
                             module.aliases[i].placeholder);
                     (*module.alias_index)[module.aliases[i].name] = i;
-                    declare_type_generics(source, module.aliases[i].generics);
+                    declare_type_generics(source, module.aliases[i].generics, false);
                 });
             }
             for (auto& interface : unit->module.interfaces) {
@@ -5938,6 +6128,7 @@ class Phases {
                 }
                 enter(source, f, [&] {
                     declare(f.name, f.span, f.placeholder);
+                    adopt_owner_generics(unit->module, f);
                     declare_generics(source, f);
                 });
             }
@@ -5979,6 +6170,24 @@ class Phases {
     // Resolve all signatures before bodies, including forward-declared value types.
     void signatures() {
         program.checking_phase = Program::phase_signatures;
+        program.instance_bounds_ready = false;
+        program.instance_bound_checks.clear();
+        // D478: every template's bounds resolve before any field / signature makes an instance.
+        for (size_t index : units_in_index_order()) {
+            auto& unit = program.units[index];
+            for (auto& structure : unit->module.structures) {
+                if (!structure.generics.empty()) {
+                    each(*unit->source, structure,
+                         [&] { resolve_bounds(*unit, structure.generics); });
+                }
+            }
+            for (auto& enumeration : unit->module.enumerations) {
+                if (!enumeration.generics.empty()) {
+                    each(*unit->source, enumeration,
+                         [&] { resolve_bounds(*unit, enumeration.generics); });
+                }
+            }
+        }
         for (size_t index : units_in_index_order()) {
             auto& unit = program.units[index];
             for (auto& structure : unit->module.structures) {
@@ -6123,6 +6332,17 @@ class Phases {
                         }
                         if (!f.method_type) {
                             f.method_type = found->second->type;
+                            if (f.owner_generics) {
+                                // D476: the receiver type is the parametric `Pair<A, B>`.
+                                Type shape{owner};
+                                auto args = std::make_shared<std::vector<TypeArgument>>();
+                                for (size_t i = 0; i < f.owner_generics; ++i) {
+                                    args->push_back(
+                                        TypeArgument{Type{f.generics[i].name}, nullptr, f.span});
+                                }
+                                shape.args = std::move(args);
+                                f.method_type = resolve_type(program, *unit, shape, f.span);
+                            }
                             for (const auto& field : found->second->fields) {
                                 if (field.name == method) {
                                     unit->source->fail(
@@ -6190,12 +6410,40 @@ class Phases {
             }
             check_implementations(*unit);
         }
+        // D478: every conformance is known now; instances written before it check their bounds.
+        program.instance_bounds_ready = true;
+        auto pending = std::move(program.instance_bound_checks);
+        program.instance_bound_checks.clear();
+        for (auto& [name, use, span] : pending) {
+            const Structure* s = nullptr;
+            const Enumeration* e = nullptr;
+            if (auto found = program.structures->find(name); found != program.structures->end()) {
+                s = found->second;
+            } else if (auto en = program.enumerations->find(name);
+                       en != program.enumerations->end()) {
+                e = en->second;
+            }
+            const auto* generic = s ? static_cast<const void*>(s->instance_of)
+                                    : (e ? static_cast<const void*>(e->instance_of) : nullptr);
+            if (!generic) {
+                continue; // the instance failed to make (already reported)
+            }
+            recover(*use->source, [&] {
+                check_instance_bounds(program,
+                                      s ? s->instance_of->generics : e->instance_of->generics,
+                                      s ? s->instance_args : e->instance_args,
+                                      s ? s->instance_of->name : e->instance_of->name, *use, span);
+            });
+        }
     }
     // R4c c3 (D115): each bound names an interface (local or `alias::I`, visible) -> the
     // parameter's method source. Bounds are not types: no Self / alias / generic interfaces.
     void resolve_bounds(Unit& unit, Function& f) {
+        resolve_bounds(unit, f.generics);
+    }
+    void resolve_bounds(Unit& unit, std::vector<GenericParam>& generics) {
         auto& source = *unit.source;
-        for (auto& p : f.generics) {
+        for (auto& p : generics) {
             p.interfaces.clear();
             p.copy_bound = p.linear_bound = false;
             p.type.traits = nullptr;
