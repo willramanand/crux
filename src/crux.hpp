@@ -806,6 +806,8 @@ struct Function {
     bool unsafe_function = false;
     std::vector<GenericParam> generics; // R4c c1: parsed only, E0901 in the checker
     std::optional<Type> method_type;
+    // R4c c2: a method of `impl I for T` (index in Module::implementations).
+    std::optional<size_t> implementation;
     Type result;
     std::vector<Parameter> parameters;
     std::vector<bool> replaces_parameters;
@@ -900,6 +902,37 @@ struct GlobalDeclaration {
     std::vector<TargetPredicate> target_conditions = {};
     Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
 };
+// R4c c2 (spec 11): `type Name;` in an interface (no type) / `type Name = T;` in an impl.
+struct AssociatedType {
+    std::string name;
+    std::optional<Type> type;
+    Span span;
+};
+// `[pub] interface I { fn m(self: &Self, ..): R; type Item; }`: requirement signatures only
+// (bodies are empty statements); `Self` / `Self.Name` stay unresolved, the impl check
+// substitutes the implementing type.
+struct Interface {
+    std::string name, module_name;
+    Span span;
+    bool public_symbol = false;
+    std::vector<GenericParam> generics; // E0901 until c3
+    std::vector<Function> requirements;
+    std::vector<AssociatedType> types;
+    std::vector<TargetPredicate> target_conditions = {};
+    bool poisoned = false;
+    bool placeholder = false;
+    Span doc = {};
+};
+// `impl I for T { .. }`: the methods are ordinary `T.m` functions in Module::functions
+// (Function::implementation = index here), so method lookup finds them like inherent ones.
+struct Implementation {
+    Type interface_type, target;
+    Span span, interface_span, target_span;
+    std::vector<AssociatedType> types;
+    std::vector<TargetPredicate> target_conditions = {};
+    bool poisoned = false;
+    bool placeholder = false;
+};
 // `[pub] type Name = Target;`: a transparent name for Target, resolved on first use in the
 // declaring unit and memoized; `active` detects cycles.
 struct TypeAlias {
@@ -929,6 +962,8 @@ struct Module {
     std::vector<Structure> structures;
     std::vector<Enumeration> enumerations;
     std::vector<GlobalDeclaration> globals;
+    std::vector<Interface> interfaces;
+    std::vector<Implementation> implementations;
     // Name -> position in `constants` / `aliases`, filled by the checker's declare pass so
     // lookups stay logarithmic on large (untrusted) modules. Boxed: Module moves stay noexcept.
     std::unique_ptr<std::map<std::string, size_t>> constant_index, alias_index;

@@ -807,6 +807,11 @@ class Parser {
         if (layout) {
             layout->type_paths.push_back({path_start, ts[pos - 1].span.end});
         }
+        if (name == "Self" && at(".")) {
+            // R4c c2 (spec 11): `Self.Name` names an associated type.
+            take();
+            name += '.' + identifier().text;
+        }
         if (at(".")) {
             s.fail("E0003", "module-qualified types use '::', not '.'", peek().span);
         }
@@ -1664,6 +1669,86 @@ class Parser {
                     m.structures.push_back(std::move(structure));
                     continue;
                 }
+                if (eat("interface")) {
+                    Interface interface;
+                    interface.span.start = f.span.start;
+                    interface.name = identifier().text;
+                    interface.module_name = m.name;
+                    interface.public_symbol = f.public_symbol;
+                    interface.target_conditions = std::move(f.target_conditions);
+                    interface.generics = generic_params();
+                    mark(need("{"), SyntaxLayout::Members);
+                    while (!at("}") && peek().kind != Token::End) {
+                        if (eat("type")) {
+                            interface.types.push_back(associated_type(false));
+                            continue;
+                        }
+                        Function requirement;
+                        requirement.span = need("fn").span;
+                        auto name = identifier();
+                        requirement.name = name.text;
+                        signature(requirement);
+                        requirement.span.end = need(";").span.end;
+                        interface.requirements.push_back(std::move(requirement));
+                    }
+                    interface.span.end = need("}").span.end;
+                    m.interfaces.push_back(std::move(interface));
+                    continue;
+                }
+                if (eat("impl")) {
+                    Implementation implementation;
+                    implementation.span.start = f.span.start;
+                    if (f.public_symbol) {
+                        s.fail("E0003", "an impl has no 'pub' modifier; mark its methods 'pub'",
+                               f.span);
+                    }
+                    implementation.interface_span = peek().span;
+                    implementation.interface_type = type();
+                    implementation.interface_span.end = ts[pos - 1].span.end;
+                    need("for");
+                    implementation.target_span = peek().span;
+                    implementation.target = type();
+                    implementation.target_span.end = ts[pos - 1].span.end;
+                    if (implementation.target.form != Type::Named || implementation.target.args) {
+                        s.fail("E0901",
+                               "impls for this type form are not implemented (a struct name)",
+                               implementation.target_span);
+                    }
+                    implementation.target_conditions = f.target_conditions;
+                    const size_t index = m.implementations.size();
+                    const size_t first = m.functions.size();
+                    mark(need("{"), SyntaxLayout::Members);
+                    while (!at("}") && peek().kind != Token::End) {
+                        if (eat("type")) {
+                            implementation.types.push_back(associated_type(true));
+                            continue;
+                        }
+                        Function method;
+                        method.span = peek().span;
+                        method.public_symbol = visibility();
+                        need("fn");
+                        auto name = identifier();
+                        method.name = implementation.target.name + '.' + name.text;
+                        method.implementation = index;
+                        method.target_conditions = f.target_conditions;
+                        signature(method);
+                        method.body = block();
+                        method.span.end = method.body->span.end;
+                        m.functions.push_back(std::move(method));
+                    }
+                    for (size_t i = first; i < m.functions.size(); ++i) {
+                        auto& method = m.functions[i];
+                        for (auto& p : method.parameters) {
+                            p.type =
+                                replace_self(p.type, implementation.target, implementation.types);
+                        }
+                        method.result = replace_self(method.result, implementation.target,
+                                                     implementation.types);
+                    }
+                    implementation.span.end = need("}").span.end;
+                    m.implementations.push_back(std::move(implementation));
+                    continue;
+                }
                 if (!at("fn")) {
                     if (at("var") || at("let")) {
                         GlobalDeclaration global;
@@ -1694,9 +1779,8 @@ class Parser {
                 }
                 if (!at("fn")) {
                     static const std::set<std::string> later = {
-                        "enum",    "interface", "impl",     "drop",   "distinct",
-                        "c",       "extern",    "export",   "unsafe", "async",
-                        "reflect", "inline",    "noinline", "var",    "let"};
+                        "enum",  "drop",    "distinct", "c",        "extern", "export", "unsafe",
+                        "async", "reflect", "inline",   "noinline", "var",    "let"};
                     if (later.contains(peek().text)) {
                         s.fail("E0901",
                                "declaration feature '" + peek().text + "' is not implemented",
@@ -1725,36 +1809,7 @@ class Parser {
                 } else {
                     expect(Pending::Kind::Function, f.name); // destructors are never named
                 }
-                f.generics = generic_params();
-                mark(need("("), SyntaxLayout::List);
-                if (!at(")")) {
-                    do {
-                        bool mut = eat("var");
-                        auto name = identifier();
-                        need(":");
-                        auto ty = type();
-                        f.parameters.push_back({name.text, ty, name.span, mut});
-                    } while (eat(",") && !at(")"));
-                }
-                need(")");
-                if (!f.destructor_target.empty() && (at(":") || at("fails"))) {
-                    s.fail("E0210", "a destructor has an implicit void result and cannot fail",
-                           peek().span);
-                }
-                if (eat(":")) {
-                    f.result = type();
-                }
-                if (at("fails")) {
-                    take();
-                    f.result = Type::result(std::move(f.result), type());
-                }
-                if (eat("from")) {
-                    if (!f.destructor_target.empty()) {
-                        s.fail("E0210", "a destructor cannot declare a returned-borrow source",
-                               f.span);
-                    }
-                    f.borrow_from = identifier().text;
-                }
+                signature(f);
                 const size_t resyncs_before = resyncs;
                 try {
                     f.body = block();
@@ -1773,6 +1828,78 @@ class Parser {
             }
         }
         return m;
+    }
+    // `<generics>(params): R fails E from p` after a function name.
+    void signature(Function& f) {
+        f.generics = generic_params();
+        mark(need("("), SyntaxLayout::List);
+        if (!at(")")) {
+            do {
+                bool mut = eat("var");
+                auto name = identifier();
+                need(":");
+                auto ty = type();
+                f.parameters.push_back({name.text, ty, name.span, mut});
+            } while (eat(",") && !at(")"));
+        }
+        need(")");
+        if (!f.destructor_target.empty() && (at(":") || at("fails"))) {
+            s.fail("E0210", "a destructor has an implicit void result and cannot fail",
+                   peek().span);
+        }
+        if (eat(":")) {
+            f.result = type();
+        }
+        if (at("fails")) {
+            take();
+            f.result = Type::result(std::move(f.result), type());
+        }
+        if (eat("from")) {
+            if (!f.destructor_target.empty()) {
+                s.fail("E0210", "a destructor cannot declare a returned-borrow source", f.span);
+            }
+            f.borrow_from = identifier().text;
+        }
+    }
+    // `type Name;` (interface) / `type Name = T;` (impl) after `type`.
+    AssociatedType associated_type(bool defined) {
+        AssociatedType a;
+        auto name = identifier();
+        a.name = name.text;
+        a.span = name.span;
+        if (defined) {
+            need("=");
+            a.type = type();
+        }
+        a.span.end = need(";").span.end;
+        return a;
+    }
+    // R4c c2: `Self` -> the impl target, `Self.Name` -> the impl's associated type, in impl
+    // method signatures (spec 11). Unresolved trees: plain copies, never interned.
+    static Type replace_self(const Type& t, const Type& target,
+                             const std::vector<AssociatedType>& types) {
+        if (t.form == Type::Named) {
+            if (t.name == "Self") {
+                return target;
+            }
+            const std::string& name = t.name;
+            if (name.starts_with("Self.")) {
+                for (const auto& a : types) {
+                    if (name.substr(5) == a.name && a.type) {
+                        return *a.type;
+                    }
+                }
+            }
+            return t;
+        }
+        Type copy = t;
+        if (t.element) {
+            copy.element = std::make_shared<const Type>(replace_self(*t.element, target, types));
+        }
+        if (t.error) {
+            copy.error = std::make_shared<const Type>(replace_self(*t.error, target, types));
+        }
+        return copy;
     }
     void expect(Pending::Kind kind, const std::string& name) {
         pending.kind = kind;

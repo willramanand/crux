@@ -4031,8 +4031,50 @@ class Phases {
                     refuse_generics(source, module.aliases[i].generics);
                 });
             }
+            for (auto& interface : unit->module.interfaces) {
+                enter(source, interface, [&] {
+                    declare(interface.name, interface.span, interface.placeholder);
+                    interface.module_name = unit->module.name;
+                    refuse_generics(source, interface.generics);
+                    std::set<std::string> members;
+                    for (const auto& r : interface.requirements) {
+                        refuse_generics(source, r.generics);
+                        if (!members.insert(r.name).second) {
+                            source.fail("E0101", "duplicate interface member '" + r.name + "'",
+                                        r.span);
+                        }
+                    }
+                    for (const auto& a : interface.types) {
+                        if (!members.insert(a.name).second) {
+                            source.fail("E0101", "duplicate interface member '" + a.name + "'",
+                                        a.span);
+                        }
+                    }
+                });
+            }
+            // Impl methods after inherent ones: a clash names the impl (E0706, D566).
             for (auto& f : unit->module.functions) {
+                if (f.implementation) {
+                    continue;
+                }
                 enter(source, f, [&] {
+                    declare(f.name, f.span, f.placeholder);
+                    refuse_generics(source, f.generics);
+                });
+            }
+            for (auto& f : unit->module.functions) {
+                if (!f.implementation) {
+                    continue;
+                }
+                enter(source, f, [&] {
+                    if (names.contains(f.name)) {
+                        source.fail("E0706",
+                                    "method '" + f.name +
+                                        "' is already defined for this type (inherent or by "
+                                        "another impl); interfaces sharing a method name need "
+                                        "distinct methods or an adapter type",
+                                    f.span);
+                    }
                     declare(f.name, f.span, f.placeholder);
                     refuse_generics(source, f.generics);
                 });
@@ -4161,6 +4203,9 @@ class Phases {
                         auto found = program.structures->find(unit->module.name + '.' + owner);
                         if (method.find('.') != std::string::npos ||
                             found == program.structures->end()) {
+                            if (f.implementation) {
+                                throw Poisoned{}; // check_implementations names the impl
+                            }
                             unit->source->fail(
                                 "E0111", "methods must be defined on a type in its defining module",
                                 f.span);
@@ -4230,6 +4275,208 @@ class Phases {
                     }
                 });
             }
+            check_implementations(*unit);
+        }
+    }
+    // R4c c2 (spec 11 Interface conformance), after the unit's signatures resolved. Slice 1:
+    // the impl lives in the target struct's module (an impl of a local interface for a foreign
+    // type is E0901 until slice 2; one in a third module is E0705).
+    static bool mentions_self(const Type& t) {
+        if (t.form == Type::Named) {
+            return t.name == "Self" || t.name.starts_with("Self.");
+        }
+        return (t.element && mentions_self(*t.element)) || (t.error && mentions_self(*t.error));
+    }
+    struct Conformance {
+        Unit* owner;
+        const Type* self;
+        std::map<std::string, Type> types;
+    };
+    // Whether requirement type `want` (unresolved, in the interface's unit) is `got` (resolved
+    // impl type) once Self / Self.Name are the impl's.
+    bool requirement_matches(const Type& want, const Type& got, Conformance& c, Span span) {
+        if (!mentions_self(want)) {
+            return resolve_type(program, *c.owner, want, span) == got;
+        }
+        if (want.form == Type::Named) {
+            if (want.name == "Self") {
+                return got == *c.self;
+            }
+            auto found = c.types.find(std::string(want.name).substr(5));
+            if (found == c.types.end()) {
+                c.owner->source->fail("E0102",
+                                      "interface has no associated type '" +
+                                          std::string(want.name).substr(5) + "'",
+                                      span);
+            }
+            return got == found->second;
+        }
+        if (want.form == Type::Array) {
+            c.owner->source->fail("E0901", "arrays of Self in interfaces are not implemented",
+                                  span);
+        }
+        if (want.form != got.form || !got.element) {
+            return false;
+        }
+        if (want.form == Type::Result && !requirement_matches(*want.error, *got.error, c, span)) {
+            return false;
+        }
+        return requirement_matches(*want.element, *got.element, c, span);
+    }
+    void check_implementations(Unit& unit) {
+        auto& module = unit.module;
+        auto& source = *unit.source;
+        // (interface module.name, target) -> declared (E0708).
+        std::set<std::pair<std::string, std::string>> declared;
+        for (size_t index = 0; index < module.implementations.size(); ++index) {
+            auto& impl = module.implementations[index];
+            each(source, impl, [&] {
+                const std::string path = impl.interface_type.name;
+                if (impl.interface_type.form != Type::Named || impl.interface_type.args) {
+                    source.fail("E0901", "generic interfaces are not implemented",
+                                impl.interface_span);
+                }
+                Module* home = &module;
+                std::string name = path;
+                if (auto dot = path.rfind('.'); dot != std::string::npos) {
+                    home = exact_module(program, unit, path.substr(0, dot));
+                    name = path.substr(dot + 1);
+                    if (!home) {
+                        source.fail("E0102", "unknown interface '" + path + "'",
+                                    impl.interface_span);
+                    }
+                }
+                Interface* interface = nullptr;
+                for (auto& candidate : home->interfaces) {
+                    if (candidate.name == name) {
+                        interface = &candidate;
+                    }
+                }
+                if (!interface) {
+                    source.fail("E0102", "unknown interface '" + path + "'", impl.interface_span);
+                }
+                if (interface->poisoned) {
+                    throw Poisoned{};
+                }
+                if (home != &module && !interface->public_symbol) {
+                    source.fail("E0111",
+                                "interface '" + path + "' is private to module " + home->name,
+                                impl.interface_span);
+                }
+                Unit* owner = nullptr;
+                for (auto& u : program.units) {
+                    if (&u->module == home) {
+                        owner = u.get();
+                    }
+                }
+                const auto target = resolve_type(program, unit, impl.target, impl.target_span);
+                auto structure = program.structures->find(target.name);
+                if (structure == program.structures->end()) {
+                    source.fail("E0901", "impls for non-struct types are not implemented",
+                                impl.target_span);
+                }
+                if (structure->second->module_name != module.name) {
+                    if (home == &module) {
+                        source.fail("E0901",
+                                    "an impl of a local interface for a foreign type is not "
+                                    "implemented yet; implement it in the type's module",
+                                    impl.target_span);
+                    }
+                    source.fail("E0705",
+                                "impl " + path + " for " + display_type(target) +
+                                    " must be in the module defining the interface (" + home->name +
+                                    ") or the type (" + structure->second->module_name + ")",
+                                impl.span);
+                }
+                if (!declared.insert({home->name + '.' + interface->name, target.name}).second) {
+                    source.fail("E0708",
+                                "interface " + path + " is already implemented for " +
+                                    display_type(target),
+                                impl.span);
+                }
+                Conformance c{owner, &target, {}};
+                for (auto& a : impl.types) {
+                    bool required = false;
+                    for (const auto& r : interface->types) {
+                        required = required || r.name == a.name;
+                    }
+                    if (!required) {
+                        source.fail("E0703",
+                                    "'" + a.name + "' is not an associated type of " + path,
+                                    a.span);
+                    }
+                    auto resolved = resolve_type(program, unit, *a.type, a.span);
+                    if (!c.types.emplace(a.name, resolved).second) {
+                        source.fail("E0101", "duplicate associated type '" + a.name + "'", a.span);
+                    }
+                }
+                for (const auto& r : interface->types) {
+                    if (!c.types.contains(r.name)) {
+                        source.fail("E0702",
+                                    "impl " + path + " for " + display_type(target) +
+                                        " is missing associated type '" + r.name + "'",
+                                    impl.span);
+                    }
+                }
+                const bool exposed = interface->public_symbol && structure->second->public_symbol;
+                std::set<std::string> implemented;
+                for (auto& f : module.functions) {
+                    if (f.implementation != index) {
+                        continue;
+                    }
+                    const auto method = f.name.substr(f.name.rfind('.') + 1);
+                    implemented.insert(method);
+                    if (f.poisoned) {
+                        continue; // its own error is reported
+                    }
+                    const Function* r = nullptr;
+                    for (const auto& candidate : interface->requirements) {
+                        if (candidate.name == method) {
+                            r = &candidate;
+                        }
+                    }
+                    if (!r) {
+                        source.fail("E0703", "'" + method + "' is not a requirement of " + path,
+                                    f.span);
+                    }
+                    bool same = r->parameters.size() == f.parameters.size() &&
+                                r->unsafe_function == f.unsafe_function &&
+                                requirement_matches(r->result, f.result, c, r->span);
+                    for (size_t i = 0; same && i < f.parameters.size(); ++i) {
+                        same = requirement_matches(r->parameters[i].type, f.parameters[i].type, c,
+                                                   r->parameters[i].span);
+                    }
+                    auto from = [](const Function& g) -> std::optional<size_t> {
+                        for (size_t i = 0; i < g.parameters.size(); ++i) {
+                            if (g.parameters[i].name == g.borrow_from) {
+                                return i;
+                            }
+                        }
+                        return std::nullopt;
+                    };
+                    same = same && from(*r) == from(f);
+                    if (!same) {
+                        source.fail("E0703",
+                                    "'" + method + "' does not match the signature " + path +
+                                        " requires (after Self = " + display_type(target) + ")",
+                                    f.span);
+                    }
+                    if (exposed && !f.public_symbol) {
+                        source.fail("E0707",
+                                    "'" + method + "' implements public interface " + path +
+                                        " for a public type, so it must be 'pub'",
+                                    f.span);
+                    }
+                }
+                for (const auto& r : interface->requirements) {
+                    if (!implemented.contains(r.name)) {
+                        source.fail("E0702",
+                                    "impl " + path + " for " + display_type(target) +
+                                        " is missing method '" + r.name + "'",
+                                    impl.span);
+                    }
+                }
+            });
         }
     }
     // Every nominal still being measured holds the failed one by value, so the whole chain
@@ -4717,6 +4964,29 @@ std::string interface_text(const Module& module) {
         if (alias.public_symbol && alias.resolved) {
             out << "type " << alias.name << '=' << alias.resolved->name << '\n';
         }
+    }
+    // R4c c2: an impl elsewhere checks against these (unresolved spellings, Self kept); a
+    // module without interfaces / impls keeps its text byte for byte (D567).
+    for (const auto& interface : module.interfaces) {
+        if (!interface.public_symbol) {
+            continue;
+        }
+        out << "interface " << interface.name << " {";
+        for (const auto& a : interface.types) {
+            out << "type " << a.name << ';';
+        }
+        for (const auto& r : interface.requirements) {
+            out << "fn " << r.name << '(';
+            for (const auto& p : r.parameters) {
+                out << p.type.name << ',';
+            }
+            out << "):" << r.result.name << " from=" << r.borrow_from
+                << " unsafe=" << r.unsafe_function << ';';
+        }
+        out << "}\n";
+    }
+    for (const auto& impl : module.implementations) {
+        out << "impl " << impl.interface_type.name << " for " << impl.target.name << '\n';
     }
     for (const auto& f : module.functions) {
         if (f.public_symbol) {

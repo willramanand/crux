@@ -4730,6 +4730,63 @@ fn main():i32{
         result = self.invoke("check", source, "--format", "json")
         self.assertEqual(result.returncode, 0, self.envelope(result))
 
+    def test_interface_impl_concrete(self):
+        # R4c c2 slice 1: interface + impl on a concrete struct; methods resolve through the
+        # ordinary method lookup, Self / Self.Name substitute the implementing type.
+        self.native(
+            "module tests::iface;\n"
+            "interface Shape { type Unit; fn area(self: &Self): Self.Unit; fn scaled(self: &Self, k: i32): Self; }\n"
+            "struct Square { side: i32; }\n"
+            "impl Shape for Square {\n"
+            "    type Unit = i32;\n"
+            "    fn area(self: &Square): i32 { return self.side * self.side; }\n"
+            "    fn scaled(self: &Self, k: i32): Self { return Square { side: self.side * k }; }\n"
+            "}\n"
+            "fn main(): i32 { let s = Square { side: 3 }; let t = s.scaled(2); return s.area() + t.area(); }\n",
+            exit_code=45)
+
+    def test_interface_impl_rules(self):
+        head = "module tests::iface;\ninterface Shape { type Unit; fn area(self: &Self): i32; }\nstruct Sq { side: i32; }\n"
+        ok = "type Unit = i32; fn area(self: &Sq): i32 { return 1; }"
+        cases = {
+            "E0702": "impl Shape for Sq { type Unit = i32; }",
+            "E0702 type": "impl Shape for Sq { fn area(self: &Sq): i32 { return 1; } }",
+            "E0703": "impl Shape for Sq { type Unit = i32; fn area(self: &Sq): i64 { return 1; } }",
+            "E0703 extra": "impl Shape for Sq { " + ok + " fn other(self: &Sq) {} }",
+            "E0703 self": "impl Shape for Sq { type Unit = i32; fn area(self: &mut Sq): i32 { return 1; } }",
+            "E0706": "fn Sq.area(self: &Sq): i32 { return 2; } impl Shape for Sq { " + ok + " }",
+            "E0708": "impl Shape for Sq { " + ok + " } impl Shape for Sq { " + ok + " }",
+            "E0102": "impl Nope for Sq { " + ok + " }",
+        }
+        for label, body in cases.items():
+            with self.subTest(rule=label):
+                self.reject(head + body + "\nfn main() {}\n", label.split()[0])
+        self.accept(head + "impl Shape for Sq { " + ok + " }\nfn main() {}\n")
+        # Public interface + public type: the implementing method must be `pub` (E0707).
+        self.reject("module tests::iface;\npub interface Shape { fn area(self: &Self): i32; }\n"
+                    "pub struct Sq { side: i32; }\nimpl Shape for Sq { fn area(self: &Sq): i32 { return 1; } }\n"
+                    "fn main() {}\n", "E0707")
+
+    def test_interface_impl_coherence(self):
+        # Spec 11 coherence: an impl lives in the interface's or the type's module (E0705).
+        source = self.module_fixture({
+            "main.cx": "module app; import shapes as s; import squares as q; impl s::Shape for q::Sq { pub fn area(self: &q::Sq): i32 { return 1; } } fn main() {}",
+            "shapes.cx": "module shapes; pub interface Shape { fn area(self: &Self): i32; }",
+            "squares.cx": "module squares; pub struct Sq { pub side: i32; }",
+        })
+        data = self.envelope(self.invoke("check", source, "--format", "json"))
+        self.assertIn("E0705", [d["code"] for d in data["diagnostics"]], data)
+        # The type's module may implement a foreign interface; callers elsewhere see the method.
+        source = self.module_fixture({
+            "main.cx": "module app; import shapes as s; import squares as q; fn main(): i32 { let v = q::make(); return v.area(); }",
+            "shapes.cx": "module shapes; pub interface Shape { fn area(self: &Self): i32; }",
+            "squares.cx": "module squares; import shapes as s; pub struct Sq { pub side: i32; } impl s::Shape for Sq { pub fn area(self: &Sq): i32 { return self.side + 40; } } pub fn make(): Sq { return Sq { side: 2 }; }",
+        })
+        executable = source.parent / ("iface.exe" if os.name == "nt" else "iface")
+        result = self.invoke("build", source, "-o", executable, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
+
     def test_generics_parse_then_refused(self):
         # R4c c1 (D114): generic declarations and type arguments parse; the checker refuses each
         # use with E0901 (never a crash) until generics are checked.
