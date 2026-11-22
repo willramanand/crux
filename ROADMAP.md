@@ -439,6 +439,8 @@ Design doc: `docs/architecture/r2-text.md` (steps 1-7, lane split, D534-D543).
 - [x] Lane C raw memory editors slice 4: block static_assert inner hover; generic dtors / `Self` in generic
       bodies / alias static call in editors (D480, D482, D483, D-C100) (done `c-raw-mem-ed4`, editor-r3d.md
       `### c-raw-mem-ed4`)
+- [x] Lane C c5 slice 7 editors: plain_rule perf + nits; const param hover / uses, inferred literal
+      instance hover, enum dtor symbols (D484-D486, D-C101) (done `c-c5g-ed`, editor-r3d.md `### c-c5g-ed`)
 - [ ] F0 text syntax (`docs/architecture/string-format.md` F0): `$"..."` / raw `"""` / `$"""` lexing (`$$` deferred, D626) +
       AST, const `+` + const interpolation folding (D601, D607), runtime holes = error until R5 (D600),
       formatter + grammars + LSP inside holes. Check: string-format.md verification (lexer tables, fold IR)

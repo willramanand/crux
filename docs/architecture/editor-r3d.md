@@ -246,8 +246,31 @@ D-C100 (c-raw-mem-ed4): `drop fn Holder(..)` nests under its struct in document 
      word resolve LSP-side (token + enclosing fn -> owner) and hover the owner with a note (`Self`
      here is `Pair<A, B>`; destructor of generic `Holder<T>` runs per instance), not a per-instance
      layout. User review.
+D-C101 (c-c5g-ed): const params count as checked only on structs / enums (D484): their uses hover
+     `const N: usize` + readonly typeParameter tokens; fn / alias const params keep the E0901 note.
+     A bare generic literal hovers its inferred instance in the code block (`struct Pair<u8, i32>`)
+     without a layout line (the instance hover with written args keeps size / align). Enum
+     destructors nest under their enum as `drop` like struct ones; enum methods stay top-level
+     `Opt.m` (unchanged). User review.
 
 ## Notes (filled per step)
+### c-c5g-ed (c5 slice 7 editors: plain_rule perf + nits, const params, literal inference, enum dtors)
+- plain_rule (src/checker.cpp): reason / `shown` / field label are lazies run only when `why` is
+  set. Debug `cruxc check`, generated 2000-struct Plain-heavy file (zeroed / bitcast / bytes_of /
+  `T: Plain` instances): 4379 -> 4217 ms median of 5 paired runs (-3.7%). Type::Parameter resolves
+  the first non-const param of its name (resolve_type_shape's rule); duplicates / method params
+  shadowing the type's are E0101 first, so no observable fail-on-old (tests pin the E0101 guard,
+  test_plain_byte_ops). index_qualifiers comment fixed.
+- D-C101: `GenericSite::const_checked` (struct / enum sites) -> generic_uses + hover + tokens for
+  `N`; checker index_initializer appends the inferred args to a bare literal's Structure detail;
+  features_symbols builds enums before functions so `drop fn Opt` finds its owner. Test
+  `test_c5_slice7_const_params_literal_inference_enum_dtors` (probe on old: `N` E0901 note, `T[N]`
+  `N` no hover, literal `struct Pair`, no enum `drop` symbol).
+- Editors: highlights for `const N: usize` already in tree-sitter / Zed / VS Code (D559) and
+  corpus `generics.txt` + scopes `generics.cx`; no grammar change -> no Zed re-pin. Tree-sitter
+  CLI / vscode node_modules absent in worktree -> corpus / check-grammar not run (debt row).
+- Impl blocks / interface syntax untouched (IS1 revert in flight).
+
 ### R3d.1 slice 1 latency (D259, D270, D271)
 - Probes skip `check_borrows` (full + recheck path, `src/lsp/documents.cpp`). Probe recheck sets
   `ResolutionIndex::probe_focus` (cursor byte: probe identifier, or the callee start for signature help via
