@@ -5,6 +5,7 @@
 #include "crux.hpp"
 #include "doc/editor.hpp"
 #include "doc/model.hpp"
+#include "lsp/docs.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -255,6 +256,47 @@ struct LinksCorpus {
     }
 };
 
+// c-debt-batch8 (crux-doc 4 review row): the LSP Docs line scan capped its byte count but
+// parse_doc_comment still copied a huge `///` line whole (old: body ~1 MB). Now at most twice
+// the editor budget is parsed, cut on a UTF-8 boundary, and the Markdown ends in "...".
+void huge_doc_line_is_bounded() {
+    const size_t budget = crux::lsp::max_completion_doc_bytes;
+    for (const std::string& unit : {std::string("x"), std::string("\xc3\xa9")}) {
+        std::string text = "module m;\n/// x";
+        for (size_t i = 0; i < 500000; ++i) {
+            text += unit;
+        }
+        text += "\nfn f(): i32 { return 0; }\n";
+        const auto at = text.find("fn f");
+        crux::lsp::Docs docs;
+        const auto& markdown = docs(text, {at, at + 4});
+        require(markdown.size() <= budget + 3 && markdown.ends_with("..."),
+                "huge doc line markdown size " + std::to_string(markdown.size()));
+        const auto& body = docs.comment(text, {at, at + 4}).body;
+        require(body.size() <= 2 * budget,
+                "huge doc line body size " + std::to_string(body.size()));
+        require(body.starts_with('x') && (body.size() - 1) % unit.size() == 0,
+                "huge doc line body cut inside a UTF-8 sequence");
+    }
+    // Lines below a huge one keep their tags (signature help reads `@param`).
+    {
+        std::string tagged = "/// " + std::string(500000, 'y') +
+                             "\n/// @param x the value\nfn f(x: i32): i32 { return x; }\n";
+        const auto at = tagged.find("fn f");
+        crux::lsp::Docs docs;
+        const auto& comment = docs.comment(tagged, {at, at + 4});
+        require(comment.body.size() <= budget + 1, "huge first line body size");
+        require(comment.tags.size() == 1 && comment.tags[0].name == "param" &&
+                    comment.tags[0].argument == "x" && comment.tags[0].text == "the value",
+                "huge first line lost its @param tag");
+    }
+    // A small block is untouched.
+    const std::string text = "/// Short.\nfn f(): i32 { return 0; }\n";
+    const auto at = text.find("fn f");
+    crux::lsp::Docs docs;
+    require(docs(text, {at, at + 4}) == "Short.", "small doc block: " + docs(text, {at, at + 4}));
+}
+
 void links_scale_linearly() {
     const LinksCorpus small_corpus(6000), large_corpus(24000);
     double scale = 1;
@@ -296,6 +338,7 @@ int main(int argc, char** argv) {
         editor_markdown();
         plain_text();
         links_scale_linearly();
+        huge_doc_line_is_bounded();
         std::puts("Doc comment tests passed.");
         return 0;
     } catch (const std::exception& error) {

@@ -42,9 +42,35 @@ const Docs::Entry& Docs::entry(const std::string& text, Span declaration) {
     if (top == line) {
         return result;
     }
-    result.comment = doc::parse_doc_comment(text, {begin[top], begin[line]});
+    // c-debt-batch8: the line scan caps the count, not the lines: one huge `///` line would
+    // still be copied whole by parse_doc_comment. Parse a bounded copy of the block with each
+    // line clipped to the budget (on a UTF-8 boundary), so the lines below a huge one (`@param`
+    // tags) survive. The copy is at most ~2x the budget; a clipped block always ends in "...".
+    // DocTag spans point into the copy; no Docs consumer reads them.
+    std::string block;
+    bool cut_block = false;
+    for (size_t above = top; above < line; ++above) {
+        std::string_view content(text.data() + begin[above], begin[above + 1] - begin[above]);
+        content.remove_prefix(content.find_first_not_of(" \t"));
+        while (!content.empty() && (content.back() == '\n' || content.back() == '\r')) {
+            content.remove_suffix(1);
+        }
+        if (content.size() > max_completion_doc_bytes + 1) {
+            size_t cut = max_completion_doc_bytes + 1;
+            while (cut > 0 && (static_cast<unsigned char>(content[cut]) & 0xc0) == 0x80) {
+                --cut;
+            }
+            content = content.substr(0, cut);
+            cut_block = true;
+        }
+        block += content;
+        block += '\n';
+    }
+    result.comment = doc::parse_doc_comment(block, {0, block.size()});
     result.markdown = doc::editor_markdown(result.comment);
-    if (result.markdown.size() > max_completion_doc_bytes) {
+    if (cut_block && result.markdown.size() <= max_completion_doc_bytes) {
+        result.markdown += "...";
+    } else if (result.markdown.size() > max_completion_doc_bytes) {
         size_t cut = max_completion_doc_bytes;
         while (cut > 0 && (static_cast<unsigned char>(result.markdown[cut]) & 0xc0) == 0x80) {
             --cut;
