@@ -175,6 +175,9 @@ frames + build id, symbolized out of process by delegating to llvm-symbolizer (D
     unique per process (`.<stem>.crux-staged-<pid>-<n>`), so the PDB differs, and with `/Brepro`
     the exe's PDB GUID + timestamps (20 bytes) follow it. ELF (Linux) is identical (H1.3a test).
     Fix (debt): deterministic staged names under the output lock. Alt: post-link patch the PDB.
+    Done (win-repro-link): staged = `.<out-name>.crux-staged-link<ext>` (+ `.pdb`); a leftover regular
+    file there is removed (lock = no other cruxc writer); a dir / link / unremovable entry -> old
+    `<pid>-<n>` name. Guard: test_windows_debug_build_is_reproducible (exe + PDB sha256, RSDS GUID).
 - D508 (5a): H1.5 lands in slices (Notes `### H1.5 slices`); until its slice lands, a parsed but
     unbuilt set is E0816 naming the slice: Linux address (5b), `fuzzer` / `address,fuzzer` (5d;
     since 5d a fuzzer set builds where captured, D516; Windows plain `fuzzer` stays E0816).
