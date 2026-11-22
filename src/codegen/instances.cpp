@@ -638,8 +638,21 @@ void place_instances(const Program& program, Partition& result) {
             call->args = s->instance_args;
             fresh.emplace_back(name, std::move(call));
         }
-        // Collected first: instantiating below inserts into program.structures.
-        const size_t before = program.structures->size();
+        // c5 slice 7 (D486): generic enum destructors root the same way.
+        for (const auto& [name, en] : *program.enumerations) {
+            if (!en->instance_of || !en->instance_of->destructor || en->poisoned ||
+                destructors.contains(name) ||
+                std::any_of(en->instance_args.begin(), en->instance_args.end(),
+                            [](const Type& t) { return mentions_parameter(t); })) {
+                continue;
+            }
+            auto call = std::make_shared<InstanceCall>();
+            call->generic = en->instance_of->destructor;
+            call->args = en->instance_args;
+            fresh.emplace_back(name, std::move(call));
+        }
+        // Collected first: instantiating below inserts into program.structures / enumerations.
+        const size_t before = program.structures->size() + program.enumerations->size();
         for (auto& [name, call] : fresh) {
             instantiator.instance(call, call->generic->span,
                                   instantiator.unit_declaring(call->generic));
@@ -649,7 +662,8 @@ void place_instances(const Program& program, Partition& result) {
         for (size_t c = 0; c < result.cgus.size(); ++c) {
             own_roots(c, scratch); // memoized: later rounds only look the instances up
         }
-        grew = !fresh.empty() || program.structures->size() != before;
+        grew =
+            !fresh.empty() || program.structures->size() + program.enumerations->size() != before;
     }
     for (size_t c = 0; c < result.cgus.size(); ++c) {
         auto& cgu = result.cgus[c];

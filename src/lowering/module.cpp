@@ -36,6 +36,14 @@ void Backend::emit_drop(const Type& type) {
             note();
         }
         const auto& enumeration = *program.enumerations->at(type.name);
+        // c5 slice 7 (D486): an enum's destructor runs before its payload drops.
+        if (enumeration.destructor) {
+            fn.call(module.callee(enumeration.destructor->link_name), {Arg(object, types)});
+        } else if (enumeration.instance_of && enumeration.instance_of->destructor) {
+            const auto link = instance_link_name(enumeration.instance_of->destructor->link_name,
+                                                 enumeration.instance_args);
+            fn.call(module.callee(link), {Arg(object, types)});
+        }
         auto tag_pointer = fn.field(object, 0);
         auto tag = fn.load(tag_pointer);
         auto end = label(), invalid = label();

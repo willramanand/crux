@@ -1391,6 +1391,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
     instance.type.traits = std::make_shared<TypeTraits>();
     instance.type.traits->enumeration = true;
     instance.type.traits->parametric = parametric;
+    instance.type.traits->destructor = enumeration->destructor != nullptr;
     instance.instance_of = enumeration;
     instance.instance_args = std::move(args);
     instance.instance_depth = depth;
@@ -2575,6 +2576,14 @@ class Checker {
             } else {
                 if (!arm->values.empty()) {
                     s.fail("E0102", "literal and range patterns need an integer or char scrutinee",
+                           arm->span);
+                }
+                // D486: a variant arm of an owned match takes the value apart (payload moved
+                // out or dropped field by field), which would skip the enum's destructor.
+                if (!borrowed && enumeration.has_destructor()) {
+                    s.fail("E0206",
+                           "cannot match '" + enumeration.name +
+                               "' by value: it has a custom destructor (match a borrow instead)",
                            arm->span);
                 }
                 if ((type.form == Type::Result) != arm->positional) {
@@ -7661,28 +7670,48 @@ class Phases {
                         f.result = resolve_type(program, *unit, f.result, f.span);
                     }
                     if (!f.destructor_target.empty()) {
-                        auto found =
-                            program.structures->find(unit->module.name + '.' + f.destructor_target);
-                        if (f.destructor_target.find('.') != std::string::npos ||
-                            found == program.structures->end()) {
-                            unit->source->fail(
-                                "E0111", "destructors must name a struct in their defining module",
-                                f.span);
+                        const auto key = unit->module.name + '.' + f.destructor_target;
+                        auto found = program.structures->find(key);
+                        // c5 slice 7 (D486): an enum (generic or not) takes a destructor too.
+                        Enumeration* enumeration = nullptr;
+                        if (found == program.structures->end()) {
+                            if (auto e = program.enumerations->find(key);
+                                e != program.enumerations->end()) {
+                                enumeration = e->second;
+                            }
                         }
-                        const auto& type = found->second->type;
+                        if (f.destructor_target.find('.') != std::string::npos ||
+                            (found == program.structures->end() && !enumeration)) {
+                            unit->source->fail("E0111",
+                                               "destructors must name a struct or enum in their "
+                                               "defining module",
+                                               f.span);
+                        }
+                        const auto& type = enumeration ? enumeration->type : found->second->type;
                         // c5 slice 5: a generic struct's destructor takes the parametric
                         // `&mut Holder<T>` (its own params, in order; `Self` spells it).
                         const auto receiver_matches = [&](const Type& t) {
                             if (t == type) {
                                 return true;
                             }
-                            const auto& generics = found->second->generics;
-                            const auto s = program.structures->find(t.name);
-                            if (generics.empty() || s == program.structures->end() ||
-                                s->second->instance_of != found->second) {
+                            const auto& generics =
+                                enumeration ? enumeration->generics : found->second->generics;
+                            const std::vector<Type>* instance_args = nullptr;
+                            if (enumeration) {
+                                const auto e = program.enumerations->find(t.name);
+                                if (e != program.enumerations->end() &&
+                                    e->second->instance_of == enumeration) {
+                                    instance_args = &e->second->instance_args;
+                                }
+                            } else if (const auto s = program.structures->find(t.name);
+                                       s != program.structures->end() &&
+                                       s->second->instance_of == found->second) {
+                                instance_args = &s->second->instance_args;
+                            }
+                            if (generics.empty() || !instance_args) {
                                 return false;
                             }
-                            const auto& args = s->second->instance_args;
+                            const auto& args = *instance_args;
                             for (size_t i = 0; i < args.size(); ++i) {
                                 if (args[i].form != Type::Parameter ||
                                     args[i].name != generics[i].name) {
@@ -7700,7 +7729,11 @@ class Phases {
                                                    f.destructor_target,
                                                f.span);
                         }
-                        found->second->destructor = &f;
+                        if (enumeration) {
+                            enumeration->destructor = &f;
+                        } else {
+                            found->second->destructor = &f;
+                        }
                         type.traits->destructor = true;
                         return;
                     }
@@ -8536,7 +8569,8 @@ class Phases {
                     if (enumeration.poisoned) {
                         continue;
                     }
-                    bool copyable = true, cleanup = false, results = false;
+                    bool copyable = !enumeration.type.traits->destructor;
+                    bool cleanup = enumeration.type.traits->destructor, results = false;
                     for (const auto& variant : enumeration.variants) {
                         for (const auto& field : variant.fields) {
                             copyable = copyable && field.type.copyable();
@@ -8568,6 +8602,7 @@ class Phases {
             }
             for (auto& instance : program.enumeration_instances) {
                 const auto before = *instance->type.traits;
+                instance->type.traits->destructor = instance->instance_of->destructor != nullptr;
                 settle_traits(*instance->type.traits, [&](const auto& visit) {
                     for (const auto& variant : instance->variants) {
                         for (const auto& f : variant.fields) {

@@ -1018,6 +1018,11 @@ struct Enumeration {
     // Made while a check phase visited units[0] (Program::checking_unit), for a use in it, or
     // outside any phase: forget_root_checking then drops every instance (full check).
     bool root_made = false;
+    // c5 slice 7 (D486): `drop fn Opt(self: &mut Self)`; instances keep it on the template.
+    Function* destructor = nullptr;
+    bool has_destructor() const {
+        return destructor || (instance_of && instance_of->destructor);
+    }
     std::vector<TargetPredicate> target_conditions = {};
     bool poisoned = false;    // failed to check; uses abort silently (D201)
     bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)

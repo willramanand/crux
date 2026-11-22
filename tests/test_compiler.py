@@ -5726,6 +5726,42 @@ fn main():i32{
         self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (2, 0))
         self.assertEqual(subprocess.run([str(executable)]).returncode, 1)
 
+    def test_enum_destructors(self):
+        # c5 slice 7 (D486): `drop fn Res(..)` on an enum and `drop fn Opt(self: &mut Self)` on a
+        # generic enum run before the payload drops (a local, a moved param, an instance field);
+        # an owned variant match would skip it (E0206); instances are not Copy; O0 + O2.
+        body = ("struct Marker {}\nenum Res { open { id: i32 }, closed }\n"
+                "drop fn Res(self: &mut Res) { new Marker {}; }\n"
+                "enum Opt<T> { some { v: T }, none }\ndrop fn Opt(self: &mut Self) { new Marker {}; }\n"
+                "struct Outer { o: Opt<u16>; }\n"
+                "fn take(o: Opt<i32>): i32 { return 1; }\n"
+                "fn main(): i32 { let r = Res.open { id: 1 }; let c = Res.closed; let a = Opt<u8>.some { v: 2 };"
+                " let b = Opt.some { v: 5 }; var k = take(move b); let w = Outer { o: Opt<u16>.none };\n"
+                " match (&a) { .some { v } => { k = k + ((*v) as i32); } .none => {} } return k + 39; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.resources(body, frees=[1, 2, 3, 4, 5], mode=mode,
+                               drops=["Opt<i32>", "Outer", "Opt<u16>", "Opt<u8>", "Res", "Res"])
+        prelude = ("module tests::gedbad; enum Opt<T> { some { v: T }, none } drop fn Opt(self: &mut Self) {}\n"
+                   "enum Res { open, closed } drop fn Res(self: &mut Res) {}\n")
+        cases = {
+            "owned match": ("fn main() { let o = Opt<u8>.some { v: 1 }; match (move o) { .some { v } => {} .none => {} } }",
+                            "E0206", "cannot match 'Opt' by value"),
+            "owned unit arm": ("fn main() { let r = Res.open; match (move r) { .open => {} _ => {} } }",
+                               "E0206", "cannot match 'Res' by value"),
+            "instance receiver": ("enum E<T> { a { v: T } } drop fn E(self: &mut E<u8>) {} fn main() {}",
+                                  "E0102", "a destructor requires"),
+            "copy": ("fn f<T: Copy>(x: T) {} fn main() { let r = Res.open; f(move r); }", "E0102", "Copy"),
+        }
+        for label, (text, code, message) in cases.items():
+            with self.subTest(rule=label):
+                data = self.reject(prelude + text, code)
+                self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
+        # A wildcard-only owned match drops the whole value (destructor included).
+        self.resources("struct Marker {} enum Res { open, closed } drop fn Res(self: &mut Res) { new Marker {}; }\n"
+                       "fn main(): i32 { let r = Res.open; match (move r) { _ => {} } return 42; }\n",
+                       frees=[1], drops=["Res"])
+
     def test_generic_type_destructors_in_generic_bodies(self):
         # c5 fix: a destructor-bearing instance first made while instantiating a generic fn
         # (no concrete literal anywhere else) still gets its destructor instance: direct, two
