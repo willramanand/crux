@@ -283,15 +283,41 @@ Json Server::code_actions(Document& document, const Json& params) {
             const auto indent = line_indent(text, last.span.start);
             std::string inserted;
             size_t missing = 0;
+            bool unhandled = false;
             for (const auto& variant : found->second->variants) {
                 if (covered.contains('.' + variant.name)) {
                     continue;
                 }
                 ++missing;
-                inserted += '\n' + indent + '.' + variant.name + " => ";
-                inserted += match->statement_match ? std::string("{}") : value + ',';
+                // c-debt-batch5: an owned scrutinee's result-bearing payload field cannot be
+                // omitted (E0301), so the arm binds it and discards it explicitly.
+                std::vector<std::string> results;
+                if (!scrutinee.reference()) {
+                    for (const auto& field : variant.fields) {
+                        if (field.type.contains_result()) {
+                            results.push_back(field.name);
+                        }
+                    }
+                }
+                inserted += '\n' + indent + '.' + variant.name;
+                for (size_t i = 0; i < results.size(); ++i) {
+                    inserted += (i ? ", " : " { ") + results[i];
+                }
+                inserted += results.empty() ? " => " : " } => ";
+                if (!match->statement_match) {
+                    unhandled = unhandled || !results.empty();
+                    inserted += value + ',';
+                    continue;
+                }
+                std::string body;
+                for (const auto& name : results) {
+                    body += " discard " + name + ";";
+                }
+                inserted += body.empty() ? std::string("{}") : "{" + body + " }";
             }
-            if (!missing) {
+            // A value arm has no statement to discard the payload in: offer nothing rather
+            // than an edit that is E0301.
+            if (!missing || unhandled) {
                 continue;
             }
             action(missing == 1 ? "Add the missing match arm" : "Add the missing match arms",

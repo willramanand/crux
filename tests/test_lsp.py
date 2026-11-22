@@ -4217,6 +4217,28 @@ class LspTests(unittest.TestCase):
                 self.assertEqual(self.actions(client,main,fixed),{})
                 self.assertEqual(client.stop(),0)
 
+    def test_code_action_match_arms_discard_result_payloads(self):
+        # c-debt-batch5 (R3c.6 row): a missing arm whose payload holds a Result binds and
+        # discards it (old: `.got => {}` -> E0301 after apply); a value match offers nothing.
+        enum=('module main;\n\nenum Fail {\n    bad,\n}\n\n'
+              'enum Step {\n    idle,\n    got { r: Result<i32, Fail>, n: i32 },\n}\n\n')
+        statement=('fn run(step: Step): i32 {\n    match step {\n        .idle => {}\n    }\n'
+                   '    return 0;\n}\n\nfn main(): i32 {\n    return run(.idle);\n}\n')
+        text=enum+statement
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual([d['code'] for d in client.diagnostics(main)['diagnostics']],['E0310'])
+        got=self.actions(client,main,text)
+        fixed=self.applied(text,got['Add the missing match arm'][0])
+        self.assertIn('        .got { r } => { discard r; }',fixed)
+        self.assertEqual(self.recheck(client,main,fixed,2),[])
+        value=text.replace('    match step {\n        .idle => {}\n    }\n    return 0;',
+                           '    return match step {\n        .idle => 0,\n    };')
+        self.assertEqual([d['code'] for d in self.recheck(client,main,value,3)],['E0310'])
+        self.assertEqual(self.actions(client,main,value),{})
+        self.assertEqual(client.stop(),0)
+
     def test_code_action_removes_the_unreachable_match_arm(self):
         enum='module main;\n\nenum Shape {\n    dot,\n    line,\n}\n\n'
         cases=(('fn area(shape: Shape): i32 {\n    return match shape {\n        .dot => 0,\n'
