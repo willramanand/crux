@@ -26,7 +26,7 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
   the rest of its Rebalance list. (3) Lane C after vendored step 7: G0 Rhift doc (user review gate) -> S1 `crux fmt`
   design doc -> Crux formatter skeleton on today's features (lexer, token stream, arrays / slices), grown as each
   feature lands (dogfood: every new feature used at once, friction -> `docs/friction-log.md`) -> design docs ahead
-  of builders: H2, H3, H9.0. Formatter = tooling, not compiler core (lane C rule holds).
+  of builders: H2, H3, H9.0. (User 2026-11-22: lane C may take any work, compiler core included.)
 - **G1 pull-forward (user 2026-11-21):** triangle needs only C interop (R6a), H2, H3, H9 COM / dylib / varargs +
   generics / closures / owned text. Off lane A's path, run in parallel (lane B after its list, lane C for docs):
   S1 `crux fmt`, H4 atomics, H7 SIMD (+ math lib), H5 / H6 / H8, H9.4-H9.5 (macOS). Hard rule: H4 + H7 land before
@@ -40,7 +40,7 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
   + L7 interface default bodies + L2 tuples + L5 labeled break / continue (moved from lane B, user 2026-11-22) -> R5.
   Moved off lane A (no generics / borrow-engine dependency):
   - Lane B after R2: (1) R4b steps without new borrow shapes: b1 nits (#10 private types, #12 flat chains, `::`);
-    (b2 `=>` bodies, b3 `wraps` -> lane C, user 2026-11-22 exception to no-core rule: parser-heavy, rebase on A); L3 `test` decls, L4 `@embed` (security review), L6 default + named args. (2) After
+    (b2 `=>` bodies, b3 `wraps` -> lane C, user 2026-11-22; rebase on A); L3 `test` decls, L4 `@embed` (security review), L6 default + named args. (2) After
     sp6j flip (dense engine deleted, so borrow changes land once): R4b b4 `drop` + field defaults, b5 `errdefer` +
     `linear`, b6-b7 `ref struct`, b8; L8 match guards /
     patterns. (3) R6a runtime +
@@ -67,7 +67,7 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
     - L: A = L1 range-for + L7 default bodies (need R4c / R4d core) + L2, L5 after R4d. B = L3, L4, L6, L8 (rule above). C = editor /
       manual / conformance per L step.
     - R5 and later: planner splits each phase doc into A core / B adjacent / C tooling columns at step 0.
-- Lane C (user 2026-11-19, 3rd builder; tooling / docs only, never compiler core): T1 steps 2-5 -> M -> **D** docs consolidation (after C batch 20) -> bench /
+- Lane C (user 2026-11-19, 3rd builder; any work incl. compiler core, user 2026-11-22): T1 steps 2-5 -> M -> **D** docs consolidation (after C batch 20) -> bench /
   docs nits -> rebalance items above. **G0 pulled forward (user 2026-11-21):** after vendored C step 7, lane C writes
   the G0 Rhift design doc (paper API only, no compiler features needed) before the `$"` LSP follow-up; its friction
   log / language-needs list feeds H2-H9 design docs (unsafe, layout, atomics, SIMD, COM) before they are built. Lane A skips T1 (stopgap S1 -> S2 -> R4 ..). Lane C timing runs pause A / B builds.
