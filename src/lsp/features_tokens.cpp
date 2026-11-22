@@ -208,7 +208,8 @@ std::optional<std::vector<uint32_t>> Server::semantic_data(Document& document, s
                               Declaration | (site.param->const_type ? Readonly : 0u)});
             for (const auto& use : generic_uses(analysis->layout.tokens, site)) {
                 if (use.end <= text.size()) {
-                    tokens.push_back({use.start, use.end, TypeParameter, 0u});
+                    tokens.push_back({use.start, use.end, TypeParameter,
+                                      site.param->const_type ? Readonly : 0u});
                 }
             }
         }

@@ -289,11 +289,13 @@ std::optional<CalleeTarget> function_at(const Program& program, const SymbolRefe
 // with its owner's name. A fn's parameters are checked (c3, D468): `scope_end` = its body's end,
 // and `generic_uses` finds the parameter's uses in its signature and body by token. A generic
 // struct / enum's parameters are checked too (c5, D471): `scope_end` = the declaration's closing
-// `}` (found by token); a generic alias's (c5 slice 2, D474) = its `;`.
+// `}` (found by token); a generic alias's (c5 slice 2, D474) = its `;`. Const params are checked
+// only on structs / enums (c5 slice 7, D484; `const_checked`), elsewhere still E0901.
 struct GenericSite {
     const GenericParam* param;
     std::string_view owner;
     size_t scope_end = 0;
+    bool const_checked = false;
 };
 std::vector<GenericSite> generic_sites(const Module& module, const std::vector<Token>& tokens);
 std::vector<Span> generic_uses(const std::vector<Token>& tokens, const GenericSite& site);

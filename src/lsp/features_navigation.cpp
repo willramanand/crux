@@ -512,9 +512,9 @@ size_t declaration_end(const std::vector<Token>& tokens, size_t from, bool brace
 std::vector<GenericSite> generic_sites(const Module& module, const std::vector<Token>& tokens) {
     std::vector<GenericSite> sites;
     const auto add = [&](const std::vector<GenericParam>& params, std::string_view owner,
-                         size_t scope_end) {
+                         size_t scope_end, bool const_checked = false) {
         for (const auto& param : params) {
-            sites.push_back({&param, owner, scope_end});
+            sites.push_back({&param, owner, scope_end, const_checked});
         }
     };
     // The real end, found once per declaration, so hovers past it prune the site (no rescan).
@@ -526,12 +526,12 @@ std::vector<GenericSite> generic_sites(const Module& module, const std::vector<T
     }
     for (const auto& structure : module.structures) {
         if (!structure.instance_of) {
-            add(structure.generics, structure.name, end_of(structure.generics, true));
+            add(structure.generics, structure.name, end_of(structure.generics, true), true);
         }
     }
     for (const auto& enumeration : module.enumerations) {
         if (!enumeration.instance_of) {
-            add(enumeration.generics, enumeration.name, end_of(enumeration.generics, true));
+            add(enumeration.generics, enumeration.name, end_of(enumeration.generics, true), true);
         }
     }
     // Generic aliases are checked (c5 slice 2, D474): the uses run to the alias's `;`.
@@ -547,7 +547,7 @@ std::vector<GenericSite> generic_sites(const Module& module, const std::vector<T
 std::vector<Span> generic_uses(const std::vector<Token>& tokens, const GenericSite& site) {
     std::vector<Span> uses;
     const auto& param = *site.param;
-    if (site.scope_end == 0 || param.const_type) {
+    if (site.scope_end == 0 || (param.const_type && !site.const_checked)) {
         return uses;
     }
     auto at = std::lower_bound(tokens.begin(), tokens.end(), param.span.end,
@@ -850,7 +850,7 @@ std::optional<std::pair<Span, std::string>> Server::generic_site(Analysis& analy
                 code += (i ? " + " : ": ") + param.bounds[i];
             }
         }
-        const bool checked = site.scope_end != 0 && !param.const_type;
+        const bool checked = site.scope_end != 0 && (!param.const_type || site.const_checked);
         return std::make_pair(at, "```crux\n" + code + "\n```\n\n" +
                                       (param.const_type ? "Const parameter" : "Type parameter") +
                                       " of `" + std::string(site.owner) +

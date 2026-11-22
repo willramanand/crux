@@ -4909,6 +4909,47 @@ class LspTests(unittest.TestCase):
         self.assertEqual(tree.get('Holder'),['item','n','drop'],tree)
         self.assertEqual(client.stop(),0)
 
+    def test_c5_slice7_const_params_literal_inference_enum_dtors(self):
+        # c-c5g-ed (D484-D486, D-C101): const params hover `const N: usize`, instances of a
+        # const-generic type hover their layout, an inferred literal hovers its instance, and
+        # `drop fn Opt(..)` on an enum hovers / nests like a struct dtor.
+        text=('module main;\n\nstruct Buf<T, const N: usize> { items: T[N]; len: u8; }\n'
+              'struct Pair<A, B> { a: A; b: B; }\n'
+              'enum Res { open { id: i32 }, closed }\n'
+              'drop fn Res(self: &mut Res) { }\n'
+              'enum Opt<T> { some { v: T }, none }\n'
+              'drop fn Opt(self: &mut Self) { }\n'
+              'fn main(): i32 { let b = Buf<u8, 4> { items: [1, 2, 3, 4], len: 4 };\n'
+              '    let p = Pair { a: 1 as u8, b: 2 };\n'
+              '    let r = Res.closed; let o = Opt<u8>.none;\n'
+              '    return (b.len as i32) + (p.a as i32);\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        value=lambda *args,**kw: (self.hover_at(client,main,text,*args,**kw) or {}).get('contents',{}).get('value','')
+        # Old: `N` hovered "Not checked yet (E0901)", its `T[N]` use nothing.
+        self.assertIn('const N: usize\n```\n\nConst parameter of `Buf`.',value('N: usize',inside=0))
+        self.assertNotIn('E0901',value('N: usize',inside=0))
+        self.assertIn('const N: usize',value('N]',inside=0))
+        self.assertIn('Type parameter of `Buf`.',value('T[N]',inside=0))
+        self.assertIn('struct Buf<u8, 4>',value('Buf<u8, 4>'))
+        self.assertIn('Instance `Buf<u8, 4>`: size 5, align 1',value('Buf<u8, 4>'))
+        # Old: the bare literal hovered `struct Pair`.
+        self.assertIn('struct Pair<u8, i32>\n```',value('Pair { a: 1 as'))
+        self.assertIn('let p: main::Pair<u8, i32>',value('p = Pair'))
+        self.assertIn('Destructor of `Res`.',value('Res(self'))
+        self.assertIn('Destructor of generic `Opt<T>`: runs per instance',value('Opt(self'))
+        self.assertIn('`Self` here is `Opt<T>`',value('Self) {'))
+        # Old: enum destructors had no symbol (struct ones nest as `drop`, D-C100).
+        symbols=client.result('textDocument/documentSymbol',{'textDocument':{'uri':uri(main)}})
+        tree={s['name']:[c['name'] for c in s.get('children',[])] for s in symbols[0]['children']}
+        self.assertEqual(tree.get('Res'),['open','closed','drop'],tree)
+        self.assertEqual(tree.get('Opt'),['some','none','drop'],tree)
+        tokens=client.result('textDocument/semanticTokens/full',{'textDocument':{'uri':uri(main)}})
+        self.assertTrue(tokens and tokens.get('data'))
+        self.assertEqual(client.stop(),0)
+
     def test_generic_type_methods_navigation(self):
         # c-generic-methods (c5 slice 3, D476): methods on generic types hover with the instance's
         # args at the call site, go to `fn Pair.m`, complete after `p.` and nest under `Pair`.

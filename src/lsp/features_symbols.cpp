@@ -48,6 +48,23 @@ Json Server::document_symbols(Document& document) const {
         structure_order.push_back(structure.name);
         structures.emplace(structure.name, std::move(item));
     }
+    // c-c5g-ed (D486, D-C101): enums are built before functions so `drop fn Opt(..)` nests
+    // under its enum as `drop`, like a struct destructor.
+    std::map<std::string, Json> enumerations;
+    std::vector<std::string> enumeration_order;
+    for (const auto& enumeration : module.enumerations) {
+        const auto names = keyword_path(text, enumeration.span, "enum");
+        auto item = symbol(enumeration.name, 10, "", lines, enumeration.span,
+                           names.empty() ? Span{} : names.front(), utf8);
+        auto children = Json::array();
+        for (const auto& variant : enumeration.variants) {
+            children.push(symbol(variant.name, 22, "", lines, variant.span,
+                                 identifier_span(text, variant.span, variant.name), utf8));
+        }
+        item.set("children", std::move(children));
+        enumeration_order.push_back(enumeration.name);
+        enumerations.emplace(enumeration.name, std::move(item));
+    }
     for (const auto& function : module.functions) {
         const auto names = keyword_path(text, function.span, "fn");
         if (!function.destructor_target.empty()) {
@@ -55,7 +72,10 @@ Json Server::document_symbols(Document& document) const {
             // generic struct's destructor runs per instance).
             auto owner = structures.find(function.destructor_target);
             if (owner == structures.end()) {
-                continue;
+                owner = enumerations.find(function.destructor_target);
+                if (owner == enumerations.end()) {
+                    continue;
+                }
             }
             auto rebuilt = Json::array();
             if (const auto* existing = owner->second.get("children")) {
@@ -95,17 +115,8 @@ Json Server::document_symbols(Document& document) const {
         symbols.push(symbol(function.name, 12, detail, lines, function.span,
                             names.empty() ? Span{} : names.back(), utf8));
     }
-    for (const auto& enumeration : module.enumerations) {
-        const auto names = keyword_path(text, enumeration.span, "enum");
-        auto item = symbol(enumeration.name, 10, "", lines, enumeration.span,
-                           names.empty() ? Span{} : names.front(), utf8);
-        auto children = Json::array();
-        for (const auto& variant : enumeration.variants) {
-            children.push(symbol(variant.name, 22, "", lines, variant.span,
-                                 identifier_span(text, variant.span, variant.name), utf8));
-        }
-        item.set("children", std::move(children));
-        symbols.push(std::move(item));
+    for (const auto& name : enumeration_order) {
+        symbols.push(std::move(enumerations.at(name)));
     }
     for (const auto& constant : module.constants) {
         const auto names = keyword_path(text, constant.span, "const");
