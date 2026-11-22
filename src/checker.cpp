@@ -5890,10 +5890,13 @@ class Checker {
                                              : false;
                 if (fits) {
                     if (chosen) {
-                        s.fail("E0102",
-                               "operator '" + op + "': the right operand fits several " + what +
-                                   " conformances of " + display_type(*left) + "; give it a type",
-                               e->args[1]->span);
+                        std::string message = "operator '" + op;
+                        message += "': the right operand fits several ";
+                        message += what;
+                        message += " conformances of ";
+                        message += display_type(*left);
+                        message += "; give it a type";
+                        s.fail("E0102", message, e->args[1]->span);
                     }
                     chosen = f;
                 }
