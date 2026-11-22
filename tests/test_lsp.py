@@ -5080,6 +5080,29 @@ class LspTests(unittest.TestCase):
         self.assertIn('E0832',value('bitcast<u32>(1.0 as f32);\n    return'))
         self.assertEqual(client.stop(),0)
 
+    def test_plain_bound_and_uninit_hovers(self):
+        # c-raw-mem-ed: `T: Plain` hovers the Plain rule (old: nothing, a builtin bound); the
+        # std::memory Uninit<T> methods hover their std docs (unsafe assume_init).
+        text=('module main;\nimport std::memory;\n\n'
+              'fn zero<T: Plain>(): T { return memory::zeroed<T>(); }\n'
+              'fn main(): i32 {\n    var u = memory::Uninit<u32>.new();\n'
+              '    u.write(7);\n    let p = u.as_mut_ptr();\n'
+              '    var v: u32 = 0;\n    unsafe {\n        v = u.assume_init();\n    }\n'
+              '    return (v as i32) + (zero<u8>() as i32);\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        value=lambda needle:(self.hover_at(client,main,text,needle) or {}).get('contents',{}).get('value','')
+        plain=value('Plain>')
+        self.assertIn('padding',plain)
+        self.assertIn('E0832',plain)
+        self.assertIn('nothing is stored',value('new()'))
+        self.assertIn('without dropping',value('write(7)'))
+        self.assertIn('writable pointer',value('as_mut_ptr()'))
+        self.assertIn('Unsafe',value('assume_init()'))
+        self.assertEqual(client.stop(),0)
+
     def test_requirement_definition_lists_every_impl(self):
         # c-raw-mem-ed (ed4 nit): requirements take no default body (`fn f(..);` only, E0003 on
         # `{`), so every impl overrides and go-to-def lists the requirement + each impl method.

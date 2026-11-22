@@ -10,7 +10,7 @@ struct BuiltinDoc {
 };
 constexpr std::string_view scalars = "03-types.md#scalar-types";
 constexpr std::string_view unsafe_chapter = "04-structs-methods.md#unsafe-blocks";
-constexpr std::array<BuiltinDoc, 20> builtin_docs = {{
+constexpr std::array<BuiltinDoc, 21> builtin_docs = {{
     {"i8", "i8", "Signed 8-bit integer: 1 byte, align 1; -128 to 127.", scalars},
     {"i16", "i16", "Signed 16-bit integer: 2 bytes, align 2; -32768 to 32767.", scalars},
     {"i32", "i32", "Signed 32-bit integer: 4 bytes, align 4; -2147483648 to 2147483647.", scalars},
@@ -53,6 +53,15 @@ constexpr std::array<BuiltinDoc, 20> builtin_docs = {{
      "Keyword after `&`: the place's address as a raw pointer (`const T*` / `T*`); making it is "
      "safe, using it needs `unsafe`.",
      unsafe_chapter},
+    // H2.3b (D672-D677): the inferred `Plain` bound; hovered only in a bound slot.
+    {"Plain", "T: Plain",
+     "Bound: every bit pattern of `T` is a valid value, so `bitcast`, `bytes_of`, `zeroed` and "
+     "`read_from` are safe. Inferred, never implemented (`impl Plain` is E0832): integers, "
+     "floats, sized arrays of Plain, and structs of Plain fields with no padding bytes and no "
+     "destructor. Not Plain: `bool`, `char`, enums, pointers, references, owners, optionals, "
+     "views, `Uninit<T>`. An instance that is not Plain is E0832; a `T: Plain` value is "
+     "copyable.",
+     "04-structs-methods.md#plain-types-and-byte-operations"},
 }};
 constexpr std::string_view plain_chapter = "04-structs-methods.md#plain-types-and-byte-operations";
 // H2.3b (spec section 15 Raw memory rules 3 / 4 / 7): `std::memory` byte operations.
@@ -184,7 +193,7 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
                     continue;
                 }
                 const auto* doc = part->kind == Token::Word ? builtin_doc(part->text) : nullptr;
-                if (!doc || doc->name == "raw") {
+                if (!doc || doc->name == "raw" || doc->name == "Plain") {
                     return std::nullopt;
                 }
                 return std::make_pair(part->span, "```crux\n" + std::string(doc->code) +
@@ -215,6 +224,13 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
     const auto* doc = builtin_doc(at->text);
     if (!doc) {
         return std::nullopt;
+    }
+    if (doc->name == "Plain") {
+        // A bound (`T: Plain`, `T: Copy + Plain`); a user item named `Plain` resolves first.
+        const auto* before = previous(at);
+        if (!before || (before->text != ":" && before->text != "+")) {
+            return std::nullopt;
+        }
     }
     if (doc->name == "raw") {
         // Contextual (D595): `&raw` followed by an operand (`&raw x`, `&raw mut x`, `&raw *p`);
