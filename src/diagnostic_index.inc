@@ -52,7 +52,7 @@ static const DiagnosticChapter diagnostic_chapters[] = {
     {"11-arrays-views.md", "Arrays and views", "Bounds checks", "bounds-checks"},
     {"02-toolchain.md", "The toolchain", "`cruxc`: one file in", "cruxc-one-file-in"},
     {"04-structs-methods.md", "Structs and methods", "`unsafe` blocks", "unsafe-blocks"},
-    {"04-structs-methods.md", "Structs and methods", "", ""},
+    {"04-structs-methods.md", "Structs and methods", "`unsafe` blocks", "unsafe-blocks"},
     {"12-targets.md", "Targets and `@target`", "`--target` and `capabilities`", "--target-and-capabilities"},
     {"04-structs-methods.md", "Structs and methods", "Generics (parsed, not checked yet)", "generics-parsed-not-checked-yet"},
     {"06-borrowing.md", "Borrowing and `from`", "Borrowed returns and `from`", "borrowed-returns-and-from"},
