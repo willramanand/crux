@@ -432,6 +432,10 @@
         {
           "type": "_expression",
           "named": true
+        },
+        {
+          "type": "field_path",
+          "named": true
         }
       ]
     }
@@ -1582,6 +1586,21 @@
           }
         ]
       }
+    }
+  },
+  {
+    "type": "field_path",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "field_identifier",
+          "named": true
+        }
+      ]
     }
   },
   {
