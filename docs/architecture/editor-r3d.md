@@ -421,3 +421,22 @@ Verification: test_lsp `test_hints_last_good_per_declaration` (break fn A's body
   (condition value), static_assert document symbols, go-to-def on offset_of path fields (checker
   index_member), go-to-def via `impl I` on generic types, more "At this call" receivers; annotated
   static_assert formatting (C++ + fmt-cx).
+
+### c-static-assert-ed3 (slice 2b: shared bound resolution, layout hovers, static_assert symbols)
+- Review SHOULD (imported-name bound): not reachable. Interfaces are not importable by symbol
+  (`import geo::Show;` = E0110) and the checker resolves bounds (resolve_bounds) and impl interfaces
+  through exact_module only. The checker now exports `exact_unit` (crux.hpp; exact_module delegates)
+  and LSP `interface_named` calls it instead of a copy. `GenericHit` carries the declaring unit;
+  `bound_declaring` / `projection_hover` take it (was units[0]).
+- Hover: `memory::size_of<T>()` / `align_of<T>()` / `offset_of<T>(.f)` -> "`usize` constant **N** for
+  target 'x'" (Server::layout_site: smallest checked expr under the word; size / align stay a
+  PointerMethod with `constant`, offset_of folds to an Integer); generic `T` -> "answered per
+  instance"; `static_assert` -> condition holds (a failing one shows its E0835 diagnostic first).
+  Checker keeps a module static_assert's checked condition (module items are never lowered) so
+  queries inside it hover; block assertions still clear it (lowered as `true`) -> no inner hover there.
+- Document symbols: module static_assert items, name `static_assert`, kind Constant, detail = message.
+- Test `test_layout_query_hover_and_static_assert_symbols`.
+- Left (slice 2c): go-to-def on offset_of path fields (args cleared by the checker: needs the root
+  type kept or a token walk + structures lookup), go-to-def via `impl I` on generic types, more "At
+  this call" receivers, annotated module static_assert fmt (C++ joins, fmt-cx differs), inner hover
+  in block static_asserts, H2.3b memory::bitcast / transmute / bytes_of / zeroed / read_from hovers.

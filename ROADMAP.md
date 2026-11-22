@@ -425,8 +425,10 @@ Design doc: `docs/architecture/r2-text.md` (steps 1-7, lane split, D534-D543).
       `c-static-assert-ed`, D-C97)
 - [x] Lane C static_assert editors slice 2a: review nits (bound resolution, impl identity, strict static_assertion),
       tree-sitter offset_of `field_path`, VS Code scopes, fmt-cx module static_assert + fixtures (done `c-static-assert-ed2`)
-- [ ] Lane C static_assert editors slice 2b: LSP hover size_of / align_of / offset_of / static_assert, symbols,
-      offset_of path go-to-def, go-to-def via `impl I` on generic types (editor-r3d.md `### c-static-assert-ed2` Left)
+- [x] Lane C static_assert editors slice 2b: shared checker exact_unit (review SHOULD), LSP hover size_of /
+      align_of / offset_of / static_assert, static_assert symbols (done `c-static-assert-ed3`)
+- [ ] Lane C static_assert editors slice 2c: offset_of path go-to-def, go-to-def via `impl I` on generic types,
+      annotated module static_assert fmt (C++ + fmt-cx), H2.3b memory op hovers (editor-r3d.md `### c-static-assert-ed3` Left)
 - [ ] F0 text syntax (`docs/architecture/string-format.md` F0): `$"..."` / raw `"""` / `$"""` lexing (`$$` deferred, D626) +
       AST, const `+` + const interpolation folding (D601, D607), runtime holes = error until R5 (D600),
       formatter + grammars + LSP inside holes. Check: string-format.md verification (lexer tables, fold IR)
