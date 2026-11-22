@@ -5650,7 +5650,7 @@ fn main():i32{
         for data in (first,second):
             self.assertEqual(data["schema_version"],"0.2")
             self.assertEqual(sorted(data["counters"]),["borrow_work","bytes_hashed","cgus_built","cgus_reused",
-                                                       "functions_lowered","ir_instructions","processes_spawned"])
+                                                       "functions_lowered","instances","ir_instructions","processes_spawned"])
         built,reused=first["counters"],second["counters"]
         self.assertEqual((built["cgus_built"],built["cgus_reused"],reused["cgus_built"],reused["cgus_reused"]),(1,0,0,1))
         # Link only: code generation runs in process, the panic runtime is embedded.

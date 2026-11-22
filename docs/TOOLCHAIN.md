@@ -103,6 +103,7 @@ Graph validation reports actual lock reuse. Compiler/execution phase `cache_hit:
 - `functions_lowered`: `define`s in the emitted LLVM module (drop helpers and the entry point included); 0 on a cache hit.
 - `ir_instructions`: instruction lines inside those definitions.
 - `cgus_built` / `cgus_reused`: codegen units lowered + compiled vs taken from the per-CGU cache. O0: one unit per module, split into `ceil(bytes / 65536)` hash buckets over 64 KiB of source (P1c D33/D36); O2: one whole-program unit.
+- `instances`: distinct generic fn instances monomorphized this build (R4c c4, D117; 0 without generics and on a no-op).
 - `processes_spawned`: child processes cruxc started (since P1b only the link: verify and object generation run in-process); not the program `run` executes.
 - `bytes_hashed`: bytes of compiler-determined content fingerprinted (module sources, interfaces; `module.ll` only under `--emit-llvm`). Native artifacts (object, executable, runtime) and key strings (paths, environment) are also hashed but vary per host or directory, so are not counted.
 
