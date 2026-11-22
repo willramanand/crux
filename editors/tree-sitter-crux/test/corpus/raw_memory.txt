@@ -94,7 +94,7 @@ fn f() {
                 (integer_literal)))))))))
 
 ================================================================================
-Never result and unsafe members (IS1 C4 flips: legacy impl block)
+Never result and unsafe members
 ================================================================================
 
 fn fail(): never {
@@ -105,10 +105,9 @@ interface Io {
     unsafe fn poke(p: u8*, v: u8);
 }
 
-impl Io for Dev {
-    unsafe fn poke(p: u8*, v: u8) {
-        unsafe { *p = v; }
-    }
+struct Dev impl Io { }
+unsafe fn Dev.poke(p: u8*, v: u8) {
+    unsafe { *p = v; }
 }
 
 --------------------------------------------------------------------------------
@@ -137,29 +136,32 @@ impl Io for Dev {
           (parameter
             (identifier)
             (type_identifier))))))
-  (impl_declaration
+  (struct_declaration
     (type_identifier)
+    (conformance_list
+      (conformance_item
+        (type_identifier)))
+    (field_declaration_list))
+  (function_declaration
+    (function_modifiers)
     (type_identifier)
-    (declaration_list
-      (function_declaration
-        (function_modifiers)
+    (identifier)
+    (parameter_list
+      (parameter
         (identifier)
-        (parameter_list
-          (parameter
-            (identifier)
-            (pointer_type
-              (type_identifier)))
-          (parameter
-            (identifier)
-            (type_identifier)))
+        (pointer_type
+          (type_identifier)))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (block
+      (unsafe_block
         (block
-          (unsafe_block
-            (block
-              (expression_statement
-                (assignment_expression
-                  (dereference_expression
-                    (identifier))
-                  (identifier))))))))))
+          (expression_statement
+            (assignment_expression
+              (dereference_expression
+                (identifier))
+              (identifier))))))))
 
 ================================================================================
 Generic methods with explicit type arguments

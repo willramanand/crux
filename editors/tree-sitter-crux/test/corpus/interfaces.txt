@@ -40,80 +40,83 @@ pub interface Shape {
         (type_identifier)))))
 
 ================================================================================
-Impl with associated type, pub method and Self in the body (IS1 C4 flips: legacy impl block)
+Statement with associated type, pub method and Self in the body
 ================================================================================
 
-impl Shape for Square {
-    type Unit = i32;
-    pub fn area(self: &Square): i32 {
-        return self.side * self.side;
-    }
-    fn scaled(self: &Self, k: i32): Self {
-        let unit: Self.Unit = k;
-        return Self { side: self.side * unit };
-    }
+Square impl Shape;
+type Square.Unit = i32;
+pub fn Square.area(self: &Square): i32 {
+    return self.side * self.side;
+}
+fn Square.scaled(self: &Self, k: i32): Self {
+    let unit: Self.Unit = k;
+    return Self { side: self.side * unit };
 }
 
 --------------------------------------------------------------------------------
 
 (source_file
-  (impl_declaration
+  (conformance_statement
+    (type_identifier)
+    (conformance_list
+      (conformance_item
+        (type_identifier))))
+  (associated_type_definition
     (type_identifier)
     (type_identifier)
-    (declaration_list
-      (associated_type_declaration
-        (type_identifier)
-        (type_identifier))
-      (function_declaration
-        (visibility_modifier)
+    (type_identifier))
+  (function_declaration
+    (visibility_modifier)
+    (type_identifier)
+    (identifier)
+    (parameter_list
+      (parameter
         (identifier)
-        (parameter_list
-          (parameter
+        (reference_type
+          (type_identifier))))
+    (type_identifier)
+    (block
+      (return_statement
+        (binary_expression
+          (member_expression
             (identifier)
-            (reference_type
-              (type_identifier))))
-        (type_identifier)
-        (block
-          (return_statement
-            (binary_expression
-              (member_expression
-                (identifier)
-                (field_identifier))
-              (member_expression
-                (identifier)
-                (field_identifier))))))
-      (function_declaration
+            (field_identifier))
+          (member_expression
+            (identifier)
+            (field_identifier))))))
+  (function_declaration
+    (type_identifier)
+    (identifier)
+    (parameter_list
+      (parameter
         (identifier)
-        (parameter_list
-          (parameter
-            (identifier)
-            (reference_type
-              (type_identifier)))
-          (parameter
-            (identifier)
-            (type_identifier)))
-        (type_identifier)
-        (block
-          (let_declaration
-            (identifier)
-            (associated_type_path
-              (type_identifier)
-              (type_identifier))
-            (identifier))
-          (return_statement
-            (struct_expression
-              (identifier)
-              (initializer_list
-                (field_initializer
-                  (field_identifier)
-                  (binary_expression
-                    (member_expression
-                      (identifier)
-                      (field_identifier))
-                    (identifier)))))))))))
+        (reference_type
+          (type_identifier)))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (let_declaration
+        (identifier)
+        (associated_type_path
+          (type_identifier)
+          (type_identifier))
+        (identifier))
+      (return_statement
+        (struct_expression
+          (identifier)
+          (initializer_list
+            (field_initializer
+              (field_identifier)
+              (binary_expression
+                (member_expression
+                  (identifier)
+                  (field_identifier))
+                (identifier)))))))))
 
 ================================================================================
-Generic interface head and generic impl (IS1 C4 flips: legacy impl block)
+Generic interface head and generic conformances
 ================================================================================
 
 interface Conv<T> {
@@ -121,14 +124,14 @@ interface Conv<T> {
     fn both(self: &Self, x: T): T?;
 }
 
-impl Conv<u32> for S {
-    fn conv(self: &S): u32 { return self.v; }
-    fn both(self: &S, x: u32): u32? { return x; }
+struct S impl Conv<u32> {
+    v: u32;
 }
+fn S.conv(self: &S): u32 { return self.v; }
+fn S.both(self: &S, x: u32): u32? { return x; }
 
-impl ops::Scale<V> for i32 {
-    pub fn scale(self: &i32, v: V): i32 { return *self * v.x; }
-}
+i32 impl ops::Scale<V>;
+pub fn i32.scale(self: &i32, v: V): i32 { return *self * v.x; }
 
 --------------------------------------------------------------------------------
 
@@ -159,70 +162,79 @@ impl ops::Scale<V> for i32 {
             (type_identifier)))
         (optional_type
           (type_identifier)))))
-  (impl_declaration
-    (generic_type
-      (type_identifier)
-      (type_arguments
+  (struct_declaration
+    (type_identifier)
+    (conformance_list
+      (conformance_item
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)))))
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (type_identifier))))
+  (function_declaration
+    (type_identifier)
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (reference_type
+          (type_identifier))))
+    (type_identifier)
+    (block
+      (return_statement
+        (member_expression
+          (identifier)
+          (field_identifier)))))
+  (function_declaration
+    (type_identifier)
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (reference_type
+          (type_identifier)))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (optional_type
+      (type_identifier))
+    (block
+      (return_statement
+        (identifier))))
+  (conformance_statement
+    (type_identifier)
+    (conformance_list
+      (conformance_item
+        (generic_type
+          (scoped_type_identifier
+            (identifier)
+            (type_identifier))
+          (type_arguments
+            (type_identifier))))))
+  (function_declaration
+    (visibility_modifier)
+    (type_identifier)
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (reference_type
+          (type_identifier)))
+      (parameter
+        (identifier)
         (type_identifier)))
     (type_identifier)
-    (declaration_list
-      (function_declaration
-        (identifier)
-        (parameter_list
-          (parameter
+    (block
+      (return_statement
+        (binary_expression
+          (dereference_expression
+            (identifier))
+          (member_expression
             (identifier)
-            (reference_type
-              (type_identifier))))
-        (type_identifier)
-        (block
-          (return_statement
-            (member_expression
-              (identifier)
-              (field_identifier)))))
-      (function_declaration
-        (identifier)
-        (parameter_list
-          (parameter
-            (identifier)
-            (reference_type
-              (type_identifier)))
-          (parameter
-            (identifier)
-            (type_identifier)))
-        (optional_type
-          (type_identifier))
-        (block
-          (return_statement
-            (identifier))))))
-  (impl_declaration
-    (generic_type
-      (scoped_type_identifier
-        (identifier)
-        (type_identifier))
-      (type_arguments
-        (type_identifier)))
-    (type_identifier)
-    (declaration_list
-      (function_declaration
-        (visibility_modifier)
-        (identifier)
-        (parameter_list
-          (parameter
-            (identifier)
-            (reference_type
-              (type_identifier)))
-          (parameter
-            (identifier)
-            (type_identifier)))
-        (type_identifier)
-        (block
-          (return_statement
-            (binary_expression
-              (dereference_expression
-                (identifier))
-              (member_expression
-                (identifier)
-                (field_identifier)))))))))
+            (field_identifier)))))))
 
 ================================================================================
 Requirement with a returned-borrow source
@@ -520,3 +532,31 @@ fn Pair.m<C>(self: &Pair, c: C) {}
         (identifier)
         (type_identifier)))
     (block)))
+
+================================================================================
+Legacy impl block is an ERROR (IS1 C4 pin: compiler E0701)
+================================================================================
+
+impl Shape for Square {
+    fn area(self: &Square): i32 { return 1; }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (ERROR
+    (identifier)
+    (identifier)
+    (type_identifier))
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (reference_type
+          (type_identifier))))
+    (type_identifier)
+    (block
+      (return_statement
+        (integer_literal))))
+  (ERROR))

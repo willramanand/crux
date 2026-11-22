@@ -36,10 +36,6 @@
         "named": true
       },
       {
-        "type": "impl_declaration",
-        "named": true
-      },
-      {
         "type": "interface_declaration",
         "named": true
       },
@@ -641,16 +637,6 @@
         "types": [
           {
             "type": "type_identifier",
-            "named": true
-          }
-        ]
-      },
-      "type": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "_type",
             "named": true
           }
         ]
@@ -2249,62 +2235,6 @@
           }
         ]
       }
-    }
-  },
-  {
-    "type": "impl_declaration",
-    "named": true,
-    "fields": {
-      "body": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "declaration_list",
-            "named": true
-          }
-        ]
-      },
-      "interface": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "_type",
-            "named": true
-          }
-        ]
-      },
-      "type": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "_type",
-            "named": true
-          }
-        ]
-      },
-      "type_parameters": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "type_parameters",
-            "named": true
-          }
-        ]
-      }
-    },
-    "children": {
-      "multiple": false,
-      "required": false,
-      "types": [
-        {
-          "type": "annotations",
-          "named": true
-        }
-      ]
     }
   },
   {

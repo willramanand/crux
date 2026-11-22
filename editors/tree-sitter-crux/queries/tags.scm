@@ -23,9 +23,6 @@
 (interface_declaration
   name: (type_identifier) @name) @definition.interface
 
-(impl_declaration
-  interface: (_) @name) @definition.class
-
 ; IS1: `T impl I, J;` (named by its target) and `type T.Name = X;`.
 (conformance_statement
   type: (_) @name) @definition.class

@@ -1,4 +1,4 @@
-// SYNTAX TEST "source.crux" "interface, impl, Self and associated types"
+// SYNTAX TEST "source.crux" "interface, conformances, Self and associated types"
 pub interface Shape {
 //  ^^^^^^^^^ storage.type.interface.crux
 //            ^^^^^ entity.name.type.crux
@@ -14,32 +14,11 @@ pub interface Shape {
 interface Conv<T> {
     fn conv(self: &Self): T;
 }
-// IS1 C4 flips: the legacy impl blocks down to `Unfinished` (impl_declaration scopes).
-impl Shape for Square {
-// <---- storage.type.impl.crux
-//   ^^^^^ entity.name.type.crux
-//         ^^^ keyword.other.for.crux
-//             ^^^^^^ entity.name.type.crux
-    type Unit = i32;
-//  ^^^^ storage.type.type.crux
-//       ^^^^ entity.name.type.crux
-//              ^^^ storage.type.primitive.crux
-    pub fn area(self: &Square): i32 {
-//  ^^^ storage.modifier.crux
-        return self.side * self.side;
-    }
-}
-impl Conv<u32> for S {
-// <---- storage.type.impl.crux
-//   ^^^^ entity.name.type.crux
-//        ^^^ storage.type.primitive.crux
-//             ^^^ keyword.other.for.crux
-}
 for (var i = 0; i < 3; i += 1) {
 // <--- keyword.control.loop.crux
 }
-// An unfinished impl head stops at the next declaration keyword.
-impl Shape for Unfinished
+// An unfinished conformance head stops at the next declaration keyword.
+struct Unfinished impl Shape
 let limit = 1;
 // <--- storage.type.binding.crux
 // IS1 (spec section 11): conformance lists, statements, `type T.Name`, qualified receivers.

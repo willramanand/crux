@@ -154,16 +154,14 @@ fn f(raw: bool) {
               (arguments))))))))
 
 ================================================================================
-Impl on a generic type with implicit params (IS1 C4 flips: legacy impl block)
+Conformance on a generic type with implicit params
 ================================================================================
 
-struct Deep<T: Score> {
+struct Deep<T: Score> impl Score {
     inner: T;
 }
-impl Score for Deep {
-    fn score(self: &Deep<T>): i32 {
-        return self.inner.score() * 2;
-    }
+fn Deep.score(self: &Deep<T>): i32 {
+    return self.inner.score() * 2;
 }
 
 --------------------------------------------------------------------------------
@@ -176,36 +174,36 @@ impl Score for Deep {
         (type_identifier)
         (type_bounds
           (type_identifier))))
+    (conformance_list
+      (conformance_item
+        (type_identifier)))
     (field_declaration_list
       (field_declaration
         (field_identifier)
         (type_identifier))))
-  (impl_declaration
+  (function_declaration
     (type_identifier)
-    (type_identifier)
-    (declaration_list
-      (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
         (identifier)
-        (parameter_list
-          (parameter
-            (identifier)
-            (reference_type
-              (generic_type
-                (type_identifier)
-                (type_arguments
-                  (type_identifier))))))
-        (type_identifier)
-        (block
-          (return_statement
-            (binary_expression
-              (call_expression
-                (member_expression
-                  (member_expression
-                    (identifier)
-                    (field_identifier))
-                  (field_identifier))
-                (arguments))
-              (integer_literal))))))))
+        (reference_type
+          (generic_type
+            (type_identifier)
+            (type_arguments
+              (type_identifier))))))
+    (type_identifier)
+    (block
+      (return_statement
+        (binary_expression
+          (call_expression
+            (member_expression
+              (member_expression
+                (identifier)
+                (field_identifier))
+              (field_identifier))
+            (arguments))
+          (integer_literal))))))
 
 ================================================================================
 Offset of a field path
@@ -294,8 +292,6 @@ static_assert(true, r"raw");
 static_assert(true, "m",);
 
 --------------------------------------------------------------------------------
-
-
 
 (source_file
   (ERROR

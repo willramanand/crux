@@ -203,13 +203,12 @@
           }
         },
         {
-          "comment": "`impl I for T {` / `impl I<u32> for T {`: head up to the body brace; `for` here is not the loop keyword. IS1: also the conformance list `struct S impl unsafe Share, Mul<f32> {` and statement `u32 impl Hash;`.",
+          "comment": "IS1: the conformance list `struct S impl unsafe Share, Mul<f32> {` and statement `u32 impl Hash;`, up to the body brace / `;`. IS1 C4: the legacy `impl I for T {` block is gone (compiler E0701), so `for` gets no impl-head scope.",
           "begin": "\\b(impl)\\b",
           "beginCaptures": { "1": { "name": "storage.type.impl.crux" } },
           "end": "(?=\\{)|(?=;)|(?=\\b(?:fn|struct|enum|interface|union|impl|type|const|let|import|pub|module)\\b)",
           "patterns": [
             { "include": "#comments" },
-            { "name": "keyword.other.for.crux", "match": "\\bfor\\b" },
             { "name": "storage.modifier.crux", "match": "\\bunsafe\\b" },
             { "include": "#generic-parameters" },
             { "include": "#types" },
