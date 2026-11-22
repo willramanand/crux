@@ -697,6 +697,9 @@ std::optional<Value> Backend::byte_operation(const Expr& e) {
         auto view = fn.insert(fn.poison(ir(e.type)), data, 0);
         return fn.insert(view, fn.size_of(ir(e.cast_type)), 1);
     }
+    if (op != "read_from" && op != "zeroed" && op != "bitcast" && op != "transmute") {
+        return std::nullopt; // not a byte op: no cast_type to lower
+    }
     const auto target = ir(e.cast_type);
     if (op == "read_from") {
         // Bounds-checked unaligned copy (P0006): offset > len || len - offset < size_of(T),

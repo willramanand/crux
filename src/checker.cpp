@@ -7117,6 +7117,15 @@ class Phases {
     void resolve_bounds(Unit& unit, Function& f) {
         resolve_bounds(unit, f.generics);
     }
+    // Plain implies copyable (D677), which a Linear bound forbids (either order).
+    static void plain_linear(Source& source, const GenericParam& p) {
+        if (p.plain_bound && p.linear_bound) {
+            source.fail("E0102",
+                        "type parameter '" + p.name +
+                            "' cannot be both Plain and Linear (Plain types are copyable)",
+                        p.span);
+        }
+    }
     void resolve_bounds(Unit& unit, std::vector<GenericParam>& generics) {
         auto& source = *unit.source;
         for (auto& p : generics) {
@@ -7131,6 +7140,7 @@ class Phases {
                         source.fail("E0101", "duplicate bound 'Plain'", p.span);
                     }
                     p.plain_bound = true;
+                    plain_linear(source, p);
                     // D677: every Plain type is copyable, so `T: Plain` values copy.
                     if (!p.type.traits) {
                         p.type.traits = std::make_shared<TypeTraits>();
@@ -7144,6 +7154,7 @@ class Phases {
                         source.fail("E0101", "duplicate bound '" + path + "'", p.span);
                     }
                     marker = true;
+                    plain_linear(source, p);
                     if (p.copy_bound && p.linear_bound) {
                         source.fail("E0102",
                                     "type parameter '" + p.name +

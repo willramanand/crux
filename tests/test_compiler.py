@@ -6592,6 +6592,15 @@ fn main():i32{
                     "return 42;}", 42, mode="release")
         self.reject(prelude + "fn f(): Slice<u8> { let x: u32 = 1; return memory::bytes_of(&x); }"
                     "fn main(){}", "E0204")
+        # Review nits (h2-3c): Plain + Linear contradict (D677); generic instances infer Plain
+        # per instance (D672): W<u16> is Plain, the padded Pd<u32> is not.
+        for bounds in ("Plain + Linear", "Linear + Plain"):
+            with self.subTest(bounds=bounds):
+                self.reject(prelude + "fn f<T: " + bounds + ">(v: T) {} fn main(){}", "E0102")
+        generic = prelude + "struct W<T>{a:T;b:T;} struct Pd<T>{a:u8;b:T;} "
+        self.native(generic + "fn main():i32{let x: u32 = 0x00020001; let w = memory::bitcast<W<u16>>(x);"
+                    "if(w.a != 1 || w.b != 2){return 1;} return 42;}", 42)
+        self.reject(generic + "fn main(){let z = memory::zeroed<Pd<u32>>();}", "E0832")
 
     def test_offset_of_paths(self):
         # D669: offset_of<T>(.field.path) walks by-value struct fields only; any other step,
