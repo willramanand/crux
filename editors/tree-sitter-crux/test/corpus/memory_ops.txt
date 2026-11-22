@@ -1,0 +1,148 @@
+================================================================================
+Plain bound, Uninit .new member, unsafe assume_init
+================================================================================
+
+fn zero<T: Copy + Plain>(): T { return memory::zeroed<T>(); }
+
+fn main(): i32 {
+    var u = memory::Uninit<u32>.new();
+    let p = Point.new();
+    u.write(7);
+    unsafe { v = u.assume_init(); }
+    return 0;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (type_bounds
+          (type_identifier)
+          (type_identifier))))
+    (parameter_list)
+    (type_identifier)
+    (block
+      (return_statement
+        (call_expression
+          (generic_expression
+            (scoped_identifier
+              (identifier)
+              (identifier))
+            (type_arguments
+              (type_identifier)))
+          (arguments)))))
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (type_identifier)
+    (block
+      (let_declaration
+        (identifier)
+        (call_expression
+          (member_expression
+            (generic_expression
+              (scoped_identifier
+                (identifier)
+                (identifier))
+              (type_arguments
+                (type_identifier)))
+            (field_identifier))
+          (arguments)))
+      (let_declaration
+        (identifier)
+        (call_expression
+          (member_expression
+            (identifier)
+            (field_identifier))
+          (arguments)))
+      (expression_statement
+        (call_expression
+          (member_expression
+            (identifier)
+            (field_identifier))
+          (arguments
+            (integer_literal))))
+      (unsafe_block
+        (block
+          (expression_statement
+            (assignment_expression
+              (identifier)
+              (call_expression
+                (member_expression
+                  (identifier)
+                  (field_identifier))
+                (arguments))))))
+      (return_statement
+        (integer_literal)))))
+
+================================================================================
+Byte operations: bitcast, full std::memory path, bytes_of
+================================================================================
+
+fn main() {
+    let w = memory::bitcast<u32>(1.0 as f32);
+    let x = std::memory::bitcast<u32>(1.0 as f32);
+    let b = memory::bytes_of(&w);
+    let r = memory::read_from<u16>(b, 1);
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (block
+      (let_declaration
+        (identifier)
+        (call_expression
+          (generic_expression
+            (scoped_identifier
+              (identifier)
+              (identifier))
+            (type_arguments
+              (type_identifier)))
+          (arguments
+            (cast_expression
+              (float_literal)
+              (type_identifier)))))
+      (let_declaration
+        (identifier)
+        (call_expression
+          (generic_expression
+            (scoped_identifier
+              (scoped_identifier
+                (identifier)
+                (identifier))
+              (identifier))
+            (type_arguments
+              (type_identifier)))
+          (arguments
+            (cast_expression
+              (float_literal)
+              (type_identifier)))))
+      (let_declaration
+        (identifier)
+        (call_expression
+          (scoped_identifier
+            (identifier)
+            (identifier))
+          (arguments
+            (reference_expression
+              (identifier)))))
+      (let_declaration
+        (identifier)
+        (call_expression
+          (generic_expression
+            (scoped_identifier
+              (identifier)
+              (identifier))
+            (type_arguments
+              (type_identifier)))
+          (arguments
+            (identifier)
+            (integer_literal)))))))
