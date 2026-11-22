@@ -229,6 +229,10 @@ D-C95 (c-generic-methods): hover on a method of a generic struct at a call site 
 D-C96 (c-generic-methods): tree-sitter `&raw &x` = `(&raw) & x` and `&raw { a: 1 }` = borrow of an
      initializer of a type `raw`, as the compiler's raw_address_follows reads them (a +2 dynamic precedence on
      binary `&`, a `raw { .. }` struct-expression variant above postfix). User review.
+D-C97 (c-static-assert-ed): tree-sitter `static_assert` = a keyword (`static_assertion` node, module item +
+     block statement, annotations allowed), per spec section 5 "module item or block statement"; a user
+     `fn static_assert` / local of that name no longer parses in editors (compiler still accepts it, debt row
+     H2.3a review SHOULD). User review.
 
 ## Notes (filled per step)
 ### R3d.1 slice 1 latency (D259, D270, D271)
@@ -383,3 +387,19 @@ Verification: test_lsp `test_hints_last_good_per_declaration` (break fn A's body
 - Tests: `test_projection_unknown_name_definition_and_qualified_instances`, `test_generic_type_methods_navigation`.
 - Left: `T.Name` hover across imported modules (bounds match current-module interfaces only; `ImportedSymbol`
   has no interface kind) -> debt row stays open.
+
+### c-static-assert-ed (slice 1: c-generic-methods nits, static_assert grammar, D-C97)
+- Nits: tree-sitter `match raw {` / `if let a = raw {` (raw = local) parsed ERROR: the `raw {` initializer
+  variant of struct_expression had static prec above the scrutinee name -> same static prec (PREC.unary) +
+  GLR conflicts, dynamic +1 keeps `&raw { a: 1 }` an initializer. (`if raw {` is no Crux: `if` takes parens.)
+  LSP `bound_declaring` walks all units (bounds stored `src.Source`) -> `T.Item` hover + go-to-def across
+  imports; "Per impl" list walks all units; `method_instance_note` strips `<U>` (defensive: detail omits it).
+- Tree-sitter (D-C97, Zed `rev` re-pinned next commit): `static_assertion` item + statement; `static_assert`
+  highlights as keyword (tree-sitter + Zed queries). `memory::size_of<T>()` + `impl I for Box` on generic
+  types (implicit params, c5 slice 4) parse already; corpus `static_assert.txt` pins all three.
+- Tests: corpus `static_assert.txt` (raw case ERROR on old), `test_generic_method_own_params_and_imported_bound`
+  (fails on old).
+- Left (slice 2): VS Code scopes (`static_assert` keyword, `memory::size_of<T>()`) + scope test; LSP hover on
+  size_of / align_of (folded value per target), static_assert (condition value), document symbols for
+  static_assert items, go-to-def from a bound call on a generic type via `impl I` -> impl method, "At this
+  call" for more receiver forms; fmt-cx + C++ formatter fixtures (static_assert item / statement, generic impls).
