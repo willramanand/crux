@@ -236,14 +236,10 @@ class Instantiator {
                          std::to_string(limit) + " levels",
                      request.span);
             }
-            if (argument.needs_cleanup()) {
-                fail(request.span_unit, "E0901",
-                     "generic instances over types with cleanup are not lowered yet (R4c c4 "
-                     "slice 2): '" +
-                         call.generic->name + "' with " + display_type(argument),
-                     request.span);
-            }
         }
+        // c4 slice 2 (D465): arguments with cleanup need no instance-side facts: lowering drops
+        // and moves by the substituted types (runtime live / moved flags), and the generic body's
+        // borrow check already treated each unbounded parameter as a move-only value.
         const size_t index = result.instances.size();
         by_name.emplace(link, index);
         callees.emplace_back();

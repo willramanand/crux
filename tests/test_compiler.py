@@ -5118,11 +5118,30 @@ fn main():i32{
         data = self.envelope(self.invoke("build", source, "-o", source.parent / "p.exe", "--format", "json"))
         self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0002"], data)
         self.assertLess(time.monotonic() - started, 10 * SCALE)
-        # Not lowered yet (slice 2): instances over types with cleanup.
-        data = self.envelope(self.invoke("build", self.fixture(
-            "module tests::owned;\nstruct B { v: i32; }\nfn id<T>(x: T): T { return move x; }\n"
-            "fn main() { let p = new B { v: 1 }; let q = id(move p); }\n"), "-o", source.parent / "o.exe", "--format", "json"))
-        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0901"], data)
+
+    def test_generic_instances_cleanup(self):
+        # c4 slice 2 (D465): instances over types with cleanup (owners, aggregates holding them)
+        # move and drop by the substituted types: every allocation freed once, in order, O0 + O2;
+        # under ASan (when this build captured its runtime) the same program runs clean.
+        body = ("struct Item{value:i32;} struct Pair{a:own Item;b:own Item;}"
+                "fn id<T>(x:T):T{return move x;} fn sink<T>(x:T){}"
+                "fn keep<T>(a:T,b:T,first:bool):T{if(first){return move a;}return move b;}"
+                "fn peek<T>(x:&T,y:&T):bool{return true;}"
+                "fn main():i32{let p=new Item{value:30};let q=id(move p);sink(new Item{value:7});"
+                "let r=keep(new Item{value:1},new Item{value:2},false);"
+                "let pair=id(Pair{a:new Item{value:4},b:new Item{value:6}});sink(move pair.a);"
+                "if(!peek(&q,&r)){return 1;}return q.value+r.value+pair.b.value+4;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.resources(body, frees=[2, 3, 5, 6, 4, 1], mode=mode)
+        source = self.fixture("module resources; " + body)
+        executable = source.parent / "asan.exe"
+        data = self.envelope(self.invoke("build", source, "-o", executable, "--sanitize=address", "--format", "json"))
+        if data["diagnostics"] and data["diagnostics"][0]["code"] == "E0816":
+            return  # no ASan runtime captured by this build
+        self.assertEqual(data["diagnostics"], [], data)
+        run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=30 * SCALE)
+        self.assertEqual(run.returncode, 42, run.stderr)
 
     def test_generic_instance_foreign_impl(self):
         # c4 slice 1 fix: a bound call on a type whose impl of the interface is written in the
