@@ -147,8 +147,8 @@ fn main(): i32 {
 }
 ```
 
-Not yet: `=> expression` bodies for short methods (spec §4; ROADMAP R4). Not yet: interfaces (spec §11;
-ROADMAP R4).
+Not yet: `=> expression` bodies for short methods (spec §4; ROADMAP R4). Interfaces have their own
+section below.
 
 ## Generics
 
@@ -224,6 +224,156 @@ fn main(): i32 {
 Not yet: `const` parameters on generic aliases and functions, and methods / conformances /
 destructors on a type with `const` parameters (`E0901`); inference of `const` arguments from
 field values.
+
+## Interfaces
+
+An `interface` lists requirements: method signatures and associated `type` names. A type
+promises an interface in its declaration head, `struct Sprite impl Drawable, Debug { .. }` (also
+`enum Shape impl Drawable { .. }` and `c enum Color: u32 impl Hash { .. }`, where `:` is only the
+representation), and meets each requirement with ordinary module-scope members: `fn T.m` for a
+method and `type T.Name = X;` for an associated type. There is no separate implementation block;
+the inherent method *is* the implementation, and one `fn T.m` meets every same-named requirement
+of T's conformances. `Self` is the conforming type inside every `fn T.m`, and `Self.Name` reads
+its associated type.
+
+A type from another module, or a primitive, conforms through a statement `T impl I;` in a module
+that defines one of the parts: the interface, or a type named in its arguments. `u32 impl Hash;`
+lives in `Hash`'s module, next to its `fn u32.hash`. In T's own module the list on the
+declaration is the only spelling (a statement there is `E0415`), a module owning none of the
+parts may not declare the conformance (`E0415`), and one (interface, arguments, type) conforms at
+most once across the program (`E0418`). A generic bound `T: Hash` is met only by a declared
+conformance, never by a matching method alone (`E0414`).
+
+```crux run expect-exit=12
+module structs::interfaces;
+
+interface Area {
+    type Unit;
+    fn area(self: &Self): Self.Unit;
+}
+
+interface Hash {
+    fn hash(self: &Self): u64;
+}
+
+struct Rect impl Area, Hash {
+    w: i32;
+    h: i32;
+}
+
+type Rect.Unit = i32;
+
+fn Rect.area(self: &Rect): i32 {
+    return self.w * self.h;
+}
+
+fn Rect.hash(self: &Rect): u64 {
+    return (self.w as u64) * 31 + (self.h as u64);
+}
+
+u32 impl Hash;
+
+fn u32.hash(self: &u32): u64 {
+    return ((*self) as u64) * 31;
+}
+
+fn spread<T: Hash>(item: &T): u64 {
+    return item.hash() % 10;
+}
+
+fn main(): i32 {
+    let r = Rect { w: 2, h: 3 };
+    let k: u32 = 1;
+    return r.area() + (spread(&r) as i32) + (spread(&k) as i32);
+}
+```
+
+When two conformances of one type declare the same member, say `Mul<i32>` and `Mul<Vec3>`
+both requiring `mul` and `Output`, the short `fn Vec3.mul` / `type Vec3.Output` would be
+ambiguous (`E0416`). Qualify the member with the conformance: `type Vec3.Mul<i32>.Output = Vec3;`
+and `fn Vec3.Mul<i32>.mul(..)`. A call to a qualified method names it the same way.
+
+```crux run expect-exit=20
+module structs::qualified;
+
+interface Mul<R> {
+    type Output;
+    fn mul(self: Self, rhs: R): Self.Output;
+}
+
+struct Vec3 impl Mul<i32>, Mul<Vec3> {
+    x: i32;
+    y: i32;
+    z: i32;
+}
+
+type Vec3.Mul<i32>.Output = Vec3;
+type Vec3.Mul<Vec3>.Output = i32;
+
+fn Vec3.Mul<i32>.mul(self: Vec3, rhs: i32): Vec3 {
+    return Vec3 { x: self.x * rhs, y: self.y * rhs, z: self.z * rhs };
+}
+
+fn Vec3.Mul<Vec3>.mul(self: Vec3, rhs: Vec3): i32 {
+    return self.x * rhs.x + self.y * rhs.y + self.z * rhs.z;
+}
+
+fn main(): i32 {
+    let v = Vec3 { x: 1, y: 2, z: 3 };
+    let scaled = Vec3.Mul<i32>.mul(v, 2);
+    let dot = Vec3.Mul<Vec3>.mul(v, v);
+    return scaled.z + dot;
+}
+```
+
+A generic struct's list covers every instance: `struct Holder<T: Score> impl Score` makes each
+`Holder<X>` conform, and its methods use `T` through the bound. Each instance is bound-checked
+when it is formed.
+
+```crux run expect-exit=10
+module structs::holder;
+
+interface Score {
+    fn score(self: &Self): i32;
+}
+
+struct Points impl Score {
+    n: i32;
+}
+
+fn Points.score(self: &Points): i32 {
+    return self.n;
+}
+
+struct Holder<T: Score> impl Score {
+    item: T;
+}
+
+fn Holder.score(self: &Self): i32 {
+    return self.item.score() + 1;
+}
+
+fn best<T: Score>(item: &T): i32 {
+    return item.score();
+}
+
+fn main(): i32 {
+    let h = Holder<Points> { item: Points { n: 5 } };
+    let twice = Holder<Holder<Points>> { item: Holder<Points> { item: Points { n: 2 } } };
+    return best(&h) + best(&twice);
+}
+```
+
+When the interface and the type are both `pub`, the methods that meet it must be `pub` too
+(`E0417`); `pub` on a `T impl I;` statement is a syntax error, since exposure follows the
+interface and the type. `unsafe` before an interface in a list (`struct Foo impl unsafe Share`)
+is reserved for the `Share` / `Transfer` markers, which land with atomics (`E0901` today); on any
+other interface it is `E0102`. The old `impl I for T { .. }` block is removed: it reports `E0701`
+and the parser skips it. The interface errors `E0412`-`E0418` and `E0701` have examples in
+[Diagnostics](13-diagnostics.md#interface-and-conformance-errors).
+
+Not yet: interface values (`&Interface`, dynamic dispatch; ROADMAP R4d), conditional
+conformances (`Holder<T: X> impl I;` for some instances only).
 
 ## Unsafe code
 

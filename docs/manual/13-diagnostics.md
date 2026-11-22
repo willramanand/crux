@@ -230,8 +230,9 @@ fn main(): i32 {
 ```
 
 **`E0416`, shared name.** One `fn T.m` meets every requirement named `m` of T's conformances, so same-named
-requirements must agree. Two interfaces that require `area` with different signatures cannot both be declared on
-one type (and an associated type named in two conformances needs the qualified `type T.I.Name`). Rename one
+requirements must agree. Two interfaces that require `area` with different signatures need one qualified method
+per conformance (`fn Square.Land.area`, called `Square.Land.area(&s)`), and an associated type named in two
+conformances needs the qualified `type T.I<A>.Name = X;` (chapter 4, Interfaces). Otherwise rename one
 requirement or drop one conformance.
 
 ```crux expect-error=E0416
