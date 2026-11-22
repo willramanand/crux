@@ -779,3 +779,18 @@ defined neighbour.
     / `Uninit<U>.write`), so a Linear value can be dropped through a generic. Waits on linear types
     (spec 9 / section 11, lane A).
   - Test `test_unsafe_boundary_review` pins the gating shapes (14 bodies).
+
+### H2.6b (branch `h2-6b-main-red`; main-red fixes before the H2 push)
+- G3: a generic instance names its IR struct `crux_user_Holder<Pair<u8, i32>>`; text IR printed it
+  unquoted -> sink check parse error (E9000). `lowering::llvm_name(sigil, name)` (builder.cpp; was
+  text_sink's function_name) now spells both `@fn` and `%type`; `IrTypes::named` quotes, the API
+  sink strips quotes (`unsigiled`), `Backend::define_named` accepts `%"crux_user_..."`. Test
+  `test_sink_check_quotes_generic_named_types` (fails on old); `test_generic_types` pins quoted.
+- G8: checker.cpp tidy (reserve, `+=` message, shadow renames, constexpr name array), ir.cpp
+  `disjoint` param shadow. No NOLINT.
+- Nits: `slice_length` + `count_checked` -> `Backend::byte_span_checked(count, element, category,
+  span)`; ROADMAP Sign-off (H2) rewrapped. No D-ids used (D689 still free).
+- Found on the rebased tip (other lanes): `check_cpp.py` stops at the first failing file, so the
+  H2.6 G8 list was partial. Fixed here: instances.cpp reserve (`c struct` E0003 -> E0901 was
+  fixed on main by lane A ec69fbe3 meanwhile). Left as debt rows (lane A / C): Program
+  exception-escape, parser + lsp + lex_probe tidy, E0411 vs E0003 privacy test.
