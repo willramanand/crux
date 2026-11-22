@@ -271,7 +271,9 @@ VendorLink vendor_link_inputs(const std::vector<std::string>& needed, const fs::
             std::error_code error;
             if (name.find_first_of("/\\:") != std::string::npos || name == ".." ||
                 !fs::is_regular_file(file, error)) {
-                return {{}, {}, "vendored archive '" + name + "' of '" + lib + "' is missing"};
+                std::string message = "vendored archive '";
+                message.append(name).append("' of '").append(lib).append("' is missing");
+                return {{}, {}, message};
             }
             result.archives.push_back(file);
         }
