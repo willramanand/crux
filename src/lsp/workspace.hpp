@@ -31,6 +31,13 @@ struct WorkspaceIndex {
         std::shared_ptr<const std::string> text; // as the build read it
     };
     std::vector<File> files;
+    // Files whose load failed (syntax error, misplaced import): no uses of theirs are indexed
+    // (D-C111). `text` is null when unreadable.
+    struct Degraded {
+        std::string path, key;
+        std::shared_ptr<const std::string> text;
+    };
+    std::vector<Degraded> degraded;
     // A use or declaration site of one declaration identity (D247).
     struct Site {
         uint32_t file = 0;

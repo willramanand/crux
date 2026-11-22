@@ -6,6 +6,7 @@
 #include "server.hpp"
 #include "text_scan.hpp"
 
+#include <algorithm>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -207,6 +208,20 @@ Json Server::rename(Document& document, const Json& params) {
     const auto& analysis = *renamed->analysis;
     const auto& found = renamed->found;
     const auto index = current_workspace();
+    // c-debt-batch5 nit BUG (D-C111): a file whose load failed (E0003 misplaced import, a
+    // syntax error) has no uses in the workspace index, so a rename edited only the other files
+    // and broke it silently. Refuse rather than apply a partial site set: the document itself
+    // or, for a declaration, any such file that spells the name. Other errors keep the file
+    // indexed and do not block a rename.
+    if (index) {
+        const bool everywhere = found.kind != SymbolReference::Local && !renamed->alias;
+        for (const auto& file : index->degraded) {
+            const bool mentions = !file.text || file.text->find(renamed->name) != std::string::npos;
+            if (file.key == document.key || (everywhere && mentions)) {
+                return refuse("'" + file.path + "' has errors that hide its uses; fix them first");
+            }
+        }
+    }
     auto sites = declaration_sites(analysis, found, true, index.get());
     const auto own_key = document.key;
     std::erase_if(sites, [&](const Site& site) {

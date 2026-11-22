@@ -333,9 +333,11 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
             // expression (`let v = unsafe {`); a `/* .. */` comment ending the line above counts.
             // c-debt-batch5: comments come from the lexer-order scan (text_scan.hpp), so a `/*`
             // inside a block comment, a line comment or a text (`see src/*.c */`) opens nothing.
-            const auto scan = scan_text(text);
+            // c-debt-batch5 nit: only the text before the block's line is scanned (bounded work
+            // per hover); a truncated scan has not seen the comments above -> no SAFETY claim.
+            const auto scan = scan_text(text.substr(0, line));
             bool safety = false;
-            while (!safety && line > 0) {
+            while (!scan.truncated && !safety && line > 0) {
                 // The last byte before the '\n' ending the line above, past trailing blanks.
                 auto last = line - 1;
                 while (last > 0 && (text[last - 1] == ' ' || text[last - 1] == '\t' ||
@@ -379,9 +381,10 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
                                       "operations inside (unsafe calls, `*p`, pointer methods, "
                                       "`transmute`, `assume_init`, raw views); otherwise an "
                                       "ordinary block. ") +
-                              (safety ? "Its `// SAFETY:` comment says why they hold."
-                                      : "No `// SAFETY:` comment above it: by convention one "
-                                        "says why the contracts hold."),
+                              (scan.truncated ? ""
+                               : safety       ? "Its `// SAFETY:` comment says why they hold."
+                                              : "No `// SAFETY:` comment above it: by "
+                                                "convention one says why the contracts hold."),
                           unsafe_chapter);
         }
     }

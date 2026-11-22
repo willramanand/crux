@@ -96,6 +96,7 @@ struct Root {
     std::unique_ptr<SourcePlan> plan; // null: standalone
     std::vector<std::string> modules; // '.'-joined, as Import::path holds them
     fs::path entry{};                 // the package's own entry file (empty: standalone)
+    std::vector<fs::path> files{};    // the file of each `modules` entry
 };
 // `file`'s logical name under `root` (`a/b.cx` -> `a.b`); empty when a part is no identifier.
 std::string logical_name(const fs::path& file, const fs::path& root) {
@@ -195,6 +196,7 @@ class Builder {
         if (owner) {
             if (auto name = logical_name(file, owner->path); !name.empty()) {
                 owner->modules.push_back(std::move(name));
+                owner->files.push_back(file);
             } else {
                 index->notes.push_back(file.string() + ": not a module path");
             }
@@ -235,10 +237,11 @@ class Builder {
         for (auto& existing : standalone) {
             if (existing.path == root) {
                 existing.modules.push_back(std::move(module));
+                existing.files.push_back(file);
                 return;
             }
         }
-        standalone.push_back(Root{root, nullptr, {std::move(module)}});
+        standalone.push_back(Root{root, nullptr, {std::move(module)}, {}, {file}});
     }
     uint32_t file_id(const Unit& unit) {
         const auto& path = unit.source->path;
@@ -251,6 +254,26 @@ class Builder {
             {path, file_key, std::make_shared<const std::string>(unit.source->text)});
         file_ids.emplace(file_key, id);
         return id;
+    }
+    // The files of `root` the load dropped (a syntax error, a misplaced import: their import in
+    // the synthetic entry failed): their uses are not indexed, so a rename must not apply a
+    // site set without them (D-C111). Checking errors keep the unit indexed and are not listed.
+    void degraded(const Root& root, const std::optional<Program>& program) {
+        for (size_t i = 0; i < root.modules.size() && i < root.files.size(); ++i) {
+            if (program && !program->units.empty() &&
+                program->units[0]->imports.contains("__crux_w" + std::to_string(i))) {
+                continue;
+            }
+            const auto& path = root.files[i];
+            WorkspaceIndex::Degraded file{path.string(), path_key(path), nullptr};
+            if (const auto* open = job.overlays->text(path)) {
+                file.text = std::make_shared<const std::string>(*open);
+            } else if (auto read = read_bounded(path, source_size_limit());
+                       read.status == BoundedRead::Ok) {
+                file.text = std::make_shared<const std::string>(std::move(read.text));
+            }
+            index->degraded.push_back(std::move(file));
+        }
     }
     void build(Root& root) {
         poll_cancellation();
@@ -299,6 +322,7 @@ class Builder {
         } catch (const std::exception& error) {
             index->notes.push_back(root.path.string() + ": " + error.what());
         }
+        degraded(root, program);
         if (!program || program->units.size() < 2) {
             return;
         }

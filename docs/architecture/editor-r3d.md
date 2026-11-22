@@ -268,6 +268,13 @@ D-C110 (c-debt-batch5): the E0310 fill-arms action binds each result-bearing pay
      a missing variant (owned scrutinee) and discards it: `.got { r } => { discard r; }`. A value
      match with such a variant missing gets no action (an arm expression has no statement to
      discard in; `{ discard r; v }` block arms not assumed). User review.
+D-C111 (c-fmt-newline, batch5 nit BUG): rename refuses ("'<file>' has errors that hide its
+     uses; fix them first") when the workspace index lost a file to a failed load (syntax error,
+     E0003 misplaced import: its import in the synthetic entry fails, `WorkspaceIndex::degraded`):
+     the document itself, or for a declaration any such file whose text spells the name. Other
+     errors (checking errors) keep the file indexed and do not block a rename. Old: an E0003
+     document or caller renamed only the other files -> the broken file kept the old name.
+     Alternative: rename from the last clean index. User review.
 
 ## Notes (filled per step)
 ### c-debt-batch5 (rename "hang" + batch4 nits + R3c.6 E0310 payloads)

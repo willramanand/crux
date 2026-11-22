@@ -3246,12 +3246,14 @@ class LspTests(unittest.TestCase):
                 version+=1
                 self.assertEqual(self.recheck(client,helper,text,version),[])
                 self.refused(self.rename(client,helper,text,'twice','answer'),"'answer' already names")
-        # The batch4 probe: a const above the import (E0003) answers the rename promptly; the
-        # misplaced import binds nothing, so the rename applies.
+        # The batch4 probe: a const above the import (E0003) answers the rename promptly.
+        # c-debt-batch5 nit BUG (D-C111): asserting the edit ranges showed only helper's
+        # declaration edited (main's call kept `twice`): the errored document drops its
+        # cross-file uses from the index, so the rename refuses instead of a partial edit.
         text=bare.replace('import shared::answer;','const k: i32 = 1;\nimport shared::answer;')
         version+=1
         self.assertEqual([d['code'] for d in self.recheck(client,helper,text,version)],['E0003'])
-        self.assertNotIn('error',self.rename(client,helper,text,'twice','answer'))
+        self.refused(self.rename(client,helper,text,'twice','answer'),'has errors that hide its uses')
         # c-debt-batch2 (C batch 18 row): a block comment between path segments still reads as
         # the symbol import. Old: `import shared /*x*/ ::answer;` counted as qualified -> applied.
         # c-debt-batch3: a line comment holding `*/` (old: read as a block-comment end -> applied).
@@ -3281,6 +3283,32 @@ class LspTests(unittest.TestCase):
         self.assertEqual(self.recheck(client,main,quoted,2),[])
         got=self.rename(client,helper,files[helper],'twice','answer')
         self.assertNotIn('error',got)
+        self.assertEqual(client.stop(),0)
+
+    def test_rename_refuses_only_for_files_the_index_lost(self):
+        # c-fmt-newline fix round 1 (D-C111): only a file whose load failed (E0003 misplaced
+        # import) drops its uses from the workspace index. An unrelated checking error keeps the
+        # rename working; a caller with the load error refuses it instead of editing a subset.
+        app,library,files=self.packages()
+        helper=app/'src/helper.cx'; main=app/'src/main.cx'
+        site=lambda path,needle: self.at(path,files[path],needle)[1:]
+        client=self.client(folders=[self.root])
+        client.open(helper,files[helper])
+        self.assertEqual(client.diagnostics(helper)['diagnostics'],[])
+        broken=files[helper]+'\nfn broken(): i32 {\n    return true;\n}\n'
+        self.assertTrue(self.recheck(client,helper,broken,2))
+        got=self.edits(self.rename(client,helper,broken,'twice','double'))
+        self.assertEqual(set(got),{uri_key(uri(helper)),uri_key(uri(main))})
+        self.assertEqual(got[uri_key(uri(main))][1:],({site(main,'twice')},{'double'}))
+        # The errored file is the caller, not the file the rename starts from.
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(helper),'version':3},
+                                                'contentChanges':[{'text':files[helper]}]})
+        self.assertEqual(errors(client.diagnostics(helper,3)),[])
+        caller=files[main].replace('import shared;','const k: i32 = 1;\nimport shared;')
+        client.open(main,caller)
+        self.assertIn('E0003',[d['code'] for d in errors(client.diagnostics(main))])
+        self.refused(self.rename(client,helper,files[helper],'twice','double'),
+                     'has errors that hide its uses')
         self.assertEqual(client.stop(),0)
 
     def test_rename_each_member_kind_edits_its_declaration(self):
