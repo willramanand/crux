@@ -1595,6 +1595,16 @@ fn statement_body(src: Slice<u8>, p: &mut Layout) {
         block_stmt(src, p);
         return;
     }
+    // L5: `outer: while (...)` / `outer: for (...)` (C++ `Stmt::label`).
+    let colon = is(src, following(src, p), ":".bytes());
+    if (lex::code(p.tok.kind) == 0 && reserved(src, p) == false && colon) {
+        take(src, p);
+        take(src, p);
+        if (at(src, p, "while".bytes()) == false && at(src, p, "for".bytes()) == false) {
+            fail(p);
+            return;
+        }
+    }
     if (at(src, p, "match".bytes())) {
         if (expression(src, p, 1, true, true) == shape_match) {
             add_end(p); // C++ `Stmt::Match`: the match's `}`
@@ -1661,6 +1671,9 @@ fn statement_body(src: Slice<u8>, p: &mut Layout) {
         return;
     }
     if (eat(src, p, "break".bytes()) || eat(src, p, "continue".bytes())) {
+        if (at(src, p, ";".bytes()) == false) {
+            identifier(src, p);
+        }
         need(src, p, ";".bytes());
         return;
     }
