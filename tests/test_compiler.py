@@ -4040,7 +4040,7 @@ fn main():i32{
 
     def test_raw_interpolated_nesting_linear(self):
         # R2 review: the raw `$"""` branch still copied (and masked) everything inside it at
-        # each level, O(size x depth): this input took 10.4 s Debug. Holes now mask to one
+        # each level, O(size x depth): this input took 10.6 s Debug. Holes now mask to one
         # marker byte, so each level touches only its own text: linear.
         source = self.fixture("module nest;\nfn main(): i32 {\n    let s = " +
                               '$"""{' * 200 + '"' + "a" * 4_000_000 + '"' + '}"""' * 200 +
@@ -4063,6 +4063,40 @@ fn main():i32{
                 data = self.reject("module spans;\nfn main() {\n" + body + "}\n", "E0007")
                 span = data["diagnostics"][0]["primary_span"]
                 self.assertEqual((span["start_line"], span["start_column"]), (line, column), data)
+        # Masked raw `$"""` holes are one byte each (r2-7-end): a span past a hole maps back
+        # over the whole hole, and past multi-byte UTF-8 (byte offsets, character columns).
+        ranges = {
+            "closing line hole": ('    let s = $"""\n        a\n      {"x"}""";\n', 5, 1, 12),
+            "after utf8 + hole": ('    let s = $"""\n        a\n      é{"x"}中""";\n',
+                                  5, 1, 14),
+            "line after utf8": ('    let s = $"""\n        é{"x"}中\n      b\n        """;\n',
+                                5, 1, 8),
+        }
+        for name, (body, line, start, end) in ranges.items():
+            with self.subTest(case=name):
+                data = self.reject("module spans;\nfn main() {\n" + body + "}\n", "E0007")
+                span = data["diagnostics"][0]["primary_span"]
+                self.assertEqual((span["start_line"], span["start_column"], span["end_line"],
+                                  span["end_column"]), (line, start, line, end), data)
+
+    def test_raw_interpolated_marker_byte(self):
+        # U+0001 marks a masked hole: one in the raw literal's own text is refused, one inside a
+        # hole (plain, raw, nested `$"""` hole, comment) belongs to that hole and is fine.
+        data = self.reject('module marker;\nfn main() {\n    let s = $"""a\x01{"x"}b""";\n}\n',
+                           "E0007")
+        self.assertIn("cannot hold U+0001", data["diagnostics"][0]["message"])
+        holes = {
+            "plain": '$"""a{"\x01"}b"""',
+            "raw": '$"""a{"""\x01"""}b"""',
+            "nested": '$"""a{$"""c{"\x01"}"""}b"""',
+            "comment": '$"""a{/*\x01*/"x"}b"""',
+        }
+        for name, literal in holes.items():
+            with self.subTest(case=name):
+                source = self.fixture("module marker;\nfn main() {\n    let s = " + literal +
+                                      ";\n}\n")
+                result = self.invoke("check", source, "--format", "json")
+                self.assertEqual(result.returncode, 0, self.envelope(result))
 
     def test_interpolated_text_rejects(self):
         cases = {
