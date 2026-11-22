@@ -13,7 +13,7 @@ description = "Crux language support: syntax highlighting, brackets, indentation
 # public git URL once one exists.
 [grammars.crux]
 repository = "file:///C:/repos/cairn"
-rev = "ad9b03c28fc235185ac72e41d9dee2321ddaff6a"
+rev = "d2d0f22adaf7339aa94bf652474d5b94b8542a89"
 path = "editors/tree-sitter-crux"
 
 [language_servers.crux]
