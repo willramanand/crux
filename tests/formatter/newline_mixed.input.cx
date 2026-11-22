@@ -1,0 +1,8 @@
+module test;
+fn f() {
+    let x = 1; // c
+
+
+    return;
+}
+const k: i32 = 2;

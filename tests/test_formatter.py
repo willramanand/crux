@@ -100,7 +100,11 @@ class FormatterTests(unittest.TestCase):
     def test_golden_fixtures(self):
         for path in sorted((ROOT/'tests/formatter').glob('*.input.cx')):
             with self.subTest(path=path.name):
-                expected=path.with_name(path.name.replace('.input.','.expected.')).read_bytes().replace(b'\r\n',b'\n')
+                expected=path.with_name(path.name.replace('.input.','.expected.')).read_bytes()
+                # newline_* fixtures are CRLF / mixed bytes (.gitattributes -text): compared
+                # exactly (audit #11); the rest may be checked out CRLF, so they compare as LF.
+                if not path.name.startswith('newline_'):
+                    expected=expected.replace(b'\r\n',b'\n')
                 self.assertEqual(self.stable(path.read_bytes()),expected)
 
     def test_comments_unicode_bom_and_literals(self):

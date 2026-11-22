@@ -404,6 +404,14 @@ RENDER_SNIPPETS = {
                     b" dddddddddddddddddddddd, eeeeeeeeeeee);\n    h(1, [2, 3], S { a: 1 });\n}\n"),
     "render-crlf": b"module m;\r\nfn f() {\r\n    // c\r\n    match x { -5..=-1 | 3 => 1, _ => 2, }\r\n}\r\n",
     "render-bom": b"\xef\xbb\xbfmodule m;\nconst a: i32 = 1;\n",
+    # c-fmt-newline (audit #11): mixed endings (CRLF first, then LF; LF first, then CRLF) take
+    # one terminator; raw `"""` / `$"""` content keeps its bytes (CRLF and LF) under every
+    # `newline` setting (D-C112). Each runs under every OPTION_SETS entry (newline lf / crlf).
+    "render-mixed-crlf-first": (b"module m;\r\nfn f() {\n    // c\r\n    let x = 1;\n}\r\n"
+                                b"/* b\r\n   c\n*/\nconst a: i32 = 2;\n"),
+    "render-mixed-lf-first": b"module m;\nfn f() {\r\n    let x = 1; // t\r\n}\n",
+    "render-raw-crlf": (b"module m;\r\nfn f() {\r\n    let a = \"\"\"\r\n      x\n      y\r\n      \"\"\";\r\n"
+                        b"    let b = $\"\"\"\r\n      {a}\r\n      \"\"\";\r\n}\r\n"),
     # Fixed tables (until R5): over `writer::max_items` items or `max_output` bytes Crux refuses
     # (`failed` 2), never truncates; `crux fmt` accepts both.
     "cap-items": b"module m;\n" + b"const a: i32 = 1;\n" * 3000,
