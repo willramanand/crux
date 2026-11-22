@@ -393,6 +393,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0419` | interface: a member definition repeats its generic owner's parameters (`fn Holder<T>.I<A>.m`) | [4](04-structs-methods.md) |
 | `E0501` | bad constant arithmetic (overflow, constant index) | [3](03-types.md), [11](11-arrays-views.md) |
 | `E0609` | type has no C layout here: `c struct` field of a non-C type (`bool`, `char`, `T*?`, view, ...), generic `c struct`, or `drop fn` on a `c struct` | 13 |
+| `E0612` | `c union` member read / write / borrow outside an `unsafe { }` block (no active member is tracked) | 13 |
 | `E0801` | unknown built-in annotation (`@layout::...`), or one on a declaration it does not attach to | 13 |
 | `E0802` | bad built-in annotation argument (`@layout::align(3)`: not a power of two) | 13 |
 | `E0803` | built-in directive repeated on one declaration | 13 |
