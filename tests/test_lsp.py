@@ -4872,6 +4872,48 @@ class LspTests(unittest.TestCase):
             'position':position(text,text.index('Itme {'),False)}))
         self.assertEqual(client.stop(),0)
 
+    def test_generic_type_methods_navigation(self):
+        # c-generic-methods (c5 slice 3, D476): methods on generic types hover with the instance's
+        # args at the call site, go to `fn Pair.m`, complete after `p.` and nest under `Pair`.
+        text=('module main;\n\nstruct Pair<A, B> { a: A; b: B; }\n'
+              'fn Pair.swap(self: Self, x: B): Pair<B, A> { return Pair<B, A> { a: move x, b: move self.a }; }\n'
+              'fn Pair.make(a: A, b: B): Pair<A, B> { return Pair<A, B> { a: move a, b: move b }; }\n'
+              'fn main(): i32 {\n    let p = Pair<u8, u64>.make(1, 2);\n'
+              '    let q = p.swap(3);\n    return q.b as i32;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        value=lambda *args,**kw: (self.hover_at(client,main,text,*args,**kw) or {}).get('contents',{}).get('value','')
+        def definition(needle,declared):
+            got=client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},
+                'position':position(text,text.index(needle)+1,False)})
+            self.assertIsNotNone(got,needle)
+            self.assertEqual(got['range']['start']['line'],position(text,text.index(declared),False)['line'],needle)
+        definition('swap(3','fn Pair.swap')
+        definition('make(1','fn Pair.make')
+        symbols=client.result('textDocument/documentSymbol',{'textDocument':{'uri':uri(main)}})
+        tree={s['name']:[c['name'] for c in s.get('children',[])] for s in symbols[0]['children']} \
+            if symbols and symbols[0]['name']=='main' and 'children' in symbols[0] else \
+            {s['name']:[c['name'] for c in s.get('children',[])] for s in symbols}
+        self.assertIn('swap',tree.get('Pair',[]),tree)
+        self.assertIn('make',tree.get('Pair',[]),tree)
+        swap=value('swap(3')
+        self.assertIn('fn Pair.swap(self: main::Pair<A, B>, x: B): main::Pair<B, A>',swap)
+        self.assertIn('At this call: `Pair<u8, u64>.swap(self: main::Pair<u8, u64>, x: u64): '
+                      'main::Pair<u64, u8>`',swap)
+        make=value('make(1')
+        self.assertIn('At this call: `Pair<u8, u64>.make(a: u8, b: u64): main::Pair<u8, u64>`',make)
+        self.assertNotIn('At this call',value('Pair.make(a',inside=6))   # the declaration itself
+        edited=text.replace('p.swap(3);','p.;')
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(main),'version':2},
+                                                'contentChanges':[{'text':edited}]})
+        got=client.result('textDocument/completion',{'textDocument':{'uri':uri(main)},
+            'position':position(edited,edited.index('p.;')+2,False)})
+        labels={i['label'] for i in got['items']}
+        self.assertTrue({'a','b','swap'}<=labels,labels)
+        self.assertEqual(client.stop(),0)
+
     def test_hover_long_text_literal_cut_before_escape(self):
         # The 77-byte cut of a long literal must not split `\u{1F600}` (would show `\u{1F6...`).
         literal='"'+'a'*72+'\\u{1F600}'+'b'*20+'"'

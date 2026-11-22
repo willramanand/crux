@@ -688,6 +688,134 @@ std::optional<std::pair<Span, std::string>> Server::generic_site(Analysis& analy
                                       (checked ? "`." : "`. Not checked yet (E0901)."));
     }
 }
+namespace {
+// The text between `<` at `open` and its matching `>` split at top-level commas (`u8, u64` ->
+// {"u8", "u64"}); empty when unbalanced.
+std::vector<std::string> split_type_args(std::string_view text, size_t open) {
+    std::vector<std::string> args;
+    std::string current;
+    int depth = 0;
+    for (size_t i = open; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c == '<' && depth++ == 0) {
+            continue;
+        }
+        if (c == '>' && --depth == 0) {
+            args.push_back(current);
+            return args;
+        }
+        if (c == ',' && depth == 1) {
+            args.push_back(current);
+            current.clear();
+            continue;
+        }
+        if (!(c == ' ' && current.empty())) {
+            current += c;
+        }
+    }
+    return {};
+}
+// `p.swap(..)` / `Pair<u8, u64>.make(..)` on a method of a generic struct (c5 slice 3, D476):
+// the signature with the receiver instance's args substituted for the template's params, as
+// `Pair<u8, u64>.swap(self: main::Pair<u8, u64>, x: u64): ...` (c-generic-methods). The args
+// come from the written `<..>` before `.m` or from the receiver local's / field's type.
+template <typename Resolve>
+std::optional<std::string> method_instance_note(const Analysis& analysis,
+                                                const SymbolReference& found, Resolve&& resolve) {
+    if ((found.kind != SymbolReference::Function && found.kind != SymbolReference::Method) ||
+        !analysis.program) {
+        return std::nullopt;
+    }
+    const auto line = found.detail.substr(found.detail.rfind('\n') + 1);
+    if (!line.starts_with("fn ")) {
+        return std::nullopt;
+    }
+    const auto name = line.substr(3, line.find('(') - 3);
+    const Function* method = nullptr;
+    for (const auto& unit : analysis.program->units) {
+        if (unit->source->path != found.target) {
+            continue;
+        }
+        for (const auto& function : unit->module.functions) {
+            if (function.owner_generics > 0 && function.name == name &&
+                function.span.start <= found.declaration.start &&
+                found.declaration.end <= function.span.end) {
+                method = &function;
+            }
+        }
+    }
+    if (!method || method->generics.size() < method->owner_generics) {
+        return std::nullopt;
+    }
+    const auto& tokens = analysis.layout.tokens;
+    auto at = std::partition_point(tokens.begin(), tokens.end(),
+                                   [&](const Token& t) { return t.span.end <= found.span.start; });
+    if (at == tokens.end() || at - tokens.begin() < 2 || at[-1].text != ".") {
+        return std::nullopt;
+    }
+    const auto& text = analysis.source->text;
+    std::vector<std::string> args;
+    if (at[-2].text == ">" || at[-2].text == ">>") {
+        int depth = 0; // walk back to the `<` matching the `>` before `.m`
+        for (auto t = at - 2;; --t) {
+            depth += t->text == ">" ? 1 : t->text == ">>" ? 2 : t->text == "<" ? -1 : 0;
+            if (depth == 0) {
+                args = split_type_args(text, t->span.start);
+                break;
+            }
+            if (t == tokens.begin() || t->text == ";" || t->text == "{") {
+                return std::nullopt;
+            }
+        }
+    } else if (at[-2].kind == Token::Word) {
+        const auto receiver = resolve(at[-2].span.start);
+        if (!receiver || (receiver->kind != SymbolReference::Local &&
+                          receiver->kind != SymbolReference::Field)) {
+            return std::nullopt;
+        }
+        const auto type_line = receiver->detail.substr(receiver->detail.rfind('\n') + 1);
+        const auto colon = type_line.find(": ");
+        const auto open = colon == std::string::npos ? colon : type_line.find('<', colon);
+        if (open != std::string::npos) {
+            args = split_type_args(type_line, open);
+        }
+    }
+    if (args.size() != method->owner_generics) {
+        return std::nullopt;
+    }
+    const auto is_word = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+    };
+    std::string signature;
+    const auto rest = line.substr(line.find('('));
+    for (size_t i = 0; i < rest.size();) {
+        if (!is_word(rest[i])) {
+            signature += rest[i++];
+            continue;
+        }
+        size_t end = i;
+        while (end < rest.size() && is_word(rest[end])) {
+            ++end;
+        }
+        const auto word = rest.substr(i, end - i);
+        const bool member = i > 0 && (rest[i - 1] == '.' || rest[i - 1] == ':');
+        std::string replaced = word;
+        for (size_t g = 0; g < method->owner_generics && !member; ++g) {
+            if (method->generics[g].name == word) {
+                replaced = args[g];
+            }
+        }
+        signature += replaced;
+        i = end;
+    }
+    const auto dot = name.rfind('.');
+    std::string owner = name.substr(0, dot) + "<";
+    for (size_t g = 0; g < args.size(); ++g) {
+        owner += (g ? ", " : "") + args[g];
+    }
+    return "At this call: `" + owner + ">" + name.substr(dot) + signature + "`";
+}
+} // namespace
 Json Server::hover(Document& document, const Json& params) {
     auto* analysis = current(document);
     if (!analysis) {
@@ -745,6 +873,9 @@ Json Server::hover(Document& document, const Json& params) {
                                  .set("value", Json::string(note)))
             .set("range", lines.range(at, utf8));
     }
+    // A method of a generic struct at a call site: the instance's signature (c-generic-methods).
+    const auto instance_call = method_instance_note(
+        *analysis, *found, [&](size_t at) { return resolve_at(*analysis, at); });
     auto detail = std::move(found->detail);
     // `///` lines above the declaration (D234), after the code block; not for a local.
     std::string documentation;
@@ -768,6 +899,9 @@ Json Server::hover(Document& document, const Json& params) {
         if (!instance->facts.empty()) {
             documentation = instance->facts + (documentation.empty() ? "" : "\n\n" + documentation);
         }
+    }
+    if (instance_call) {
+        documentation = *instance_call + (documentation.empty() ? "" : "\n\n" + documentation);
     }
     // The 64 KiB response cap covers the documentation too, so the code block gives way.
     if (explained) { // the error under the name: explain text after the symbol's own docs

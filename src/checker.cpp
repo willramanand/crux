@@ -5647,7 +5647,51 @@ class Checker {
                                        : index_qualifiers(e.text, e.span);
         if (!segments.empty()) {
             index_link(segments.back(), describe(*owner, f));
+        } else if (!instance && f.method_type) {
+            if (const auto at = on_type_member(e.span, f.name.substr(f.name.rfind('.') + 1));
+                at.end > at.start) {
+                index_link(at, describe(*owner, f));
+            }
         }
+    }
+    // `Pair<u8, u64>.make(..)` / `m::Pair<u8>.make(..)` (c5 slice 3): path_spans stops at `<`,
+    // so the method is the member right after the type args' closing `>` (c-generic-methods).
+    Span on_type_member(Span span, const std::string& name) const {
+        const auto& text = s.text;
+        const auto end = std::min(span.end, text.size());
+        int depth = 0;
+        for (size_t i = span.start; i < end; ++i) {
+            const char c = text[i];
+            if (c == '<') {
+                ++depth;
+            } else if (c == '>' && depth > 0) {
+                if (--depth != 0) {
+                    continue;
+                }
+                size_t at = i + 1;
+                while (at < end && (text[at] == ' ' || text[at] == '\t' || text[at] == '\n')) {
+                    ++at;
+                }
+                if (at >= end || text[at] != '.') {
+                    return {};
+                }
+                ++at;
+                while (at < end && (text[at] == ' ' || text[at] == '\t' || text[at] == '\n')) {
+                    ++at;
+                }
+                const auto finish = at + name.size();
+                const bool ident_after =
+                    finish < end &&
+                    (std::isalnum(static_cast<unsigned char>(text[finish])) || text[finish] == '_');
+                if (finish <= end && text.compare(at, name.size(), name) == 0 && !ident_after) {
+                    return {at, finish};
+                }
+                return {};
+            } else if (depth == 0 && (c == '(' || c == '{' || c == ';')) {
+                return {};
+            }
+        }
+        return {};
     }
     void index_initializer(const Expr& e) {
         if (!program.resolutions) {
