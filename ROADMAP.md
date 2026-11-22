@@ -692,7 +692,8 @@ Lane C (tooling):
 - [x] C2 formatters (formatter.cpp, fmt-cx) (done is1-c12-tools)
 - [x] C3 LSP (go-to-impl, hover, completion on new forms) (done is1-c3-lsp)
 - [x] C3b review fixes + lane C legacy `impl` fixtures migrated, flips marked (done is1-c3b-fixtures)
-- [ ] C4 drop impl_declaration + manual ch04 Interfaces + IMPLEMENTATION.md
+- [x] C4 drop impl_declaration (tree-sitter, Zed, VS Code, fmt-cx; `is1-c4-grammar`)
+- [ ] C4 slice 2: manual ch04 Interfaces + ch13 prose + IMPLEMENTATION.md + `crux capabilities`
 
 ## H2 Raw memory + unsafe (right after R4) — design: `docs/architecture/raw-memory.md`, spec: amendment §0 + §3
 
