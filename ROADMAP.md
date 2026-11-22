@@ -905,7 +905,7 @@ Friction log: every S (and G) step records design pain points in `docs/friction-
 proposed language/std change); reviewed per phase end -> spec amendments or std additions, never silent hacks.
 - [ ] S1 `crux fmt` in Crux: byte-identical output vs C++ formatter on whole corpus + fuzz differential; perf >= C++
   (`docs/architecture/crux-fmt-s1.md` Steps 1-9: [x] slice 1 doc + lexer skeleton `s1-fmt-doc` (ctest `fmt-cx-lexer`,
-  34 files == C++ tokens, D-C42-D-C44); [ ] slice 2 lexer completeness; [ ] 3-4 layout parser; [ ] 5-6 render +
+  34 files == C++ tokens, D-C42-D-C44); [x] slice 2 lexer complete `s1-fmt-2` (trivia + error codes + spans, 66 repo files + 44 snippets == C++, D-C45-D-C47); [ ] 3-4 layout parser; [ ] 5-6 render +
   options + safety net; [ ] 7 R5 tables; [ ] 8 R6a CLI + fuzz differential; [ ] 9 perf A/B + swap-in)
 - [ ] S2 Compiler frontend in Crux (lexer, parser, resolver, checker, borrow): diagnostics JSON identical vs C++
 - [ ] S3 Lowering in Crux via LLVM C API (P1 in-process design carried over): `ir_snapshot` byte-identical vs C++

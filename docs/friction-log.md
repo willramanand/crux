@@ -59,3 +59,13 @@ Entry format:
 - Proposal: land `ref struct` (spec already specifies it) before more S1 slices; every tool / parser
   wants a borrowed cursor.
 - Outcome:
+
+## 2026-11-21 S1 slice 2 (fmt-cx lexer) error results without `fails` plumbing
+- Hurt: every scan helper (hole -> interpolated -> plain / raw / char, recursive) can fail with a
+  code + span; `fails` would need `try` at each call and a catch in `piece`; no `Option` /
+  generic `Result<T, E>` yet (R4c), no `min` / `max` helpers.
+- Workaround: one `Scan { end, error, from, to }` struct, `error != 0` checks after each call
+  (D-C45); hand-written `escape_end` / `char_end` for `std::min`.
+- Proposal: generic `Result` + `?`-style propagation for value-returning scanners after R4c;
+  `std` integer `min` / `max`.
+- Outcome:

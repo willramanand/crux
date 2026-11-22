@@ -70,7 +70,7 @@ Port the algorithm, not the lines. Crux-idiomatic shape:
 
 1. [x] slice 1 `s1-fmt-doc`: this doc; `tools/fmt-cx/lex.cx` token stream (kinds + spans, trivia
    skipped, BOM); `tests/lex_probe.cpp` C++ dump; ctest `fmt-cx-lexer` (34 corpus files equal).
-2. slice 2: lexer completeness: trivia stream (kinds + spans, for comments / blank lines), `$"`
+2. [x] slice 2 `s1-fmt-2` (hex constants -> `b'x'` deferred, debt): lexer completeness: trivia stream (kinds + spans, for comments / blank lines), `$"`
    holes with nested literals (port `scan_interpolated` rules), char literal validation, error codes
    E0006 / E0007 / E0100 as `fails LexError`; hex byte constants -> `b'x'`; negative tests (each C++
    lex error -> same code). Corpus: + `tests/fixtures` / manual examples, + `runtime`.
@@ -129,6 +129,15 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   default = `crux fmt` runs the Crux formatter, C++ kept as test oracle until S6.
 - D-C44 (slice 1): formatter keeps a syntax-shape parser (roles + statement ends) instead of a
   bracket heuristic: byte-identical output needs the C++ parser's role decisions; it seeds S2.
+- D-C45 (slice 2): lex errors = `.invalid` piece carrying `error` (C++ code number, E0007 -> 7) +
+  the C++ diagnostic span, not `fails LexError`: keeps `piece` / `next` pure + streaming, and every
+  scan helper returns a plain `Scan` struct (no `try` at each recursive hole / literal call). A
+  `fails` wrapper can sit on top once the layout parser wants it.
+- D-C46 (slice 2): C++ E0002 (`$"` nesting over the stack-derived `depth_limits().nesting`) not
+  ported: host-dependent limit; Crux recursion has no cap yet (harness skips E0002 inputs, debt).
+- D-C47 (slice 2): differential corpus = every `.cx` in the repo (minus `.git`, `.claude`,
+  `third_party`, `build*`) + 44 inline snippets; files C++ rejects are negative cases (code + span
+  must match), so fixture rejects (`char-rejects.cx`, `editors/.../invalid.cx`) count too.
 
 ## Notes
 
@@ -138,3 +147,17 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
 - `$"` scanning skips holes by brace depth; nested text literals inside holes are not scanned
   (corpus has none) -> slice 2. Raw literal close-quote rules match `scan_raw_text`.
 - Corpus: 34 files, 7.7k tokens, all equal (kind + start + end, End token included).
+
+### slice 2 (`s1-fmt-2`)
+- Review nits first: unterminated `/*` fails at its opener; `$"` `\` + CR/LF = E0007.
+- `lex::piece(src, at)` = token or trivia piece at exactly `at` (whitespace / line / block
+  comment / BOM kinds 8-11 = 8 + C++ `Trivia::Kind`); `next` = `piece` skipping trivia.
+  `check_utf8(src)` = C++ `Source::validate` E0001 (run before lexing).
+- Errors (D-C45): E0001 / E0006 / E0007 / E0008 / E0009 / E0100 with C++ spans. Ported:
+  `scan_raw_text`, `scan_plain_text`, `decode_text` escape checks, `decode_raw` shape checks
+  (D561 lone CR), `scan_char_literal`, `scan_hole` + `scan_interpolated_body` (recursive: nested
+  `$"`, text, char, comments, brackets, format text in holes). Not ported: E0002 (D-C46); C++
+  E0901 branch unreachable (`"` always lexes as text).
+- Probe prints tokens + trivia merged in source order, or `error <code> <start> <end>`.
+- Corpus (D-C47): 66 repo files + 44 snippets (7 ok, 37 err); 21218 pieces equal; 42 error
+  cases equal code + span; `deep-interpolation.cx` skipped (E0002). Harness ~3.5 s, all cores.
