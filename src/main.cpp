@@ -1548,9 +1548,26 @@ static int run_compiler(int argc, char** argv) {
                 read_bounded(manifest_file, manifest_size_bound(manifest_read_entries(cgu_count)));
             const auto executable = file_product_digest(secret, output, UINT64_MAX);
             // H1.3a: debug / remap builds record one too (their level is a context field).
-            // D-C36: the manifest does not vouch for the vendored notices file, so a vendored
-            // build records none (it takes the CGU-hit path, which checks the notices).
-            if (use_store && vendor_needed.empty() && cgu_manifest.status == BoundedRead::Ok &&
+            // D-C38 (D-C36 follow-up): a vendored build records the vendored install files, the
+            // archives it linked and its notices file as inputs, so an unchanged vendored build
+            // takes the no-op too; any of them unreadable -> no manifest (CGU-hit path).
+            std::vector<InputFile> vendor_files;
+            bool vendor_recorded = true;
+            if (use_store && !vendor_needed.empty()) {
+                const auto vendor_dir = vendor_root();
+                const auto link = vendor_link_inputs(vendor_needed, vendor_dir);
+                vendor_recorded = link.error.empty();
+                for (const auto& file : vendor_noop_inputs(link, vendor_dir, output)) {
+                    const auto digest = file_product_digest(secret, file, source_size_limit());
+                    if (!digest || !vendor_recorded) {
+                        vendor_recorded = false;
+                        break;
+                    }
+                    timings.counters.bytes_hashed += digest->size;
+                    vendor_files.push_back({file.string(), digest->size, digest->digest});
+                }
+            }
+            if (use_store && vendor_recorded && cgu_manifest.status == BoundedRead::Ok &&
                 executable) {
                 InputManifest record;
                 record.context = input_context(secret, noop_context_fields(request));
@@ -1565,6 +1582,7 @@ static int run_compiler(int argc, char** argv) {
                     record.files.push_back(
                         {unit->source->path, text_now.size(), product_digest(secret, text_now)});
                 }
+                record.files.insert(record.files.end(), vendor_files.begin(), vendor_files.end());
                 // The loader asks the same question many times (every importer probes its
                 // imports): one record per distinct (kind, path, other, result), first-seen order.
                 std::set<std::tuple<char, std::string_view, std::string_view, std::string_view>>

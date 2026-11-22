@@ -9,6 +9,7 @@ metadata comes from the test-only CRUX_INTERNAL_VENDOR_LINKS, against a fake ins
 (CRUX_INTERNAL_VENDOR_ROOT) holding real archives built here with clang + llvm-ar. The program
 does not call them, so the run check is its exit code, not a vendored result (debt VC6).
 """
+import json
 import os
 import re
 import shutil
@@ -60,11 +61,19 @@ def build(cruxc, work, label, entry, env_extra):
     env.update(env_extra)
     env["CRUX_INTERNAL_LINK_LINE"] = str(line_file)
     line_file.unlink(missing_ok=True)  # a cache hit links nothing -> empty line
+    timing = work / f"{label}.timings.json"
+    timing.unlink(missing_ok=True)
     run = subprocess.run([str(cruxc), "build", str(entry), "-o", str(exe), "--cache-root",
-                          str(work / ("cache-" + label))], capture_output=True, text=True,
-                         timeout=300, cwd=work, env=env)
+                          str(work / ("cache-" + label)), "--timings", str(timing)],
+                         capture_output=True, text=True, timeout=300, cwd=work, env=env)
     line = line_file.read_text(encoding="utf-8").splitlines() if line_file.is_file() else []
     return run, exe, line
+
+
+def took_noop(work, label):
+    """The last build of `label` took the D42 input-manifest no-op (input_manifest phase only)."""
+    timing = work / f"{label}.timings.json"
+    return timing.is_file() and set(json.loads(timing.read_text())["milliseconds"]) == {"input_manifest"}
 
 
 def normalized(line, label):
@@ -111,6 +120,18 @@ def main():
         # Unchanged rebuild is a hit (no link); a deleted notices file is not (D-C36).
         run, exe, line = build(cruxc, work, "uses", src / "uses.cx", env)
         expect("unchanged rebuild hits", run.returncode == 0 and line == [], run.stdout + run.stderr)
+        # D-C38: the input manifest vouches for the vendored files, so unchanged = no-op.
+        expect("unchanged vendored rebuild takes the no-op", took_noop(work, "uses"),
+               run.stdout + run.stderr)
+        # A changed vendored install file is not a no-op (the slow path decides).
+        notice = root / "fix-dep" / "NOTICE.txt"
+        notice.write_text("fix-dep license text v2\n", encoding="utf-8")
+        run, exe, line = build(cruxc, work, "uses", src / "uses.cx", env)
+        expect("changed vendored file misses the no-op", run.returncode == 0
+               and not took_noop(work, "uses"), run.stdout + run.stderr)
+        run, exe, line = build(cruxc, work, "uses", src / "uses.cx", env)
+        expect("rebuilt vendored program takes the no-op", run.returncode == 0 and took_noop(work, "uses"),
+               run.stdout + run.stderr)
         notices.unlink()
         run, exe, line = build(cruxc, work, "uses", src / "uses.cx", env)
         expect("deleted notices relinks and rewrites them",

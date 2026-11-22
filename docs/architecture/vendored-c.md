@@ -268,6 +268,11 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   Alt: record the notices digest in the input manifest (format change; debt line). User review.
 - D-C37 (6b review nit): `CRUX_INTERNAL_VENDOR_LINKS` / `CRUX_INTERNAL_VENDOR_ROOT` join the link
   identity and the no-op context, appended only when set (existing records stay valid). User review.
+- D-C38 (6c carry, supersedes D-C36's "no input manifest"): a vendored build's input manifest also
+  records each used lib's DEPS / ARCHIVES / NOTICE.txt, every linked archive and the output's
+  notices file (path, size, keyed digest, as extra `files` entries: no format change), so an
+  unchanged vendored build takes the D42 no-op; any change / deletion -> slow path. Unreadable at
+  write time -> no manifest (as before). User review.
 
 ## Notes
 

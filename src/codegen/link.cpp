@@ -294,6 +294,22 @@ fs::path third_party_notices_path(const fs::path& output) {
     return output.parent_path() / (output.filename().string() + ".THIRD_PARTY_NOTICES.txt");
 }
 
+std::vector<fs::path> vendor_noop_inputs(const VendorLink& link, const fs::path& vendor_root,
+                                         const fs::path& output) {
+    std::vector<fs::path> files;
+    if (link.libs.empty()) {
+        return files;
+    }
+    for (const auto& lib : link.libs) {
+        for (const char* name : {"DEPS", "ARCHIVES", "NOTICE.txt"}) {
+            files.push_back(vendor_root / lib / name);
+        }
+    }
+    files.insert(files.end(), link.archives.begin(), link.archives.end());
+    files.push_back(third_party_notices_path(output));
+    return files;
+}
+
 bool write_third_party_notices(const fs::path& output, const std::vector<std::string>& libs,
                                const fs::path& vendor_root, std::string& error) {
     // First-line marker: only a file that starts with it is ours to remove.
