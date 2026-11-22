@@ -372,7 +372,7 @@ size_t type_depth(const Type& type) {
 // Structural result positions of a type with multiplicity (nominal types are spelled in source,
 // so they are not alias amplification), memoized per distinct type: O(distinct nodes).
 size_t result_positions(Program& program, const Type& type) {
-    if (type.form == Type::Named) {
+    if (type.form == Type::Named || type.form == Type::Parameter) {
         return 0;
     }
     if (!program.result_position_memo) {
@@ -572,6 +572,13 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         // `std::string::StringView` by qualified path or explicit import (spec section 5).
         return canonical_type(Type::string_view_name);
     }
+    if (program.type_parameters && type.name.find('.') == std::string::npos) {
+        for (const auto& parameter : *program.type_parameters) {
+            if (parameter.name == type.name && !parameter.const_type) {
+                return parameter.type;
+            }
+        }
+    }
     Module* target = &unit.module;
     std::string member = type.name;
     if (auto selected = module_member(program, unit, member)) {
@@ -696,6 +703,25 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
     return resolved;
 }
 
+// R4c c3 (D115): while a generic fn's signature or body resolves, its type parameter names
+// resolve to their opaque types (resolve_type_shape). Restores the outer scope on exit / Stop.
+class TypeParameters {
+    Program& program;
+    const std::vector<GenericParam>* outer;
+
+  public:
+    TypeParameters(Program& owner, const Function& f)
+        : program(owner), outer(owner.type_parameters) {
+        if (!f.generics.empty()) {
+            program.type_parameters = &f.generics;
+        }
+    }
+    TypeParameters(const TypeParameters&) = delete;
+    TypeParameters& operator=(const TypeParameters&) = delete;
+    ~TypeParameters() {
+        program.type_parameters = outer;
+    }
+};
 struct Binding {
     Type type;
     int id;
@@ -749,8 +775,8 @@ StorageLayout layout_step(const Type& type, const Part& part, const Nominal& nom
         append_field(out, part(*type.element));
         return finish_record(out);
     }
-    if (type.name == "void") {
-        return {};
+    if (type.name == "void" || type.form == Type::Parameter) {
+        return {}; // a type parameter's storage is its instance's (D115: never lowered)
     }
     if (auto bits = static_cast<uint64_t>(type.bits())) {
         auto bytes = (bits + 7) / 8;
@@ -797,6 +823,8 @@ TypeFacts& type_facts(const Program& program, const Type& type) {
     } else if (type.form == Type::Named) {
         facts.copyable = !type.traits || type.traits->copyable;
         facts.cleanup = type.traits && type.traits->cleanup;
+    } else if (type.form == Type::Parameter) {
+        facts.copyable = false; // opaque (D115): no Copy bound yet
     } else {
         facts.copyable = type.form != Type::MutableReference && type.form != Type::Owner &&
                          (type.form != Type::Optional || element_copyable);
@@ -1643,9 +1671,110 @@ class Checker {
         }
         return nullptr;
     }
+    // R4c c3 (D115): `value.m(..)` on a type parameter: only its bounds give methods. The
+    // requirement's signature with Self = the parameter, synthesized once per (param, name).
+    std::map<std::pair<const GenericParam*, std::string>, std::unique_ptr<Function>> bound_methods;
+    Type bound_signature_type(const Type& want, const Type& self, Unit& owner, Span span) {
+        if (want.form == Type::Named && want.name == "Self") {
+            return self;
+        }
+        if (want.form == Type::Named && want.name.starts_with("Self.")) {
+            s.fail("E0901", "associated types in generic code are not checked yet", span);
+        }
+        if (want.form == Type::Named || !(want.element && mentions_self(want))) {
+            return resolve_type(program, owner, want, span);
+        }
+        auto element = bound_signature_type(*want.element, self, owner, span);
+        if (want.form == Type::Result) {
+            return Type::result(std::move(element),
+                                bound_signature_type(*want.error, self, owner, span));
+        }
+        if (want.form == Type::Array) {
+            s.fail("E0901", "arrays of Self in interfaces are not implemented", span);
+        }
+        return Type::compose(want.form, std::move(element));
+    }
+    static bool mentions_self(const Type& t) {
+        if (t.form == Type::Named) {
+            return t.name == "Self" || t.name.starts_with("Self.");
+        }
+        return (t.element && mentions_self(*t.element)) || (t.error && mentions_self(*t.error));
+    }
+    Function* bound_method(const Type& type, const std::string& name, Span span) {
+        const GenericParam* param = nullptr;
+        if (current_function) {
+            for (const auto& p : current_function->generics) {
+                if (p.name == type.name) {
+                    param = &p;
+                }
+            }
+        }
+        if (!param) {
+            s.fail("E0102", "type parameter '" + type.name + "' has no methods here", span);
+        }
+        auto& slot = bound_methods[{param, name}];
+        if (slot) {
+            return slot.get();
+        }
+        const Function* requirement = nullptr;
+        Unit* owner = nullptr;
+        for (const auto& [unit_of, interface] : param->interfaces) {
+            for (const auto& r : interface->requirements) {
+                if (r.name != name) {
+                    continue;
+                }
+                if (requirement) {
+                    // D118 names E0405; indexed E0101 until the E04xx block lands (D568, D454).
+                    s.fail("E0101",
+                           "bounds of '" + param->name + "' give method '" + name +
+                               "' more than once; rename one (no qualified calls yet)",
+                           span);
+                }
+                requirement = &r;
+                owner = unit_of;
+            }
+        }
+        if (!requirement) {
+            s.fail("E0102",
+                   "type parameter '" + param->name + "' has no method '" + name +
+                       "': add a bound whose interface declares it",
+                   span);
+        }
+        auto f = std::make_unique<Function>();
+        f->name = param->name + '.' + name;
+        f->link_name = "crux_bound$" + module.name + '$' + param->name + '$' + name;
+        f->span = requirement->span;
+        f->receiver = !requirement->parameters.empty() && requirement->parameters[0].name == "self";
+        f->unsafe_function = requirement->unsafe_function;
+        f->public_symbol = true;
+        {
+            // Requirement types are the interface module's: no type parameter of ours there.
+            const auto* scope = program.type_parameters;
+            program.type_parameters = nullptr;
+            struct Restore {
+                Program& program;
+                const std::vector<GenericParam>* scope;
+                ~Restore() {
+                    program.type_parameters = scope;
+                }
+            } restore{program, scope};
+            for (const auto& p : requirement->parameters) {
+                auto copy = p;
+                copy.type = bound_signature_type(p.type, param->type, *owner, span);
+                f->parameters.push_back(std::move(copy));
+            }
+            f->result = bound_signature_type(requirement->result, param->type, *owner, span);
+        }
+        f->replaces_parameters.assign(f->parameters.size(), false);
+        slot = std::move(f);
+        return slot.get();
+    }
     Function* find_method(Type type, const std::string& name, Span span) {
         while (type.reference() || type.form == Type::Owner) {
             type = *type.element;
+        }
+        if (type.form == Type::Parameter) {
+            return bound_method(type, name, span);
         }
         auto structure = program.structures->find(type.name);
         if (structure == program.structures->end()) {
@@ -2837,6 +2966,13 @@ class Checker {
             }
             index_call(*e, *function, instance);
             auto& f = *function;
+            if (!f.generics.empty()) {
+                // D115: the body checked once at its definition; call-site inference is c3
+                // slice 2, instances c4.
+                s.fail("E0901",
+                       "calls to generic functions are not checked yet (the definition is)",
+                       e->span);
+            }
             if (f.unsafe_function && unsafe_depth == 0) {
                 s.fail("E0830",
                        "call to unsafe function '" + e->text +
@@ -3687,7 +3823,8 @@ class Checker {
                 if (f.poisoned) {
                     throw Poisoned{};
                 }
-                if (!f.parameters.empty() || (f.result.name != "void" && f.result.name != "i32")) {
+                if (!f.parameters.empty() || !f.generics.empty() ||
+                    (f.result.name != "void" && f.result.name != "i32")) {
                     s.fail("E0107", "main must take no parameters and return void or i32", f.span);
                 }
             });
@@ -3712,6 +3849,8 @@ class Checker {
         }
     }
     void body(Function& f) {
+        // D115: a generic body checks once, here, with its parameters opaque.
+        const TypeParameters generic_scope(program, f);
         scopes.emplace_back();
         result = f.result;
         current_function = &f;
@@ -3779,6 +3918,33 @@ class Phases {
         if (!generics.empty()) {
             source.fail("E0901", "generic declarations are parsed but not checked yet",
                         generics.front().span);
+        }
+    }
+    // R4c c3 slice 1 (D115): a free fn's type parameters become opaque Type::Parameter leaves.
+    // Methods, const parameters and the other generic declarations stay E0901 (c3 slice 2 / c5
+    // / c6). Bounds resolve in the signature pass (interfaces of every unit are parsed by then).
+    static void declare_generics(Source& source, Function& f) {
+        if (f.generics.empty()) {
+            return;
+        }
+        if (f.name.find('.') != std::string::npos) {
+            source.fail("E0901", "generic methods are not checked yet", f.generics.front().span);
+        }
+        std::set<std::string> names;
+        for (auto& p : f.generics) {
+            if (p.const_type) {
+                source.fail("E0901", "const generic parameters are not checked yet", p.span);
+            }
+            if (!names.insert(p.name).second) {
+                source.fail("E0101", "duplicate type parameter '" + p.name + "'", p.span);
+            }
+            Type probe{p.name};
+            if (probe.bits() || p.name == "void" || p.name == "Self") {
+                source.fail("E0102", "type parameter '" + p.name + "' shadows a builtin type",
+                            p.span);
+            }
+            p.type = Type{p.name};
+            p.type.form = Type::Parameter;
         }
     }
     template <typename Declaration, typename Body>
@@ -4059,7 +4225,7 @@ class Phases {
                 }
                 enter(source, f, [&] {
                     declare(f.name, f.span, f.placeholder);
-                    refuse_generics(source, f.generics);
+                    declare_generics(source, f);
                 });
             }
             for (auto& f : unit->module.functions) {
@@ -4165,6 +4331,8 @@ class Phases {
             }
             for (auto& f : unit->module.functions) {
                 each(*unit->source, f, [&] {
+                    const TypeParameters scope(program, f);
+                    resolve_bounds(*unit, f);
                     for (auto& parameter : f.parameters) {
                         parameter.type =
                             resolve_type(program, *unit, parameter.type, parameter.span);
@@ -4276,6 +4444,62 @@ class Phases {
                 });
             }
             check_implementations(*unit);
+        }
+    }
+    // R4c c3 (D115): each bound names an interface (local or `alias::I`, visible) -> the
+    // parameter's method source. Bounds are not types: no Self / alias / generic interfaces.
+    void resolve_bounds(Unit& unit, Function& f) {
+        auto& source = *unit.source;
+        for (auto& p : f.generics) {
+            p.interfaces.clear();
+            for (const auto& path : p.bounds) {
+                Module* home = &unit.module;
+                std::string name = path;
+                if (auto dot = path.rfind('.'); dot != std::string::npos) {
+                    home = exact_module(program, unit, path.substr(0, dot));
+                    name = path.substr(dot + 1);
+                }
+                if (!home) {
+                    source.fail("E0102", "unknown interface '" + display_name(path) + "'", p.span);
+                }
+                const Interface* interface = nullptr;
+                for (const auto& candidate : home->interfaces) {
+                    if (candidate.name == name) {
+                        interface = &candidate;
+                    }
+                }
+                if (!interface) {
+                    source.fail("E0102",
+                                "unknown interface '" + display_name(path) +
+                                    "' in the bounds of '" + p.name + "'",
+                                p.span);
+                }
+                if (interface->poisoned) {
+                    throw Poisoned{};
+                }
+                if (home != &unit.module && !interface->public_symbol) {
+                    source.fail("E0111",
+                                "interface '" + display_name(path) + "' is private to module " +
+                                    home->name,
+                                p.span);
+                }
+                if (!interface->generics.empty()) {
+                    source.fail("E0901", "generic interfaces are not implemented", p.span);
+                }
+                Unit* owner = nullptr;
+                for (auto& u : program.units) {
+                    if (&u->module == home) {
+                        owner = u.get();
+                    }
+                }
+                for (const auto& [_, earlier] : p.interfaces) {
+                    if (earlier == interface) {
+                        source.fail("E0101", "duplicate bound '" + display_name(path) + "'",
+                                    p.span);
+                    }
+                }
+                p.interfaces.emplace_back(owner, interface);
+            }
         }
     }
     // R4c c2 (spec 11 Interface conformance), after the unit's signatures resolved. Slice 1:

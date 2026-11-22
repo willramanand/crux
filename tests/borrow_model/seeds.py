@@ -171,7 +171,8 @@ def pm_text(sid, body):
 # at b6, ..) updates its entry and says why in the commit.
 RECORDED = {
     "K1": "accept", "K2": "accept", "K3": "accept", "K4": "E0902", "K5": "E0902", "K6": "E0202",
-    "K7": "E0901", "K8": "E0902",
+    # K7: R4c c3 (D115) checks the generic body; `return a` of an opaque T needs `move`.
+    "K7": "E0205", "K8": "E0902",
     # R4a.6 (D110): partial moves; every reject is the model's 'moved' or a dead loan.
     "P1": "accept", "P2": "E0206", "P3": "E0201", "P4": "E0203", "P5": "accept", "P6": "accept",
     "P7": "E0203", "P8": "accept", "P9": "E0202", "P10": "E0202", "P11": "accept", "P12": "E0206",

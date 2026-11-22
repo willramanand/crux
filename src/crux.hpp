@@ -463,7 +463,10 @@ struct Type {
         MutableReference,
         Owner,
         Result,
-        Array
+        Array,
+        // R4c c3 (D114, D115): a generic fn's type parameter inside its own signature / body: a
+        // leaf named after the parameter, opaque (not copyable, no cleanup) until bounds say more.
+        Parameter
     } form = Named;
     // Array length; `unsized` marks the internal `T[]` referent of a `Slice<T>` view.
     static constexpr uint64_t unsized = UINT64_MAX;
@@ -538,6 +541,9 @@ struct Type {
         if (form == Named) {
             return !traits || traits->copyable;
         }
+        if (form == Parameter) {
+            return false; // opaque: a `Copy` bound arrives with std_ops (D115, c3 slice 2)
+        }
         return form != MutableReference && form != Owner &&
                (form != Optional || element->copyable());
     }
@@ -577,7 +583,7 @@ struct Type {
     }
     bool operator==(const Type& other) const {
         return form == other.form &&
-               (form == Named
+               (form == Named || form == Parameter
                     ? name == other.name
                     // Shared children (interned resolved types) compare by identity, so a
                     // doubling alias chain is not walked as a tree.
@@ -596,12 +602,18 @@ struct TypeArgument {
 };
 using TypeArguments = std::vector<TypeArgument>;
 // `<T: A + B, const N: usize>` on a fn / struct / enum / alias (R4c c1, D114): parsed and kept
-// for the formatter / tools; the checker refuses a generic declaration (E0901) until c3.
+// for the formatter / tools. R4c c3: free generic fns check once (D115); other generic
+// declarations stay E0901 until c5 / c6.
+struct Interface;
+struct Unit;
 struct GenericParam {
     std::string name;
     Span span;
     std::vector<std::string> bounds; // interface paths, `+`-joined in source
     std::optional<Type> const_type;  // set for `const N: T`
+    // Checker (c3): the opaque Type::Parameter type, and each bound's interface + its unit.
+    Type type = {};
+    std::vector<std::pair<Unit*, const Interface*>> interfaces = {};
 };
 // Bytes of distinct composite type names this thread has spelled (the interning cache's text).
 size_t interned_type_name_bytes();
@@ -1114,6 +1126,9 @@ struct Program {
     int checking_phase = phase_other;
     bool root_rechecking = false;
     bool reclaim_failed = false;
+    // R4c c3 (D115): the generic fn whose signature / body is being resolved; its parameter
+    // names resolve to their opaque Type::Parameter types before module lookup.
+    const std::vector<GenericParam>* type_parameters = nullptr;
     // Bounds for untrusted source (see resolve_type): resolve_type frames in progress, and the
     // deepest alias chain referenced by the alias being resolved.
     size_t type_nesting = 0;

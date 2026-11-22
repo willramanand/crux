@@ -13,6 +13,9 @@ Partition partition(const Program& program, bool optimize) {
     Partition result;
     for (const auto& unit : program.units) {
         for (const auto& f : unit->module.functions) {
+            if (!f.generics.empty()) {
+                continue; // D115: generic bodies lower per instance (R4c c4)
+            }
             result.functions.emplace(f.link_name, &f);
         }
         for (const auto& c : unit->module.constants) {
@@ -25,6 +28,9 @@ Partition partition(const Program& program, bool optimize) {
         whole.entry = true;
         for (size_t index : program.order) {
             for (const auto& f : program.units[index]->module.functions) {
+                if (!f.generics.empty()) {
+                    continue;
+                }
                 whole.fns.push_back({index, &f});
             }
         }
@@ -50,6 +56,9 @@ Partition partition(const Program& program, bool optimize) {
             result.cgus.push_back(std::move(cgu));
         }
         for (const auto& f : functions) {
+            if (!f.generics.empty()) {
+                continue;
+            }
             const size_t bucket = static_cast<size_t>(fnv_pair(f.link_name).first % buckets);
             result.cgus[first + bucket].fns.push_back({index, &f});
         }

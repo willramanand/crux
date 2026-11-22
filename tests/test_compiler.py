@@ -4800,9 +4800,11 @@ fn main():i32{
 
     def test_generics_parse_then_refused(self):
         # R4c c1 (D114): generic declarations and type arguments parse; the checker refuses each
-        # use with E0901 (never a crash) until generics are checked.
+        # use with E0901 (never a crash) until generics are checked. c3 slice 1 checks free generic
+        # fns (test_generic_fn_checked_once); const params, generic methods stay E0901.
         refused = [
-            "fn id<T: Copy + Eq, const N: usize>(x: T): T { return x; } fn main() {}",
+            "fn id<const N: usize>(x: i32): i32 { return x; } fn main() {}",
+            "struct S { a: i32; } fn S.get<T>(self: &S): i32 { return self.a; } fn main() {}",
             "struct Pair<A, B> { a: A; b: B; } fn main() {}",
             "enum Maybe<T> { Some { v: T }, None } fn main() {}",
             "type Bytes<const N: usize> = u8[N]; fn main() {}",
@@ -4827,6 +4829,54 @@ fn main():i32{
         for body in refused:
             with self.subTest(body=body):
                 self.reject("module tests::generic;\n" + body, "E0901", "unsupported")
+
+    def test_generic_fn_checked_once(self):
+        # R4c c3 slice 1 (D115): a free generic fn's body is checked (and borrow-checked) once at
+        # its definition; type parameters are opaque, only bounds give methods. Calls stay E0901.
+        head = ("module tests::gen;\n"
+                "interface Shape { fn area(self: &Self): i32; fn scaled(self: &Self, k: i32): Self; }\n"
+                "interface Named { fn label(self: &Self): i32; }\n"
+                "interface Sized2 { fn area(self: &Self): i32; }\n"
+                "struct Sq { side: i32; }\n"
+                "impl Shape for Sq { fn area(self: &Sq): i32 { return self.side * self.side; }"
+                " fn scaled(self: &Sq, k: i32): Sq { return Sq { side: self.side * k }; } }\n")
+        good = ("fn total<T: Shape + Named, U>(a: &T, b: &T, u: U): U {"
+                " let c = a.scaled(2); let n = a.area() + b.area() + c.area() + a.label(); return move u; }\n")
+        self.accept(head + good + "fn main() {}\n")
+        # Defined, never called: the executable builds and runs (instances come with c4).
+        self.native(head + good + "fn main(): i32 { let s = Sq { side: 3 }; return s.area(); }\n",
+                    exit_code=9)
+        cases = {
+            "unbounded method": ("fn f<T>(x: &T): i32 { return x.area(); }", "E0102", "has no method 'area'"),
+            "missing bound": ("fn f<T: Named>(x: &T): i32 { return x.area(); }", "E0102", "add a bound"),
+            "unknown bound": ("fn f<T: Nope>(x: &T) {}", "E0102", "unknown interface 'Nope'"),
+            "duplicate bound": ("fn f<T: Shape + Shape>(x: &T) {}", "E0101", "duplicate bound"),
+            "two bounds, one name": ("fn f<T: Shape + Sized2>(x: &T): i32 { return x.area(); }", "E0101", "more than once"),
+            "duplicate param": ("fn f<T, T>(x: &T) {}", "E0101", "duplicate type parameter"),
+            "builtin name": ("fn f<i32>(x: i32) {}", "E0102", "shadows a builtin"),
+            "opaque arithmetic": ("fn f<T>(x: T, y: T) { let z = x + y; }", "E0102", ""),
+            "opaque mismatch": ("fn f<T, U>(x: T): U { return move x; }", "E0102", ""),
+            "wrong method arity": ("fn f<T: Shape>(x: &T): T { return x.scaled(); }", "E0102", "wrong argument count"),
+            "call (inference = slice 2)": ("fn id<T>(x: T): T { return move x; } fn g() { let a = id(1); }", "E0901", "calls to generic functions"),
+        }
+        for label, (body, code, message) in cases.items():
+            with self.subTest(rule=label):
+                data = self.reject(head + body + "\nfn main() {}\n", code,
+                                   "unsupported" if code == "E0901" else "error")
+                self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
+        # An executable's main cannot be generic (E0107, build only: check is library-shaped).
+        source = self.fixture(head + "fn main<T>() {}\n")
+        data = self.envelope(self.invoke("build", source, "-o", source.parent / "m.exe", "--format", "json"))
+        self.assertIn("E0107", [d["code"] for d in data["diagnostics"]], data)
+        # Opaque = not Copy: a second use after a move is the borrow checker's, run on the body.
+        self.reject(head + "fn f<T>(x: T): T { let a = move x; return move x; }\nfn main() {}\n", "E0201")
+        # Body errors are reported once, at the definition, however many calls there are.
+        text = head + ("fn f<T>(x: &T): i32 { return x.area(); }\n"
+                       "fn g(s: &Sq) { let a = f(s); }\nfn h(s: &Sq) { let b = f(s); }\nfn main() {}\n")
+        data = self.reject(text, "E0102", "unsupported")  # the E0901 calls set the status
+        body = [d for d in data["diagnostics"] if d["code"] == "E0102"]
+        self.assertEqual(len(body), 1, data)
+        self.assertEqual([d["code"] for d in data["diagnostics"]].count("E0901"), 2, data)
 
     def test_generic_expression_rule(self):
         # Spec section 11 (D560): after a name, `<` starts type arguments when the list parses and
