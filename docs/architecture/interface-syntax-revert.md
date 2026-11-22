@@ -245,7 +245,16 @@ E0111, private methods via D569).
   o::Mul<Vec3>;` resolve. The call's interface is read in the caller's module, else the
   owner's (`m::Vec3.Mul<m::Vec3>`); candidates = this module + its imports. Const value args
   match by text only. Alt: resolve every qualifier with resolve_type (needs the statement
-  pass after signatures). Next D727.
+  pass after signatures). is1-a8: the owner's reading applies only when the caller names no
+  interface by the qualifier (a local `interface Mul` shadows); one owner + qualifier member in
+  two modules -> E0416. Next D727.
+- D727 (user 2026-11-22): ONE spelling for a generic owner's qualified members: `type
+  Holder.I<A>.Name` / `fn Holder.I<A>.m`, the owner's params implicit (D476). Explicit
+  `type Holder<T>.I<A>.Name` / `fn Holder<T>.I<A>.m` (also `fn Holder<T>.m`, local or foreign
+  owner) stay rejected: written owner args are no specialization (D725). New code E0419
+  "parameters come from `struct Holder<T>`; write `type Holder.I<A>.Name`" (non-generic owner:
+  "`Sq` takes no parameters here; write .."), span = the written `<..>`; LSP quick fix "Remove
+  the owner's parameters" drops it. Next D728.
 
 ## Implementation notes
 

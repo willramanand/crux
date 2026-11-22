@@ -1173,6 +1173,14 @@ struct Module {
     // IS1 A1: conformance list items + statements, and module-scope `type T.Name = X;`.
     std::vector<ConformanceDecl> conformances;
     std::vector<AssociatedDefinition> associated_definitions;
+    // IS1 A8 (D727): `fn Holder<T>.I<A>.m` / `type Holder<T>.I<A>.Name` heads (owner args
+    // skipped by the parser); the checker rejects each with E0419.
+    struct ExplicitOwnerArgs {
+        std::string owner;      // as written: `Holder`, `q::Holder`
+        std::string suggestion; // the head without the args: `fn Holder.I<A>.m`
+        Span span;              // the written `<..>`
+    };
+    std::vector<ExplicitOwnerArgs> explicit_owner_args;
     // H2.3a: module-level `static_assert(cond, "msg");` items, each a Call the checker folds.
     std::vector<StaticAssertion> static_asserts;
     // Name -> position in `constants` / `aliases`, filled by the checker's declare pass so

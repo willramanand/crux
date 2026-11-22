@@ -828,6 +828,11 @@ Json Server::code_actions(Document& document, const Json& params) {
             }
             action("Add `fn " + owner + "." + *name + "` stub", source.path, text,
                    {{Span{at, at}, "\n\n" + signature + " {\n}"}}, true);
+        } else if (diagnostic.code == "E0419" && span.start < span.end && span.end <= text.size() &&
+                   text[span.start] == '<' && text[span.end - 1] == '>') {
+            // IS1 A8 (D727): a generic owner's params are implicit; drop the written `<..>`.
+            action("Remove the owner's parameters", source.path, text,
+                   {{Span{span.start, span.end}, ""}}, true);
         } else if (diagnostic.code == "E0006") {
             action("Close the block comment", source.path, text,
                    {{Span{text.size(), text.size()}, "*/"}}, true);

@@ -5304,6 +5304,42 @@ fn main():i32{
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("E0901", [d["code"] for d in data["diagnostics"]], data)
 
+    def test_interface_is1_explicit_owner_params_one_spelling(self):
+        # IS1 A8 (D727, user 2026-11-22): one spelling for a generic owner's members, params
+        # implicit (`type Holder.I<A>.Name`, `fn Holder.I<A>.m`, D476); written owner args are
+        # E0419 naming the owner's declaration (old: E0003 'expected ...').
+        head = ("module tests::is1;\ninterface Get<A> { type Out; fn get(self: &Self, a: A): i32; }\n"
+                "struct Holder<T> impl Get<i32> { v: T; }\n")
+        good_type = "type Holder.Get<i32>.Out = T;\n"
+        good_fn = "fn Holder.Get<i32>.get(self: &Holder<T>, a: i32): i32 { return a; }\n"
+        tail = "fn main(): i32 { let h = Holder<u8> { v: 1 }; return h.get(5); }\n"
+        self.native(head + good_type + good_fn + tail, exit_code=5)
+        cases = (
+            (good_type.replace("Holder.", "Holder<T>.") + good_fn, "`type Holder.Get<i32>.Out`"),
+            (good_type + good_fn.replace("fn Holder.", "fn Holder<T>."), "`fn Holder.Get<i32>.get`"),
+            (good_type + good_fn.replace("fn Holder.", "fn Holder<Holder<Holder<u8>>>."), "`fn Holder.Get<i32>.get`"))
+        for i, (body, suggestion) in enumerate(cases):
+            with self.subTest(case=i):
+                data = self.reject(head + body + tail, "E0419")
+                self.assertEqual(data["diagnostics"][0]["message"],
+                                 "parameters come from `struct Holder<T>`; write " + suggestion)
+        data = self.reject("module tests::is1;\ninterface Score { fn score(self: &Self): i32; }\n"
+                           "struct Sq impl Score { v: i32; }\n"
+                           "fn Sq<u8>.Score.score(self: &Sq): i32 { return 1; }\nfn main() {}\n", "E0419")
+        self.assertIn("`Sq` takes no parameters here; write `fn Sq.Score.score`", data["diagnostics"][0]["message"])
+        # Foreign owner: the owner's declaration read in its module.
+        source = self.module_fixture({
+            "main.cx": "module app; import q;\ninterface Get<A> { type Out; fn get(self: &Self, a: A): i32; }\n"
+                       "q::Holder impl Get<i32>;\ntype q::Holder<V>.Get<i32>.Out = i32;\nfn main() {}\n",
+            "q.cx": "module q;\npub struct Holder<T, U> { v: T; u: U; }\n"})
+        data = self.envelope(self.invoke("check", source, "--format", "json"))
+        self.assertEqual(data["diagnostics"][0]["code"], "E0419", data)
+        self.assertEqual(data["diagnostics"][0]["message"],
+                         "parameters come from `struct q::Holder<T, U>`; write `type q::Holder.Get<i32>.Out`")
+        # Recovery is bounded: nesting past 64 levels is left to the declaration parser (E0003).
+        deep = "Holder<" * 70 + "u8" + ">" * 70
+        self.reject(head + good_type + good_fn.replace("fn Holder.", "fn " + deep + ".") + tail, "E0003")
+
     def test_interface_is1_a6b_review_fixes(self):
         # is1-a6b review SHOULD: `Holder<i32>.Score.score(&h)` puts the args on the owner type
         # (old: E0901 'explicit type arguments'); nit: a bound call on a generic instance

@@ -618,6 +618,7 @@ Interface diagnostics:
 | Same-named requirements of two conformances are incompatible, or an associated type or method call is ambiguous (qualify it) | E0416 |
 | A public conformance has an insufficiently visible method | E0417 |
 | A conformance is declared more than once | E0418 |
+| A member definition repeats its generic owner's parameters (`fn Holder<T>.I<A>.m`, `type Holder<T>.I<A>.Name`; one spelling, params implicit, D727) | E0419 |
 
 Related spans should point to the conformance declaration, the interface requirement, and the conflicting/missing method as appropriate. Existing schema-versioned JSON output remains applicable; no schema change is required by these codes. `syntax_adjustment_cases.json` supplements the core and C-interop seed cases with interface fixtures for this table (`&I` cases wait for R4d).
 

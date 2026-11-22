@@ -162,7 +162,8 @@ comparison.
 Each argument set of a generic struct or enum is its own type (`Pair<u8, u16>`). A method
 `fn Pair.make(..)` takes the struct's parameters; `Self` in its signature and body is
 `Pair<A, B>`, and a call names the instance on the type (`Pair<u8, u16>.make(..)`) or through a
-generic alias (`Twin<u8>.make(..)`).
+generic alias (`Twin<u8>.make(..)`). The definition never repeats them: `fn Pair<A, B>.make`,
+`fn Holder<T>.I<A>.m` and `type Holder<T>.I<A>.Name` are `E0419` (write `fn Pair.make`).
 
 ```crux run expect-exit=7
 module structs::generic_pair;

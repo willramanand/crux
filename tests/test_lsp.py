@@ -4500,6 +4500,27 @@ class LspTests(unittest.TestCase):
                 self.assertEqual(self.recheck(client,main,fixed,2),[])
                 self.assertEqual(client.stop(),0)
 
+    def test_code_action_drops_explicit_owner_params(self):
+        # IS1 A8 (D727): `fn Holder<T>.I<A>.m` / `type Holder<T>.I<A>.Name` -> E0419; the fix
+        # drops the written `<..>` (one spelling, owner params implicit).
+        head=('module main;\ninterface Get<A> { type Out; fn get(self: &Self, a: A): i32; }\n'
+              'struct Holder<T> impl Get<i32> { v: T; }\n')
+        good_type='type Holder.Get<i32>.Out = T;\n'
+        good_fn='fn Holder.Get<i32>.get(self: &Holder<T>, a: i32): i32 { return a; }\n'
+        tail='fn main(): i32 { let h = Holder<u8> { v: 1 }; return h.get(0); }\n'
+        for i,(text,fixed) in enumerate(((head+good_type.replace('Holder.','Holder<T>.')+good_fn+tail,head+good_type+good_fn+tail),
+                                         (head+good_type+good_fn.replace('fn Holder.','fn Holder<T>.')+tail,head+good_type+good_fn+tail))):
+            with self.subTest(case=i):
+                main=self.write(f'owner_params{i}/main.cx',text)
+                client=self.client()
+                client.open(main,text)
+                self.assertEqual([d['code'] for d in errors(client.diagnostics(main))],['E0419'])
+                got=self.actions(client,main,text)
+                self.assertEqual(list(got),["Remove the owner's parameters"])
+                self.assertEqual(self.applied(text,got["Remove the owner's parameters"][0]),fixed)
+                self.assertEqual(self.recheck(client,main,fixed,2),[])
+                self.assertEqual(client.stop(),0)
+
     def test_code_action_fixes_doc_warnings(self):
         # D377 (hardening-debt D348 quick fixes): a stray `///` block becomes `//` comments; a
         # rejected tag goes with its continuation lines, up to the next tag.

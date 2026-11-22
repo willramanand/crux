@@ -8091,6 +8091,7 @@ class Phases {
             // IS1 A3: statements `T impl I;` (with their `fn T.m` / `type T.Name`) join the
             // impl machinery before the methods declare; lists and other `type T.Name` are
             // check_conformances' (A2).
+            reject_explicit_owner_args(*unit);
             desugar_statements(*unit);
             // Statement methods after inherent ones: a clash names the statement (D566).
             for (auto& f : unit->module.functions) {
@@ -9064,6 +9065,50 @@ class Phases {
                         "interface " + path + " is already declared for " + display_type(target) +
                             " in module " + found->second->name,
                         span);
+        }
+    }
+    // IS1 A8 (D727, user 2026-11-22): one spelling for a generic owner's members, the owner's
+    // params implicit (`fn Holder.I<A>.m`, D476); written args are no specialization (D725).
+    void reject_explicit_owner_args(Unit& unit) {
+        for (const auto& written : unit.module.explicit_owner_args) {
+            // The owner's declaration read in its module's own lists (an imported module's
+            // types may not be registered yet while this unit declares).
+            std::string dotted = written.owner; // `q::Holder` -> `q.Holder` (module_member)
+            for (auto at = dotted.find("::"); at != std::string::npos; at = dotted.find("::", at)) {
+                dotted.replace(at, 2, ".");
+            }
+            const Module* home = &unit.module;
+            std::string local = dotted;
+            if (auto member = module_member(program, unit, dotted)) {
+                home = member->first;
+                local = member->second;
+            }
+            const std::vector<GenericParam>* generics = nullptr;
+            bool structure = false;
+            for (const auto& st : home->structures) {
+                if (st.name == local && !st.generics.empty()) {
+                    generics = &st.generics;
+                    structure = true;
+                }
+            }
+            for (const auto& en : home->enumerations) {
+                if (en.name == local && !en.generics.empty()) {
+                    generics = &en.generics;
+                }
+            }
+            std::string message;
+            if (generics) {
+                std::string params;
+                for (const auto& g : *generics) {
+                    params += (params.empty() ? "" : ", ") + g.name;
+                }
+                message = "parameters come from `" + std::string(structure ? "struct " : "enum ") +
+                          written.owner + '<' + params + ">`; write `" + written.suggestion + '`';
+            } else {
+                message = "`" + written.owner + "` takes no parameters here; write `" +
+                          written.suggestion + '`';
+            }
+            unit.source->fail("E0419", message, written.span);
         }
     }
     void desugar_statements(Unit& unit) {

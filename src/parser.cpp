@@ -1832,6 +1832,7 @@ class Parser {
                 }
                 if (eat("type")) {
                     auto name = identifier();
+                    auto owner_args = skip_owner_args();
                     if (at(".") || at("::")) {
                         // IS1 A1 (spec 20 `assoc_def`): `type T.Name = X;`,
                         // `type T.I<A>.Name = X;`, `type q::Sq.Name = X;`.
@@ -1843,11 +1844,19 @@ class Parser {
                         }
                         AssociatedDefinition definition;
                         std::string owner = name.text;
-                        while (eat("::")) {
-                            owner += '.' + identifier().text;
+                        std::string written = name.text;
+                        while (!owner_args && eat("::")) {
+                            const auto part = identifier().text;
+                            owner += '.' + part;
+                            written += "::" + part;
+                        }
+                        if (!owner_args) {
+                            owner_args = skip_owner_args();
                         }
                         definition.owner = Type{owner};
+                        const size_t tail_start = pos;
                         auto tail = receiver_tail();
+                        record_owner_args(m, owner_args, "type", written, tail_start);
                         definition.interface = std::move(tail.qualifier);
                         definition.name = tail.name.text;
                         need("=");
@@ -2075,10 +2084,13 @@ class Parser {
                 need("fn");
                 size_t definition_qualifiers = 0;
                 f.name = path(&definition_qualifiers);
+                const auto owner_args = skip_owner_args();
                 if (at(".")) {
                     // IS1 A1: `fn q::Sq.m` (module-qualified receiver) and
                     // `fn Vec3.Mul<f32>.mul` (interface qualifier) keep their paths.
+                    const size_t tail_start = pos;
                     auto tail = receiver_tail();
+                    record_owner_args(m, owner_args, "fn", f.name, tail_start);
                     if (definition_qualifiers || tail.qualifier) {
                         f.receiver_path = Type{f.name};
                         f.conformance_qualifier = std::move(tail.qualifier);
@@ -2220,6 +2232,63 @@ class Parser {
             }
         }
         return false;
+    }
+    // IS1 A8 (D727): `fn Holder<T>.I<A>.m` / `type Holder<T>.I<A>.Name` write owner args the
+    // member takes implicitly (D476). Bounded lookahead (depth <= 64, stops at `;` `{` `}` `(`
+    // `=` or the end): a balanced `<..>` followed by `.` is skipped and recorded; the checker
+    // rejects it (E0419) naming the owner's declaration. Anything else is left to the caller.
+    std::optional<Span> skip_owner_args() {
+        if (!at("<")) {
+            return std::nullopt;
+        }
+        constexpr int max_depth = 64;
+        int nesting = 0;
+        for (size_t i = pos; i < ts.size() && ts[i].kind != Token::End; ++i) {
+            const auto& t = ts[i].text;
+            if (t == "<") {
+                ++nesting;
+            } else if (t == ">") {
+                --nesting;
+            } else if (t == ">>") {
+                nesting -= 2;
+            } else if (t == ";" || t == "{" || t == "}" || t == "(" || t == "=") {
+                return std::nullopt;
+            }
+            if (nesting > max_depth || nesting < 0) {
+                return std::nullopt;
+            }
+            if (nesting == 0) {
+                if (i + 1 >= ts.size() || ts[i + 1].text != ".") {
+                    return std::nullopt;
+                }
+                const Span span{ts[pos].span.start, ts[i].span.end};
+                pos = i + 1;
+                return span;
+            }
+        }
+        return std::nullopt;
+    }
+    // The written text of tokens [from, pos) (`.I<A, B>.m`), for E0419's suggestion.
+    std::string written_tokens(size_t from) const {
+        std::string text;
+        for (size_t i = from; i < pos; ++i) {
+            text += ts[i].text;
+            if (ts[i].text == ",") {
+                text += ' ';
+            }
+        }
+        return text;
+    }
+    void record_owner_args(Module& m, std::optional<Span> args, const std::string& keyword,
+                           const std::string& owner, size_t tail_start) {
+        if (args) {
+            std::string path; // a module path as written: `q::Holder` (paths parse dotted)
+            for (const char c : owner) {
+                path += c == '.' ? std::string("::") : std::string(1, c);
+            }
+            m.explicit_owner_args.push_back(
+                {path, keyword + ' ' + path + written_tokens(tail_start), *args});
+        }
     }
     // IS1 A1 (spec 20 `receiver`): after a receiver path, `. [iface_ref .] name`. The qualifier
     // is `I`, `m::I` or `I<A>`; without one the first segment is the member name.
