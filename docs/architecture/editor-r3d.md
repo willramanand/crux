@@ -528,6 +528,23 @@ Verification: test_lsp `test_hints_last_good_per_declaration` (break fn A's body
   C batch 12 E0311 `/* */`, R2.C char const hover (StringView type-name hover left open).
   No D-ids (no open calls).
 
+### c-debt-batch2 (c-debt-batch1 nits + lsp / editors / fmt rows)
+- Triage (hardening-debt.md open `lsp` / `editors` / `editor` / `fmt`, ~100 rows), ranked:
+  1. wrong result, small LSP-only fix (done here): owner note nested bound `>`; raw `"""` hover cut at
+     `\`; E0111 `pub` before `@target`; rename import walk over `/* */` between segments; import
+     prefix tokens vs a comment holding `import`; signature help in an open `unsafe {` block.
+  2. stale on main (ticked, sha): projection_hover / bound_declaring nested + imported (abf0c34d,
+     3bddd955), method_instance_note `<U>` (3bddd955), layout_site cut / tag / tests (de5c4e27),
+     focused-probe test red (323ee6f1).
+  3. left: checker-owned (`new T {` link, block static_assert operands, offset path links, variant
+     literal inference), IS1 C3 (`T.Name` impls across modules, conformance hovers), grammar rows
+     (no tree-sitter CLI / node_modules on host: raw_specifier, static_assertion args, `Vec<T>::new`),
+     perf rows without a measured miss (whole-workspace rebuild, call hierarchy, `$"` rescans,
+     Docs::entry huge line: output already cut at 4 KiB), test-gap / fuzz / host-test rows -> HX.
+- c-debt-batch1 nits: `names_string_view` also rejects a `.` member receiver; E0204 `from NAME`
+  scans the text once per request, floored at `function.span.start`.
+- No perf claims (no hot path changed: E0204 scan is per code-action request). No D-ids.
+
 ### c-raw-mem-ed2 (slice 2: nits, Uninit expr hover, memory:: completion, editor fixtures)
 - Nits: byte-op hover accepts the full `std::memory::op` path (std::memory imported under any
   alias); `Plain` builtin hover needs a real bound slot (`plain_bound_slot`: bound list back to
