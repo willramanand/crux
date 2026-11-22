@@ -234,15 +234,11 @@ Json Server::inlay_hints(Document& document, const Json& params) {
                     // D252: a receiver source is the obvious default; only parameter sources show.
                     continue;
                 }
-                auto at = std::min(function.body->span.start, text.size());
-                while (at > function.span.start && space(text[at - 1])) {
-                    --at;
-                }
+                // Comments between the result type and the body are skipped (c-debt-batch1).
+                auto at = index.scan.code_end_before(text, function.body->span.start,
+                                                     function.span.start);
                 if (at >= 2 && text.compare(at - 2, 2, "=>") == 0) {
-                    at -= 2;
-                    while (at > function.span.start && space(text[at - 1])) {
-                        --at;
-                    }
+                    at = index.scan.code_end_before(text, at - 2, function.span.start);
                 }
                 if (inside(at)) {
                     hints.push_back({at,

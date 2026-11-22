@@ -4360,6 +4360,26 @@ class LspTests(unittest.TestCase):
         self.assertEqual(self.actions(client,main,fixed),{})
         self.assertEqual(client.stop(),0)
 
+    def test_from_name_edit_and_hint_skip_comments_before_body(self):
+        # c-debt-batch1 (R3c.5b / R3c.6 slice 2 rows): a comment between the result type and
+        # the body no longer puts ` from NAME` (edit or hint) after the comment.
+        text=('module main;\n\nfn pick(first: &i32, second: &i32): &i32 // pick one\n{\n'
+              '    return first;\n}\n\nfn main(): i32 {\n    return 0;\n}\n')
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        client.diagnostics(main)
+        got=self.actions(client,main,text)
+        fixed=self.applied(text,got["Return a borrow from 'first'"][0])
+        self.assertIn(': &i32 from first // pick one\n{',fixed)
+        other=('module main;\n\nfn keep(value: &i32): &i32 /* k */ {\n    return value;\n}\n\n'
+               'fn main(): i32 {\n    return 0;\n}\n')
+        second=self.write('other.cx',other)
+        client.open(second,other)
+        self.assertEqual(errors(client.diagnostics(second)),[])
+        self.assertIn(('from value',1,' /* k ',True,False),self.hints(client,second,other))
+        self.assertEqual(client.stop(),0)
+
     def test_code_action_makes_pub_in_a_nested_module(self):
         # Review carry (D277): the E0111 module match accepts the `::` spelling of `a::b`.
         project=self.root/'nest'

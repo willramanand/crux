@@ -10,6 +10,7 @@
 //   - E0311 remove the unreachable / duplicate arm, E0006 close the block comment at EOF (D346);
 //   - doc warnings: W0701 `///` -> `//`, W0703 / W0707 / E0702 remove the tag (D377).
 #include "server.hpp"
+#include "text_scan.hpp"
 #include "workspace.hpp"
 
 namespace crux::lsp {
@@ -340,10 +341,9 @@ Json Server::code_actions(Document& document, const Json& params) {
                     !function.body || function.body->span.start > text.size()) {
                     continue;
                 }
-                auto at = function.body->span.start;
-                while (at > 0 && std::isspace(static_cast<unsigned char>(text[at - 1]))) {
-                    --at;
-                }
+                // Comments before `{` are skipped, so the edit lands after the signature
+                // (c-debt-batch1).
+                const auto at = scan_text(text).code_end_before(text, function.body->span.start, 0);
                 for (const auto& parameter : function.parameters) {
                     if (parameter.type.contains_borrow() && plain_identifier(parameter.name)) {
                         action("Return a borrow from '" + parameter.name + "'", source.path, text,

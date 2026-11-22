@@ -28,6 +28,29 @@ const ScanToken* TextScan::token_at(size_t offset) const {
     return offset < token.span.end || (extends && offset == token.span.end) ? &token : nullptr;
 }
 
+size_t TextScan::code_end_before(const std::string& text, size_t at, size_t floor) const {
+    at = std::min(at, text.size());
+    while (at > floor) {
+        const char c = text[at - 1];
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v') {
+            --at;
+            continue;
+        }
+        // A comment ending here (a line comment stops before its newline): step over it.
+        auto after = std::partition_point(tokens.begin(), tokens.end(),
+                                          [&](const ScanToken& t) { return t.span.start < at; });
+        if (after == tokens.begin()) {
+            break;
+        }
+        const auto& token = *--after;
+        if (token.kind == ScanToken::String || token.span.end != at || token.span.start < floor) {
+            break;
+        }
+        at = token.span.start;
+    }
+    return at;
+}
+
 TextScan scan_text(const std::string& text, const std::vector<size_t>& probes) {
     TextScan out;
     out.innermost.assign(probes.size(), -1);

@@ -298,7 +298,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | inlay hints: 5000 cap + `workspace/inlayHint/refresh` on settings change untested; no multibyte case | src/lsp/features_hints.cpp inlay_hints | R3c.5b
 - [ ] lsp | inlay hints: type hint uses hover display (`main::Inventory`, module-qualified); no short form / hint tooltips / clickable label parts | src/lsp/features_hints.cpp binding_type | R3c.5b
 - [ ] lsp | inlay hints: call args scanned lexically per call (`scan_text` once per request, whole doc even for a small range); no hints on unclosed calls / stale analysis | src/lsp/features_hints.cpp inlay_hints | R3c.5b
-- [ ] lsp | inlay hints: `from p` placed by backward whitespace skip from the body; a comment between result type and body puts it after the comment | src/lsp/features_hints.cpp borrow sources | R3c.5b
+- [x] lsp | inlay hints: `from p` placed by backward whitespace skip from the body; a comment between result type and body puts it after the comment | src/lsp/features_hints.cpp borrow sources | R3c.5b (done c-debt-batch1)
 - [ ] editors | VS Code host test not run (`tsc --noEmit` passed on a scratch copy); Zed `cargo check` only, no live Zed / VS Code check of hint settings | editors/vscode/src/extension.ts, editors/zed/src/lib.rs | R3c.5b
 - [ ] borrow | sp5 crosscheck not run on full ctest / borrow_diff slow corpora / model slow (fast only) | tests/borrow_diff.py --tier slow --candidate-env CRUX_INTERNAL_SPARSE_CROSSCHECK=1 | R4a+ sp5
 - [ ] borrow | sp5 libFuzzer borrow stage with the crosscheck (a8 run count) not run | tests/fuzz_frontend.cpp stage 3 | R4a+ sp5
@@ -311,7 +311,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lsp | code actions: no tests for refusal outside roots, multibyte positions, range filtering, 20-candidate cap | tests/test_lsp.py code_action | R3c.6
 - [ ] lsp | auto-import completion: no tests for 50-item cap, type-slot path, probe-imports fallback, `#`/`@` labels | src/lsp/features_completion.cpp auto_imports | R3c.6 slice 2
 - [ ] lsp | call hierarchy: outgoing scans all index references + `enclosing` linear per site (perf at 100k); no cap / multibyte / method tests; no open-doc overlay newer than index | src/lsp/features_hierarchy.cpp | R3c.6 slice 2
-- [ ] lsp | review nit: E0204 ` from NAME` placed by whitespace walk back from `{`; comment before `{` -> wrong spot | src/lsp/features_actions.cpp:316 | R3c.6 slice 2
+- [x] lsp | review nit: E0204 ` from NAME` placed by whitespace walk back from `{`; comment before `{` -> wrong spot | src/lsp/features_actions.cpp:316 | R3c.6 slice 2 (done c-debt-batch1)
 - [x] lsp | review nit (carried to R3c.7 first commit): auto-import offers `import m::x;` when `import m;` already present (should offer `m::x`) | src/lsp/features_completion.cpp auto_imports | R3c.6 slice 2
 - [ ] lsp | qualified auto-import: alias read textually from the import span (`as NAME`); no test for multi-segment module import (`import a::b;` -> `b::x`) or a module + symbol import of the same path | src/lsp/features_completion.cpp auto_imports | R3c.7
 - [ ] lsp | bound map symbol-import skip: no failing-on-old test (needs a module and a symbol sharing one import path) | src/lsp/features_completion.cpp auto_imports names_symbol | R3c.7 slice 2

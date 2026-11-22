@@ -44,6 +44,9 @@ struct TextScan {
     // The string / comment token that holds a cursor placed at `offset` (typing there would
     // extend it), or null.
     const ScanToken* token_at(size_t offset) const;
+    // The end of the last code byte before `at`, stepping back over whitespace and comments,
+    // never below `floor` (c-debt-batch1: ` from p` placement before a body).
+    size_t code_end_before(const std::string& text, size_t at, size_t floor) const;
 };
 // `probes` ascending. Scanning stops after max_scan_items frames, cuts and tokens (`truncated`).
 TextScan scan_text(const std::string& text, const std::vector<size_t>& probes = {});
