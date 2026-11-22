@@ -294,8 +294,29 @@ D-C115 (is1-c4b-docs, c-debt-batch6; compiler = reference): TextMate: a `//` com
      `}` the continuation reaches (nested `{ }` via `$self`); an unclosed hole without a comment
      still ends at the line end (typing safety). Alternative: end at the line end always and
      accept the mis-scope. User review.
+D-C116 (c-debt-batch7): TextMate: the D-C115 continuation also stops before a line-ending `;`
+     (a statement end; a hole's expression never ends a line with one), so an unclosed hole after
+     a `//` comment ends there instead of scoping the rest of the file. The next line's end alone
+     cannot be the stop (a comment-only line inside the hole must carry it on). Alternative: stop
+     at the next line's end and accept a broken multi-comment hole. User review.
 
 ## Notes (filled per step)
+### c-debt-batch7 (branch `c-debt-batch7`, base `is1-c4b-docs`)
+- First commits (is1-c4b nits): E0412 statement stub only for a plain / `a::B` path target that
+  starts its line (blanks dropped); `[4]u8 impl Hash;` parses as E0003 + a recovered `u8`
+  statement, old stub `fn u8.hash` (test fails on old); generic instance targets get E0901, no
+  E0412. TextMate unclosed hole: D-C116, scope test `invalid_interpolation_hole.cx` (excluded
+  from check-grammar.mjs like other invalid*), fails on old grammar.
+- capabilities: features generic_functions / generic_structs / generic_enums, unsupported
+  "generics" -> "generic_const_parameters" + detail; test fails on old.
+- Test-only: `////` hover (no docs) pinned; VS Code `tsc --noEmit` 0 errors (junctioned
+  node_modules from c-generic-editors); astral char row stale (vscode-textmate matches code
+  points), scope case in text.cx.
+- clang-tidy 0 findings on features_actions.cpp, main.cpp.
+- Left (batch 8): Docs::entry huge-line budget (cost only, output already capped: needs a unit
+  test seam), c-lsp-interp nested scans (parser.cpp), IS1 C3 requirement references / completion
+  probe, VS Code `T.Name` heuristic rows (705 / 716 / 730), Plain / Uninit editor coverage,
+  static_assert / offset_of editor rows.
 ### c-debt-batch6 (IS1 C4 slice 2 branch `is1-c4b-docs`)
 - First commit: is1-c4 SAFETY nit -> test_lsp safety hint occurrences 6 (one-line
   `/* SAFETY: x */ unsafe {` counts) + 7 (comment after code = none). Row c-lsp-interp
