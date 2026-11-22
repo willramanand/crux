@@ -4,13 +4,15 @@ Zed compiles the grammar named by an `[grammars.<name>]` table in editors/zed/ex
 looks for the C symbol `tree_sitter_<name>`; each languages/*/config.toml picks its grammar by
 that name, and `[language_servers.<name>]` serves the language listed there. A mismatch (02ce471:
 `[grammars.cx]` vs grammar "crux") makes the dev-extension install fail at wasm link time, long
-after any repository check. Pure stdlib, no npm or Zed needed.
+after any repository check. The grammar `rev` must also know every node the Zed queries use
+(scripts/check_zed_grammar_pin.py). Pure stdlib + git, no npm or Zed needed.
 Usage: test_editor_manifests.py [unittest args]"""
 import json
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tomllib
 import unittest
 
@@ -58,6 +60,21 @@ class EditorManifestTests(unittest.TestCase):
                 self.assertEqual(config.get("grammar"), name, "config.toml grammar")
                 self.assertIn(config.get("grammar"), extension.get("grammars", {}))
                 self.assertIn(config.get("name"), served, "no language server lists this language")
+
+    def test_zed_grammar_pin_covers_the_zed_queries(self):
+        # Zed loads the queries from the tree but the grammar at extension.toml `rev`; a query
+        # node the pin lacks (beca845 vs `+%=`) makes Zed drop the language.
+        script = ROOT / "scripts" / "check_zed_grammar_pin.py"
+        result = subprocess.run([sys.executable, "-I", str(script)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, (result.stdout + result.stderr)[-3000:])
+
+    def test_zed_grammar_pin_check_rejects_a_stale_rev(self):
+        # Load proof: beca845 (R3b.4) predates `+%=` and interpolated strings in the queries.
+        script = ROOT / "scripts" / "check_zed_grammar_pin.py"
+        result = subprocess.run([sys.executable, "-I", str(script), "--rev", "beca84512c021978a1687bc3f2ea248df553b612"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr[-2000:])
+        self.assertIn('unknown anonymous token `"+%="`', result.stderr)
 
     def test_zed_runnables_tag_has_tasks(self):
         # D265: runnables.scm tags `fn main` as crux-main; tasks.json must offer run + test for it.
