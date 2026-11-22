@@ -104,7 +104,7 @@ invalid bool / enum bit patterns, cross-allocation `diff`, aliasing a live `&mut
 
 ### Plain + byte ops (spec §15 Raw memory rule 7)
 - Inferred per type during layout, published in the module interface next to copy eligibility. Plain = ints, floats,
-  f16/bf16, Simd of Plain, arrays of Plain, `distinct` over Plain, structs of all-Plain fields with no padding and
+  f16/bf16, Simd of Plain with no tail padding (D691), arrays of Plain, `distinct` over Plain, structs of all-Plain fields with no padding and
   no destructor. Not Plain: bool, enums, pointers, refs, owners, optionals, views.
 - Generic bound `T: Plain` = compiler marker interface like `Copy` (D121, D575). User `impl Plain` -> rejected.
 - `bitcast` / `transmute` size mismatch -> E0831; byte op on non-Plain -> E0832. `read_from` bounds-checked (P0006),
@@ -448,6 +448,20 @@ defined neighbour.
      come from lowering (`ModuleBuilder::every_function`), appended after a definition's own and
      passed to both entry-point shims; no post-lowering pass on the LLVM module. Both sinks print /
      build the same headers, so the sink check holds for sanitizer builds.
+690. D690 (H2.3b leftovers) A const naming a layout-query (late) const of an imported module
+     (`d::SZ`, item import, or a chain there) is late too: `Constant::late` marks D671 consts,
+     units check deps first in both passes, so it folds after its source. Forward const refs
+     stay unsupported, so a cycle (`A = size_of<S>() + B; B = A`) is E0100 on the forward name;
+     import cycles cannot form one across modules. Struct-field / signature lengths stay E0901.
+691. D691 [L] (H2.3b leftovers) Plain for types not in the language yet, decided now so they
+     land consistent with D672 (spec section 15 rule 7 lists f16 / bf16 / Simd / distinct; tuples
+     are not listed): a tuple is Plain iff every element is Plain and the tuple has
+     no padding bytes (like a struct, L2); `Simd<T, N>` is Plain iff `T` is Plain and
+     `N * size_of<T>() == size_of<Simd<T, N>>()` (no tail padding: LLVM rounds `<3 x f32>` up to
+     16 bytes, so a padded non-power-of-two N is NOT Plain, same no-padding rule as structs;
+     H7.3 re-decides the padded-N case when N lands); `f16` / `bf16` are Plain (every bit pattern is a value, like f32; H7.2);
+     a `distinct` type is Plain iff its base is. Auto-derived (no `impl Plain`, D676), no user
+     opt-out. Implemented with each type's step (plain_rule in checker.cpp); no code today.
 
 ## Implementation notes
 ### H2.1a (branch `h2-1a-ptr`, D588-D592)
@@ -827,3 +841,16 @@ defined neighbour.
   built `getelementptr (i8, ptr null, i64 4096)` vs parsed text folded (DataLayout) to
   `inttoptr (i64 4096 to ptr)`. Sink check now spells the null byte GEP as the inttoptr
   (`fold_null_byte_gep`, sink_check.cpp). G8 + G3 rerun on the final tip still owed.
+
+### H2.3b leftovers (branch `h2-3b-leftovers`, D690-D691)
+- Sink check: `fold_null_byte_gep` now takes `[inbounds] (T, ptr null, i64 N)` for T = iN
+  (power-of-two bytes) / half / float / double -> `inttoptr (i64 N*size)`; ptr / aggregate
+  elements stay unfolded (target sizes). Unit `null_pointer_offsets` (tests/llvm_sink.cpp):
+  byte, negative, wide, wide inbounds, byte inbounds through both sinks; wide failed on old.
+- Cross-module late consts (D690): `Constant::late` (crux.hpp) set where D671 defers a const;
+  `Checker::names_imported_late_constant` (module_member -> find_constant -> late) feeds
+  `holds_layout_query`. Test `test_layout_query_constants_across_modules` (chain across 2
+  modules, static_assert, body array length, O0 + O2; private late const E0111); cycle case
+  E0100 added to `test_layout_queries_in_constants`. Failed on old: E0901.
+- Plain for tuple / Simd / f16 / bf16 / distinct: types not in the language yet -> rule
+  recorded (D691), ROADMAP L2 / H7.2 / H7.3 rows point at it; no code.

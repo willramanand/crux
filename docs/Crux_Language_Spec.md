@@ -1339,7 +1339,7 @@ Rules:
    - Other `Plain` aggregates become a sequence of accesses; order and tearing are unspecified.
    - Volatile is not atomic and gives no inter-thread ordering (section 12 Atomics, memory model and statics). [T13]
 7. `Plain` is a compiler-inferred property published in the interface, like copy eligibility (section 5).
-   - Plain: integers, floats, `f16`/`bf16`, `Simd` of Plain, arrays of Plain, `distinct` over Plain, and structs
+   - Plain: integers, floats, `f16`/`bf16`, `Simd` of Plain with no tail padding (`N * size_of<T>()` equals the vector size), arrays of Plain, `distinct` over Plain, and structs
      whose fields are all Plain with no padding bytes and no destructor.
    - Not Plain: `bool`, enums, pointers, references, owners, optionals, views.
    - Every bit pattern of a Plain type is a valid value, which is what makes the byte-level operations safe.

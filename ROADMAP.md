@@ -726,6 +726,9 @@ Lane C (tooling):
       raw-memory.md `### H2.6c`)
 - [x] H2.6d G3 red: sanitize_address on generic drop glue (TextSink vs LLVM sink) + NOLINT nit + phase-end
       gates on tip (done `h2-6d-g3`, D689; raw-memory.md `### H2.6d`)
+- [x] H2.3 leftovers: cross-module late const chain, Plain default for tuple / Simd / f16 / bf16 / distinct,
+      sink-check wider / inbounds null GEP fold (done `h2-3b-leftovers`, D690-D691; raw-memory.md
+      `### H2.3b leftovers`)
 - [ ] Sign-off (H2): automated (Windows) `pwsh -NoProfile -File scripts/gates.ps1 -Gates G1,G8,G2,G7,G3` and
       `python tests/test_compiler.py build/cruxc.exe build/test-work -k unsafe -k raw_memory -k supplied_seed
       -k plain -k uninit -k layout` green; Linux (WSL) `scripts/build-linux.sh` green (debt row: not run at H2.6).
@@ -815,9 +818,9 @@ Lane C (tooling):
 - [ ] H7.1 [O] Bit intrinsics + endian / byte methods on integers. Check: exhaustive u8 / u16, random u32-u128 vs
       C builtins; constant-fold tests
 - [ ] H7.2 [O] `f16` / `bf16`: literals, arithmetic, casts, C ABI, runtime helpers. Check: all 2^16 values
-      convert = reference vectors; ops = f32-rounded oracle; C twin ABI
+      convert = reference vectors; ops = f32-rounded oracle; C twin ABI; Plain (raw-memory.md D691)
 - [ ] H7.3 [O] `Simd<T, N>` + aliases: ops (checked / wrapping), lane masks, select, shuffle (E0852), reductions,
-      conversions, slice load / store. Check: per-op vs scalar reference, N incl. non-power-of-two, O0 + O2
+      conversions, slice load / store; Plain iff T Plain and no tail padding (raw-memory.md D691; decide padded non-power-of-two N here, update spec section 15 rule 7). Check: per-op vs scalar reference, N incl. non-power-of-two, O0 + O2
 - [ ] H7.4 [O] `@codegen::target_feature`, `arch::has_feature` guard (E0851), runtime detection (lazy atomic cache).
       Check: dispatch takes fast path on host and fallback under test override; rejection tests
 - [ ] H7.5 [O] Generated `std::arch::x86_64` (SSE-AVX-512) + `aarch64` (NEON). Check: differential vs clang
@@ -847,7 +850,7 @@ Lane C (tooling):
 Placement (lead D627 note): needs R4c generics + R4d interfaces / closures; before R5 so std is written with them.
 Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, manual section, conformance cases.
 - [ ] L1 range `for (x in xs)` + `a..b` / `a..=b` ranges + slicing `xs[a..b]` (resolves r4-foundations D103 range-for)
-- [ ] L2 tuples + multiple returns + destructuring `let (a, b) = f();` / `let { x, y } = p;`
+- [ ] L2 tuples + multiple returns + destructuring `let (a, b) = f();` / `let { x, y } = p;`; tuple Plain rule = raw-memory.md D691
 - [ ] L3 `test "name" { }` declarations + `assert` + runner (restart after panic, filters, json)
 - [ ] L4 `@embed("file")` / `@embed_text` (package-root bound, cache-key input; security review)
 - [ ] L5 labeled `break` / `continue`
