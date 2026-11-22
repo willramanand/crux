@@ -9295,21 +9295,17 @@ class Phases {
                 resolving = true;
                 // is1-c3b: `struct Wrap<T> impl Tag<T>` / `enum E<T> impl I<T>` -> the
                 // declaration's own generic parameters are in scope in the item's arguments.
-                const std::vector<GenericParam>* owner_generics = nullptr;
-                for (const auto& s : module.structures) {
-                    if (s.name == decl.target.name.str() && !s.generics.empty()) {
-                        owner_generics = &s.generics;
-                    }
-                }
-                for (const auto& e : module.enumerations) {
-                    if (e.name == decl.target.name.str() && !e.generics.empty()) {
-                        owner_generics = &e.generics;
-                    }
+                // The decl names its declaration (no name scan); the opaque parameter types
+                // are keyed by the declaration's own GenericParam addresses.
+                const std::vector<GenericParam>* generics = nullptr;
+                if (decl.owner) {
+                    generics = decl.owner_enumeration ? &module.enumerations[*decl.owner].generics
+                                                      : &module.structures[*decl.owner].generics;
                 }
                 auto resolved = [&] {
-                    if (owner_generics) {
-                        const TypeParameters scope(program, *owner_generics);
-                        return resolve_interface(unit, decl.interface_type, decl.interface_span);
+                    std::optional<TypeParameters> scope;
+                    if (generics && !generics->empty()) {
+                        scope.emplace(program, *generics);
                     }
                     return resolve_interface(unit, decl.interface_type, decl.interface_span);
                 }();

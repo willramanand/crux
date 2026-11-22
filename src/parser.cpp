@@ -1896,7 +1896,8 @@ class Parser {
                     enumeration.generics = generic_params();
                     if (eat("impl")) {
                         conformance_list(m, Type{enumeration.name}, enumeration_name.span, false,
-                                         enumeration.target_conditions);
+                                         enumeration.target_conditions, m.enumerations.size(),
+                                         true);
                     }
                     mark(need("{"), SyntaxLayout::Enum);
                     while (!at("}") && peek().kind != Token::End) {
@@ -1944,7 +1945,7 @@ class Parser {
                     }
                     if (eat("impl")) {
                         conformance_list(m, Type{structure.name}, structure_name.span, false,
-                                         structure.target_conditions);
+                                         structure.target_conditions, m.structures.size());
                     }
                     mark(need("{"), SyntaxLayout::Members);
                     while (!at("}") && peek().kind != Token::End) {
@@ -2022,8 +2023,8 @@ class Parser {
                             }
                             take();
                         }
-                    } else {
-                        eat(";");
+                    } else if (!eat(";")) {
+                        eat("}"); // is1-a5 nit: `impl I for S }` -> one E0701, no stray `}`
                     }
                     s.fail("E0701",
                            "legacy implementation-block syntax; declare `struct T impl I` and "
@@ -2188,9 +2189,12 @@ class Parser {
     // caller ate it), on a struct / enum head or a module-scope statement. Interface paths go
     // through type(), so its depth bound covers hostile input; no count cap (D-none).
     void conformance_list(Module& m, const Type& target, Span target_span, bool statement,
-                          const std::vector<TargetPredicate>& conditions) {
+                          const std::vector<TargetPredicate>& conditions,
+                          std::optional<size_t> owner = {}, bool owner_enumeration = false) {
         do {
             ConformanceDecl c;
+            c.owner = owner;
+            c.owner_enumeration = owner_enumeration;
             c.target = target;
             c.target_span = target_span;
             c.statement = statement;

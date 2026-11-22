@@ -10238,6 +10238,8 @@ fn main(): i32 {
             "deep nesting": "impl I for S { fn a(self: &S): i32 { " + "{ " * 3000 + "}" * 3000 + " return 1; } }\n",
             "pub": "pub impl I for S { }\n",
             "generic": "impl<T> I for S { fn a(self: &S): i32 { return 1; } }\n",
+            # is1-a5 nit: a head cut by a stray `}` consumes it (one E0701, no E0003).
+            "stray brace": "impl I for S }\n",
         }
         for label, block in legacy.items():
             with self.subTest(legacy=label):

@@ -1116,6 +1116,11 @@ struct ConformanceDecl {
     std::optional<Type> resolved_target = {}; // checker (A2)
     // IS1 A3: a statement's Module::implementations index (checker, once per parse).
     std::optional<size_t> implementation = {};
+    // is1-a5 nit: a list item's declaration (index in Module::structures, or enumerations when
+    // owner_enumeration); its generics (`struct Wrap<T> impl Tag<T>`) are in scope in the
+    // interface arguments. Unset for statements.
+    std::optional<size_t> owner = {};
+    bool owner_enumeration = false;
     bool poisoned = false;
 };
 // IS1 A1 (spec 20 `assoc_def`): `type T.Name = X;` / `type T.I<A>.Name = X;` at module scope.
