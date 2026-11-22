@@ -75,6 +75,27 @@ std::string entity_key(const std::string& first) {
     }
     return first;
 }
+// The built module keeps the IRBuilder's DataLayout-free fold of a byte GEP from null
+// (`getelementptr (i8, ptr null, i64 N)`, memory::without_provenance of a constant); the parsed
+// text's instruction folds with the DataLayout to `inttoptr (i64 N to ptr)`. Same value: spell
+// both the second way (h2-6d).
+void fold_null_byte_gep(std::string& line) {
+    static const std::string head = "getelementptr (i8, ptr null, i64 ";
+    for (auto at = line.find(head); at != std::string::npos; at = line.find(head, at)) {
+        const auto digits = at + head.size();
+        auto end = digits + (digits < line.size() && line[digits] == '-' ? 1 : 0);
+        while (end < line.size() && std::isdigit(static_cast<unsigned char>(line[end])) != 0) {
+            ++end;
+        }
+        if (end == digits || end >= line.size() || line[end] != ')') {
+            at = digits;
+            continue;
+        }
+        const auto folded = "inttoptr (i64 " + line.substr(digits, end - digits) + " to ptr)";
+        line.replace(at, end + 1 - at, folded);
+        at += folded.size();
+    }
+}
 using Entities = std::vector<std::pair<std::string, std::vector<std::string>>>;
 Entities entities(const std::string& printed) {
     std::istringstream lines(printed);
@@ -106,6 +127,7 @@ Entities entities(const std::string& printed) {
     for (auto& entity : raw) {
         for (auto& entity_line : entity) {
             entity_line = inline_groups(entity_line, groups);
+            fold_null_byte_gep(entity_line);
         }
         // Comments inside a body (a label's `; preds = ...` follows use-list order, which a
         // parsed and a built module need not share) are not IR.
