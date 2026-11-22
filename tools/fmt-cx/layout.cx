@@ -242,18 +242,25 @@ fn following(src: Slice<u8>, p: &mut Layout): lex::Token {
     return lex::next(src, p.tok.end);
 }
 
+// C++ `split_first`: consumes the first byte of a multi-byte token (`>>`, `>=`, `*=`) with
+// `role`; the rest stays the current token (a logical split at its start).
+fn split_first(p: &mut Layout, role: u32) {
+    let t = p.tok;
+    mark(p, t.start, role);
+    if (p.split_count == max_splits) {
+        p.failed = 2;
+        return;
+    }
+    p.splits[p.split_count] = t.start + 1;
+    p.split_count += 1;
+    p.tok.start = t.start + 1;
+}
+
 // `close_angle`: one closing angle, splitting `>>` / `>=` / `>>=` into `>` + rest.
 fn close_angle(src: Slice<u8>, p: &mut Layout) {
     let t = p.tok;
     if (lex::code(t.kind) == 3 && t.end - t.start > 1 && src[t.start] == b'>') {
-        mark(p, t.start, angle_close);
-        if (p.split_count == max_splits) {
-            p.failed = 2;
-            return;
-        }
-        p.splits[p.split_count] = t.start + 1;
-        p.split_count += 1;
-        p.tok.start = t.start + 1;
+        split_first(p, angle_close);
         return;
     }
     mark_need(src, p, ">".bytes(), angle_close);
@@ -311,7 +318,11 @@ fn generic_params(src: Slice<u8>, p: &mut Layout) {
 
 fn type_atom(src: Slice<u8>, p: &mut Layout) {
     if (eat(src, p, "(".bytes())) {
+        // D591: `x as (u8*)` parses the pointer suffix (C++ `CastTypeScope` false).
+        let outer = p.in_cast;
+        p.in_cast = false;
         parse_type(src, p);
+        p.in_cast = outer;
         need(src, p, ")".bytes());
         return;
     }
@@ -380,9 +391,17 @@ fn type_level(src: Slice<u8>, p: &mut Layout) {
     // Each `[N]` / `*` suffix is one nesting level (C++ `suffix_levels`); `*` is no suffix in a
     // cast type (D591: `x as u64 * 2` multiplies).
     let base = p.depth;
-    while (p.failed == 0 && (at(src, p, "[".bytes()) || (at(src, p, "*".bytes()) && p.in_cast == false))) {
+    while (p.failed == 0 && (at(src, p, "[".bytes()) ||
+        ((at(src, p, "*".bytes()) || at(src, p, "*=".bytes())) && p.in_cast == false))) {
         if (enter(p) == false) {
             return;
+        }
+        if (at(src, p, "*=".bytes())) {
+            // `let q:i32*=p;`: the lexer formed `*=`; take the `*` and leave `=`.
+            split_first(p, suffix);
+            outer = pending;
+            pending = false;
+            break;
         }
         if (at(src, p, "*".bytes())) {
             mark_here(p, suffix);

@@ -227,10 +227,12 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   without named initializers; `unsafe {`; assignment ops; C++ `later` words refused).
 - Types gain H2.1a raw pointers: `const` + `*` suffix (Suffix) per level, `(const T*)?` rule,
   repeated `?` / suffix after `?` / `<` after a type refused. Array lengths parse as expressions.
+  Main's H2.1a review carries ported after rebase: `T*=` splits into `*` Suffix + `=` (shared
+  `split_first`, a logical split like `>>`), `(` in a cast type clears `in_cast` (`as (u8*)`).
 - D560 scan (`type_arguments_follow`) ported token for token over a re-lexing cursor; each scan
   decides every `<` it opens (memo D-C81), so `a < b, c < d, ...` stays linear.
 - `$"` holes have no roles (C++ parses holes with a null layout sink): the literal is one atom.
-- Skips (D-C49) removed: `fmt-cx-layout` compares whole files. 59 corpus files + 6 snippets match
-  (3598 C++ roles), 17 refusals (6 deep: type / expr / prefix / block / pointer / `$"`; 11
+- Skips (D-C49) removed: `fmt-cx-layout` compares whole files. 59 corpus files + 7 snippets match
+  (3616 C++ roles), 17 refusals (6 deep: type / expr / prefix / block / pointer / `$"`; 11
   `reject-*` C++-rejected shapes, Crux `failed` too), 10 C++-rejected corpus files skipped (D-C50).
   Mutation check: `while (` Control -> List + D560 verdict "any" -> 15 of 82 fail.

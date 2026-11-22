@@ -268,6 +268,9 @@ LAYOUT_SNIPPETS = {
                     b"    return $\"{x + 1}\";\n}\n"),
     "statement-match": (b"module m;\nfn f(): i32 {\n    match x { .a => { return 1; } _ => { } }\n"
                         b"    match y { _ => 2, };\n    return 0;\n}\n"),
+    # `*=` after a pointer type splits into `*` Suffix + `=` (H2.1a review); `as (T*)` parses `*`.
+    "pointer-split": (b"module m;\nvar g:i32*=p;\nfn f() {\n    let q:const u8*=p;\n"
+                      b"    let s = x as (u8*); let t = y as u64 * 2; var r: (u8*)? = null;\n}\n"),
     # Hostile expression / block nesting: C++ E0002, Crux `failed` 3, never a stack overflow.
     "deep-expr": b"module m;\nconst a: i32 = " + b"(" * 3000 + b"1" + b")" * 3000 + b";\n",
     "deep-prefix": b"module m;\nconst a: i32 = " + b"-" * 3000 + b"1;\n",
