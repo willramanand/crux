@@ -96,6 +96,7 @@ Choice per library still confirmed in its std module design doc (std-standards: 
    for non-exported fns, `.llvm_addrsig` (so `--icf=safe` can fold Crux code), reachable-only std
    emission (compile time too), then a multi-function size case (unused Crux fn absent).
    Slice 2 done (`c-vendor-6d`, D-C40): function sections, multi-std size case (Notes `- 6c slice 2`).
+   Still open (D-C40 deferred): data sections, `.llvm_addrsig`, reachable-only std emission.
 7. **Targets + reproducibility.** x86_64 windows-msvc + linux-gnu (aarch64 when the target lands); every
    archive built twice -> byte-identical. Check: hash compare ctest, G4 leg.
 8. **Supply chain.** `vendor_c.py update <lib> <tag>` (rewrites MANIFEST, regenerates prefix list),
@@ -292,11 +293,17 @@ symbol check as a hard gate. Phase end: clash gate + all vendor ctests green on 
   User review.
 - D-C40 (6c slice 2): each defined Crux function gets its own section after the pass pipeline
   (`emit.cpp function_sections`, the C API has no FunctionSections setter): COFF = `nodeduplicate`
-  COMDAT keyed by the function (what clang `/Gy` emits), ELF = explicit `.text.<fn>`. Functions
-  with a comdat / section keep theirs; private functions stay in `.text` (no COFF symbol). Not
-  done: data sections (string literals of dropped fns stay, small), `.llvm_addrsig` (no C API:
-  Crux code still never ICF-folded on ELF), reachable-only std emission (GC already drops unused
-  std from the exe; only compile time is left, which is a P2 frontend item). Alt: emit per-fn
+  COMDAT keyed by the function (what clang `/Gy` emits), ELF = explicit `.text.<fn>`, Mach-O =
+  nothing (LLVM's `.subsections_via_symbols` already lets ld64 `-dead_strip` per function; a
+  `.text.<fn>` name is a fatal "segment,section" error there). The scheme follows
+  `object_format(triple)` (llvm::Triple's default format; the C API has no getter). Functions
+  with a comdat / section keep theirs; private functions stay in `.text` (no COFF symbol).
+  Deferred, why (ROADMAP 6c unchecked rows, debt row `vendor | 6c slice 2 (D-C40)`): data
+  sections (string literals of dropped fns stay; small, and per-global sections need the same
+  post-pass walk over globals -> next slice), `.llvm_addrsig` (no C API setter for
+  TargetOptions::EmitAddrsig: Crux code still never ICF-folded on ELF; needs a C++ shim or an
+  LLVM C API patch), reachable-only std emission (GC already drops unused std from the exe; only
+  compile time is left, which is a P2 frontend item). Alt: emit per-fn
   sections in the sink / lowering text (sink-check visible), or a C++ shim for TargetOptions.
   User review.
 
