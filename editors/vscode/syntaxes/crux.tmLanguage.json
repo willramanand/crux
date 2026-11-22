@@ -264,9 +264,9 @@
           "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.crux" } },
           "patterns": [
             {
-              "comment": "c-debt-batch6: a `//` comment inside a hole runs to the line end and the hole (and its literal) go on at the next line, as in the compiler (`$\"{x // }\"\\n}!\"`); the continuation stops before the closing `}`.",
+              "comment": "c-debt-batch6: a `//` comment inside a hole runs to the line end and the hole (and its literal) go on at the next line, as in the compiler (`$\"{x // }\"\\n}!\"`); the continuation stops before the closing `}`. c-debt-batch7 (D-C116): it also stops before a line-ending `;` (a statement end, never inside a hole's expression), so an unclosed hole ends there instead of swallowing the rest of the file.",
               "begin": "//.*$",
-              "end": "(?=\\})",
+              "end": "(?=\\})|(?=;[ \\t]*$)",
               "beginCaptures": { "0": { "name": "comment.line.double-slash.crux" } },
               "patterns": [{ "include": "$self" }]
             },

@@ -1,0 +1,12 @@
+// SYNTAX TEST "source.crux" "unclosed interpolation hole after a // comment"
+fn main(): i32 {
+    // c-debt-batch7 (D-C116): an unclosed hole continued past a `//` comment ends at the next
+    // line-ending `;` (old grammar kept the rest of the file inside the hole).
+    let u = $"{x // open
+    let w = 1;
+    let v = 2;
+//  ^^^ storage.type.binding.crux
+//  ^^^ - meta.interpolation.crux
+    return 0;
+//  ^^^^^^ - string.interpolated.crux
+}
