@@ -690,18 +690,18 @@ Json Server::code_actions(Document& document, const Json& params) {
                                                      spelled.back() == '>') {
                 const std::string_view list = spelled;
                 std::vector<std::string> arguments;
-                size_t depth = 0, from = open + 1;
-                for (size_t i = from; i + 1 < list.size(); ++i) {
+                size_t depth = 0, item_start = open + 1;
+                for (size_t i = item_start; i + 1 < list.size(); ++i) {
                     if (list[i] == '<' || list[i] == '(' || list[i] == '[') {
                         ++depth;
                     } else if ((list[i] == '>' || list[i] == ')' || list[i] == ']') && depth) {
                         --depth;
                     } else if (list[i] == ',' && depth == 0) {
-                        arguments.push_back(trimmed(list.substr(from, i - from)));
-                        from = i + 1;
+                        arguments.push_back(trimmed(list.substr(item_start, i - item_start)));
+                        item_start = i + 1;
                     }
                 }
-                arguments.push_back(trimmed(list.substr(from, list.size() - 1 - from)));
+                arguments.push_back(trimmed(list.substr(item_start, list.size() - 1 - item_start)));
                 if (arguments.size() == declared->generics.size()) {
                     // Placeholders first so `<A, B>` -> `<B, A>` does not chain.
                     for (size_t i = 0; i < arguments.size(); ++i) {
