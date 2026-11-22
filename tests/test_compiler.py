@@ -5173,6 +5173,14 @@ fn main():i32{
         self.assertEqual([d["code"] for d in data["diagnostics"]], ["E9000"], data)
         self.assertIn("keeps a type parameter", data["diagnostics"][0]["message"])
 
+    def test_generic_member_on_call_result(self):
+        # Debt BUG (c3 slice 3): a member on a generic call result (`first(&q, &r).v`) took the
+        # hint's unsubstituted `&T` and reported E0102 "type 'T' has no fields".
+        self.native("module tests::mem;\nstruct B { v: i32; }\n"
+                    "fn first<T>(a: &T, b: &T): &T from a { return a; }\n"
+                    "fn main(): i32 { let q = new B { v: 5 }; let r = new B { v: 1 };"
+                    " let x = first(&q, &r).v; return x + first(&r, &q).v; }\n", exit_code=6)
+
     def test_generic_instance_foreign_impl(self):
         # c4 slice 1 fix: a bound call on a type whose impl of the interface is written in the
         # interface's module (not the type's) links `crux_fn_<interface module>$T.m`; O0 and O2.

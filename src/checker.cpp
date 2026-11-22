@@ -2755,6 +2755,11 @@ class Checker {
                 while (base->reference() || base->form == Type::Owner) {
                     base = *base->element;
                 }
+                // A generic call's hint keeps its unsubstituted result (`&T`): the field is
+                // known only once the call is checked, so no hint here.
+                if (base->form == Type::Parameter) {
+                    return {};
+                }
                 return field(*base, e->text, e->span).first->type;
             }
         }
