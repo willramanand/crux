@@ -227,6 +227,31 @@ struct RemoveOnExit {
     RemoveOnExit(const RemoveOnExit&) = delete;
     RemoveOnExit& operator=(const RemoveOnExit&) = delete;
 };
+// D507: where `output` is linked before publication. The PDB of a Windows debug link records the
+// staged executable and PDB paths, and /Brepro derives the exe's PDB GUID and timestamps from the
+// PDB, so a per-process name made every debug rebuild differ. The caller holds the output lock
+// (keyed by the output's file name, which this name embeds), so a fixed name has no other cruxc
+// writer: a regular file there is our own leftover and is removed. Anything else there (a
+// directory, a link, a file that cannot be removed) falls back to a name unique to this process.
+fs::path staged_link_output(const fs::path& output) {
+    const auto parent = output.parent_path();
+    const auto ext = output.extension().string();
+    const auto stem = "." + output.filename().string() + ".crux-staged-";
+    const auto fixed = parent / (stem + "link" + ext);
+    const auto clear = [](const fs::path& path) {
+        std::error_code error;
+        const auto status = fs::symlink_status(path, error);
+        if (status.type() == fs::file_type::not_found) {
+            return true;
+        }
+        return !error && status.type() == fs::file_type::regular &&
+               fs::remove(path, error) && !error;
+    };
+    if (clear(fixed) && clear(fs::path(fixed).replace_extension(".pdb"))) {
+        return fixed;
+    }
+    return parent / (stem + unique_suffix() + ext);
+}
 // One LLVM context and the module built in it (in-process codegen, P1b 11a): the module is
 // disposed before its context, on every path.
 struct LlvmModule {
@@ -1008,11 +1033,9 @@ static int run_compiler(int argc, char** argv) {
             if (emit_llvm) {
                 fs::create_directories(staged_irs);
             }
-            // Linked beside the output so the final rename stays on one volume. The name is
-            // unique per process and build, so no other writer (or a leftover entry) can collide.
-            const RemoveOnExit staged_output(output.parent_path() /
-                                             ("." + output.stem().string() + ".crux-staged-" +
-                                              unique_suffix() + output.extension().string()));
+            // Linked beside the output so the final rename stays on one volume, at a fixed name
+            // (reproducible debug PDB + exe, D507) unless a foreign entry holds it.
+            const RemoveOnExit staged_output(staged_link_output(output));
             // H1.2a: a Windows debug link writes its PDB beside the staged executable and both
             // are published together, so a failed link leaves no partial PDB and the published
             // executable never names a stale one.

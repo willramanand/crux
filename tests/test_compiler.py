@@ -5766,6 +5766,26 @@ fn main():i32{
         self.assertTrue((blocker/"keep").is_file())
         self.assertEqual(sorted(p.name for p in source.parent.glob(".program.crux-staged*")),[blocker.name])
 
+    @unittest.skipUnless(os.name=="nt","the PDB + /Brepro GUID are Windows-only (ELF: H1.3a test)")
+    def test_windows_debug_build_is_reproducible(self):
+        """D507: two cold debug builds of one output give byte-identical exe + PDB (same RSDS GUID)."""
+        source=self.fixture("module repro; fn main():i32{return 3;}","repro debug")
+        output=source.parent/"program.exe";pdb=source.parent/"program.pdb";cache=source.parent/"cache"
+        runs=[]
+        for _ in range(2):
+            shutil.rmtree(cache,ignore_errors=True)
+            for path in (output,pdb):
+                path.unlink(missing_ok=True)
+            self.envelope(self.invoke("build",source,"-o",output,"--cache-root",cache,"--debug=full","--format","json"))
+            image=output.read_bytes()
+            at=image.find(b"RSDS")
+            self.assertGreater(at,0,"executable has no CodeView RSDS record")
+            runs.append((image[at+4:at+20],hashlib.sha256(image).hexdigest(),hashlib.sha256(pdb.read_bytes()).hexdigest()))
+        self.assertEqual(runs[0][0],runs[1][0],"RSDS PDB GUID differs between builds")
+        self.assertEqual(runs[0],runs[1],"exe / PDB bytes differ between builds")
+        self.assertEqual(subprocess.run([str(output)],timeout=10 * SCALE).returncode,3)
+        self.assertEqual(list(source.parent.glob(".program.exe.crux-staged*")),[])
+
     def test_lock_wait_is_reported(self):
         """A build blocked on another holder's output lock says what it waits for."""
         source=self.fixture("module waiting; fn main():i32{return 5;}","lock wait")
