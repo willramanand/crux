@@ -290,7 +290,8 @@ Each row: case — expected — test (step).
 - D692 (H3.1a, lane B) Slice a validates directives in the parser against the registry, with literal arguments
   only (unsuffixed integer, string); a named constant / expression argument -> E0802 "named constants are not
   supported yet". Const-expr args (`@layout::align(PAGE)`) + the checker-side fold move to H3.1b, where the
-  engine first reads them; no directive has any effect before then, so nothing is silently ignored.
+  engine first reads them. Fix-up (D695): a valid directive whose engine has not landed is refused (E0901
+  naming the step), so nothing is silently ignored.
 - D693 (H3.1a) The interface-hash fold of directives moves from slice a to H3.1b together with its L30 cache test:
   with no layout effect a directive edit cannot change a dependent, so no stale-ABI window opens; the cache prefix
   is unchanged in slice a.
@@ -298,6 +299,11 @@ Each row: case — expected — test (step).
   (W <= the field type's bits) lands with the bitfield engine (H3.3a). `@target` on a struct field -> E0122 (top
   level only, like an expression), unattached directives (e.g. on `fn`, `import`, `const`) -> E0801 naming the
   allowed attachments.
+- D695 (H3.1a fix) Registry rows carry `effective` + `lands`; a validly attached directive of a row that is not
+  effective -> E0901 "'@layout::packed' parsed but has no layout effect yet (H3.2)" (spec: E0901 = feature
+  absent; E0801 stays unknown / wrong attachment). All layout rows not effective: align flips in H3.1b, packed
+  H3.2, bits H3.3a, gpu / vec / cb_element H3.4. `capabilities` rows gain `"effective"`. Before: valid
+  `@layout::align(16)` accepted with align 4 = silent wrong ABI.
 
 ## Implementation notes
 
@@ -316,5 +322,9 @@ Each row: case — expected — test (step).
   directives per stack <= registry rows (repeat = E0803); `@target` stacks stay uncapped (existing test).
 - `c struct` / `c union` / gpu-field rows exist but no such decl yet -> `gpu`, `vec`, `cb_element` are E0801
   everywhere until H3.1b / H3.4a.
-- Tests: `test_builtin_layout_annotations_registry` (accept + O0 / O2 run unchanged, 22 reject rows E0801-E0803 /
-  E0122 / E0901, capabilities rows); existing target tests unchanged. Manual ch. 13 index rows E0801-E0803.
+- Fix round (D695): `Entry::effective` / `lands`; `attach_builtins()` refuses non-effective rows after the
+  attachment check (E0901); E0803 span = `@` .. name; literals have no `0X` / `0o` prefix
+  (`let x = 0X10;` = E0003), so `@layout::align(0X10)` stays E0802 (pinned); E0803 span pinned (30, 44).
+- Tests: `test_builtin_layout_annotations_registry` (5 not-yet rows E0901 + message, align_of probe refused,
+  target-only accept, `0X10` pin, 25 reject rows (was 23; + vec / cb_element) E0801-E0803 / E0122 / E0901, capabilities rows +
+  `effective`); existing target tests unchanged. Manual ch. 13 index rows E0801-E0803.

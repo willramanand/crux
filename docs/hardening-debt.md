@@ -962,3 +962,4 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] fmt | H3.1a: formatter / tree-sitter / LSP not checked on field-level `@layout::` stacks (struct-body Prefix marks only) -> round-trip test | src/parser.cpp field_builtins | lane C H3.5
 - [ ] layout | H3.1a: no fail-on-old run shown for E0801-E0803 rejections (fast mode; old binary gives E0901) | tests/test_compiler.py test_builtin_layout_annotations_registry | HX
 - [ ] layout | H3.1a: `@layout::align` on statics parses but statics are E0901 (globals unimplemented); COFF 8192 cap (D-C55) unchecked | src/parser.cpp global branch | H4.3
+- [ ] layout | H3.1a fix: `literal_number` `0o` branch dead (lexer / checker know only `0x` / `0b`); drop or add `0o` to literals together | src/parser.cpp literal_number | HX
