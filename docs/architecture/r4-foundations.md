@@ -267,6 +267,22 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 470. D470 (c3 slice 3): LSP type-parameter uses = word tokens spelling the name after its declaration up
      to the fn body's end, not after a `.`; a value named like the parameter also matches (rare). Alt:
      checker-recorded reference spans per Type leaf (types carry no spans yet).
+471. D471 (c5 slice 1): a generic struct / enum instance is its own nominal type named by its canonical
+     args (`mod.Pair<u8, u64>`), registered beside the templates in `program.structures` /
+     `enumerations` (owned by `Program::structure_instances` / `enumeration_instances`). Its fields are
+     re-resolved from the template's written field types with the params bound to the args, so layout,
+     copy / linear / cleanup traits, drop glue and field access reuse the non-generic paths unchanged.
+     Alt: one generic type with substituted field views (every layout / trait / drop site learns args).
+472. D472 (c5 slice 1): args come from the literal / variant path (`Pair<u8, u64> { .. }`,
+     `Opt<u8>.some { .. }`) or from the expected type (`let q: Pair<i32, bool> = Pair { .. }`, `.none`
+     where an `Opt<u8>` is expected); otherwise E0102 "needs type arguments" (no inference from field
+     values yet). A bare template name in a type is E0102. Alt: infer args from field values.
+473. D473 (c5 slice 1): inside generic code `Pair<T, u8>` is a check-only parametric shape
+     (`TypeTraits::parametric`, Parameter leaves size 0); unify / substitute see through its args and the
+     codegen clone maps it to the concrete instance (`substitute_instance_type`). The LSP root recheck
+     drops every instance and falls back to a full check (`instances_forgotten`). The cache key needs no
+     new shape: `interface_text` now spells the template's param names, and instance layouts come from
+     the template's fields (already in the interface). Alt: per-root instance ownership.
 559. D559 (c1): a type argument is a type, or an integer / char literal (optionally `-`) for a `const` parameter
      (`Mat<3, -4>`); a bare name (`Mat<R, C>`) parses as a type and the checker decides later whether it names a
      const parameter. Braced `{ expr }` const arguments wait for c6. Bounds are `+`-joined paths; no `where`.
@@ -758,3 +774,28 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   tag `crux-instance-1` bumps when the encoding changes (old caches then miss, never collide).
 - Slice 3 (next, carried): DISubprogram names with type args (`id<i32>`; debug info shows base name),
   demangle side table, Linux G4 run of the generic fuzz, 500-seq generic fuzz on Release.
+
+### c5 (branch `r4c-c5`; D471-D473)
+- Slice 1 done: generic structs / enums declare + check once (fields = `Type::Parameter`), each arg set
+  = own instance (D471): `make_instance` / `instantiate_type` / `settle_pending_instances` /
+  `substitute_instance_type` (src/checker.cpp), fields `Structure::instance_of` / `instance_args` /
+  `written_fields` / `generic_unit` (src/crux.hpp). Layouts + traits fixpoint include instances; ones made
+  after `traits_final` settle traits at once, their layout (shared `measure_layout`: by-value cycle E0102,
+  limits E0002) + the storage checks of their field types wait until the outermost instance has all
+  its fields (`Program::instance_nesting`, `unsettled_instances`, `deferred_storage`); a failure poisons
+  the group (D201). Polymorphic recursion: instance names spend the type-name budget (E0002). Literals / variant paths with args or an expected instance (D472);
+  generic fns over instances via parametric shapes (D473, codegen/instances.cpp substitute). `$g` ABI
+  unchanged; provider fold + interface text carry the template (no crux-cgu bump).
+- Tests: `test_generic_types` (O0 + O2 exit 88; IR literal types for `Pair<u8, u64>`, nested
+  `Pair<Opt<u8>, u32>`, `Opt<u8>`, clone GEP into `Pair<i32, u8>`), `test_generic_types_cleanup` (frees
+  [4, 5, 3, 2, 1] O0 + O2), `test_generic_types_rejected` (E0102 arity / bare / field, E0205, E0204,
+  E0901 bounds / const params / args on non-generic), `test_generic_type_cache` (dep template field order
+  edit -> cgus (2, 0), exit 1 -> 2), `test_generic_types_first_made_in_body` (`own L<T>?` / tree enum first
+  made in main, O0 + O2 exit 12), `test_generic_types_body_made_refusals` (by-value cycle E0102,
+  polymorphic recursion E0002 doubling + linear, no E9000). layout_probe: 5 instance shapes vs clang on 6 targets. All
+  `test_generic*` pass with `CRUX_INTERNAL_RECHECK_INSTANCES=1`; `incremental_fuzz.py --generic` 15 seq 0 fail.
+  G8 finding `bugprone-empty-catch` in `recheck_instance_borrows` -> NOLINT with reason (Stop follows a
+  recorded diagnostic, read right after).
+- Slice 2 (next): associated types `T.Name` (`Self.Name` in requirements, E0901 today), args on the type
+  `Pair<u8>.make()` + methods / impls on generic types, generic aliases, bounds + const params on type
+  params (E0901 today), destructors on generic structs, arg inference from literal field values (D472 alt).
