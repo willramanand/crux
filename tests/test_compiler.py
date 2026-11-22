@@ -5251,6 +5251,24 @@ fn main():i32{
         data = self.reject(head + "fn Vec3.other(self: Vec3): Self.Output { return self.x; }\nfn main() {}\n", "E0416")
         self.assertIn("'Self.Output' is ambiguous", data["diagnostics"][0]["message"])
 
+    def test_interface_is1_owner_params_in_list_args(self):
+        # is1-c3b (debt :884): `struct Wrap<T> impl Tag<T>` / `enum Opt<T> impl Mark<T>, Tag<T>`
+        # -> the declaration's own parameters resolve in a list item's arguments (old: E0100);
+        # the requirement's `T` meets the method's; native O0 + O2.
+        text = ("module tests::is1;\n"
+                "interface Tag<T> { fn tag(self: &Self, x: &T): i32; }\ninterface Mark<T> { }\n"
+                "struct Wrap<T> impl Tag<T> { v: T; n: i32; }\n"
+                "fn Wrap.tag(self: &Wrap<T>, x: &T): i32 { return self.n; }\n"
+                "enum Opt<T> impl Mark<T>, Tag<T> { some { v: T }, none }\n"
+                "fn Opt.tag(self: &Opt<T>, x: &T): i32 { return 2; }\n")
+        run = text + ("fn main(): i32 { let w = Wrap<u8> { v: 1, n: 40 }; let o = Opt<bool>.none;\n"
+                      "  let b: u8 = 3; let t = true; return w.tag(&b) + o.tag(&t); }\n")
+        self.native(run, exit_code=42)
+        self.native(run, exit_code=42, mode="release")
+        bad = run.replace("fn Wrap.tag(self: &Wrap<T>, x: &T)", "fn Wrap.tag(self: &Wrap<T>, x: &u8)")
+        data = self.reject(bad, "E0413")
+        self.assertIn("does not match the signature Tag requires", data["diagnostics"][0]["message"])
+
     def test_interface_is1_a6c_review_fixes(self):
         # is1-a6c review SHOULD: a foreign struct's qualified member declared before the plain
         # `fn q::Sq.mul` (old: E0416 'already defined' + E0102; swapped order built) -> both

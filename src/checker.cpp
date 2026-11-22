@@ -9285,7 +9285,26 @@ class Phases {
                                 decl.span);
                 }
                 resolving = true;
-                auto resolved = resolve_interface(unit, decl.interface_type, decl.interface_span);
+                // is1-c3b: `struct Wrap<T> impl Tag<T>` / `enum E<T> impl I<T>` -> the
+                // declaration's own generic parameters are in scope in the item's arguments.
+                const std::vector<GenericParam>* owner_generics = nullptr;
+                for (const auto& s : module.structures) {
+                    if (s.name == decl.target.name.str() && !s.generics.empty()) {
+                        owner_generics = &s.generics;
+                    }
+                }
+                for (const auto& e : module.enumerations) {
+                    if (e.name == decl.target.name.str() && !e.generics.empty()) {
+                        owner_generics = &e.generics;
+                    }
+                }
+                auto resolved = [&] {
+                    if (owner_generics) {
+                        const TypeParameters scope(program, *owner_generics);
+                        return resolve_interface(unit, decl.interface_type, decl.interface_span);
+                    }
+                    return resolve_interface(unit, decl.interface_type, decl.interface_span);
+                }();
                 resolving = false;
                 decl.resolved_target = conformance_target(unit, decl.target, decl.target_span);
                 const auto& target = *decl.resolved_target;

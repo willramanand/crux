@@ -5748,8 +5748,8 @@ class LspTests(unittest.TestCase):
         main=self.write('main.cx',text)
         client=self.client()
         client.open(main,text)
-        # E0100: the checker does not yet take a struct parameter in a list item's arguments.
-        self.assertEqual(sorted(d.get('code') for d in errors(client.diagnostics(main))),['E0100','E0412'])
+        # is1-a5: Wrap's `T` is in scope in its list item's arguments (was E0100).
+        self.assertEqual(sorted(d.get('code') for d in errors(client.diagnostics(main))),['E0412'])
         at=text.index('Tag<T> {',text.index('struct Wrap'))+4
         got=client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},'position':position(text,at,False)})
         got=got[0] if isinstance(got,list) else got
