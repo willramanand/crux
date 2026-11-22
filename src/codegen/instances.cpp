@@ -358,10 +358,18 @@ class Instantiator {
         }
         // IS1 A6 slice 2: the method meeting the bound's requirement for this conformance
         // (bounds never name a generic interface, so the args text is empty); this reaches a
-        // qualified member `fn T.I.m`, which no `T.m` link name would.
+        // qualified member `fn T.I.m`, which no `T.m` link name would. A generic instance's
+        // conformance is keyed by its template (D479, checker conformance_key).
         if (e.bound_interface) {
-            const auto met =
-                program.conformance_methods.find({e.bound_interface, type.name.str(), "", e.text});
+            std::string key = type.name.str();
+            if (auto s = program.structures->find(type.name);
+                s != program.structures->end() && s->second->instance_of) {
+                key = s->second->instance_of->type.name.str();
+            } else if (auto en = program.enumerations->find(type.name);
+                       en != program.enumerations->end() && en->second->instance_of) {
+                key = en->second->instance_of->type.name.str();
+            }
+            const auto met = program.conformance_methods.find({e.bound_interface, key, "", e.text});
             if (met != program.conformance_methods.end() && met->second.first &&
                 result.functions.contains(met->second.first->link_name)) {
                 return met->second.first->link_name;

@@ -3231,13 +3231,26 @@ class Checker {
             if (dot == std::string::npos) {
                 return false;
             }
+            // is1-a6b review: `Bx<i32>.Score.score(&b)` -> the args are the owner's (`Bx`),
+            // the callee the qualified member's key `Bx.Score.score` (D719).
+            auto owner_end = dot;
             if (auto [generic, generic_enum] =
                     find_template(program, unit, e->text.substr(0, dot), &owner);
                 !generic && !generic_enum) {
-                return false;
+                const auto mid = dot > 1 ? e->text.rfind('.', dot - 1) : std::string::npos;
+                if (mid == std::string::npos || mid == 0) {
+                    return false;
+                }
+                if (auto [g, ge] = find_template(program, unit, e->text.substr(0, mid), &owner);
+                    !g && !ge) {
+                    return false;
+                }
+                owner_end = mid;
             }
             const auto* f = find_function(e->text, e->span);
-            return f && f->owner_generics;
+            return f && f->owner_generics &&
+                   (owner_end == dot ||
+                    (f->conformance_qualifier && qualified_member_name(*f) == e->text));
         };
         if (e->type_args && !template_path(*e) && e->kind != Expr::MethodCall &&
             (e->kind != Expr::Call || (e->type_args_on_type && !owner_args()) ||

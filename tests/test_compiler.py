@@ -5170,6 +5170,20 @@ fn main():i32{
                     "fn main(): i32 { let a = 1; let b = 2; let p = P { b: 3 };\n"
                     "  if (a < b && p.b < 4) { return 9; } return 0; }\n", exit_code=9)
 
+    def test_interface_is1_a6b_review_fixes(self):
+        # is1-a6b review SHOULD: `Holder<i32>.Score.score(&h)` puts the args on the owner type
+        # (old: E0901 'explicit type arguments'); nit: a bound call on a generic instance
+        # reaches its sole qualified member (conformance keyed by the template); native O0 + O2.
+        text = ("module tests::is1;\ninterface Score { fn score(self: &Self): i32; }\n"
+                "struct Holder<T> impl Score { v: T; }\n"
+                "fn Holder.Score.score(self: &Holder<T>): i32 { return 8; }\n"
+                "fn total<T: Score>(x: &T): i32 { return x.score(); }\n"
+                "fn main(): i32 { let h = Holder<i32> { v: 1 };\n"
+                "  return Holder<i32>.Score.score(&h) + Holder.Score.score(&h) + total(&h); }\n")
+        self.accept(text)
+        self.native(text, exit_code=24)
+        self.native(text, exit_code=24, mode="release")
+
     def test_interface_is1_later_words_keep_e0901(self):
         # is1-a1 review SHOULD: the statement branch needs `T [args] impl`, so a `later`
         # declaration word (non-reserved `c` included) keeps its E0901, not E0003.
