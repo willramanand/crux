@@ -816,9 +816,6 @@ struct Expr {
     // D667: a value read of a place rooted at a raw `*p` (`let r = *p`, `(*p)[i]` as a value);
     // a generic instance re-checks that the copied type holds no borrow.
     bool raw_value_read = false;
-    // L4 (core-ergonomics.md section 4): a `@build::embed` / `@build::embed_text` literal whose
-    // file the loader has not read yet; `text` holds the written path until then.
-    bool embed_pending = false;
     // Integer spelled as a char literal (`'a'`: char) or byte literal (`b'a'`: u8); `text` is
     // then the decimal scalar value.
     // Text: a string literal (`"..."`, R2 step 3) typed `StringView`; `text` holds the decoded
@@ -861,6 +858,9 @@ struct Expr {
     // The checker folded a `memory::size_of` / `align_of` / `offset_of` query here (the LSP
     // hovers its value; an offset_of becomes a plain Integer, so the kind alone cannot tell).
     bool layout_query = false;
+    // L4 (core-ergonomics.md section 4): a `@build::embed` / `@build::embed_text` literal whose
+    // file the loader has not read yet; `text` holds the written path until then.
+    bool embed_pending = false;
     std::vector<std::string> field_names;
     std::vector<size_t> field_indices;
 };
