@@ -988,6 +988,7 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       more containers trust `Allocator` (r5-alloc-collections.md Calls D840)
 - [x] Allocator interface, `ArrayList<T>` growable (name: user 2026-11-20; contiguous + grows; never `Vec`:
   `Vec2` / `Vec3` / `Vec4` stay free for math), owned `String` (`String.from`), checked `from_utf8`
+      (soundness: safe `Allocator` impl hole D840 still open, row above)
 - [ ] Map/Set, formatting into writers, binary primitives
 - [ ] Shared ownership (spec §6 / §375, user 2026-11-21 "do what's best"): `Shared<T>` single-thread refcount
       (non-atomic, never `Share` / `Transfer`), explicit `.clone()`, no hidden count ops (rule 7), `ref struct` /

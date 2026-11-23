@@ -308,6 +308,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] borrow | R4-14 s1 review nit: requirement_borrow_sources fallback sets borrow_source = 0 for a static requirement with no borrowed input (`interface P { fn mk(): &Item; }`) -> call carries no loans, accepted silently (main gave E0902); unreachable for unsoundness (any impl is E0204) -> assign fallback only when a borrowed input exists, or validate requirement `from` with module-fn E0204 rules | src/checker.cpp requirement_borrow_sources | HX
 - [ ] process | pre-push hook: clang-tidy crashed (Stack dump, annotations.cpp:164:39 'Error evaluating statement') on main tree build under load (3 lanes + G3); same file passed G8 in worktrees; retry passed -> if repeats, retry-once in check script or pin LLVM | scripts pre-push / G8 | watch
 
+- [ ] tooling | R5.7 review nit: phase_bench.py same-day suffix loop b..z ends on `<date>z` even when it exists -> silent overwrite of a record; fail loudly when all suffixes taken | scripts/phase_bench.py:38-45 | HX
+
 ## Tooling (lane C)
 - [x] fmt-cx | (done `s1-fmt-2`) S1 slice 1 lexer: `$"` holes skipped by brace depth (text literal nested in a hole not scanned); `.invalid` has no error codes and no negative tests (C++ E0006 / E0007 / E0100); char literals not validated; trivia not emitted; corpus = 34 files, no fuzz | tools/fmt-cx/lex.cx interpolated / next, tests/test_fmt_cx.py | S1 slice 2
 - [x] fmt-cx | (done `s1-fmt-3`, D-C48 fixed cap 32) S1 slice 2: E0002 `$"` nesting limit not ported, Crux hole / interpolated recursion uncapped (stack overflow on hostile depth) (D-C46) | tools/fmt-cx/lex.cx hole / interpolated | HX
