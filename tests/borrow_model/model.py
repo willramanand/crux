@@ -40,10 +40,15 @@ from dataclasses import dataclass, field
 #   ('new',) | ('move', x) | ('movef', x, f)                                   -> own
 #   ('newpair',)                                                               -> pair
 #   ('borrow', mut, place) | ('copy', r) | ('mover', r) | ('first', e1, e2)
-#   | ('g', e1, e2)                                                            -> ref
+#   | ('g', e1, e2) | ('closure', mut, place)                                 -> ref
+# Closures (R4d d3 / d4): a borrowing closure has type ('&' | '&mut', 'fn') and value = the
+# loan of ('closure', mut, place) (place ('var', n) or ('whole', x) for an `x.a` capture), held
+# until its last ('callc', c), which reads (Fn) / writes (FnMut) the place. Type 'mclo' =
+# `fn [move x]`, declared with ('move', x); its call touches nothing outside it.
 # Statements:
 #   ('decl', name, type, expr)   ('assign', place, intexpr)   ('assign_own', x, ownexpr)
 #   ('assign_ref', r, refexpr)   ('bump', refexpr)   ('take', x)   ('take_field', x, f)
+#   ('callc', c, kind) -- calls closure c (kind 'fn' | 'mut' | 'move' only renders; below)
 #   ('assign_field', x, f, ownexpr)  -- reinitialises pair field f (the old value drops)
 #   ('handle', place) ('discard', x) ('fill', refexpr) ('set_res', place)  -- result obligations
 #   ('if', then, else|None)   ('while', body)   ('block', body)
@@ -301,6 +306,10 @@ class Checker:
             else:
                 pointee = "Item" if p[0] == "whole" else "i32"
             return Ref(locs, held | {lid}, mut, pointee)
+        if k == "closure":
+            # R4d d3 (D746): a borrowing closure literal holds a shared / exclusive loan on its
+            # captured place (a whole owner for `x.a` captures) until its last call.
+            return self.ref_expr(st, ("borrow", e[1], e[2]))
         if k in ("copy", "mover"):
             t, r = self.var(st, e[1])
             self.use_ref(st, r)
@@ -351,6 +360,9 @@ class Checker:
             elif t == "res":
                 assert e == ("mkres",), e
                 st.vars[name] = (t, "ok", True)
+            elif t == "mclo":
+                # d4 (D751): `fn [move x]` owns x (a move), borrows nothing.
+                st.vars[name] = (t, "ok", self.own_expr(st, e))
             else:
                 st.vars[name] = (t, "ok", self.ref_expr(st, e))
             out.append(("n", st))
@@ -387,6 +399,12 @@ class Checker:
         elif k == "bump":
             r = self.arg(st, s[1])
             self.call_arg(st, r)
+            out.append(("n", st))
+        elif k == "callc":
+            # A closure call uses its env loans and reads (Fn) / writes (FnMut) the captures.
+            t, v = self.var(st, s[1])
+            if t != "mclo":
+                self.call_arg(st, v)
             out.append(("n", st))
         elif k == "take":
             self.own_expr(st, ("move", s[1]))

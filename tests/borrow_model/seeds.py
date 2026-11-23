@@ -115,6 +115,35 @@ U = {
                                             ("assign", V("n2"), LIT), rd("v1", DEREF("r1")))), False),
 }
 
+# R4d d3 slice 7 (D746, D751): closure capture loans. A borrowing closure holds `&` / `&mut` on
+# its capture until its last call; `[move x]` moves x in. id -> (Program, accept?).
+CLO_S = ("decl", "k1", ("&", "fn"), ("closure", False, V("n1")))
+CLO_M = ("decl", "k1", ("&mut", "fn"), ("closure", True, V("n1")))
+CLO_X = ("decl", "k1", ("&", "fn"), ("closure", False, ("whole", "x1")))
+CALL_S1, CALL_M1 = ("callc", "k1", "fn"), ("callc", "k1", "mut")
+L = {
+    # Writing a shared capture before the last call.
+    "L1": (prog(f(n("n1"), CLO_S, ("assign", V("n1"), LIT), CALL_S1)), False),
+    # ... after the last call is fine.
+    "L2": (prog(f(n("n1"), CLO_S, CALL_S1, ("assign", V("n1"), LIT))), True),
+    # Reading an FnMut capture while the closure lives.
+    "L3": (prog(f(n("n1"), CLO_M, rd("v1", V("n1")), CALL_M1)), False),
+    # Loop-carried: the write in the loop body precedes the next iteration's call.
+    "L4": (prog(f(n("n1"), CLO_S, ("while", [CALL_S1, ("assign", V("n1"), LIT)]))), False),
+    # Moving the captured owner before the call.
+    "L5": (prog(f(x("x1"), CLO_X, ("take", "x1"), CALL_S1)), False),
+    # `[move x]`: x is gone, the closure stays callable.
+    "L6": (prog(f(x("x1"), ("decl", "k1", "mclo", ("move", "x1")), ("take", "x1"),
+                  ("callc", "k1", "move"))), False),
+    "L7": (prog(f(x("x1"), ("decl", "k1", "mclo", ("move", "x1")), ("assign_own", "x1", NEW),
+                  ("callc", "k1", "move"), ("callc", "k1", "move"))), True),
+    # A shared closure and a shared borrow coexist; an FnMut one excludes it.
+    "L8": (prog(f(n("n1"), CLO_S, ref("r1", I32S, bor(False, V("n1"))), CALL_S1,
+                  rd("v1", DEREF("r1")))), True),
+    "L9": (prog(f(n("n1"), CLO_M, ref("r1", I32S, bor(False, V("n1"))), CALL_M1,
+                  rd("v1", DEREF("r1")))), False),
+}
+
 RAW = {
     # K7 rust#25860: implied bounds + fn-pointer variance. Needs generics / fn types (none today).
     "K7": ("module k7;\nfn pick<T>(a: T): T { return a; }\nfn main() { }\n",
@@ -255,6 +284,9 @@ RECORDED = {
     # R4-14 slice 2 (D-C246): `from p, q` union; every reject is the model's 'invalid-ref' / 'escape'.
     "U1": "E0202", "U2": "E0202", "U3": "accept", "U4": "E0202", "U5": "accept", "U6": "accept",
     "U7": "E0204", "U8": "E0202",
+    # R4d d3 slice 7 (D746, D751): closure capture loans; all agree with the model.
+    "L1": "E0202", "L2": "accept", "L3": "E0202", "L4": "E0202", "L5": "E0202", "L6": "E0201",
+    "L7": "accept", "L8": "accept", "L9": "E0202",
 }
 
 
@@ -321,6 +353,7 @@ def model_cases():
     ]
     cases += [(k, p, ok) for k, (p, ok) in K.items()]
     cases += [(k, p, ok) for k, (p, ok) in U.items()]
+    cases += [(k, p, ok) for k, (p, ok) in L.items()]
     cases += [(k, prog(f(PAIR, *body)), ok) for k, (body, _, ok) in PM.items()]
     cases += [(k, prog(f(RES, *body)), ok) for k, (body, _, ok) in RESULTS.items()]
     return cases
@@ -329,6 +362,7 @@ def model_cases():
 def compiler_seeds():
     out = [(k, render(p), "accept" if ok else "E0202 (D129)" if k == "K6" else "reject") for k, (p, ok) in K.items()]
     out += [(k, render(p), "accept" if ok else "reject") for k, (p, ok) in U.items()]
+    out += [(k, render(p), "accept" if ok else "reject") for k, (p, ok) in L.items()]
     out += [(k, text, target) for k, (text, target) in RAW.items()]
     out += [(k, pm_text(k, text), "accept" if ok else "reject") for k, (_, text, ok) in PM.items()]
     out += [(k, rm_text(k, text), "accept" if ok else "reject") for k, (_, text, ok) in RESULTS.items()]

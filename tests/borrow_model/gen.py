@@ -71,7 +71,13 @@ def render_expr(e):
         return f"first({render_expr(e[1])}, {render_expr(e[2])})"
     if k == "g":
         return f"g({render_expr(e[1])}, {render_expr(e[2])}, c)"
+    if k == "closure":
+        place = f"{e[2][1]}.a" if e[2][0] == "whole" else e[2][1]
+        return f"fn() {{ {place} += 1; }}" if e[1] else f"fn(): i32 => {place}"
     raise AssertionError(e)
+
+
+CLOSURE_TYPES = (("&", "fn"), ("&mut", "fn"), "mclo")
 
 
 def render_block(body, indent):
@@ -79,7 +85,13 @@ def render_block(body, indent):
     out = []
     for s in body:
         k = s[0]
-        if k == "decl":
+        if k == "decl" and s[2] == "mclo":
+            out.append(f"{pad}var {s[1]} = fn [move {s[3][1]}](): i32 => {s[3][1]}.a;")
+        elif k == "decl" and s[2] in CLOSURE_TYPES:
+            out.append(f"{pad}var {s[1]} = {render_expr(s[3])};")
+        elif k == "callc":
+            out.append(f"{pad}{s[1]}();" if s[2] == "mut" else f"{pad}discard {s[1]}();")
+        elif k == "decl":
             out.append(f"{pad}var {s[1]}: {render_type(s[2])} = {render_expr(s[3])};")
         elif k == "assign":
             out.append(f"{pad}{render_place(s[1])} = {render_expr(s[2])};")
@@ -325,6 +337,8 @@ class Gen:
             s = self.stmt(scope, 0, False, ret)
             if s:
                 body.append(s)
+        if name == "f":
+            add_closures(random.Random(seed_closure(self.seed)), body)
         if ret is not None:
             e = self.ref_expr(scope, ret)
             while e is None or e[0] == "first":
@@ -352,6 +366,45 @@ class Gen:
 def seed_side(seed):
     """Seed of the side stream for choices added after the baseline was recorded."""
     return f"side:{seed}"
+
+
+def seed_closure(seed):
+    """Seed of the closure-shape stream (R4d d3 slice 7): seeds it skips render as before."""
+    return f"closure:{seed}"
+
+
+def add_closures(rng, body):
+    """Insert up to two closures over top-level `int` / `own` locals of f, each called once or
+    twice later (top level, or first thing in a later `if` / `while` body: loop-carried loans).
+    Only this stream's draws decide, so a seed it skips keeps its program byte-identical."""
+    if rng.random() >= 0.45:
+        return
+    for k in range(rng.randrange(1, 3)):
+        spots = []
+        for i in range(len(body) + 1):
+            names = [(s[1], s[2]) for s in body[:i] if s[0] == "decl" and s[2] in ("int", "own")]
+            if names:
+                spots.append((i, names))
+        if not spots:
+            return
+        i, names = rng.choice(spots)
+        n, t = rng.choice(names)
+        kind = rng.choice(["fn", "mut", "move"] if t == "own" else ["fn", "mut"])
+        c = f"k{k + 1}"
+        if kind == "move":
+            decl = ("decl", c, "mclo", ("move", n))
+        else:
+            place = ("whole", n) if t == "own" else ("var", n)
+            decl = ("decl", c, ("&mut", "fn") if kind == "mut" else ("&", "fn"), ("closure", kind == "mut", place))
+        body.insert(i, decl)
+        call = ("callc", c, kind)
+        for _ in range(rng.randrange(1, 3)):
+            j = rng.randrange(i + 1, len(body) + 1)
+            target = body[j] if j < len(body) else None
+            if target and target[0] in ("while", "if") and rng.random() < 0.5:
+                body[j] = (target[0], [call, *target[1]], *target[2:])
+            else:
+                body.insert(j, call)
 
 
 def generate(seed):
