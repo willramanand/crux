@@ -91,6 +91,7 @@ enum : int {
     CXType_FunctionNoProto = 110,
     CXType_FunctionProto = 111,
     CXType_ConstantArray = 112,
+    CXType_IncompleteArray = 114,
     CXType_Elaborated = 119,
     CXType_Attributed = 163,
 };

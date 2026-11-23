@@ -33,6 +33,9 @@ struct Options {
     std::vector<fs::path> includes;
     std::vector<std::string> defines;
     std::optional<fs::path> sysroot;
+    // R6a.9d: trusted `-isystem` roots whose declarations are not bound (clang's builtin
+    // headers, a C runtime / SDK's support headers).
+    std::vector<fs::path> system_includes;
     fs::path out;
 };
 
@@ -129,6 +132,8 @@ Options parse_options(int argc, char** argv) {
             options.defines.push_back(take());
         } else if (arg == "--sysroot") {
             options.sysroot = fs::path(take());
+        } else if (arg == "--system-include") {
+            options.system_includes.emplace_back(take());
         } else if (arg == "--out") {
             options.out = take();
         } else {
@@ -156,6 +161,30 @@ std::string text(const LibClang& clang, CXString value) {
     std::string result = raw ? raw : "";
     clang.clang_disposeString(value);
     return result;
+}
+
+std::string float_literal(double value);
+
+// The Crux literal of a clang-evaluated initializer (consumes `result`): an integer (exact) or a
+// finite floating value; "" for anything else (string, pointer, not constant).
+std::string evaluated_literal(const LibClang& clang, CXEvalResult result) {
+    std::string literal;
+    if (!result) {
+        return literal;
+    }
+    const int kind = clang.clang_EvalResult_getKind(result);
+    if (kind == CXEval_Int) {
+        literal = clang.clang_EvalResult_isUnsignedInt(result)
+                      ? std::to_string(clang.clang_EvalResult_getAsUnsigned(result))
+                      : std::to_string(clang.clang_EvalResult_getAsLongLong(result));
+    } else if (kind == CXEval_Float) {
+        const double value = clang.clang_EvalResult_getAsDouble(result);
+        if (std::isfinite(value)) {
+            literal = float_literal(value);
+        }
+    }
+    clang.clang_EvalResult_dispose(result);
+    return literal;
 }
 
 // One generator run over a parsed translation unit.
@@ -196,10 +225,11 @@ class Generator {
     }
 
     // A macro clang evaluated to an integer or floating constant of C type `type`.
-    void constant(const std::string& name, CXType type, const std::string& literal) {
+    void constant(const std::string& name, CXType type, const std::string& literal,
+                  std::string_view kind = "macro") {
         const char* mapped = scalar(clang_.clang_getCanonicalType(type).kind);
         if (!mapped || std::string_view(mapped) == "c_bool") {
-            skip("macro", name, "E0606 constant of a C type with no Crux constant form");
+            skip(kind, name, "E0606 constant of a C type with no Crux constant form");
             return;
         }
         const std::string crux = crux_name(name);
@@ -210,7 +240,7 @@ class Generator {
             taken != enum_constant_values_.end() && taken->second == literal) {
             return;
         }
-        if (claim(crux, "macro", name)) {
+        if (claim(crux, kind, name)) {
             constants_.push_back("pub const " + crux + ": " + mapped + " = " + literal + ";\n");
             constant_notes_.push_back({crux, name, mapped});
         }
@@ -453,9 +483,24 @@ class Generator {
                 enum_decl(cursor, name);
             }
             break;
-        case CXCursor_VarDecl:
-            skip("variable", name, "C globals are not bound yet");
+        case CXCursor_VarDecl: {
+            // R6a.9d: a `const` variable with a constant initializer (Vulkan's 64-bit flag
+            // bits, `static const VkAccessFlagBits2 VK_ACCESS_2_.. = 0x..ULL;`) is a constant.
+            const CXType type = clang_.clang_getCursorType(cursor);
+            const std::string literal =
+                clang_.clang_isConstQualifiedType(type)
+                    ? evaluated_literal(clang_, clang_.clang_Cursor_Evaluate(cursor))
+                    : std::string();
+            if (name.starts_with("crux_")) {
+                // The generator's own names (`crux_bind_c_macro_N`) never come from a header.
+                skip("variable", name, "name reserved by the Crux runtime");
+            } else if (literal.empty() || !ascii_c_identifier(name)) {
+                skip("variable", name, "C globals are not bound yet");
+            } else {
+                constant(name, type, literal, "variable");
+            }
             break;
+        }
         default:
             break;
         }
@@ -561,6 +606,22 @@ class Generator {
     // Value = function signature (pointers nullable), Field = struct field / typedef target,
     // Pointee = behind a pointer (an incomplete struct binds as `c opaque` only here).
     enum class Use { Value, Field, Pointee };
+
+    // A parameter: as a value, except that an array parameter is a pointer to its element
+    // (C11 6.7.6.3p7; Vulkan `const float blendConstants[4]`), nullable like any pointer.
+    std::optional<std::string> map_param(CXType type, std::string& reason) {
+        const CXType canonical = clang_.clang_getCanonicalType(type);
+        if (canonical.kind != CXType_ConstantArray && canonical.kind != CXType_IncompleteArray) {
+            return map_type(type, Use::Value, reason);
+        }
+        const CXType element = clang_.clang_getArrayElementType(canonical);
+        const auto mapped = map_type(element, Use::Pointee, reason);
+        if (!mapped) {
+            return std::nullopt;
+        }
+        return clang_.clang_isConstQualifiedType(element) ? "(const " + *mapped + "*)?"
+                                                          : *mapped + "*?";
+    }
 
     // Crux spelling of `type`, or nullopt with `reason` set. A pointer in a function signature
     // is nullable (`T*?`, D-C251): C may pass or return NULL and a Crux `T*` is never null.
@@ -731,8 +792,8 @@ class Generator {
         std::string result = "extern C fn(";
         const int count = clang_.clang_getNumArgTypes(function);
         for (int i = 0; i < count; ++i) {
-            const auto mapped = map_type(
-                clang_.clang_getArgType(function, static_cast<unsigned>(i)), Use::Value, reason);
+            const auto mapped =
+                map_param(clang_.clang_getArgType(function, static_cast<unsigned>(i)), reason);
             if (!mapped) {
                 return std::nullopt;
             }
@@ -921,8 +982,8 @@ class Generator {
         std::set<std::string> param_names;
         const int count = clang_.clang_getNumArgTypes(type);
         for (int i = 0; i < count; ++i) {
-            const auto mapped = map_type(clang_.clang_getArgType(type, static_cast<unsigned>(i)),
-                                         Use::Value, reason);
+            const auto mapped =
+                map_param(clang_.clang_getArgType(type, static_cast<unsigned>(i)), reason);
             if (!mapped) {
                 skip("function", name, reason);
                 return;
@@ -994,15 +1055,30 @@ class Generator {
             std::set<std::string> names;
             bool in_union;
             bool ok = true;
-        } fields{this, {}, {}, {}, {}, cursor.kind == CXCursor_UnionDecl};
+            long long natural_align = 1; // max field alignment (C natural record alignment)
+            struct Placed {
+                CXType type;
+                long long offset_bits;
+                long long width; // bit-field width, -1 for an ordinary field
+            };
+            std::vector<Placed> offsets;
+        } fields{this, {}, {}, {}, {}, cursor.kind == CXCursor_UnionDecl, true, 1, {}};
         clang_.clang_visitChildren(
             cursor,
             [](CXCursor child, CXCursor, CXClientData data) {
                 auto& state = *static_cast<Fields*>(data);
+                Generator& g = *state.self;
+                if ((child.kind == CXCursor_StructDecl || child.kind == CXCursor_UnionDecl) &&
+                    g.clang_.clang_Cursor_isAnonymousRecordDecl(child)) {
+                    // R6a.9d: a C11 anonymous member (`union { WORD AllFlags; struct {..}; };`)
+                    // has no FieldDecl here; dropping it would shift every later field.
+                    state.reason = "an anonymous struct / union member is not bound yet";
+                    state.ok = false;
+                    return CXChildVisit_Break;
+                }
                 if (child.kind != CXCursor_FieldDecl) {
                     return CXChildVisit_Continue;
                 }
-                Generator& g = *state.self;
                 const std::string field = g.spelling(child);
                 std::string bits;
                 if (g.clang_.clang_Cursor_isBitField(child)) {
@@ -1054,6 +1130,11 @@ class Generator {
                     state.ok = false;
                     return CXChildVisit_Break;
                 }
+                state.natural_align =
+                    std::max(state.natural_align, g.clang_.clang_Type_getAlignOf(field_type));
+                state.offsets.push_back(
+                    {field_type, g.clang_.clang_Cursor_getOffsetOfField(child),
+                     bits.empty() ? -1 : g.clang_.clang_getFieldDeclBitWidth(child)});
                 state.body << "    " << bits << "pub " << name << ": " << *mapped << ";\n";
                 std::string entry = "{ name = " + toml_quote(name) + ", offset_bits = " +
                                     std::to_string(g.clang_.clang_Cursor_getOffsetOfField(child));
@@ -1072,6 +1153,57 @@ class Generator {
             fields.reason = "a record without fields has no C layout";
             fields.ok = false;
         }
+        // R6a.9d: `__declspec(align(16))` / `_Alignas` on the record -> `@layout::align(N)`,
+        // `#pragma pack(N)` -> `@layout::packed(N)`. Then every non-bit-field offset and the size
+        // must be the natural layout under that rule; else (an aligned field) skip, never emit
+        // a record whose Crux layout differs from clang's.
+        const CXType record_type = clang_.clang_getCursorType(cursor);
+        const long long size = clang_.clang_Type_getSizeOf(record_type);
+        const long long align = clang_.clang_Type_getAlignOf(record_type);
+        std::string directive;
+        long long cap = 0;
+        if (fields.ok && align > fields.natural_align) {
+            directive = "@layout::align(" + std::to_string(align) + ")\n";
+        } else if (fields.ok && align < fields.natural_align) {
+            directive = "@layout::packed(" + std::to_string(align) + ")\n";
+            cap = align;
+        }
+        if (fields.ok) {
+            // In bits. An ordinary field sits exactly at the next aligned offset; a bit-field
+            // may share a unit, so it only must not start past the next aligned unit (a larger
+            // gap = a member clang has but the visit did not see, e.g. an MS anonymous
+            // `TOUCHPAD_PARAMETERS_V1;` member). The end, rounded to the alignment, is the size.
+            long long end = 0;
+            for (const auto& placed : fields.offsets) {
+                long long field_align = clang_.clang_Type_getAlignOf(placed.type);
+                if (cap) {
+                    field_align = std::min(field_align, cap);
+                }
+                const long long unit = field_align * 8;
+                const long long next = fields.in_union ? 0 : (end + unit - 1) / unit * unit;
+                const bool placed_ok =
+                    placed.width < 0 ? placed.offset_bits == next : placed.offset_bits <= next;
+                if (!placed_ok) {
+                    fields.ok = false;
+                    break;
+                }
+                const long long type_bits = clang_.clang_Type_getSizeOf(placed.type) * 8;
+                if (placed.width < 0) {
+                    end = std::max(end, placed.offset_bits + type_bits);
+                } else if (windows_ && type_bits > 0) {
+                    // MSVC: a bit-field owns its whole storage unit.
+                    end = std::max(end, placed.offset_bits / type_bits * type_bits + type_bits);
+                } else {
+                    end = std::max(end, placed.offset_bits + placed.width);
+                }
+            }
+            if (fields.ok && ((end + 7) / 8 + align - 1) / align * align != size) {
+                fields.ok = false;
+            }
+            if (!fields.ok) {
+                fields.reason = "a field alignment attribute or hidden member is not bound yet";
+            }
+        }
         if (!fields.ok) {
             records_[where] = "";
             skip(kind, c_name.empty() ? crux_source : c_name, fields.reason);
@@ -1081,11 +1213,10 @@ class Generator {
             records_[where] = "";
             return;
         }
-        items_.push_back("pub c " + kind + " " + crux + " {\n" + fields.body.str() + "}\n");
-        const CXType record_type = clang_.clang_getCursorType(cursor);
+        items_.push_back(directive + "pub c " + kind + " " + crux + " {\n" + fields.body.str() +
+                         "}\n");
         note(kind, crux, c_name.empty() ? crux_source : c_name, origin(cursor),
-             "size = " + std::to_string(clang_.clang_Type_getSizeOf(record_type)) +
-                 "\nalign = " + std::to_string(clang_.clang_Type_getAlignOf(record_type)) +
+             "size = " + std::to_string(size) + "\nalign = " + std::to_string(align) +
                  "\nfields = [" + fields.layout + "]\n");
     }
 
@@ -1184,10 +1315,18 @@ class Generator {
             return;
         }
         const std::string crux = crux_name(name);
+        // C11 6.7p3: a typedef may be restated with the same type (windows.h `INT`,
+        // `__C_ASSERT__`); the restatement aliases the first item, a different type is E0611.
+        if (const auto it = typedef_texts_.find(crux);
+            it != typedef_texts_.end() && it->second == *mapped) {
+            typedefs_[where] = crux;
+            return;
+        }
         if (!claim(crux, "typedef", name)) {
             typedefs_[where] = "";
             return;
         }
+        typedef_texts_[crux] = *mapped;
         if (opaque_alias) {
             opaque_names_.insert(crux);
         }
@@ -1200,6 +1339,7 @@ class Generator {
 
     const LibClang& clang_;
     bool windows_;
+    std::map<std::string, std::string> typedef_texts_; // Crux typedef name -> its mapped type
     CXTranslationUnit unit_ = nullptr;
     std::vector<fs::path> bound_;
     std::vector<std::string> items_;
@@ -1316,23 +1456,8 @@ void evaluate_macros(const LibClang& clang, CXIndex index, const fs::path& heade
     }
     for (size_t i = 0; i < macros.size(); ++i) {
         const auto it = state.found.find(i);
-        CXEvalResult result =
-            it == state.found.end() ? nullptr : clang.clang_Cursor_Evaluate(it->second);
-        std::string literal;
-        if (result) {
-            const int kind = clang.clang_EvalResult_getKind(result);
-            if (kind == CXEval_Int) {
-                literal = clang.clang_EvalResult_isUnsignedInt(result)
-                              ? std::to_string(clang.clang_EvalResult_getAsUnsigned(result))
-                              : std::to_string(clang.clang_EvalResult_getAsLongLong(result));
-            } else if (kind == CXEval_Float) {
-                const double value = clang.clang_EvalResult_getAsDouble(result);
-                if (std::isfinite(value)) {
-                    literal = float_literal(value);
-                }
-            }
-            clang.clang_EvalResult_dispose(result);
-        }
+        const std::string literal = evaluated_literal(
+            clang, it == state.found.end() ? nullptr : clang.clang_Cursor_Evaluate(it->second));
         if (literal.empty()) {
             generator.macro_skipped(macros[i]);
         } else {
@@ -1347,8 +1472,10 @@ void evaluate_macros(const LibClang& clang, CXIndex index, const fs::path& heade
 void usage(std::ostream& out) {
     out << "usage: crux bind-c --header FILE.h --module PATH --target PROFILE --out FILE.cx\n"
            "                   [--include DIR].. [--define NAME[=VALUE]].. [--sysroot DIR]\n"
+           "                   [--system-include DIR]..\n"
            "  Every file the header opens must lie under the header's directory, an --include\n"
-           "  directory or the sysroot (no default system include paths).\n";
+           "  directory, a --system-include directory or the sysroot (no default system include\n"
+           "  paths). Declarations under the sysroot or a --system-include are not bound.\n";
 }
 
 // Bound on one header read for the cache digests (the parse itself is clang's).
@@ -1372,6 +1499,7 @@ std::string cache_key(const Options& options, const std::vector<fs::path>& roots
     field(options.module);
     field(options.header.filename().generic_string());
     field(options.sysroot ? "sysroot" : "no-sysroot");
+    field(std::to_string(options.system_includes.size()));
     field(std::to_string(roots.size()));
     for (const fs::path& root : roots) {
         field(root.generic_string());
@@ -1400,7 +1528,8 @@ std::string cache_key(const Options& options, const std::vector<fs::path>& roots
 // current roots (confined to its root), the key recomputed, the output bytes unchanged.
 bool up_to_date(const Manifest& old, const Options& options, const std::vector<fs::path>& roots,
                 const fs::path& out) {
-    if (old.target != options.target || old.module != options.module) {
+    if (old.generator != generator_version || old.target != options.target ||
+        old.module != options.module) {
         return false;
     }
     std::vector<ManifestInput> current;
@@ -1467,6 +1596,15 @@ int generate(const Options& options) {
         arguments.push_back("--sysroot=" + root.string());
         arguments.push_back("-isystem");
         arguments.push_back((root / "usr" / "include").string());
+    }
+    for (const fs::path& include : options.system_includes) {
+        if (!fs::is_directory(include, error)) {
+            throw Failure("--system-include is not a directory: " + include.string());
+        }
+        const fs::path root = canonical_or_empty(include);
+        roots.push_back(root);
+        arguments.push_back("-isystem");
+        arguments.push_back(root.string());
     }
     for (const std::string& define : options.defines) {
         arguments.push_back("-D" + define);

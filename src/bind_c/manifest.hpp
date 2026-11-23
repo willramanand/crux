@@ -15,7 +15,7 @@
 namespace crux::bind_c {
 constexpr long long manifest_schema_version = 1;
 // Bumped whenever the generated text or manifest for the same input can change.
-constexpr long long generator_version = 1;
+constexpr long long generator_version = 2;
 constexpr size_t manifest_max_bytes = size_t{16} * 1024 * 1024;
 // Per array ([[input]], [[skipped]]); far above any real SDK closure / skip list.
 constexpr size_t manifest_max_entries = size_t{1} << 20;
@@ -36,6 +36,7 @@ struct ManifestSkip {
 };
 // The fields a cache check and the skip report replay need; items are not read back.
 struct Manifest {
+    long long generator = 0; // 0 = absent
     std::string target;
     std::string module;
     std::string key;

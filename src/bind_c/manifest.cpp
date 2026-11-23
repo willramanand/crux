@@ -142,6 +142,16 @@ std::optional<Manifest> parse_manifest(std::string_view text, std::string& error
         return std::nullopt;
     }
     Manifest manifest;
+    // Informational for the reader, but a cache check refuses a manifest from another generator
+    // (absent = 0, never current): the same input may now generate different text.
+    if (doc.contains("generator")) {
+        const auto generator = doc["generator"].value_exact<int64_t>();
+        if (!generator) {
+            error = "generator is not an integer";
+            return std::nullopt;
+        }
+        manifest.generator = *generator;
+    }
     for (auto [key, slot] :
          {std::pair{"target", &manifest.target}, std::pair{"module", &manifest.module},
           std::pair{"key", &manifest.key}, std::pair{"output", &manifest.output}}) {
