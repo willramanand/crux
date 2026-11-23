@@ -6,11 +6,13 @@ does not import libclang), bad usage.
 
 Usage: python -I tests/bind_c/test_bind_c.py <crux> <cruxc> <work_dir>
 """
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -463,6 +465,115 @@ def idiom_cases(crux, work):
            result.stderr + text)
 
 
+SDK_HEADER = r"""#include <sdk_system.h>
+void f(const float a[4]);
+void g(int b[]);
+static const unsigned long long K = 1ULL << 40;
+static const int crux_x = 1;
+typedef int T;
+typedef int T;
+void h(T t);
+struct An { int a; union { int u; float v; }; };
+#pragma pack(push, 2)
+struct Pk { char c; int i; };
+#pragma pack(pop)
+struct __attribute__((aligned(16))) Al { int x; };
+struct Hid { char c; _Alignas(16) int x; };
+void uses(struct SysUse *s);
+"""
+
+
+def sdk_idiom_cases(crux, cruxc, work):
+    # R6a.9d generator behaviour, hermetic (the bind-c-sdk test needs a host SDK): one fixture
+    # header, both targets, checked by text, by `cruxc check` and by layout parity vs clang.
+    case = work / "sdk-idiom"
+    # The system root is a sibling of the header's directory: a subdirectory would be bound.
+    (case / "src").mkdir(parents=True)
+    (case / "system").mkdir()
+    (case / "src" / "sdk.h").write_text(SDK_HEADER, encoding="utf-8")
+    (case / "system" / "sdk_system.h").write_text(
+        "void from_system(int);\nstruct SysUse { int q; };\nstruct SysOnly { int z; };\n",
+        encoding="utf-8")
+    for target in TARGETS:
+        out = case / f"{target}.cx"
+        result = bind(crux, case / "src" / "sdk.h", out, target,
+                      extra=("--system-include", str(case / "system")))
+        if not expect(f"sdk idioms {target}: exit 0", result.returncode == 0, result.stderr):
+            continue
+        text = out.read_text(encoding="utf-8")
+        expect(f"sdk idioms {target}: array parameters decay to a nullable element pointer",
+               "pub extern C fn f(a: f32*?);" in text and "pub extern C fn g(b: c_int*?);" in text,
+               text)
+        expect(f"sdk idioms {target}: static const global -> pub const; crux_ name skipped",
+               "pub const K: c_ulonglong = 1099511627776;" in text
+               and "crux_x" not in text.split("// Not bound:")[0]
+               and "variable crux_x: name reserved by the Crux runtime" in text, text)
+        expect(f"sdk idioms {target}: restated typedef bound once, no E0611",
+               text.count("pub type T = c_int;") == 1 and "E0611" not in result.stderr
+               and "pub extern C fn h(t: T);" in text, result.stderr + text)
+        expect(f"sdk idioms {target}: anonymous-member record skipped, not bound wrong",
+               "pub c struct An" not in text
+               and "struct An: an anonymous struct / union member is not bound yet" in text, text)
+        expect(f"sdk idioms {target}: #pragma pack -> @layout::packed, aligned -> @layout::align",
+               "@layout::packed(2)\npub c struct Pk {" in text
+               and "@layout::align(16)\npub c struct Al {" in text, text)
+        expect(f"sdk idioms {target}: hidden aligned member -> record skipped (layout replay)",
+               "pub c struct Hid" not in text
+               and "struct Hid: a field alignment attribute or hidden member is not bound yet" in text,
+               text)
+        expect(f"sdk idioms {target}: --system-include declarations are not bound, used ones are",
+               "from_system" not in text and "SysOnly" not in text
+               and "pub c struct SysUse {" in text and "pub extern C fn uses(s: SysUse*?);" in text,
+               text)
+        # Layout parity: cruxc's size / align / offsets for every bound record == clang's.
+        app = case / f"check-{target}"
+        app.mkdir()
+        shutil.copy(out, app / "shapes.cx")  # bind() names the module `shapes`
+        (app / "main.cx").write_text("module app;\nimport shapes;\nfn main(): i32 {\n"
+                                     "    return 0;\n}\n", encoding="utf-8")
+        layout = case / f"{target}.layout.json"
+        checked = subprocess.run([str(cruxc), "check", str(app / "main.cx"), "--target", target,
+                                  "--emit-layout", str(layout), "--error-limit", "0"],
+                                 capture_output=True, text=True, timeout=300)
+        if not expect(f"sdk idioms {target}: generated module passes cruxc check",
+                      checked.returncode == 0, checked.stdout + checked.stderr):
+            continue
+        crux_records = {r["name"].split(".", 1)[1]: r
+                        for r in json.loads(layout.read_text(encoding="utf-8"))["records"]
+                        if r["name"].startswith("shapes.")}
+        manifest = tomllib.loads((case / f"{target}.bind-c.toml").read_text(encoding="utf-8"))
+        diffs = []
+        records = [i for i in manifest.get("item", []) if i["kind"] in ("struct", "union")]
+        for item in records:
+            mine = crux_records.get(item["name"])
+            if mine is None:
+                diffs.append(f"{item['name']}: no Crux layout")
+                continue
+            if (mine["size"], mine["align"]) != (item["size"], item["align"]):
+                diffs.append(f"{item['name']}: size/align {mine['size']}/{mine['align']} != "
+                             f"clang {item['size']}/{item['align']}")
+            offsets = {f["name"]: f["offset"] for f in mine["fields"]}
+            for field in item.get("fields", []):
+                if offsets.get(field["name"]) != field["offset_bits"] // 8:
+                    diffs.append(f"{item['name']}.{field['name']}: offset "
+                                 f"{offsets.get(field['name'])} != clang {field['offset_bits'] // 8}")
+        expect(f"sdk idioms {target}: layout parity with clang ({len(records)} records)",
+               len(records) >= 3 and not diffs, "\n".join(diffs))
+    # A manifest written by an older generator is a cache miss (the text can differ since).
+    first = bind(crux, case / "src" / "sdk.h", case / "cached.cx",
+                 extra=("--system-include", str(case / "system")))
+    manifest = case / "cached.bind-c.toml"
+    text = manifest.read_text(encoding="utf-8")
+    manifest.write_text(re.sub(r"^generator = \d+$", "generator = 1", text, flags=re.M),
+                        encoding="utf-8")
+    again = bind(crux, case / "src" / "sdk.h", case / "cached.cx",
+                 extra=("--system-include", str(case / "system")))
+    expect("cache: manifest with an older generator version -> miss, regenerated",
+           first.returncode == 0 and again.returncode == 0 and "up to date" not in again.stdout
+           and re.search(r"^generator = [2-9]\d*$", manifest.read_text(encoding="utf-8"), re.M),
+           again.stdout + again.stderr)
+
+
 def libclang_absent_cases(crux, work):
     env = dict(os.environ)
     env["CRUX_LIBCLANG"] = str(work / "no-such-libclang" / ("libclang.dll" if os.name == "nt"
@@ -499,6 +610,7 @@ def main():
     run_case(crux, cruxc, work)
     refusal_cases(crux, work)
     idiom_cases(crux, work)
+    sdk_idiom_cases(crux, cruxc, work)
     libclang_absent_cases(crux, work)
     if failures:
         print(f"{len(failures)} failure(s)")
