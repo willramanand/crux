@@ -266,6 +266,10 @@ LAYOUT_SNIPPETS = {
     "linear-params": (b"module m;\nstruct Box<linear T> { v: T; }\nfn f<linear T, U: A, linear V>(a: T) { }\n"
                       b"fn g<linear>(a: linear) { }\n"),
     "const-args": b"module m;\ntype V = Vec<i32, -4>;\ntype W = Vec<char, 'x'>;\n",
+    # R5.8b: contextual `params` (a lone `params` / `params: T` stays a parameter name).
+    "params": (b"module m;\nfn sum(params   xs:Slice<i64>):i64 { return 0; }\n"
+               b"fn g(a: i32, params ys: Slice<u8>) { }\nfn h(params: i32, b: i32) { }\n"
+               b"fn f() { sum(); sum(1, 2, 3); g(1, &[2]); }\n"),
     "shapes": (b"module m;\n@target::os(\"windows\") import a::b as c;\n"
                b"pub struct S<T: A + B, const N: usize> { pub a: &mut T?; b: own u8[N * 2][3]; }\n"
                b"enum E { a, b { x: i32, y: Slice<u8> }, }\n"

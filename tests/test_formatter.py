@@ -63,6 +63,10 @@ class FormatterTests(unittest.TestCase):
         formatted=self.stable(source)
         self.assertIn(b'fn sum(params xs: Slice<i64>): i64 {',formatted)
         self.assertIn(b'    sum(1, 2);',formatted)
+        # R5.8b: `params` after another parameter; a lone `params` stays a parameter name.
+        formatted=self.stable('module test;fn g(a:i32,params   ys:Slice<u8>){}fn h(params:i32){}')
+        self.assertIn(b'fn g(a: i32, params ys: Slice<u8>) {',formatted)
+        self.assertIn(b'fn h(params: i32) {',formatted)
 
     def test_target_annotations_preserve_all_alternatives(self):
         source=r'''module targets;

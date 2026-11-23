@@ -675,6 +675,13 @@ fn signature(src: Slice<u8>, p: &mut Layout) {
     mark_need(src, p, "(".bytes(), list);
     if (at(src, p, ")".bytes()) == false) {
         while (p.failed == 0) {
+            // R5.8a (D615): contextual `params` before a parameter name (C++ `signature`).
+            if (at(src, p, "params".bytes())) {
+                let n = following(src, p);
+                if (lex::code(n.kind) == 0 && reserved_token(src, n) == false) {
+                    take(src, p);
+                }
+            }
             eat(src, p, "var".bytes());
             identifier(src, p);
             need(src, p, ":".bytes());
