@@ -947,6 +947,15 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       `### R5.3b`; branch r5-3b-allocref; D829)
 - [x] R5.3c safe `slice::copy_from` / `fill` / `copy_within` (r5-alloc-collections.md `### R5.3c`; branch
       r5-3b-allocref; D827 free fns)
+- [ ] R5.3d (user 2026-11-23, lane B right after R5.4a) `pub import` re-exports + `std::memory` facade. Re-export =
+      same declaration identity (spec alias rule), never a copy; only `pub` items; dependency tracking + CGU cache
+      keys point at the defining module (importers of a facade rebuild only when the used item's module changes:
+      no JS-barrel fan-out); LSP go-to-def / hover / rename reach the real definition; collisions = existing
+      import rules. Import cycles stay forbidden (build speed + layering). Then split `std::memory` into leaves
+      `core` (Allocator / Heap / Failing / Layout) <- `shared` <- `alloc_ref`, `std::memory` = facade re-exporting
+      them (`std::memory::AllocRef` replaces D829 path). Spec §imports + manual modules chapter. Check: facade
+      import works qualified + symbol, private re-export rejected, cache test: edit body behind facade -> only
+      that module rebuilds, cycle still an error
 - [ ] Allocator interface, `ArrayList<T>` growable (name: user 2026-11-20; contiguous + grows; never `Vec`:
   `Vec2` / `Vec3` / `Vec4` stay free for math), owned `String` (`String.from`), checked `from_utf8`
 - [ ] Map/Set, formatting into writers, binary primitives
