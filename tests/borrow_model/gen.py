@@ -117,7 +117,8 @@ def render_func(fn):
     params = "".join(f"{n}: {render_type(t)}, " for n, t in fn.params) + "c: bool"
     head = f"fn {fn.name}({params})"
     if fn.ret is not None:
-        head += f": {render_type(fn.ret)} from {fn.ret_from}"
+        sources = ", ".join(fn.ret_from) if isinstance(fn.ret_from, tuple) else fn.ret_from
+        head += f": {render_type(fn.ret)} from {sources}"
     return "\n".join([head + " {", *render_block(fn.body, 1), "}"])
 
 
@@ -144,6 +145,7 @@ class Scope:
 class Gen:
     def __init__(self, seed):
         self.rng = random.Random(seed)
+        self.seed = seed
         self.counter = 0
         self.params = set()
         self.callee = None
@@ -337,10 +339,19 @@ class Gen:
             qk = self.pick([I32S, I32M])
             sig = Func("g", [("p", pk), ("q", qk)], pk, [], "p")
             g = self.function("g", sig.params, pk)
+            # `from p, q` (R4-14): drawn from a side stream so every other seed's program (and the
+            # recorded baseline counts for it) stays the same; only the signature changes.
+            if random.Random(seed_side(self.seed)).random() < 0.5:
+                g.ret_from = ("p", "q")
             funcs.append(g)
             self.callee = g
         funcs.append(self.function("f", [], None))
         return Program(funcs)
+
+
+def seed_side(seed):
+    """Seed of the side stream for choices added after the baseline was recorded."""
+    return f"side:{seed}"
 
 
 def generate(seed):

@@ -24,6 +24,11 @@ def g(pk, qk, *body):
     return Func("g", [("p", pk), ("q", qk)], pk, list(body), "p")
 
 
+def gu(pk, qk, *body):
+    """`g` with `from p, q` (R4-14 union)."""
+    return Func("g", [("p", pk), ("q", qk)], pk, list(body), ("p", "q"))
+
+
 def prog(*funcs):
     return Program(list(funcs))
 
@@ -73,6 +78,41 @@ K = {
     # K6 two-phase `v.push(v.len())`: an exclusive argument then a read of the same place.
     "K6": (prog(g(I32M, I32S, ("return", ("mover", "p"))),
                 f(n("n1"), ref("r1", I32M, ("g", bor(True, V("n1")), bor(False, V("n1")))))), False),
+}
+
+# R4-14 `from p, q` (D-C246): the result may point into either listed input, so the call keeps
+# both arguments' loans; the body may return either source. id -> (Program, accept?).
+PICK_S = ("if", [("return", ("copy", "q"))], None), ("return", ("copy", "p"))
+PICK_M = ("if", [("return", ("mover", "q"))], None), ("return", ("mover", "p"))
+CALL_S = ref("r1", I32S, ("g", bor(False, V("n1")), bor(False, V("n2"))))
+CALL_M = ref("r1", I32M, ("g", bor(True, V("n1")), bor(True, V("n2"))))
+U = {
+    # Writing the second source while the result lives kills the result.
+    "U1": (prog(gu(I32S, I32S, *PICK_S), f(n("n1"), n("n2"), CALL_S, ("assign", V("n2"), LIT),
+                                            rd("v1", DEREF("r1")))), False),
+    # ... and the first source.
+    "U2": (prog(gu(I32S, I32S, *PICK_S), f(n("n1"), n("n2"), CALL_S, ("assign", V("n1"), LIT),
+                                            rd("v1", DEREF("r1")))), False),
+    # Both loans end at the result's last use.
+    "U3": (prog(gu(I32S, I32S, *PICK_S), f(n("n1"), n("n2"), CALL_S, rd("v1", DEREF("r1")),
+                                            ("assign", V("n1"), LIT), ("assign", V("n2"), LIT))), True),
+    # `&mut` union: a read of either source under the live result.
+    "U4": (prog(gu(I32M, I32M, *PICK_M), f(n("n1"), n("n2"), CALL_M, rd("v1", V("n2")),
+                                            ("assign", DEREF("r1"), LIT))), False),
+    "U5": (prog(gu(I32M, I32M, *PICK_M), f(n("n1"), n("n2"), CALL_M, ("assign", DEREF("r1"), LIT),
+                                            rd("v1", V("n1")), rd("v2", V("n2")))), True),
+    # A shared input listed beside a `&mut` result is not kept (D-C246).
+    "U6": (prog(gu(I32M, I32S, ("return", ("mover", "p"))),
+                f(n("n1"), n("n2"), ref("r1", I32M, ("g", bor(True, V("n1")), bor(False, V("n2")))),
+                  ("assign", V("n2"), LIT), ("assign", DEREF("r1"), LIT))), True),
+    # The body may not return a local under a union contract.
+    "U7": (prog(gu(I32S, I32S, n("n1"), ("return", bor(False, V("n1")))), f()), False),
+    # Either source of an `if` join reaches the result.
+    "U8": (prog(gu(I32S, I32S, *PICK_S), f(n("n1"), n("n2"), n("n3"),
+                                            ref("r1", I32S, ("g", bor(False, V("n3")), bor(False, V("n2")))),
+                                            ("if", [("assign_ref", "r1", ("g", bor(False, V("n1")),
+                                                                          bor(False, V("n3"))))], None),
+                                            ("assign", V("n2"), LIT), rd("v1", DEREF("r1")))), False),
 }
 
 RAW = {
@@ -212,6 +252,9 @@ RECORDED = {
     # R5.6a (D838): sealed fresh loans (`Arena.create`).
     "A1": "accept", "A2": "E0202", "A3": "E0202", "A4": "E0204", "A5": "accept", "A6": "accept",
     "A7": "E0202", "A8": "E0202", "A9": "E0204",
+    # R4-14 slice 2 (D-C246): `from p, q` union; every reject is the model's 'invalid-ref' / 'escape'.
+    "U1": "E0202", "U2": "E0202", "U3": "accept", "U4": "E0202", "U5": "accept", "U6": "accept",
+    "U7": "E0204", "U8": "E0202",
 }
 
 
@@ -277,6 +320,7 @@ def model_cases():
                                            ("assign", DEREF("r1"), LIT))), True),
     ]
     cases += [(k, p, ok) for k, (p, ok) in K.items()]
+    cases += [(k, p, ok) for k, (p, ok) in U.items()]
     cases += [(k, prog(f(PAIR, *body)), ok) for k, (body, _, ok) in PM.items()]
     cases += [(k, prog(f(RES, *body)), ok) for k, (body, _, ok) in RESULTS.items()]
     return cases
@@ -284,6 +328,7 @@ def model_cases():
 
 def compiler_seeds():
     out = [(k, render(p), "accept" if ok else "E0202 (D129)" if k == "K6" else "reject") for k, (p, ok) in K.items()]
+    out += [(k, render(p), "accept" if ok else "reject") for k, (p, ok) in U.items()]
     out += [(k, text, target) for k, (text, target) in RAW.items()]
     out += [(k, pm_text(k, text), "accept" if ok else "reject") for k, (_, text, ok) in PM.items()]
     out += [(k, rm_text(k, text), "accept" if ok else "reject") for k, (_, text, ok) in RESULTS.items()]

@@ -9,6 +9,6 @@
     "seeds": 20000,
     "start": 0,
     "imprecise": 51,
-    "over_strict": 48
+    "over_strict": 50
   }
 }

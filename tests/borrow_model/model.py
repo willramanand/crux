@@ -65,7 +65,10 @@ class Func:
     params: list  # [(name, type)] -- only reference types; `c: bool` is implicit
     ret: object  # reference type or None
     body: list
-    ret_from: str | None = None
+    ret_from: str | tuple | None = None  # one parameter, or a tuple for `from p, q` (R4-14, D-C246)
+
+    def from_set(self):
+        return set(self.ret_from) if isinstance(self.ret_from, tuple) else {self.ret_from}
 
 
 @dataclass
@@ -310,6 +313,10 @@ class Checker:
             # Both arguments are used at the call; the result keeps the `from` argument's loans.
             self.call_arg(st, a)
             self.call_arg(st, b)
+            if k == "g" and self.callee.from_set() == {"p", "q"} and (b.mut or not a.mut):
+                # `from p, q` (R4-14): the result may point into either argument, so it keeps both
+                # loans. A `&mut` result keeps only exclusive inputs (D-C246: `&` cannot reach it).
+                return Ref(a.locs | b.locs, a.loans | b.loans, a.mut, a.pointee)
             return a
         raise AssertionError(e)
 
@@ -453,7 +460,8 @@ class Checker:
 
     def check_return(self, r):
         fn = self.current
-        allowed = {lc for lc in r.locs if lc[0] == "e" and lc[1] == fn.ret_from}
+        sources = fn.from_set()
+        allowed = {lc for lc in r.locs if lc[0] == "e" and lc[1] in sources}
         if set(r.locs) != allowed:
             raise Reject("escape", "returned reference not derived from the `from` parameter")
 
