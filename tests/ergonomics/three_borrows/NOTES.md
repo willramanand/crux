@@ -10,11 +10,12 @@
   (Rust: same). GE.3 re-scores this after `ref struct` lands.
 - Fix row: `ref struct` implementation (lane A, R4 borrowed aggregates), then GE.3.
 
-natural-fails: E0902
+natural-fails: E0205
 
-R4b b6 parses `ref struct` and accepts its borrowed fields; `fn movement(ctx: &mut Ctx)` needs a
-reference to a ref struct (two-level loans, R4b b7):
+R4b b7 accepts `fn movement(ctx: &mut Ctx)` (two-level loans); the next wall is passing the `&mut`
+field on as a method receiver, `ctx.events.push(1)` (a `&mut` field of a `&mut` ref struct
+parameter is moved, not reborrowed):
 
 ```
-natural.cx:41:13: error E0902: references to reference-containing storage are not yet supported
+natural.cx:46:13: error E0205: noncopyable fields/payloads require move; partial moves are not implemented
 ```

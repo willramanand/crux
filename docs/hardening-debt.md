@@ -247,6 +247,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] borrow | R4b b7: storing a borrow through `&mut R` (`self.p = q`, `*self = v`) is E0902; needs "stored loan must come from the referent's own carried loans" rule | src/checker.cpp Stmt::Assign | HX1
 - [ ] borrow | R4b b7: spec `Tokens` over `StringView` still E0204 (StringView carries no loans; manual / tests use `Slice<u8>`) | src/checker.cpp borrow_source | StringView-to-std step
 - [ ] borrow | R4b b7 FAST: no borrow-model / differential cases for `&R` two-level loans or `from p.field`; sparse CROSSCHECK (I7) not run on the new child edges | tests/borrow_model, src/borrowing.cpp carried_parameters | HX1
+- [ ] borrow | R4b b7: `ctx.events.push(1)` (`&mut` field of a `&mut R` parameter as a method receiver) is E0205 partial move, not a reborrow; ergonomics three_borrows natural now stops there | src/checker.cpp move of a `&mut` field through a reference, tests/ergonomics/three_borrows | HX1
 - [ ] borrow | R4b b6: a ref struct type argument stays E0204 (D665 sound); closures (d3) and generic containers need a bound that admits ref structs | src/checker.cpp E0204 generic args | d3
 - [ ] borrow | R4b b6: local fixed arrays of ref structs are E0901 (arrays of borrowed elements), spec allows them | src/checker.cpp array element borrow | b7
 - [ ] borrow | R4b b6 FAST: destructor-before-loans-end for a ref struct with `drop` untested (no trace test) | tests/test_compiler.py test_ref_struct_runs | b7
