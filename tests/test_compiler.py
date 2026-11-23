@@ -1578,6 +1578,10 @@ class CompilerTests(unittest.TestCase):
                 result = self.envelope(self.invoke("check", source, f"--debug={level}", "--format", "json"))
                 self.assertEqual([d["code"] for d in result["diagnostics"]], ["E0005"], result)
 
+    # Seeds whose feature landed after the advertised list was written: they run against their
+    # expected outcome (the capabilities list is not part of this pin).
+    LANDED_SEED_CASES = {"c_scalar_export"}  # R6a.1 `export C fn` + C scalars
+
     def test_supplied_seed_cases(self):
         capabilities = json.loads(self.invoke("capabilities", "--format", "json").stdout)
         supported = set(capabilities["supported_seed_cases"])
@@ -1586,6 +1590,16 @@ class CompilerTests(unittest.TestCase):
             with self.subTest(case=case["id"]):
                 # The supplied design fixture is archived byte-for-byte under its original name.
                 text = adapt_legacy_source(case["files"]["main.crn"])
+                if case["id"] in self.LANDED_SEED_CASES:
+                    self.assertNotIn(case["id"], supported)
+                    self.assertEqual(case["expected"], {"status": "compile_success"})
+                    # Library fixture: it checks clean; the executable build needs a `main`
+                    # (library builds are R6a.8), so the same export also builds + runs beside one.
+                    self.accept(text)
+                    for mode in ("debug", "release"):
+                        self.native(text + "fn main(): i32 { return 0; }\n", 0, mode=mode)
+                    passed.append({"id": case["id"], "status": "passed"})
+                    continue
                 if case["id"] not in supported:
                     self.reject(text, "E0901", "unsupported")
                     unsupported.append({"id": case["id"], "status": "unsupported", "reason": "outside advertised subset"})
@@ -10019,7 +10033,7 @@ fn main():i32{
 
     def test_unsupported_and_cli(self):
         # `unsafe {}` (R2 step 5) and string literals (R2 step 3) are implemented: still-future forms only.
-        for body in ["fn f(x:(own i32)[2]){} fn main(){}", "async fn main(){}", "fn main(){let f=fn(){};}"]:
+        for body in ["fn f(x:(own i32)[2]){} fn main(){}", "async fn main(){}", "fn main(){let x=1;let f=fn [move x](){};}"]:
             self.reject('module tests::future;\n'+body, "E0901", "unsupported")
         # The legacy conformance list is refused for good (E0003 since E0411 retired, D706),
         # not unsupported.
@@ -10250,14 +10264,16 @@ fn main():i32{
         self.assertIn('annotation_generation',caps['unsupported'])
 
     def test_future_function_expressions_are_explicitly_unsupported(self):
-        for expression in ('fn(value:i32):i32{return value*2;}',
-                           'fn [move resource](){}'):
-            source=self.fixture('module callbacks; struct Resource{} fn main(){let resource=new Resource{};let callback='+expression+';}')
-            result=self.envelope(self.invoke('check',source,'--format','json'))
-            self.assertEqual(result['status'],'unsupported')
-            self.assertEqual(result['diagnostics'][0]['code'],'E0901')
-            self.assertIn('closures',result['diagnostics'][0]['message'])
-            self.assertEqual(result['checks']['ownership'],'not_run')
+        # R4d d2: plain function expressions (no capture list) compile and run; capture lists
+        # (`[move x]`) stay refused until R4d d4.
+        for mode in ('debug','release'):
+            self.native('module callbacks; fn main():i32{let callback=fn(value:i32):i32{return value*2;};return callback(21);}',42,mode=mode)
+        source=self.fixture('module callbacks; struct Resource{} fn main(){let resource=new Resource{};let callback=fn [move resource](){};}')
+        result=self.envelope(self.invoke('check',source,'--format','json'))
+        self.assertEqual(result['status'],'unsupported')
+        self.assertEqual(result['diagnostics'][0]['code'],'E0901')
+        self.assertIn('capture lists',result['diagnostics'][0]['message'])
+        self.assertEqual(result['checks']['ownership'],'not_run')
         caps=json.loads(self.invoke('capabilities','--format','json').stdout)
         self.assertIn('anonymous_functions',caps['unsupported'])
         self.assertIn('closures',caps['unsupported'])
@@ -13676,7 +13692,10 @@ fn main(): i32 {
     def test_syntax_addendum_seeds(self):
         capabilities=json.loads(self.invoke("capabilities","--format","json").stdout)
         self.assertEqual(capabilities["syntax_addendum_version"],"0.3-draft")
-        supported=set(capabilities["supported_syntax_seed_cases"])
+        # R4d d1 (`&I` dynamic dispatch) landed after the advertised list was written: the
+        # `pending_step` seed now runs against its expected outcome.
+        landed={"declared_interface_dynamic_borrow"}
+        supported=set(capabilities["supported_syntax_seed_cases"])|landed
         results=[]
         for case in SYNTAX["cases"]:
             text=adapt_legacy_source(case["files"]["main.crn"])
@@ -13693,8 +13712,9 @@ fn main(): i32 {
                             self.native(text,expected.get("exit_code"),expected.get("diagnostic_code"),mode)
                     results.append({"id":case["id"],"status":"passed"})
         # IS1 A4: the M4 interface cases run in the conformance form (`struct T impl I` + `fn T.m`);
-        # multiple_compatible_interfaces now runs (reverses D593); `pending_step` ones wait (R4d d1 `&I`).
-        self.assertEqual(supported,{case["id"] for case in SYNTAX["cases"] if case["minimum_stage"] in ("M1","M2","M4") and "pending_step" not in case})
+        # multiple_compatible_interfaces now runs (reverses D593); a `pending_step` seed runs once
+        # it is in `landed` (R4d d1 `&I`).
+        self.assertEqual(supported,{case["id"] for case in SYNTAX["cases"] if case["minimum_stage"] in ("M1","M2","M4") and ("pending_step" not in case or case["id"] in landed)})
         (REPORT_WORK/"syntax-seed-results.json").write_text(json.dumps({"schema_version":"0.1","cases":results},indent=2))
 
     def test_inline_hints_are_checked_functions(self):
