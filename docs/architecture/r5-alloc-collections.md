@@ -84,6 +84,10 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
 - R5.3b [O] B {S1}{G1} `AllocRef.heap()` / `AllocRef.shared<A: Allocator>(Shared<A>)`, `impl Allocator`; erasure via
   R4d d1 `&I` vtable raw parts (H2 bitcast, one documented unsafe invariant). Deps 2a, 3a, R4d d1. Check: Failing
   through AllocRef fails at k; strong count back to 1 after holder drop; O2 IR Heap path = no indirect call.
+- R5.3c [S] B {S1}{G1} (user ask 2026-11-22: safe memcpy) `std::slice`: `SliceMut<T: Copy>.copy_from(src: Slice<T>)`
+  (len mismatch -> panic, lowers to `copy_nonoverlapping` = memcpy; overlap impossible by borrow rules), `.fill(v)`
+  (memset for bytes), `copy_within(range, dest)` (memmove). Check: O2 IR = one llvm.memcpy / memset, len-mismatch
+  panic test, borrow reject of `s.copy_from(s)`, GPU-upload shape `bytes_of(&verts)` -> mapped `SliceMut<u8>`.
 - R5.4a [O] A {S1}{G1} ArrayList core (Approach list) + drop. Deps 3b. Check: ZST no alloc; own-T dtor log once, in
   order; push while `as_slice` live -> E02xx (guard); Failing sweep on `try_` forms, no leak; `push_within_capacity`
   full -> panic; Counting 0 allocs in a hot loop after `reserve`; O0 / O2 Win + Linux; ASan.
