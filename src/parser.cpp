@@ -1263,6 +1263,9 @@ class Parser {
         if (at(">")) {
             s.fail("E0003", "a generic parameter list needs at least one parameter", peek().span);
         }
+        // R4d d5: a later parameter's bound may name an earlier one's associated type
+        // (`<I: Iterator, F: Fn(I.Item): bool>`); the caller sets the final list after.
+        const auto outer_names = type_parameter_names;
         do {
             GenericParam param;
             // D-C216: `<linear T>` admits linear arguments (a prefix, not a bound). `linear`
@@ -1276,6 +1279,7 @@ class Parser {
             auto name = identifier();
             param.name = name.text;
             param.span = name.span;
+            type_parameter_names.push_back(param.name);
             if (constant) {
                 need(":");
                 param.const_type = type();
@@ -1312,6 +1316,7 @@ class Parser {
             }
             params.push_back(std::move(param));
         } while (eat(",") && !at(">"));
+        type_parameter_names = outer_names;
         close_angle();
         return params;
     }

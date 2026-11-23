@@ -7696,6 +7696,21 @@ fn main():i32{
                 data = self.reject(head + body + "fn main() {}\n", code)
                 self.assertEqual(len(data["diagnostics"]), 1, data["diagnostics"])
 
+    def test_bound_names_earlier_param_item(self):
+        # R4d d5 dogfood: a later generic parameter's Fn bound names an earlier one's associated
+        # type (`<I: Get, F: Fn(&I.Item): bool>`). Old parser: E0003 "module-qualified types use
+        # '::'" because the parameter names were registered only after the whole list.
+        self.native(
+            "module tests::d5;\ninterface Get { type Item; fn get(self: &Self): Self.Item; }\n"
+            "struct Seven impl Get { v: i32; }\ntype Seven.Item = i32;\n"
+            "fn Seven.get(self: &Self): i32 { return self.v; }\n"
+            "fn keep<I: Get, F: Fn(&I.Item): bool>(it: &I, f: F): i32 {\n"
+            "    let x = it.get(); if (f(&x)) { return 7; } return 1; }\n"
+            "fn main(): i32 { let s = Seven { v: 3 }; return keep(&s, fn(x: &i32): bool => *x == 3); }\n",
+            exit_code=7)
+        # The names stay scoped to the list: `T.Item` after a struct's own `<T>` is still E0003.
+        self.reject("module tests::d5;\nstruct Box<T> { v: i32; }\nfn f(x: T.Item) {}\nfn main() {}\n", "E0003")
+
     def test_interface_is1_a7_review_fixes(self):
         # is1-a7 review SHOULD: the D725 hint is followable. A local template lists the
         # conformance on its declaration (old hint `Holder impl I;` -> E0415); a foreign one
