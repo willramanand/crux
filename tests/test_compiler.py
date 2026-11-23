@@ -1762,6 +1762,77 @@ class CompilerTests(unittest.TestCase):
                 with self.subTest(body=body, mode=mode):
                     self.native("module tests::coverage; " + body, 42, mode=mode)
 
+    # R5.8a (variadics.md D615-D620): `params` packs trailing arguments into a caller temp array
+    # viewed as Slice<T>; 0 / 1 / N elements, pass-through view / `&arr` / `&[..]`, a generic
+    # element type and the method form, at O0 and O2.
+    PARAMS_PROGRAM = (
+        "module params_core;\n"
+        "struct Acc { base: i32; }\n"
+        "fn Acc.add(self: &Acc, params xs: Slice<i32>): i32 { var t = self.base; var i: usize = 0;"
+        " while (i < xs.len()) { t += xs[i]; i += 1; } return t; }\n"
+        "fn sum(params xs: Slice<i64>): i64 { var t: i64 = 0; var i: usize = 0;"
+        " while (i < xs.len()) { t += xs[i]; i += 1; } return t; }\n"
+        "fn count<T: Copy>(params xs: Slice<T>): usize { return xs.len(); }\n"
+        "noinline fn none(params xs: Slice<u8>): usize { return xs.len(); }\n"
+        "noinline fn three(params xs: Slice<u16>): usize { return xs.len(); }\n"
+        "fn main(): i32 {\n"
+        "    let a: i64[3] = [100, 200, 300];\n"
+        "    let v: Slice<i64> = &a;\n"
+        "    if (sum(1, 2, 3) + sum() + sum(4) + sum(&a) + sum(v) + sum(&[5, 6]) != 1221) { return 1; }\n"
+        "    if (count(1, 2, 3) + count<u8>() + count(v) + count(true) != 7) { return 2; }\n"
+        "    if (none() != 0 || three(7, 8, 9) != 3) { return 3; }\n"
+        "    let acc: Acc = { base: 30 };\n"
+        "    return acc.add(5, 7);\n"
+        "}\n")
+
+    def test_params_variadics(self):
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(self.PARAMS_PROGRAM, 42, mode=mode)
+        source = WORK / "params_ir.cx"
+        source.write_text(self.PARAMS_PROGRAM)
+        executable = WORK / ("params_ir" + (".exe" if os.name == "nt" else ""))
+        result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(executable)]
+        self.assertTrue(records)
+        main = function_body("".join(slot_ir(path.parent) for path in records), "crux_fn_params_core$main")
+        # D615: a stack array sized N in the caller; D617: no array for zero arguments; no heap.
+        self.assertIn("alloca [3 x i16]", main)
+        self.assertIn("alloca [2 x i32]", main)
+        self.assertNotIn("x i8]", main)
+        self.assertNotIn("[0 x", main)
+        self.assertNotIn("crux_alloc", main)
+
+    def test_params_rejections(self):
+        cases = [
+            ("fn f(params xs: Slice<i32>, y: i32) {}", "E0124", "must be the last parameter"),
+            ("fn f(params xs: Slice<i32>, params ys: Slice<i32>) {}", "E0124", "must be the last"),
+            ("fn f(params xs: SliceMut<i32>) {}", "E0124", "cannot be `SliceMut<T>`"),
+            ("fn f(params xs: i32) {}", "E0124", "must have type `Slice<T>`"),
+            ("fn g() { let c = fn(params xs: Slice<i32>) {}; }", "E0124", "closure"),
+            # D-C208: a bare fixed array is no view; the fix names the written borrow.
+            ("fn f(params xs: Slice<i32>) {} fn g() { let arr: i32[3] = [1, 2, 3]; f(arr); }",
+             "E0102", "write `&arr`"),
+            ("fn f(params xs: Slice<i32>) {} fn g() { f(1, true); }", "E0102", "expected i32"),
+            ("fn f<T: Copy>(params xs: Slice<T>) {} fn g() { f(); }", "E0102", "cannot infer"),
+            # D619: an element read conflicts with the call's own `&mut` argument.
+            ("fn f(a: &mut i32, params xs: Slice<i32>) {} fn g() { var x = 1; f(&mut x, x, 1); }",
+             "E0202", "exclusive loan"),
+            # Arrays of non-Copy / borrowed elements are not implemented yet (debt R5.8a).
+            ("struct D { v: i32; } drop fn D(self: &mut D) {} fn f(params xs: Slice<D>) {}",
+             "E0901", "noncopyable"),
+        ]
+        for body, code, text in cases:
+            with self.subTest(body=body):
+                data = self.reject("module params_neg;\n" + body + "\nfn main() {}\n", code,
+                                   status="unsupported" if code == "E0901" else "error")
+                self.assertIn(text, " ".join(d["message"] for d in data["diagnostics"]))
+        # `params` stays an ordinary name outside a parameter's leading position.
+        self.accept("module params_name;\nfn f(params: i32): i32 { let x = params; return x; }\n"
+                    "fn main() {}\n")
+
     # IR that clang rejects is a compiler bug (E9000), reported with a bounded excerpt and the
     # module saved under the cache root; the next clean build of that slot removes the dump.
     def test_rejected_ir_is_internal_error(self):

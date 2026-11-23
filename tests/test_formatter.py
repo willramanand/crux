@@ -57,6 +57,13 @@ class FormatterTests(unittest.TestCase):
         self.assertIn(b'    }\n    *pointer += 1;',formatted)
         self.assertIn(b'    } + 2;',formatted)
 
+    def test_params_parameter_round_trips(self):
+        # R5.8a (D615): the C++ formatter keeps `params` (layout polish = R5.8b).
+        source='module test;fn sum(params   xs:Slice<i64>):i64{return 0;}fn f(){sum();sum(1,2);}'
+        formatted=self.stable(source)
+        self.assertIn(b'fn sum(params xs: Slice<i64>): i64 {',formatted)
+        self.assertIn(b'    sum(1, 2);',formatted)
+
     def test_target_annotations_preserve_all_alternatives(self):
         source=r'''module targets;
             @target::os("\u{77}indows") @target::arch("x86_64") import windows::sdk as backend;

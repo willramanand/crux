@@ -2698,6 +2698,12 @@ class Parser {
                             auto name = identifier();
                             requirement.name = name.text;
                             signature(requirement);
+                            if (!requirement.parameters.empty() &&
+                                requirement.parameters.back().params) {
+                                s.fail("E0901",
+                                       "a `params` interface requirement is not supported yet",
+                                       requirement.parameters.back().span);
+                            }
                             // A requirement's `<T>` scopes its own signature only.
                             type_parameter_names.clear();
                             requirement.span.end = need(";").span.end;
@@ -3038,6 +3044,10 @@ class Parser {
         if (!f.generics.empty()) {
             s.fail("E0003", "a closure cannot declare type parameters; use a named fn", t.span);
         }
+        if (!f.parameters.empty() && f.parameters.back().params) {
+            s.fail("E0124", "a closure cannot take a `params` parameter; use a named fn",
+                   f.parameters.back().span);
+        }
         type_parameter_names = std::move(saved_types);
         for (const auto& p : f.parameters) {
             // A capture the parameter shadows would be silently dropped by the checker scan.
@@ -3094,11 +3104,31 @@ class Parser {
         mark(need("("), SyntaxLayout::List);
         if (!at(")")) {
             do {
+                // R5.8a (D615): `params` is contextual: a keyword only before a parameter name.
+                const bool variadic = at("params") && pos + 1 < ts.size() && !type_remainder &&
+                                      ts[pos + 1].kind == Token::Word &&
+                                      !reserved_word(ts[pos + 1].text);
+                if (!f.parameters.empty() && f.parameters.back().params) {
+                    s.fail("E0124", "a `params` parameter must be the last parameter",
+                           f.parameters.back().span);
+                }
+                if (variadic) {
+                    take();
+                }
                 bool mut = eat("var");
                 auto name = identifier();
                 need(":");
                 auto ty = type();
+                if (variadic && !(ty.slice() && ty.form == Type::SharedReference)) {
+                    s.fail("E0124",
+                           ty.slice() ? "a `params` parameter cannot be `SliceMut<T>` (the "
+                                        "caller's temp array is invisible; take an explicit "
+                                        "`SliceMut<T>` parameter)"
+                                      : "a `params` parameter must have type `Slice<T>`",
+                           name.span);
+                }
                 f.parameters.push_back({name.text, ty, name.span, mut});
+                f.parameters.back().params = variadic;
             } while (eat(",") && !at(")"));
         }
         need(")");

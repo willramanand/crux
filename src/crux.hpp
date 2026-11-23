@@ -909,6 +909,10 @@ struct Expr {
     // The parser wrote the impl target for `Self` here (impl method body): a generic target
     // becomes its parametric instance in adopt_owner_generics (c5 slice 7).
     bool self_spelled = false;
+    // R5.8a (D615): a Borrow the checker built around an ArrayLiteral of a `params` call's
+    // trailing arguments: the literal types itself from the view's element and the result is
+    // always the `Slice<T>` view of a caller temp array.
+    bool params_pack = false;
     size_t tree_depth = 1;
     size_t module_segments = 0;
     // `size_of<T>()`, `ArrayList<u8>.create()`: explicit type arguments on a Name (spec section
@@ -1049,6 +1053,9 @@ struct Parameter {
     // H2.1b: the body takes `&raw` of this parameter (any projection), so an Indirect one may
     // escape: lowering drops `captures(none)` (raw-memory.md Attribute audit, catalogue A23).
     bool raw_address = false;
+    // R5.8a (variadics.md D615): `params name: Slice<T>`, the last parameter; a call packs its
+    // trailing arguments into a caller temp array viewed as the Slice.
+    bool params = false;
 };
 struct ReplacementCall {
     std::string callee;

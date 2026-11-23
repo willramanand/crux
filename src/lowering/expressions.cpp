@@ -697,6 +697,17 @@ Value Backend::expression_value(const Expr& e) {
         return pointer.value(types);
     }
     case Expr::Borrow:
+        if (e.params_pack && e.args[0]->args[0]->args.empty()) {
+            // R5.8a (D617): `f()` on a `params` fn = an empty view, no array: a dangling
+            // pointer aligned for the element (never null: `Slice<T>?` may use the niche).
+            const auto align = types.alignment(ir(*e.type.element->element));
+            const auto i64 = types.i64();
+            auto pointer = fn.pointer_offset(
+                fn.null_pointer(), types.i8(),
+                fn.integer(i64, std::to_string(std::max<uint64_t>(align, 1))), false);
+            auto view = fn.insert(fn.poison(ir(e.type)), pointer, 0);
+            return fn.insert(view, fn.integer(i64, "0"), 1);
+        }
         if (e.type.slice()) {
             auto [pointer, length] = array_storage(*e.args[0]);
             auto empty = fn.poison(ir(e.type));

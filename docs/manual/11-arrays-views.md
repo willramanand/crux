@@ -114,6 +114,35 @@ fn main(): i32 {
 }
 ```
 
+## Variadic `params`
+
+A last parameter written `params name: Slice<T>` takes any number of trailing arguments. The caller packs
+them into a stack array and passes its view: no allocation, and `f()` passes an empty view. A view you
+already have (`Slice<T>`) or an array written `&arr` passes through unchanged:
+
+```crux
+module arrays::params;
+
+fn total(params values: Slice<i32>): i32 {
+    var sum = 0;
+    var i: usize = 0;
+    while (i < values.len()) {
+        sum += values[i];
+        i += 1;
+    }
+    return sum;
+}
+
+fn main(): i32 {
+    let rest: i32[2] = [10, 20];
+    return total(1, 2, 3) + total() + total(&rest) - 24;
+}
+```
+
+`params` must be the last parameter, its type must be `Slice<T>` (not `SliceMut<T>`: the caller's array is
+invisible, so writes would be lost), and closures cannot take one (`E0124`). Passing a bare array
+(`total(rest)`) is `E0102` with the fix "write `&rest`": a borrow is always written.
+
 ## Swapping
 
 Two `&mut` into one array (`&mut a[i]`, `&mut a[j]`) conflict (`E0202`): dynamic indexes may be equal.

@@ -8265,6 +8265,91 @@ class Checker {
         e->type = Type::compose(mutable_view ? Type::MutableReference : Type::SharedReference,
                                 Type::array(*base.element, Type::unsized));
     }
+    // R5.8a (variadics.md D615-D617, D-C208): a call to a `params` fn. One trailing argument
+    // already a view (`Slice<T>`, or `T` unbound) or written `&arr` / `&[..]` passes through;
+    // a bare `T[N]` is refused (a borrow is written, spec 4); otherwise every trailing argument
+    // becomes an element of a caller temp array (`&[a, b, ..]`, typed in the Borrow case).
+    void params_arguments(E& e, const Function& f) {
+        const size_t last = f.parameters.size() - 1;
+        const Type& view = f.parameters[last].type;
+        const Type& element = *view.element->element;
+        if (e->args.size() == f.parameters.size()) {
+            auto& arg = e->args[last];
+            if (arg->kind == Expr::Borrow && !arg->params_pack) {
+                if (arg->args[0]->kind == Expr::ArrayLiteral) {
+                    arg->params_pack = true; // `f(&[a, b])`: the written element form
+                    return;
+                }
+                if (const auto told = hint(arg->args[0]);
+                    told && told->form == Type::Array && told->length != Type::unsized) {
+                    return; // `f(&arr)` (pass-through wins over a slice element, D616)
+                }
+            }
+            if (const auto told = hint(arg)) {
+                if (told->slice() && (!element.slice() || *told == view)) {
+                    return; // `f(view)`
+                }
+                if (told->form == Type::Array && told->length != Type::unsized &&
+                    element.form != Type::Array && arg->kind != Expr::ArrayLiteral) {
+                    std::string message = "a fixed array is not a `params` view; note: write `&";
+                    message += arg->kind == Expr::Name ? arg->text : std::string("arr");
+                    message += "` to pass it";
+                    s.fail("E0102", message, arg->span);
+                }
+            }
+        }
+        auto literal = std::make_unique<Expr>();
+        literal->kind = Expr::ArrayLiteral;
+        literal->span = last < e->args.size()
+                            ? Span{e->args[last]->span.start, e->args.back()->span.end}
+                            : e->span;
+        for (size_t i = last; i < e->args.size(); ++i) {
+            literal->args.push_back(std::move(e->args[i]));
+        }
+        e->args.resize(last);
+        auto pack = std::make_unique<Expr>();
+        pack->kind = Expr::Borrow;
+        pack->text = "&";
+        pack->span = literal->span;
+        pack->params_pack = true;
+        pack->args.push_back(std::move(literal));
+        e->args.push_back(std::move(pack));
+    }
+    // R5.8a (D615, D617, D619): `&[a, b, ..]` of a `params` call. Each element is checked
+    // against the view's element type like an array literal element (literal typing, no extra
+    // conversions); with no expected element (a generic `T` still unbound) the first element
+    // types the rest. The array is a caller temporary that lives for the call; the result is
+    // always a `Slice<T>` view of it.
+    void params_pack(E& e, const std::optional<Type>& expected) {
+        auto& literal = e->args[0];
+        std::optional<Type> element;
+        if (expected && expected->slice()) {
+            element = *expected->element->element;
+        }
+        for (auto& item : literal->args) {
+            expression(item, element);
+            if (!element) {
+                element = item->type;
+            }
+        }
+        if (!element) {
+            s.fail("E0102",
+                   "cannot infer the element type of an empty `params` argument list; write the "
+                   "type argument explicitly",
+                   e->span);
+        }
+        literal->type = Type::array(*element, literal->args.size());
+        auto temporary = std::make_unique<Expr>();
+        temporary->kind = Expr::Temporary;
+        temporary->span = literal->span;
+        temporary->type = literal->type;
+        temporary->symbol = fresh_id(temporary->span);
+        temporary->is_place = true;
+        temporary->args.push_back(std::move(literal));
+        e->args[0] = std::move(temporary);
+        e->text = "&";
+        e->type = Type::compose(Type::SharedReference, Type::array(*element, Type::unsized));
+    }
     void array_place(E& e) {
         dereference(e);
         if (e->type.form != Type::Array) {
@@ -9483,6 +9568,10 @@ class Checker {
         case Expr::Temporary:
             throw std::logic_error("internal error: a receiver temporary was checked twice");
         case Expr::Borrow:
+            if (e->params_pack) {
+                params_pack(e, expected);
+                break;
+            }
             allow_unsized = true;
             {
                 PlaceMark operand{place_operands, e->args[0].get()};
@@ -10040,6 +10129,10 @@ class Checker {
             e->borrow_field = f.borrow_field;
             e->borrow_sources_more = f.borrow_sources_more;
             e->fresh_loan = f.fresh_loan;
+            if (!f.parameters.empty() && f.parameters.back().params &&
+                e->args.size() + 1 >= f.parameters.size()) {
+                params_arguments(e, f);
+            }
             if (e->args.size() != f.parameters.size()) {
                 probe_arguments(e, instance);
                 s.fail("E0102", "wrong argument count for '" + e->text + "'", e->span);
