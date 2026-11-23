@@ -149,10 +149,13 @@ void Backend::cleanup_deferred(const Stmt& st) {
     // The captured argument slots are fresh copies: Indirect ones are handed over as is.
     std::vector<Arg> captured;
     captured.reserve(call.args.size());
+    const auto* c = c_callee(call);
     for (size_t i = 0; i < call.args.size(); ++i) {
         const auto& slot = deferred.arguments[i];
         const auto how = passing(call.args[i]->type);
-        if (how == Passing::Indirect) {
+        if (c) {
+            captured.push_back(c_argument(c->c_params[i], slot)); // R6a.6
+        } else if (how == Passing::Indirect) {
             captured.emplace_back(slot, types);
         } else if (how == Passing::Direct) {
             for (auto& leaf : fn.load_leaves(slot)) {
@@ -169,7 +172,7 @@ void Backend::cleanup_deferred(const Stmt& st) {
     // The result is discarded; one that needs cleanup is dropped at once.
     const bool owned = call.type.needs_cleanup();
     Addr dest;
-    if (returning(call.type) == Passing::Indirect) {
+    if (c ? c->c_result.kind == CPass::Kind::Indirect : returning(call.type) == Passing::Indirect) {
         dest = owned ? owned_temporary(call, false).pointer : deferred.result;
     }
     auto result = invoke(call, captured, dest);
@@ -421,7 +424,10 @@ void Backend::lower_statement(const Stmt& st) {
                 fn.stack_slot(name + ".arg" + std::to_string(i), ir(st.expr->args[i]->type)));
         }
         const auto& result = st.expr->type;
-        if (returning(result) == Passing::Indirect && !result.needs_cleanup()) {
+        const auto* c = c_callee(*st.expr);
+        if ((c ? c->c_result.kind == CPass::Kind::Indirect
+               : returning(result) == Passing::Indirect) &&
+            !result.needs_cleanup()) {
             slots.result = fn.stack_slot(name + ".result", ir(result));
         }
         const auto& deferred = deferred_calls.emplace(&st, std::move(slots)).first->second;

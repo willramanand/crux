@@ -72,6 +72,13 @@ bool c_bool_zeroext(const TargetDescription& target) {
     const std::string_view os = target.os, arch = target.arch;
     return arch == "x86_64" || (arch == "aarch64" && os == "macos");
 }
+CAggregateRule c_aggregate_rule(const TargetDescription& target) {
+    const std::string_view os = target.os, arch = target.arch;
+    if (arch != "x86_64") {
+        return CAggregateRule::Unsupported;
+    }
+    return os == "windows" ? CAggregateRule::Win64 : CAggregateRule::SysV;
+}
 bool TargetDescription::family(std::string_view family_name) const {
     return family_name == "posix"
                ? std::string_view(os) == "linux" || std::string_view(os) == "macos"

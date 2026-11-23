@@ -254,6 +254,14 @@ class Backend {
     Callee signature(const Function& f);
     // R6a.1: an `extern C` / `export C` fn's C-convention signature (c_abi.cpp).
     Callee c_signature(const Function& f);
+    // R6a.6 (c_abi.cpp): how a C parameter / result of `type` crosses on this target.
+    CPass c_pass(const Type& type, bool result);
+    // The callee of a direct call to an `extern C` / `export C` fn, else null.
+    const Callee* c_callee(const Expr& call);
+    Arg c_argument(const CPass& how, const Addr& copy);
+    void c_store_result(const CPass& how, const Value& value, const Addr& dest);
+    // R6a.6: the current function's C result rule (Coerce -> `%retslot` loaded as the integer).
+    CPass c_result = {};
     // A bool argument widened for the call: `i8 0` / `i8 1` for a constant, else a `zext`.
     Value widen_bool(const Value& value);
     void begin_function(const Function& f);

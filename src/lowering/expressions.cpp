@@ -527,7 +527,11 @@ void Backend::construct(const Expr& e, const Addr& dest) {
     case Expr::Call: {
         // An Indirect result is built by the callee straight into `dest` (sret).
         auto value = call_value(e, dest);
-        if (returning(e.type) == Passing::Direct) {
+        if (const auto* c = c_callee(e)) {
+            if (c->c_result.kind == CPass::Kind::Coerce) {
+                c_store_result(c->c_result, value, dest);
+            }
+        } else if (returning(e.type) == Passing::Direct) {
             fn.store_leaves(value, dest);
         }
         return;

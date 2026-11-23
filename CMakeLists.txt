@@ -669,6 +669,12 @@ if(BUILD_TESTING)
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-c-scalar-twins")
   set_tests_properties(c-scalar-twins PROPERTIES LABELS "fast;interop" TIMEOUT 300
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
+  # R6a.6: c struct / c union / i128 by value, generated shape matrix both directions vs clang C,
+  # O0 + O2, signature shapes vs clang IR; other targets' E0609 refusals.
+  add_test(NAME c-struct-twins COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/interop_twins/test_c_structs.py"
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-c-struct-twins")
+  set_tests_properties(c-struct-twins PROPERTIES LABELS "fast;interop" TIMEOUT 600
+    ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   # R6a.1 fix: the C ABI extension attributes of all six targets vs clang's IR (no linking, so
   # the targets this host cannot build are covered too).
   add_executable(crux-c-abi-probe tests/c_abi_probe.cpp)

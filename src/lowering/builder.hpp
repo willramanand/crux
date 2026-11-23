@@ -270,6 +270,17 @@ struct Attributes {
 // spelled and joined by spaces, enum attributes first ("" when empty).
 std::string attributes_text(const Attributes& attributes);
 
+// R6a.6: how one C-convention parameter or result crosses (lowering/c_abi.cpp). Scalar = the
+// value itself (R6a.1); Coerce = the aggregate's bytes loaded as `coerce` (Win64 1 / 2 / 4 / 8-byte
+// records -> iN; `align` = the record's alignment for that load / store); Indirect = a pointer to
+// a caller copy (parameter) or a leading sret pointer (result).
+struct CPass {
+    enum class Kind : uint8_t { Scalar, Coerce, Indirect } kind = Kind::Scalar;
+    IrType coerce = {};
+    uint64_t align = 0;
+    bool operator==(const CPass& other) const = default;
+};
+
 // A function signature, shared by its definition and every call to it.
 struct Callee {
     std::string name;
@@ -286,6 +297,11 @@ struct Callee {
     // R6a.1: an `extern C fn`, defined outside Crux (maybe in a shared library): its declaration
     // keeps default visibility, never the hidden cross-CGU form.
     bool foreign = false;
+    // R6a.6: set for an `extern C` / `export C` fn: one entry per source parameter, and the
+    // result's (Indirect = sret). Native callees leave c_params empty.
+    bool c_abi = false;
+    std::vector<CPass> c_params = {};
+    CPass c_result = {};
     bool operator==(const Callee& other) const = default;
 };
 

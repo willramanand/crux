@@ -448,6 +448,16 @@ bool c_compatible(const Program& program, const Type& t) {
     std::set<std::string> open_distinct;
     return c_compatible(program, t, open_distinct);
 }
+// R6a.6: the `c struct` / `c union` declaration `t` names (a C ABI record by value), else null.
+const Structure* c_record(const Program& program, const Type& t) {
+    if (t.form != Type::Named || t.args || !program.structures) {
+        return nullptr;
+    }
+    const auto found = program.structures->find(t.name.str());
+    return found != program.structures->end() && found->second->c_layout && !found->second->distinct
+               ? found->second
+               : nullptr;
+}
 // H3.1c: the `distinct D: T` declaration `t` names, else null.
 const Structure* distinct_structure(const Program& program, const Type& t) {
     if (t.form != Type::Named || !program.structures) {
@@ -9557,11 +9567,39 @@ class Phases {
                 (result && resolved.form == Type::Named && resolved.name == "void")) {
                 return;
             }
+            // R6a.6: `c struct` / `c union` by value and `i128` / `u128` (clang `__int128`) per
+            // the target's C rule (lowering/c_abi.cpp); a rule not implemented is refused here,
+            // never lowered by guess.
+            const auto rule = c_aggregate_rule(*program.target);
+            const std::string target_name = program.target->name;
+            if (const auto* record = c_record(program, resolved)) {
+                if (rule == CAggregateRule::Win64) {
+                    return;
+                }
+                unit.source->fail("E0609",
+                                  std::string(record->c_union ? "c union" : "c struct") + " '" +
+                                      display_name(resolved.name.str()) +
+                                      "' cannot pass by value in a C signature on target " +
+                                      target_name +
+                                      " yet (only x86_64 Windows so far); pass a pointer",
+                                  span);
+                return;
+            }
+            if (resolved.form == Type::Named && resolved.integer() && resolved.bits() == 128) {
+                if (rule != CAggregateRule::Win64 || !result) {
+                    return;
+                }
+                unit.source->fail("E0609",
+                                  "a 128-bit C result on target " + target_name +
+                                      " (returned in XMM0) is not implemented yet; return it "
+                                      "through an out pointer",
+                                  span);
+                return;
+            }
             std::string why =
                 native_bool ? "; use `c_bool`"
                 : resolved.form == Type::Optional && resolved.element && resolved.element->pointer()
                     ? "; nullable `T*?` at the C boundary is not implemented yet"
-                : resolved.bits() > 64 ? "; 128-bit C integers land with R6a.6"
                 : resolved.form == Type::Result
                     ? "; wrap it: status result plus an out pointer"
                     : "; use C scalars (`c_int`, ..), fixed-width numbers or raw "

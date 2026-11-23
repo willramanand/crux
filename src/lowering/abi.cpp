@@ -71,9 +71,22 @@ Value Backend::widen_bool(const Value& value) {
 void Backend::begin_function(const Function& f) {
     const auto result = returning(f.result);
     partial_moves = &f.partial_moves;
+    // R6a.6: a C fn's records / Win64 i128 follow its CPass rows, not the native rule.
+    const auto& own = module.callee(f.link_name);
+    const auto c_how = [&](size_t i) {
+        return own.c_abi ? own.c_params[i].kind : CPass::Kind::Scalar;
+    };
     std::vector<Parameter> parameters;
     for (size_t i = 0; i < f.parameters.size(); ++i) {
         const auto& p = f.parameters[i];
+        if (c_how(i) == CPass::Kind::Coerce) {
+            parameters.push_back({{}, "%arg" + std::to_string(i)});
+            continue;
+        }
+        if (c_how(i) == CPass::Kind::Indirect) {
+            parameters.push_back({{}, slot(p.symbol)});
+            continue;
+        }
         // An Indirect parameter is the caller's fresh copy: the callee uses it as its slot. Only
         // assignment through a `var` binding or a drop writes it, and no reference to a local
         // outlives the call, so an immutable one without cleanup is readonly and not captured.
@@ -132,17 +145,25 @@ void Backend::begin_function(const Function& f) {
         locate_at(f.span.start);
     }
     result_slot = {};
-    result_indirect = result == Passing::Indirect;
+    c_result = callee.c_abi ? callee.c_result : CPass{};
+    result_indirect =
+        callee.c_abi ? c_result.kind == CPass::Kind::Indirect : result == Passing::Indirect;
     if (result_indirect) {
         result_slot = fn.parameter("%ret", callee.sret);
-    } else if (result == Passing::Direct) {
+    } else if (callee.c_abi ? c_result.kind == CPass::Kind::Coerce : result == Passing::Direct) {
         result_slot = fn.stack_slot("%retslot", ir(f.result));
     }
     for (size_t i = 0; i < f.parameters.size(); ++i) {
         const auto& p = f.parameters[i];
         auto& local = locals[p.symbol];
         const auto how = passing(p.type);
-        if (how == Passing::Indirect) {
+        if (c_how(i) == CPass::Kind::Coerce) {
+            // The record's bytes arrive as one integer: spilled into its own slot.
+            local.slot = fn.stack_slot(slot(p.symbol), ir(p.type));
+            c_store_result(callee.c_params[i], fn.argument("%arg" + std::to_string(i)), local.slot);
+        } else if (c_how(i) == CPass::Kind::Indirect) {
+            local.slot = fn.parameter(slot(p.symbol), ir(p.type));
+        } else if (how == Passing::Indirect) {
             local.slot = fn.parameter(slot(p.symbol), ir(p.type));
         } else if (how == Passing::Direct) {
             // One scalar parameter per leaf, stored straight into the slot.
@@ -180,8 +201,21 @@ void Backend::begin_function(const Function& f) {
 std::vector<Arg> Backend::operands(const Expr& call) {
     std::vector<Arg> out;
     out.reserve(call.args.size());
-    const auto append = [&](const Expr& arg, std::vector<Arg>& into_out) {
+    const auto* c = c_callee(call);
+    const auto append = [&](size_t i, std::vector<Arg>& into_out) {
+        const auto& arg = *call.args[i];
         const auto& type = arg.type;
+        if (c && c->c_params[i].kind != CPass::Kind::Scalar) {
+            // R6a.6: a C record (or Win64 i128) goes through a fresh caller copy.
+            auto copy = scratch(type);
+            if (memory(type)) {
+                into(arg, copy);
+            } else {
+                fn.store(expression(arg), copy);
+            }
+            into_out.push_back(c_argument(c->c_params[i], copy));
+            return;
+        }
         switch (passing(type)) {
         case Passing::Scalar: {
             auto value = expression(arg);
@@ -213,14 +247,14 @@ std::vector<Arg> Backend::operands(const Expr& call) {
         std::vector<std::vector<Arg>> parts(call.args.size());
         for (size_t step = 1; step <= call.args.size(); ++step) {
             const size_t i = step % call.args.size();
-            append(*call.args[i], parts[i]);
+            append(i, parts[i]);
         }
         for (auto& part : parts) {
             out.insert(out.end(), part.begin(), part.end());
         }
     } else {
-        for (const auto& arg : call.args) {
-            append(*arg, out);
+        for (size_t i = 0; i < call.args.size(); ++i) {
+            append(i, out);
         }
     }
     for (const auto& arg : call.args) {
@@ -231,6 +265,9 @@ std::vector<Arg> Backend::operands(const Expr& call) {
 Value Backend::call_value(const Expr& call, const Addr& dest) {
     auto args = operands(call);
     auto value = invoke(call, args, dest);
+    if (c_callee(call)) {
+        return value; // R6a.6: C argument copies are freed with the statement's scratch
+    }
     // args holds one entry per IR parameter: a Direct argument spans its leaves.
     size_t index = 0;
     for (size_t i = 0; i < call.args.size(); ++i) {
@@ -308,6 +345,9 @@ void Backend::finish_return() {
     cleanup_from(0);
     if (result_indirect) {
         fn.ret();
+    } else if (c_result.kind == CPass::Kind::Coerce) {
+        fn.ret(fn.raw_load(c_result.coerce, result_slot.value(types),
+                           static_cast<unsigned>(c_result.align), false));
     } else {
         fn.ret(direct_result());
     }

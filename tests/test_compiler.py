@@ -13815,10 +13815,17 @@ fn main(): i32 {
         ext = "module main;\nextern C fn c_abs(x: c_int): c_int;\n"
         self.reject(ext + "fn main() { let r = c_abs(1); }\n", "E0830")
         for signature in ("fn x(b: bool): c_int;", "fn x(): bool;", "fn x(s: &u8): c_int;",
-                          "fn x(v: u8*?): c_int;", "fn x(v: i128): c_int;",
+                          "fn x(v: u8*?): c_int;", "fn x(v: u8[4]): c_int;",
                           "fn x(): c_int fails i32;"):
             with self.subTest(signature=signature):
                 self.reject(f"module main;\nextern C {signature}\nfn main() {{}}\n", "E0609")
+        # R6a.6: a native struct stays refused; `c struct` by value and i128 parameters pass
+        # (target rules + twins: tests/interop_twins/test_c_structs.py).
+        self.reject("module main;\nstruct N { x: i32; }\nextern C fn x(n: N): c_int;\n"
+                    "fn main() {}\n", "E0609")
+        if os.name == "nt":
+            self.accept("module main;\nc struct P { a: i32; b: f32; }\n"
+                        "extern C fn x(p: P, w: i128): P;\nfn main() {}\n")
         self.reject("module main;\nenum E { a, b }\nexport C fn x(e: E): c_int { return 0; }\n"
                     "fn main() {}\n", "E0609")
         # One final symbol across modules (module qualification never prefixes a C name).
