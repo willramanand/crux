@@ -550,7 +550,8 @@ void null_pointer_offsets() {
 void startup_hooks() {
     for (const bool args : {true, false}) {
         for (const bool status : {false, true}) {
-            equivalent(std::string("startup_hooks") + (args ? " args" : "") + (status ? " i32" : ""),
+            equivalent(std::string("startup_hooks") + (args ? " args" : "") +
+                           (status ? " i32" : ""),
                        [&](IrTypes& t, ModuleBuilder& m, FunctionBuilder& fn) {
                            m.declare({"user_main", status ? t.i32() : t.void_type(), {}, {}, {}});
                            fn.define("internal", m.callee("user_main"), {}, {});
