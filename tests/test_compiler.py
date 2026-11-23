@@ -336,6 +336,29 @@ class CompilerTests(unittest.TestCase):
             self.assertEqual(destroyed, ["resources." + name for name in drops], run.stderr)
         return source, executable, run
 
+    def test_generic_partial_move_with_cleanup(self):
+        # R4d d3 slice 7 review: a partial move out of a field whose type is a generic parameter
+        # needs a drop flag in the instance where that type needs cleanup. Old code: E9000
+        # "a partial move has no drop flag" (the checker recorded paths only for fields that
+        # needed cleanup in the template, never for T). The rest of the value drops at scope end.
+        programs = [
+            # Generic struct field move, T = own Item: `first` drops b (free 2), main frees v (1).
+            ("struct Duo<T>{a:T;b:T;} fn first<T>(x:Duo<T>):T{return move x.a;} fn main():i32{"
+             "let d:Duo<own Item>={a:new Item{value:40},b:new Item{value:2}};"
+             "let v=first(move d);return v.value+2;}", [2, 1], []),
+            # Same instance family with a non-cleanup T keeps running (flag unused).
+            ("struct Duo<T>{a:T;b:T;} fn first<T>(x:Duo<T>):T{return move x.a;} fn main():i32{"
+             "let d:Duo<i32>={a:40,b:2};return first(move d)+2;}", [], []),
+            # `[move x]` FnOnce moving an owned T out of its capture.
+            ("fn moved<T>(x:T):T{let f=fn [move x]():T=>move x;return f();} fn main():i32{"
+             "let v=moved(new Item{value:42});return v.value;}", [1], []),
+        ]
+        for mode in ("debug", "release"):
+            for body, frees, drops in programs:
+                with self.subTest(body=body, mode=mode):
+                    self.resources("struct Item{value:i32;} " + body, frees=frees, drops=drops,
+                                   mode=mode)
+
     def test_owned_transfers_and_returns(self):
         programs = [
             ("struct Item{value:i32;} fn main():i32{let x=new Item{value:42};return x.value;}", [1]),
@@ -6229,6 +6252,7 @@ fn main():i32{
             "    return again();\n"
             "}\n"
             "fn moved<T>(x: T): T { let f = fn [move x](): T => move x; return f(); }\n"
+            "struct S<T> { v: T; }\n"
             "fn main(): i32 {\n"
             "    if (pick(3, 4, false) != 4) { return 1; }\n"
             "    if (pick(true, false, true) != true) { return 2; }\n"
@@ -6238,6 +6262,8 @@ fn main():i32{
             "    if (first_of(Box2 { a: 11, b: 12 }) != 11) { return 6; }\n"
             "    if (twice(5) != 5) { return 7; }\n"
             "    if (moved(9) != 9) { return 8; }\n"
+            "    let s = moved(new S<i32> { v: 7 });\n"
+            "    if (s.v != 7) { return 9; }\n"
             "    return 42;\n"
             "}\n")
         for mode in ("debug", "release"):

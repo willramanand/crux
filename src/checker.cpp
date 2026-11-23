@@ -3527,9 +3527,12 @@ class Checker {
         }
     };
     // D110: `move local.f..` of a field that needs cleanup -> record its path for lowering's
-    // per-field drop flags. Whether the move is allowed is the borrow checker's call.
+    // per-field drop flags. Whether the move is allowed is the borrow checker's call. In a
+    // generic fn a field of a parameter type may need cleanup in some instance: record it too
+    // (instances copy the paths; a flag whose field needs no cleanup there is never read).
     void record_partial_move(const Expr& moved) {
-        if (!current_function || moved.kind != Expr::Member || !moved.type.needs_cleanup()) {
+        if (!current_function || moved.kind != Expr::Member ||
+            !(moved.type.needs_cleanup() || type_mentions_parameter(moved.type))) {
             return;
         }
         std::vector<size_t> path;
