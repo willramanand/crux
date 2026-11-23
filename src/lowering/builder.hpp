@@ -352,6 +352,9 @@ class ModuleBuilder {
     void test_entry_point(const std::vector<Callee>& tests, const std::string& list);
     // Appends `name = <linkage> T init` to the globals; the address of the new global.
     Addr global(const std::string& name, const std::string& linkage, IrType type, const Init& init);
+    // R4d d1: the constant `[N x ptr]` vtable `name` over `slots` (an empty name = a null slot):
+    // linkonce_odr hidden in its own comdat when `comdat`, else internal. Its address.
+    Addr vtable(const std::string& name, bool comdat, const std::vector<Callee>& slots);
     // Registers `body` (a literal struct) as the body of `named` and declares
     // `%name = type <body>`.
     void define_type(IrType named, IrType body);
@@ -567,8 +570,15 @@ class FunctionBuilder {
     // result, or nothing for a void or sret call.
     std::optional<Value> call(const Callee& callee, const std::vector<Arg>& arguments,
                               const Addr* sret = nullptr);
+    // R4d d1: the same call through the function pointer `target` (a vtable slot); `signature`
+    // names no function, only the parameter and result types and attributes.
+    std::optional<Value> call_indirect(const Callee& signature, const Value& target,
+                                       const std::vector<Arg>& arguments,
+                                       const Addr* sret = nullptr);
 
   private:
+    std::optional<Value> call_through(const Callee& callee, const Value* target,
+                                      const std::vector<Arg>& arguments, const Addr* sret);
     [[noreturn]] void mismatch(const std::string& op, IrType expected, IrType got) const;
     [[noreturn]] void mismatch(const std::string& op, const std::string& expected,
                                IrType got) const;

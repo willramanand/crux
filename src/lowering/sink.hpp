@@ -135,6 +135,13 @@ class Sink {
     // The result of the call, or no Ref for a void one; `sret` is the sret pointer when the
     // signature has one.
     virtual Ref call(const Callee& callee, const std::vector<Ref>& arguments, Ref sret) = 0;
+    // R4d d1: a call through the function pointer `target` with `signature` (its name unused).
+    virtual Ref call_indirect(const Callee& signature, Ref target,
+                              const std::vector<Ref>& arguments, Ref sret) = 0;
+    // R4d d1: the vtable global `name = <linkage> constant [N x ptr] [ptr @slot, ..]` (`ptr
+    // null` for a slot with an empty name); `comdat` = `linkonce_odr hidden` in a comdat of its
+    // own name (one copy per program), else `internal`. Its address.
+    virtual Ref vtable(const std::string& name, bool comdat, const std::vector<Callee>& slots) = 0;
 
     // Terminators.
     virtual void br(const std::string& target) = 0;
@@ -237,6 +244,9 @@ class TextSink final : public Sink {
                size_t index) override;
     Ref phi(IrType type, const std::vector<std::pair<Ref, std::string>>& incoming) override;
     Ref call(const Callee& callee, const std::vector<Ref>& arguments, Ref sret) override;
+    Ref call_indirect(const Callee& signature, Ref target, const std::vector<Ref>& arguments,
+                      Ref sret) override;
+    Ref vtable(const std::string& name, bool comdat, const std::vector<Callee>& slots) override;
     void br(const std::string& target) override;
     void cond_br(Ref condition, const std::string& yes, const std::string& no) override;
     void switch_(IrType type, Ref value, const std::string& otherwise,
@@ -251,6 +261,8 @@ class TextSink final : public Sink {
     Ref make(std::string operand);
     // `  %vN = <instruction_text>`; the new temporary.
     Ref instruction(const std::string& instruction_text);
+    Ref call_text(const Callee& callee, const std::string& target,
+                  const std::vector<Ref>& arguments, Ref sret);
     void line(const std::string& instruction_text);
     void frame_line(const std::string& instruction_text);
     IrTypes& types;

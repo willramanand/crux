@@ -1061,6 +1061,59 @@ Ref LlvmSink::call(const lowering::Callee& callee, const std::vector<Ref>& argum
     return make(built);
 }
 
+Ref LlvmSink::call_indirect(const lowering::Callee& callee, Ref target,
+                            const std::vector<Ref>& arguments, Ref sret) {
+    std::vector<LLVMTypeRef> params;
+    params.reserve(callee.params.size() + 1);
+    if (callee.sret) {
+        params.push_back(api.LLVMPointerTypeInContext(context, 0));
+    }
+    for (auto param : callee.params) {
+        params.push_back(type(param));
+    }
+    auto* signature = api.LLVMFunctionType(type(callee.result), params.data(),
+                                           static_cast<unsigned>(params.size()), 0);
+    std::vector<LLVMValueRef> operands;
+    operands.reserve(arguments.size() + 1);
+    if (callee.sret) {
+        operands.push_back(value(sret));
+    }
+    for (auto argument : arguments) {
+        operands.push_back(value(argument));
+    }
+    const bool none = callee.result->kind == IrTypeNode::Void;
+    auto* built =
+        api.LLVMBuildCall2(builder, signature, value(target), operands.data(),
+                           static_cast<unsigned>(operands.size()), none ? "" : temporary_name());
+    add_signature_attributes(nullptr, built, callee);
+    if (none) {
+        return {};
+    }
+    return make(built);
+}
+Ref LlvmSink::vtable(const std::string& name, bool comdat,
+                     const std::vector<lowering::Callee>& slots) {
+    auto* ptr = api.LLVMPointerTypeInContext(context, 0);
+    std::vector<LLVMValueRef> entries;
+    entries.reserve(slots.size());
+    for (const auto& slot : slots) {
+        entries.push_back(slot.name.empty() ? api.LLVMConstNull(ptr) : function(slot));
+    }
+    auto* table_type = api.LLVMArrayType2(ptr, entries.size());
+    auto* variable = api.LLVMAddGlobal(module, table_type, name.c_str());
+    api.LLVMSetInitializer(
+        variable, entries.empty() ? api.LLVMConstNull(table_type)
+                                  : api.LLVMConstArray2(ptr, entries.data(), entries.size()));
+    api.LLVMSetGlobalConstant(variable, 1);
+    if (comdat) {
+        api.LLVMSetLinkage(variable, LLVMLinkOnceODRLinkage);
+        api.LLVMSetVisibility(variable, LLVMHiddenVisibility);
+        api.LLVMSetComdat(variable, api.LLVMGetOrInsertComdat(module, name.c_str()));
+    } else {
+        api.LLVMSetLinkage(variable, LLVMInternalLinkage);
+    }
+    return make(variable);
+}
 void LlvmSink::br(const std::string& target) {
     api.LLVMBuildBr(builder, block(target));
 }

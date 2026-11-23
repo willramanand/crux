@@ -584,6 +584,11 @@ Addr ModuleBuilder::global(const std::string& name, const std::string& linkage, 
     const auto ref = sink.global(name, linkage, type, init);
     return {ref, type, ref};
 }
+Addr ModuleBuilder::vtable(const std::string& name, bool comdat, const std::vector<Callee>& slots) {
+    const auto type = types.array(slots.size(), types.ptr());
+    const auto ref = sink.vtable(name, comdat, slots);
+    return {ref, type, ref};
+}
 void ModuleBuilder::entry_point(const Callee& main) {
     const bool returns_status = main.result == types.i32();
     if (!main.params.empty() || main.sret ||
@@ -1275,6 +1280,19 @@ void FunctionBuilder::counter_loop(const Value& count,
 
 std::optional<Value> FunctionBuilder::call(const Callee& callee, const std::vector<Arg>& arguments,
                                            const Addr* sret) {
+    return call_through(callee, nullptr, arguments, sret);
+}
+std::optional<Value> FunctionBuilder::call_indirect(const Callee& signature, const Value& target,
+                                                    const std::vector<Arg>& arguments,
+                                                    const Addr* sret) {
+    if (target.type != types.ptr()) {
+        mismatch("call_indirect target", types.ptr(), target.type);
+    }
+    return call_through(signature, &target, arguments, sret);
+}
+std::optional<Value> FunctionBuilder::call_through(const Callee& callee, const Value* target,
+                                                   const std::vector<Arg>& arguments,
+                                                   const Addr* sret) {
     if (arguments.size() != callee.params.size()) {
         type_mismatch("call @" + callee.name, std::to_string(callee.params.size()) + " arguments",
                       std::to_string(arguments.size()), name);
@@ -1308,7 +1326,8 @@ std::optional<Value> FunctionBuilder::call(const Callee& callee, const std::vect
         }
         operands.push_back(arg.value.ref);
     }
-    const auto ref = emit().call(callee, operands, sret_pointer);
+    const auto ref = target ? emit().call_indirect(callee, target->ref, operands, sret_pointer)
+                            : emit().call(callee, operands, sret_pointer);
     if (callee.result == types.void_type()) {
         return std::nullopt;
     }

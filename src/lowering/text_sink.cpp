@@ -282,6 +282,31 @@ Ref TextSink::phi(IrType type, const std::vector<std::pair<Ref, std::string>>& i
     return instruction(instruction_text);
 }
 Ref TextSink::call(const Callee& callee, const std::vector<Ref>& arguments, Ref sret) {
+    return call_text(callee, function_name(callee.name), arguments, sret);
+}
+Ref TextSink::vtable(const std::string& name, bool comdat, const std::vector<Callee>& slots) {
+    const auto spelled = function_name(name);
+    if (comdat) {
+        declarations << '$' << spelled.substr(1) << " = comdat any\n";
+    }
+    globals << spelled << " = " << (comdat ? "linkonce_odr hidden" : "internal") << " constant ["
+            << slots.size() << " x ptr] ";
+    if (slots.empty()) {
+        globals << "zeroinitializer";
+    }
+    for (size_t i = 0; i < slots.size(); ++i) {
+        globals << (i ? ", " : "[") << "ptr "
+                << (slots[i].name.empty() ? std::string("null") : function_name(slots[i].name));
+    }
+    globals << (slots.empty() ? "" : "]") << (comdat ? ", comdat\n" : "\n");
+    return named(spelled);
+}
+Ref TextSink::call_indirect(const Callee& callee, Ref target, const std::vector<Ref>& arguments,
+                            Ref sret) {
+    return call_text(callee, spelling(target), arguments, sret);
+}
+Ref TextSink::call_text(const Callee& callee, const std::string& target,
+                        const std::vector<Ref>& arguments, Ref sret) {
     std::string args;
     if (callee.sret) {
         args = "ptr noalias sret(" + callee.sret.text() + ") " + spelling(sret);
@@ -292,8 +317,7 @@ Ref TextSink::call(const Callee& callee, const std::vector<Ref>& arguments, Ref 
             .append(" ")
             .append(spelling(arguments[i]));
     }
-    auto instruction_text =
-        "call " + result_text(callee) + ' ' + function_name(callee.name) + "(" + args + ")";
+    auto instruction_text = "call " + result_text(callee) + ' ' + target + "(" + args + ")";
     if (callee.result == types.void_type()) {
         line(instruction_text);
         return {};
