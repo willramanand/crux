@@ -250,4 +250,33 @@ fn main(): i32 {
 The bindings live only inside the block (`E0100` after it). `if let name = optional` keeps its optional
 meaning.
 
-Not yet: named constants as bounds, `|` between enum variants, guards (`if` on an arm), slice patterns.
+## Guards
+
+`PATTERN if condition => ...` takes the arm only when `condition` is true; it runs after the pattern
+binds, so it can test the bindings. A false guard moves on to the next arms in order:
+
+```crux run expect-exit=42
+module enums::guards;
+
+enum Event { quit, damage { amount: i32 } }
+
+fn score(e: Event): i32 {
+    return match e {
+        .damage { amount } if amount > 10 => 30,
+        .damage { amount } => amount,
+        _ => 0,
+    };
+}
+
+fn main(): i32 {
+    return score(Event.damage { amount: 12 }) + score(Event.damage { amount: 6 }) + score(Event.quit) + 6;
+}
+```
+
+A guarded arm never counts toward exhaustiveness (`E0310`: still write the unguarded arm or `_`), and an
+arm with a guard after an unguarded arm for the same variant is unreachable (`E0311`). The guard must
+be `bool` and may read or borrow the bindings but never `move` (`E0313`), and it may read but not write
+or `&mut`-borrow a `&mut` value being matched (`E0202`): when it fails, the next arm still sees the whole
+value.
+
+Not yet: named constants as bounds, `|` between enum variants, slice patterns.

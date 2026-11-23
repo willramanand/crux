@@ -280,6 +280,34 @@ Calls:
   `matching` / `matching_values`, no moves of bindings), or-patterns across enum variants (D650; MatchArm holds
   one variant, borrow `narrow` keyed by `variant_index`), slice patterns (D651). `while let` is L1, not L8.
 
+
+### L8 slice 2 (`l8-match-2`: review carry + guards)
+
+- Review carry: `if let true / false / null = v` no longer takes the optional-unwrap name form (E0003
+  "expected a pattern"; C++ parser + fmt-cx); `ValuePattern::last()` computes the half-open end instead of
+  writing `b - 1` into the AST (generic-instance run test); slice 1 Not-done wording.
+- Guards (D649): `MatchArm::guard`, parsed `pattern if expr(1, false) =>` (not in `if let`). Checker
+  `match_guard`: bool (E0102), no `move` anywhere in it (E0313), bindings in scope. Guarded arms skip
+  coverage + value overlap; guarded arm after an unguarded one of its variant = E0311.
+- Lowering (O0 + O2 share it): enum `dispatch(from)` = per variant the first arm >= from naming it or `_`
+  (deduped switch cases); `match_guard` evaluates, drops guard temporaries, on false stores false into
+  the arm scope's flags (owned payload bits stay in the match slot) and jumps to a lazily made retry
+  block = `dispatch(i + 1)`. Value match with any guard = ordered compare chain (`ordered(from)`);
+  guard-free = old switch + ranges, IR unchanged.
+- Borrow: liveness CFG `arms()` pre-creates arm entries, the post-guard block gets an edge to every later
+  entry; forward step graph `Step::ArmGuard`; tree engine evaluates the guard in the branch;
+  `match_arm_possible` / `narrow` ignore guarded arms (false guard reaches `_`). A `&mut` scrutinee is
+  frozen while a guard runs (fix round 1): `guard_expression` holds a shared loan on the scrutinee places
+  (`guard_frozen`, tree + forward `Step::ArmGuard`), so a guard that writes / `&mut`-borrows it is E0202;
+  lowering also re-loads the tag before each retry dispatch.
+- Tests: `test_l8_match_guards` (run debug + release: enum / borrowed / value / statement guards,
+  owned D payload dropped once after a false guard; rejects E0310 x2, E0102, E0313, E0311),
+  `test_l8_if_let_literal_word_is_not_a_binding`, `test_l8_half_open_range_in_generic_instances`;
+  formatter pair `match_guards_l8`; tree-sitter corpus "Match guards"; manual ch8 Guards + ch13 E0313.
+- Not done (slice 3): or-patterns across enum variants (D650; `MatchArm` one variant -> `variant_indices`,
+  same bindings each alt, borrow `narrow` keyed per variant), slice patterns `[first, .., last]` /
+  `rest @ ..` incl. length exhaustiveness (D651).
+
 Calls:
 
 - **D-C233:** `if let PATTERN` is sugar for a two-arm statement `match` (bindings scoped to the block, no
