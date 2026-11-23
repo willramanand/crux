@@ -1278,3 +1278,6 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] debug | R5.4c / R5.5c: ArrayList view not run on Linux lldb (DWARF type names `std::collection::ArrayList<i32>` assumed same as PDB) | tests/test_debugger.py | G4
 - [ ] tests | R5.4c / R5.5c: composed conformance + LSP test not run on Linux O0 / O2 (G4) | tests/test_compiler.py tests/test_lsp.py | G4
 - [ ] tests | R5.4c: no LSP hover test for `try_` / free fn docs (hover shows signature only; no doc comments in std yet) | tests/test_lsp.py | R3
+- [ ] borrow | R5.6a: no mutant run for the seal guard (drop `shipped_std` -> A9 / test_std_arena_fresh_loans must fail); no generated fuzz shapes for fresh loans (hand seeds A1-A9 only) | tests/borrow_model/seeds.py | R5.6a
+- [ ] borrow | R5.6a: a loop that keeps the previous iteration's `create` result live reuses one fresh origin per call site -> E0202 / E0902 (conservative, not unsound) | src/borrowing.cpp fresh_origin | R5.6a
+- [ ] std | R5.6a: std::arena is a stub (one block per value, never freed, `reset` no-op, `T: Copy` only, zero-sized T untested) -> R5.6b | stdlib/std/arena.cx | R5.6a

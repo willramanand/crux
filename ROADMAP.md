@@ -974,6 +974,9 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       (r5-alloc-collections.md `### R5.4c`; branch r5-45c-docs-views; gdb leg not run here, debt row)
 - [x] R5.5c manual ch 3 "Owned text: String", r2-text.md note, text-pipeline conformance, String shown as text
       in natvis / lldb / gdb (r5-alloc-collections.md `### R5.5c`; same branch)
+- [x] R5.6a sealed fresh-loan rule: `Arena.create` / `try_create` (`&self -> &mut T`) results = fresh disjoint
+      places under a shared arena loan; user `&self -> &mut` stays E0204; std::arena stub (D838;
+      r5-alloc-collections.md `### R5.6a`; branch r5-6a-fresh-loan)
 - [ ] Allocator interface, `ArrayList<T>` growable (name: user 2026-11-20; contiguous + grows; never `Vec`:
   `Vec2` / `Vec3` / `Vec4` stay free for math), owned `String` (`String.from`), checked `from_utf8`
 - [ ] Map/Set, formatting into writers, binary primitives

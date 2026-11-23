@@ -164,6 +164,46 @@ fn main(): i32 {
 }
 ```
 
+A `&mut` result needs an exclusive input: `fn A.get(self: &A): &mut i32` is `E0204`. The one exception
+is a sealed list in std (spec section 6 "audited APIs"): `Arena.create` and `Arena.try_create` take the
+arena by `&` and return `&mut T`. Each result is a fresh place of its own, so several can be mutated
+together, and each holds a shared loan on the arena while it is used:
+
+```crux run expect-exit=13
+module borrowing::arena;
+
+import std::arena::Arena;
+import std::memory::AllocRef;
+
+fn main(): i32 {
+    var arena = Arena.new(AllocRef.heap());
+    let x = arena.create(1);
+    let y = arena.create(2);
+    *x += 10;
+    *y += *x;
+    let total = *y;
+    arena.reset();
+    return total;
+}
+```
+
+Resetting, moving or dropping the arena while a result is still used later is `E0202`; a result kept past
+the arena's scope is `E0204`. Users cannot add functions to the list (no annotation exists for it).
+
+```crux expect-error=E0202
+module borrowing::arena_reset;
+
+import std::arena::Arena;
+import std::memory::AllocRef;
+
+fn main(): i32 {
+    var arena = Arena.new(AllocRef.heap());
+    let x = arena.create(1);
+    arena.reset();
+    return *x;
+}
+```
+
 References cannot be stored in struct fields or globals. Not yet: borrowed `match` on enums (`E0902`) and
 references to reference-containing storage (`E0902`). Patterns the analysis cannot prove safe report `E0902`
 ("unsupported") rather than guessing.

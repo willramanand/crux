@@ -276,6 +276,13 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   with the string unchanged; plain forms call them and stop with P0009 "String: allocation failed".
   Alt: Rust-style `Cow` borrow when input is valid (needs a Cow type), lossy constructor taking an
   allocator.
+- D838 (R5.6a builder) [L] Fresh-loan seal = shipped std unit `std.arena` + receiver `&Arena` + name
+  `Arena.create` / `Arena.try_create` (checker `fresh_loan`); a same-named user module stays E0204. Result
+  place = {input loan path, fresh origin}: disjoint from the arena place and other results (`overlaps`),
+  permits keep the input's shared loan live (reset / move / drop -> E0202, outliving scope -> E0204). The
+  audited body skips the returned-origin check (it returns new storage). Arena not there yet -> minimal
+  `stdlib/std/arena.cx` stub (`create<T: Copy>`, one block per value, never freed, `reset` no-op) that
+  R5.6b replaces. Alt: test-only audited fn (needs a second std root; compile-time root), `@borrow::fresh`.
 - D836 (R5.5a builder) [L] `ops::Eq` gains `Rhs = Self` like `Add` (`interface Eq<Rhs = Self>`, `eq(self:
   &Self, other: &Rhs)`), so `s == "text"` / `s == view` is the conformance `String impl Eq<StringView>`
   (`fn String.Eq<StringView>.eq`); no compiler change (mixed `Add<Rhs>` dispatch already picks by right
@@ -499,3 +506,16 @@ Estimate: 13 steps / 30 slices
 - Tests: `test_std_text_pipeline` (push_utf8_lossy, join, bytes back through from_utf8, lossy decode, Failing
   try_push_str; O0 + O2).
 - Views: natvis / lldb / gdb show `String` as quoted text (`text = "hello list"`).
+
+### R5.6a
+- Seal (D838): checker signature pass sets `Function::fresh_loan` (shipped `std.arena`, `&Arena` receiver,
+  `Arena.create` / `try_create`) and skips "a mutable returned borrow requires an exclusive input" only for
+  it; calls copy it to `Expr::fresh_loan`.
+- Borrow engine (`borrowing.cpp`): the call's returned-origin step appends `fresh_origin + origin` (range
+  [2^62, 2^63)) instead of the returned projection and takes the `&mut` output from the shared input loan;
+  `overlaps` treats a path whose next field is fresh as disjoint from its prefix. Both engines share
+  `overlaps`; dense = sparse on the seeds. `verify_return` skips the audited body.
+- `stdlib/std/arena.cx` stub: `Arena.new(AllocRef)`, `create<T: Copy>`, `try_create` (`fails AllocError`),
+  `reset` (no-op); body anchors a one-element `SliceMut` on a local pointer copy.
+- Tests: borrow_model seeds A1-A9 (RECORDED; accept / E0202 / E0204 incl. the seal), conformance
+  `test_std_arena_fresh_loans` (ref struct, `&Arena` param, try_create; O0 + O2), manual ch 6 section.
