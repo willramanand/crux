@@ -591,6 +591,9 @@ Addr ModuleBuilder::vtable(const std::string& name, bool comdat, const std::vect
     const auto ref = sink.vtable(name, comdat, slots);
     return {ref, type, ref};
 }
+Value ModuleBuilder::function_address(const Callee& callee) {
+    return {types.ptr(), sink.function_address(callee)};
+}
 void ModuleBuilder::entry_point(const Callee& main) {
     const bool returns_status = main.result == types.i32();
     if (!main.params.empty() || main.sret ||

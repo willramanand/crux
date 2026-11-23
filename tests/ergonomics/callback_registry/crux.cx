@@ -1,21 +1,15 @@
 module ergonomics::callback_registry;
 
-// System registry. Workaround for missing function-pointer types (`fn(&mut World)` in a type
-// slot is E0003 today, closures wait for R4d): a closed enum of system ids and one `match`
-// dispatcher. The id table is copied out before each call, so running a system can borrow all of
-// the world.
+// System registry: the world holds a table of system functions and runs each on itself.
 const MAX_SYSTEMS: usize = 4;
 
-enum System {
-    none,
-    add_one,
-    double,
-}
-
 struct World {
-    systems: System[MAX_SYSTEMS];
+    systems: fn(&mut World)[MAX_SYSTEMS];
     count: usize;
     score: i32;
+}
+
+fn noop(world: &mut World) {
 }
 
 fn add_one(world: &mut World) {
@@ -26,15 +20,7 @@ fn double(world: &mut World) {
     world.score *= 2;
 }
 
-fn dispatch(system: System, world: &mut World) {
-    match system {
-        .none => {},
-        .add_one => add_one(world),
-        .double => double(world),
-    }
-}
-
-fn World.register(self: &mut World, system: System) {
+fn World.register(self: &mut World, system: fn(&mut World)) {
     self.systems[self.count] = system;
     self.count += 1;
 }
@@ -42,20 +28,15 @@ fn World.register(self: &mut World, system: System) {
 fn World.run(self: &mut World) {
     var i: usize = 0;
     while (i < self.count) {
-        let system = self.systems[i];
-        dispatch(system, self);
+        self.systems[i](self);
         i += 1;
     }
 }
 
 fn main(): i32 {
-    var world = World { systems: [System.none; MAX_SYSTEMS], count: 0, score: 1 };
-    world.register(System.add_one);
-    world.register(System.double);
+    var world = World { systems: [noop; MAX_SYSTEMS], count: 0, score: 1 };
+    world.register(add_one);
+    world.register(double);
     world.run();
-    // (1 + 1) * 2
-    if (world.score != 4) {
-        return 1;
-    }
-    return 0;
+    return world.score - 4;
 }

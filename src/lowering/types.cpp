@@ -28,7 +28,7 @@ std::optional<IrType> ir_shape(IrTypes& types, const Type& t, const NamedShape& 
     if (t.interface_reference()) {
         return types.literal({types.ptr(), types.ptr()}, true); // R4d d1: {data, vtable}
     }
-    if (t.reference() || t.form == Type::Owner || t.pointer()) {
+    if (t.reference() || t.form == Type::Owner || t.pointer() || t.fn_pointer()) {
         return types.ptr();
     }
     if (t.form == Type::Array || t.form == Type::Optional) {

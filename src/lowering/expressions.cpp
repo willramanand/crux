@@ -710,6 +710,9 @@ Value Backend::expression_value(const Expr& e) {
         return e.text == "!=" ? present : fn.binary(BinOp::Xor, present, fn.boolean(true));
     }
     case Expr::Name:
+        if (e.dyn_slot == Expr::fn_pointer_slot) {
+            return module.function_address(module.callee(e.link_name)); // R4d d2
+        }
         return fn.load(address(e));
     case Expr::Member:
         return fn.load(e.is_place ? address(e) : field(e));

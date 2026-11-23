@@ -1097,6 +1097,9 @@ Ref LlvmSink::call_indirect(const lowering::Callee& callee, Ref target,
     }
     return make(built);
 }
+Ref LlvmSink::function_address(const lowering::Callee& callee) {
+    return make(function(callee));
+}
 Ref LlvmSink::vtable(const std::string& name, bool comdat,
                      const std::vector<lowering::Callee>& slots) {
     auto* ptr = api.LLVMPointerTypeInContext(context, 0);

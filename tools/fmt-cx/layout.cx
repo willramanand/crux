@@ -464,7 +464,24 @@ fn type_atom(src: Slice<u8>, p: &mut Layout) {
     let result = at(src, p, "Result".bytes());
     let slice = at(src, p, "Slice".bytes()) || at(src, p, "SliceMut".bytes());
     if (at(src, p, "extern".bytes())) {
-        fail(p);
+        fail(p); // C++ E0901: C function pointer types
+        return;
+    }
+    if (eat(src, p, "fn".bytes())) {
+        // R4d d2: `fn(A, B): R`; the result type takes the rest of the suffixes.
+        mark_need(src, p, "(".bytes(), list);
+        if (at(src, p, ")".bytes()) == false) {
+            while (p.failed == 0) {
+                parse_type(src, p);
+                if (eat(src, p, ",".bytes()) == false || at(src, p, ")".bytes())) {
+                    break;
+                }
+            }
+        }
+        need(src, p, ")".bytes());
+        if (eat(src, p, ":".bytes())) {
+            parse_type(src, p);
+        }
         return;
     }
     let self_type = at(src, p, "Self".bytes());
@@ -965,6 +982,8 @@ const shape_match: u32 = 2;
 const shape_statement_match: u32 = 3;
 // A member access on a non-name (`f().x`, `a[0].b`): C++ `Expr::Member`, callable.
 const shape_member: u32 = 4;
+// A contextual variant (`.v`, `.v { .. }`): C++ `Expr::Variant`, not callable.
+const shape_variant: u32 = 5;
 
 // C++ `precedence`: binary operator levels, 0 = not a binary operator.
 fn precedence(src: Slice<u8>, p: &mut Layout): u32 {
@@ -1184,7 +1203,7 @@ fn primary(src: Slice<u8>, p: &mut Layout, named: bool, statement_match: bool): 
             take(src, p);
             initializer(src, p);
         }
-        return shape_other;
+        return shape_variant;
     }
     if (eat(src, p, "new".bytes())) {
         path(src, p);
@@ -1281,8 +1300,9 @@ fn expression(src: Slice<u8>, p: &mut Layout, lowest: u32, named: bool, statemen
             continue;
         }
         if (at(src, p, "(".bytes())) {
-            if (shape != shape_name && shape != shape_member) {
-                fail(p); // C++ E0901: indirect function calls (`a[0](1)`, `f()(x)`)
+            // R4d d2: any other callee is a call through a fn pointer (`a[0](1)`, `f()(x)`).
+            if (shape == shape_variant) {
+                fail(p); // C++ E0102: an enum variant is not callable
                 break;
             }
             mark_here(p, list);
@@ -1411,6 +1431,23 @@ fn scan_reserved(src: Slice<u8>, p: &mut Layout, t: lex::Token): bool {
     return result;
 }
 
+// R4d d2: `fn(` of a function pointer type in a type argument (`size_of<fn(i32): i32>()`).
+fn scan_function_type(src: Slice<u8>, t: lex::Token, before: lex::Token): bool {
+    if (is(src, t, "fn".bytes()) == false) {
+        return false;
+    }
+    if (is(src, lex::next(src, t.end), "(".bytes()) == false) {
+        return false;
+    }
+    return is(src, before, "<".bytes()) || is(src, before, ",".bytes()) ||
+        is(src, before, "(".bytes()) || is(src, before, "&".bytes()) || is(src, before, ":".bytes());
+}
+
+// R4d d2: the `): R` result colon of a function pointer type.
+fn scan_result_colon(src: Slice<u8>, t: lex::Token, before: lex::Token): bool {
+    return is(src, t, ":".bytes()) && is(src, before, ")".bytes());
+}
+
 // One scan from the current `<`: decides every `<` it passes (open candidates live in
 // `p.open[head..count]`, front = `head`), linear in the tokens visited.
 fn scan_type_arguments(src: Slice<u8>, p: &mut Layout) {
@@ -1476,7 +1513,8 @@ fn scan_type_arguments(src: Slice<u8>, p: &mut Layout) {
             // Only a parenthesized type: never a call such as `f(b)`.
             if (first == false && (is(src, before, "<".bytes()) || is(src, before, ",".bytes()) ||
                 is(src, before, "(".bytes()) || is(src, before, "&".bytes()) ||
-                is(src, before, "mut".bytes()) || is(src, before, "own".bytes()))) {
+                is(src, before, "mut".bytes()) || is(src, before, "own".bytes()) ||
+                is(src, before, "fn".bytes()))) {
                 parens += 1;
             } else {
                 fail_open(p, head, count);
@@ -1498,11 +1536,12 @@ fn scan_type_arguments(src: Slice<u8>, p: &mut Layout) {
                 head = count;
             }
         } else if (kind == 0) {
-            if (scan_reserved(src, p, t)) {
+            if (scan_function_type(src, t, before) == false && scan_reserved(src, p, t)) {
                 fail_open(p, head, count);
                 head = count;
             }
         } else if (kind != 1 && kind != 6 && is(src, t, "::".bytes()) == false &&
+            scan_result_colon(src, t, before) == false &&
             is(src, t, ",".bytes()) == false && is(src, t, "&".bytes()) == false &&
             is(src, t, "?".bytes()) == false && is(src, t, "[".bytes()) == false &&
             is(src, t, "]".bytes()) == false) {

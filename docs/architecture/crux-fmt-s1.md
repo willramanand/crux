@@ -168,7 +168,8 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
 - D-C84 (slice 5): Writer tables fixed (`max_items` 16384, `max_output` 128 KiB, render nesting
   512) on the 1 MiB main stack (~400 KiB `Format` + ~260 KiB `Layout`): Crux has no global
   storage yet (E0901 "active global variable storage"); overflow refuses (`failed` 2) -> R5
-  slice 7 drops the caps (`ArrayList` / `String`).
+  slice 7 drops the caps (`ArrayList` / `String`). R4d d2: `max_output` 192 KiB (`layout.cx`
+  itself formats to ~130 KiB under `combo-wide-always`; `cap-output` snippet 200 KB).
 - D-C85 (slice 5; **fixed both `fmt-dc85`**): annotation statement ends follow C++ exactly. Slice
   5 C++ walked only imports / functions / structs / enums / consts / globals / aliases, so
   `@target` on an interface or on an impl without methods forced no break after `)`; Crux was kept

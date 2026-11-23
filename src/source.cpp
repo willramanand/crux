@@ -1028,7 +1028,8 @@ Type Type::make_array(Type element, uint64_t length, std::string length_text) {
     result.length_text = std::move(length_text);
     const auto& count = result.length_text.empty() && length != unsized ? std::to_string(length)
                                                                         : result.length_text;
-    result.name = (element.form == Optional || element.reference() || element.form == Owner
+    result.name = (element.form == Optional || element.reference() || element.form == Owner ||
+                           element.form == FnPointer
                        ? '(' + element.name + ')'
                        : element.name.str()) +
                   '[' + (length == unsized ? std::string{} : count) + ']';
@@ -1043,9 +1044,10 @@ Type Type::make_composite(Form form, Type element) {
         result.name =
             (form == SharedReference ? "Slice<" : "SliceMut<") + element.element->name + '>';
     } else if (form == Optional) {
-        result.name = element.form == Optional || element.form == ConstPointer
-                          ? '(' + element.name + ")?"
-                          : element.name + '?';
+        result.name =
+            element.form == Optional || element.form == ConstPointer || element.form == FnPointer
+                ? '(' + element.name + ")?"
+                : element.name + '?';
     } else if (form == Pointer || form == ConstPointer) {
         // `T*`, `const T*`; `const` qualifies the innermost pointee (spec grammar notes).
         const bool group = element.form == Optional || element.reference() ||
@@ -1060,6 +1062,22 @@ Type Type::make_composite(Form form, Type element) {
     }
     result.element = std::make_shared<const Type>(std::move(element));
     return result;
+}
+Type Type::function_pointer(std::vector<Type> params, Type result) {
+    Type made;
+    made.form = FnPointer;
+    std::string name = "fn(";
+    for (size_t i = 0; i < params.size(); ++i) {
+        name += (i ? "," : "") + params[i].name;
+    }
+    name += ')';
+    if (result.name != "void") {
+        name += ':' + result.name;
+    }
+    made.name = std::move(name);
+    made.params = std::make_shared<const std::vector<Type>>(std::move(params));
+    made.element = std::make_shared<const Type>(std::move(result));
+    return made;
 }
 // Hot in lowering (every IR type query): dispatch on the length first, then compare against
 // fixed-length views, instead of a chain of strlen + compare calls.

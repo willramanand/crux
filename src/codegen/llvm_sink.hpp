@@ -88,6 +88,7 @@ class LlvmSink final : public lowering::Sink {
                                 lowering::Ref sret) override;
     lowering::Ref vtable(const std::string& name, bool comdat,
                          const std::vector<lowering::Callee>& slots) override;
+    lowering::Ref function_address(const lowering::Callee& callee) override;
     void br(const std::string& target) override;
     void cond_br(lowering::Ref condition, const std::string& yes, const std::string& no) override;
     void switch_(lowering::IrType type, lowering::Ref value, const std::string& otherwise,

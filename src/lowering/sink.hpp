@@ -142,6 +142,8 @@ class Sink {
     // null` for a slot with an empty name); `comdat` = `linkonce_odr hidden` in a comdat of its
     // own name (one copy per program), else `internal`. Its address.
     virtual Ref vtable(const std::string& name, bool comdat, const std::vector<Callee>& slots) = 0;
+    // R4d d2: `ptr @name`, the address of a function (a `fn(..)` pointer value).
+    virtual Ref function_address(const Callee& callee) = 0;
 
     // Terminators.
     virtual void br(const std::string& target) = 0;
@@ -247,6 +249,7 @@ class TextSink final : public Sink {
     Ref call_indirect(const Callee& signature, Ref target, const std::vector<Ref>& arguments,
                       Ref sret) override;
     Ref vtable(const std::string& name, bool comdat, const std::vector<Callee>& slots) override;
+    Ref function_address(const Callee& callee) override;
     void br(const std::string& target) override;
     void cond_br(Ref condition, const std::string& yes, const std::string& no) override;
     void switch_(IrType type, Ref value, const std::string& otherwise,

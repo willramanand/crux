@@ -1307,8 +1307,9 @@ class Parser {
                 }
             } else if (x == "(") {
                 // Only a parenthesized type: never a call such as `f(b)`.
+                // R4d d2: `fn(` opens a function pointer type's parameters.
                 if (before != "<" && before != "," && before != "(" && before != "&" &&
-                    before != "mut" && before != "own") {
+                    before != "mut" && before != "own" && before != "fn") {
                     fail_all();
                 } else {
                     ++parens;
@@ -1335,9 +1336,15 @@ class Parser {
             } else if (t.kind == Token::Word) {
                 const bool pointee =
                     x == "const" && (before == "<" || before == "," || before == "(");
-                if (reserved_word(x) && x != "mut" && x != "own" && !pointee) {
+                // R4d d2: `fn(A): R` in a type argument (`size_of<fn(i32): i32>()`).
+                const bool function_type = x == "fn" && ts[i + 1].text == "(" &&
+                                           (before == "<" || before == "," || before == "(" ||
+                                            before == "&" || before == ":");
+                if (reserved_word(x) && x != "mut" && x != "own" && !pointee && !function_type) {
                     fail_all();
                 }
+            } else if (x == ":" && before == ")" && parens >= 0) {
+                // R4d d2: a function pointer type's `): R` result.
             } else if (t.kind != Token::Number && t.kind != Token::Char && x != "::" && x != "," &&
                        x != "&" && x != "?" && x != "[" && x != "]") {
                 fail_all();
@@ -1359,7 +1366,25 @@ class Parser {
             return result;
         }
         if (at("extern")) {
-            s.fail("E0901", "function types are not implemented", peek().span);
+            s.fail("E0901", "C function pointer types are not implemented", peek().span);
+        }
+        if (at("fn")) {
+            // R4d d2 (spec 11 Function pointers): `fn(A, B): R`; the result binds the rest of
+            // the type (`fn(): i32?` returns `i32?`): parenthesize to suffix the pointer.
+            take();
+            mark(need("("), SyntaxLayout::List);
+            std::vector<Type> params;
+            if (!at(")")) {
+                do {
+                    params.push_back(type());
+                } while (eat(",") && !at(")"));
+            }
+            need(")");
+            Type result{"void"};
+            if (eat(":")) {
+                result = type();
+            }
+            return Type::function_pointer(std::move(params), std::move(result));
         }
         const auto path_start = peek().span.start;
         auto name = path();
@@ -1896,8 +1921,27 @@ class Parser {
                 continue;
             }
             if (at("(") && lowest <= 13) {
-                if (left->kind != Expr::Name && left->kind != Expr::Member) {
-                    s.fail("E0901", "indirect function calls are not implemented", left->span);
+                if (left->kind == Expr::Variant) {
+                    s.fail("E0102", "an enum variant is not callable", left->span);
+                }
+                if ((left->kind != Expr::Name && left->kind != Expr::Member) ||
+                    left->parenthesized) {
+                    // R4d d2: a call through a function pointer value (`(s.f)(x)`, `a[i](x)`):
+                    // a Call with empty text, args[0] = the callee.
+                    auto callee = std::move(left);
+                    left = std::make_unique<Expr>();
+                    left->kind = Expr::Call;
+                    left->span = callee->span;
+                    left->args.push_back(std::move(callee));
+                    mark(take(), SyntaxLayout::List);
+                    if (!at(")")) {
+                        do {
+                            left->args.push_back(expr());
+                        } while (eat(",") && !at(")"));
+                    }
+                    left->span.end = need(")").span.end;
+                    tree_limit(*left);
+                    continue;
                 }
                 mark(take(), SyntaxLayout::List);
                 left->kind = left->kind == Expr::Member ? Expr::MethodCall : Expr::Call;

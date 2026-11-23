@@ -1,19 +1,10 @@
 # callback_registry: table of systems run on the world
 
-- Natural: no (function-pointer types do not parse yet; closures and `&mut FnMut` wait for
-  R4d). Workarounds: 1, kind = closed enum of system ids + one `match` dispatcher (every new
-  system edits the enum and the dispatcher).
-- unsafe: no. Lines natural / crux / rust / c: 33 / 47 / 19 / 18.
-- Borrow side: once the entry is copied out (`let system = self.systems[i];`) the call may borrow
-  all of `self`; Rust needs the same copy-out (`self.systems[i](self)` is E0502).
-- Open check for R4d: whether `self.systems[i](self)` is accepted (two-phase / copy of the callee
-  before the argument borrow) once fn types exist.
-- Fix row: R4d function pointers / closures (lane A); re-score natural.cx then.
-
-natural-fails: E0003
-
-```
-natural.cx:7:14: error E0003: expected identifier
-natural.cx:7:16: error E0003: expected identifier
-natural.cx:23:45: error E0003: expected identifier
-```
+- Natural: yes (R4d d2 slice 1). `systems: fn(&mut World)[4]`, named fns coerce to the pointer
+  type, `self.systems[i](self)` calls through it. Workarounds: 0.
+- unsafe: no. Lines crux / rust / c: 42 / 19 / 18.
+- Borrow side: `self.systems[i](self)` is accepted: the fn pointer is Copy, so the callee is a
+  value read before the `&mut` argument borrow (Rust: E0502, needs the copy-out
+  `let system = self.systems[i];`). Crux is looser than Rust on this shape.
+- History (GE.0): function-pointer types did not parse (E0003); the workaround was a closed enum
+  of system ids + one `match` dispatcher (47 lines, every new system edited both).

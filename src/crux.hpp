@@ -511,7 +511,11 @@ struct Type {
         // R4d d1 (spec 11 Object safety): the referent of an interface reference `&I` /
         // `&mut I`; `name` = the interface's canonical `module.Name`. Unsized: only ever the
         // element of a reference (a fat `{data, vtable}` pair, interface_reference()).
-        Interface
+        Interface,
+        // R4d d2 (spec 11 Function pointers): `fn(A, B): R`, a thin copyable code pointer;
+        // `params` = the parameter types, `element` = the result (`void` when none written).
+        // `name` spells the whole signature, so equality is by name.
+        FnPointer
     } form = Named;
     // Array length; `unsized` marks the internal `T[]` referent of a `Slice<T>` view.
     static constexpr uint64_t unsized = UINT64_MAX;
@@ -532,6 +536,8 @@ struct Type {
     // R4c c5 slice 5: the parser's `Self` substitution in an impl method (written `Self`, not
     // the target's name): only these become the parametric `Holder<T>` of a generic target.
     bool self_spelled = false;
+    // R4d d2: a FnPointer's parameter types (null for every other form).
+    std::shared_ptr<const std::vector<Type>> params;
     Type() = default;
     explicit Type(TypeName name) : name(std::move(name)) {}
     Type(const Type&) = default;
@@ -548,7 +554,13 @@ struct Type {
         traits.swap(value.traits);
         args.swap(value.args);
         std::swap(self_spelled, value.self_spelled);
+        params.swap(value.params);
         return *this;
+    }
+    // R4d d2: `fn(params): result` (not interned: equality is by the spelled name).
+    static Type function_pointer(std::vector<Type> params, Type result);
+    bool fn_pointer() const {
+        return form == FnPointer;
     }
     // Composite builders. Without an unresolved length spelling they are interned per thread by
     // the identity of the parts' names (see interned_type_name_bytes): the same parts return the
@@ -562,7 +574,7 @@ struct Type {
     // Whether a value of this type carries result obligations. A reference does not: the
     // obligation stays with the owner of the referent (R4a.7, D148).
     bool contains_result() const {
-        return !reference() && !pointer() &&
+        return !reference() && !pointer() && !fn_pointer() &&
                (form == Result || (traits && traits->results) ||
                 (element && element->contains_result()));
     }
@@ -570,7 +582,7 @@ struct Type {
     // storage may change while only shared borrows exist: never `readonly` / `noalias`. A
     // reference or raw pointer does not (its own slot is not written through it).
     bool contains_interior_mut() const {
-        return !reference() && !pointer() &&
+        return !reference() && !pointer() && !fn_pointer() &&
                ((traits && traits->interior) || (element && element->contains_interior_mut()) ||
                 (error && error->contains_interior_mut()));
     }
@@ -585,11 +597,12 @@ struct Type {
         return reference() && element && element->form == Interface;
     }
     bool contains_borrow() const {
-        return !pointer() && (reference() || (element && element->contains_borrow()) ||
-                              (error && error->contains_borrow()));
+        return !pointer() && !fn_pointer() &&
+               (reference() || (element && element->contains_borrow()) ||
+                (error && error->contains_borrow()));
     }
     bool contains_mutable_borrow() const {
-        return !pointer() &&
+        return !pointer() && !fn_pointer() &&
                (form == MutableReference || (element && element->contains_mutable_borrow()) ||
                 (error && error->contains_mutable_borrow()));
     }
@@ -649,7 +662,7 @@ struct Type {
     }
     bool operator==(const Type& other) const {
         return form == other.form &&
-               (form == Named || form == Parameter || form == Interface
+               (form == Named || form == Parameter || form == Interface || form == FnPointer
                     ? name == other.name
                     // Shared children (interned resolved types) compare by identity, so a
                     // doubling alias chain is not walked as a tree.
@@ -820,7 +833,11 @@ struct Expr {
     WideConstant constant;
     std::optional<double> floating_constant;
     int symbol = -1;
-    int dyn_slot = -1; // R4d d1: see dyn_interface
+    int dyn_slot = -1; // R4d d1: see dyn_interface; R4d d2: fn_pointer_slot below
+    // R4d d2: dyn_slot == fn_pointer_slot marks a Name that is a named function's address
+    // (link_name = the function, type = its `fn(..)` pointer type) and a Call through a
+    // function pointer (args[0] = the pointer value, then the arguments; link_name empty).
+    static constexpr int fn_pointer_slot = -2;
     // D557: a StringView (or a borrow made from one) that may view borrowed bytes the borrow
     // engine does not track (`utf8::view`). Only a call argument, `byte_len()` receiver or
     // `try` operand may consume it, so it never outlives the call that made it.

@@ -315,9 +315,30 @@ Value Backend::dynamic_call(const Expr& call, const std::vector<Arg>& operands, 
     auto result = fn.call_indirect(signature, target, arguments, signature.sret ? &dest : nullptr);
     return result ? *result : Value{};
 }
+// R4d d2: a call through a `fn(..)` pointer (args[0], one Scalar `ptr` operand). The signature
+// comes from the call's own argument and result types, which equal the pointer type's
+// (coerced by the checker), so it is the ABI of the named function it points at.
+Value Backend::pointer_call(const Expr& call, const std::vector<Arg>& operands, const Addr& dest) {
+    Function shape;
+    shape.result = call.type;
+    for (size_t i = 1; i < call.args.size(); ++i) {
+        crux::Parameter p{};
+        p.type = call.args[i]->type;
+        shape.parameters.push_back(std::move(p));
+    }
+    shape.link_name = "fnptr";
+    const auto signature = this->signature(shape);
+    const auto target = operands[0].value;
+    const std::vector<Arg> arguments(operands.begin() + 1, operands.end());
+    auto result = fn.call_indirect(signature, target, arguments, signature.sret ? &dest : nullptr);
+    return result ? *result : Value{};
+}
 Value Backend::invoke(const Expr& f, const std::vector<Arg>& operands, const Addr& dest) {
     if (f.dyn_slot >= 0) {
         return dynamic_call(f, operands, dest);
+    }
+    if (f.dyn_slot == Expr::fn_pointer_slot) {
+        return pointer_call(f, operands, dest);
     }
     const auto& callee = module.callee(f.link_name);
     auto result = fn.call(callee, operands, callee.sret ? &dest : nullptr);

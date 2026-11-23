@@ -71,7 +71,8 @@ std::string display_type(const Type& type) {
         }
         return display_name(type.name.str());
     case Type::Optional:
-        return type.element->form == Type::Optional || type.element->form == Type::ConstPointer
+        return type.element->form == Type::Optional || type.element->form == Type::ConstPointer ||
+                       type.element->fn_pointer()
                    ? '(' + display_type(*type.element) + ")?"
                    : display_type(*type.element) + '?';
     case Type::Pointer:
@@ -98,7 +99,8 @@ std::string display_type(const Type& type) {
         // `T[N]`; a reference, optional or owner element is parenthesized, as in the source.
         const auto& element = *type.element;
         auto text = display_type(element);
-        if (element.form == Type::Optional || element.reference() || element.form == Type::Owner) {
+        if (element.form == Type::Optional || element.reference() || element.form == Type::Owner ||
+            element.fn_pointer()) {
             text = '(' + text + ')';
         }
         if (type.length == Type::unsized) {
@@ -111,6 +113,14 @@ std::string display_type(const Type& type) {
         return "own " + display_type(*type.element);
     case Type::Result:
         return "Result<" + display_type(*type.element) + ", " + display_type(*type.error) + '>';
+    case Type::FnPointer: {
+        std::string text = "fn(";
+        for (size_t i = 0; i < type.params->size(); ++i) {
+            text += (i ? ", " : "") + display_type((*type.params)[i]);
+        }
+        text += ')';
+        return type.element->name == "void" ? text : text + ": " + display_type(*type.element);
+    }
     }
     return display_name(type.name.str());
 }

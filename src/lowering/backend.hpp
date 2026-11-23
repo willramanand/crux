@@ -336,6 +336,8 @@ class Backend {
     Value interface_reference(const Expr& coercion);
     // R4d d1: a call through vtable slot `call.dyn_slot` of its `&I` receiver.
     Value dynamic_call(const Expr& call, const std::vector<Arg>& operands, const Addr& dest);
+    // R4d d2: a call through the `fn(..)` pointer args[0].
+    Value pointer_call(const Expr& call, const std::vector<Arg>& operands, const Addr& dest);
     Value arithmetic(const Expr& e, const Value& a, const Value& b);
     Value expression(const Expr& e);
     Value expression_value(const Expr& e);

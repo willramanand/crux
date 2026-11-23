@@ -301,6 +301,9 @@ Ref TextSink::vtable(const std::string& name, bool comdat, const std::vector<Cal
     globals << (slots.empty() ? "" : "]") << (comdat ? ", comdat\n" : "\n");
     return named(spelled);
 }
+Ref TextSink::function_address(const Callee& callee) {
+    return named(function_name(callee.name));
+}
 Ref TextSink::call_indirect(const Callee& callee, Ref target, const std::vector<Ref>& arguments,
                             Ref sret) {
     return call_text(callee, spelling(target), arguments, sret);

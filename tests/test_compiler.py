@@ -5196,6 +5196,75 @@ fn main():i32{
                    in ll.read_text(encoding="utf-8")]
         self.assertEqual(len(holders), 2, [str(p) for p in cache.rglob("*.ll")])
 
+    def test_function_pointers_run(self):
+        # R4d d2 (spec 11 Function pointers): `fn(A): R` is one copyable `ptr`; a named fn
+        # coerces to it; calls through a local, a parameter, a struct field `(op.f)(..)` and an
+        # array element `t[i](..)`; sret / by-reference / void signatures; a generic fn taking
+        # a pointer (recheck-instances). Old code: E0901 "function types are not implemented".
+        source = (
+            "module main; import std::memory;\n"
+            "fn add(a: i32, b: i32): i32 { return a + b; }\n"
+            "fn mul(a: i32, b: i32): i32 { return a * b; }\n"
+            "fn inc(x: i32): i32 { return x + 1; }\n"
+            "fn apply(f: fn(i32, i32): i32, x: i32, y: i32): i32 { return f(x, y); }\n"
+            "struct Op { f: fn(i32, i32): i32; bias: i32; }\n"
+            "fn run(op: &Op, x: i32): i32 { return (op.f)(x, op.bias); }\n"
+            "struct Big { a: i64; b: i64; c: i64; d: i64; }\n"
+            "fn make(n: i64): Big { return Big { a: n, b: n, c: n, d: n }; }\n"
+            "fn total(b: &Big): i64 { return b.a + b.b + b.c + b.d; }\n"
+            "fn hit(n: &mut i32) { *n = *n + 1; }\n"
+            "fn twice<T>(t: T, f: fn(i32): i32, v: i32): i32 { return f(f(v)); }\n"
+            "fn main(): i32 {\n"
+            "    if (apply(add, 2, 3) != 5 || apply(mul, 2, 3) != 6) { return 1; }\n"
+            "    var f = add;\n"
+            "    let g = f;\n"
+            "    if (f(1, 1) != 2) { return 2; }\n"
+            "    f = mul;\n"
+            "    if (f(4, 5) != 20 || g(4, 5) != 9) { return 3; }\n"
+            "    let op = Op { f: add, bias: 10 };\n"
+            "    if (run(&op, 1) != 11) { return 4; }\n"
+            "    let table: (fn(i32, i32): i32)[2] = [add, mul];\n"
+            "    if (table[0](3, 4) + table[1](3, 4) != 19) { return 5; }\n"
+            "    let mk: fn(i64): Big = make; let t: fn(&Big): i64 = total;\n"
+            "    let big = mk(2);\n"
+            "    if (t(&big) != 8) { return 6; }\n"
+            "    var hits = 0; let h: fn(&mut i32) = hit; h(&mut hits); h(&mut hits);\n"
+            "    if (hits != 2) { return 7; }\n"
+            "    if (twice(true, inc, 1) != 3) { return 8; }\n"
+            "    if (memory::size_of<fn(i32): i32>() != 8 || memory::size_of<Op>() != 16) { return 9; }\n"
+            "    return 42;\n"
+            "}\n")
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+        self.accept(source, env=recheck)
+
+    def test_function_pointer_rules(self):
+        # R4d d2: a fn pointer call checks like a call; the forms a pointer cannot carry yet
+        # are E0901 (generic fns, borrow results).
+        head = ("module main;\n"
+                "fn inc(x: i32): i32 { return x + 1; }\n"
+                "fn pick<T>(x: T): T { return x; }\n"
+                "fn first(x: &i32): &i32 { return x; }\n")
+        cases = {
+            "not callable": ("fn main() { let x = 1; x(2); }", "E0102", "not callable"),
+            "value not callable": ("fn main() { let a: i32[2] = [1, 2]; a[0](1); }", "E0102", "not callable"),
+            "variant not callable": ("enum E { v, w }\nfn main() { let e: E = .v(1); }", "E0102",
+                                     "an enum variant is not callable"),
+            "arity": ("fn main() { let f: fn(i32): i32 = inc; f(1, 2); }", "E0102", "wrong argument count"),
+            "argument type": ("fn main() { let f: fn(i32): i32 = inc; f(true); }", "E0102", "expected i32"),
+            "signature mismatch": ("fn main() { let f: fn(i64): i32 = inc; }", "E0102", "found fn(i32): i32"),
+            "generic fn": ("fn main() { let f: fn(i32): i32 = pick; }", "E0901", "generic function"),
+            "borrow result": ("fn main() { let f = first; }", "E0901", "returning a borrow"),
+            "borrow result type": ("fn main() { let f: fn(&i32): &i32 = first; }", "E0901", "returning a borrow"),
+        }
+        for name, (body, code, text) in cases.items():
+            with self.subTest(name=name):
+                data = self.reject(head + body + "\n", code,
+                                   status="unsupported" if code == "E0901" else "error")
+                self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
+
     def test_capabilities_list_generics_as_supported(self):
         # c-debt-batch7 (debt is1-c4b-docs): generic fns / structs / enums + bounds run, so only
         # const parameters on aliases / fns wait (old output listed "generics" as unsupported).

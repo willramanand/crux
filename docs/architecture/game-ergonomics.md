@@ -83,12 +83,13 @@ Per pattern (NOTES.md first lines):
 | frame_pipeline | yes | - | 0 | 0 | - / 51 / 23 / 18 | - | none |
 | particle_pool | yes | - | 0 | 1 | - / 67 / 36 / 38 | same unsafe | lane B `Uninit.assume_init_mut` |
 | asset_cache | yes | - | 0 (`move found` spelling) | 0 | - / 40 / 19 / 24 | Rust rejects (E0499) | lane A implicit move nit |
-| callback_registry | no | E0003 | 1 enum + match dispatch | 0 | 33 / 47 / 19 / 18 | Rust needs copy-out too | R4d fn types / closures |
+| callback_registry | yes (R4d d2) | - | 0 (GE.0: enum + match dispatch) | 0 | - / 42 / 19 / 18 | Rust rejects (E0502, copy-out) | none (closures: R4d d3) |
 | double_buffer | yes (GE.1a) | - | 0 (`memory::swap`; GE.0: two fields + flag) | 0 | - / 31 / 23 / 20 | Rust idiom same (`mem::swap`) | index form: GE.1a slice 2 |
 | three_borrows | no | E0003 | 1 three params per call | 0 | 54 / 46 / 28 / 25 | Rust needs `<'a>` | `ref struct` (lane A), then GE.3 |
 
-Totals (GE.1a: double_buffer flipped; GE.0 was 3/10, 7 workarounds): natural 4/10; 6 workarounds, 1 `unsafe` block; 0 patterns where Crux is stricter than Rust
-on the same shape; 1 where Crux is looser (asset_cache).
+Totals (GE.1a: double_buffer flipped, R4d d2: callback_registry flipped; GE.0 was 3/10, 7
+workarounds): natural 5/10; 5 workarounds, 1 `unsafe` block; 0 patterns where Crux is stricter
+than Rust on the same shape; 2 where Crux is looser (asset_cache, callback_registry).
 
 ## Fix rows (each friction -> roadmap row)
 

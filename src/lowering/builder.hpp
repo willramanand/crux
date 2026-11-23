@@ -375,6 +375,8 @@ class ModuleBuilder {
     // R4d d1: the constant `[N x ptr]` vtable `name` over `slots` (an empty name = a null slot):
     // linkonce_odr hidden in its own comdat when `comdat`, else internal. Its address.
     Addr vtable(const std::string& name, bool comdat, const std::vector<Callee>& slots);
+    // R4d d2: the address of `callee` as a `ptr` value (a `fn(..)` pointer).
+    Value function_address(const Callee& callee);
     // Registers `body` (a literal struct) as the body of `named` and declares
     // `%name = type <body>`.
     void define_type(IrType named, IrType body);

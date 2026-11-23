@@ -11,7 +11,7 @@ import layout;
 
 /// Table capacities (fixed until R5; overflow = `failed` 2, never a truncated output).
 pub const max_items: usize = 16384;
-pub const max_output: usize = 131072;
+pub const max_output: usize = 196608;
 /// Deepest bracket group nesting `render` recurses into (`failed` 3 past it).
 pub const max_groups: usize = 512;
 

@@ -517,6 +517,9 @@ bool plain_rule(const Program& program, const Type& t, std::set<std::string>& op
     case Type::Interface:
         // R4d d1: only ever behind a reference, never a value of its own.
         return fail([&] { return shown() + " is an interface"; });
+    case Type::FnPointer:
+        // R4d d2: not every address is a function (as for raw pointers).
+        return fail([&] { return shown() + " is a function pointer"; });
     case Type::Owner:
         return fail([&] { return shown() + " is an owner"; });
     case Type::Optional:
@@ -2032,6 +2035,46 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
 }
 Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span span,
                         const LocalNames* locals) {
+    if (type.fn_pointer()) {
+        // R4d d2 (spec 11 Function pointers): a thin `ptr` to code with this signature.
+        std::vector<Type> params;
+        for (const auto& param : *type.params) {
+            auto resolved = resolve_type(program, unit, param, span, locals);
+            if (resolved.name == "void") {
+                unit.source->fail("E0102", "a function pointer parameter must be a value type",
+                                  span);
+            }
+            params.push_back(std::move(resolved));
+        }
+        auto result = resolve_type(program, unit, *type.element, span, locals);
+        auto made = Type::function_pointer(std::move(params), std::move(result));
+        const auto mentions = [](const auto& self, const Type& t) -> bool {
+            if (t.form == Type::Parameter || (t.traits && t.traits->parametric)) {
+                return true;
+            }
+            if (t.params) {
+                for (const auto& p : *t.params) {
+                    if (self(self, p)) {
+                        return true;
+                    }
+                }
+            }
+            return (t.element && self(self, *t.element)) || (t.error && self(self, *t.error));
+        };
+        if (mentions(mentions, made)) {
+            unit.source->fail("E0901",
+                              "function pointer types over generic parameters are not "
+                              "implemented",
+                              span);
+        }
+        if (made.element->contains_borrow() || made.element->string_view()) {
+            unit.source->fail("E0901",
+                              "a function pointer returning a borrow is not implemented (R4d "
+                              "d3 closures)",
+                              span);
+        }
+        return made;
+    }
     if (type.args) {
         return instantiate_type(program, unit, type, span, locals);
     }
@@ -2450,7 +2493,7 @@ StorageLayout layout_step(const Type& type, const Part& part, const Nominal& nom
     if (type.slice() || type.string_view() || type.interface_reference()) {
         return {16, 8}; // R4d d1: an interface reference = {data, vtable}
     }
-    if (type.reference() || type.form == Type::Owner || type.pointer()) {
+    if (type.reference() || type.form == Type::Owner || type.pointer() || type.fn_pointer()) {
         return {8, 8};
     }
     if (type.form == Type::Array) {
@@ -2659,7 +2702,7 @@ Measured measure_layout(Program& program, std::set<std::string>& active, const T
         return check({finish_record(out), depth + 1});
     }
     if (type.bits() || type.form == Type::Owner || type.reference() || type.pointer() ||
-        type.string_view() || type.form == Type::Parameter) {
+        type.fn_pointer() || type.string_view() || type.form == Type::Parameter) {
         return {layout_with(type, [](const Type&) { return StorageLayout{}; }), 0};
     }
     if (type.form == Type::Array) {
@@ -5285,6 +5328,110 @@ class Checker {
         borrow->args.push_back(std::move(e));
         e = std::move(borrow);
     }
+    // R4d d2 (spec 11 Function pointers): a non-local name that names a function (not a
+    // constant) in a value position, else nullptr. Leaves every other name to lookup().
+    Function* named_function_value(const std::string& name, Span span) {
+        if (local_root(name)) {
+            return nullptr;
+        }
+        if (name.find('.') == std::string::npos) {
+            if (!functions.contains(name)) {
+                const auto* symbol = imported_symbol(unit, name);
+                if (!symbol || symbol->kind != Unit::ImportedSymbol::Function) {
+                    return nullptr;
+                }
+            }
+            return find_function(name, span);
+        }
+        if (functions.contains(name)) {
+            return find_function(name, span); // `Type.method` of this module
+        }
+        auto [target, member] = qualified(name, span);
+        if (find_constant(*target, member) || member.find('.') != std::string::npos) {
+            return nullptr;
+        }
+        for (const auto& f : target->functions) {
+            if (f.name == member) {
+                return find_function(name, span);
+            }
+        }
+        return nullptr;
+    }
+    // The `fn(..)` pointer type of `f` (E0901 for the forms a pointer cannot carry yet).
+    Type function_pointer_of(const Function& f, Span span) {
+        if (!f.generics.empty()) {
+            s.fail("E0901",
+                   "a generic function cannot become a function pointer yet; wrap one instance "
+                   "in a non-generic fn",
+                   span);
+        }
+        if (f.unsafe_function || f.dyn_interface || f.bound_interface ||
+            !f.destructor_target.empty() || f.test) {
+            s.fail("E0901", "function '" + f.name + "' cannot become a function pointer", span);
+        }
+        if (std::ranges::find(f.replaces_parameters, true) != f.replaces_parameters.end()) {
+            s.fail("E0901",
+                   "a function with replaced parameters cannot become a function pointer yet",
+                   span);
+        }
+        if (f.result.contains_borrow() || f.result.string_view() || f.borrow_source) {
+            s.fail("E0901",
+                   "a function pointer returning a borrow is not implemented (R4d d3 closures)",
+                   span);
+        }
+        std::vector<Type> params;
+        params.reserve(f.parameters.size());
+        for (const auto& p : f.parameters) {
+            params.push_back(p.type);
+        }
+        return Type::function_pointer(std::move(params), f.result);
+    }
+    // R4d d2: `f(x)` through a local fn pointer, `(e)(x)` / `a[i](x)` (parser: text "", args[0]
+    // = the callee). False for every other call.
+    bool fn_pointer_call(E& e) {
+        if (e->kind != Expr::Call) {
+            return false;
+        }
+        if (!e->text.empty()) {
+            if (e->text.find('.') != std::string::npos || !local_root(e->text)) {
+                return false;
+            }
+            auto callee = std::make_unique<Expr>();
+            callee->kind = Expr::Name;
+            callee->text = e->text;
+            callee->span = {e->span.start, e->span.start + e->text.size()};
+            e->args.insert(e->args.begin(), std::move(callee));
+            e->text.clear();
+        }
+        expression(e->args[0]);
+        const Type pointer = e->args[0]->type;
+        if (!pointer.fn_pointer()) {
+            s.fail("E0102",
+                   e->args[0]->kind == Expr::Name
+                       ? "binding '" + e->args[0]->text + "' is not callable"
+                       : "a value of type " + display(pointer) +
+                             " is not callable (only fn pointers are)",
+                   e->args[0]->span);
+        }
+        if (e->type_args) {
+            s.fail("E0102", "a call through a function pointer takes no type arguments", e->span);
+        }
+        const auto& params = *pointer.params;
+        if (e->args.size() - 1 != params.size()) {
+            s.fail("E0102",
+                   "wrong argument count for a call through " + display(pointer) + ": expected " +
+                       std::to_string(params.size()) + ", found " +
+                       std::to_string(e->args.size() - 1),
+                   e->span);
+        }
+        for (size_t i = 0; i < params.size(); ++i) {
+            consume_view(e->args[i + 1], params[i]);
+        }
+        e->type = *pointer.element;
+        e->link_name.clear();
+        e->dyn_slot = Expr::fn_pointer_slot;
+        return true;
+    }
     Binding lookup(const std::string& name, Span span) {
         if (name.find('.') != std::string::npos) {
             auto dot = name.find('.');
@@ -7169,7 +7316,25 @@ class Checker {
             return Type{e->literal == Expr::Literal::Char ? "char" : "u8"};
         }
         if (e->kind == Expr::Name) {
+            if (e->dyn_slot == Expr::fn_pointer_slot) {
+                return e->type;
+            }
+            if (auto* named = named_function_value(e->text, e->span)) {
+                return function_pointer_of(*named, e->span);
+            }
             return lookup(e->text, e->span).type;
+        }
+        if (e->kind == Expr::Call &&
+            (e->text.empty() || (e->text.find('.') == std::string::npos && local_root(e->text)))) {
+            // R4d d2: a call through a fn pointer has the pointer's result type.
+            std::optional<Type> callee;
+            if (e->text.empty()) {
+                callee = hint(e->args[0]);
+            } else {
+                callee = lookup(e->text, e->span).type;
+            }
+            return callee && callee->fn_pointer() ? std::optional<Type>{*callee->element}
+                                                  : std::optional<Type>{};
         }
         if (e->kind == Expr::Call) {
             auto dot = e->text.find_last_of('.');
@@ -7903,6 +8068,17 @@ class Checker {
                 expression(e, expected);
                 return;
             }
+            if (auto* named = named_function_value(e->text, e->span)) {
+                // R4d d2: a named function as a value is its `fn(..)` pointer.
+                e->type = function_pointer_of(*named, e->span);
+                index_call(*e, *named, false);
+                e->link_name = named->link_name;
+                e->symbol = -1;
+                e->dyn_slot = Expr::fn_pointer_slot;
+                e->is_place = false;
+                e->mutable_place = false;
+                break;
+            }
             const auto& b = lookup(e->text, e->span);
             index_name(*e);
             e->type = b.type;
@@ -8114,6 +8290,9 @@ class Checker {
                 e->args.insert(e->args.begin(), std::move(object));
             }
             if (distinct_conversion(e)) {
+                break;
+            }
+            if (fn_pointer_call(e)) {
                 break;
             }
             bool instance = e->kind == Expr::MethodCall;

@@ -336,10 +336,12 @@ LAYOUT_SNIPPETS = {
     # L8 (D-C220): half-open `1..2` is a pattern now; a range without its high bound is not.
     "reject-range-no-high": b"module m;\nfn f() { match x { 1.. => 1, } }\n",
     "reject-closure": b"module m;\nfn f() { let a = fn; }\n",
-    # Slice 4 review carries: C++ E0901 indirect calls; `(a)` stays a Name.
-    "reject-indirect-index": b"module m;\nfn f() { a[0](1); }\n",
-    "reject-indirect-call": b"module m;\nfn f() { f()(x); }\n",
+    # R4d d2: calls through fn pointers parse (`a[0](1)`, `f()(x)`, `(a)(1)`); a contextual
+    # variant stays not callable (C++ E0102). `fn(A): R` types, also in type arguments.
+    "indirect-calls": b"module m;\nfn f() { a[0](1); f()(x); (s.g)(2); (a)(1); }\n",
     "reject-indirect-variant": b"module m;\nfn f() { let a = .v(1); }\n",
+    "fn-pointer-types": (b"module m;\nstruct S { a: fn(&mut S)[4]; b: fn(i32, u8): i32?; }\n"
+                         b"fn f(g: fn(): (fn(i32))): fn() { let n = size_of<fn(i32): i32>(); }\n"),
     # c-fmt-generics: `&raw` token set = C++ raw_address_follows (D595); `T.Name` only for a type
     # parameter of the current fn (C++ `type_parameter_names`, D475), cleared after its body.
     "raw-address-tokens": (b"module m;\nfn f() {\n    let a = &raw x; let b = &raw mut x; let c = &raw *p;\n"
@@ -424,7 +426,7 @@ RENDER_SNIPPETS = {
     # Fixed tables (until R5): over `writer::max_items` items or `max_output` bytes Crux refuses
     # (`failed` 2), never truncates; `crux fmt` accepts both.
     "cap-items": b"module m;\n" + b"const a: i32 = 1;\n" * 3000,
-    "cap-output": b"module m;\n//" + b"x" * 140000 + b"\n",
+    "cap-output": b"module m;\n//" + b"x" * 200000 + b"\n",
     # Slice 6 option shapes: multiline commas (enum, list ending in a comment, nested closer,
     # repeat literal), preserve wrapping (broken vs flat call), next-line braces on match / conformance list (IS1 A5: was a legacy `impl I for S` block).
     "render-options": (b"module m;\nenum E { a, b { x: i32 } }\nfn f() {\n"
