@@ -926,11 +926,11 @@ class Generator {
                 if (!bits.empty() && canonical.kind == CXType_Enum) {
                     // E0842: `bits` needs an integer field type, so a bit-field of enum type
                     // binds as the enum's integer type (same storage in C).
-                    const char* integer = scalar(
-                        g.clang_
-                            .clang_getCanonicalType(g.clang_.clang_getEnumDeclIntegerType(
-                                g.clang_.clang_getTypeDeclaration(canonical)))
-                            .kind);
+                    const char* integer =
+                        scalar(g.clang_
+                                   .clang_getCanonicalType(g.clang_.clang_getEnumDeclIntegerType(
+                                       g.clang_.clang_getTypeDeclaration(canonical)))
+                                   .kind);
                     if (integer && std::string_view(integer) != "c_bool") {
                         mapped = integer;
                     } else {
@@ -1162,8 +1162,9 @@ void evaluate_macros(const LibClang& clang, CXIndex index, const fs::path& heade
                 unsigned line = 0, column = 0, offset = 0;
                 s.clang->clang_getFileLocation(s.clang->clang_getCursorLocation(cursor), &file,
                                                &line, &column, &offset);
-                if (!file || fs::path(text(*s.clang, s.clang->clang_getFileName(file)))
-                                     .lexically_normal() != s.synthetic) {
+                if (!file ||
+                    fs::path(text(*s.clang, s.clang->clang_getFileName(file))).lexically_normal() !=
+                        s.synthetic) {
                     return CXChildVisit_Continue;
                 }
                 const std::string var = text(*s.clang, s.clang->clang_getCursorSpelling(cursor));
