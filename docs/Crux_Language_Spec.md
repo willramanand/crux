@@ -831,7 +831,7 @@ The default guidance is to omit `inline` from application code unless profiling/
 
 ### Closure implementation staging
 
-Closures are specified in section 11. Expression bodies (`=> expression`, section 4) for named functions can land before closures. Implement closures incrementally: non-capturing function expressions (block and `=>` bodies) and `fn(...)` pointer types, then borrowing closures (`ref struct` captures) with `Fn`/`FnMut`/`FnOnce` static dispatch, then `&Fn` references, then `[move]` captures and `own Fn…` stored callbacks. Each stage requires ownership rejection tests and clear diagnostics for unsupported forms. The current compiler implements the first stage (R4d d2): non-capturing literals coerce to `fn(A): R`; a capture is `E0901` naming the borrowing-closure stage, and capture lists are `E0901`.
+Closures are specified in section 11. Expression bodies (`=> expression`, section 4) for named functions can land before closures. Implement closures incrementally: non-capturing function expressions (block and `=>` bodies) and `fn(...)` pointer types, then borrowing closures (`ref struct` captures) with `Fn`/`FnMut`/`FnOnce` static dispatch, then `&Fn` references, then `[move]` captures and `own Fn…` stored callbacks. Each stage requires ownership rejection tests and clear diagnostics for unsupported forms. The current compiler implements the first stage (R4d d2: non-capturing literals coerce to `fn(A): R`) and the first part of the second (R4d d3 slice 1): a capturing closure called as a local, `Fn` / `FnMut` by its body, never a `fn(A): R` (`E0102`); bounds, `&Fn`, captures of borrowed bindings and capture lists are `E0901`.
 
 ### Built-in annotations
 

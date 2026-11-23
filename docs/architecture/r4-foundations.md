@@ -500,6 +500,15 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      carried at the `&t` site (recorded per loan, since t may die right after). Limits (slice 1): `&R`
      only as a whole parameter type or a call argument (no local binding / result / field / nesting:
      E0902; field `&R` incl. self-reference E0207); storing a borrow through the reference is E0902.
+746. D746 (d3 slice 1): a capturing closure literal = an initializer of an anonymous ref struct
+     `mod.$closure<N>$env` (one `&x` / `&mut x` field per captured outer name), checked where the literal
+     stands; the lifted fn gets a hidden first param `$env: &Env` (Fn) or `&mut Env` (FnMut) and each
+     captured `x` in its body reads `*$env.x`. A capture is `&mut` when the body assigns it (place root),
+     takes `&mut` of it, or calls a method on it whose struct method takes `self: &mut` (a `var` binding
+     only; unknown receivers / deeper paths `x.f.m()` on a `var` are conservatively `&mut`). Calling an
+     FnMut needs a `var` closure (E0104); a capturing closure to `fn(A): R` is E0102. FnOnce needs owned
+     captures, so it arrives with d4. Alt: decide `&` / `&mut` from the checked body (needs the body
+     checked before the enclosing fn) or Rust-style unique-immutable borrows.
      Alt: keep the referent local live while any reference to it is (liveness change; allows `let r =
      &t`, deferred to debt).
 828. D828 (d1b builder) vtable release slots are trailing: `[req 0..N-1, drop, size, align]` (N = requirement
@@ -597,6 +606,10 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   tests, grammars.
 - d3 [O] Stages 2-3: borrowing closures (anonymous ref struct), Fn / FnMut / FnOnce chosen by the body, static
   dispatch through bounds, `&Fn` through d1. Check: ownership rejections per stage (spec §13 Closure implementation staging), model cases.
+  - d3 slice 1 [x] capturing closures as locals: anonymous ref struct env, Fn / FnMut by body, loans to last
+    use, E0102 to `fn(A): R` (D746, notes `### d3 slice 1`).
+  - d3 slice 2 [ ] `F: Fn(A): R` bounds (static dispatch), `&Fn` / `&mut FnMut`, borrow-typed / nested /
+    generic-fn captures.
 - d4 [O] Stage 4: `[move x]`, `own Fn..` through `new`, the all-owned rule. Check: trace tests (each capture dropped
   once).
 - d5 [O] Dogfood: a1's paper code as `tests/r4_paper/` run tests (iterators over Slice, sort_by, fixed-capacity Map
@@ -1537,3 +1550,26 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 - Deviation: the spec `Tokens` uses `text: StringView`; StringView carries no loans yet (D555-D558), so
   `Tokens.over(text: StringView)` is E0204 "a returned borrow requires a borrowed input" -> the example
   runs over `Slice<u8>` until the StringView-to-std step.
+
+### d3 slice 1 (branch `r4d-d3-closures`; D746)
+
+- Checker (`capturing_closure`, `closure_value`, `scan_closure`, `rewrite_closure`, `mutating_method`):
+  the Name `$closure<N>` of a literal whose body uses enclosing names (`closure_outer`, minus own params)
+  becomes the env Initializer; the env Structure lives in `Program::closure_environments` (registered in
+  `structures`, laid out with `measure_layout`, dropped in `forget_root_checking`). `Structure::closure`
+  / `closure_mutable` mark it. A local call `c(x)` whose callee has an env type (`fn_pointer_call`)
+  becomes `$closure<N>(&c | &mut c, x)`. `body()` skips a capturing closure its literal never rewrote
+  (the literal's error, or a nested literal, reports instead).
+- Rewrite: `x` -> `*$env.x`, `x.f` -> `$env.x.f`, `x.m(..)` -> `(*$env.x).m(..)` (reborrow receiver),
+  `x(..)` -> `(*$env.x)(..)`. The b6 engine then holds the env's loans to its last use (E0202), b7
+  two-level loans check the body through `$env`.
+- Rejected (E0901): capture in a closure nested in a closure, capturing closure in a generic fn, capture
+  of a borrow-typed binding (`&T`, views, ref structs), a body rebinding a captured name. Capture lists
+  stay E0901 R4d d4.
+- Tests: `test_borrowing_closures_run` (Fn / FnMut, struct method receivers `&mut` / `&`, array element,
+  captured fn pointer call, `&mut k` in body; O0 + O2), `test_borrowing_closure_rules` (E0202 x 2,
+  E0104, E0102, E0901 x 4); `test_closure_literal_rules` capture cases now E0102. Manual ch18
+  `Borrowing closures` (run + E0102 blocks), ch13 E0102 / E0104 / E0901 rows. No grammar change.
+- Left (slice 2+): `F: Fn(A): R` / `FnMut` bounds with static dispatch (mono, ref struct type args D665
+  for Fn-bounded params), `&Fn` / `&mut FnMut` through d1 fat refs, capturing borrow-typed bindings
+  (`self`, slices), nested / generic-fn captures, recheck-instances leg, capabilities `closures` detail.
