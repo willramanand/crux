@@ -510,7 +510,17 @@ bool c_distinct_value(const Program& program, const Type& t) {
         return false;
     }
     const auto& repr = d->fields[0].type;
-    return repr.form == Type::Named && repr.integer() && repr.bits() <= 64;
+    if (repr.form != Type::Named) {
+        return false;
+    }
+    // R6a.9d: a `pub type F = extern C fn(E)` alias resolves before E's repr field does, so
+    // the repr may still be spelled `c_int` (any C scalar name but c_bool is an integer).
+    if (!repr.args && program.target) {
+        if (const char* fixed = c_scalar_type(*program.target, repr.name.str())) {
+            return std::string_view(fixed) != "bool";
+        }
+    }
+    return repr.integer() && repr.bits() <= 64;
 }
 // H2.3b (spec section 15 Raw memory rule 7, D672): whether every bit pattern of `t` is a valid
 // value. Plain = integers, floats, sized arrays of Plain, structs (incl. instances) of all-Plain

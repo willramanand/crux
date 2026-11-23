@@ -7547,6 +7547,11 @@ fn main():i32{
             "export C fn echo(h: H, s: S): H { return h; }\n"
             "extern C fn reg(cb: extern C fn(H): S);\n"
             "c struct Holder { cb: extern C fn(S): H; }\nfn main() {}\n")
+        # R6a.9d (Vulkan PFN_vkAllocationFunction): a fn-pointer alias over a c enum whose
+        # repr is still spelled `c_int` when the alias resolves. Old code: E0609.
+        self.accept(
+            "module main;\npub c enum E: c_int { a = 0 }\npub c enum U { b = 1 }\n"
+            "pub type F = extern C fn(E, U): E;\nextern C fn reg(cb: F?);\nfn main() {}\n")
         for repr in ("f64", "bool", "H"):
             with self.subTest(repr=repr):
                 self.reject(f"module main;\ndistinct H: u64;\ndistinct D: {repr};\n"
