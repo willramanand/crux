@@ -1129,11 +1129,14 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
         [x] slice 1 print family + write_str (`r6a-4e-io-dx`, D850, checker `print_statement`);
         [x] slice 2 main `fails` (D851), BufWriter, read_line, perf vs printf, closed-stdout test, manual
         common tasks (`r6a-4e2-io-dx`; rest in debt `R6a.4e s2`)
-  - [ ] R6a.4f Fast println (lead 2026-11-23, rule 9(c)): plain `println` 1M lines to a file = 1842 ms vs C printf
+  - [x] R6a.4f Fast println (lead 2026-11-23, rule 9(c)): plain `println` 1M lines to a file = 1842 ms vs C printf
         96 ms (syscall per line). Global buffered std stdout: line-buffered on a console, block-buffered on file /
         pipe (C rule); flushed at exit (incl. `main` err + `process::exit`), before `eprint*`, before `read_line`.
         + R6a.4e s2 nits (description() self type, LineWriter tail, exit drops BufWriter docs). Check: plain
         println <= ~1.2x C printf to file; console output still line-timely; interleave stdout/stderr test.
+        Done `r6a-4f-fast-println` (D852, runtime `stdout.c` + std::io global buffer): println 1M lines
+        26 ms (C printf 102 ms, Rust locked stdout 1998 ms); `process::exit` skips drops, so a live
+        `BufWriter` loses held bytes (the global stdout buffer is flushed); notes `### R6a.4f`.
   - [ ] R6a.6 `c struct` / `c union` by value: [x] slice 1 Win64 + i128 (`r6a-6-cstruct`, ctest `c-struct-twins`
         73 generated shapes both ways O0 + O2 + IR shape vs clang; other targets E0609); [x] slice 2 SysV x64 +
         Win64 i128 result + linux-gnu twin leg (`r6a-6b-sysv`, 84 shapes + reg exhaustion, run Windows + Linux,

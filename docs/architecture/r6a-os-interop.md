@@ -243,6 +243,19 @@ R6a.5 (args / env / path / fs boundary), R6a.11 (bind-c input, link names, spawn
   trees). `Metadata` = kind + size + raw mtime (seconds + nanos since the Unix epoch, no time type).
   Windows symlink = any name-surrogate reparse point (symlinks and junctions, like Rust).
   `create_dir_all`: any failure on a path that is a directory afterwards = success (Rust's rule).
+- D852 (R6a.4f) global buffered stdout: `print` / `println` share one process-global 8 KiB buffer
+  (C stdio rule): line-buffered when stdout is a console (GetConsoleMode) / terminal (isatty),
+  block-buffered on a file / pipe. Storage lives in the runtime (`runtime/stdout.c`, Crux has no
+  mutable globals); std::io registers its flush on the first buffered write (runtime `atexit` +
+  hook). Flushed: normal exit (atexit), `process::exit`, before a panic line, around `crux test`
+  cases, before any stderr write (`eprint*`, `Stderr.write`, the `main fails` error line), before
+  a raw `Stdout.write`, before `Stdin.read_line`, `Stdout.flush()`. Abnormal end (trap, abort,
+  crash, kill) loses what is held, as C (Rust's always-line-buffered stdout loses only a partial
+  line). Exit-time flush failure is dropped (exit status unchanged, as C). Flush failure inside a
+  print drops the held bytes and fails that print (D851 rule). Single-threaded (no std threads;
+  lock with H4 / R8). Alt: Rust's always-LineWriter stdout (1 syscall per line to a file: 20x
+  slower here) or per-call unbuffered (D850, 1842 ms / 1M lines). Supersedes D850's "no global
+  buffer" and D851's "print* stay unbuffered".
 - D851 (R6a.4e slice 2) main `fails E` + `description`: `fn main(): void|i32 fails E` -> on `err(e)`
   std prints `error: {e}` to stderr, exit 1 (Rust prints `Error: {e:?}`; Crux has no Debug). E prints
   through the existing `$"{e}"` hole rules, extended by one: a named type (struct / enum) with
@@ -834,3 +847,35 @@ Estimate: 11 steps / 27 slices
 - Left: BufWriter as a `$".."` target (`out.println($"..")`), Windows console `read_line` via
   ReadConsoleW (now ReadFile bytes in the console code page), `lines()` after DF.3, global buffered
   stdout, path in `io::Error` text (SX.3).
+
+### R6a.4f (branch `r6a-4f-fast-println`, implementation notes)
+- D852 global buffered stdout. `runtime/stdout.c` (included by `panic.c`, own sections): `struct
+  CruxStdout` (used, handle, mode, 8 KiB bytes), `crux_rt_stdout_hook` (stores the flush + one
+  `atexit`), `crux_rt_flush_stdout` (re-entry guarded; called by `crux_panic` before the panic
+  line and by `crux_test_main` after each case). `stdlib/std/io.cx`: `c struct StdoutState` +
+  `extern C var crux_rt_stdout`, `out_mode` (first use: handle, mode, hook), `out_write` (copy,
+  flush when full, line mode flushes after a newline), `out_flush` (console keeps an incomplete
+  UTF-8 tail for the next flush), `export C fn crux_rt_io_flush_stdout`, `Stdout.flush`; Printer
+  kinds 0/1 format into their 1 KiB array then hand it to `out_write` (no GetStdHandle /
+  GetConsoleMode per call any more). `crux_rt_flush_stdout` is declared once, in the new
+  target-neutral `std::sys::rt` (io + process both call it; a second declaration is E0611, and
+  the doc build loads both `sys` backends). The hook takes the flush fn as a `usize` address
+  (`memory::transmute`): tools/fmt-cx cannot parse `extern C fn()` types nor `void*` type args.
+  POSIX `sys::is_terminal` (isatty). Link: a program that never prints links none of it
+  (`link-size` io-only pin unchanged: Stdout / Stderr writes call only the C hook).
+- R6a.4e s2 nits: `description()` hole rule now needs `self: &Self` (checker, E0107 otherwise);
+  `BufWriter.line_flushed` writes up to the last newline and keeps the tail (Rust LineWriter);
+  `process::exit` doc + manual: a live BufWriter loses held bytes, the global stdout does not.
+- Tests: `test_io_stdout_buffer` (pipe = block-buffered: libc putchar overtakes `println`;
+  stdout + stderr on one pipe keep order; raw `Stdout.write_str` after `print`; `Stdout.flush`;
+  `process::exit`; `main fails` line after stdout text; panic line after stdout text),
+  `test_io_read_line_prompt` (parent reads the prompt before sending input),
+  `test_io_line_writer_tail`, `test_io_description_needs_shared_self`; `std-os-fault` println
+  now flushes through the 7-byte shim at exit; closed-stdout test unchanged (error at the 8 KiB
+  flush).
+- Perf (1M `line {i}` lines to a file, Release, Windows, min of 7 interleaved, host not leased):
+  Crux `io::println` 26 ms (was 1842 ms); C `printf` (MSVC /O2) 102 ms (text mode CRLF); Rust
+  `writeln!` on locked stdout 1998 ms (LineWriter: syscall per line); Rust `BufWriter` 32 ms and
+  Crux `BufWriter` 24 ms (slice 2 numbers). Output bytes == Rust's.
+- Left: console run not automated (mode selection covered by the pipe test; POSIX pty test after
+  G4), a console flush at exit with an incomplete UTF-8 tail drops it, threads (H4 / R8).
