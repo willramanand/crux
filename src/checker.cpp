@@ -502,10 +502,11 @@ const Structure* distinct_structure(const Program& program, const Type& t) {
     const auto found = program.structures->find(t.name.str());
     return found != program.structures->end() && found->second->distinct ? found->second : nullptr;
 }
-// R6a.7 slice 3: a `c enum` crosses the C boundary as its integer representation.
-bool c_enum_value(const Program& program, const Type& t) {
+// R6a.7 slice 3: a `c enum` crosses the C boundary as its integer representation; R6a.9b: so
+// does any `distinct D: T` over an integer (bind-c handles, `distinct VkBuffer: u64`).
+bool c_distinct_value(const Program& program, const Type& t) {
     const auto* d = distinct_structure(program, t);
-    if (!d || !d->c_enum) {
+    if (!d) {
         return false;
     }
     const auto& repr = d->fields[0].type;
@@ -2173,7 +2174,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                 const bool scalar = t.form == Type::Named && !t.character() && t.bits() != 0 &&
                                     t.bits() <= 64 && !native_bool;
                 if (scalar || t.pointer() || t.c_fn_pointer() || c_nullable(t) ||
-                    c_record(program, t) || c_enum_value(program, t) ||
+                    c_record(program, t) || c_distinct_value(program, t) ||
                     (t.form == Type::Named && t.integer() && t.bits() == 128) ||
                     (is_result && t.form == Type::Named && t.name == "void")) {
                     return;
@@ -12114,7 +12115,7 @@ class Phases {
         const bool scalar = resolved.form == Type::Named && !resolved.character() &&
                             resolved.bits() != 0 && resolved.bits() <= 128;
         if ((scalar && !native_bool) || resolved.pointer() || resolved.c_fn_pointer() ||
-            c_nullable(resolved) || c_enum_value(program, resolved)) {
+            c_nullable(resolved) || c_distinct_value(program, resolved)) {
             return true;
         }
         if (c_record(program, resolved)) {
@@ -12139,8 +12140,8 @@ class Phases {
                 (result && resolved.form == Type::Named && resolved.name == "void")) {
                 return;
             }
-            if (c_enum_value(program, resolved)) {
-                return; // R6a.7 slice 3: a c enum crosses as its integer representation
+            if (c_distinct_value(program, resolved)) {
+                return; // R6a.7 slice 3 / R6a.9b: a c enum / distinct crosses as its integer
             }
             // R6a.6: `c struct` / `c union` by value and `i128` / `u128` (clang `__int128`) per
             // the target's C rule (lowering/c_abi.cpp); a rule not implemented is refused here,
