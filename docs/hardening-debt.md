@@ -264,6 +264,10 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 
 - [ ] docs | R6a.7 s2: old c_compatible comment ('`T*?` too for now: {flag, pointer}') reads as contradicting the new c_nullable comment; reword: c struct fields only | src/checker.cpp:418-421 | HX
 
+- [ ] tests | R5.4a: ARRAYLIST_SOURCE sits between the R5.3b AllocRef comment and ALLOCREF_SOURCE, so the comment now labels the wrong source -> move | tests/test_sanitizers.py:148-170 | HX
+- [ ] checker | R5.4a: index_mut instance binding only runs when write->generics.size() == instance_call->args.size(); arity mismatch (index_mut with own generics) silently skips -> handle or diagnose + test | src/checker.cpp:7329-7341 mutable_index | HX
+- [ ] process | R5.4a: commit b760866b alone fails fmt-cx (fixed in 872e7b23) -> each-commit-green rule; builders should autosquash fixups before report | git history | n/a
+
 ## Tooling (lane C)
 - [x] fmt-cx | (done `s1-fmt-2`) S1 slice 1 lexer: `$"` holes skipped by brace depth (text literal nested in a hole not scanned); `.invalid` has no error codes and no negative tests (C++ E0006 / E0007 / E0100); char literals not validated; trivia not emitted; corpus = 34 files, no fuzz | tools/fmt-cx/lex.cx interpolated / next, tests/test_fmt_cx.py | S1 slice 2
 - [x] fmt-cx | (done `s1-fmt-3`, D-C48 fixed cap 32) S1 slice 2: E0002 `$"` nesting limit not ported, Crux hole / interpolated recursion uncapped (stack overflow on hostile depth) (D-C46) | tools/fmt-cx/lex.cx hole / interpolated | HX
