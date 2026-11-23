@@ -19,6 +19,9 @@ Initial order (user follow-up prioritizes strings and encoding before filesystem
 
 ## Portable I/O errors
 
+Landed (R6a.2a, r6a-os-interop.md D843): `std::io::Error { pub kind: ErrorKind, pub code: i32 }`; the native
+domain is the target's (errno / Win32), code 0 = std's own failure. The model below is the fuller target.
+
 The initial public model is a copyable ordinary value:
 
 ```c

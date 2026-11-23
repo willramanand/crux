@@ -194,6 +194,17 @@ R6a.5 (args / env / path / fs boundary), R6a.11 (bind-c input, link names, spawn
 - D988 system libs via `crux.toml [target.<alias>] libraries`, charset rule, SDK / toolchain paths only. Alt: source
   annotation / free linker flags (refused: injection).
 - D989 C headers + ABI manifest + lib outputs -> R6b; capability says M3a "partial". Alt: finish M3a here (+3 slices).
+- D843 (R6a.2a) `io::Write.write` = short-write count (`usize fails io::Error`), its own interface beside
+  `fmt::Writer` (D964, whole or nothing, own `type Error`); no blanket bridge yet (a type naming both `write`
+  methods = later, with R5.9d sinks). `io::Error { pub kind, pub code }` (fields, no getters: E0101); kinds
+  = io-core subset, fs kinds (already_exists, busy, ..) join with R6a.4. Alt: one Writer for both (forces
+  whole-or-nothing OS writes or partial fmt writes).
+- D844 (R6a.2a fix 1) SIGPIPE: POSIX std leaves it at the OS default (process ends on a write to a closed
+  pipe, as in C); `ErrorKind.broken_pipe` / EPIPE reaches callers on Windows, and on POSIX once the program
+  ignores SIGPIPE itself. Documented in manual ch20 + `ErrorKind.broken_pipe`. Setting SIG_IGN at startup
+  (Rust's rule) needs the startup shim, which stays pay-for-what-you-use (D982: only when `std::io` writes
+  are linked) -> R6a.2b with the fault shim (debt row). Alt: SIG_IGN lazily in the first `write_handle`
+  (hidden process-wide side effect from a library call).
 
 Estimate: 11 steps / 27 slices
 
@@ -403,3 +414,24 @@ Estimate: 11 steps / 27 slices
     objects instead of relinking only. Alt: a separate no-op / link-only key (less plumbing in
     cache_slot callers later).
 - Left: debt rows `R6a.8`.
+
+### R6a.2a (branch `r6a-2a-io-core`, implementation notes)
+- All Crux, no compiler change. `stdlib/std/io.cx`: `ErrorKind` (other, not_found, permission_denied,
+  broken_pipe, interrupted, invalid_input, unexpected_eof, out_of_memory, write_zero), `Error { pub kind,
+  pub code }`, `Read` / `Write` (D843), `Stdin` / `Stdout` / `Stderr` (handle = pointer-width integer, fetched
+  at `stdin()` etc.), generic `write_all` (loops short writes, 0 -> write_zero) + `read_to_end` (8 KiB stack
+  chunk -> `try_extend_from_slice`, AllocError -> out_of_memory, bytes so far kept). Error map = per-OS
+  `@target` `kind_of` in io (policy above backends). `stdlib/std/process.cx`: `exit(code): never`.
+- Backends (D980), imported `as sys` behind `@target::os("windows")` / `@target::family("posix")`, same
+  surface `std_handle` / `read_handle` / `write_handle` / `exit_process`: `std/sys/windows.cx`
+  GetStdHandle / ReadFile / WriteFile / GetLastError / ExitProcess (HANDLE as `c_size`, overlapped 0;
+  ERROR_BROKEN_PIPE on read = EOF, Rust rule); `std/sys/posix.cx` libc read / write / exit + EINTR retry,
+  errno via `__errno_location` (linux) / `__error` (macos). Both clamp one call to 1 GiB (short op).
+- Unbuffered (each `write` = 1 syscall): `exit` loses nothing. Console gets raw bytes (WriteFile) until 2b.
+- Tests: `test_io_pipe_round_trip` (child fed 24.8 KB of every byte value via pipe, stdout == input,
+  stderr, `process::exit(7)` from `never` helper, empty input; O0 + O2), `test_io_interfaces` (user Read /
+  Write impls: short writes, write_zero, read_to_end appends; linux-x64 + macos-arm64 `check` of the echo
+  program = posix backend type-checks). ctest `link-size` case 5 io-only: release keeps only `main`, debug
+  = exact write path (no read / stdin / process / fs / collection); case 1 unchanged. Manual ch20.
+- Left (2b+): console WriteConsoleW + utf16 / WTF-8, fault shim (short write / EINTR injection), Linux run
+  (G4), fs kinds; debt rows `R6a.2a`.
