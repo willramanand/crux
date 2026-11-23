@@ -19,6 +19,8 @@ const char* text(Attribute attribute) {
         return "captures(none)";
     case Attribute::ZeroExt:
         return "zeroext";
+    case Attribute::SignExt:
+        return "signext";
     case Attribute::InlineHint:
         return "inlinehint";
     case Attribute::NoInline:

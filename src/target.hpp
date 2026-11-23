@@ -23,4 +23,12 @@ const TargetDescription& host_target() noexcept;
 bool native_target_available(const TargetDescription& target);
 std::string target_description_json(const TargetDescription& target);
 bool target_predicate_value(std::string_view predicate, std::string_view value);
+// R6a.1 (spec 14): the fixed-width Crux type a target C scalar (`c_int`, `c_long`, ..) has on
+// `target` (LLP64 / LP64, plain-char sign), or null when `name` is no C scalar. `c_bool` -> bool.
+const char* c_scalar_type(const TargetDescription& target, std::string_view name);
+// R6a.1: callers sign / zero extend 8- and 16-bit C integer arguments and results (x86_64 SysV and
+// Apple arm64 only; not Win64, AAPCS64 or Windows ARM64).
+bool c_extends_small_integers(const TargetDescription& target);
+// R6a.1: `_Bool` arguments and results are `zeroext` (every x86_64 target, Apple arm64).
+bool c_bool_zeroext(const TargetDescription& target);
 } // namespace crux

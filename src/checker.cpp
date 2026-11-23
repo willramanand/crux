@@ -5,6 +5,7 @@
 #include "lowering/layout.hpp"
 #include "memory_ops.hpp"
 #include "stack.hpp"
+#include "target.hpp"
 
 #include <algorithm>
 #include <array>
@@ -2142,6 +2143,16 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
     }
     if (type.bits() || type.name == "void") {
         return canonical_type(type.name);
+    }
+    if (type.form == Type::Named && program.target) {
+        // R6a.1 (spec 14): a target C scalar is its fixed-width type on this target (the
+        // spelling stays for display); `c_bool` is bool inside Crux, distinct only in C
+        // signatures (E0609 refuses a written native `bool` there).
+        if (const char* fixed = c_scalar_type(*program.target, type.name.str())) {
+            auto made = canonical_type(fixed);
+            made.spelling = type.name.str();
+            return made;
+        }
     }
     if (type.form == Type::Named && type.name == "never") {
         unit.source->fail("E0102", "`never` is valid only as a function result type", span);
@@ -9403,8 +9414,8 @@ class Checker {
         for (auto& f : module.functions) {
             // A body the parser resynced (D227) lost statements: checking it would report
             // their missing bindings, so only its signature is checked.
-            if (f.poisoned || f.partial_body) {
-                continue;
+            if (f.poisoned || f.partial_body || f.c_abi == Function::CAbi::Extern) {
+                continue; // R6a.1: an `extern C fn` has no body to check
             }
             if (focused && !(f.body && f.body->span.start <= *index->probe_focus &&
                              *index->probe_focus <= f.body->span.end)) {
@@ -9488,6 +9499,74 @@ class Phases {
 
     // Declarations poisoned so far, and how many propagate() has seen.
     size_t poisonings = 0, propagated = 0;
+    // R6a.1 (spec 14): every C function's symbol over the whole program (final linker names).
+    std::unordered_map<std::string, std::string> c_symbols;
+    // A C function's name is its linker symbol: ASCII C identifier only (no module punctuation,
+    // no `$`, no non-ASCII, which a linker or header would mangle or misread), not a method, not
+    // generic, one definition / declaration per symbol, never the runtime's names (E0611).
+    void c_symbol(Unit& unit, const Function& f) {
+        const auto& name = f.name;
+        const bool identifier = !name.empty() &&
+                                !std::isdigit(static_cast<unsigned char>(name[0])) &&
+                                std::ranges::all_of(name, [](char c) {
+                                    const auto u = static_cast<unsigned char>(c);
+                                    return u < 0x80 && (std::isalnum(u) || c == '_');
+                                });
+        if (!identifier || !f.destructor_target.empty()) {
+            unit.source->fail("E0603",
+                              "a C function needs a plain ASCII C identifier as its name; '" +
+                                  name + "' is not one (no methods, `$`, `.` or non-ASCII)",
+                              f.span);
+        }
+        if (!f.generics.empty()) {
+            unit.source->fail("E0609", "a C function cannot be generic", f.span);
+        }
+        if (name == "main" || name.starts_with("crux_")) {
+            unit.source->fail("E0611",
+                              "C symbol '" + name +
+                                  "' conflicts with the Crux runtime (`main`, `crux_*` reserved)",
+                              f.span);
+        }
+        const auto [found, fresh] = c_symbols.emplace(name, unit.module.name);
+        if (!fresh) {
+            unit.source->fail("E0611",
+                              "duplicate C symbol '" + name + "' (also declared in module " +
+                                  found->second + ")",
+                              f.span);
+        }
+    }
+    // Spec 14 allowed ABI elements (R6a.1 subset): fixed-width integers / floats, target C
+    // scalars, `c_bool`, raw pointers; a void (or `never`) result. `written` = the parsed
+    // parameter types then the result, before resolution: a written native `bool` is refused.
+    void c_signature(Unit& unit, const Function& f, const std::vector<Type>& written) {
+        const auto check = [&](const Type& resolved, const Type& spelled, Span span, bool result) {
+            const bool native_bool =
+                spelled.form == Type::Named && !spelled.args && spelled.name == "bool";
+            const bool scalar = resolved.form == Type::Named && !resolved.character() &&
+                                resolved.bits() != 0 && resolved.bits() <= 64;
+            if ((scalar && !native_bool) || resolved.pointer() ||
+                (result && resolved.form == Type::Named && resolved.name == "void")) {
+                return;
+            }
+            std::string why =
+                native_bool ? "; use `c_bool`"
+                : resolved.form == Type::Optional && resolved.element && resolved.element->pointer()
+                    ? "; nullable `T*?` at the C boundary is not implemented yet"
+                : resolved.bits() > 64 ? "; 128-bit C integers land with R6a.6"
+                : resolved.form == Type::Result
+                    ? "; wrap it: status result plus an out pointer"
+                    : "; use C scalars (`c_int`, ..), fixed-width numbers or raw "
+                      "pointers";
+            unit.source->fail("E0609",
+                              std::string("native type '") + display_name(resolved.name.str()) +
+                                  "' cannot be exposed in a C signature" + why,
+                              span);
+        };
+        for (size_t i = 0; i < f.parameters.size(); ++i) {
+            check(f.parameters[i].type, written[i], f.parameters[i].span, false);
+        }
+        check(f.result, written.back(), f.span, true);
+    }
     // One declaration under recovery (D201): skipped when poisoned, poisoned when it fails.
     template <typename Declaration, typename Body>
     void each(Source& source, Declaration& declaration, Body&& body) {
@@ -10199,6 +10278,12 @@ class Phases {
                 });
             }
             for (auto& f : unit->module.functions) {
+                if (f.c_abi != Function::CAbi::None) {
+                    // R6a.1 (spec 14): the declared name is the linker name, unprefixed.
+                    f.link_name = f.name;
+                    each(*unit->source, f, [&] { c_symbol(*unit, f); });
+                    continue;
+                }
                 f.link_name = "crux_fn_" + unit->module.name + '$' +
                               (f.conformance_qualifier ? qualified_member_name(f) : f.name);
             }
@@ -10374,6 +10459,13 @@ class Phases {
                 each(*unit->source, f, [&] {
                     const TypeParameters scope(program, f);
                     resolve_bounds(*unit, f);
+                    std::vector<Type> written;
+                    if (f.c_abi != Function::CAbi::None) {
+                        for (const auto& parameter : f.parameters) {
+                            written.push_back(parameter.type);
+                        }
+                        written.push_back(f.result);
+                    }
                     for (auto& parameter : f.parameters) {
                         parameter.type =
                             resolve_type(program, *unit, parameter.type, parameter.span);
@@ -10389,6 +10481,9 @@ class Phases {
                         f.result = canonical_type("void");
                     } else {
                         f.result = resolve_type(program, *unit, f.result, f.span);
+                    }
+                    if (f.c_abi != Function::CAbi::None) {
+                        c_signature(*unit, f, written);
                     }
                     if (!f.destructor_target.empty()) {
                         const auto key = unit->module.name + '.' + f.destructor_target;

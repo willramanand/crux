@@ -427,7 +427,11 @@ void LlvmSink::declare(const lowering::Callee& callee) {
 }
 void LlvmSink::declare_external(const lowering::Callee& callee) {
     // Hidden implies dso_local (GlobalValue::isImplicitDSOLocal): a direct call, never the GOT.
-    api.LLVMSetVisibility(function(callee), LLVMHiddenVisibility);
+    // R6a.1: a foreign (`extern C`) symbol may live in a shared library: default visibility.
+    auto* declared = function(callee);
+    if (!callee.foreign) {
+        api.LLVMSetVisibility(declared, LLVMHiddenVisibility);
+    }
 }
 void LlvmSink::enable_debug(LoweringOptions::Debug level) {
     if (level == LoweringOptions::Debug::None) {
@@ -821,6 +825,8 @@ void LlvmSink::define(const std::string& linkage, const lowering::Callee& callee
         api.LLVMSetLinkage(current, LLVMInternalLinkage);
     } else if (linkage == "private") {
         api.LLVMSetLinkage(current, LLVMPrivateLinkage);
+    } else if (linkage == "external") {
+        // R6a.1 `export C fn`: external linkage, default visibility (the LLVM default).
     } else if (linkage == "hidden") {
         // A function other CGUs call (D34): external linkage (the default), hidden visibility.
         api.LLVMSetVisibility(current, LLVMHiddenVisibility);

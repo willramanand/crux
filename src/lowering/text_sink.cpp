@@ -85,8 +85,8 @@ void TextSink::declare(const Callee& callee) {
                  << join(callee.params) << ")\n";
 }
 void TextSink::declare_external(const Callee& callee) {
-    declarations << "declare hidden " << result_text(callee) << ' ' << function_name(callee.name)
-                 << '(';
+    declarations << (callee.foreign ? "declare " : "declare hidden ") << result_text(callee) << ' '
+                 << function_name(callee.name) << '(';
     const char* separator = "";
     if (callee.sret) {
         declarations << "ptr noalias sret(" << callee.sret.text() << ')';

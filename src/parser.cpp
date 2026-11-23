@@ -2524,6 +2524,29 @@ class Parser {
                            "define `fn T.m` at module scope",
                            head);
                 }
+                if ((at("extern") || at("export")) && pos + 1 < ts.size() &&
+                    ts[pos + 1].kind == Token::Word) {
+                    // R6a.1 (spec 14): `extern C fn f(..): R;` / `export C [unsafe] fn f(..) {..}`.
+                    const auto keyword = take();
+                    const auto abi = take();
+                    if (abi.text != "C") {
+                        s.fail("E0608",
+                               "unsupported calling convention '" + abi.text + "'; only `" +
+                                   keyword.text + " C` is implemented",
+                               abi.span);
+                    }
+                    if (!at("fn") &&
+                        !(at("unsafe") && pos + 1 < ts.size() && ts[pos + 1].text == "fn")) {
+                        s.fail("E0610",
+                               "`" + keyword.text + " C " + peek().text +
+                                   "` is not implemented; only C functions are (R6a.1)",
+                               peek().span);
+                    }
+                    f.c_abi =
+                        keyword.text == "extern" ? Function::CAbi::Extern : Function::CAbi::Export;
+                    // Spec 14: an imported call needs an unsafe block, scalars included.
+                    f.unsafe_function = f.c_abi == Function::CAbi::Extern;
+                }
                 if (!at("fn")) {
                     if (at("var") || at("let")) {
                         GlobalDeclaration global;
@@ -2612,6 +2635,23 @@ class Parser {
                     expect(Pending::Kind::Function, f.name); // destructors are never named
                 }
                 signature(f);
+                if (f.c_abi == Function::CAbi::Extern) {
+                    // No body: the symbol comes from another object / library. An empty
+                    // block keeps passes that walk bodies uniform; checker + lowering skip it.
+                    if (at("{") || at("=>")) {
+                        s.fail("E0603", "an `extern C fn` has no body; end it with ';'",
+                               peek().span);
+                    }
+                    auto end = need(";");
+                    auto empty = std::make_unique<Stmt>();
+                    empty->kind = Stmt::Block;
+                    empty->span = end.span;
+                    f.body = std::move(empty);
+                    type_parameter_names.clear();
+                    f.span.end = end.span.end;
+                    m.functions.push_back(std::move(f));
+                    continue;
+                }
                 const size_t resyncs_before = resyncs;
                 try {
                     f.body = at("=>") ? expression_body(f) : block();

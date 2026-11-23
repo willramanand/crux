@@ -247,6 +247,7 @@ enum class Attribute {
     ReadOnly,
     CapturesNone,
     ZeroExt,
+    SignExt,
     InlineHint,
     NoInline,
     NoReturn,
@@ -282,6 +283,9 @@ struct Callee {
     // (`zeroext` on a widened bool), or empty. The result's attribute likewise.
     std::vector<Attributes> param_attributes = {};
     Attributes result_attributes = {};
+    // R6a.1: an `extern C fn`, defined outside Crux (maybe in a shared library): its declaration
+    // keeps default visibility, never the hidden cross-CGU form.
+    bool foreign = false;
     bool operator==(const Callee& other) const = default;
 };
 

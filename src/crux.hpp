@@ -1002,6 +1002,9 @@ struct Function {
     bool receiver = false;
     // `unsafe fn` (D556): every call needs an `unsafe` block; the body is not one (spec 15).
     bool unsafe_function = false;
+    // R6a.1 (spec 14): `extern C fn` (no body, unsafe to call) / `export C fn`: unmangled
+    // symbol, C calling convention (lowering/c_abi.cpp), C ABI elements only (E0609).
+    enum class CAbi : uint8_t { None, Extern, Export } c_abi = CAbi::None;
     // H2.1d (spec 7 "`never` result"): written `: never`; `result` is then `void` (lowering
     // and ABI see a void fn), calls end reachability, the body must not reach its end (E0815).
     bool never_result = false;

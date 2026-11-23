@@ -282,7 +282,7 @@ endif()
 if(WIN32)
   target_link_libraries(crux_blake3 PUBLIC bcrypt advapi32)
 endif()
-add_library(crux_frontend STATIC src/source.cpp src/hash.cpp src/build_cache.cpp src/file_system.cpp src/process_capture.cpp src/source_plan.cpp src/ir_failure.cpp src/parser.cpp src/annotations.cpp src/layout.cpp src/modules.cpp src/checker.cpp src/borrowing.cpp src/lowering/builder.cpp src/lowering/text_sink.cpp src/lowering/ir.cpp src/lowering/types.cpp src/lowering/abi.cpp src/lowering/expressions.cpp src/lowering/statements.cpp src/lowering/module.cpp src/lowering/debug_types.cpp src/natvis.cpp src/formatter.cpp src/formatter_config.cpp src/target.cpp src/stack.cpp src/crash.cpp src/resolution.cpp src/borrow_cfg.cpp src/borrow_place.cpp src/borrow_ssa.cpp src/analysis_session.cpp src/doc/doc_comment.cpp src/doc/check.cpp src/doc/model.cpp src/doc/json.cpp src/doc/markdown.cpp src/doc/html.cpp src/doc/editor.cpp src/lsp_json.cpp src/diagnostic_index.cpp)
+add_library(crux_frontend STATIC src/source.cpp src/hash.cpp src/build_cache.cpp src/file_system.cpp src/process_capture.cpp src/source_plan.cpp src/ir_failure.cpp src/parser.cpp src/annotations.cpp src/layout.cpp src/modules.cpp src/checker.cpp src/borrowing.cpp src/lowering/builder.cpp src/lowering/text_sink.cpp src/lowering/ir.cpp src/lowering/types.cpp src/lowering/abi.cpp src/lowering/c_abi.cpp src/lowering/expressions.cpp src/lowering/statements.cpp src/lowering/module.cpp src/lowering/debug_types.cpp src/natvis.cpp src/formatter.cpp src/formatter_config.cpp src/target.cpp src/stack.cpp src/crash.cpp src/resolution.cpp src/borrow_cfg.cpp src/borrow_place.cpp src/borrow_ssa.cpp src/analysis_session.cpp src/doc/doc_comment.cpp src/doc/check.cpp src/doc/model.cpp src/doc/json.cpp src/doc/markdown.cpp src/doc/html.cpp src/doc/editor.cpp src/lsp_json.cpp src/diagnostic_index.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(crux_frontend PUBLIC Threads::Threads crux_blake3)
 target_include_directories(crux_frontend PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -663,6 +663,20 @@ if(BUILD_TESTING)
   add_test(NAME vendor-cruxc-link COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/vendor/test_vendor_cruxc_link.py"
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-vendor-cruxc-link")
   set_tests_properties(vendor-cruxc-link PROPERTIES LABELS "fast;vendor" TIMEOUT 300
+    ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
+  # R6a.1: every C scalar both directions vs clang C, O0 + O2, ext attrs vs clang IR.
+  add_test(NAME c-scalar-twins COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/interop_twins/test_c_scalars.py"
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-c-scalar-twins")
+  set_tests_properties(c-scalar-twins PROPERTIES LABELS "fast;interop" TIMEOUT 300
+    ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
+  # R6a.1 fix: the C ABI extension attributes of all six targets vs clang's IR (no linking, so
+  # the targets this host cannot build are covered too).
+  add_executable(crux-c-abi-probe tests/c_abi_probe.cpp)
+  target_link_libraries(crux-c-abi-probe PRIVATE crux_frontend crux_codegen)
+  target_compile_options(crux-c-abi-probe PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+  add_test(NAME c-abi-ir COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/interop_twins/test_c_scalars.py"
+    --ir-only "$<TARGET_FILE:crux-c-abi-probe>" "${CMAKE_CURRENT_BINARY_DIR}/test-c-abi-ir")
+  set_tests_properties(c-abi-ir PROPERTIES LABELS "fast;interop" TIMEOUT 300
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   # Step 6c slice 1 (D-C39): hello world links only `main` from Crux, size <= its C twin on the
   # same link line, unused vendored functions dropped (with and without debug info).

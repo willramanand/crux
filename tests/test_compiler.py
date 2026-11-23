@@ -12643,12 +12643,13 @@ fn main(): i32 {
             self.native("module sized; fn f(x:isize):isize{return -x;} fn main(){let x=f(-9223372036854775808);}",panic="P0001",mode=mode)
 
     C_INTEROP_IN_LANGUAGE = {"c_union_access_in_unsafe", "c_union_member_access_requires_unsafe"}
+    C_INTEROP_R6A1_CODES = {"E0609", "E0611"}
 
     def test_c_interop_contract_and_unsupported_cases(self):
         capabilities=json.loads(self.invoke("capabilities","--format","json").stdout)
         self.assertEqual(capabilities["language_version"],"0.2-draft")
         self.assertEqual(capabilities["supported_c_interop_seed_cases"],[],"implement real mixed-language fixture execution before advertising C support")
-        self.assertEqual(capabilities["c_interop_checkpoints"],{"M3a":"unsupported","M3b":"unsupported","M3c":"unsupported"})
+        self.assertEqual(capabilities["c_interop_checkpoints"],{"M3a":"partial","M3b":"unsupported","M3c":"unsupported"})
         results=[]
         for case in C_INTEROP["cases"]:
             with self.subTest(case=case["id"]):
@@ -12674,12 +12675,26 @@ fn main(): i32 {
                     self.assertEqual(data["status"],"unsupported"); self.assertEqual(data["diagnostics"][0]["code"],"E0901")
                 else:
                     checked=0
+                    reached=[]
                     for name in case["files"]:
                         if name.endswith((".crn",".cx")):
                             checked+=1
                             data=self.envelope(self.invoke("check",folder/name,"--format","json"))
-                            self.assertEqual(data["status"],"unsupported"); self.assertEqual(data["diagnostics"][0]["code"],"E0901")
+                            codes=[d["code"] for d in data["diagnostics"]]
+                            if "E0901" in codes:
+                                self.assertEqual(data["status"],"unsupported"); self.assertEqual(codes[0],"E0901")
+                                continue
+                            # R6a.1 (M3a partial): `extern C fn` / `export C fn` parse and check.
+                            # A negative seed whose code R6a.1 implements must report exactly it;
+                            # every other reached case stays unadvertised (R6a.11 runs them).
+                            reached.append(codes[:1])
+                            expected=case["expected"]
+                            if expected["status"]=="compile_error" and expected["diagnostic_code"] in self.C_INTEROP_R6A1_CODES and sum(n.endswith((".crn",".cx")) for n in case["files"])==1:
+                                self.assertIn(expected["diagnostic_code"],codes,data)
                     self.assertGreater(checked,0,"every C source case must actually be checked")
+                    if reached:
+                        results.append({"id":case["id"],"minimum_checkpoint":case["minimum_checkpoint"],"status":"partial","reason":f"R6a.1 checks it (first codes {reached}); run / header assertions not executed"})
+                        continue
                 results.append({"id":case["id"],"minimum_checkpoint":case["minimum_checkpoint"],"status":"unsupported","reason":"entire C extension absent; intended ABI/importer assertions not executed"})
         (REPORT_WORK/"c-interop-seed-results.json").write_text(json.dumps({"schema_version":"0.1","cases":results},indent=2))
         missing=self.envelope(self.invoke("check",WORK/"missing-again.cx","--format","json"))
@@ -13580,125 +13595,48 @@ fn main(): i32 {
         self.assertNotIn("FastISel missed call", remarks.stderr)
         self.assertNotRegex(remarks.stderr, r"missed terminator: +ret i1 ")
 
-    BOOL_C_CRUX = """module main;
-noinline fn c_probe(b: bool): bool { return b; }
-noinline fn take(b: bool): i32 { if (b) { return 1; } return 0; }
-noinline fn give(n: i32): bool { return n != 0; }
-noinline fn run(): i32 {
-    if (!c_probe(true)) { return 1; }
-    if (c_probe(false)) { return 2; }
-    return 0;
-}
-fn main(): i32 { return run(); }
-"""
+    # R6a.1 (spec 14): `extern C fn` / `export C fn` + C scalars, checker side. The run twins
+    # (both directions, O0 + O2, ext attrs vs clang; the D-C2 bool round trip ported to real
+    # declarations) live in tests/interop_twins/test_c_scalars.py (ctest c-scalar-twins).
+    def test_c_functions_check(self):
+        self.accept("module main;\nextern C fn c_abs(x: c_int): c_int;\n"
+                    "extern C fn c_put(p: u8*, n: c_size): c_long;\n"
+                    "export C fn x_api(): u32 { return 1; }\n"
+                    "export C unsafe fn x_flag(b: c_bool, c: c_char): c_bool { return b; }\n"
+                    "fn main(): i32 { var r: c_int = 0; unsafe { r = c_abs(-3); } "
+                    "return r as i32; }\n")
+        # C scalars are their target's fixed-width types (Windows LLP64: c_long = i32).
+        long = "i32" if os.name == "nt" else "i64"
+        self.accept(f"module main;\nfn f(x: c_long): {long} {{ return x; }}\n"
+                    "fn g(x: c_size): usize { return x; }\nfn main() {}\n")
 
-    BOOL_C_HARNESS = r"""// No headers: linked through cruxc's own captured link line (libcmt / libc).
-int printf(const char*, ...);
-void abort(void);
-void crux_panic(void* a, void* b, int c, int d) { (void)a; (void)b; (void)c; (void)d; abort(); }
-void* crux_allocate(long long n, long long m, void* a, void* b, int c, int d) {
-    (void)n; (void)m; (void)a; (void)b; (void)c; (void)d; abort(); return 0; }
-void crux_deallocate(void* a, long long n, long long m, void* b) {
-    (void)a; (void)n; (void)m; (void)b; abort(); }
-void crux_note_drop(void* a) { (void)a; }
-int take(_Bool b) __asm__("crux_fn_main$take");
-_Bool give(int n) __asm__("crux_fn_main$give");
-int take_raw(unsigned b) __asm__("crux_fn_main$take");
-int run_crux(void) __asm__("crux_fn_main$run");
-static unsigned seen[2], calls, dirty;
-unsigned c_probe(unsigned b) __asm__("crux_fn_main$c_probe");
-unsigned c_probe(unsigned b) {
-    seen[calls++ & 1] = b;
-    // MSVC returns a bool in AL only; the rest of EAX is whatever the callee left there.
-    return dirty ? ((b & 0xffu) | 0xabcd00u) : b;
-}
-int main(void) {
-    printf("c-crux take %d %d\n", take(1), take(0));
-    printf("c-crux give %d %d\n", (int)give(5), (int)give(0));
-    int ran = run_crux();
-    printf("crux-c run %d seen 0x%x 0x%x\n", ran, seen[0], seen[1]);
-    // MSVC passes a bool in CL with the upper bits unspecified: 0x100 is false, 0x..01 true.
-    printf("dirty c-crux take %d %d\n", take_raw(0x100u), take_raw(0xabcdef01u));
-    dirty = 1;
-    printf("dirty crux-c run %d\n", run_crux());
-    return 0;
-}
-"""
+    def test_c_functions_reject(self):
+        ext = "module main;\nextern C fn c_abs(x: c_int): c_int;\n"
+        self.reject(ext + "fn main() { let r = c_abs(1); }\n", "E0830")
+        for signature in ("fn x(b: bool): c_int;", "fn x(): bool;", "fn x(s: &u8): c_int;",
+                          "fn x(v: u8*?): c_int;", "fn x(v: i128): c_int;",
+                          "fn x(): c_int fails i32;"):
+            with self.subTest(signature=signature):
+                self.reject(f"module main;\nextern C {signature}\nfn main() {{}}\n", "E0609")
+        self.reject("module main;\nenum E { a, b }\nexport C fn x(e: E): c_int { return 0; }\n"
+                    "fn main() {}\n", "E0609")
+        # One final symbol across modules (module qualification never prefixes a C name).
+        source = self.fixture("module main;\nimport other;\nextern C fn c_abs(x: c_int): c_int;\n"
+                              "fn main() {}\n")
+        (source.parent / "other.cx").write_text(
+            "module other;\nexport C fn c_abs(x: c_int): c_int { return x; }\n")
+        data = self.envelope(self.invoke("check", source, "--format", "json"))
+        self.assertIn("E0611", [d["code"] for d in data["diagnostics"]], data)
+        self.reject("module main;\nexport C fn crux_panic(): c_int { return 0; }\n"
+                    "fn main() {}\n", "E0611")
+        self.reject("module main;\nextern C fn c_abs(x: c_int): c_int { return x; }\n"
+                    "fn main() {}\n", "E0603")
+        self.reject("module main;\nextern Rust fn f(): c_int;\nfn main() {}\n", "E0608")
+        self.reject("module main;\nextern C let errno: c_int;\nfn main() {}\n", "E0610")
 
-    def test_bool_c_round_trip(self):
-        # R6a (D-C2): bool across a C boundary both ways (`i8 zeroext` args, `zeroext i1`
-        # results, step 6b), before `extern C` / `export C` exist (C_ABI_execution unsupported):
-        # Crux IR with `take` / `give` / `run` made external and `c_probe` turned into a
-        # declaration, a C harness defines `c_probe` and calls in, linked by cruxc's captured
-        # link line. Dirty upper bits (MSVC's contract) are asserted on Windows only; on SysV
-        # the caller extends to 32 bits, so a dirty caller is outside the ABI there.
-        sys.path.insert(0, str(ROOT / "scripts"))
-        import benchmark_compile
-        clang = benchmark_compile.cache_values(COMPILER.parent).get("CRUX_CLANG")
-        config = COMPILER.parent / "generated" / "config.hpp"
-        if not clang or not config.is_file():
-            self.skipTest("compiler build has no CRUX_CLANG / generated/config.hpp")
-        ir = self.generated_ir(self.BOOL_C_CRUX)[0]
-        # Rewrites key on function names only; linkage / attribute / parameter-name spelling
-        # may change. The ABI shape itself is asserted with a message naming what is expected.
-        for name in ("take", "give", "run"):
-            ir, made = re.subn(r"^define internal ([^@\n]*@crux_fn_main\$" + name + r"\()",
-                               r"define \1", ir, flags=re.M)
-            self.assertEqual(made, 1, f"expected one `define internal ... @crux_fn_main${name}(`"
-                             f" in the generated IR:\n{ir}")
-        probe = re.compile(r"^define internal ([^@\n]*)@crux_fn_main\$c_probe\(([^)\n]*)\)"
-                           r"[^\n]*\{\n.*?\n\}\n", re.M | re.S)
-        found = probe.findall(ir)
-        self.assertEqual(len(found), 1, f"expected one `define internal ... @crux_fn_main$c_probe"
-                         f"(...)` body in the generated IR:\n{ir}")
-        result, params = found[0]
-        types = re.sub(r"\s+%[-\w.$]+", "", params).strip()
-        self.assertRegex(result, r"\bzeroext\b.*\bi1\b|\bi1\b.*\bzeroext\b",
-                         f"c_probe result: expected `zeroext i1`, saw `{result.strip()}`")
-        self.assertRegex(types, r"^(?=.*\bi8\b)(?=.*\bzeroext\b)[^,]*$",
-                         f"c_probe parameter: expected one `i8 zeroext`, saw `{params}`")
-        ir = probe.sub(lambda m: f"declare {result}@crux_fn_main$c_probe({types})\n", ir)
-        mains = re.findall(r"^define ([^@\n]*)@main\(\)", ir, flags=re.M)
-        self.assertEqual(len(mains), 1, f"expected one `define ... @main()` in the IR:\n{ir}")
-        ir = re.sub(r"^define ([^@\n]*)@main\(\)", r"define \1@crux_shim_main()", ir, flags=re.M)
-        text = config.read_text()
-        linker = re.search(r'#define CRUX_LINKER_PATH R"\((.*)\)"', text).group(1)
-        captured = re.findall(r'R"crux\((.*?)\)crux"',
-                              re.search(r"#define CRUX_LINK_ARGUMENTS (.*)", text).group(1))
-        placeholder_in = re.search(r'#define CRUX_LINK_INPUT_PLACEHOLDER "(.*)"', text).group(1)
-        placeholder_out = re.search(r'#define CRUX_LINK_OUTPUT_PLACEHOLDER "(.*)"', text).group(1)
-        folder = RUN / "bool_c"
-        folder.mkdir(exist_ok=True)
-        (folder / "crux.ll").write_text(ir)
-        (folder / "harness.c").write_text(self.BOOL_C_HARNESS)
-        windows = os.name == "nt"
-        for level in ("-O0", "-O2"):
-            with self.subTest(level=level):
-                objects = [str(folder / f"{stem}{level}.o") for stem in ("crux", "harness")]
-                program = folder / (f"program{level}" + (".exe" if windows else ""))
-                for source, obj in zip(("crux.ll", "harness.c"), objects):
-                    built = subprocess.run([clang, level, "-Wno-override-module", "-c",
-                                            str(folder / source), "-o", obj],
-                                           capture_output=True, text=True, timeout=120)
-                    self.assertEqual(built.returncode, 0, built.stderr)
-                line = [linker]
-                for argument in captured:
-                    if argument == placeholder_in:
-                        line += objects
-                    elif placeholder_out and argument.endswith(placeholder_out):
-                        line.append(argument[:-len(placeholder_out)] + str(program))
-                    else:
-                        line.append(argument)
-                linked = subprocess.run(line, capture_output=True, text=True, timeout=120)
-                self.assertEqual(linked.returncode, 0, linked.stdout + linked.stderr)
-                ran = subprocess.run([str(program)], capture_output=True, text=True, timeout=60)
-                self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
-                out = ran.stdout.splitlines()
-                self.assertEqual(out[:3], ["c-crux take 1 0", "c-crux give 1 0",
-                                           "crux-c run 0 seen 0x1 0x0"], ran.stdout)
-                if windows:
-                    self.assertEqual(out[3:], ["dirty c-crux take 0 1", "dirty crux-c run 0"],
-                                     ran.stdout)
+    def test_c_interop_capability(self):
+        data = json.loads(self.invoke("capabilities", "--format", "json").stdout)
+        self.assertEqual(data["c_interop_checkpoints"]["M3a"], "partial")
 
     # A scratch copy (a discarded or viewed rvalue, a deferred call's result) is dead once its
     # statement ends or its scalar is read, so frames grow with the values live at once, not with

@@ -252,6 +252,8 @@ class Backend {
     // `i1 zeroext` both ways, Windows and Linux x86-64), but FastISel cannot lower an `i1`
     // call argument even with `zeroext` and misses a plain `ret i1` (fast-builds step 6b).
     Callee signature(const Function& f);
+    // R6a.1: an `extern C` / `export C` fn's C-convention signature (c_abi.cpp).
+    Callee c_signature(const Function& f);
     // A bool argument widened for the call: `i8 0` / `i8 1` for a constant, else a `zext`.
     Value widen_bool(const Value& value);
     void begin_function(const Function& f);

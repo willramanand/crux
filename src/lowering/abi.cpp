@@ -28,6 +28,9 @@ Backend::Passing Backend::returning(const Type& type) {
 // The IR signature of `f`: an Indirect result becomes a leading sret pointer, an Indirect
 // parameter a pointer to the caller's copy. Computes types only; prints nothing.
 Callee Backend::signature(const Function& f) {
+    if (f.c_abi != Function::CAbi::None) {
+        return c_signature(f); // R6a.1: the C convention lives apart (c_abi.cpp)
+    }
     const auto result = returning(f.result);
     Callee callee{f.link_name,
                   result == Passing::Indirect ? types.void_type()

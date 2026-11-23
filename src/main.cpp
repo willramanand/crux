@@ -153,7 +153,7 @@ void capabilities(const TargetDescription& selected) {
            "\"unhandled_result\",\"error_type_mismatch\",\"generic_cannot_hide_borrowed_storage\"]"
            ","
            "\"supported_c_interop_seed_cases\":[],\"c_interop_checkpoints\":{\"M3a\":"
-           "\"unsupported\",\"M3b\":\"unsupported\",\"M3c\":\"unsupported\"},"
+           "\"partial\",\"M3b\":\"unsupported\",\"M3c\":\"unsupported\"},"
            "\"syntax_addendum_version\":\"" CRUX_SYNTAX_ADDENDUM_VERSION
            "\",\"supported_syntax_seed_cases\":[\"inline_hint_preserves_overflow_checks\","
            "\"ordinary_function_also_valid_without_inline\",\"inline_hint_preserves_results\","

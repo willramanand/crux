@@ -27,6 +27,51 @@ constexpr std::array targets = {
         "macos-x64", "macos", "x86_64", "darwin", "darwin", "x86_64-apple-darwin", 64,
         "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"}};
 } // namespace
+const char* c_scalar_type(const TargetDescription& target, std::string_view name) {
+    if (!name.starts_with("c_")) {
+        return nullptr;
+    }
+    const std::string_view os = target.os, arch = target.arch;
+    // Windows is LLP64 (32-bit long); Linux / macOS LP64. Plain char is unsigned on AArch64
+    // Linux (AAPCS64), signed on Apple and Windows AArch64 and on every x86_64 target.
+    const bool long32 = os == "windows";
+    const bool char_unsigned = arch == "aarch64" && os == "linux";
+    struct Row {
+        std::string_view c;
+        const char* crux;
+    };
+    static constexpr Row fixed[] = {
+        {"c_schar", "i8"},   {"c_uchar", "u8"},      {"c_short", "i16"},    {"c_ushort", "u16"},
+        {"c_int", "i32"},    {"c_uint", "u32"},      {"c_longlong", "i64"}, {"c_ulonglong", "u64"},
+        {"c_size", "usize"}, {"c_ptrdiff", "isize"}, {"c_bool", "bool"}};
+    if (name == "c_char") {
+        return char_unsigned ? "u8" : "i8";
+    }
+    if (name == "c_long") {
+        return long32 ? "i32" : "i64";
+    }
+    if (name == "c_ulong") {
+        return long32 ? "u32" : "u64";
+    }
+    for (const auto& row : fixed) {
+        if (row.c == name) {
+            return row.crux;
+        }
+    }
+    return nullptr;
+}
+bool c_extends_small_integers(const TargetDescription& target) {
+    // x86_64 SysV / Apple callers extend, Win64 does not; AAPCS64 and Windows ARM64 never do, only
+    // Apple's DarwinPCS does (clang: `signext` / `zeroext` appear exactly there).
+    const std::string_view os = target.os, arch = target.arch;
+    return (arch == "x86_64" && os != "windows") || (arch == "aarch64" && os == "macos");
+}
+bool c_bool_zeroext(const TargetDescription& target) {
+    // `_Bool` is `zeroext i1` on every x86_64 target (Win64 included) and Apple arm64; AAPCS64 and
+    // Windows ARM64 take the plain `i1`.
+    const std::string_view os = target.os, arch = target.arch;
+    return arch == "x86_64" || (arch == "aarch64" && os == "macos");
+}
 bool TargetDescription::family(std::string_view family_name) const {
     return family_name == "posix"
                ? std::string_view(os) == "linux" || std::string_view(os) == "macos"

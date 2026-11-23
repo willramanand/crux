@@ -167,6 +167,9 @@ Backend::~Backend() {
     types.on_named = nullptr;
 }
 std::string Backend::linkage(const Function& f) const {
+    if (f.c_abi == Function::CAbi::Export) {
+        return "external"; // R6a.1: a C caller links to it by its plain name
+    }
     if (f.instance) {
         // D116: every CGU using a generic instance holds its own copy; the linker keeps one.
         return cgu.whole_program ? "internal" : "linkonce_odr hidden";
@@ -183,7 +186,10 @@ void Backend::run() {
     // The CGU's own signatures first, so calls and drop helpers find their callee before its
     // definition; any other callee is declared on first call (ModuleBuilder::resolve).
     for (const auto& entry : cgu.fns) {
-        if (!entry.function->test || options.test) {
+        // R6a.1: an `extern C fn` is declared on first call (ModuleBuilder::callee), so the
+        // sink prints its foreign declaration only when the CGU uses it.
+        if ((!entry.function->test || options.test) &&
+            entry.function->c_abi != Function::CAbi::Extern) {
             module.declare(signature(*entry.function));
         }
     }
@@ -202,6 +208,9 @@ void Backend::run() {
         const auto& f = *function;
         if (f.test && !options.test) {
             continue; // L3 (D637): a test is lowered only by `--test`
+        }
+        if (f.c_abi == Function::CAbi::Extern) {
+            continue; // R6a.1: declared above, defined by the C side
         }
         if (index != lowered_unit) {
             lowered_unit = index;
