@@ -6450,6 +6450,93 @@ fn main():i32{
                 self.reject(head + body + "\n", code,
                             status="unsupported" if code == "E0902" else "error")
 
+    MULTI_FROM_HEAD = (
+        "module main;\n"
+        "struct Item { n: i32; }\n"
+        "struct Buf { bytes: i32[4]; len: usize; }\n"
+        "struct Core { scale: i32; }\n"
+        "fn pick(a: &Item, b: &Item, first: bool): &Item from a, b "
+        "{ if (first) { return a; } return b; }\n"
+        "fn Core.map(self: &Core, buf: &mut Buf): &mut Buf from self, buf "
+        "{ buf.len = self.scale as usize; return &mut *buf; }\n")
+
+    def test_multi_source_returned_borrow_runs(self):
+        # R4-14 slice 1 (D949): `from a, b` results borrow the union of the listed inputs;
+        # shared + exclusive sources give a `&mut` result (Rhift `core.map(&mut buf)`, U9).
+        # Old code: E0003 at the `,` after `from a`.
+        source = self.MULTI_FROM_HEAD + (
+            "interface Picker { fn choose(self: &Self, a: &Item, b: &Item): &Item from a, b; }\n"
+            "struct P impl Picker { k: i32; }\n"
+            "fn P.choose(self: &P, a: &Item, b: &Item): &Item from b, a "
+            "{ if (self.k > 0) { return a; } return b; }\n"
+            "fn main(): i32 {\n"
+            "    let x = Item { n: 3 };\n"
+            "    let y = Item { n: 4 };\n"
+            "    let r = pick(&x, &y, false);\n"
+            "    let s = pick(&x, &y, true);\n"
+            "    let core = Core { scale: 2 };\n"
+            "    var buf = Buf { bytes: [0; 4], len: 0 };\n"
+            "    let m = core.map(&mut buf);\n"
+            "    m.bytes[1] = 7;\n"
+            "    let p = P { k: 1 };\n"
+            "    let c = p.choose(&x, &y);\n"
+            "    if (r.n != 4 || s.n != 3 || c.n != 3) { return 1; }\n"
+            "    if (buf.len != 2 || buf.bytes[1] != 7) { return 2; }\n"
+            "    return 42;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+
+    def test_multi_source_returned_borrow_rules(self):
+        # R4-14 slice 1 (D949): every listed input stays loaned while the result lives; the body
+        # returns only from a listed input; the list names distinct borrowed inputs; never
+        # inferred; interface sets match.
+        head = self.MULTI_FROM_HEAD
+        cases = {
+            "second source mutated": ("fn main(): i32 { var x = Item { n: 1 }; var y = Item { n: 2 }; "
+                                      "let r = pick(&x, &y, true); y.n = 5; return r.n; }", "E0202"),
+            "first source mutated": ("fn main(): i32 { var x = Item { n: 1 }; var y = Item { n: 2 }; "
+                                     "let r = pick(&x, &y, false); x.n = 5; return r.n; }", "E0202"),
+            "exclusive source read": ("fn main(): usize { let c = Core { scale: 1 }; "
+                                      "var b = Buf { bytes: [0; 4], len: 0 }; let m = c.map(&mut b); "
+                                      "let l = b.len; m.len = 3; return l; }", "E0202"),
+            "unlisted input": ("fn bad(a: &Item, b: &Item, c: &Item): &Item from a, b { return c; }\n"
+                               "fn main() {}", "E0204"),
+            "duplicate": ("fn dup(a: &Item, b: &Item): &Item from a, a { return a; }\nfn main() {}",
+                          "E0204"),
+            "not borrowed": ("fn nb(a: &Item, k: i32): &Item from a, k { return a; }\nfn main() {}",
+                             "E0204"),
+            "unknown name": ("fn un(a: &Item): &Item from a, z { return a; }\nfn main() {}", "E0204"),
+            "mut from shared": ("fn ms(a: &Buf, b: &Buf): &mut Buf from a, b { return a; }\n"
+                                "fn main() {}", "E0204"),
+            "never inferred": ("fn ni(a: &Item, b: &Item): &Item { return a; }\nfn main() {}",
+                               "E0204"),
+            "field path list": ("ref struct R { a: &i32; }\n"
+                                "fn fp(r: R, b: &i32): &i32 from r.a, b { return b; }\nfn main() {}",
+                                "E0204"),
+            "impl set differs": ("interface Q { fn q(self: &Self, a: &Item, b: &Item): &Item from a, b; }\n"
+                                 "struct S impl Q { k: i32; }\n"
+                                 "fn S.q(self: &S, a: &Item, b: &Item): &Item from self, a "
+                                 "{ return a; }\nfn main() {}", "E0413"),
+        }
+        messages = {
+            "unlisted input": "must borrow from input 'a', 'b'",
+            "duplicate": "more than once",
+            "not borrowed": "must name a borrowed input",
+            "unknown name": "must name a borrowed input",
+            "mut from shared": "requires an exclusive input",
+            "never inferred": "ambiguous returned borrow",
+            "field path list": "requires a single source",
+            "impl set differs": "does not match",
+        }
+        for name, (body, code) in cases.items():
+            with self.subTest(name=name):
+                data = self.reject(head + body + "\n", code)
+                if name in messages:
+                    self.assertTrue(any(messages[name] in d["message"] for d in data["diagnostics"]),
+                                    data)
+
     def test_c_enum_and_opaque(self):
         # R6a.7 slice 3 (spec 14): an open `c enum` (repr c_int unless spelled, D-C240), its
         # constants / from_raw / raw / flags ops / match with `_`, by value in C signatures; a

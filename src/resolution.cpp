@@ -160,6 +160,10 @@ std::string display_function(const Function& function) {
         for (const auto& field : function.borrow_from_fields) {
             result += '.' + field;
         }
+        for (const auto& name : function.borrow_from_more) {
+            result += ", ";
+            result += name;
+        }
     }
     return result;
 }

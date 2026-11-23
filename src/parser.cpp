@@ -3077,6 +3077,13 @@ class Parser {
             while (eat(".")) {
                 f.borrow_from_fields.push_back(identifier().text);
             }
+            // R4-14 (D949): `from a, b` = the union of the listed inputs' loans.
+            while (eat(",")) {
+                f.borrow_from_more.push_back(identifier().text);
+                if (!f.borrow_from_fields.empty() || at(".")) {
+                    s.fail("E0204", "a 'from' field path requires a single source", f.span);
+                }
+            }
         }
     }
     // `type Name;` (interface) / `type Name = T;` (impl) after `type`.

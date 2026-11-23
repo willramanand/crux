@@ -922,6 +922,8 @@ struct Expr {
     std::shared_ptr<const std::vector<Type>> bound_arguments;
     std::optional<size_t> borrow_source;
     std::vector<size_t> borrow_field; // R4b b7: `from p.field` path of the callee
+    // R4-14 (D949): the callee's further `from a, b` sources (Function::borrow_sources_more).
+    std::shared_ptr<const std::vector<size_t>> borrow_sources_more;
 
     bool is_place = false, mutable_place = false;
     bool union_member = false; // H3.1b3: Member of a `c union` (a borrow takes the whole union)
@@ -1067,6 +1069,10 @@ struct Function {
     std::vector<std::string> borrow_from_fields;
     std::vector<size_t> borrow_field;
     std::optional<size_t> borrow_source;
+    // R4-14 (D949): `from a, b, ..` names after the first (borrow_from) and their parameter
+    // indices; the result carries the union of every listed input's loans.
+    std::vector<std::string> borrow_from_more;
+    std::shared_ptr<const std::vector<size_t>> borrow_sources_more;
     Span span;
     bool public_symbol = false;
     bool receiver = false;

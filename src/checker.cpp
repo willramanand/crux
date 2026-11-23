@@ -4757,6 +4757,7 @@ class Checker {
         // the requirement's `from` or its borrowed receiver, like a module fn's (E0204 rule).
         if (f->result.contains_borrow()) {
             f->borrow_source = requirement->borrow_source;
+            f->borrow_sources_more = requirement->borrow_sources_more;
             if (!f->borrow_source && f->receiver && f->parameters[0].type.contains_borrow()) {
                 f->borrow_source = 0;
             }
@@ -4870,6 +4871,7 @@ class Checker {
         }
         if (f->result.contains_borrow()) {
             f->borrow_source = requirement->borrow_source;
+            f->borrow_sources_more = requirement->borrow_sources_more;
             if (!f->borrow_source) {
                 f->borrow_source = 0;
             }
@@ -8530,6 +8532,7 @@ class Checker {
         call.bound_arguments = write->bound_arguments;
         call.borrow_source = write->borrow_source;
         call.borrow_field = write->borrow_field;
+        call.borrow_sources_more = write->borrow_sources_more;
         call.type = Type::compose(Type::MutableReference, *call.type.element);
         operator_methods[&call] = write;
         place.mutable_place = true;
@@ -9777,6 +9780,7 @@ class Checker {
             e->bound_arguments = f.bound_arguments;
             e->borrow_source = f.borrow_source;
             e->borrow_field = f.borrow_field;
+            e->borrow_sources_more = f.borrow_sources_more;
             e->fresh_loan = f.fresh_loan;
             if (e->args.size() != f.parameters.size()) {
                 probe_arguments(e, instance);
@@ -12446,6 +12450,30 @@ class Phases {
                             unit->source->fail("E0204", "'from' must name a borrowed input",
                                                f.span);
                         }
+                        // R4-14 (D949): further listed inputs; each a distinct borrowed one.
+                        if (!f.borrow_from_more.empty()) {
+                            auto more = std::make_shared<std::vector<size_t>>();
+                            for (const auto& name : f.borrow_from_more) {
+                                std::optional<size_t> index;
+                                for (size_t i = 0; i < f.parameters.size(); ++i) {
+                                    if (f.parameters[i].name == name) {
+                                        index = i;
+                                        break;
+                                    }
+                                }
+                                if (!index || !f.parameters[*index].type.contains_borrow()) {
+                                    unit->source->fail("E0204", "'from' must name a borrowed input",
+                                                       f.span);
+                                }
+                                if (*index == *f.borrow_source ||
+                                    std::find(more->begin(), more->end(), *index) != more->end()) {
+                                    unit->source->fail(
+                                        "E0204", "'from' names an input more than once", f.span);
+                                }
+                                more->push_back(*index);
+                            }
+                            f.borrow_sources_more = std::move(more);
+                        }
                         // R4b b7: `from p.field` names the loans a ref struct field carries;
                         // a mutable result needs an exclusive outer path and field.
                         Type source = f.parameters[*f.borrow_source].type;
@@ -12512,8 +12540,16 @@ class Phases {
                                    f.receiver && f.borrow_from.empty() &&
                                    (f.name == "Arena.create" || f.name == "Arena.try_create") &&
                                    f.parameters[0].type.form == Type::SharedReference;
-                    if (f.result.contains_mutable_borrow() && !f.fresh_loan &&
-                        !f.parameters[*f.borrow_source].type.contains_mutable_borrow()) {
+                    // R4-14 (D949): with `from a, b`, any listed exclusive input will do.
+                    bool exclusive_source =
+                        f.parameters[*f.borrow_source].type.contains_mutable_borrow();
+                    if (f.borrow_sources_more) {
+                        for (const size_t i : *f.borrow_sources_more) {
+                            exclusive_source =
+                                exclusive_source || f.parameters[i].type.contains_mutable_borrow();
+                        }
+                    }
+                    if (f.result.contains_mutable_borrow() && !f.fresh_loan && !exclusive_source) {
                         unit->source->fail("E0204",
                                            "a mutable returned borrow requires an exclusive input",
                                            f.span);
@@ -13240,7 +13276,25 @@ class Phases {
             }
             return g.result.contains_borrow() ? found : std::nullopt;
         };
-        same = same && from(r) == from(f) && r.borrow_from_fields == f.borrow_from_fields;
+        // R4-14 (D949): `from a, b` sets match in any order.
+        auto more = [](const Function& g) {
+            std::vector<size_t> listed;
+            for (size_t i = 0; i < g.parameters.size(); ++i) {
+                const auto& name = g.parameters[i].name;
+                if (name == g.borrow_from ||
+                    std::find(g.borrow_from_more.begin(), g.borrow_from_more.end(), name) !=
+                        g.borrow_from_more.end()) {
+                    listed.push_back(i);
+                }
+            }
+            return listed;
+        };
+        if (!r.borrow_from_more.empty() || !f.borrow_from_more.empty()) {
+            same = same && more(r) == more(f);
+        } else {
+            same = same && from(r) == from(f);
+        }
+        same = same && r.borrow_from_fields == f.borrow_from_fields;
         return same;
     }
     // IS1 A3 (spec 11, D700): a statement `T impl I<..>;` is checked like an impl: it becomes

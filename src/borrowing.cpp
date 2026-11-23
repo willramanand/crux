@@ -2583,6 +2583,15 @@ class BorrowChecker {
         }
         value.results = std::move(kept);
     }
+    // R4-14 (D949): a root at one of the further `from a, b` inputs.
+    bool more_source_root(const Root& root) const {
+        if (!function.borrow_sources_more) {
+            return false;
+        }
+        return std::any_of(
+            function.borrow_sources_more->begin(), function.borrow_sources_more->end(),
+            [&](size_t i) { return root == Root::parameter(function.parameters[i].symbol); });
+    }
     void verify_return(const Value& value, Span span) {
         // R5.6a (D838): a sealed fresh-loan body is audited std code; its result is a new
         // allocation, not a place of its input.
@@ -2608,10 +2617,18 @@ class BorrowChecker {
                 name += '.' + part;
             }
         }
+        // R4-14 (D949): with `from a, b`, a loan rooted at any listed input is fine.
+        if (function.borrow_sources_more) {
+            for (const size_t i : *function.borrow_sources_more) {
+                name += "', '";
+                name += function.parameters[i].name;
+            }
+        }
         for (const auto& reference : value.references.check()) {
             const auto& loan = loans.at(static_cast<size_t>(reference.loan));
             const Root root = loan.path.root;
-            if ((root != origin || !within(loan.path.fields, field)) && !static_text_root(root)) {
+            if ((root != origin || !within(loan.path.fields, field)) && !static_text_root(root) &&
+                !more_source_root(root)) {
                 source.fail("E0204", "returned reference must borrow from input '" + name + "'",
                             span);
             }
@@ -3004,7 +3021,8 @@ class BorrowChecker {
             charge(1);
             const auto& root = loans.at(static_cast<size_t>(reference.loan)).path.root;
             summary.foreign =
-                summary.foreign || (origin && root != *origin && !static_text_root(root));
+                summary.foreign ||
+                (origin && root != *origin && !static_text_root(root) && !more_source_root(root));
             summary.temp_resource = summary.temp_resource || temporary_resources.contains(root);
             summary.temp_root = summary.temp_root || temporary_roots.contains(root);
             if (auto found = root_scopes.find(root); found != root_scopes.end()) {
@@ -4620,6 +4638,8 @@ class BorrowChecker {
             bool capture = registering_defer && registering_defer->expr.get() == &e;
             std::vector<Value> arguments;
             Value returned_input;
+            LoanSet more_input_refs;
+            bool more_absences = false;
             // `&mut` arguments into result-bearing storage, reinstated once the call runs (D149).
             std::vector<std::pair<Path, const Type*>> replaced;
             for (size_t step = 0; step < e.args.size(); ++step) {
@@ -4711,6 +4731,13 @@ class BorrowChecker {
                 if (e.borrow_source == argument_index) {
                     returned_input = argument;
                 }
+                // R4-14 (D949): the result also carries every further listed input's loans.
+                if (e.borrow_sources_more &&
+                    std::find(e.borrow_sources_more->begin(), e.borrow_sources_more->end(),
+                              argument_index) != e.borrow_sources_more->end()) {
+                    more_input_refs.merge(argument.references.def());
+                    more_absences = more_absences || !argument.absences.empty();
+                }
                 if (capture) {
                     // sp6f2: sparse -> the escape summary's temporary flags decide; a hit replays
                     // the per-reference scan (raising nothing = E9000).
@@ -4758,12 +4785,13 @@ class BorrowChecker {
                 if (!e.borrow_field.empty()) {
                     returned_input_refs = field_references(e, returned_input_refs, state);
                 }
+                returned_input_refs.merge(more_input_refs);
                 for (const auto& reference : returned_input_refs) {
                     // Copy the loan before borrow() can grow and reallocate the loan table.
                     const auto loan = loans.at(static_cast<size_t>(reference.loan));
                     Access place{loan.path, reference.permits, loan.mut,
                                  returned_input_refs.size() == 1 &&
-                                     returned_input.absences.empty()};
+                                     returned_input.absences.empty() && !more_absences};
                     add_parent(place, reference.loan);
                     if (std::find(place.path.fields.begin(), place.path.fields.end(), projection) !=
                         place.path.fields.end()) {
