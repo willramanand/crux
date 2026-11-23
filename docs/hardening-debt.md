@@ -1408,3 +1408,5 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] bind-c | R6a.9b: run test host-only O0, no Linux leg; no hostile-macro seeds (huge / recursive bodies rely on clang limits) | tests/bind_c/test_bind_c.py | R6a.9e
 - [ ] lang | R6a.9b: qualified constant chain `m::E.a.raw()` is E0003 (module access) while `m::E.a` works; `T*?` does not coerce to `(const T*)?` (bind-c callers unwrap first) | src/parser.cpp / src/checker.cpp | HX
 - [ ] bind-c | R6a.9a: pointer-to-pointer with inner `const` spelled `const T**` untested against cruxc's parse; libclang crash = process crash (no named error yet) | src/bind_c/bind_c.cpp map_type | R6a.9e
+- [ ] bind-c | R6a.9b fix: `_Bool` field (plain or bit-field) binds as `c_bool`, which cruxc refuses with E0609 in a c struct; bind-c should skip the record or map to c_uchar | src/bind_c/bind_c.cpp record() / map_type | R6a.9e
+- [ ] bind-c | R6a.9b fix: macro bodies are pasted into the synthetic TU source (a body with `;` or a stray `)` can inject declarations); only synthetic-file vars are read back now, but the body is not tokenised-checked | src/bind_c/bind_c.cpp evaluate_macros | R6a.9e
