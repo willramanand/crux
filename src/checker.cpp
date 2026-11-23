@@ -15638,8 +15638,7 @@ class Phases {
                         program.type_parameters = &structure.generics;
                         try {
                             for (const auto& field : structure.fields) {
-                                reject_linear_arrays(program, *unit.source, field.type,
-                                                     field.span);
+                                reject_linear_arrays(program, *unit.source, field.type, field.span);
                             }
                         } catch (...) {
                             program.type_parameters = outer;
