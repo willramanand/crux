@@ -167,7 +167,7 @@ static const DiagnosticCode diagnostic_codes[] = {
     {"E0201", "use of a moved value (also: a name moved into a closure by `[move x]`, an `FnOnce` closure or `FnOnce`-bounded `f` called twice)", 29, 2},
     {"E0202", "access conflicts with a live loan (also through `a[i]` on a user type; a `push` while a view of the list lives; an arena reset / move under a live `create` result)", 31, 4},
     {"E0203", "use of a value moved on some paths", 35, 1},
-    {"E0204", "reference outlives its source, or returned borrow not from the declared input(s) (`from a, b`: from a listed input; duplicate / non-borrowed name; `&mut` from a `&` input: only the sealed `Arena.create` list)", 36, 1},
+    {"E0204", "reference outlives its source, or returned borrow not from the declared input(s) (`from a, b`: from a listed input; duplicate / non-borrowed name, requirements too; field path in a list; `&mut` from a `&` input: only the sealed `Arena.create` list)", 36, 1},
     {"E0205", "overlapping move / reassignment (also: a closure moving out a capture it only borrows; list it as `[move x]`)", 37, 2},
     {"E0206", "use of a partly moved value, or partial move out of a type with a destructor", 39, 1},
     {"E0207", "`ref struct` stored outside locals, parameters, results and other ref structs, or a ref struct field referencing a ref struct (self-reference); a `new fn ..` closure that borrows a capture (all-owned rule, list it as `[move x]`)", 40, 2},

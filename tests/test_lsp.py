@@ -2204,6 +2204,37 @@ class LspTests(unittest.TestCase):
         self.assertGreater(stats['probe_rechecks'],before['probe_rechecks'],'D256: chained probes recheck')
         self.assertEqual(client.stop(),0)
 
+    def test_multi_source_from_hover_signature_and_hints(self):
+        # R4-14 s3 (D949): hover + signature help show the whole `from a, b` list (as a single
+        # `from` is shown); an explicit list gets no borrow-source inlay hint (only inferred do).
+        text=('module main;\n\nstruct Item { n: i32; }\n\n'
+              'fn pick(a: &Item, b: &Item, first: bool): &Item from a, b {\n'
+              '    if (first) {\n        return a;\n    }\n    return b;\n}\n\n'
+              'fn main(): i32 {\n    let x = Item { n: 1 };\n    let y = Item { n: 2 };\n'
+              '    let r = pick(&x, &y, true);\n    //BODY\n    return r.n;\n}\n')
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        self.assertEqual(errors(client.diagnostics(path)),[])
+        label='fn pick(a: &main::Item, b: &main::Item, first: bool): &main::Item from a, b'
+        at=text.rindex('pick(')+1
+        hover=client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                                                  'position':position(text,at,False)})['contents']['value']
+        self.assertIn('from a, b',hover)
+        self.assertEqual([h for h in self.hints(client,path,text) if h[0].startswith('from')],[])
+        fragment='let s = pick(&x, |'
+        body=text.replace('//BODY',fragment.replace('|',''))
+        client.version=2
+        client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':client.version},
+                                                'contentChanges':[{'text':body}]})
+        offset=text.index('//BODY')+fragment.index('|')
+        result=client.result('textDocument/signatureHelp',{'textDocument':{'uri':uri(path)},
+                                                          'position':position(body,offset,False)})
+        self.assertEqual(result['signatures'][0]['label'],label)
+        self.assertEqual(self.parameters(result),['a: &main::Item','b: &main::Item','first: bool'])
+        self.assertEqual(result['activeParameter'],1)
+        self.assertEqual(client.stop(),0)
+
     def test_signature_help_ranges_unsafe_and_never_fn(self):
         # The parameter ranges are found from '(' in display_function's label: an `unsafe fn`
         # prefix and a `: never` suffix must not shift them (c-syntax-tools nit).

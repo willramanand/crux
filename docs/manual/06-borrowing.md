@@ -166,8 +166,9 @@ fn main(): i32 {
 
 A result that may come from several inputs lists them all: `from a, b`. The caller keeps every listed
 input borrowed while the result lives, and the body may return from any listed input (an unlisted one,
-a duplicate or a non-borrowed name is `E0204`). Nothing is inferred: two borrowed inputs and no `from`
-stay `E0204`.
+a duplicate or a non-borrowed name is `E0204`, in an interface requirement too). Nothing is inferred:
+two borrowed inputs and no `from` stay `E0204`. A list takes whole inputs: a field path (`from p.f`)
+names one source only, so `from p.f, q` is `E0204`.
 
 ```crux run expect-exit=4
 module borrowing::two_sources;

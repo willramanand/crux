@@ -12489,6 +12489,7 @@ class Phases {
                             requirement_type(*unit, interface, parameter.type, parameter.span);
                         }
                         requirement_type(*unit, interface, r.result, r.span);
+                        requirement_from(*unit, r);
                     }
                 });
             }
@@ -13145,6 +13146,37 @@ class Phases {
     std::map<const Type*, Type> requirement_parts;
     // A requirement's written type: every non-Self part resolves, `Self.Name` names one of the
     // interface's associated types.
+    // R4-14 s3: a requirement's `from` names follow the module-fn rules (each a distinct
+    // borrowed parameter); unchecked, an unknown name silently fell back to the receiver.
+    void requirement_from(Unit& unit, const Function& r) {
+        if (r.borrow_from.empty()) {
+            return;
+        }
+        const auto borrowed = [&](const Type& t) {
+            const auto found = requirement_parts.find(&t);
+            return t.contains_borrow() ||
+                   (found != requirement_parts.end() && found->second.contains_borrow());
+        };
+        std::vector<size_t> seen;
+        auto names = r.borrow_from_more;
+        names.insert(names.begin(), r.borrow_from);
+        for (const auto& name : names) {
+            std::optional<size_t> index;
+            for (size_t i = 0; i < r.parameters.size(); ++i) {
+                if (r.parameters[i].name == name) {
+                    index = i;
+                    break;
+                }
+            }
+            if (!index || !borrowed(r.parameters[*index].type)) {
+                unit.source->fail("E0204", "'from' must name a borrowed input", r.span);
+            }
+            if (std::find(seen.begin(), seen.end(), *index) != seen.end()) {
+                unit.source->fail("E0204", "'from' names an input more than once", r.span);
+            }
+            seen.push_back(*index);
+        }
+    }
     void requirement_type(Unit& unit, const Interface& interface, const Type& t, Span span) {
         if (!mentions_self(interface, t)) {
             requirement_parts.insert_or_assign(&t, resolve_type(program, unit, t, span));

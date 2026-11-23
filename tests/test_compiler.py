@@ -6889,6 +6889,27 @@ fn main():i32{
             with self.subTest(name=name):
                 self.reject(self.MULTI_FROM_REF_HEAD + body + "\n", code)
 
+    def test_requirement_from_names_are_validated(self):
+        # R4-14 s3: an interface requirement's `from` names follow the module-fn rules. Old code:
+        # all accepted (an unknown name fell back to the receiver at the call site).
+        head = "module main;\nstruct Item { n: i32; }\n"
+        cases = {
+            "unknown": ("interface P { fn g(self: &Self, a: &Item): &Item from z; }", "must name a borrowed input"),
+            "unknown in list": ("interface P { fn g(self: &Self, a: &Item): &Item from a, z; }",
+                                "must name a borrowed input"),
+            "not borrowed": ("interface P { fn g(self: &Self, k: i32): &Item from self, k; }",
+                             "must name a borrowed input"),
+            "duplicate": ("interface P { fn g(self: &Self, a: &Item): &Item from a, a; }", "more than once"),
+        }
+        for name, (body, message) in cases.items():
+            with self.subTest(name=name):
+                data = self.reject(head + body + "\nfn main() {}\n", "E0204")
+                self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
+        self.accept(head + "interface P { fn g(self: &Self, a: &Item, b: &Item): &Item from self, b; }\n"
+                   "fn main() {}\n")
+        caps = json.loads(self.invoke("capabilities", "--format", "json").stdout)
+        self.assertIn("returned_borrow_from_list", caps["features"])
+
     def test_requirement_without_borrowed_input_has_no_source(self):
         # R4-14 s1 review nit: a static requirement with a borrowed result and no borrowed input
         # had its source set to parameter 0 (none exists), so the call carried no loans and was

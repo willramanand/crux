@@ -131,7 +131,7 @@ void capabilities(const TargetDescription& selected) {
            "\"nested_results\",\"optional_results\",\"result_aggregate_fields\","
            "\"explicit_source_plans\",\"configurable_compiler_cache\",\"pub_visibility\","
            "\"module_qualification\",\"returned_borrows\",\"returned_borrow_from\","
-           "\"optional_returned_borrows\",\"borrowed_enum_matching\","
+           "\"returned_borrow_from_list\",\"optional_returned_borrows\",\"borrowed_enum_matching\","
            "\"borrowed_enum_payload_references\",\"borrowed_result_payloads\","
            "\"borrowed_result_parameters\",\"borrowed_error_propagation\",\"symbol_imports\","
            "\"symbol_import_aliases\",\"target_conditions\",\"conditional_imports\",\"cross_target_"
