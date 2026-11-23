@@ -983,12 +983,12 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [x] R5.7 R5a phase end: security review (r5-alloc-collections.md `### R5.7` table, 3 new guard tests),
       capabilities `allocators` / `collections` / `owned_text`, 0.3.24, phase gates, phase_bench record
       (branch r5-7-phase-end)
-- [ ] D840 (R5.7 finding, user review) `unsafe interface Allocator` + `unsafe impl`: a safe allocator that
+- [x] D840 (R5.7 finding, user review) `unsafe interface Allocator` + `impl unsafe` (R5.7b, E0422): a safe allocator that
       returns a short block lets ArrayList / Arena write past it (safe repro segfaults). Early R5b, before
-      more containers trust `Allocator` (r5-alloc-collections.md Calls D840)
+      more containers trust `Allocator` (r5-alloc-collections.md Calls D840, `### R5.7b`; branch r5-7b-unsafe-iface)
 - [x] Allocator interface, `ArrayList<T>` growable (name: user 2026-11-20; contiguous + grows; never `Vec`:
   `Vec2` / `Vec3` / `Vec4` stay free for math), owned `String` (`String.from`), checked `from_utf8`
-      (soundness: safe `Allocator` impl hole D840 still open, row above)
+      (soundness: safe `Allocator` impl hole D840 closed in R5.7b, row above)
 - [ ] Map/Set, formatting into writers, binary primitives
 - [ ] Shared ownership (spec §6 / §375, user 2026-11-21 "do what's best"): `Shared<T>` single-thread refcount
       (non-atomic, never `Share` / `Transfer`), explicit `.clone()`, no hidden count ops (rule 7), `ref struct` /
@@ -1005,7 +1005,7 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       verification (0 / 1 / N, `own T` order, no allocator calls in IR); C variadic calls = V1 with C interop M3
 - [ ] `Store<T>` / `Handle<T>` (spec §6 Handles; Rhift R5-2): checked handle store, generation-exhaustion tests (rhift-design.md §7)
 - [x] Rhift G1 gate needs: R5-1, R5-3, R5-4 (rhift-design.md §7) met at R5.7 (Allocator / AllocRef / Arena,
-      ArrayList, String; D840 soundness fix still open)
+      ArrayList, String; D840 soundness fix R5.7b)
 
 ## R6 OS layer (C interop M3a-c first) — split R6a (minimum for fmt + compiler) / R6b (rest), see Order
 

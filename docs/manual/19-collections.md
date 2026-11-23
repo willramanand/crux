@@ -3,7 +3,9 @@
 `std::collection` holds the owned containers. This chapter covers `ArrayList<T>`, the growable contiguous
 list; owned text (`std::string::String`, a list of bytes that stays UTF-8) is in [chapter 3](03-types.md#owned-text-string).
 A list owns its elements and its heap block, keeps the allocator that made the block as an `AllocRef`
-([chapter 14](14-unsafe-raw-memory.md)), and frees both when it goes out of scope.
+([chapter 14](14-unsafe-raw-memory.md)), and frees both when it goes out of scope. A list writes into
+its block without checking what the allocator returned, which is why your own allocator is
+`impl unsafe Allocator` (`Allocator` is an `unsafe interface`, [chapter 14](14-unsafe-raw-memory.md#allocators)).
 
 | Job | `ArrayList<T>` |
 |---|---|

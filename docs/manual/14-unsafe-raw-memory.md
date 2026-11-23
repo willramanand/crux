@@ -32,6 +32,37 @@ fn main(): i32 {
 }
 ```
 
+An `unsafe interface` moves the contract to the other side: its callers trust what every
+implementation returns (an `Allocator` block really is `layout.size()` bytes), so implementing it is
+the unsafe act. Each conformance writes `impl unsafe I` (list or statement form), with a `///` line
+saying why it keeps the contract; a plain `impl I` is `E0422`, and `impl unsafe` on a safe interface
+is `E0102`. Calling the methods, and bounds such as `T: I`, stay safe.
+
+```crux run expect-exit=3
+module raw::unsafe_interface;
+
+/// `width` is at most 4 (callers index a `[u8; 4]` with it unchecked).
+unsafe interface Narrow {
+    fn width(self: &Self): usize;
+}
+
+/// Unsafe impl: always 3.
+struct Three impl unsafe Narrow {}
+
+fn Three.width(self: &Self): usize {
+    return 3;
+}
+
+fn count<T: Narrow>(n: &T): i32 {
+    return n.width() as i32;
+}
+
+fn main(): i32 {
+    let t = Three {};
+    return count(&t);
+}
+```
+
 ## Raw pointers
 
 Making a raw pointer is safe: `&raw place` gives a `const T*`, `&raw mut place` a `T*` (the place
@@ -310,11 +341,13 @@ the raw trio. `std::memory` defines the pieces:
   of two and a size that, rounded up to `align`, passes `isize::MAX`. A bad request fails
   here (`AllocError.invalid_layout`), never as a wrapped size or a panic.
 - `AllocError` = `out_of_memory` | `invalid_layout`.
-- `interface Allocator` = `alloc(self: &Self, layout): u8* fails AllocError`, `unsafe
+- `unsafe interface Allocator` = `alloc(self: &Self, layout): u8* fails AllocError`, `unsafe
   free(self: &Self, block, layout)`, `unsafe realloc(self: &Self, block, old,
   new_size): u8* fails AllocError` (same alignment; on failure `block` stays live). Receivers
   are `&Self`: an allocator with state keeps it in `Cell`. All three are required until
-  interface default bodies land (L7).
+  interface default bodies land (L7). Containers write `layout.size()` bytes into each block
+  unchecked, so a conformance is `struct Mine impl unsafe Allocator` (plain `impl` = `E0422`,
+  D840): it promises live, unshared blocks of at least the requested size and alignment.
 - `Heap` = the system heap (zero-sized; the raw trio above).
 
 `std::memory::testing` has two wrappers for tests. `Failing.new(inner, k)` fails request `k`

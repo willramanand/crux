@@ -16,7 +16,8 @@ import std::memory::core::AllocError;
 import std::memory::core::Allocator;
 
 /// Fails the `k`-th request (0-based) and forwards the rest to `inner`.
-pub struct Failing<A: Allocator> impl Allocator {
+/// Unsafe impl: a failure returns `err` (no block); the rest forward unchanged to `A`.
+pub struct Failing<A: Allocator> impl unsafe Allocator {
     wrapped: A;
     fail_at: usize;
     seen: Cell<usize>;
@@ -71,7 +72,8 @@ pub unsafe fn Failing.realloc(self: &Self, block: u8*, old: Layout, new_size: us
 }
 
 /// Forwards to `inner` and counts live blocks, live bytes and peak live bytes.
-pub struct Counting<A: Allocator> impl Allocator {
+/// Unsafe impl: forwards every request unchanged to `A`; the counters never touch blocks.
+pub struct Counting<A: Allocator> impl unsafe Allocator {
     wrapped: A;
     blocks: Cell<usize>;
     bytes: Cell<usize>;

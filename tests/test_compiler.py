@@ -14077,10 +14077,10 @@ fn main():i32{
                 self.native(program, 42, mode=mode)
         # A conformance that misses or mistypes a requirement (E0411 retired by D706: E0412 /
         # E0413 now).
-        rejects = [('struct Bad impl Allocator {} '
+        rejects = [('struct Bad impl unsafe Allocator {} '
                     'fn Bad.alloc(self: &Self, l: Layout): u8* fails AllocError {'
                     ' return err(AllocError.out_of_memory); }', 'E0412'),
-                   ('struct Bad impl Allocator {} '
+                   ('struct Bad impl unsafe Allocator {} '
                     'fn Bad.alloc(self: &Self, l: Layout): u8* { return null; } '
                     'unsafe fn Bad.free(self: &Self, b: u8*, l: Layout) {} '
                     'unsafe fn Bad.realloc(self: &Self, b: u8*, o: Layout, n: usize): u8* fails'
@@ -14089,6 +14089,66 @@ fn main():i32{
             with self.subTest(reject=code):
                 data = self.reject(self.ALLOC_PRELUDE + decl + ' fn main() {}', code)
                 self.assertEqual(data['diagnostics'][0]['code'], code, data)
+
+    def test_unsafe_interface_allocator(self):
+        # R5.7b (D840): `unsafe interface Allocator`. ArrayList / Arena write `layout.size()`
+        # bytes into what alloc returns, so implementing it is the unsafe act. The R5.7 `Liar`
+        # repro (a safe impl handing out 1-byte blocks) compiled and segfaulted under 10^5
+        # pushes before; now its conformance is E0422 and nothing else is reported.
+        prelude = self.ALLOC_PRELUDE.replace(
+            'module main;', 'module main; import std::memory; import std::memory::AllocRef;'
+            ' import std::collection::ArrayList; import std::shared::Shared;'
+            ' import std::cell::Cell;', 1)
+        liar = ('struct Liar impl Allocator {} '
+                'fn Liar.alloc(self: &Self, l: Layout): u8* fails AllocError {'
+                ' if let b = memory::alloc(1, 1) { return ok(b); }'
+                ' return err(AllocError.out_of_memory); } '
+                'unsafe fn Liar.free(self: &Self, b: u8*, l: Layout) {} '
+                'unsafe fn Liar.realloc(self: &Self, b: u8*, o: Layout, n: usize): u8*'
+                ' fails AllocError { return ok(b); } '
+                'fn main(): i32 { var list = ArrayList<u64>.using(AllocRef.shared(Shared.new(Liar {})));'
+                ' var i: u64 = 0; while (i < 100000) { list.push(i); i = i + 1; } return 42; }')
+        data = self.reject(prelude + liar, 'E0422')
+        self.assertEqual([d['code'] for d in data['diagnostics']], ['E0422'], data)
+        self.assertIn('impl unsafe Allocator', data['diagnostics'][0]['message'])
+        # A user `unsafe interface`: the statement form needs `unsafe` too, `unsafe` on a safe
+        # interface is E0102, and a bound on an unsafe interface is used like any other.
+        head = ('module main; unsafe interface Raw { fn get(self: &Self): i32; } '
+                'interface Safe { fn get(self: &Self): i32; } ')
+        rejects = {
+            'list': ('struct A impl Raw {} fn A.get(self: &Self): i32 { return 1; } fn main() {}',
+                     'E0422', 'is an unsafe interface'),
+            'statement': ('fn u32.get(self: &Self): i32 { return 1; } u32 impl Raw; fn main() {}',
+                          'E0422', 'is an unsafe interface'),
+            'safe': ('struct A impl unsafe Safe {} fn A.get(self: &Self): i32 { return 1; }'
+                     ' fn main() {}', 'E0102', 'Safe is safe'),
+        }
+        for name, (body, code, text) in rejects.items():
+            with self.subTest(reject=name):
+                data = self.reject(head + body, code)
+                self.assertEqual([d['code'] for d in data['diagnostics']], [code], data)
+                self.assertIn(text, data['diagnostics'][0]['message'])
+        self.native(head + 'struct A impl unsafe Raw {} fn A.get(self: &Self): i32 { return 40; } '
+                    'fn u8.get(self: &Self): i32 { return 2; } u8 impl unsafe Raw; '
+                    'fn twice<T: Raw>(x: &T): i32 { return x.get(); } '
+                    'fn main(): i32 { let a = A {}; let b: u8 = 0; return twice(&a) + twice(&b); }', 42)
+        # A correct user allocator: `impl unsafe Allocator` over the heap, behind ArrayList.
+        program = prelude + (
+            '/// Unsafe impl: forwards every request unchanged to Heap.\n'
+            'struct Tally impl unsafe Allocator { calls: Cell<i32>; } '
+            'fn Tally.alloc(self: &Self, l: Layout): u8* fails AllocError {'
+            ' self.calls.set(self.calls.get() + 1); return Heap {}.alloc(l); } '
+            'unsafe fn Tally.free(self: &Self, b: u8*, l: Layout) { unsafe { Heap {}.free(b, l); } } '
+            'unsafe fn Tally.realloc(self: &Self, b: u8*, o: Layout, n: usize): u8* fails AllocError {'
+            ' self.calls.set(self.calls.get() + 1); unsafe { return Heap {}.realloc(b, o, n); } } '
+            'fn main(): i32 { let t = Shared.new(Tally { calls: Cell.new(0) });'
+            ' { var list = ArrayList<u64>.using(AllocRef.shared(t.clone()));'
+            '  var i: u64 = 0; while (i < 1000) { list.push(i); i = i + 1; }'
+            '  if (list[999] != 999) { return 1; } }'
+            ' if (t.get().calls.get() < 2) { return 2; } return 42; }')
+        for mode in ('debug', 'release'):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
 
     def test_std_heap_realloc_rejects_invalid_size(self):
         # R5.7 security review: Heap.realloc checks new_size as a Layout before the runtime call:

@@ -297,14 +297,17 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   `reset` keeps the first bump chunk and restarts doubling at 2048. D959 check = E0102 at the call (no new
   code) on a T that needs cleanup, or a non-Copy type parameter (it may have a destructor); linear T is
   E0102 too. Alt: keep the largest chunk on reset (fewer reallocs per round), new E-code for D959.
-- D840 (R5.7 security review) [L] OPEN SOUNDNESS HOLE: `interface Allocator` is a safe interface, and
-  `memory::alloc` is safe, so safe code can write an allocator that hands back a block smaller than the
-  `Layout` (or the old block from `realloc` without growing it); ArrayList / Arena / AllocRef trust the
-  contract and write past it (repro: safe `Liar` + `ArrayList.push` loop = segfault). Not fixable in std
-  alone. Default: `unsafe interface Allocator` + `unsafe impl` at the conformance (Rust `unsafe trait
-  GlobalAlloc` shape; Heap / Counting / Failing / ByShared get `unsafe impl` with the invariant comment),
-  as an early R5b step before more std containers trust it. Alt: make `Allocator` sealed to std (no user
-  allocators), or keep safe and document (rejected: breaks "safe code cannot corrupt memory").
+- D840 (R5.7 security review) [L] DECIDED (default, R5.7b; user review): `interface Allocator` was a
+  safe interface and `memory::alloc` is safe, so safe code could write an allocator that hands back a block
+  smaller than the `Layout` (or the old block from `realloc` without growing it); ArrayList / Arena /
+  AllocRef trust the contract and wrote past it (repro: safe `Liar` + `ArrayList.push` loop = segfault).
+  Now: `unsafe interface I` (language) + `impl unsafe I` at each conformance (the existing per-item list /
+  statement marker, not a Rust `unsafe impl I for T` block: E0701 form stays gone). Missing `unsafe` =
+  new E0422; `unsafe` on a safe interface = E0102 (kept, message names the interface); Share / Transfer
+  stay E0901. Both report and continue (conformance registers, no E0414 cascade). Calls, bounds, `&I`
+  stay safe. std: `pub unsafe interface Allocator`; Heap / ByShared / AllocRef / Failing / Counting
+  `impl unsafe Allocator` + one-line invariant `///`. Alt: seal `Allocator` to std (no user allocators),
+  or keep safe and document (rejected: breaks "safe code cannot corrupt memory").
 
 Estimate: 13 steps / 30 slices
 
@@ -588,3 +591,21 @@ stale Linux perf-gate expected, fmt-cx mirror git; debt row `R5.7 phase end G4`)
 `phase_bench.py` record `benchmarks/performance/2026-11-23b/` vs `2026-11-23` (host contended, 43% CPU,
 3 lanes): no 2x flag; 100k cold x1.96 / link-only x1.72, rest x1.02-1.43 (noise suspected, measure only).
 `phase_bench.py` fix: a second record on the same day goes to `<date>b` instead of overwriting.
+
+### R5.7b
+D840 soundness fix (branch r5-7b-unsafe-iface). `unsafe interface I { .. }`: parser flag
+`Interface::unsafe_interface` (`[pub] unsafe interface`), `StatementRecord::unsafe_marker` carries a
+statement's `impl unsafe`; `check_conformance_safety` (checker, after `resolve_interface`, list +
+statement paths) reports E0422 / E0102 and continues. Public-interface fingerprint spells `unsafe
+interface` (dependents re-check when it flips). fmt: C++ formatter passes the token through; fmt-cx
+`layout.cx` eats `unsafe` before `interface`; tree-sitter `interface_declaration` gets an optional
+`unsafe` field (corpus case; Zed pin: lead re-pins). LSP: interface hover reads `unsafe interface X`.
+
+RED (FAST MODE bug-fix rule): the R5.7 `Liar` repro (safe `impl Allocator`, 1-byte blocks, 10^5
+`ArrayList.push`) built and segfaulted (exit 139) with the old std; now E0422 only
+(`test_unsafe_interface_allocator`, which also covers: user `unsafe interface` list / statement
+missing `unsafe` = E0422, `impl unsafe` on a safe interface = E0102, bounds on an unsafe interface
+run, a correct user `impl unsafe Allocator` behind ArrayList O0 + O2). Spec section 11 "Unsafe
+interfaces" + table row E0422, section 15 note; manual ch14 (unsafe chapter + Allocators), ch4,
+ch13 (E0422 + index), ch19.
+

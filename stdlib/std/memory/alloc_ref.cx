@@ -20,7 +20,8 @@ import std::shared::Shared;
 
 /// Forwards every request to the shared allocator. One pointer wide (the `Shared` block), so its
 /// bits fit `AllocRef.word` and `&AllocRef.word` is a valid `&ByShared<A>` (see `AllocRef`).
-struct ByShared<A: Allocator> impl Allocator {
+/// Unsafe impl: forwards each request unchanged to `A`, which keeps the contract itself.
+struct ByShared<A: Allocator> impl unsafe Allocator {
     inner: Shared<A>;
 }
 
@@ -67,7 +68,8 @@ const ALIGN_SLOT: usize = 5;
 /// `ByShared<A>` (its `Shared` block pointer, provenance exposed), which this `AllocRef` owns.
 /// `ByShared<A>` is one pointer (vtable size 8, align 8: checked in `shared`), so the address of
 /// `word` is a valid `&ByShared<A>` for the vtable's methods and its drop glue.
-pub struct AllocRef impl Allocator {
+/// Unsafe impl: forwards to `Heap` or to `ByShared<A>`, both of which keep the contract.
+pub struct AllocRef impl unsafe Allocator {
     word: usize;
     table: usize;
 }

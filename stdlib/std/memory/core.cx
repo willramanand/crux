@@ -161,7 +161,12 @@ pub fn Layout.align(self: &Self): usize {
 /// A source of memory blocks (R5.2a, spec section 6). Receivers are `&Self` (D951): an
 /// allocator with state keeps it in `std::cell::Cell`. A block from `alloc` is freed or
 /// resized only through the same allocator, with the layout it was last given.
-pub interface Allocator {
+///
+/// An `unsafe interface` (D840): containers write `layout.size()` bytes into what `alloc` /
+/// `realloc` return without checking, so every conformance is `impl unsafe Allocator` and
+/// promises the contract above (a live block of at least the requested size and alignment,
+/// not handed out twice). Calling the methods stays safe.
+pub unsafe interface Allocator {
     /// A new block of `layout.size()` bytes aligned to `layout.align()`; its contents are
     /// uninitialized. Size 0 still gives a unique block that must be freed.
     fn alloc(self: &Self, layout: Layout): u8* fails AllocError;
@@ -177,7 +182,8 @@ pub interface Allocator {
 }
 
 /// The global system heap (the runtime `crux_rt_*` trio; zero-sized, D952 default).
-pub struct Heap impl Allocator {}
+/// Unsafe impl: the C heap trio returns live blocks of the requested size and alignment.
+pub struct Heap impl unsafe Allocator {}
 
 /// `memory::alloc` on the system heap; null -> `AllocError.out_of_memory`.
 pub fn Heap.alloc(self: &Self, layout: Layout): u8* fails AllocError {

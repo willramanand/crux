@@ -62,7 +62,7 @@ static const DiagnosticChapter diagnostic_chapters[] = {
     {"04-structs-methods.md", "Structs and methods", "Generics", "generics"},
     {"16-operators.md", "Operators on your own types", "Generic code", "generic-code"},
     {"04-structs-methods.md", "Structs and methods", "Interfaces", "interfaces"},
-    {"14-unsafe-raw-memory.md", "Unsafe and raw memory", "", ""},
+    {"14-unsafe-raw-memory.md", "Unsafe and raw memory", "`unsafe` blocks and functions", "unsafe-blocks-and-functions"},
     {"03-types.md", "Types and numeric checks", "Scalar types", "scalar-types"},
     {"11-arrays-views.md", "Arrays and views", "Bounds checks", "bounds-checks"},
     {"17-c-interop.md", "C interop", "C globals: `extern C let` and `extern C var`", "c-globals-extern-c-let-and-extern-c-var"},
