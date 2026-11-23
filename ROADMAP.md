@@ -31,6 +31,11 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
   generics / closures / owned text. Off lane A's path, run in parallel (lane B after its list, lane C for docs):
   S1 `crux fmt`, H4 atomics, H7 SIMD (+ math lib), H5 / H6 / H8, H9.4-H9.5 (macOS). Hard rule: H4 + H7 land before
   G2 (threading / math first appear there); Rhift friction from G1 feeds H4 / H7 design docs before they build.
+- **Threads before Rhift (user 2026-11-23, "do all 3"):** (1) before G1: H4.0 memory-model doc + R8.0
+  concurrency design doc + H4.1 `Share` / `Transfer` marker checks, so G1 types declare thread-safety from day
+  one. (2) Lanes B / C now (before Thu 2026-11-26 one-lane drop): H4.1 -> H4.2 `Atomic<T>` -> H4.3 statics (no G1
+  dependency). (3) After G1, before G2: rest of R8 (OS threads, scoped jobs, mutex, channels, thread-safe
+  stdout), H4.4-H4.6, H5, H7.
 - R4a+ sparse borrow engine (lead D142, right after R4a): sparse def-use propagation + loan interning per place +
   loop-forest liveness; goal: all D106 shapes linear (nloops2 / nloops3 / chain / depth; data `r4-foundations.md`
   Notes `### a4`). Design + steps sp1-sp8: `docs/architecture/borrow-sparse.md` (D171-D180).
@@ -843,7 +848,7 @@ Lane C (tooling):
 - [ ] Rhift need H3-2: GPU layout of `Simd` / `f16` / `bf16` fields (`@layout::gpu` rejects CPU / GPU layout mismatch) (rhift-design.md §7) **G1 gate** — answered D-C60 / D-C62: rows in H3.4b, tests when H7 lands `Simd` / `f16`
 - Rhift G1 gate needs (P, already planned): H3-1, H3-4 (rhift-design.md §7)
 
-## H4 Atomics + memory model + statics (after H3; before P2, R8, G; R5 needs only H4.1 `InteriorMut<T>` for `Shared<T>` mutation, rest parallel to R5, user 2026-11-22) — design: `docs/architecture/memory-model.md` (spec §12 gate), spec: amendment §7
+## H4 Atomics + memory model + statics (user 2026-11-23: H4.0 + H4.1 before G1, H4.2-H4.3 lanes B / C now; after H3; before P2, R8, G; R5 needs only H4.1 `InteriorMut<T>` for `Shared<T>` mutation, rest parallel to R5, user 2026-11-22) — design: `docs/architecture/memory-model.md` (spec §12 gate), spec: amendment §7
 
 - [ ] H4.0 [O] Memory-model gate doc (spec §12 Memory model gate): C11 / C++20 model via LLVM, orderings, mixed-size,
       C `_Atomic` interop, ISR / signal use, lock-free table per profile, litmus plan
@@ -1465,6 +1470,9 @@ budget = merge gate (user 2026-11-22, doc §4.2).
 
 ## R8 Concurrency I: threads + jobs (spec §12 staging, user 2026-11-18)
 
+- [ ] R8.0 [O] Concurrency design doc (docs/architecture/concurrency.md, planner; before G1, user 2026-11-23):
+      thread spawn / join API, scoped jobs + borrow rules, Mutex / Condvar / channels, thread-local, stdout lock,
+      TSan plan, Win + Linux OS layer, step list for the rest of R8 (after G1, before G2)
 - [ ] Threads build on H4 (memory model, `Atomic<T>`, `static`, `Share` / `Transfer`): thread join / exit
       happens-before edges, litmus suite on Crux threads, TSan (`--sanitize=thread`, H1 plumbing)
 - [ ] OS threads, scoped worker jobs (structured join, borrows into scoped jobs), mutex, channels, transfer/share
