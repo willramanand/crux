@@ -114,7 +114,7 @@ std::string display_type(const Type& type) {
     case Type::Result:
         return "Result<" + display_type(*type.element) + ", " + display_type(*type.error) + '>';
     case Type::FnPointer: {
-        std::string text = "fn(";
+        std::string text = type.c_fn_pointer() ? "extern C fn(" : "fn(";
         for (size_t i = 0; i < type.params->size(); ++i) {
             text += (i ? ", " : "") + display_type((*type.params)[i]);
         }

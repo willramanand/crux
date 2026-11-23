@@ -675,6 +675,12 @@ if(BUILD_TESTING)
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-c-struct-twins" "$<TARGET_FILE:crux-c-abi-probe>")
   set_tests_properties(c-struct-twins PROPERTIES LABELS "fast;interop" TIMEOUT 600
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
+  # R6a.7: `extern C fn(T): R` pointers both ways vs clang C (C calls Crux exports with a void*
+  # context, Crux calls C through returned pointers; records by value), O0 + O2.
+  add_test(NAME c-callback-twins COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/interop_twins/test_c_callbacks.py"
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-c-callback-twins")
+  set_tests_properties(c-callback-twins PROPERTIES LABELS "fast;interop" TIMEOUT 300
+    ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   # R6a.1 fix: the C ABI extension attributes of all six targets vs clang's IR (no linking, so
   # the targets this host cannot build are covered too).
   add_executable(crux-c-abi-probe tests/c_abi_probe.cpp)

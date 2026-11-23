@@ -417,6 +417,10 @@ bool c_compatible(const Program& program, const Type& t, std::set<std::string>& 
     case Type::Pointer:
     case Type::ConstPointer:
         return true;
+    case Type::FnPointer:
+        // R6a.7: `extern C fn(..)` is a code pointer with the C convention (WNDCLASS-style
+        // callback fields); a native `fn(..)` has the Crux convention.
+        return t.c_fn_pointer();
     case Type::Array:
         return t.length != Type::unsized && c_compatible(program, *t.element, open_distinct);
     case Type::Named: {
@@ -2051,7 +2055,33 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
             params.push_back(std::move(resolved));
         }
         auto result = resolve_type(program, unit, *type.element, span, locals);
-        auto made = Type::function_pointer(std::move(params), std::move(result));
+        if (type.c_fn_pointer()) {
+            // R6a.7: the parts of a C pointer cross the C boundary (R6a.1 / R6a.6 rule).
+            // `spelled` is the written part: native `bool` is refused, `c_bool` (which resolves
+            // to bool) is the C one, as in an `export C fn` signature.
+            const auto c_part = [&](const Type& t, const Type& spelled, bool is_result) {
+                const bool native_bool =
+                    spelled.form == Type::Named && !spelled.args && spelled.name == "bool";
+                const bool scalar = t.form == Type::Named && !t.character() && t.bits() != 0 &&
+                                    t.bits() <= 64 && !native_bool;
+                if (scalar || t.pointer() || t.c_fn_pointer() || c_record(program, t) ||
+                    (t.form == Type::Named && t.integer() && t.bits() == 128) ||
+                    (is_result && t.form == Type::Named && t.name == "void")) {
+                    return;
+                }
+                unit.source->fail("E0609",
+                                  "native type '" + display_name(t.name.str()) +
+                                      "' cannot be exposed in a C function pointer type; use "
+                                      "C scalars, raw pointers or c struct",
+                                  span);
+            };
+            for (size_t i = 0; i < params.size(); ++i) {
+                c_part(params[i], (*type.params)[i], false);
+            }
+            c_part(result, *type.element, true);
+        }
+        auto made =
+            Type::function_pointer(std::move(params), std::move(result), type.c_fn_pointer());
         const auto mentions = [](const auto& self, const Type& t) -> bool {
             if (t.form == Type::Parameter || (t.traits && t.traits->parametric)) {
                 return true;
@@ -5401,18 +5431,11 @@ class Checker {
                    "in a non-generic fn",
                    span);
         }
-        if (f.unsafe_function || f.dyn_interface || f.bound_interface ||
-            !f.destructor_target.empty() || f.test) {
+        // R6a.7: an `extern C fn` is unsafe to call, but its address is a plain value (calls
+        // through any `extern C fn(..)` pointer need `unsafe`, D-C239).
+        if ((f.unsafe_function && f.c_abi != Function::CAbi::Extern) || f.dyn_interface ||
+            f.bound_interface || !f.destructor_target.empty() || f.test) {
             s.fail("E0901", "function '" + f.name + "' cannot become a function pointer", span);
-        }
-        if (f.c_abi != Function::CAbi::None) {
-            // A `fn(A): R` call uses the native Crux ABI; a C-convention fn behind it would be
-            // called with the wrong signature lowering (sret / aggregates differ).
-            s.fail("E0901",
-                   "C function '" + f.name +
-                       "' cannot become a native fn(..) pointer: the call ABI differs; C "
-                       "function pointers are 'extern C fn(T): R' (R6a.7)",
-                   span);
         }
         if (std::ranges::find(f.replaces_parameters, true) != f.replaces_parameters.end()) {
             s.fail("E0901",
@@ -5429,7 +5452,9 @@ class Checker {
         for (const auto& p : f.parameters) {
             params.push_back(p.type);
         }
-        return Type::function_pointer(std::move(params), f.result);
+        // R6a.7: a C-convention fn is an `extern C fn(A): R` (a native `fn(A): R` call would
+        // use the Crux signature lowering: sret / aggregates differ).
+        return Type::function_pointer(std::move(params), f.result, f.c_abi != Function::CAbi::None);
     }
     // R4d d2: `f(x)` through a local fn pointer, `(e)(x)` / `a[i](x)` (parser: text "", args[0]
     // = the callee). False for every other call.
@@ -5460,6 +5485,12 @@ class Checker {
         }
         if (e->type_args) {
             s.fail("E0102", "a call through a function pointer takes no type arguments", e->span);
+        }
+        if (pointer.c_fn_pointer() && unsafe_depth == 0) {
+            s.fail("E0830",
+                   "a call through C function pointer " + display(pointer) +
+                       " requires an `unsafe { }` block (the caller upholds its contract)",
+                   e->span);
         }
         const auto& params = *pointer.params;
         if (e->args.size() - 1 != params.size()) {
@@ -9822,7 +9853,7 @@ class Phases {
                 spelled.form == Type::Named && !spelled.args && spelled.name == "bool";
             const bool scalar = resolved.form == Type::Named && !resolved.character() &&
                                 resolved.bits() != 0 && resolved.bits() <= 64;
-            if ((scalar && !native_bool) || resolved.pointer() ||
+            if ((scalar && !native_bool) || resolved.pointer() || resolved.c_fn_pointer() ||
                 (result && resolved.form == Type::Named && resolved.name == "void")) {
                 return;
             }

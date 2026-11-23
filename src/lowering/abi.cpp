@@ -336,6 +336,13 @@ Value Backend::dynamic_call(const Expr& call, const std::vector<Arg>& operands, 
 // comes from the call's own argument and result types, which equal the pointer type's
 // (coerced by the checker), so it is the ABI of the named function it points at.
 Value Backend::pointer_call(const Expr& call, const std::vector<Arg>& operands, const Addr& dest) {
+    if (const auto* c = c_callee(call)) {
+        // R6a.7: `extern C fn(..)`: the C convention of the pointer's type (operands were
+        // built by the C rows of c_callee, args[0] included).
+        const std::vector<Arg> arguments(operands.begin() + 1, operands.end());
+        auto result = fn.call_indirect(*c, operands[0].value, arguments, c->sret ? &dest : nullptr);
+        return result ? *result : Value{};
+    }
     Function shape;
     shape.result = call.type;
     for (size_t i = 1; i < call.args.size(); ++i) {

@@ -109,7 +109,7 @@ CPass Backend::sysv_pass(const Type& type, bool result, CRegisters* registers) {
             }
             return;
         }
-        if (t.pointer()) {
+        if (t.pointer() || t.fn_pointer()) {
             leaves.push_back({at * 8, 64, types.ptr(), false, view});
             return;
         }
@@ -375,6 +375,28 @@ Callee Backend::c_signature(const Function& f) {
     return callee;
 }
 const Callee* Backend::c_callee(const Expr& call) {
+    if (call.kind == Expr::Call && call.dyn_slot == Expr::fn_pointer_slot && !call.args.empty() &&
+        call.args[0]->type.c_fn_pointer()) {
+        // R6a.7: a call through an `extern C fn(..)` pointer: the C signature of its type, with
+        // a leading Scalar row for args[0] (the pointer operand) so c_params index call.args.
+        auto found = c_pointer_callees.find(&call);
+        if (found == c_pointer_callees.end()) {
+            const auto& pointer = call.args[0]->type;
+            Function shape;
+            shape.c_abi = Function::CAbi::Export;
+            shape.link_name = "cfnptr";
+            shape.result = *pointer.element;
+            for (const auto& type : *pointer.params) {
+                crux::Parameter p{};
+                p.type = type;
+                shape.parameters.push_back(std::move(p));
+            }
+            auto signature = c_signature(shape);
+            signature.c_params.insert(signature.c_params.begin(), CPass{});
+            found = c_pointer_callees.emplace(&call, std::move(signature)).first;
+        }
+        return &found->second;
+    }
     if (call.dyn_slot >= 0 || call.link_name.empty()) {
         return nullptr;
     }

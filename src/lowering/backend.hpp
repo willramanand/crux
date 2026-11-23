@@ -263,6 +263,8 @@ class Backend {
     CPass sysv_pass(const Type& type, bool result, CRegisters* registers);
     // The callee of a direct call to an `extern C` / `export C` fn, else null.
     const Callee* c_callee(const Expr& call);
+    // R6a.7: the C signature of each call through an `extern C fn(..)` pointer.
+    std::unordered_map<const Expr*, Callee> c_pointer_callees;
     Value c_high_half(const Value& base);
     void c_arguments(const CPass& how, const Addr& copy, std::vector<Arg>& out);
     void c_store_parts(const CPass& how, const Value& lo, const Value* hi, const Addr& dest);

@@ -562,9 +562,14 @@ struct Type {
         return *this;
     }
     // R4d d2: `fn(params): result` (not interned: equality is by the spelled name).
-    static Type function_pointer(std::vector<Type> params, Type result);
+    // R6a.7: `c_abi` = `extern C fn(params): result`, called with the C convention (the name
+    // starts with "extern C ", so a C and a native pointer of one signature differ).
+    static Type function_pointer(std::vector<Type> params, Type result, bool c_abi = false);
     bool fn_pointer() const {
         return form == FnPointer;
+    }
+    bool c_fn_pointer() const {
+        return form == FnPointer && name.str().starts_with("extern C ");
     }
     // Composite builders. Without an unresolved length spelling they are interned per thread by
     // the identity of the parts' names (see interned_type_name_bytes): the same parts return the

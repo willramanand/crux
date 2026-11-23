@@ -1370,8 +1370,22 @@ class Parser {
             need(")");
             return result;
         }
+        bool c_abi = false;
         if (at("extern")) {
-            s.fail("E0901", "C function pointer types are not implemented", peek().span);
+            // R6a.7: `extern C fn(A): R`, a C-convention code pointer.
+            take();
+            const auto& abi = peek();
+            if (abi.kind != Token::Word || abi.text != "C") {
+                s.fail("E0608",
+                       "unsupported calling convention '" + abi.text +
+                           "'; only `extern C fn(..)` pointer types are implemented",
+                       abi.span);
+            }
+            take();
+            if (!at("fn")) {
+                s.fail("E0003", "expected 'fn' after 'extern C' in a type", peek().span);
+            }
+            c_abi = true;
         }
         if (at("fn")) {
             // R4d d2 (spec 11 Function pointers): `fn(A, B): R`; the result binds the rest of
@@ -1396,7 +1410,7 @@ class Parser {
                        "'(fn(..))[N]'",
                        peek().span);
             }
-            return Type::function_pointer(std::move(params), std::move(result));
+            return Type::function_pointer(std::move(params), std::move(result), c_abi);
         }
         const auto path_start = peek().span.start;
         auto name = path();

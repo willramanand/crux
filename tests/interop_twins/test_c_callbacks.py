@@ -1,0 +1,254 @@
+"""ctest c-callback-twins (R6a.7 slice 1, r6a-os-interop.md Steps 7a, spec 14): `extern C fn(T): R`
+pointers both ways against clang-compiled C, at O0 and O2 (--release).
+
+Usage: python -I tests/interop_twins/test_c_callbacks.py <cruxc> <work_dir>
+
+C calls back into Crux through `export C fn` values (a qsort-style comparator, a messenger-shaped
+register-then-dispatch with a `void*` context the callback writes through, a `WndProc`-shaped
+handler, `c struct` records by value: Win64 / SysV coercion and indirect copies from R6a.6), and
+Crux calls C code through pointers C hands back (scalars, records, sret). The C object reaches
+the link line through the test-only vendor fixture (CRUX_INTERNAL_VENDOR_LINKS / _ROOT) until
+`crux.toml` libraries land (R6a.8). A wrong convention shows as a wrong value: the program exits
+with the index of the first failing check.
+"""
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+sys.path.insert(0, str(REPO / "scripts"))
+import vendor_c  # noqa: E402
+
+EXE = ".exe" if os.name == "nt" else ""
+
+C_SOURCE = r"""
+#include <stdint.h>
+#include <stddef.h>
+
+typedef struct { int32_t a; int32_t b; } Pair;            /* 8 bytes: Win64 i64, SysV one INTEGER */
+typedef struct { double x; double y; } Vec2;              /* SysV two SSE, Win64 indirect */
+typedef struct { int64_t a; int64_t b; int64_t c; } Big;  /* Win64 indirect, SysV MEMORY */
+
+/* qsort-style: insertion sort over `count` elements of `size` bytes. */
+void c_sort(void *base, size_t count, size_t size, int (*cmp)(const void *, const void *)) {
+    unsigned char *bytes = (unsigned char *)base;
+    unsigned char tmp[64];
+    for (size_t i = 1; i < count; ++i) {
+        for (size_t j = i; j > 0 && cmp(bytes + (j - 1) * size, bytes + j * size) > 0; --j) {
+            for (size_t k = 0; k < size; ++k) tmp[k] = bytes[(j - 1) * size + k];
+            for (size_t k = 0; k < size; ++k) bytes[(j - 1) * size + k] = bytes[j * size + k];
+            for (size_t k = 0; k < size; ++k) bytes[j * size + k] = tmp[k];
+        }
+    }
+}
+
+/* messenger-shaped: register a handler + context, dispatch later. */
+static int (*g_handler)(void *, int32_t);
+static void *g_context;
+void c_register(int (*handler)(void *, int32_t), void *context) {
+    g_handler = handler;
+    g_context = context;
+}
+int c_dispatch(int32_t message) { return g_handler ? g_handler(g_context, message) : -1; }
+
+/* WndProc-shaped: (hwnd, msg, wparam, lparam) -> LRESULT. */
+int64_t c_send(int64_t (*proc)(void *, uint32_t, uint64_t, int64_t), void *hwnd, uint32_t msg,
+               uint64_t wparam, int64_t lparam) {
+    return proc(hwnd, msg, wparam, lparam);
+}
+
+/* Records by value through a callback, both directions. */
+int64_t c_fold_pair(int64_t (*f)(Pair), int32_t a, int32_t b) {
+    Pair p = {a, b};
+    return f(p);
+}
+double c_fold_vec(double (*f)(Vec2, double), double x, double y) {
+    Vec2 v = {x, y};
+    return f(v, 0.5);
+}
+int64_t c_fold_big(Big (*f)(int64_t), int64_t n) {
+    Big b = f(n);
+    return b.a + b.b + b.c;
+}
+
+/* C hands Crux pointers to C code. */
+static int32_t c_mul(int32_t a, int32_t b) { return a * b; }
+static Pair c_swap(Pair p) { Pair q = {p.b, p.a}; return q; }
+static Big c_big(int64_t n, Vec2 v) { Big b = {n, (int64_t)v.x, (int64_t)v.y}; return b; }
+static int8_t c_neg8(int8_t v) { return (int8_t)-v; }
+int32_t (*c_get_mul(void))(int32_t, int32_t) { return c_mul; }
+Pair (*c_get_swap(void))(Pair) { return c_swap; }
+Big (*c_get_big(void))(int64_t, Vec2) { return c_big; }
+int8_t (*c_get_neg8(void))(int8_t) { return c_neg8; }
+
+/* A callback field in a C struct (WNDCLASS.lpfnWndProc, ops tables): by pointer and by value. */
+typedef struct { int32_t (*f)(int32_t, int32_t); int32_t n; } Ops;
+int32_t c_run_ops(const Ops *o, int32_t x) { return o->f(x, o->n); }
+Ops c_get_ops(void) { Ops o = {c_mul, 6}; return o; }
+int32_t c_call_ops(Ops o, int32_t x) { return o.f(x, o.n); }
+"""
+
+CRUX_SOURCE = """module app;
+c struct Pair { a: i32; b: i32; }
+c struct Vec2 { x: f64; y: f64; }
+c struct Big { a: i64; b: i64; c: i64; }
+extern C fn c_sort(base: void*, count: c_size, size: c_size,
+                   cmp: extern C fn(const void*, const void*): c_int);
+extern C fn c_register(handler: extern C fn(void*, i32): c_int, context: void*);
+extern C fn c_dispatch(message: i32): c_int;
+extern C fn c_send(handler: extern C fn(void*, u32, u64, i64): i64, hwnd: void*, msg: u32,
+                   wparam: u64, lparam: i64): i64;
+extern C fn c_fold_pair(f: extern C fn(Pair): i64, a: i32, b: i32): i64;
+extern C fn c_fold_vec(f: extern C fn(Vec2, f64): f64, x: f64, y: f64): f64;
+extern C fn c_fold_big(f: extern C fn(i64): Big, n: i64): i64;
+extern C fn c_get_mul(): extern C fn(i32, i32): i32;
+extern C fn c_get_swap(): extern C fn(Pair): Pair;
+extern C fn c_get_big(): extern C fn(i64, Vec2): Big;
+extern C fn c_get_neg8(): extern C fn(i8): i8;
+c struct Ops { f: extern C fn(i32, i32): i32; n: i32; }
+extern C fn c_run_ops(o: const Ops*, x: i32): i32;
+extern C fn c_get_ops(): Ops;
+extern C fn c_call_ops(o: Ops, x: i32): i32;
+export C fn add3(a: i32, b: i32): i32 { return a + b + 3; }
+
+export C fn by_value(a: const void*, b: const void*): c_int {
+    var x: i32 = 0;
+    var y: i32 = 0;
+    unsafe { x = a.cast<i32>().read(); y = b.cast<i32>().read(); }
+    if (x < y) { return -1; }
+    if (x > y) { return 1; }
+    return 0;
+}
+struct Counter { total: i32; calls: i32; }
+export C fn on_message(context: void*, message: i32): c_int {
+    let counter = context.cast<Counter>();
+    unsafe {
+        var c = counter.read();
+        c.total = c.total + message;
+        c.calls = c.calls + 1;
+        counter.write(c);
+        return c.total;
+    }
+}
+export C fn window_proc(hwnd: void*, msg: u32, wparam: u64, lparam: i64): i64 {
+    if (msg == 0x0010) { return -(wparam as i64) + lparam; }
+    return (msg as i64) * 1000 + (wparam as i64) - lparam;
+}
+export C fn fold_pair(p: Pair): i64 { return (p.a as i64) * 100 + (p.b as i64); }
+export C fn fold_vec(v: Vec2, k: f64): f64 { return v.x * k + v.y; }
+export C fn fill_big(n: i64): Big { return Big { a: n, b: n * 2, c: n * 3 }; }
+
+fn main(): i32 {
+    var values: i32[6] = [5, -3, 9, 0, 2, -7];
+    unsafe { c_sort((&raw mut values[0]).cast<void>(), 6, 4, by_value); }
+    if (values[0] != -7 || values[1] != -3 || values[2] != 0 || values[5] != 9) { return 1; }
+
+    var counter = Counter { total: 0, calls: 0 };
+    unsafe { c_register(on_message, (&raw mut counter).cast<void>()); }
+    var last: c_int = 0;
+    unsafe { c_dispatch(40); last = c_dispatch(2); }
+    if (last != 42 || counter.total != 42 || counter.calls != 2) { return 2; }
+
+    var r: i64 = 0;
+    unsafe { r = c_send(window_proc, (&raw mut counter).cast<void>(), 0x0100, 7, 3); }
+    if (r != 256004) { return 3; }
+    unsafe { r = c_send(window_proc, (&raw mut counter).cast<void>(), 0x0010, 5, 11); }
+    if (r != 6) { return 4; }
+
+    unsafe { r = c_fold_pair(fold_pair, 4, -2); }
+    if (r != 398) { return 5; }
+    var d: f64 = 0.0;
+    unsafe { d = c_fold_vec(fold_vec, 3.0, 0.25); }
+    if (d != 1.75) { return 6; }
+    unsafe { r = c_fold_big(fill_big, 5); }
+    if (r != 30) { return 7; }
+
+    var m: i32 = 0;
+    unsafe { let mul = c_get_mul(); m = mul(6, 7); }
+    if (m != 42) { return 8; }
+    var p = Pair { a: 1, b: 2 };
+    unsafe { let swap = c_get_swap(); p = swap(p); }
+    if (p.a != 2 || p.b != 1) { return 9; }
+    var b = Big { a: 0, b: 0, c: 0 };
+    unsafe { let big = c_get_big(); b = big(9, Vec2 { x: 4.0, y: -6.0 }); }
+    if (b.a != 9 || b.b != 4 || b.c != -6) { return 10; }
+    var n: i8 = 0;
+    unsafe { let neg = c_get_neg8(); n = neg(-128 + 1); }
+    if (n != 127) { return 11; }
+
+    // A Crux export called through a pointer from Crux (same C convention).
+    let own_fold: extern C fn(Pair): i64 = fold_pair;
+    unsafe { r = own_fold(Pair { a: 1, b: 1 }); }
+    if (r != 101) { return 12; }
+    let opt: (extern C fn(i64): Big)? = fill_big;
+    if let fill = opt { unsafe { r = fill(1).c; } }
+    if (r != 3) { return 13; }
+
+    // Callback fields: Crux-made struct read by C (pointer and by value), C-made struct called by Crux.
+    let mine = Ops { f: add3, n: 10 };
+    var q: i32 = 0;
+    unsafe { q = c_run_ops(&raw mine, 4); }
+    if (q != 17) { return 14; }
+    unsafe { q = c_call_ops(mine, 5); }
+    if (q != 18) { return 15; }
+    unsafe { let theirs = c_get_ops(); q = (theirs.f)(7, theirs.n); }
+    if (q != 42) { return 16; }
+    return 0;
+}
+"""
+
+failures = []
+
+
+def expect(name, condition, detail=""):
+    if condition:
+        print(f"ok   {name}")
+        return True
+    failures.append(name)
+    print(f"FAIL {name}")
+    if detail:
+        print(detail[-4000:])
+    return False
+
+
+def main():
+    cruxc, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    clang = vendor_c.find_tool(None, ["clang"])
+    ar = vendor_c.find_tool(None, ["llvm-ar"])
+    (work / "twin.c").write_text(C_SOURCE, encoding="utf-8")
+    (work / "main.cx").write_text(CRUX_SOURCE, encoding="utf-8")
+    lib = work / "vendor" / "ccb"
+    lib.mkdir(parents=True)
+    subprocess.run([clang, "-O2", "-c", str(work / "twin.c"), "-o", str(work / "twin.o")],
+                   check=True)
+    subprocess.run([ar, "rcs", str(lib / "ccb-1.0.a"), str(work / "twin.o")], check=True)
+    (lib / "ARCHIVES").write_text("ccb-1.0.a\n", encoding="utf-8")
+    (lib / "DEPS").write_text("", encoding="utf-8")
+    (lib / "NOTICE.txt").write_text("test twin\n", encoding="utf-8")
+    env = dict(os.environ)
+    env["CRUX_INTERNAL_VENDOR_ROOT"] = str(work / "vendor")
+    env["CRUX_INTERNAL_VENDOR_LINKS"] = "app=ccb"
+    for level, flags in (("O0", []), ("O2", ["--release"])):
+        exe = work / f"twin-{level}{EXE}"
+        built = subprocess.run([str(cruxc), "build", str(work / "main.cx"), "-o", str(exe),
+                                "--cache-root", str(work / f"cache-{level}")] + flags,
+                               capture_output=True, text=True, timeout=300, cwd=work, env=env)
+        if not expect(f"{level} builds", built.returncode == 0, built.stdout + built.stderr):
+            continue
+        ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+        expect(f"{level} callbacks run both directions (exit 0, else failing check index)",
+               ran.returncode == 0, f"exit {ran.returncode}")
+    if failures:
+        print(f"{len(failures)} failure(s)")
+        return 1
+    print("all c callback twins pass")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -5537,6 +5537,64 @@ fn main():i32{
             with self.subTest(name=name):
                 self.reject(head + body + "\n", code)
 
+    def test_c_function_pointers(self):
+        # R6a.7 slice 1 (spec 14): `extern C fn(T): R` holds an `export C fn` / `extern C fn`
+        # address; calls through it use the C convention (records by value: R6a.6) and need
+        # `unsafe` (D-C239). C <-> Crux twins: ctest c-callback-twins. Old code: E0901.
+        source = (
+            "module main;\n"
+            "c struct Big { a: i64; b: i64; c: i64; }\n"
+            "export C fn add(a: c_int, b: c_int): c_int { return a + b; }\n"
+            "export C fn make(n: i64): Big { return Big { a: n, b: n, c: n + 1 }; }\n"
+            "export C fn bump(user: void*, x: c_int): c_int {\n"
+            "    let p = user.cast<i32>();\n"
+            "    unsafe { p.write(p.read() + x); }\n"
+            "    return 0;\n"
+            "}\n"
+            "fn apply(f: extern C fn(c_int, c_int): c_int, x: c_int): c_int { unsafe { return f(x, 2); } }\n"
+            "export C fn even(x: c_int): c_bool { return x % 2 == 0; }\n"
+            "fn test_even(p: extern C fn(c_int): c_bool, x: c_int): bool { unsafe { return p(x); } }\n"
+            "c struct Ops { f: extern C fn(c_int, c_int): c_int; n: c_int; }\n"
+            "fn main(): i32 {\n"
+            "    if (!test_even(even, 4) || test_even(even, 3)) { return 5; }\n"
+            "    let ops = Ops { f: add, n: 9 };\n"
+            "    var sum: c_int = 0;\n"
+            "    unsafe { sum = (ops.f)(1, ops.n); }\n"
+            "    if (sum != 10) { return 6; }\n"
+            "    if (apply(add, 40) != 42) { return 1; }\n"
+            "    let h = make;\n"
+            "    var c: i64 = 0;\n"
+            "    unsafe { c = h(7).c; }\n"
+            "    if (c != 8) { return 2; }\n"
+            "    var acc: i32 = 1;\n"
+            "    let k: extern C fn(void*, c_int): c_int = bump;\n"
+            "    unsafe { k((&raw mut acc).cast<void>(), 41); }\n"
+            "    if (acc != 42) { return 3; }\n"
+            "    let o: (extern C fn(c_int, c_int): c_int)? = add;\n"
+            "    if let q = o { if (apply(q, 1) != 3) { return 4; } }\n"
+            "    return 42;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+        head = ("module main;\n"
+                "export C fn add(a: c_int, b: c_int): c_int { return a + b; }\n"
+                "fn inc(x: i32): i32 { return x + 1; }\n")
+        cases = {
+            "call needs unsafe": ("fn main() { let f = add; f(1, 2); }", "E0830", "requires an `unsafe"),
+            "native part": ("fn f(g: extern C fn(bool)) {}\nfn main() {}", "E0609", "C function pointer type"),
+            "native into C": ("fn main() { let f: extern C fn(i32): i32 = inc; }", "E0102",
+                              "found fn(i32): i32"),
+            "convention": ("fn f(g: extern Rust fn()) {}\nfn main() {}", "E0608", "calling convention"),
+            "native fn field": ("c struct S { f: fn(i32): i32; }\nfn main() {}", "E0609", "no C layout"),
+            "native pointer param": ("extern C fn reg(cb: fn(i32): i32);\nfn main() {}", "E0609",
+                                     "cannot be exposed in a C signature"),
+        }
+        for name, (body, code, text) in cases.items():
+            with self.subTest(name=name):
+                data = self.reject(head + body + "\n", code)
+                self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
+
     def test_function_pointer_rules(self):
         # R4d d2: a fn pointer call checks like a call; the forms a pointer cannot carry yet
         # are E0901 (generic fns, borrow results).
@@ -5555,9 +5613,11 @@ fn main():i32{
             "generic fn": ("fn main() { let f: fn(i32): i32 = pick; }", "E0901", "generic function"),
             "borrow result": ("fn main() { let f = first; }", "E0901", "returning a borrow"),
             "borrow result type": ("fn main() { let f: fn(&i32): &i32 = first; }", "E0901", "returning a borrow"),
-            # Review fix: the indirect call used the native ABI on a C-convention fn (accepted before).
+            # Review fix: the indirect call used the native ABI on a C-convention fn (accepted
+            # before). R6a.7: a C fn is an `extern C fn(..)` value, never a native pointer.
             "export C fn": ("export C fn add(a: i32, b: i32): i32 { return a + b; }\n"
-                            "fn main() { let f: fn(i32, i32): i32 = add; }", "E0901", "extern C fn(T): R"),
+                            "fn main() { let f: fn(i32, i32): i32 = add; }", "E0102",
+                            "found extern C fn(i32, i32): i32"),
             # D743: a suffix after a result-less fn type needs parens.
             "bare suffix": ("struct S { a: fn(i32)[2]; }\nfn main() {}", "E0003", "parenthesize a function pointer"),
         }

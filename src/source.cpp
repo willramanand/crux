@@ -1063,10 +1063,10 @@ Type Type::make_composite(Form form, Type element) {
     result.element = std::make_shared<const Type>(std::move(element));
     return result;
 }
-Type Type::function_pointer(std::vector<Type> params, Type result) {
+Type Type::function_pointer(std::vector<Type> params, Type result, bool c_abi) {
     Type made;
     made.form = FnPointer;
-    std::string name = "fn(";
+    std::string name = c_abi ? "extern C fn(" : "fn(";
     for (size_t i = 0; i < params.size(); ++i) {
         name += (i ? "," : "") + params[i].name;
     }
