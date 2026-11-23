@@ -23,9 +23,9 @@ Autorun (memory `autorun-active`): target S1 fmt + G4 full Rhift (user 2026-11-2
 **NEXT B:** R6a.5 R6a-I end (r6a-os-interop.md step 5 ~line 97: security review args/env/path/fs, perf read_file/write_atomic vs C++/Rust, manual 'OS and files', version bump); 4d fault pass may go to lane C.
   Done `r6a-4e2-io-dx` R6a.4e slice 2 D851: main `fails E` (parser `failing_main` wrapper, `description()` hole rule, E0107), `io::BufWriter`, `Stdin.read_line`, perf (BufWriter 0.25x C printf; direct println syscall-bound), manual ch20 Common tasks (notes `### R6a.4e slice 2`, debt `R6a.4e s2`). Lane B next free D852.
   User review lane B: D851-D843 (r6a-os-interop.md Calls), D842-D840, D816-D839 (r5-alloc-collections.md Calls).
-**NEXT C:** S1 slice 8 (fmt-cx CLI + fuzz diff; crux-fmt-s1.md Steps 8 line ~90) once lane B lands R6a.4c + R6a.4e; else SX.0 std DX corpus (ROADMAP `## SX`).
-  Done `r6a-9c-bind-c-manifest` R6a.9c: bind-c manifest `<stem>.bind-c.toml` (schema 1, untrusted reader), skip report, cache key (hit = no libclang load), nits (restate value, distinct tests) (notes `### R6a.9c`, debt R6a.9c). Lane C next free D-C256.
-  User review lane C: D-C255, D-C254 (r6a-os-interop.md `### R6a.9c`), D-C253, D-C252, D-C251, D-C250 (crux-for-agents.md), D-C249 (crux-fmt-s1.md); older ids in each doc's Calls + `git log -p -- STATE.md`.
+**NEXT C:** S1 slice 8 (fmt-cx CLI + fuzz diff; crux-fmt-s1.md Steps 8 line ~90) once lane B lands R6a.4e slice 2; else R6a.9e crux.toml [c-import] (r6a-os-interop.md Steps 9e ~line 126).
+  Done `r6a-9d-bind-c-sdks` R6a.9d: Vulkan / Windows.h / vk_win32 bind + check + 0 layout diffs, window + vkCreateInstance run (ctest `bind-c-sdk`), `--system-include`, anon-member drop bug fixed (notes `### R6a.9d`, debt R6a.9d). Lane C next free D-C258.
+  User review lane C: D-C257, D-C256 (r6a-os-interop.md `### R6a.9d`), D-C255, D-C254 (`### R6a.9c`), D-C253, D-C252, D-C251, D-C250 (crux-for-agents.md), D-C249 (crux-fmt-s1.md); older ids in each doc's Calls + `git log -p -- STATE.md`.
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =
 closures + `&Interface` added, D103). Range-`for` syntax unspecified (spec §7) -> std uses `while` + `next()`

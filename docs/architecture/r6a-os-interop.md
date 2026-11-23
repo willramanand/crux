@@ -597,6 +597,63 @@ Estimate: 11 steps / 27 slices
 - Left: build integration + lock + `--locked` + vendor (9e), TOCTOU digest, fuzz seeds, Linux leg: debt
   rows `R6a.9c`; fn-pointer / pointer field nullability (debt R6a.9b nits (1)); 9d-9e (Steps 9).
 
+### R6a.9d (branch `r6a-9d-bind-c-sdks`, implementation notes)
+- Real SDKs on this host: Vulkan SDK 1.4 (`$VULKAN_SDK/Include`), Windows SDK um/shared (MSVC env
+  `INCLUDE`), xcb only on a Linux host with `/usr/include/xcb/xcb.h` (Windows host -> SKIP; a
+  WSL-copied xcb tree bound once by hand: 2.0 s, 1.17 MB, 433 skips, `cruxc check` ok).
+- Numbers (Release, windows host, bind / output / items / skips / check / records / layout diffs):
+
+  | binding | target | bind | `.cx` | items | skips | check | records | diffs |
+  |---|---|---|---|---|---|---|---|---|
+  | `vulkan_core.h` | windows-x64 | 1.2 s | 1.02 MB | 5077 | 432 | 0.8 s | 1345 | 0 |
+  | `vulkan_core.h` | linux-x64 | 1.2 s | 1.02 MB | 5077 | 430 | 0.8 s | 1345 | 0 |
+  | `Windows.h` lean + UNICODE | windows-x64 | 6-8 s | 1.85 MB | 24259 | 4129 | 1.9 s | 836 | 0 |
+  | `vulkan.h` + `VK_USE_PLATFORM_WIN32_KHR` | windows-x64 | ~7 s | 1.03 MB | - | 441 | 0.8 s | 1368 | 0 |
+
+  Layout parity = `cruxc check --emit-layout` size / align / field offsets vs the clang manifest, every
+  record. Bind time on Windows.h is clang parse of ~200 headers (one 14 s outlier under host load).
+- Skip categories (asserted by the test for the Vulkan bindings):
+  - Vulkan: 417 `*_EXTENSION_NAME` string macros + 3 other expression macros (`E0606`: no C string
+    constants yet), 12 function-like macros (`VK_MAKE_VERSION` etc.: no macro functions by design).
+  - Windows.h: 1675 function-like macros, 1426 `E0606` macros (strings, casts, types), 314 typedefs /
+    161 functions that use a skipped type (cascade), 263 non-const globals (not bound yet), 86
+    anonymous struct / union members + 32 uses, 4 records with `__declspec(align)` on a hidden member,
+    10 static / inline functions (no symbol), function-type typedefs (`void (DWORD)`), `FARPROC`
+    (`int (*)()` has no prototype -> `GetProcAddress` skipped), flexible array members, 2 variadic.
+    All 12 functions the window test needs bind.
+- What broke at scale and the fix (each covered by `test_bind_c.py` or the SDK test):
+  - checker E0609 x32: a `c enum` inside an `extern C fn(..)` alias (Vulkan `PFN_*`) still carries
+    an unresolved `c_int` repr -> `c_distinct_value` accepts a C scalar repr name (checker test).
+  - vkCmdSetBlendConstants `const float[4]` param = "array by value" -> array params decay to
+    `(const E*)?` / `E*?` (C11 6.7.6.3p7).
+  - 344 Vulkan `static const VkFlags64` constants skipped as globals -> a const global with an
+    initializer clang evaluates is a `pub const` (kind `variable`); `crux_*` names skipped (reserved).
+  - Windows.h `INT`, `__C_ASSERT__` restated typedefs = E0611 -> same mapped text aliases the first.
+  - Layout: 199 diffs on Windows.h. `__declspec(align(N))` / `#pragma pack` -> `@layout::align(N)` /
+    `@layout::packed(N)` from clang align vs natural align. **Bug found:** anonymous struct / union
+    members were dropped silently (wrong size + offsets, e.g. `IMAGE_SECTION_HEADER`) -> now skipped
+    with a reason. Every record is then replayed field by field (natural offsets, MSVC bit-field units
+    on windows) against clang; any mismatch (MS anonymous typedef member, hidden aligned member) =
+    skip "a field alignment attribute or hidden member is not bound yet". Result: 0 diffs.
+  - SDK / CRT roots must not be bound (vk_win32 would bind all of Windows.h) -> `--system-include DIR`
+    (`-isystem`, trusted like `--sysroot`, part of the cache key, never bound).
+- Run test (ctest `bind-c-sdk`, label `interop`, `tests/bind_c/test_bind_c_sdk.py` + `sdk_main.cx`):
+  bind -> `cruxc check` both targets -> layout parity -> single-file build linking `user32.lib` /
+  `vulkan-1.lib` through the vendor env -> run: `layout()` (clang size / align / offset of ~10 records
+  via `memory::size_of` / `align_of` / `offset_of`), hidden window (`RegisterClassExW`,
+  `CreateWindowExW` without `WS_VISIBLE`, message pump, `DestroyWindow`, `UnregisterClassW`),
+  `vkCreateInstance` + `vkDestroyInstance`. Exit 90 (no Vulkan driver) = SKIP. Passes on this host.
+- Calls:
+  - D-C256 system types an SDK header pulls from a `--system-include` root (`HWND__`, `HINSTANCE__`
+    in `vulkan_win32.h`) are bound into the importing module when referenced, so `vk::HWND__` and
+    `win::HWND__` are distinct types (cast at the seam). 9e: a `--use other_module` mapping (bind
+    against an existing binding). Alt: refuse the reference (loses `vkCreateWin32SurfaceKHR`).
+  - D-C257 `--system-include` is a separate flag, not `--include` + an exclude list: trusted + not
+    bound is the sysroot rule, per directory. Alt: `--sysroot` only (MSVC has no sysroot layout).
+- Left: C string constants for `E0606` string macros; non-const globals; anonymous members (C11
+  layout + Crux anonymous field access); cross-binding identity (D-C256); xcb run on a Linux host;
+  null in non-null `T*` struct fields needs `--unsafe-checks=off` (D-C255); debt rows `R6a.9d`; 9e.
+
 ### R6a.2a (branch `r6a-2a-io-core`, implementation notes)
 - All Crux, no compiler change. `stdlib/std/io.cx`: `ErrorKind` (other, not_found, permission_denied,
   broken_pipe, interrupted, invalid_input, unexpected_eof, out_of_memory, write_zero), `Error { pub kind,

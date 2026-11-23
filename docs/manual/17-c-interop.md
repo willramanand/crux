@@ -347,6 +347,37 @@ are unchanged it prints `bind-c: shapes.cx is up to date`, repeats the skip repo
 libclang. Any change regenerates. The manifest is treated as untrusted: a malformed one is reported
 (`warning: bind-c: ignoring shapes.bind-c.toml: <reason>`) and rewritten.
 
+### Binding a real SDK
+
+SDK and C runtime directories that a header includes but that you do not want bound go in
+`--system-include DIR`: they are searched like the sysroot and trusted, yet nothing in them becomes
+a binding unless the bound header uses one of its types.
+
+bind-c runs clang with `-nostdinc`, so clang's own headers (`<stddef.h>`, `<stdint.h>`, which
+`vulkan_core.h` includes through `vk_platform.h`) must be named too: pass
+`--system-include "<clang resource dir>/include"`, where the resource dir is the output of
+`clang -print-resource-dir`. Without it the bind fails with a file-not-found error.
+
+```text
+crux bind-c --header "%VULKAN_SDK%/Include/vulkan/vulkan_core.h" --module vk ^
+    --include "%VULKAN_SDK%/Include" ^
+    --system-include "<clang resource dir>/include" --target windows-x64 --out src/vk.cx
+crux bind-c --header "<Windows Kits>/Include/<ver>/um/Windows.h" --module win ^
+    --define WIN32_LEAN_AND_MEAN --define UNICODE ^
+    --include "<Windows Kits>/Include/<ver>/um" --include "<Windows Kits>/Include/<ver>/shared" ^
+    --system-include "<Windows Kits>/Include/<ver>/ucrt" --system-include "<MSVC>/include" ^
+    --system-include "<clang resource dir>/include" --target windows-x64 --out src/win.cx
+```
+
+`vulkan_core.h` gives about 5,000 items in 1 s; lean `Windows.h` about 24,000 in 7 s, with ~4,000
+skips (function-like and string macros, non-const globals, anonymous members). A `static const`
+global with a constant initializer (Vulkan's 64-bit flag bits) becomes a `pub const`. An array
+parameter (`const float blendConstants[4]`) is a nullable pointer to its element, as in C. A
+record whose clang layout needs `__declspec(align)` / `#pragma pack` gets `@layout::align(N)` /
+`@layout::packed(N)`; a record bind-c cannot reproduce byte for byte (an anonymous member, a hidden
+aligned member) is skipped, never bound with a wrong layout. Each binding module owns its copy of a
+shared C type: `vk::HWND__` and `win::HWND__` are different Crux types.
+
 ## C scalar types
 
 | Crux | C | Width |
