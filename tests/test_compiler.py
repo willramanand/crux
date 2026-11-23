@@ -6704,6 +6704,65 @@ fn main():i32{
                     self.assertTrue(any(messages[name] in d["message"] for d in data["diagnostics"]),
                                     data)
 
+    MULTI_FROM_REF_HEAD = (
+        "module main;\n"
+        "struct Buf { bytes: i32[4]; len: usize; }\n"
+        "struct Core { scale: i32; }\n"
+        "ref struct Mapping { core: &Core; buf: &mut Buf; }\n"
+        "ref struct Both<T> { a: &T; b: &T; }\n"
+        "fn Core.map(self: &Core, buf: &mut Buf): Mapping from self, buf "
+        "{ return Mapping { core: self, buf: &mut *buf }; }\n"
+        "fn Mapping.write(self: &mut Mapping, i: usize, v: i32) "
+        "{ self.buf.bytes[i] = v * self.core.scale; self.buf.len = i + 1; }\n"
+        "fn pick<T>(a: &T, b: &T, first: bool): &T from a, b { if (first) { return a; } return b; }\n"
+        "fn both<T>(a: &T, b: &T): Both<T> from a, b { return Both<T> { a: a, b: b }; }\n")
+
+    def test_multi_source_ref_struct_result_runs(self):
+        # R4-14 slice 2: a method `from self, buf` with a ref struct result (Rhift `Mapping`,
+        # after b6) and generic `&T` / `Both<T>` results over two sources.
+        source = self.MULTI_FROM_REF_HEAD + (
+            "fn main(): i32 {\n"
+            "    var core = Core { scale: 2 };\n"
+            "    var buf = Buf { bytes: [0; 4], len: 0 };\n"
+            "    var m = core.map(&mut buf);\n"
+            "    m.write(1, 7);\n"
+            "    core.scale = 3;\n"
+            "    var x = 40;\n"
+            "    var y = 2;\n"
+            "    let r = pick(&x, &y, false);\n"
+            "    let p = both(&x, &y);\n"
+            "    let s = *p.a + *p.b;\n"
+            "    if (*r != 2) { return 1; }\n"
+            "    x = 0;\n"
+            "    if (buf.len != 2 || buf.bytes[1] != 14 || core.scale != 3) { return 2; }\n"
+            "    return s + x;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+
+    def test_multi_source_ref_struct_result_rules(self):
+        # R4-14 slice 2: a ref struct / generic result keeps a loan on every listed source.
+        cases = {
+            "buf read under mapping": ("fn main(): i32 { let core = Core { scale: 2 }; "
+                                       "var buf = Buf { bytes: [0; 4], len: 0 }; var m = core.map(&mut buf); "
+                                       "let l = buf.len; m.write(1, 7); return l as i32; }", "E0202"),
+            "core write under mapping": ("fn main(): i32 { var core = Core { scale: 2 }; "
+                                         "var buf = Buf { bytes: [0; 4], len: 0 }; var m = core.map(&mut buf); "
+                                         "core.scale = 3; m.write(1, 7); return 0; }", "E0202"),
+            "generic second mutated": ("fn main(): i32 { var x = 3; var y = 4; let r = pick(&x, &y, true); "
+                                       "y = 5; return *r; }", "E0202"),
+            "generic ref struct first mutated": ("fn main(): i32 { var x = 3; var y = 4; let p = both(&x, &y); "
+                                                 "x = 5; return *p.b; }", "E0202"),
+            "mapping unlisted": ("fn Core.bad(self: &Core, buf: &mut Buf, o: &Core): Mapping from self, buf "
+                                 "{ return Mapping { core: o, buf: &mut *buf }; }\nfn main() {}", "E0204"),
+            "generic unlisted": ("fn pk3<T>(a: &T, b: &T, c: &T): &T from a, b { return c; }\nfn main() {}",
+                                 "E0204"),
+        }
+        for name, (body, code) in cases.items():
+            with self.subTest(name=name):
+                self.reject(self.MULTI_FROM_REF_HEAD + body + "\n", code)
+
     def test_requirement_call_keeps_from_loans(self):
         # R4-14 fix round: a call through an interface requirement (generic bound `t.m(..)` or an
         # `&I` reference) keeps a loan on each input the requirement's `from` names, not just on
