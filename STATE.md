@@ -23,8 +23,8 @@ Autorun (memory `autorun-active`): target S1 fmt + G4 full Rhift (user 2026-11-2
   User review: D727, D726, D725, D724, D719, D720, D721-D722, D723 (interface-syntax-revert.md Calls).
   User review: D710, D711-D714, D715-D716, D717-D718 (interface-syntax-revert.md Calls).
   User review: D151-D170, D181-D189, D400-D415, D416, D417, D418, D419, D420, D421-D423, D424-D425, D426, D427, D428, D430, D440, D441, D431-D433, D442, D443, D444, D445-D448, D452-D453, D454-D457, D458-D461, D462-D464, D465-D467, D468-D470, D471-D473, D474-D475, D476-D478, D479, D480, D484-D486 (r4-foundations.md Calls; D476 = spec §11 note).
-**NEXT B:** R5.8a V0 `params` core (r5-alloc-collections.md Steps R5.8a + variadics.md Verification list, D615-D620).
-  Done `r5-7b-unsafe-iface` R5.7b D840: `unsafe interface` + `impl unsafe` (E0422), std Allocator conformances `impl unsafe` (notes `### R5.7b`; Zed pin: lead re-pins). Lane B next free D841. User review lane B: D840 [L, decided default], D816-D839 (r5-alloc-collections.md Calls).
+**NEXT B:** R5.9 (R5.9a F1 core: r5-alloc-collections.md Steps row R5.9a ~line 118 + string-format.md F1; R5.8b = lane C [S]).
+  Done `r5-8a-params` R5.8a D841: `params` V0 core (E0124, pack = `&[..]` temp, zero args no array; notes `### R5.8a`; own/borrowed elements blocked by E0901 arrays, debt R5.8a). Lane B next free D842. User review lane B: D841, D840 [L, decided default], D816-D839 (r5-alloc-collections.md Calls).
 **NEXT C:** S1 slice 7 (crux fmt self-host; ROADMAP S1 row + crux-fmt-s1.md slice 7 refs :159 / :171), then R6a.9 `crux bind-c`, PK.0 planner, L8 slice 3..
   Done `r4-14c-multi-from` R4-14 slice 3 (R4-14 closed): LSP hover / sig help `from a, b` test, capability `returned_borrow_from_list`, requirement `from` name validation, field path in a list stays E0204 (notes `### R4-14 slice 3`; debt `R4-14 s3`). Lane C next free D-C249.
   User review lane C: D-C248 (`### R4-14 slice 3` Calls), D-C247 (`### R4-14 slice 2` Calls), D-C246 (r4-rhift-spec-notes.md `### R4-14 slice 1` Calls), D-C245, D-C244 (`### R4-1 slices 2-3` / `### R4-1 slice 1` Calls); older ids in each doc's Calls + `git log -p -- STATE.md`.

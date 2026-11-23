@@ -113,7 +113,7 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   R5-1 / R5-3 / R5-4, bump, hand S1 slice 7 to lane C.
 
 ### R5b - formatting, variadics, maps, handles, bytes (6 steps / 15 slices)
-- R5.8a [O] B V0 `params` core (D615-D620). Deps none (only `Slice<T>`). Check: variadics.md Verification list.
+- R5.8a [x] B V0 `params` core (D615-D620). Deps none (only `Slice<T>`). Check: variadics.md Verification list.
 - R5.8b [S] C formatter, grammars (Zed re-pin), LSP signature help + hover, manual, fuzz seeds. Deps 8a.
 - R5.9a [O] B F1 core: `Writer` (D964), `Buffer` (`try_write fails FormatOverflow`), handler lowering, int / bool /
   char / text holes, `D X x B` + alignment, D614 checks; E0901 lifted for handler targets (D600 stays). Deps 5a.
@@ -308,6 +308,14 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   stay safe. std: `pub unsafe interface Allocator`; Heap / ByShared / AllocRef / Failing / Counting
   `impl unsafe Allocator` + one-line invariant `///`. Alt: seal `Allocator` to std (no user allocators),
   or keep safe and document (rejected: breaks "safe code cannot corrupt memory").
+- D841 (R5.8a) DECIDED (default; user review): `params` details variadics.md leaves open. (1) `params` is a
+  contextual keyword (only before a parameter name), so existing `params` identifiers keep working; (2) new
+  code E0124 for bad declarations (not last / second one, type not `Slice<T>` incl. `SliceMut<T>`, on a
+  closure); `params` interface requirements E0901 (impl / dyn matching not designed); (3) a written `&[..]`
+  argument is the pass-through form and types itself from `T` (an ordinary `&[..]` still needs `T[N]`);
+  (4) a generic `T` unbound by explicit / expected types is bound by the first element (`count(1, 2)`
+  -> i32); zero elements then E0102 "cannot infer"; (5) zero arguments pass `{align as ptr, 0}` (never
+  null: `Slice<T>?` niche), no array. Alt: reserve `params` as a full keyword (breaks identifiers).
 
 Estimate: 13 steps / 30 slices
 
@@ -609,3 +617,23 @@ run, a correct user `impl unsafe Allocator` behind ArrayList O0 + O2). Spec sect
 interfaces" + table row E0422, section 15 note; manual ch14 (unsafe chapter + Allocators), ch4,
 ch13 (E0422 + index), ch19.
 
+
+### R5.8a
+V0 `params` core (branch r5-8a-params, D841). Parser: `Parameter::params` (contextual `params` before a
+name), E0124 checks in `signature` + closure / requirement refusals. Checker: `params_arguments` (call site,
+before the argument-count check) picks pass-through (`Slice<T>` view hint, `&arr`, `&[..]`) or wraps the
+trailing arguments in `Borrow{params_pack}(ArrayLiteral)`; the Borrow case calls `params_pack`, which types
+the elements (expected element, else the first element: generic `T`), wraps the literal in a `Temporary`
+(lives for the statement) and types the node `Slice<T>`. Generic calls work unchanged (`infer_from` checks
+the pack with no expected type, unify binds `T`). Lowering: the existing Borrow -> view path; zero elements
+emit `{align as ptr, 0}` (no alloca). Bare `T[N]` argument = E0102 "write `&arr`".
+
+Tests: `test_params_variadics` (0 / 1 / N, pass-through view + `&arr` + `&[..]`, generic, method, O0 + O2;
+IR: `[3 x i16]` / `[2 x i32]` allocas, no `[0 x`, no `crux_alloc`), `test_params_rejections` (E0124 x5,
+E0102 bare array / element type / cannot infer, E0202 element vs `&mut` arg, E0901 dtor elements),
+`test_params_parameter_round_trips` (C++ fmt). Spec section 4 line, manual ch11 "Variadic `params`", ch13 E0124.
+
+Left (blocked, debt R5.8a): `own T` / destructor elements and `Slice<&T>` / slice-of-slice elements hit the
+existing E0901 "arrays of noncopyable / borrowed elements" in `Slice<T>` itself, so the destructor-order and
+slice-of-slice ambiguity cases wait for those arrays. R5.8b: formatter polish, grammars, LSP signature help /
+hover, fuzz seeds.
