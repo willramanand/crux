@@ -44,6 +44,13 @@ std::string attributes_text(const Attributes& attributes) {
             .append(value)
             .append("\"");
     }
+    if (attributes.byval) {
+        out.append(out.empty() ? "" : " ")
+            .append("byval(")
+            .append(attributes.byval.text())
+            .append(") align ")
+            .append(std::to_string(attributes.byval_align));
+    }
     return out;
 }
 std::string join(const std::vector<IrType>& types) {
@@ -275,6 +282,19 @@ IrType IrTypes::array(uint64_t length, IrType element) {
         return IrType(found->second.get());
     }
     return intern({IrTypeNode::Array, 0, length, element, {}, false, false, std::move(spelling)});
+}
+IrType IrTypes::vector(uint64_t lanes, IrType element) {
+    auto spelling = "<" + std::to_string(lanes) + " x " + element.text() + ">";
+    auto found = nodes.find(spelling);
+    return found != nodes.end() ? IrType(found->second.get())
+                                : intern({IrTypeNode::Vector,
+                                          0,
+                                          lanes,
+                                          element,
+                                          {},
+                                          false,
+                                          false,
+                                          std::move(spelling)});
 }
 IrType IrTypes::align_marker(uint64_t alignment) {
     // `<N x i8>` up to 2^31 lanes; 2^32 (the cap) takes i16 lanes, as a lane count is 32-bit.

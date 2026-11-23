@@ -140,6 +140,8 @@ class IrTypes {
     // (a power of two <= 2^32) under every datalayout of target.cpp (no vector entries there, so
     // LLVM aligns a vector naturally = its size). A record ends with one to raise its alignment.
     IrType align_marker(uint64_t alignment);
+    // R6a.6: `<N x T>` (C ABI coercions: SysV `<2 x float>`, Win64 128-bit result `<2 x i64>`).
+    IrType vector(uint64_t lanes, IrType element);
     // `%name`; field access needs set_body first. The first call for a name runs `on_named`.
     IrType named(const std::string& name);
     // Set by lowering, which defines each named struct on first use (fast-builds-p1c 12a: a CGU
@@ -257,12 +259,14 @@ const char* text(Attribute attribute);
 
 // The attributes of one parameter, result or function: enum attributes in order, then string
 // key / value pairs (`"probe-stack"="inline-asm"`). An sret parameter's `sret(T)` type attribute
-// is Callee::sret.
+// is Callee::sret. R6a.6b: `byval` (with `byval_align`) = a SysV `byval(T) align N` pointer.
 struct Attributes {
     std::vector<Attribute> kinds = {};
     std::vector<std::pair<std::string, std::string>> strings = {};
+    IrType byval = {};
+    uint64_t byval_align = 0;
     bool empty() const {
-        return kinds.empty() && strings.empty();
+        return kinds.empty() && strings.empty() && !byval;
     }
     bool operator==(const Attributes& other) const = default;
 };
@@ -274,10 +278,15 @@ std::string attributes_text(const Attributes& attributes);
 // value itself (R6a.1); Coerce = the aggregate's bytes loaded as `coerce` (Win64 1 / 2 / 4 / 8-byte
 // records -> iN; `align` = the record's alignment for that load / store); Indirect = a pointer to
 // a caller copy (parameter) or a leading sret pointer (result).
+// R6a.6b SysV x64: Coerce may have a second eightbyte `coerce_hi` (bytes 8..), passed as a second
+// IR parameter and returned as the literal `{ coerce, coerce_hi }`; an Indirect parameter with
+// `byval` is the psABI MEMORY copy on the stack (`byval(T) align max(align, 8)`).
 struct CPass {
     enum class Kind : uint8_t { Scalar, Coerce, Indirect } kind = Kind::Scalar;
     IrType coerce = {};
     uint64_t align = 0;
+    IrType coerce_hi = {};
+    bool byval = false;
     bool operator==(const CPass& other) const = default;
 };
 
