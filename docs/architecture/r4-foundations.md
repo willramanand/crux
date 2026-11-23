@@ -593,6 +593,10 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      Captured closures called in a body: an FnMut one (`own FnMut`, FnMut closure, FnMut-bounded
      F, `&mut F`) makes the closure FnMut; an `own FnOnce` / FnOnce-bounded F one is consumed
      (owned capture -> FnOnce closure, borrowed -> E0205).
+757. D757 (d5): a generic parameter's bound may name an EARLIER parameter of the same list and its
+     associated type (`<I: Iterator, F: Fn(&I.Item): bool>`); a later one (`<F: Fn(I.Item), I: ..>`)
+     stays E0003. Alt: any order (two-pass list; rejected for now: reading order = declaration order,
+     like Rust's where-less bounds in practice). Lifting later accepts strictly more.
 828. D828 (d1b builder) vtable release slots are trailing: `[req 0..N-1, drop, size, align]` (N = requirement
      count). Requirement slot indices stay as d1; `drop` = T's drop glue `crux_drop$T(ptr)` or null when T needs
      no cleanup; size / align = `ptr inttoptr (i64 w to ptr)` (LLVM alloc size / ABI align). One `[N+3 x ptr]`
@@ -714,9 +718,10 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   - d4 slice 4 [x] consuming (body-FnOnce) closure as `own FnOnce` via a by-pointer thunk; FnMut
     / FnOnce / bounded-F captures called inside a closure; a generic fn's closure as `own Fn`
     (D756, notes `### d4 slice 4`). d4 closed.
-- d5 [O] Dogfood: a1's paper code as `tests/r4_paper/` run tests (iterators over Slice, sort_by, fixed-capacity Map
+- d5 [x] Dogfood: a1's paper code as `tests/r4_paper/` run tests (iterators over Slice, sort_by, fixed-capacity Map
   with `Hash + Eq`, linear GPU command buffer, `own FnMut` handlers); each pain point -> a friction-log entry.
-  Check: all compile + run O0 / O2.
+  Check: all compile + run O0 / O2. Done: 5 programs, ctest `r4-paper`, 21 friction entries, 1 parser fix
+  (D757, notes `### d5`).
 - d6 [O] R4 end: the c8 set + spec stage table / IMPLEMENTATION.md status, 0.4.0, ROADMAP R4 ticks, STATE.
 
 ## Verification
@@ -1960,3 +1965,21 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   `move` (E0901); `&mut FnMut` interface-reference capture (E0901); borrow_model has no `own Fn`
   shape (no model case); `own Fn` -> `&Fn` argument coercion; LSP / tree-sitter / fmt-cx cases
   for `new fn`.
+
+### d5 (branch `r4d-d5-dogfood`; D757)
+
+- Programs (`tests/r4_paper/`, one `.expected` stdout each): `iterators.cx` (P1), `fixed_map.cx` (P2),
+  `sort_by.cx` (P3), `command_buffer.cx` (P4), `event_bus.cx` (P5). Runner `tests/test_r4_paper.py`,
+  ctest `r4-paper` (fast, ~5 s): build O0 + `--release`, run, exit 0, stdout equal.
+- Written as user code with std (ArrayList, Arena, `fmt::Buffer` interpolation, io, closures,
+  generics); each deviation from the paper is in the program header and a friction-log
+  `R4d d5` entry (21 entries + overview; severity high / medium / low).
+- High (paper design not writable today): `<ref T>` / `ref type` (D122 / D124), re-slicing a view field
+  through `&mut self` (E0902, D128), views / arrays of non-Copy elements (E0901), const generics (c6),
+  `linear struct` (b5). P1 uses copies + an index, P2 a module `const N`, P4 a destructor run-time
+  check, P5 an ArrayList of handlers. P1b (IterMut, Q9 `split_first`) not written.
+- Fixed: parser `generic_params` pushes each parameter name as it is declared (restored after the
+  list), so a later bound names an earlier parameter's associated type (D757); test
+  `test_bound_names_earlier_param_item` (old: E0003 on `Fn(&I.Item)`).
+- Left (debt `R4d d5`): call through `&mut own FnMut`, integer `compare`, generic array -> view coercion,
+  diagnostics (E0110 on `Items.over`, `var self` hint), fmt trailing closure, paper rejected cases.

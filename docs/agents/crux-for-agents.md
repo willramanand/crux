@@ -30,7 +30,9 @@ topic; `docs/std-index.md` lists every public std item.
 | `fn(i32) -> bool` pointer | `fn(i32): bool` | manual 18 |
 | C varargs / `&[T]` arg packs | `params values: Slice<i32>` (last parameter) | spec 4, manual 11 |
 | `Vec<T>` | `std::collection::ArrayList<T>` (`ArrayList<i32>.new()`, `push`, `pop(): T?`) | manual 19 |
-| `&str` / `String` | `StringView` / `std::string::String` (`String.from("a")`) | manual 03 |
+| `&str` / `String` | `StringView` / `std::string::String` (`String.from("a")`); naming the type needs `import std::string::StringView;` | manual 03 |
+| `impl<T> S<T> { fn get(&self) }` | `fn S.get(self: &S<T>)`: methods of `S<T>` already have `T` and its bounds (`fn S.get<T>` is E0101); call statics as `S<u32>.make(x)` | spec 11 |
+| `fn f(mut self)` | `fn T.f(var self: T)` (`var` on any parameter) | spec 4 |
 | `&[T]` / `&mut [T]` | `Slice<T>` / `SliceMut<T>`; `&arr`, `arr.slice(a, b)` | manual 11 |
 | `[T; N]` | `T[N]`, literal `[0; 8]` | manual 11 |
 | Zig `Allocator`, arena | `std::memory::AllocRef`, `std::arena::Arena` | manual 14, 19 |
@@ -295,6 +297,53 @@ fn main(): i32 {
 }
 ```
 
+## Generic types and bounds
+
+```crux run expect-exit=42
+module agents::generic_types;
+
+interface Source {
+    type Item;
+    fn next(self: &mut Self): Self.Item?;
+}
+
+struct Counter<T: Copy> impl Source {
+    value: T;
+    left: u32;
+}
+
+type Counter.Item = T;
+
+fn Counter.start(value: T, left: u32): Counter<T> {
+    return { value: value, left: left };
+}
+
+fn Counter.next(self: &mut Counter<T>): T? {
+    if (self.left == 0) {
+        return null;
+    }
+    self.left -= 1;
+    return self.value;
+}
+
+fn total<S: Source, F: Fn(&S.Item): i32>(var s: S, weigh: F): i32 {
+    var sum = 0;
+    while (true) {
+        if let item = s.next() {
+            sum += weigh(&item);
+        } else {
+            break;
+        }
+    }
+    return sum;
+}
+
+fn main(): i32 {
+    let c = Counter<i32>.start(6, 7);
+    return total(c, fn(x: &i32): i32 => *x);
+}
+```
+
 ## Collections, text, views, `params`, arenas
 
 ```crux run expect-exit=42
@@ -449,6 +498,11 @@ fn main(): i32 {
 - Known bug: tools/fmt-cx refuses a generic method call `p.cast<H>()` that `crux fmt` accepts; std code uses
   `transmute` there (debt row R5.6b).
 - Field and method names share one namespace: `fn W.items()` beside field `items` is `E0101`.
+- Generic dogfood gaps (friction log `R4d d5`): no `<ref T>` / `linear struct` / `const N` params yet;
+  `&mut x` where `&T` is wanted: write `&*x`; `&Point { .. }` is `E0106` (bind a `let` first); a
+  `Result` has no methods (`match` or `discard`); integers have no `.compare()` (write `<` / `>`);
+  a generic `SliceMut<T>` param needs `let v: SliceMut<u32> = &mut arr;` first; an `own FnMut` reached
+  through `&mut` is called as `(*h)(e)`; `&&T` lexes as `&&` (write `& &T`).
 - Suspected compiler or std bug: write a minimal repro (<= 15 lines) first, then a friction-log entry or a
   debt row with it. Never silently work around it (docs/agents/brief.md).
 

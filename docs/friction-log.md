@@ -164,3 +164,172 @@ Entry format:
 - Proposal: views (`Slice<T>` / `SliceMut<T>`) of non-Copy elements: reject move-out of `view[i]`, drop the
   old value on `view[i] = v`; then `list.as_slice()` methods. Also: std cannot raise `P0005` (D830).
 - Outcome:
+
+## 2026-11-23 R4d d5 dogfood: overview
+- Five paper programs (generics-borrowing.md "Paper code" P1-P5) written as `tests/r4_paper/*.cx`, ctest
+  `r4-paper` (O0 + O2, stdout checked). All five run; each deviation from the paper is one entry below
+  (severity: high = paper design cannot be written, medium = verbose workaround or wrong-looking error,
+  low = spelling cost). One compiler bug fixed in the step (entry 19). P1b (IterMut) not written: needs Q9
+  `split_first`, not built.
+- Feel: closures (`Fn` bounds, `own FnMut`, `new fn [move ..]`, methods as `Fn` values), `fails` / `try`,
+  `fmt::Buffer` interpolation, ArrayList and Arena all worked first try once spelled right. The pain is in
+  borrowed generics (no `<ref T>`, no re-slicing through `&mut`), non-Copy containers / arrays, and a long
+  tail of small spelling costs with errors that do not name the fix.
+- Outcome:
+
+## 2026-11-23 R4d d5 (P1) severity high: `<ref T>` / `ref type` not built, no iterator over `&T`
+- Hurt: the paper's `count<ref I: Iterator, ..>` and `type Items.Item = &T` cannot be written:
+  `fn count<ref I: Iterator>(var it: I): usize { return 0; }` -> `E0003: expected '>', found 'I'`.
+- Workaround: items are copies (`Item = T`, `T: Copy`); a borrowing iterator is not possible.
+- Proposal: build D122 / D124 (`<ref T>`, `ref type Item;`) before std iterators (R5); spec Q3 spelling.
+- Outcome:
+
+## 2026-11-23 R4d d5 (P1) severity high: re-slicing a view field through `&mut self` is E0902
+- Hurt: the core of a slice iterator:
+  `ref struct It { rest: Slice<u32>; }`
+  `fn It.skip(self: &mut It) { self.rest = self.rest.slice(1, self.rest.len()); }`
+  -> `E0902: storing a borrow through a reference to a ref struct is not supported yet`.
+- Workaround: keep the whole slice plus a `pos: usize` index.
+- Proposal: D128 same-loan store (the value stored carries only loans the field already had).
+- Outcome:
+
+## 2026-11-23 R4d d5 (P1, P5) severity high: views / arrays of non-Copy elements are E0901
+- Hurt: `ref struct Items<T> { rest: Slice<T>; }` -> `E0901: arrays of result-bearing or noncopyable
+  elements are not implemented`; same for P5's handler slots `((own FnMut(&Event))?)[8]` (seen before in
+  R5.4a ArrayList entry).
+- Workaround: `T: Copy` bound on the iterator; handlers in `ArrayList<own FnMut(&Event)>`.
+- Proposal: the R5.4a proposal (no move-out of `view[i]`, drop old on store), plus fixed arrays of
+  noncopyable elements (per-element drop).
+- Outcome:
+
+## 2026-11-23 R4d d5 (P2) severity high: const generic parameters not built
+- Hurt: `struct Map<K, V, const N: usize> { used: usize; }` -> `E0901: const generic parameters are not
+  checked yet` (c6 still open).
+- Workaround: module `const N: usize = 8;` and `Map<K, V>` with one fixed capacity.
+- Proposal: build c6 before R4 closes, or move P2's const capacity to the c6 row explicitly.
+- Outcome:
+
+## 2026-11-23 R4d d5 (P4) severity high: `linear struct` not built
+- Hurt: `linear struct CommandBuffer { raw: u64; }` -> `E0003: expected function or constant declaration`
+  (b5 still open); the must-finish rule of the GPU command buffer cannot be stated.
+- Workaround: plain struct + `done` flag + destructor that exits 70 when dropped unfinished (run time,
+  not the paper's compile-time E0208). `<linear T: Finish>` itself parses and runs with a plain T.
+- Proposal: build b5 (D-C213 / E0208) before Rhift; P4 becomes a linear test then.
+- Outcome:
+
+## 2026-11-23 R4d d5 (P3) severity medium: integers have no `compare` method
+- Hurt: `fn f(a: u32, b: u32): Ordering { return a.compare(&b); }` -> `E0102: type 'u32' has no method
+  'compare'`, though `u32` meets `T: Order` and `a.compare(&b).is_lt()` works inside a `T: Order` body
+  (a bare `compare` result there is E0901 at instantiation).
+- Workaround: a hand-written `fn order(a: u32, b: u32): Ordering` (3 ifs).
+- Proposal: compiler-provided `compare` (and `eq`) on every integer / `char` / `bool`, also as a value in
+  instances (debt row R4d d5).
+- Outcome:
+
+## 2026-11-23 R4d d5 (P1, P2) severity medium: static call on a generic type needs explicit args, error misleads
+- Hurt: `Items.over(parts)` (T inferable from `parts: Slice<u32>`) -> `E0110: unknown module alias 'Items'`.
+- Workaround: `Items<u32>.over(parts)`, `Map<Key, u32>.empty()`.
+- Proposal: infer the type's args from the call (like generic fns, D115); at least say "Items is generic:
+  write Items<..>.over" instead of "unknown module alias".
+- Outcome:
+
+## 2026-11-23 R4d d5 (P2, P5) severity medium: no borrow of a struct literal
+- Hurt: `m.get_mut(&Key { id: k })` / `bus.emit(&Event { code: 1 })` -> `E0106: a borrow requires an
+  addressable place`.
+- Workaround: `let key = Key { id: k }; m.get_mut(&key)`.
+- Proposal: a temporary for `&Literal { .. }` living to the end of the full expression (Rust / C++ rule).
+- Outcome:
+
+## 2026-11-23 R4d d5 (P2) severity medium: `[null; N]` of a generic optional needs `T: Copy`
+- Hurt: `struct M<K> { keys: (K?)[4]; }` `fn M.empty(): M<K> { return { keys: [null; 4] }; }` ->
+  `E0102: a repeat literal requires a copyable element type` (paper Q6 default "allow" not built).
+- Workaround: `K: Copy` and `V: Copy` bounds on the map (any non-Copy key / value now impossible).
+- Proposal: Q6: `[null; N]` (any constant `null`) allowed for any `T?`.
+- Outcome:
+
+## 2026-11-23 R4d d5 (P3) severity medium: a generic call does not coerce `&mut arr` to `SliceMut<T>`
+- Hurt: `fn s<T: Copy>(v: SliceMut<T>) {}` `var w: u32[3] = [3, 1, 2]; s(&mut w);` -> `E0102: argument 1
+  of 's' is &mut u32[3], which does not fit SliceMut<T>` (a non-generic `SliceMut<u32>` param accepts it).
+- Workaround: `let view: SliceMut<u32> = &mut w; s(view);`.
+- Proposal: unify `&mut X[N]` with `SliceMut<T>` (and `&X[N]` with `Slice<T>`) in `generic_call`.
+- Outcome:
+
+## 2026-11-23 R4d d5 (P5) severity medium: calling an `own FnMut` held in a container
+- Hurt: `self.handlers[i](e)` -> `E0104: an exclusive borrow requires a mutable place`;
+  `let h = &mut self.handlers[i]; h(e);` -> `E0102: binding 'h' is not callable`.
+- Workaround: `(*h)(e)`.
+- Proposal: auto-deref a `&mut own FnMut` / `&own Fn` callee; an `IndexMut` place as an FnMut callee.
+- Outcome:
+
+## 2026-11-23 R4d d5 (P5) severity low: fn pointer type over a generic parameter
+- Hurt: `fn wrap<T>(state: T, apply: fn(&mut T, &Event)): own FnMut(&Event)` -> `E0901: function pointer
+  types over generic parameters are not implemented`.
+- Workaround: `F: Fn(&mut T, &Event)` bound (a method `Counter.record` still passes as the argument).
+- Proposal: fn pointers over type parameters (substituted per instance).
+- Outcome:
+
+## 2026-11-23 R4d d5 (P5) severity low: `own Fn..` not spellable as an expression type argument
+- Hurt: `ArrayList<own FnMut(&Event)>.new()` -> `E0003: expected identifier`.
+- Workaround: `ArrayList.new()` where the expected type is known (struct literal field).
+- Proposal: accept the full type grammar in expression type arguments.
+- Outcome:
+
+## 2026-11-23 R4d d5 (P1) severity low: `&&T` lexes as `&&`; `& &T` then E0902
+- Hurt: `fn(x: &&u32): bool => **x > 3` -> `E0003: expected identifier`; `& &u32` -> `E0902: references to
+  reference-containing storage are not yet supported`.
+- Workaround: a Copy item type, so the bound takes `&I.Item` = `&u32`.
+- Proposal: split `&&` in type position (Rust does); references to references.
+- Outcome:
+
+## 2026-11-23 R4d d5 (all) severity low: a `Result` has no methods
+- Hurt: `if (report(&mut out).is_err()) { .. }` -> `E0102: type 'Result<void,FormatOverflow>' has no
+  methods`; counting failures needs a 4-line `match { ok() => 0, err(e) => 1, }`.
+- Workaround: `match` (or `discard` when the error is irrelevant).
+- Proposal: `is_ok()` / `is_err()` on results (compiler-known like `?? `), or an `is ok` test.
+- Outcome:
+
+## 2026-11-23 R4d d5 (P1) severity low: generic-type methods inherit `<T>` silently
+- Hurt: `fn Items.over<T>(items: Slice<T>): Items<T>` -> `E0101: duplicate type parameter 'T'` (paper Q2
+  spelling); the cheat sheet had no generic-type method example.
+- Workaround: `fn Items.over(items: Slice<T>)`: the owner's parameters (and bounds) are in scope. Good
+  news for Q2: no bound repetition per method.
+- Proposal: note "methods of `S<T>` already have `T`" on E0101; cheat sheet row added (this step).
+- Outcome:
+
+## 2026-11-23 R4d d5 (P5) severity low: optional-then-array suffix needs parens
+- Hurt: `(own FnMut(&Event))?[8]` -> `E0003: parenthesize an optional before applying a pointer or array
+  suffix`: `((own FnMut(&Event))?)[8]`.
+- Workaround: the extra parens (then E0901 anyway, entry above).
+- Proposal: keep (the note names the fix); revisit if common.
+- Outcome:
+
+## 2026-11-23 R4d d5 (P1) severity medium, FIXED: a bound naming an earlier parameter's associated type
+- Hurt: `fn count<I: Iterator, F: Fn(&I.Item): bool>(..)` -> `E0003: module-qualified types use '::', not
+  '.'` (parser registered the parameter names only after the whole list).
+- Workaround: none needed: fixed in this step (src/parser.cpp `generic_params`, test
+  `test_bound_names_earlier_param_item`).
+- Outcome: fixed (R4d d5).
+
+## 2026-11-23 R4d d5 (P2, P4) severity low, seen again: `move` on local references, `&mut` -> `&`
+- Hurt: `if let v = &mut self.values[i] { return v; }` -> E0205 (needs `return move v;`, GE.0 entry);
+  `frame(&mut queue, mesh)` with `mesh: &mut Mesh` from `Arena.create` -> `E0102: expected &Mesh, found
+  &mut Mesh` (R4a reborrow entry).
+- Workaround: `return move v;`, `&*mesh`.
+- Proposal: as in the earlier entries (implicit move of a returned local reference; `&mut` -> `&` at calls).
+- Outcome:
+
+## 2026-11-23 R4d d5 (P4) severity low: mutating a by-value `self` gives no `var` hint
+- Hurt: `fn C.a(self: C): i32 { self.done = true; return 1; }` -> `E0104: cannot assign through an
+  immutable place`; the fix (`var self: C`) is not named, and the cheat sheet did not show `var` params.
+- Workaround: `fn CommandBuffer.finish(var self: CommandBuffer, ..)` (works).
+- Proposal: E0104 note "declare the parameter `var self: C`"; cheat sheet line added (this step).
+- Outcome:
+
+## 2026-11-23 R4d d5 (P4) severity low: `crux fmt` explodes a trailing closure argument
+- Hurt: `record(&mut cb, fn(p: &mut Pass) { p.draw(mesh); });` is reformatted to six lines (one per
+  argument, closure body indented twice); callback-heavy code (Rhift record / Ptah handlers) doubles in
+  height.
+- Workaround: accepted the formatter output (tests/r4_paper/command_buffer.cx).
+- Proposal: hug a last block-closure argument (`record(&mut cb, fn(p: &mut Pass) {` .. `});`), like
+  rustfmt / gofmt / zig fmt.
+- Outcome:
