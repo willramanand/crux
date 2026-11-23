@@ -140,6 +140,44 @@ fn main(): i32 {
 }
 ```
 
+## Copying and filling
+
+`std::slice` has the safe bulk copies (no `unsafe` at the call; each checks its lengths first, then does
+one raw copy). Elements must be `Copy`.
+
+- `slice::copy_from<T>(dest, source)` copies every element of `source` into `dest` (one `memcpy`). The
+  lengths must match, else `P0009` "copy_from: length mismatch". The views cannot overlap: `dest` is an
+  exclusive borrow, so `copy_from(&mut a, &a)` is `E0202`.
+- `slice::fill<T>(dest, value)` stores `value` in every element (one `memset` for a one-byte `T`).
+- `slice::copy_within<T>(view, start, end, dest)` copies elements `start..end` to `dest..` in the same
+  view (one `memmove`, so the ranges may overlap). `P0009` unless `start <= end <= view.len()` and the
+  destination range fits.
+
+Uploading vertices to a mapped GPU buffer is `copy_from` over bytes: `memory::bytes_of(&verts)` views
+the array's bytes, the mapped buffer is a `SliceMut<u8>`.
+
+```crux run expect-exit=42
+module arrays::copies;
+
+import std::memory;
+import std::slice;
+
+struct Vertex {
+    x: f32;
+    y: f32;
+}
+
+fn main(): i32 {
+    let verts: Vertex[2] = [Vertex { x: 1.0, y: 2.0 }, Vertex { x: 3.0, y: 4.0 }];
+    var mapped: u8[16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    slice::copy_from<u8>(&mut mapped, memory::bytes_of(&verts));
+    var row: i32[5] = [1, 2, 3, 4, 5];
+    slice::fill<i32>(row.slice(3, 5), 0);
+    slice::copy_within<i32>(&mut row, 0, 3, 2);
+    return row[2] + row[3] + row[4] + 36 + (mapped[3] as i32) - 63;
+}
+```
+
 ## Embedding files
 
 `@build::embed("path")` puts a file's bytes into the program at compile time as a static, read-only

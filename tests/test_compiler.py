@@ -9081,6 +9081,83 @@ fn main():i32{
             with self.subTest(body=body):
                 self.reject(prelude + "fn main() {" + body + "}", "E0202")
 
+    def test_std_slice_copy(self):
+        # R5.3c (D827, user ask: safe memcpy): slice::copy_from / fill / copy_within. Runs O0 +
+        # O2 incl. the GPU-upload shape (bytes_of(&verts) into a SliceMut<u8>); the O2 bodies
+        # hold exactly one llvm.memcpy / memset / memmove. Old: E0102 (no such std function).
+        program = (
+            "module main; import std::memory; import std::slice;"
+            " struct Vertex { x: f32; y: f32; c: u32; }"
+            " fn main(): i32 { var a: i32[4] = [1, 2, 3, 4]; var b: i32[4] = [0, 0, 0, 0];"
+            " slice::copy_from<i32>(&mut b, &a); if (b[0] != 1 || b[3] != 4) { return 1; }"
+            " var bytes: u8[8] = [0, 0, 0, 0, 0, 0, 0, 0]; slice::fill<u8>(&mut bytes, 7);"
+            " if (bytes[0] != 7 || bytes[7] != 7) { return 2; }"
+            " slice::fill<i32>(a.slice(1, 3), 9);"
+            " if (a[0] != 1 || a[1] != 9 || a[2] != 9 || a[3] != 4) { return 3; }"
+            " var w: i32[5] = [1, 2, 3, 4, 5]; slice::copy_within<i32>(&mut w, 0, 3, 2);"
+            " if (w[0] != 1 || w[1] != 2 || w[2] != 1 || w[3] != 2 || w[4] != 3) { return 4; }"
+            " slice::copy_within<i32>(&mut w, 4, 4, 5); slice::copy_within<i32>(&mut w, 1, 5, 0);"
+            " if (w[0] != 2 || w[3] != 3 || w[4] != 3) { return 6; }"
+            " let verts: Vertex[2] = [Vertex { x: 1.0, y: 2.0, c: 3 }, Vertex { x: 4.0, y: 5.0, c: 6 }];"
+            " var mapped: u8[24] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,"
+            " 0, 0, 0]; slice::copy_from<u8>(&mut mapped, memory::bytes_of(&verts));"
+            " if (mapped[8] != 3 || mapped[20] != 6) { return 5; }"
+            " return 42; }")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        source = self.fixture(program)
+        executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+        result = self.invoke("build", source, "-o", executable, "--release", "--format", "json",
+                             "--emit-llvm")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(executable)]
+        self.assertTrue(records)
+        ir = "".join(slot_ir(path.parent) for path in records)
+        seen = set()
+        for match in re.finditer(r"^define [^\n]*@(crux_fn_std\.slice\$[^\s(]+)\(", ir, re.M):
+            body = function_body(ir, match.group(1))
+            name = re.sub(r"\$g[0-9a-f]+$", "", match.group(1))
+            calls = {kind: body.count("@llvm." + kind + ".") for kind in ("memcpy", "memset",
+                                                                          "memmove")}
+            if name.endswith("copy_from"):
+                self.assertEqual(calls, {"memcpy": 1, "memset": 0, "memmove": 0}, name)
+            elif name.endswith("copy_within"):
+                self.assertEqual(calls, {"memcpy": 0, "memset": 0, "memmove": 1}, name)
+            elif "i8 %arg1" in match.group(0):  # fill<u8>
+                self.assertEqual(calls, {"memcpy": 0, "memset": 1, "memmove": 0}, name)
+            seen.add(name)
+        self.assertTrue({"crux_fn_std.slice$copy_from", "crux_fn_std.slice$fill",
+                         "crux_fn_std.slice$copy_within"} <= seen, seen)
+        # Each guard panics (P0009) before the raw copy: length mismatch, source range past the
+        # end / reversed, destination past the end incl. a dest that would wrap `dest + count`.
+        for body, message in (
+                ("var b: i32[3] = [1, 2, 3]; slice::copy_from<i32>(&mut a, &b);",
+                 "copy_from: length mismatch"),
+                ("slice::copy_within<i32>(&mut a, 0, 5, 0);", "source range out of bounds"),
+                ("slice::copy_within<i32>(&mut a, 3, 2, 0);", "source range out of bounds"),
+                ("slice::copy_within<i32>(&mut a, 1, 3, 3);", "destination out of bounds"),
+                ("slice::copy_within<i32>(&mut a, 0, 1, 18446744073709551615);",
+                 "destination out of bounds")):
+            with self.subTest(body=body):
+                source = self.fixture("module main; import std::slice; fn main(): i32 {"
+                                      " var a: i32[4] = [1, 2, 3, 4]; " + body + " return 0; }")
+                executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+                result = self.invoke("build", source, "-o", executable, "--format", "json")
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                run = subprocess.run([str(executable)], capture_output=True, text=True,
+                                     timeout=10 * SCALE)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("P0009", run.stderr)
+                self.assertIn(message, run.stderr)
+        # Overlap is a borrow error: the exclusive dest loan conflicts with the source view.
+        for body in ("var a: i32[2] = [1, 2]; slice::copy_from<i32>(&mut a, &a);",
+                     "var a: i32[2] = [1, 2]; let s: SliceMut<i32> = &mut a;"
+                     " slice::copy_from<i32>(s, s);"):
+            with self.subTest(body=body):
+                self.reject("module main; import std::slice; fn main() {" + body + "}", "E0202")
+
     CELL_PRELUDE = ("module main; import std::cell::Cell; import std::memory::InteriorMut; "
                     "struct Big { a: i64; b: i64; c: i64; d: i64; e: i64; n: Cell<i32>; } "
                     "struct Nest { inner: Big; } "
