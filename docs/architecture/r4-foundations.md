@@ -1400,8 +1400,13 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   `&Box2<T>` in a generic fn, `&Failing<Heap>` as `&Allocator` failing request 2; O0 + O2 +
   recheck-instances), `..._vtable_release_slots` (drop / size / align IR text; Heap 0 / 1, null drop),
   `..._instance_vtable_dedupes_across_modules` (2 CGUs hold `crux_vt$geo.Cell<u8>$geo.Shape`; runs).
-- Slice 2 open: nothing calls the drop slot yet (d2 fn pointers landed on main during this slice), so the
-  "drop through vtable runs dtor once" trace test waits with R5.3b.
+- Slice 2 (branch `r5-3b-allocref`): the drop slot is called from library code, no compiler change: an erased
+  owner does `memory::transmute<Raw>(&I)` (`Raw { data: u8*, table: const usize* }`), reads word N (N =
+  requirement count) and, when non-zero, `transmute<fn(u8*)>(glue)(data)`; the owner then forgets the value.
+  Drop glue = `void crux_drop$T(ptr)`, the same native signature as a Crux `fn(u8*)`. Test
+  `test_interface_reference_drop_slot_runs_dtor_once` (trace: one `Noisy` drop, its `own` box freed once; O0 +
+  O2). User: R5.3b `AllocRef` drop (r5-alloc-collections.md `### R5.3b`). A safe std helper over raw parts =
+  debt row (only AllocRef needs it today).
 
 #### R4c carry (open items, one line each; source in brackets)
 - Decided D740 [user 2026-11-22], done c7f: a bare operator bound implies `Output = T` (chains on T);

@@ -5267,6 +5267,31 @@ fn main():i32{
         self.assertIn("ptr null, ptr inttoptr (i64 0 to ptr), ptr inttoptr (i64 1 to ptr)], "
                       "comdat", text)  # Heap: zero-sized, no drop
 
+    def test_interface_reference_drop_slot_runs_dtor_once(self):
+        # R4d d1b slice 2: an erased owner reads the vtable drop slot (after the requirements,
+        # D828) through the `&I` raw parts and calls it as a `fn(u8*)` on the data pointer; the
+        # value is then forgotten, so its destructor runs exactly once (trace). R5.3b AllocRef
+        # releases its `Shared<A>` this way.
+        body = ("import std::memory;\n"
+                "interface Shape { fn area(self: &Self): i32; }\n"
+                "struct Item { v: i32; }\n"
+                "struct Noisy impl Shape { item: own Item; }\n"
+                "fn Noisy.area(self: &Self): i32 { return self.item.v; }\n"
+                "drop fn Noisy(self: &mut Noisy) { }\n"
+                "struct Raw { data: u8*; table: const usize*; }\n"
+                "type DropFn = fn(u8*);\n"
+                "fn release(s: &Shape): bool { unsafe {\n"
+                "    let raw = memory::transmute<Raw>(s); let glue = raw.table.add(1).read();\n"
+                "    if (glue == 0) { return false; }\n"
+                "    let f = memory::transmute<DropFn>(glue); f(raw.data); return true; } }\n"
+                "fn main(): i32 {\n"
+                "    let n = Noisy { item: new Item { v: 40 } };\n"
+                "    if (n.area() != 40 || !release(&n)) { return 1; }\n"
+                "    memory::forget(move n); return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.resources(body, 42, frees=[1], drops=["Noisy"], mode=mode)
+
     def test_interface_reference_instance_vtable_dedupes_across_modules(self):
         # R4d d1b: two modules coerce `&geo::Cell<u8>` to `&geo::Shape`: each CGU holds the
         # instance vtable's comdat copy (and the slot instance), the program links and runs.
