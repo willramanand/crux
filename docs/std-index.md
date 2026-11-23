@@ -13,12 +13,14 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::env` (3 items, `stdlib/std/env.cx`)
 - `std::ffi` (13 items, `stdlib/std/ffi.cx`)
 - `std::fmt` (17 items, `stdlib/std/fmt.cx`)
+- `std::fs` (12 items, `stdlib/std/fs.cx`)
 - `std::io` (16 items, `stdlib/std/io.cx`)
 - `std::memory` (8 items, `stdlib/std/memory.cx`)
 - `std::memory::alloc_ref` (7 items, `stdlib/std/memory/alloc_ref.cx`)
 - `std::memory::core` (23 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
 - `std::ops` (23 items, `stdlib/std/ops.cx`)
+- `std::path` (40 items, `stdlib/std/path.cx`)
 - `std::process` (1 items, `stdlib/std/process.cx`)
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
 - `std::slice` (4 items, `stdlib/std/slice.cx`)
@@ -26,8 +28,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
 - `std::sys::cmdline` (1 items, `stdlib/std/sys/cmdline.cx`)
-- `std::sys::posix` (8 items, `stdlib/std/sys/posix.cx`)
-- `std::sys::windows` (10 items, `stdlib/std/sys/windows.cx`)
+- `std::sys::posix` (13 items, `stdlib/std/sys/posix.cx`)
+- `std::sys::windows` (15 items, `stdlib/std/sys/windows.cx`)
 
 ## `std::arena`
 
@@ -131,6 +133,23 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Buffer.fmt_char` | fn | `pub fn Buffer.fmt_char(self: &mut Self, value: char, align: i64): bool` | A `char` hole: the scalar's UTF-8. |
 | `Buffer.fmt_unsigned` | fn | `pub fn Buffer.fmt_unsigned(self: &mut Self, value: u64, align: i64, spec: u8, digits: u64 ): bool` | An unsigned integer hole. |
 | `Buffer.fmt_signed` | fn | `pub fn Buffer.fmt_signed(self: &mut Self, value: i64, bits: u64, align: i64, spec: u8, digits: u64 ): bool` | A signed integer hole in decimal (`D`). |
+
+## `std::fs`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `OpenOptions` | struct | `pub struct OpenOptions` | How `File.open_with` opens a file (all false from `OpenOptions.new()`). |
+| `OpenOptions.new` | fn | `pub fn OpenOptions.new(): Self` | No access, no creation. |
+| `File` | struct | `pub struct File impl io::Read, io::Write` | An open file. |
+| `File.open` | fn | `pub fn File.open(path: PathView): File fails io::Error` | Opens an existing file for reading. |
+| `File.create` | fn | `pub fn File.create(path: PathView): File fails io::Error` | Creates a file for writing, or truncates the existing one. |
+| `File.open_with` | fn | `pub fn File.open_with(path: PathView, options: &OpenOptions): File fails io::Error` | Opens `path` as `options` say. |
+| `File.read` | fn | `pub fn File.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error` | One OS read (0 = end of file). |
+| `File.write` | fn | `pub fn File.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error` | One OS write (may be short). |
+| `read_file` | fn | `pub fn read_file(path: PathView, allocator: AllocRef): ArrayList<u8> fails io::Error` | The whole file, in a list made with `allocator`. |
+| `write_file` | fn | `pub fn write_file(path: PathView, bytes: Slice<u8>) fails io::Error` | Writes `bytes` as the whole file (created, or truncated first). |
+| `remove_file` | fn | `pub fn remove_file(path: PathView) fails io::Error` | Deletes the file at `path`. |
+| `write_atomic` | fn | `pub fn write_atomic(path: PathView, bytes: Slice<u8>) fails io::Error` | Replaces the file at `path` with `bytes` so readers see the old or the new content, never a mix: writes a new file beside it (`.<name>.<random>.tmp`, created exclusively: CREATE_NEW / O_EXCL, so an... |
 
 ## `std::io`
 
@@ -256,6 +275,51 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Index` | interface | `pub interface Index<Idx = usize>` | `a[i]` read: `a[i]` is the place `*a.index(i)`, a shared borrow of `a` (copy out, `&a[i]`, `a[i].field`). |
 | `IndexMut` | interface | `pub interface IndexMut<Idx = usize>` | `a[i] = v`, `a[i] += v`, `&mut a[i]`: the place `*a.index_mut(i)`, an exclusive borrow of `a`. |
 
+## `std::path`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Style` | enum | `pub enum Style` | The separator and prefix rules a path follows. |
+| `native_style` | fn | `pub fn native_style(): Style` | The style of the compile target. |
+| `native_style` | fn | `pub fn native_style(): Style` | The style of the compile target. |
+| `PrefixKind` | enum | `pub enum PrefixKind` | A Windows path prefix (`none` on POSIX). |
+| `ComponentKind` | enum | `pub enum ComponentKind` | What a component is. |
+| `Component` | struct | `pub struct Component` | One component: its kind and its byte range in the path (`PathView.part` gives the bytes). |
+| `Cursor` | struct | `pub struct Cursor` | Where `PathView.next_component` continues; start with `PathView.cursor()`. |
+| `PathView` | ref struct | `pub ref struct PathView` | A borrowed path. |
+| `Path` | struct | `pub struct Path` | An owned path (an `OsString` plus its style). |
+| `PathView.new` | fn | `pub fn PathView.new(bytes: Slice<u8>): Self from bytes` | OS bytes (POSIX bytes / Windows WTF-8) as a path of the target's style. |
+| `PathView.with_style` | fn | `pub fn PathView.with_style(bytes: Slice<u8>, style: Style): Self from bytes` | Bytes as a path of `style`. |
+| `PathView.posix` | fn | `pub fn PathView.posix(bytes: Slice<u8>): Self from bytes` | Bytes as a POSIX path (`/` only, no prefixes). |
+| `PathView.windows` | fn | `pub fn PathView.windows(bytes: Slice<u8>): Self from bytes` | Bytes as a Windows path (`\` and `/`, prefixes). |
+| `PathView.as_bytes` | fn | `pub fn PathView.as_bytes(self: &Self): Slice<u8> from self` | The raw bytes. |
+| `PathView.style` | fn | `pub fn PathView.style(self: &Self): Style` | The style. |
+| `PathView.len` | fn | `pub fn PathView.len(self: &Self): usize` | Length in bytes. |
+| `PathView.is_empty` | fn | `pub fn PathView.is_empty(self: &Self): bool` | True for the empty path. |
+| `PathView.part` | fn | `pub fn PathView.part(self: &Self, c: &Component): PathView from self` | The bytes of `c` (a component of this path) as a path. |
+| `PathView.slice` | fn | `pub fn PathView.slice(self: &Self, start: usize, end: usize): PathView from self` | The bytes `start..end` as a path of the same style (`end <= len()`). |
+| `PathView.prefix_kind` | fn | `pub fn PathView.prefix_kind(self: &Self): PrefixKind` | The Windows prefix kind (`none` without one, always `none` for POSIX paths). |
+| `PathView.has_root` | fn | `pub fn PathView.has_root(self: &Self): bool` | True when the path has a root: a leading separator, or (Windows) a UNC / device / verbatim prefix. |
+| `PathView.is_absolute` | fn | `pub fn PathView.is_absolute(self: &Self): bool` | True when the path names one place without the current directory: POSIX = has a root; Windows = a prefix plus a root (`C:\a`, `\\server\share`), so `\a` and `C:a` are relative. |
+| `PathView.is_relative` | fn | `pub fn PathView.is_relative(self: &Self): bool` | Not `is_absolute`. |
+| `PathView.cursor` | fn | `pub fn PathView.cursor(self: &Self): Cursor` | A cursor at the first component. |
+| `PathView.next_component` | fn | `pub fn PathView.next_component(self: &Self, cursor: &mut Cursor): Component?` | The next component after `cursor` (advanced), or `null` at the end. |
+| `PathView.component_count` | fn | `pub fn PathView.component_count(self: &Self): usize` | How many components the path has. |
+| `PathView.file_name` | fn | `pub fn PathView.file_name(self: &Self): PathView? from self` | The final name (`null` when the path ends in a root, prefix or `..`, or is empty). |
+| `PathView.parent` | fn | `pub fn PathView.parent(self: &Self): PathView? from self` | The path without its final component (`null` for a root, a prefix or the empty path; the empty path for a single relative name). |
+| `PathView.extension` | fn | `pub fn PathView.extension(self: &Self): PathView? from self` | The part of `file_name` after its last `.` (`null` without a dot, or for a name whose only dot is the first byte, like `.bashrc`). |
+| `PathView.file_stem` | fn | `pub fn PathView.file_stem(self: &Self): PathView? from self` | `file_name` without its extension (and its dot). |
+| `Path.from` | fn | `pub fn Path.from(text: StringView): Self` | An owned copy of `text` (target style). |
+| `Path.from_os` | fn | `pub fn Path.from_os(os: OsString): Self` | Takes OS bytes as a path of the target's style. |
+| `PathView.to_path` | fn | `pub fn PathView.to_path(self: &Self): Path` | An owned copy. |
+| `Path.view` | fn | `pub fn Path.view(self: &Self): PathView from self` | A borrowed view. |
+| `Path.as_bytes` | fn | `pub fn Path.as_bytes(self: &Self): Slice<u8> from self` | The raw bytes. |
+| `Path.len` | fn | `pub fn Path.len(self: &Self): usize` | Length in bytes. |
+| `Path.as_os_str` | fn | `pub fn Path.as_os_str(self: &Self): OsStr from self` | A borrowed OS string. |
+| `Path.push` | fn | `pub fn Path.push(self: &mut Self, other: PathView)` | Appends `other` the way Rust's `PathBuf::push` does: an absolute `other` (or, on Windows, one with a prefix) replaces the path; a Windows `other` with a root but no prefix (`\x`) keeps only this pa... |
+| `PathView.join` | fn | `pub fn PathView.join(self: &Self, other: PathView): Path` | This path followed by `other` (see `Path.push`). |
+| `PathView.normalize` | fn | `pub fn PathView.normalize(self: &Self): Path` | The lexical normal form: `.` dropped, `name/..` pairs removed, `..` at a root dropped, repeated separators collapsed, separators written as the style's own (`\` on Windows), no trailing separator. |
+
 ## `std::process`
 
 | Item | Kind | Signature | Doc |
@@ -380,6 +444,11 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `args` | fn | `pub fn args(out: &mut ArrayList<OsString>) fails i32` | Appends the process arguments (argv from the entry shim, D982) to `out`. |
 | `env_var` | fn | `pub fn env_var(name: Slice<u8>, out: &mut ArrayList<u8>): bool fails i32` | Appends the value of environment variable `name` (no NUL inside: the caller checks) to `out`; false when it is unset. |
 | `current_dir` | fn | `pub fn current_dir(out: &mut ArrayList<u8>) fails i32` | Appends the current directory to `out` (getcwd, buffer doubled on ERANGE). |
+| `open_file` | fn | `pub fn open_file(path: Slice<u8>, read: bool, write: bool, append: bool, truncate: bool, create: bool, create_new: bool ): usize fails i32` | Opens `path` (NUL-free) and returns the descriptor (O_CLOEXEC, mode 0666 before umask). |
+| `close_handle` | fn | `pub fn close_handle(handle: usize)` | Closes a descriptor from `open_file` (never retried: Linux frees it even on EINTR). |
+| `remove_file` | fn | `pub fn remove_file(path: Slice<u8>) fails i32` | Deletes the file at `path` (unlink(2)). |
+| `rename_replace` | fn | `pub fn rename_replace(from: Slice<u8>, to: Slice<u8>) fails i32` | Renames `from` to `to`, replacing a file at `to` (rename(2): atomic, not flushed, D986). |
+| `name_entropy` | fn | `pub fn name_entropy(salt: u64): u64` | 64 bits for a temporary file name from getentropy(3) (`salt` mixed in; a failed call leaves the salt). |
 | `exit_process` | fn | `pub fn exit_process(code: i32): never` | Ends the process with `code` (libc `exit`: atexit handlers run; std keeps no buffers). |
 
 ## `std::sys::windows`
@@ -395,4 +464,9 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `args` | fn | `pub fn args(out: &mut ArrayList<OsString>) fails i32` | Appends the process arguments (GetCommandLineW split by `cmdline::split`) to `out`. |
 | `env_var` | fn | `pub fn env_var(name: Slice<u8>, out: &mut ArrayList<u8>): bool fails i32` | Appends the value of environment variable `name` (WTF-8, no NUL inside: the caller checks) to `out` as WTF-8; false when it is unset. |
 | `current_dir` | fn | `pub fn current_dir(out: &mut ArrayList<u8>) fails i32` | Appends the current directory (WTF-8) to `out`. |
+| `open_file` | fn | `pub fn open_file(path: Slice<u8>, read: bool, write: bool, append: bool, truncate: bool, create: bool, create_new: bool ): usize fails i32` | Opens `path` (WTF-8, NUL-free) and returns the handle. |
+| `close_handle` | fn | `pub fn close_handle(handle: usize)` | Closes a handle from `open_file` (errors ignored: the handle is gone either way). |
+| `remove_file` | fn | `pub fn remove_file(path: Slice<u8>) fails i32` | Deletes the file at `path`. |
+| `rename_replace` | fn | `pub fn rename_replace(from: Slice<u8>, to: Slice<u8>) fails i32` | Renames `from` to `to`, replacing a file at `to` (MoveFileExW REPLACE_EXISTING; atomic on one volume, not flushed: D986). |
+| `name_entropy` | fn | `pub fn name_entropy(salt: u64): u64` | 64 bits for a temporary file name: the performance counter and the process / thread ids, with `salt`. |
 | `exit_process` | fn | `pub fn exit_process(code: i32): never` | Ends the process with `code` (the exit status a parent sees). |

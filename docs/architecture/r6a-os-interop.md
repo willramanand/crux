@@ -219,6 +219,20 @@ R6a.5 (args / env / path / fs boundary), R6a.11 (bind-c input, link names, spawn
   exe path). SIGPIPE (D844) is ignored for programs importing `std::io` (std::env imports it). Runtime
   hooks live in `runtime/args.c`, included by panic.c (one precompiled object, gc drops unused).
   Alt: name `env::get`; Rust's CRT rule; exe path for an empty line; a separate runtime object.
+- D847 (R6a.4b) `write_atomic` temp name `.<name>.<16 hex>.tmp` beside the target; 64 bits from
+  `getentropy` (POSIX) or QueryPerformanceCounter ^ pid ^ tid ^ try salt (Windows, not a CSPRNG), mixed
+  by xorshift. Safety = exclusive create (CREATE_NEW / O_EXCL: an existing file or symlink is never
+  followed), name only avoids clashes; `already_exists` retries up to 64 names, then fails. Alt: BCryptGenRandom
+  on Windows (extra import lib); a fixed `<name>.tmp` (two writers clash).
+  Permissions: temp is created 0666 & ~umask (Windows default ACL), so the target's mode / ACL / attributes
+  are lost on replace (fix in 4c: fstat target + fchmod temp before rename; Windows copy attributes).
+- D848 (R6a.4a) paths: `PathView` borrows a `Slice<u8>` (no StringView constructor: view loans are
+  untracked, D557); style = target unless `posix` / `windows` / `with_style`. Rust `std::path` rules for
+  components / parent / file_name / extension / push / join (verbatim push not normalized, like Rust).
+  `normalize()` is Crux's own and lexical: drops `.`, folds `name/..`, keeps leading `..` of a relative
+  path, drops `..` at a root, empty -> `.`, verbatim unchanged. Windows long paths: absolute drive / UNC
+  >= 248 bytes -> normalize then `\\?\` / `\\?\UNC\` at the OS call; relative ones not prefixed (debt).
+  Alt: `PathView.new(StringView)` once D557 tracks views; process long-path manifest opt-in.
 
 Estimate: 11 steps / 27 slices
 
@@ -545,3 +559,30 @@ Estimate: 11 steps / 27 slices
   signature + hook calls per program; Linux assertions run in G4), ir-builder hook text, link-size case 6
   (args-only: args path kept, no var / cwd / stream code). Hello world unchanged (case 1).
 - Left: debt rows `R6a.3`.
+
+### R6a.4ab (branch `r6a-4ab-path-file`, implementation notes)
+- `stdlib/std/path.cx` (4a, D848): `Style`, `PrefixKind`, `Component { kind, start, end }` (byte range into
+  the view), `PathView` (ref struct: `Slice<u8>` + style) and `Path` (owns an `OsString`). One private
+  `layout()` (prefix, verbatim, physical / implicit root, body start) drives `next_component`, `parent`
+  (end of the previous component), `file_name` / `extension` / `file_stem` (`name_range`), `is_absolute`
+  (Windows: root and prefix; implicit root for non-verbatim UNC / device), `push` / `join` (Rust rules)
+  and `normalize`. POSIX style splits only on `/` (`body_end`), verbatim only on `\`.
+- `stdlib/std/fs.cx` (4b): `OpenOptions` (pub bools; bad mixes = `invalid_input` before any OS call),
+  `File impl io::Read, io::Write` closed by `drop fn`, `read_file(path, allocator)`, `write_file`,
+  `write_atomic` (D847 temp name, D986 no fsync; temp removed on every failure path), `remove_file`.
+  `check_path`: empty = `not_found`, NUL anywhere = `invalid_input`.
+- Backends: Windows `CreateFileW` (share read / write / delete, no inheritable handle), `DeleteFileW`,
+  `MoveFileExW(REPLACE_EXISTING)`; `wide_path` builds the NUL-terminated wide path and, for absolute
+  drive / UNC paths of 248+ bytes, normalizes and prefixes `\\?\` / `\\?\UNC\`. POSIX `open` (O_CLOEXEC,
+  mode 0666, EINTR retry; per-OS flag values Linux / macOS), `unlink`, `rename`, `getentropy`.
+  `io::ErrorKind` gains `already_exists`, `is_a_directory`, `not_a_directory`, `directory_not_empty`,
+  `storage_full`, `read_only_filesystem`, `invalid_filename`, `busy` (Win32 codes + errno, per-OS ENOTEMPTY
+  / ENAMETOOLONG in `os_kind`).
+- Tests: `test_path_vectors` (48 vectors ported from Rust `library/std/src/path/tests.rs`: unix + windows
+  decompositions, push; O0 + O2), `test_fs_files` (empty, 70 KiB binary round trip, not_found, NUL refused,
+  create_new clash, append, bad option mix, atomic replace, atomic onto a directory leaves no temp, no file
+  name, 400+ byte path; directory listing checked exact; O0 + O2; linux-x64 + macos-arm64 `check`),
+  std-os-fault fs leg (7-byte reads, disk-full writes mid `write_atomic` keep the old file and leave no
+  temp; O0 + O2), link-size case 7 (read-only fs program has no write / atomic / remove / entropy code).
+  Manual ch20 paths + files sections doctested. Hello world unchanged (case 1).
+- Left: 4c metadata / directories; debt rows `R6a.4ab`.

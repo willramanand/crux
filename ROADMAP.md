@@ -1102,6 +1102,10 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
   - [x] R6a.3 args + env + cwd (`r6a-3-args-env`, D846): `std::ffi` OsString / OsStr, `std::env` args /
         var_os / current_dir, Win own cmdline split (vs CommandLineToArgvW oracle), POSIX argv + SIGPIPE
         startup hooks only when std::env / std::io imported (hello world unchanged), link-size args case
+  - [ ] R6a.4 path + fs: [x] 4a `std::path` PathView / Path + [x] 4b `std::fs` File / read_file / write_file /
+        write_atomic / remove_file (`r6a-4ab-path-file`, D847-D848, 48 Rust path vectors, fs kinds in
+        io::ErrorKind, Win long paths verbatim, fault-shim fs leg, link-size fs case); [ ] 4c metadata / dirs;
+        [ ] 4d fault pass
   - [ ] R6a.6 `c struct` / `c union` by value: [x] slice 1 Win64 + i128 (`r6a-6-cstruct`, ctest `c-struct-twins`
         73 generated shapes both ways O0 + O2 + IR shape vs clang; other targets E0609); [x] slice 2 SysV x64 +
         Win64 i128 result + linux-gnu twin leg (`r6a-6b-sysv`, 84 shapes + reg exhaustion, run Windows + Linux,
