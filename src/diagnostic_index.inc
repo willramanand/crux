@@ -188,7 +188,7 @@ static const DiagnosticCode diagnostic_codes[] = {
     {"E0836", "`&raw` operand is not a place", 69, 1},
     {"E0841", "a `@layout::gpu` field whose CPU offset, array stride or type breaks the GPU rule (std140 / std430 / scalar): misaligned offset, std140 array stride 4 vs 16, a member inside the padding after a struct / array, `bool`, a pointer or bitfield; the text names the CPU and GPU values and the fix", 70, 1},
     {"E0842", "`@layout::bits(W)` on a non-integer field, or W is 0 or wider than the field type; a constant written to a bitfield that does not fit W bits", 71, 1},
-    {"E0843", "`new` of a type aligned above the allocator's 16 bytes (`@layout::align(32)`; aligned allocation lands in R5)", 72, 1},
+    {"E0843", "retired (R5.1a): `new` now allocates at the type's alignment, so `@layout::align(64)` types heap-allocate", 72, 1},
     {"E0880", "bad `test` declaration: empty name or control characters in it, duplicate name in the module, malformed `panics` code", 73, 1},
     {"E0890", "`@build::embed` path refused: absolute, `\\`, `:`, device name, or it resolves outside the package root (`..`, symlink, junction)", 74, 1},
     {"E0891", "`@build::embed` file missing, not a regular file (directory, device) or unreadable", 75, 1},

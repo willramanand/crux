@@ -28,8 +28,8 @@ using Emit = std::function<void(IrTypes&, ModuleBuilder&, FunctionBuilder&)>;
 void declare_runtime(IrTypes& t, ModuleBuilder& m) {
     auto ptr = t.ptr(), i32 = t.i32(), none = t.void_type();
     m.declare({"crux_panic", none, {ptr, ptr, i32, i32}, {}, {}});
-    m.declare({"crux_allocate", ptr, {t.i64(), ptr, ptr, i32, i32}, {}, {}});
-    m.declare({"crux_deallocate", none, {ptr, ptr}, {}, {}});
+    m.declare({"crux_allocate", ptr, {t.i64(), t.i64(), ptr, ptr, i32, i32}, {}, {}});
+    m.declare({"crux_deallocate", none, {ptr, t.i64(), t.i64(), ptr}, {}, {}});
     m.declare({"crux_note_drop", none, {ptr}, {}, {}});
 }
 

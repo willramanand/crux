@@ -29,8 +29,8 @@ std::string TextSink::finish() const {
                                : std::string("target datalayout = \"") + datalayout + "\"\n") +
            std::string("target triple = \"") + triple + "\"\n" + globals.str() +
            "\ndeclare void @crux_panic(ptr, ptr, i32, i32) noreturn\n" +
-           "declare ptr @crux_allocate(i64, ptr, ptr, i32, i32)\n"
-           "declare void @crux_deallocate(ptr, ptr)\n"
+           "declare ptr @crux_allocate(i64, i64, ptr, ptr, i32, i32)\n"
+           "declare void @crux_deallocate(ptr, i64, i64, ptr)\n"
            "declare void @crux_note_drop(ptr)\n" +
            declarations.str() + "\n" + code.str();
 }

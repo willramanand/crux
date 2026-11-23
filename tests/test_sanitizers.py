@@ -68,6 +68,21 @@ fn main():i32{
     return y-5;
 }
 """
+# R5.1a: `new` of over-aligned types (64 / 4096) and a plain one; exit 0 = aligned + freed.
+ALIGNED_SOURCE = """module main;
+@layout::align(64) struct A{v:i32;}
+@layout::align(4096) struct B{v:u8;}
+struct P{x:i64;}
+fn main():i32{
+    let a=new A{v:1};
+    let b=new B{v:2};
+    let c=new P{x:3};
+    let pa=&raw *a;
+    let pb=&raw *b;
+    if(pa.addr()%64!=0||pb.addr()%4096!=0){return 1;}
+    return a.v+(b.v as i32)+(c.x as i32)-6;
+}
+"""
 # The asan pass's out-of-line report call for a 4-byte load (Crux `item.value`).
 ASAN_CHECK = b"__asan_report_load4"
 
@@ -213,6 +228,17 @@ def main() -> int:
         f.check(report.returncode != 0 and f"AddressSanitizer: {kind}" in report.stderr,
                 f"{name}: no {kind} report: exit {report.returncode}: {report.stderr[-2000:]}")
         f.check(not line or line in report.stderr, f"{name}: report names no {line}: {report.stderr[-2000:]}")
+    # R5.1a: over-aligned `new` (_aligned_malloc / aligned_alloc + the matching free, trace
+    # header padded to align) runs clean under ASan, plain and traced.
+    aligned_source = work / "aligned.cx"
+    aligned_source.write_text(ALIGNED_SOURCE, encoding="utf-8")
+    for flags in ((), ("--trace-resources",)):
+        program = out / f"aligned{len(flags)}{suffix}"
+        result = cruxc_run(cruxc, "build", str(aligned_source), "-o", str(program), "--cache-root",
+                           str(cache), "--format", "json", *asan, *flags)
+        f.check(result.returncode == 0, f"aligned {flags} build: {result.stdout}{result.stderr}")
+        clean = run(program=program)
+        f.check(clean.returncode == 0, f"aligned {flags}: exit {clean.returncode}: {clean.stderr[-2000:]}")
     # D508: sets that do not build here, and check.
     # Fuzzer sets without --fuzz-target are E0005 (slice 5d; tests/test_fuzzer.py builds them).
     for flag, code in (("--sanitize=thread", "E0816"), ("--sanitize=fuzzer", "E0005"),

@@ -623,10 +623,13 @@ Value Backend::expression_value(const Expr& e) {
         }
         auto [ln, col] = source->position(e.span.start);
         const auto label = type_label(payload).value(types);
-        auto allocated = fn.call(module.callee("crux_allocate"),
-                                 {fn.size_of(ir(payload)), label, source_global.value(types),
-                                  fn.integer(types.i32(), std::to_string(ln)),
-                                  fn.integer(types.i32(), std::to_string(col))});
+        // R5.1a: the payload's own alignment (`@layout::align(64)` gets a 64-aligned block).
+        const auto held = ir(payload);
+        auto allocated = fn.call(
+            module.callee("crux_allocate"),
+            {fn.size_of(held), fn.integer(types.i64(), std::to_string(types.alignment(held))),
+             label, source_global.value(types), fn.integer(types.i32(), std::to_string(ln)),
+             fn.integer(types.i32(), std::to_string(col))});
         // The allocation is untyped memory that now holds the payload.
         auto pointer = Addr::assume(*allocated, ir(payload));
         if (in_memory) {

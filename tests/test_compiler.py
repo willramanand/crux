@@ -11304,10 +11304,8 @@ fn main():i32{
         data=self.envelope(self.invoke('build',source,'-o',output,'--cache-root',cache,'--format','json','--emit-llvm'))
         ir=''.join(path.read_text() for path in (cache/'cache').glob('*/ir/*.ll'))
         self.assertIn('%crux_user_main.W = type {i8, i64}',ir)
-        # L6 (D-C55): `new` of a type aligned above 16 is refused until R5's aligned allocation;
-        # 16 itself is fine.
-        data=self.reject('module main; @layout::align(32) struct A{v:i32;} fn main(){ let a=new A{v:1}; }','E0843')
-        self.assertIn("type alignment 32 exceeds the allocator's 16",data['diagnostics'][0]['message'],data)
+        # R5.1a (old compilers: E0843 for align > 16): `new` allocates at the type's alignment.
+        self.accept('module main; @layout::align(32) struct A{v:i32;} fn main(){ let a=new A{v:1}; }')
         self.accept('module main; @layout::align(16) struct A{v:i32;} fn main(){ let a=new A{v:1}; }')
         # H3.1b2 (D698): a field's align puts a zero-byte marker before it; reads, writes,
         # literals, by-value calls, arrays, nested and generic records use source field numbers.
@@ -11852,6 +11850,21 @@ fn main():i32{
                                  'unsupported' if code=='E0901' else 'error')
                 self.assertEqual(data['diagnostics'][0]['code'],code,data)
                 self.assertIn(needle,data['diagnostics'][0]['message'],data)
+
+    def test_aligned_new(self):
+        # R5.1a (r5-alloc-collections.md): `new` passes the payload's align to the runtime and the
+        # drop passes size + align back (_aligned_free above 16). Old compilers: E0843.
+        body = ('@layout::align(64) struct A{v:i32;} @layout::align(4096) struct B{v:u8;}'
+                ' struct P{x:i64;}'
+                'fn main():i32{ let a=new A{v:1}; let b=new B{v:2}; let c=new P{x:3};'
+                ' let pa=&raw *a; let pb=&raw *b;'
+                ' if(pa.addr()%64!=0){return 1;} if(pb.addr()%4096!=0){return 2;}'
+                ' if(a.v+(b.v as i32)+(c.x as i32)!=6){return 3;} return 42; }')
+        for mode in ('debug', 'release'):
+            with self.subTest(mode=mode):
+                self.native('module main; ' + body, 42, mode=mode)
+                # Trace header padded to align: alloc / free pairs still match.
+                self.resources(body, 42, mode=mode)
 
     def test_layout_gpu_rules(self):
         # H3.4a (layout-control.md "GPU check", L22-L26): `@layout::gpu` checks the engine
@@ -13402,9 +13415,10 @@ fn main(): i32 { return run(); }
 int printf(const char*, ...);
 void abort(void);
 void crux_panic(void* a, void* b, int c, int d) { (void)a; (void)b; (void)c; (void)d; abort(); }
-void* crux_allocate(long long n, void* a, void* b, int c, int d) {
-    (void)n; (void)a; (void)b; (void)c; (void)d; abort(); return 0; }
-void crux_deallocate(void* a, void* b) { (void)a; (void)b; abort(); }
+void* crux_allocate(long long n, long long m, void* a, void* b, int c, int d) {
+    (void)n; (void)m; (void)a; (void)b; (void)c; (void)d; abort(); return 0; }
+void crux_deallocate(void* a, long long n, long long m, void* b) {
+    (void)a; (void)n; (void)m; (void)b; abort(); }
 void crux_note_drop(void* a) { (void)a; }
 int take(_Bool b) __asm__("crux_fn_main$take");
 _Bool give(int n) __asm__("crux_fn_main$give");

@@ -49,9 +49,10 @@ HARNESS = r"""#include <stdio.h>
 #include <string.h>
 #include "zlib-ng.h"  /* installed header: the host's own names stay unprefixed */
 void crux_panic(void* a, void* b, int c, int d) { (void)a; (void)b; (void)c; (void)d; abort(); }
-void* crux_allocate(long long n, void* a, void* b, int c, int d) {
-    (void)n; (void)a; (void)b; (void)c; (void)d; abort(); return 0; }
-void crux_deallocate(void* a, void* b) { (void)a; (void)b; abort(); }
+void* crux_allocate(long long n, long long m, void* a, void* b, int c, int d) {
+    (void)n; (void)m; (void)a; (void)b; (void)c; (void)d; abort(); return 0; }
+void crux_deallocate(void* a, long long n, long long m, void* b) {
+    (void)a; (void)n; (void)m; (void)b; abort(); }
 void crux_note_drop(void* a) { (void)a; }
 unsigned long long unit_a_version(void) __asm__("crux_fn_main$unit_a_version");
 unsigned long long unit_a_bound(void) __asm__("crux_fn_main$unit_a_bound");

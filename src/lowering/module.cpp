@@ -20,7 +20,11 @@ void Backend::emit_drop(const Type& type) {
         auto payload = fn.load(object);
         drop_at(*type.element, Addr::assume(payload, ir(*type.element)));
         auto label_text = type_label(*type.element).value(types);
-        fn.call(module.callee("crux_deallocate"), {payload, label_text});
+        // R5.1a: the block's size + align pick the matching free (_aligned_free above 16).
+        const auto held = ir(*type.element);
+        fn.call(module.callee("crux_deallocate"),
+                {payload, fn.size_of(held),
+                 fn.integer(types.i64(), std::to_string(types.alignment(held))), label_text});
     } else if (type.form == Type::Optional) {
         auto tag = fn.field(object, 0);
         auto active = fn.load(tag);
@@ -135,6 +139,19 @@ Backend::Backend(const Program& program, const Partition& partition, size_t cgu,
     module.resolve = [this](const std::string& name) -> std::optional<Callee> {
         const auto found = this->partition.functions.find(name);
         if (found == this->partition.functions.end()) {
+            // R5.1b: the raw `std::memory` trio, declared on first use only (no IR in
+            // programs that never call it).
+            auto& ir_types = this->types;
+            const auto p = ir_types.ptr(), i64 = ir_types.i64();
+            if (name == "crux_rt_allocate") {
+                return Callee{name, p, {i64, i64}, {}, {}};
+            }
+            if (name == "crux_rt_deallocate") {
+                return Callee{name, ir_types.void_type(), {p, i64, i64}, {}, {}};
+            }
+            if (name == "crux_rt_reallocate") {
+                return Callee{name, p, {p, i64, i64, i64}, {}, {}};
+            }
             return std::nullopt;
         }
         return signature(*found->second);
@@ -142,8 +159,8 @@ Backend::Backend(const Program& program, const Partition& partition, size_t cgu,
     // The runtime (runtime/panic.c); run() prints these declarations.
     auto ptr = types.ptr(), i32 = types.i32(), none = types.void_type();
     module.declare({"crux_panic", none, {ptr, ptr, i32, i32}, {}, {}});
-    module.declare({"crux_allocate", ptr, {types.i64(), ptr, ptr, i32, i32}, {}, {}});
-    module.declare({"crux_deallocate", none, {ptr, ptr}, {}, {}});
+    module.declare({"crux_allocate", ptr, {types.i64(), types.i64(), ptr, ptr, i32, i32}, {}, {}});
+    module.declare({"crux_deallocate", none, {ptr, types.i64(), types.i64(), ptr}, {}, {}});
     module.declare({"crux_note_drop", none, {ptr}, {}, {}});
 }
 Backend::~Backend() {

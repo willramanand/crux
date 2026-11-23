@@ -169,8 +169,8 @@ LlvmSink::LlvmSink(const LlvmApi& llvm, LLVMContextRef llvm_context, const std::
     auto* panic = declare_runtime("crux_panic", none, {ptr, ptr, i32, i32});
     api.LLVMAddAttributeAtIndex(panic, static_cast<unsigned>(LLVMAttributeFunctionIndex),
                                 named_attribute("noreturn"));
-    declare_runtime("crux_allocate", ptr, {i64, ptr, ptr, i32, i32});
-    declare_runtime("crux_deallocate", none, {ptr, ptr});
+    declare_runtime("crux_allocate", ptr, {i64, i64, ptr, ptr, i32, i32});
+    declare_runtime("crux_deallocate", none, {ptr, i64, i64, ptr});
     declare_runtime("crux_note_drop", none, {ptr});
 }
 LlvmSink::~LlvmSink() {

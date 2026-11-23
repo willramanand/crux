@@ -150,13 +150,64 @@ _Noreturn void crux_panic(const char* category, const char* file, unsigned line,
 #endif
     abort();
 }
+// R5.1a (r5-alloc-collections.md): every block has a power-of-two alignment. Up to
+// CRUX_MALLOC_ALIGN the plain malloc family serves it (x64 / arm64 malloc returns 16-byte
+// blocks). Above it: Linux aligned_alloc (size rounded up to a multiple of align); Windows
+// over-allocates with malloc and keeps the raw block pointer just below the payload (D817:
+// _aligned_malloc would pull libucrt align.obj into every program, +7 KiB hello world), so free
+// needs the align. Sizes past isize::MAX are refused before any arithmetic (D954 limit) and
+// size + align is checked, so no padding sum can wrap.
+#define CRUX_MALLOC_ALIGN 16
+#define CRUX_SIZE_LIMIT ((size_t)PTRDIFF_MAX)
+static int crux_align_valid(size_t align) {
+    return align && !(align & (align - 1));
+}
+static void* crux_block_allocate(size_t size, size_t align) {
+    if (!size) {
+        size = 1;
+    }
+    if (size > CRUX_SIZE_LIMIT || !crux_align_valid(align)) {
+        return NULL;
+    }
+    if (align <= CRUX_MALLOC_ALIGN) {
+        return malloc(size);
+    }
+#ifdef _WIN32
+    // align >= 32 > the 16-byte malloc alignment, so payload - raw is in [16, align]: room for
+    // the raw pointer below the payload.
+    if (align > CRUX_SIZE_LIMIT - size) {
+        return NULL;
+    }
+    char* raw = malloc(size + align);
+    if (!raw) {
+        return NULL;
+    }
+    char* payload = (char*)(((uintptr_t)raw + align) & ~(uintptr_t)(align - 1));
+    memcpy(payload - sizeof raw, &raw, sizeof raw);
+    return payload;
+#else
+    return aligned_alloc(align, (size + align - 1) & ~(align - 1)); // no wrap: size <= isize::MAX
+#endif
+}
+static void crux_block_free(void* block, size_t align) {
+#ifdef _WIN32
+    if (align > CRUX_MALLOC_ALIGN) {
+        char* raw;
+        memcpy(&raw, (char*)block - sizeof raw, sizeof raw);
+        free(raw);
+        return;
+    }
+#endif
+    (void)align;
+    free(block);
+}
 #if CRUX_TRACE_RESOURCES
-typedef union {
-    long double alignment;
-    void* pointer_alignment;
-    struct { uint64_t id; } info;
-} CruxHeader;
+// The trace id sits in the 8 bytes before the payload; the header area is max(16, align) bytes,
+// so the payload keeps the block's alignment.
 static uint64_t next_resource;
+static size_t crux_header_size(size_t align) {
+    return align > CRUX_MALLOC_ALIGN ? align : CRUX_MALLOC_ALIGN;
+}
 #endif
 // H1.5 (D84, D511): test-only fault, ASan variants only (trace or not): one byte read past the
 // new block, so ASan reports heap-buffer-overflow with the Crux allocation site as caller frame.
@@ -187,39 +238,89 @@ const char* __asan_default_options(void) {
 #endif
 #endif
 #endif
-void* crux_allocate(size_t bytes, const char* type, const char* file, unsigned line, unsigned column) {
-    if (!bytes) { bytes = 1; }
-#if CRUX_TRACE_RESOURCES
-    if (bytes > SIZE_MAX - sizeof(CruxHeader) || next_resource == UINT64_MAX) {
+void* crux_allocate(size_t bytes, size_t align, const char* type, const char* file, unsigned line,
+                    unsigned column) {
+    if (!bytes) {
+        bytes = 1;
+    }
+    if (!crux_align_valid(align)) {
         crux_panic("P0005: allocation failed", file, line, column);
     }
-    CruxHeader* header = malloc(sizeof(CruxHeader) + bytes);
-    if (!header) { crux_panic("P0005: allocation failed", file, line, column); }
-    header->info.id = ++next_resource;
-    fprintf(stderr, "crux.alloc %llu %s\n", (unsigned long long)header->info.id, type);
+#if CRUX_TRACE_RESOURCES
+    const size_t header = crux_header_size(align);
+    if (bytes > CRUX_SIZE_LIMIT - header || next_resource == UINT64_MAX) {
+        crux_panic("P0005: allocation failed", file, line, column);
+    }
+    char* block = crux_block_allocate(header + bytes, align);
+    if (!block) {
+        crux_panic("P0005: allocation failed", file, line, column);
+    }
+    char* payload = block + header;
+    const uint64_t id = ++next_resource;
+    memcpy(payload - sizeof id, &id, sizeof id);
+    fprintf(stderr, "crux.alloc %llu %s\n", (unsigned long long)id, type);
 #ifdef CRUX_ASAN_FAULT
-    crux_asan_fault(header + 1, bytes);
+    crux_asan_fault(payload, bytes);
 #endif
-    return header + 1;
+    return payload;
 #else
     (void)type;
-    void* pointer = malloc(bytes);
-    if (!pointer) { crux_panic("P0005: allocation failed", file, line, column); }
+    void* pointer = crux_block_allocate(bytes, align);
+    if (!pointer) {
+        crux_panic("P0005: allocation failed", file, line, column);
+    }
 #ifdef CRUX_ASAN_FAULT
     crux_asan_fault(pointer, bytes);
 #endif
     return pointer;
 #endif
 }
-void crux_deallocate(void* pointer, const char* type) {
+void crux_deallocate(void* pointer, size_t bytes, size_t align, const char* type) {
+    (void)bytes;
 #if CRUX_TRACE_RESOURCES
-    CruxHeader* header = (CruxHeader*)pointer - 1;
-    fprintf(stderr, "crux.free %llu %s\n", (unsigned long long)header->info.id, type);
-    free(header);
+    char* payload = pointer;
+    uint64_t id;
+    memcpy(&id, payload - sizeof id, sizeof id);
+    fprintf(stderr, "crux.free %llu %s\n", (unsigned long long)id, type);
+    crux_block_free(payload - crux_header_size(align), align);
 #else
     (void)type;
-    free(pointer);
+    crux_block_free(pointer, align);
 #endif
+}
+// R5.1b: the raw `std::memory` trio (allocate / deallocate / reallocate). NULL on failure (the
+// caller's `u8*?`), never a panic; the compiler validates align before the call (P0010). No
+// trace header: these blocks never meet crux_deallocate.
+void* crux_rt_allocate(size_t size, size_t align) {
+    return crux_block_allocate(size, align);
+}
+void crux_rt_deallocate(void* pointer, size_t size, size_t align) {
+    (void)size;
+    if (pointer) {
+        crux_block_free(pointer, align);
+    }
+}
+// On failure the old block stays live and untouched (C realloc contract).
+void* crux_rt_reallocate(void* pointer, size_t old_size, size_t align, size_t new_size) {
+    if (!pointer) {
+        return crux_block_allocate(new_size, align);
+    }
+    if (!new_size) {
+        new_size = 1;
+    }
+    if (new_size > CRUX_SIZE_LIMIT || !crux_align_valid(align)) {
+        return NULL;
+    }
+    if (align <= CRUX_MALLOC_ALIGN) {
+        return realloc(pointer, new_size);
+    }
+    void* moved = crux_block_allocate(new_size, align);
+    if (!moved) {
+        return NULL;
+    }
+    memcpy(moved, pointer, old_size < new_size ? old_size : new_size);
+    crux_block_free(pointer, align);
+    return moved;
 }
 void crux_note_drop(const char* type) {
 #if CRUX_TRACE_RESOURCES

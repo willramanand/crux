@@ -7377,16 +7377,7 @@ class Checker {
             validate_qualification(e->args[0]); // `new Pair<T> { .. }`: E0901 (R4c c1)
             auto type = literal_type(*e->args[0], {});
             expression(e->args[0], type);
-            // H3.1b (D-C55, L6): the allocator hands out 16-byte alignment until R5's aligned
-            // allocation, so an over-aligned payload is refused, never misaligned.
-            std::set<std::string> open;
-            if (const auto laid = layout_type(type, open);
-                laid && layout_types.alignment(*laid) > 16) {
-                s.fail("E0843",
-                       "type alignment " + std::to_string(layout_types.alignment(*laid)) +
-                           " exceeds the allocator's 16 (aligned allocation lands in R5)",
-                       e->span);
-            }
+            // R5.1a: `new` allocates at the payload's alignment (E0843 retired).
             e->type = Type::compose(Type::Owner, std::move(type));
             break;
         }
