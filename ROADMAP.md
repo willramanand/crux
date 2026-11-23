@@ -1079,6 +1079,11 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       `SysFreeString`, null = empty, embedded NUL kept, borrows as `Utf16View`; [in] = caller-owned borrow, [out] =
       callee-allocated, caller frees (binding tool maps both). Check: BSTR round trip through a COM method, leak
       trace, embedded-NUL and null cases
+- [ ] H9.3b [O] (lead proposal 2026-11-22, backlog: no G1 / Vortex need) COM automation types: `Variant` /
+      `PropVariant` safe wrappers (VARTYPE tag checked on read, drop -> `VariantClear` / `PropVariantClear`),
+      `SafeArray<T>` owner + scoped access guard (`SafeArrayAccessData` / `UnaccessData`, bounds from the descriptor),
+      binding tool maps them; `IDispatch` late binding later. Check (Win): WMI query (`IWbemClassObject::Get`),
+      Shell `IPropertyStore` read, SAFEARRAY round trip, VT mismatch -> error not UB, leak trace
 - [ ] H9.4 [O] Objective-C runtime, generated sends, `Id<T>`. Check (macOS host): NSString round trip, Crux
       subclass method called by Foundation; stays open (never claimed) until a macOS host runs it
 - [ ] H9.5 [O] Blocks ABI (stack / global / heap from `own Fn`). Check (macOS): `dispatch_sync` + NSArray
