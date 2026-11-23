@@ -672,7 +672,7 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
 - [ ] Operator interfaces (§11 table + amendment §5 rule 10: `BitAnd` `BitOr` `BitXor` `Shl` `Shr` `BitNot`), with
       generics; tests per operator incl. trap behaviour
 - [ ] `unsafe` boundary + raw pointers -> H2 (amendment §3), right after R4
-- [ ] Rhift need R4-1: receiver-less interface functions, called through a type param (`B.create_buffer(..)`) (rhift-design.md §7) **G1 gate** — spec amendment slice (R4c / R4d): short spec design note -> user review before build
+- [ ] Rhift need R4-1: receiver-less interface functions, called through a type param (`B.create_buffer(..)`) (rhift-design.md §7) **G1 gate** — user-approved D946 / D947 (`r4-rhift-spec-notes.md`), ~3 slices, buildable now (lane A after c7f)
 - [ ] Rhift need R4-2: bounds on associated types (`type Device: RawDevice;`) (rhift-design.md §7)
 - [ ] Rhift need R4-3: phantom / unused type parameters (zero size, variance-free; `Pipeline<Bind, Push, Vert>`) (rhift-design.md §7) **G1 gate**
 - [ ] Rhift need R4-4: destructure-consume of a linear value in its defining module (`let CommandList { raw, .. } = move cl;`) (rhift-design.md §7) **G1 gate**
@@ -680,8 +680,8 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
 - [ ] Rhift need R4-10: `Plain` / `Copy` as generic bounds (`fn Mapping.write<T: Plain>`) (rhift-design.md §7)
 - [ ] Rhift need R4-11: associated constants in interfaces (`const LAYOUT: LayoutDesc;`) (rhift-design.md §7)
 - [ ] Rhift need R4-12: compile-time field iteration (`fields_of<T>()` in `const fn`; proposal only, Rhift default needs none) (rhift-design.md §7)
-- [ ] Rhift need R4-13: `ref enum` (payloads borrow or hold a `ref struct`; linear if any payload is linear) (rhift-design.md §7) **G1 gate** — spec amendment slice (R4c / R4d): short spec design note -> user review before build
-- [ ] Rhift need R4-14: multi-source returned borrows `from a, b` (`core.map(&mut buf)`, U9) (rhift-design.md §7) **G1 gate** — spec amendment slice (R4c / R4d): short spec design note -> user review before build
+- [ ] Rhift need R4-13: `ref enum` (payloads borrow or hold a `ref struct`; linear if any payload is linear) (rhift-design.md §7) **G1 gate** — user-approved D948 (`r4-rhift-spec-notes.md`), ~4 slices after R4b b5-b7
+- [ ] Rhift need R4-14: multi-source returned borrows `from a, b` (`core.map(&mut buf)`, U9) (rhift-design.md §7) **G1 gate** — user-approved D949 (`r4-rhift-spec-notes.md`), ~3 slices, buildable now
 - Rhift G1 gate needs (P, already planned): R4-7 (rhift-design.md §7)
 
 ## IS1 Interface syntax revert (user 2026-11-22; in R4) — design: `docs/architecture/interface-syntax-revert.md` (D700-D709)

@@ -1,0 +1,210 @@
+# Rhift spec notes R4-1 / R4-13 / R4-14 (user-reviewed 2026-11-22)
+
+Decisions (user walkthrough 2026-11-22, all option A):
+- **D946** R4-1: generic code calls a receiver-less requirement as `T.name(..)` (qualify `T.Iface.name(..)` on E0416); not callable through `&I`.
+- **D947** R4-1: type param named like a visible module alias -> E0101.
+- **D948** R4-13: explicit `ref enum` / `linear ref enum`, `ref struct` rules reused; `_` / unbound arm over a linear payload -> E0208.
+- **D949** R4-14: `from a, b` = union of listed inputs' loans; never inferred.
+
+## R4-1 Receiver-less interface functions, called through a type parameter
+
+### 1. Need
+Rhift backend contract (rhift-design.md 4.2 :161-173): a backend is an empty marker type (`struct D3d12 {}`).
+Its ~120 entry points take native objects, not a backend value. Generic code holds no `B` value, so it names
+the backend by type:
+```c
+pub interface Backend {
+    type Device; type Buffer;
+    fn create_buffer(dev: &Self.Device, desc: &BufferDesc, at: Placement): Self.Buffer fails GpuError;
+}
+fn DeviceCore.create_buffer<B: Backend>(self: &DeviceCore<B>, desc: &BufferDesc, at: Placement): Buffer fails GpuError {
+    let raw = try B.create_buffer(&self.raw, desc, at);   // <- the missing call form
+}
+```
+Today (probed, main 38ed4a36, build/cruxc.exe): a `self`-less requirement already declares fine and conformance
+checks it (E0412 / E0413); concrete calls run (`S.make(7)`, `N.open(5)` with `Self.Dev` types). Missing only:
+`T.make(7)` in a generic body -> `E0110 unknown module alias T` (checker reads `T.` as a module path). Same for
+an owner param (`fn H.mk()` on `struct H<T: Maker>`). So: one new call form, no new declaration form.
+
+### 2. Proposal
+- In a generic body, `T.name(args)` calls requirement `name` of a bound of `T` (`T` = type param of the fn or of
+  its owner type). Same spelling as a factory on a concrete type (`Player.create()`, spec 4 Methods and factories).
+- Works for any requirement; `self` ones may also be called this way (`T.get(&t)` = `t.get()`).
+- Two bounds declare `name` -> E0416; qualify: `T.Backend.submit(..)` (same rule as qualified members today).
+- Body checked once against the requirement (Self = T, `Self.X` = `T.X`); each instance calls the concrete
+  `fn D3d12.create_buffer` directly. No table, no indirection.
+- Object safety: a receiver-less requirement is not callable through `&I` (no value to find the table). `&I` stays
+  formable for the other methods (spec 11 Object safety says the same for generic methods). `&I` = E0901 today; R4d d1.
+- A type param named like a visible module alias -> E0101 at the param (no guessing which one `x.f` means).
+```c
+fn build<T: Maker>(): i32 { let t = T.make(7); return t.get(); }   // ok, build<S>() == 7
+fn bad<T>(): i32 { return T.make(7).get(); }                     // E0102: T has no bound declaring make
+fn two<T: Maker + Factory>(): T { return T.make(1); }            // E0416: call T.Maker.make(..) or T.Factory.make(..)
+```
+
+### 3. Options
+- A (default): `T.name(..)`. Reuses the concrete factory shape; zero new syntax.
+- B: free form `Backend.create_buffer<B>(..)`. No `T.` path rule, but unlike every other call; longer at ~120 sites.
+- C: do not add; workaround = `self: Self` on every entry + pass `B {}` around (noise on every call, fake value), or
+  methods on `Self.Device` (needs methods on associated types: not in spec, bigger change).
+
+### 4. Rule 11 + interactions
+- a no alloc; b freestanding; c lowers to a direct call a C programmer writes (`d3d12_create_buffer(dev, ..)`); d static
+  call, cost visible; e nothing skipped; f one way (type-path call already exists); g one resolver branch + one key.
+- Borrow checker: none new; args checked like any call; returned borrows use the requirement `from` (checker.cpp:4243).
+- Linear / ref params: keep their written modes. Generics: one instance per backend (3 with Null) = the measured G2
+  compile-time check (rhift-design 4.2 :202-206), no per-call cost. Later L7 default bodies call `Self.name(..)` same way.
+
+### 5. Size (slices < 1 h) + seams
+1. [O] checker: `find_function` (src/checker.cpp:4051): before `qualified()` (:4061 -> E0110 at :4040), `T.name` with T a
+   type param of the fn / owner -> `bound_method` (:4136; receiver flag already derived at :4189); qualified
+   `T.I.name`; alias clash E0101. Check: accept + reject tests via `cruxc check`.
+2. [O] lowering: bound calls pick the impl by the receiver type (`c->args[0]->type`, src/codegen/instances.cpp:647-657;
+   `concrete_method` :354, `template_method` :648). Record the bound param type on the call Expr, substitute per
+   instance. Check: run O0 / O2, cross-module, `CRUX_INTERNAL_RECHECK_INSTANCES=1`.
+3. [S] LSP def / hover on `T.name` (bound_requirements, checker.cpp:4107), spec 11 text + object-safety line, manual.
+   Check: lsp test, doc check.
+
+### 6. Tests
+- accept: `T.make` returning Self; `Self.Dev` param + result (Rhift shape); owner param in `fn H.mk`; bound forwarded
+  through 2 generic fns; cross-module interface + impl; enum and `u32 impl I` implementors.
+- run O0 + O2: 3 implementors in one program, each instance reaches its own fn (distinct exit codes).
+- reject: no bound (E0102); two bounds (E0416) + qualified ok; bad arg type (E0102); param named like alias (E0101).
+- old-code proof: every accept test fails on main with E0110.
+
+## R4-13 `ref enum`: tagged unions whose payloads borrow
+
+### 1. Need
+rhift-design.md 4.5 :373-378 and 4.9 :674-696:
+```c
+pub ref enum Placement { committed, dedicated, pool { pool: &GpuPool }, placed { heap: &Heap, offset: u64 } }
+pub ref enum Acquired<B: Backend> {   // FrameImage = linear ref struct: borrows the swapchain, must be presented
+    ready { image: FrameImage<B> }, suboptimal { image: FrameImage<B> }, out_of_date, occluded,
+}
+match try swap.acquire(&dev.graphics) {
+    .ready { image } => { draw_into(&mut cl, &image, scene); discard try q.submit_present(move cl, move image); },
+    .suboptimal { image } => { try q.skip(move image); try swap.resize(window.size()); },
+    .out_of_date => try swap.resize(window.size()),
+    .occluded => {},
+}
+```
+Today: spec 6 :360 allows borrowed fields only in `ref struct`. `enum E { v { r: &i32 } }` -> E0204 "borrowed
+references cannot be stored in enum payloads" (src/checker.cpp:9917). Not built yet: `ref struct` (R4b b6 / b7) and
+`linear struct` (R4b b5); both parse-fail E0003 on main. R4-13 sits on top of b5-b7.
+
+### 2. Proposal
+- `ref enum` / `linear ref enum`: payload fields may hold `&T`, `&mut T`, `Slice`, `SliceMut`, `StringView`, a `ref
+  struct` or another `ref enum`. Marker explicit, like `ref struct`.
+- All `ref struct` rules (spec 6 :360-365) apply unchanged: one loan scope; storage = locals, params, returns, fields
+  of `ref struct`, payloads of `ref enum`, local fixed arrays; never `new`, owned containers, globals, plain fields /
+  payloads; copyable only if every payload is copyable and none holds `&mut`; destructor runs before loans end.
+- Linear: an enum with a linear payload is linear (spec 9 :509 aggregate rule, already true for plain enums).
+- Match by value on a linear enum consumes it; each arm must consume its linear bindings; an arm that drops a linear
+  payload unbound (`_`, `.ready { .. }`) -> E0208. `match &a` only borrows; `a` still must be consumed later.
+- `var` reassigned to another variant adds the new loans (as ref struct field assignment).
+- Generic enum with a `ref T` payload must be `ref enum` (generics-borrowing.md D122, struct rule extended).
+```c
+ref enum Pick { none, one { r: &i32 } }
+fn first(x: &i32): Pick { return .one { r: x }; }                 // ok: result depends on x
+enum Bad { one { r: &i32 } }                                      // E0204: payload borrows; declare ref enum
+struct Holder { p: Pick; }                                        // E0204: ref enum in a plain struct
+match move acq { .ready { image } => keep(move image), _ => {} }  // E0208: `_` drops linear suboptimal.image
+```
+
+### 3. Options
+- A (default): `ref enum` marker, ref struct rules reused word for word.
+- B: infer ref-ness from payloads. One keyword less, but editing a payload silently changes where the type may be
+  stored (API break); spec 6 :360 already rejects inferred ref-ness for structs.
+- C: do not add; workaround (rhift 4.5 :383, 4.9 :698): `ref struct` + kind tag + optional fields
+  (`Placement { kind, pool: &GpuPool?, heap: &Heap?, offset }`, `linear ref struct Acquired { status, image: FrameImage? }`).
+  Needs only b6; costs runtime kind checks, no exhaustive match, and a linear `image?` must be consumed on every path.
+
+### 4. Rule 11 + interactions
+- a-e: no alloc, no runtime, same tagged-union layout as `enum` (C: `struct { tag; union {..} }`), cost visible, nothing
+  skipped. f: `ref` prefix means the same on struct and enum. g: new = marker; linear-payload match rules are needed for
+  plain linear enums anyway. Simplicity review :254 flags it as data-type growth: one prefix combo, no new concept.
+- Borrow checker: variant literal = struct literal for loans; by-value binding moves the loans into the binding.
+- Generics: monomorph unchanged (`Acquired<B>` per backend). Layout / codegen: nothing new.
+
+### 5. Size (slices < 1 h, after b5-b7) + seams
+1. [S] parser `ref` / `linear ref` before `enum` (src/parser.cpp:2270, b6 prefix code), flag on `Enumeration`
+   (src/crux.hpp:1110), formatter, tree-sitter (editors/tree-sitter-crux). Check: parse + fmt round trip, grammar test.
+2. [O] checker: lift E0204 for ref enum payloads (checker.cpp:9917); b6 storage checks for enum sites; plain struct /
+   enum holding a ref enum rejected. Check: one reject test per storage site.
+3. [O] borrow: variant literal loans, match-by-value loan move + per-arm linear consumption, reassignment. Check:
+   borrow model cases (tests/borrow_model/seeds.py), run O0 / O2.
+4. [O] generic `ref T` payload + Rhift acquire example end to end (with R4-7). Check: run O0 / O2, instance recheck.
+
+### 6. Tests
+- accept: Placement shape (shared refs, copyable); Acquired shape (linear payload consumed in each arm); `from` result;
+  `match &p`; generic `Acquired<B>` over 2 marker types.
+- reject: plain enum borrowed payload (E0204); ref enum in plain struct / `new` / global / container (E0204 / b6 storage
+  code); unbound linear payload arm and `_` over it (E0208); source mutated while enum live (E0202); copy of one
+  holding `&mut` (move-only error).
+- trace: destructor before loan end; error exit with live linear payload cleans up (spec 9 :508).
+
+## R4-14 Multi-source returned borrows: `from a, b`
+
+### 1. Need
+rhift-design.md 4.5 :413-423 (user call U9 / R-G30). Mapped memory must reach the device (flush / invalidate) and
+the buffer, so the returned view borrows both:
+```c
+pub fn DeviceCore.map<B: Backend>(self: &DeviceCore<B>, buf: &mut Buffer): Mapping<B> from self, buf;
+var m = core.map(buf);                     // m holds a shared loan on core + an exclusive loan on buf
+m.write<Light>(0, n).copy_from(lights);   // device-id check once, in map
+```
+Today: spec 6 :335 "Initially reject returned borrows requiring several independent input dependencies". `from` takes
+one name (src/parser.cpp:2669-2674); `from a, b` -> E0003 on main (probed). One index `Function::borrow_source`
+(src/crux.hpp:971). Call site: result loans = the one source arg loans (src/borrowing.cpp:4444, :4480-4499). Body:
+every returned loan must root at that param (borrowing.cpp:2438-2456). Values already carry many loans (a ref struct
+literal with 2 borrowed fields), so multi-source = a union, not a new analysis. `Mapping` itself is a `ref struct`
+(R4b b6, not built); plain `&T` results need nothing else.
+
+### 2. Proposal
+- `from a, b[, c ..]` names 1+ borrowed inputs (params; after b7 also field paths like `self.text`). Order free;
+  a duplicate or non-borrowed name -> E0204.
+- Callee body: every returned loan roots at one listed input, else E0204 naming the list.
+- Caller: the result depends on the loans of every listed arg; all stay live while the result is live (one scope,
+  same as a ref struct literal). Exclusive inputs stay exclusive.
+- A `&mut` in the result needs a listed exclusive input (existing rule checker.cpp:10153, now "any listed").
+- Never inferred: 2+ borrowed inputs and no `from` stay E0204 (checker.cpp:10138-10146). No silent union.
+- Interface requirement and impl must list the same set (order ignored), else E0413.
+```c
+fn pick(a: &Item, b: &Item, first: bool): &Item from a, b { if first { return a; } return b; }   // ok
+let r = pick(&x, &y, true); y.n = 1; use(r);            // E0202: y is still borrowed by r
+fn bad(a: &Item, b: &Item, c: &Item): &Item from a, b { return c; }   // E0204: must borrow from a or b
+```
+
+### 3. Options
+- A (default, U9 chose it): `from a, b` = union of loans. Smallest step from the one-name `from`.
+- B: per-field sources (`from core: self, buf: buf`), each result field tied to one input; frees inputs separately.
+  New notation; simplicity review :253 says stop adding borrow notations after A.
+- C: do not add; workaround = caller-built literal `Mapping { core: core, buf: buf }` (rhift 4.5 :396-406, after b6).
+  Fields must be pub, device-id check moves to every write, every caller repeats the shape.
+
+### 4. Rule 11 + interactions
+- a-e: compile-time only, no run-time code, nothing hidden or skipped. f: extends the one `from`. g: parser list +
+  index set; the borrow engine already unions loans.
+- Conservative by design: all listed loans live as long as the result (split the value when too strict); same limit as
+  ref struct (spec 6 :365).
+- Generics: inputs fixed once on the generic signature (generics-borrowing.md D123); `ref` params count; substitution
+  never adds an input. Linear / ref struct results (FrameImage-like) work unchanged. Tuples (simplicity X22) fall out.
+- Text: hover / signature `from a, b` (src/resolution.cpp:137); capability name (src/main.cpp:133). No cache or file
+  format change (cache keys hash source).
+
+### 5. Size (slices < 1 h) + seams
+1. [S] parser list (parser.cpp:2669); `borrow_from` -> name list, `borrow_source` -> index set (crux.hpp:970-971,
+   :847 on Expr); signature checks (checker.cpp:10116-10158), conformance match (:10750-10764), bound method copy
+   (:4243), instance copy (src/codegen/instances.cpp:286). Check: accept / reject unit tests.
+2. [O] borrow: call-site union over each source (borrowing.cpp:4444, :4480-4499), `verify_return` over the set
+   (:2438-2456), sparse + dense paths. Check: borrow model seeds + `borrow_diff` oracle + short borrowdiff fuzz run.
+3. [S] LSP hints (src/lsp/features_hints.cpp:229), display, spec 6 :335 sentence replaced, manual, capability.
+   Check: lsp test, doc check. Mapping run test lands with b6.
+
+### 6. Tests
+- accept: pick of two `&T`; `&` + `&mut` sources -> result holding `&mut`; method `from self, buf`; generic `ref T`;
+  requirement + impl with the same set in other order; after b6: Mapping run test O0 / O2.
+- reject: return from unlisted input, duplicate, non-borrowed name (E0204); mutate either source while result live
+  (E0202); impl set differs from requirement (E0413); `&mut` result with only shared sources (E0204).
+- model: borrow_model seeds holding both sources to last use. Old-code proof: accept tests fail on main (E0003).
+
