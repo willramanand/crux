@@ -26,9 +26,9 @@ Autorun (memory `autorun-active`): target S1 fmt + G4 full Rhift (user 2026-11-2
 **NEXT B:** R6a.4 path + fs (r6a-os-interop.md step 4, line ~86: 4a PathView/Path, 4b File + read_file/write_atomic, 4c metadata/read_dir; 4d may go to lane C), then R6a.5 - S1 critical path; then R5.9b..
   Done `r6a-3-args-env` R6a.3 D846: `std::ffi` OsString/OsStr, `std::env` args/var_os/current_dir, Win own cmdline split (shell32 oracle), POSIX argv + SIGPIPE startup hooks only when std::env/io imported (notes `### R6a.3`, debt R6a.3). Lane B next free D847.
   User review lane B: D846, D845, D844, D843 (r6a-os-interop.md Calls), D842, D841, D840 [L, decided default], D816-D839 (r5-alloc-collections.md Calls).
-**NEXT C:** S1 slice 8 (real fmt-cx CLI + fuzz differential; crux-fmt-s1.md Steps 8) once lane B lands R6a.4 path/fs; until then R6a.9 `crux bind-c`, PK.0 planner, L8 slice 3..
-  Done `r5-8b-params-tooling` R5.8b: `params` in fmt-cx, tree-sitter (+ Zed pin), LSP hover / signature help, fuzz seeds, manual (notes r5-alloc-collections.md `### R5.8b`; std may now use `params`). Lane C next free D-C251.
-  User review lane C: D-C250 (crux-for-agents.md Maintenance notes), D-C249 (crux-fmt-s1.md Calls), D-C248 (`### R4-14 slice 3` Calls), D-C247 (`### R4-14 slice 2` Calls), D-C246 (r4-rhift-spec-notes.md `### R4-14 slice 1` Calls), D-C245, D-C244 (`### R4-1 slices 2-3` / `### R4-1 slice 1` Calls); older ids in each doc's Calls + `git log -p -- STATE.md`.
+**NEXT C:** S1 slice 8 (fmt-cx CLI + fuzz diff; crux-fmt-s1.md Steps 8) once lane B lands R6a.4 path/fs; else R6a.9b bind-c enums/unions/opaque/fn-ptr/macros/bitfields (r6a-os-interop.md step 9b ~line 120)..
+  Done `r6a-9a-bind-c` R6a.9a: `crux bind-c` core, libclang run-time load, D985 roots / names / E0611, ctest `bind-c` (notes `### R6a.9a`, debt R6a.9a). Lane C next free D-C253.
+  User review lane C: D-C252, D-C251 (r6a-os-interop.md `### R6a.9a` Calls), D-C250 (crux-for-agents.md), D-C249 (crux-fmt-s1.md), D-C244-D-C248; older ids in each doc's Calls + `git log -p -- STATE.md`.
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =
 closures + `&Interface` added, D103). Range-`for` syntax unspecified (spec §7) -> std uses `while` + `next()`

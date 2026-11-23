@@ -429,6 +429,49 @@ Estimate: 11 steps / 27 slices
     cache_slot callers later).
 - Left: debt rows `R6a.8`.
 
+### R6a.9a (branch `r6a-9a-bind-c`, implementation notes)
+- `crux bind-c --header H --module M --target PROFILE --out F [--include DIR].. [--define N[=V]]..
+  [--sysroot DIR]` (`src/bind_c/bind_c.cpp`, dispatched first in `run_project`, before any project
+  work). `--opt=value` accepted. Usage error exit 2, refusal exit 1, nothing written on refusal.
+- libclang: `src/bind_c/libclang.{hpp,def,cpp}` = own layout-compatible declarations of the stable
+  clang-c ABI (no libclang headers at build), loaded like `llvm_api.cpp` (absolute path,
+  LoadLibraryExW DLL dir + System32 / dlopen RTLD_LOCAL). Path = env `CRUX_LIBCLANG` (absolute) else
+  CMake `CRUX_LIBCLANG_LIBRARY` (`libclang.dll` next to the configured clang; Linux `libclang-23` /
+  `libclang` beside LLVM). Absent -> "cannot load libclang <p>: <os error>". crux never links it.
+- Parse: `-x c -std=c11 -target <profile triple> -nostdinc`, `-I` per root, `--sysroot` + `-isystem
+  <sysroot>/usr/include`, `-D`; SkipFunctionBodies. Any clang error -> printed + refused.
+- Trust (D985): roots = header dir + `--include` + sysroot (weakly_canonical); every file from
+  `clang_getInclusions` outside them -> refused (after parse; nothing is written). Bound items = top-level
+  decls whose file lies under the header dir or an `--include` root (sysroot types resolve canonically).
+  Names: ASCII C identifiers only (else skipped, never echoed), Crux reserved word -> trailing `_`
+  (functions keep the C symbol through `@link::name`), `main` / `crux_*` skipped, one Crux namespace for
+  functions / structs / typedefs: a second C entity on a taken name -> `error[E0611]`, nothing written.
+- Mapping: C scalars -> `c_*` (`_Bool` -> `c_bool`, plain char -> `c_char`, `__int128` -> `i128`,
+  float / double -> `f32` / `f64`); `size_t` / `ptrdiff_t` / `[u]intptr_t` / `[u]intN_t` typedef names ->
+  `c_size` / `c_ptrdiff` / `[u|i]size` / `[u|i]N`; other typedefs -> `pub type T = ..;` (alias identity,
+  R6a.7); struct definitions -> `pub c struct` with `pub` fields (anonymous `typedef struct {..} T` ->
+  `T`, `typedef struct T T` -> one item, self-reference and use-before-definition through
+  `clang_getCursorDefinition`); constant arrays in fields; pointers `T*` / `const T*` / `void*`,
+  nullable in signatures (D-C251). Functions: external linkage, prototype, not variadic (D987), C /
+  target convention; result `void` omitted.
+- Not bound yet -> `// Not bound:` trailer (kind, name, reason): enums, unions, globals, bit-fields,
+  fn pointers (9b), variadics, `long double`, static / inline functions. No version in the text (golden
+  stability; 9c manifest carries it).
+- Tests: ctest `bind-c` (tests/bind_c/test_bind_c.py, registered only when configure found libclang):
+  fixture `tests/bind_c/fixture/shapes.h` -> `shapes.cx.golden` on windows-x64 + linux-x64; golden + main
+  run against clang-compiled C (host, O0: 11 checks incl. struct by value, sret-size record, nullable
+  pointers, keyword-escaped `type`); include outside the roots refused / accepted with `--include`; E0611 x2;
+  C syntax error; usage exit 2; libclang absent -> named error while `crux new` + `check` work; crux
+  import table (llvm-readobj) has no clang.
+- Calls:
+  - D-C251 a C pointer in a function signature binds as nullable `T*?` / `(const T*)?` (C may pass or
+    return NULL, a Crux `T*` is never null); in a `c struct` field it stays `T*` (a `T*?` field is E0609)
+    until the 9c manifest / overlay carries nullability. Alt: `T*` everywhere (unsound on NULL).
+  - D-C252 no default include paths (`-nostdinc`): system headers come only through `--sysroot` /
+    `--include`, so every opened file is under a declared root and output does not depend on the host's
+    SDK. Alt: trust clang's resource dir + host SDK (D985 alt).
+- Left: 9b-9e (Steps 9); debt rows `R6a.9a`.
+
 ### R6a.2a (branch `r6a-2a-io-core`, implementation notes)
 - All Crux, no compiler change. `stdlib/std/io.cx`: `ErrorKind` (other, not_found, permission_denied,
   broken_pipe, interrupted, invalid_input, unexpected_eof, out_of_memory, write_zero), `Error { pub kind,

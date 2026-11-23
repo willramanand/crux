@@ -289,6 +289,29 @@ selected target's list is used, every package in the graph contributes, and an e
 Only a package that names libraries changes its `crux.lock` digest. `cruxc build` takes the same
 names as `--link-lib=NAME` (`E0005` otherwise).
 
+## Binding a C header: `crux bind-c`
+
+`crux bind-c` reads a C header through libclang and writes a Crux module of bindings:
+
+```text
+crux bind-c --header include/shapes.h --module shapes --target windows-x64 --out src/shapes.cx
+```
+
+Functions become `pub extern C fn`, structs `pub c struct` (fields `pub`), typedefs `pub type`, and
+C scalars the `c_*` types below (`size_t` -> `c_size`, `uint32_t` -> `u32`). A pointer in a function
+signature is nullable (`c_int*?`, `(const c_char*)?`) because C may pass or return `NULL`; a struct
+field keeps `T*`. A C name that is a Crux keyword gets a trailing `_` and keeps its symbol:
+`int type(int);` becomes `@link::name("type") pub extern C fn type_(..)`. What cannot be bound yet
+(enums, unions, bit-fields, function pointers, variadic functions, `long double`) is listed in a
+`// Not bound:` comment at the end of the file.
+
+The header is untrusted input. No default include path is searched: every file it opens must lie
+under the header's own directory, an `--include DIR` or the `--sysroot DIR`, else nothing is
+written. `--define NAME[=VALUE]` sets macros. Two C names that land on one Crux name (a
+`struct stat` beside a function `stat`) are `E0611`. The file named by `--out` is the only write.
+libclang is loaded only by this command (`CRUX_LIBCLANG` overrides the path the build found); every
+other `crux` command runs without it.
+
 ## C scalar types
 
 | Crux | C | Width |
