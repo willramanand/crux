@@ -15647,6 +15647,316 @@ fn main():i32{
                 result = self.invoke("check", source, "--target", target, "--format", "json")
                 self.assertEqual(result.returncode, 0, self.envelope(result))
 
+    DIRS_PROGRAM = r"""
+        module main;
+        import std::io;
+        import std::fs;
+        import std::env;
+        import std::collection::ArrayList;
+        import std::collection;
+        import std::path::Path;
+        import std::path::PathView;
+        import std::string::StringView;
+
+        // Run in the directory the harness prepared. Prints `key=value` lines; exit 0 = every check
+        // passed, else the failing check's number. `race <tag>`: create_dir_all on shared deep paths.
+        fn p(bytes: Slice<u8>): PathView from bytes {
+            return PathView.new(bytes);
+        }
+
+        fn say(out: &mut io::Stdout, key: StringView, value: Slice<u8>) fails io::Error {
+            try io::write_all(out, key.bytes());
+            try io::write_all(out, "=".bytes());
+            try io::write_all(out, value);
+            try io::write_all(out, "\n".bytes());
+            return ok();
+        }
+
+        fn digits(v: u64): ArrayList<u8> {
+            var tmp = ArrayList<u8>.new();
+            var x = v;
+            while (true) {
+                tmp.push(48 + (x % 10) as u8);
+                x = x / 10;
+                if (x == 0) {
+                    break;
+                }
+            }
+            var out = ArrayList<u8>.new();
+            while (true) {
+                if let d = tmp.pop() {
+                    out.push(d);
+                } else {
+                    break;
+                }
+            }
+            return move out;
+        }
+
+        fn is_kind(e: io::Error, want: io::ErrorKind): bool {
+            match (e.kind) {
+                .not_found => { match (want) { .not_found => { return true; }, _ => { return false; }, } },
+                .already_exists => { match (want) { .already_exists => { return true; }, _ => { return false; }, } },
+                .invalid_input => { match (want) { .invalid_input => { return true; }, _ => { return false; }, } },
+                .directory_not_empty => { match (want) { .directory_not_empty => { return true; }, _ => { return false; }, } },
+                _ => { return false; },
+            }
+        }
+
+        fn kind_name(k: fs::FileKind): StringView {
+            match (k) {
+                .file => { return "file"; },
+                .directory => { return "dir"; },
+                .symlink => { return "symlink"; },
+                .other => { return "other"; },
+            }
+        }
+
+        fn race(tag: Slice<u8>): i32 fails io::Error {
+            for (var i: u64 = 0; i < 200; i += 1) {
+                var path = Path.from("race");
+                let n = digits(i);
+                path.push(PathView.new(collection::as_slice(&n)));
+                path.push(p("x/y/z".bytes()));
+                try fs::create_dir_all(path.view());
+                if (!(try fs::metadata(path.view())).is_dir()) { return ok(1); }
+            }
+            return ok(0);
+        }
+
+        fn run(): i32 fails io::Error {
+            let args = env::args();
+            if (args.len() >= 2) {
+                return race(args[1].as_bytes());
+            }
+            var out = io::stdout();
+            // metadata / symlink_metadata.
+            let f = try fs::metadata(p("tree/f.txt".bytes()));
+            if (!f.is_file() || f.size != 5) { return ok(1); }
+            let sec = digits(f.modified_sec as u64);
+            try say(&mut out, "mtime", collection::as_slice(&sec));
+            if (!(try fs::metadata(p("tree/d".bytes()))).is_dir()) { return ok(2); }
+            if (!(try fs::symlink_metadata(p("junc".bytes()))).is_symlink()) { return ok(3); }
+            if (!(try fs::metadata(p("junc".bytes()))).is_dir()) { return ok(4); }
+            match fs::symlink_metadata(p("link".bytes())) {
+                ok(m) => {
+                    if (!m.is_symlink()) { return ok(5); }
+                    let t = try fs::metadata(p("link".bytes()));
+                    if (!t.is_file() || t.size != 5) { return ok(6); }
+                    try say(&mut out, "link", "checked".bytes());
+                },
+                err(e) => { if (!is_kind(e, io::ErrorKind.not_found)) { return ok(7); } },
+            }
+            match fs::metadata(p("nope".bytes())) {
+                ok(m) => { return ok(8); },
+                err(e) => { if (!is_kind(e, io::ErrorKind.not_found)) { return ok(9); } },
+            }
+            // exists.
+            if (!(try fs::exists(p("tree/f.txt".bytes())))) { return ok(10); }
+            if (try fs::exists(p("nope".bytes()))) { return ok(11); }
+            match fs::exists(p("tree\u{0}x".bytes())) {
+                ok(b) => { return ok(12); },
+                err(e) => { if (!is_kind(e, io::ErrorKind.invalid_input)) { return ok(13); } },
+            }
+            // canonical / absolute.
+            let c1 = try fs::canonical(p("tree/d/../d/./../../tree/d/..".bytes()));
+            try say(&mut out, "canon_tree", c1.as_bytes());
+            let c2 = try fs::canonical(p("junc".bytes()));
+            try say(&mut out, "canon_junc", c2.as_bytes());
+            // D849: names the plain form would misread keep the verbatim prefix (harness: Windows).
+            if (try fs::exists(p("odd".bytes()))) {
+                let base = try fs::canonical(p("odd".bytes()));
+                for (var k: usize = 0; k < 2; k += 1) {
+                    var raw = ArrayList<u8>.new();
+                    collection::extend_from_slice(&mut raw, "\\\\?\\".bytes());
+                    collection::extend_from_slice(&mut raw, base.as_bytes());
+                    if (k == 0) {
+                        collection::extend_from_slice(&mut raw, "\\con".bytes());
+                    } else {
+                        collection::extend_from_slice(&mut raw, "\\dot.".bytes());
+                    }
+                    let c = try fs::canonical(PathView.new(collection::as_slice(&raw)));
+                    try say(&mut out, "canon_odd", c.as_bytes());
+                }
+            }
+            match fs::canonical(p("nope".bytes())) {
+                ok(x) => { return ok(14); },
+                err(e) => { if (!is_kind(e, io::ErrorKind.not_found)) { return ok(15); } },
+            }
+            let a1 = try fs::absolute(p("x/./y/../z".bytes()));
+            try say(&mut out, "abs", a1.as_bytes());
+            match fs::absolute(p("".bytes())) {
+                ok(x) => { return ok(16); },
+                err(e) => { if (!is_kind(e, io::ErrorKind.invalid_input)) { return ok(17); } },
+            }
+            // create_dir / create_dir_all.
+            try fs::create_dir_all(p("new/a/b/c".bytes()));
+            try fs::create_dir_all(p("new/a/b/c".bytes()));
+            try fs::create_dir_all(p("new/a/b/c/".bytes()));
+            match fs::create_dir(p("new".bytes())) {
+                ok() => { return ok(18); },
+                err(e) => { if (!is_kind(e, io::ErrorKind.already_exists)) { return ok(19); } },
+            }
+            match fs::create_dir_all(p("tree/f.txt".bytes())) {
+                ok() => { return ok(20); },
+                err(e) => {},
+            }
+            match fs::create_dir_all(p("tree/f.txt/x/y".bytes())) {
+                ok() => { return ok(21); },
+                err(e) => {},
+            }
+            match fs::create_dir(p("none/x".bytes())) {
+                ok() => { return ok(22); },
+                err(e) => { if (!is_kind(e, io::ErrorKind.not_found)) { return ok(23); } },
+            }
+            // read_dir.
+            let listing = try fs::read_dir(p("tree".bytes()));
+            for (var i: usize = 0; i < listing.len(); i += 1) {
+                try say(&mut out, kind_name(listing[i].kind), listing[i].name.as_bytes());
+            }
+            let many = try fs::read_dir(p("many".bytes()));
+            var total: u64 = 0;
+            for (var i: usize = 0; i < many.len(); i += 1) {
+                total += many[i].name.len() as u64;
+                match (many[i].kind) { .file => {}, _ => { return ok(24); }, }
+            }
+            let count = digits(many.len() as u64);
+            try say(&mut out, "many", collection::as_slice(&count));
+            let sum = digits(total);
+            try say(&mut out, "many_bytes", collection::as_slice(&sum));
+            match fs::read_dir(p("tree/f.txt".bytes())) {
+                ok(x) => { return ok(25); },
+                err(e) => {},
+            }
+            match fs::read_dir(p("nope".bytes())) {
+                ok(x) => { return ok(26); },
+                err(e) => { if (!is_kind(e, io::ErrorKind.not_found)) { return ok(27); } },
+            }
+            if ((try fs::read_dir(p("new/a/b/c".bytes()))).len() != 0) { return ok(28); }
+            // remove_dir.
+            try fs::remove_dir(p("new/a/b/c".bytes()));
+            match fs::remove_dir(p("new/a".bytes())) {
+                ok() => { return ok(29); },
+                err(e) => { if (!is_kind(e, io::ErrorKind.directory_not_empty)) { return ok(30); } },
+            }
+            match fs::remove_dir(p("tree/f.txt".bytes())) {
+                ok() => { return ok(31); },
+                err(e) => {},
+            }
+            if (try fs::exists(p("new/a/b/c".bytes()))) { return ok(32); }
+            // write_atomic keeps the target's permissions / attributes (harness checks).
+            try fs::write_atomic(p("tree/keep.txt".bytes()), "kept".bytes());
+            // Relative long path (> 248 bytes): made absolute + verbatim at the call on Windows.
+            var long = Path.from("long");
+            let letters: u8[2] = ['a' as u8, 'b' as u8];
+            for (var k: usize = 0; k < 2; k += 1) {
+                var name = ArrayList<u8>.new();
+                for (var i: usize = 0; i < 130; i += 1) {
+                    name.push(letters[k]);
+                }
+                long.push(PathView.new(collection::as_slice(&name)));
+            }
+            try fs::create_dir_all(long.view());
+            if (!(try fs::metadata(long.view())).is_dir()) { return ok(33); }
+            long.push(p("f.txt".bytes()));
+            if (long.len() <= 260) { return ok(34); }
+            try fs::write_file(long.view(), "deep".bytes());
+            if ((try fs::metadata(long.view())).size != 4) { return ok(35); }
+            try fs::write_atomic(long.view(), "deeper".bytes());
+            if ((try fs::metadata(long.view())).size != 6) { return ok(36); }
+            try fs::remove_file(long.view());
+            return ok(0);
+        }
+
+        fn main(): i32 {
+            match run() {
+                ok(code) => { return code; },
+                err(e) => { return 100 + e.code; },
+            }
+        }
+        """
+
+    def test_fs_dirs(self):
+        # R6a.4c: metadata / symlink_metadata (file, dir, junction or symlink kinds; a file
+        # symlink only when the host lets us make one), exists (NUL = invalid_input), canonical
+        # of a `..`-heavy path and through a junction (D849 plain form), absolute, create_dir /
+        # create_dir_all (two processes racing on the same trees), read_dir (10k entries, kinds,
+        # not a directory, missing), remove_dir (not empty), write_atomic keeps the target's
+        # attributes / mode, relative long path (> 260 bytes). O0 + O2; POSIX targets `check`.
+        source = self.fixture(textwrap.dedent(self.DIRS_PROGRAM).lstrip())
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                executable = source.parent / (f"dirs-{mode}" + (".exe" if os.name == "nt" else ""))
+                args = ["build", source, "-o", executable, "--format", "json"]
+                if mode == "release":
+                    args.append("--release")
+                result = self.invoke(*args)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                home = (source.parent / f"dirs-{mode}-home").resolve()
+                root = "\\\\?\\" + str(home) if os.name == "nt" else str(home)
+                shutil.rmtree(root, ignore_errors=True)
+                (home / "tree" / "d").mkdir(parents=True)
+                (home / "tree" / "f.txt").write_bytes(b"12345")
+                keep = home / "tree" / "keep.txt"
+                keep.write_bytes(b"old")
+                if os.name == "nt":
+                    import ctypes
+                    self.assertTrue(ctypes.windll.kernel32.SetFileAttributesW(str(keep), 2))  # hidden
+                    subprocess.run(["cmd", "/c", "mklink", "/J", str(home / "junc"),
+                                    str(home / "tree" / "d")], check=True, capture_output=True)
+                    for leaf in ("con", "dot."):  # only creatable through the verbatim form
+                        os.makedirs(os.path.join(root, "odd", leaf))
+                else:
+                    os.chmod(keep, 0o600)
+                    os.symlink("tree/d", home / "junc")
+                try:
+                    os.symlink(os.path.join("tree", "f.txt"), home / "link")
+                    linked = True
+                except OSError:  # Windows without the symlink privilege / developer mode
+                    linked = False
+                (home / "many").mkdir()
+                for i in range(10000):
+                    (home / "many" / f"e{i:05d}").write_bytes(b"")
+                run = subprocess.run([str(executable)], capture_output=True, cwd=home,
+                                     timeout=60 * SCALE)
+                self.assertEqual(run.returncode, 0, run)
+                pairs = [line.split("=", 1) for line in run.stdout.decode().splitlines()]
+                values = dict(pairs)
+                self.assertEqual(sorted((k, v) for k, v in pairs if k in ("file", "dir", "symlink", "other")),
+                                 [("dir", "d"), ("file", "f.txt"), ("file", "keep.txt")])
+                self.assertEqual(values["mtime"], str(int(os.stat(home / "tree" / "f.txt").st_mtime)))
+                self.assertEqual(values["canon_tree"], os.path.realpath(home / "tree"))
+                self.assertEqual(values["canon_junc"], os.path.realpath(home / "tree" / "d"))
+                if os.name == "nt":
+                    self.assertEqual([v for k, v in pairs if k == "canon_odd"],
+                                     [root + "\\odd\\con", root + "\\odd\\dot."])
+                    self.assertEqual(values["abs"], str(home / "x" / "z"))
+                else:
+                    self.assertEqual(values["abs"], str(home) + "/x/y/../z")
+                self.assertEqual(values.get("link"), "checked" if linked else None)
+                self.assertEqual((values["many"], values["many_bytes"]), ("10000", "60000"))
+                self.assertEqual(keep.read_bytes(), b"kept")
+                if os.name == "nt":
+                    self.assertTrue(os.stat(keep).st_file_attributes & 2, "hidden attribute lost")
+                else:
+                    self.assertEqual(os.stat(keep).st_mode & 0o777, 0o600)
+                self.assertEqual(sorted(os.listdir(home / "tree")), ["d", "f.txt", "keep.txt"])
+                self.assertEqual(os.listdir(os.path.join(root, "long", "a" * 130, "b" * 130)), [])
+                self.assertFalse((home / "new" / "a" / "b" / "c").exists())
+                racers = [subprocess.Popen([str(executable), "race", tag], cwd=home,
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                          for tag in ("a", "b")]
+                for racer in racers:
+                    out, errs = racer.communicate(timeout=60 * SCALE)
+                    self.assertEqual(racer.returncode, 0, (out, errs))
+                self.assertEqual(len(os.listdir(home / "race")), 200)
+                self.assertTrue((home / "race" / "199" / "x" / "y" / "z").is_dir())
+                shutil.rmtree(root, ignore_errors=True)
+        for target in ("linux-x64", "linux-arm64", "macos-arm64", "macos-x64"):
+            with self.subTest(target=target):
+                result = self.invoke("check", source, "--target", target, "--format", "json")
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+
     CMDLINE_PROGRAM = """\
         module main;
         import std::io;

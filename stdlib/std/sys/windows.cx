@@ -56,6 +56,21 @@ extern C fn MoveFileExW(from: const u16*, to: const u16*, flags: u32): c_int;
 extern C fn QueryPerformanceCounter(count: i64*): c_int;
 extern C fn GetCurrentProcessId(): u32;
 extern C fn GetCurrentThreadId(): u32;
+extern C fn GetFileInformationByHandle(handle: c_size, info: u8*): c_int;
+extern C fn GetFileInformationByHandleEx(
+    handle: c_size,
+    class: c_int,
+    info: u8*,
+    size: u32
+): c_int;
+extern C fn SetFileInformationByHandle(handle: c_size, class: c_int, info: u8*, size: u32): c_int;
+extern C fn GetFinalPathNameByHandleW(handle: c_size, buffer: u16*, size: u32, flags: u32): u32;
+extern C fn GetFullPathNameW(name: const u16*, size: u32, buffer: u16*, file_part: c_size): u32;
+extern C fn CreateDirectoryW(name: const u16*, security: c_size): c_int;
+extern C fn RemoveDirectoryW(name: const u16*): c_int;
+extern C fn FindFirstFileW(name: const u16*, data: u8*): c_size;
+extern C fn FindNextFileW(handle: c_size, data: u8*): c_int;
+extern C fn FindClose(handle: c_size): c_int;
 
 // One call moves at most this many bytes (DWORD count); longer requests are short ops.
 const MAX_CHUNK: usize = 1073741824;
@@ -352,18 +367,33 @@ const LONG_PATH: usize = 248;
 // absolute drive / UNC path of LONG_PATH bytes or more becomes verbatim (`\\?\C:\..` /
 // `\\?\UNC\server\share\..`) after lexical normalization, since the OS reads verbatim paths
 // literally and only those pass MAX_PATH without the process-wide long-path opt-in.
+// A relative (or drive- / root-relative) path of LONG_PATH bytes or more is made absolute
+// first (GetFullPathNameW, R6a.4c) and then prefixed the same way; if that fails the path goes
+// to the OS as written and the call reports the error.
 fn wide_path(path: Slice<u8>, out: &mut ArrayList<u16>): bool {
     let view = PathView.with_style(path, Style.windows);
-    var long = path.len() >= LONG_PATH && view.is_absolute();
+    if (path.len() < LONG_PATH) {
+        return put_wide(path, out);
+    }
+    var long = view.is_absolute();
+    var relative = false;
     var unc = false;
     match (view.prefix_kind()) {
-        .disk => {},
+        .disk => {
+            relative = !long;
+        },
+        .none => {
+            relative = true;
+        },
         .unc => {
             unc = true;
         },
         _ => {
             long = false;
         },
+    }
+    if (relative) {
+        return verbatim_of_full(path, out);
     }
     if (!long) {
         return put_wide(path, out);
@@ -510,6 +540,458 @@ pub fn name_entropy(salt: u64): u64 {
         tid = GetCurrentThreadId();
     }
     return (count as u64) ^ ((pid as u64) << 32) ^ ((tid as u64) << 16) ^ (salt << 48);
+}
+
+// ---- Metadata and directories (R6a.4c) ----
+
+/// `FileStat.kind` values (shared with the POSIX backend).
+pub const KIND_FILE: u8 = 0;
+/// A directory.
+pub const KIND_DIR: u8 = 1;
+/// A symlink (Windows: name-surrogate reparse point).
+pub const KIND_SYMLINK: u8 = 2;
+/// Anything else (device, pipe, socket).
+pub const KIND_OTHER: u8 = 3;
+/// The OS did not say (POSIX `DT_UNKNOWN`); the caller asks `stat`.
+pub const KIND_UNKNOWN: u8 = 4;
+
+/// What `stat` found. `mtime` = seconds + nanoseconds since the Unix epoch; `mode` = the file
+/// attributes (POSIX: `st_mode`).
+pub struct FileStat {
+    /// One of the KIND_* values.
+    pub kind: u8;
+    /// Size in bytes.
+    pub size: u64;
+    /// Last modification, seconds since the Unix epoch.
+    pub sec: i64;
+    /// Nanoseconds past `sec`.
+    pub nsec: u32;
+    /// Windows file attributes / POSIX `st_mode`.
+    pub mode: u32;
+}
+
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 16;
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 1024;
+// Reparse tags with this bit name another file (symlink, junction / mount point): Rust's rule
+// for "is a symlink".
+const TAG_NAME_SURROGATE: u32 = 536870912;
+const ERROR_FILE_NOT_FOUND: u32 = 2;
+const ERROR_NO_MORE_FILES: u32 = 18;
+
+// Little-endian u32 at `at`.
+fn le32(b: Slice<u8>, at: usize): u32 {
+    return (b[at] as u32) | ((b[at + 1] as u32) << 8) | ((b[at + 2] as u32) << 16) | ((b[at + 3] as u32) << 24);
+}
+
+fn kind_of(attrs: u32, tag: u32): u8 {
+    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && (tag & TAG_NAME_SURROGATE) != 0) {
+        return KIND_SYMLINK;
+    }
+    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return KIND_DIR;
+    }
+    return KIND_FILE;
+}
+
+// Opens `path` for its attributes only (directories too: BACKUP_SEMANTICS). `follow` = false
+// opens a symlink / junction itself (OPEN_REPARSE_POINT).
+fn open_meta(path: Slice<u8>, follow: bool): usize fails i32 {
+    var wide = ArrayList<u16>.new();
+    if (!wide_path_nul(path, &mut wide)) {
+        return err(NO_MEMORY);
+    }
+    var flags: u32 = 33554432; // FILE_FLAG_BACKUP_SEMANTICS
+    if (!follow) {
+        flags = flags | 2097152; // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    var handle: c_size = 0;
+    var code: u32 = 0;
+    let name: Slice<u16> = collection::as_slice(&wide);
+    // SAFETY: `wide` is NUL-terminated and outlives the call; FILE_READ_ATTRIBUTES access, all
+    // sharing, no security attributes (not inheritable).
+    unsafe {
+        handle = CreateFileW(name.as_ptr(), 128, 7, 0, 3, flags, 0);
+        if (handle as usize == INVALID_HANDLE) {
+            code = GetLastError();
+        }
+    }
+    if (handle as usize == INVALID_HANDLE) {
+        return err(win32_code(code));
+    }
+    return ok(handle as usize);
+}
+
+/// Kind, size, last-write time and attributes of `path`; `follow` = false describes a symlink /
+/// junction itself (any name-surrogate reparse point is `KIND_SYMLINK`, like Rust).
+pub fn stat_path(path: Slice<u8>, follow: bool): FileStat fails i32 {
+    let handle = try open_meta(path, follow);
+    var info: u8[52] = [0; 52];
+    var status: c_int = 0;
+    var code: u32 = 0;
+    {
+        let into: SliceMut<u8> = &mut info;
+        // SAFETY: `info` holds the 52-byte BY_HANDLE_FILE_INFORMATION; the handle is open.
+        unsafe {
+            status = GetFileInformationByHandle(handle as c_size, into.as_mut_ptr());
+            if (status == 0) {
+                code = GetLastError();
+            }
+        }
+    }
+    if (status == 0) {
+        close_handle(handle);
+        return err(win32_code(code));
+    }
+    let v: Slice<u8> = &info;
+    let attrs = le32(v, 0);
+    var tag: u32 = 0;
+    if (!follow && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        var tag_info: u8[8] = [0; 8];
+        var got: c_int = 0;
+        {
+            let into: SliceMut<u8> = &mut tag_info;
+            // SAFETY: FileAttributeTagInfo (class 9) is 8 bytes: attributes, reparse tag.
+            unsafe {
+                got = GetFileInformationByHandleEx(
+                    handle as c_size,
+                    9,
+                    into.as_mut_ptr(),
+                    8
+                );
+            }
+        }
+        if (got != 0) {
+            let t: Slice<u8> = &tag_info;
+            tag = le32(t, 4);
+        }
+    }
+    close_handle(handle);
+    // FILETIME: 100 ns ticks since 1601-01-01, 11644473600 s before the Unix epoch.
+    let write_time = (le32(v, 20) as u64) | ((le32(v, 24) as u64) << 32);
+    let ticks = (write_time & 9223372036854775807) as i64 - 116444736000000000;
+    var sec = ticks / 10000000;
+    var rem = ticks % 10000000;
+    if (rem < 0) {
+        sec -= 1;
+        rem += 10000000;
+    }
+    return ok(
+        FileStat {
+            kind: kind_of(attrs, tag),
+            size: ((le32(v, 32) as u64) << 32) | (le32(v, 36) as u64),
+            sec: sec,
+            nsec: (rem * 100) as u32,
+            mode: attrs,
+        }
+    );
+}
+
+// GetFullPathNameW of `path` (WTF-8, NUL-free) into `buf`; returns the length in units.
+fn full_units(path: Slice<u8>, buf: &mut ArrayList<u16>): usize fails i32 {
+    var name = ArrayList<u16>.new();
+    if (
+        !put_wide(path, &mut name) || !match name.try_push(0) {
+            ok() => true,
+            err(e) => false,
+        }
+    ) {
+        return err(NO_MEMORY);
+    }
+    var size: u32 = 260;
+    while (true) {
+        if (!zeroed(buf, size as usize)) {
+            return err(NO_MEMORY);
+        }
+        var got: u32 = 0;
+        var code: u32 = 0;
+        let named: Slice<u16> = collection::as_slice(&name);
+        let into: SliceMut<u16> = collection::as_mut_slice(buf);
+        // SAFETY: `name` is NUL-terminated; `buf` holds `size` writable units; no file-part out.
+        unsafe {
+            got = GetFullPathNameW(named.as_ptr(), size, into.as_mut_ptr(), 0);
+            if (got == 0) {
+                code = GetLastError();
+            }
+        }
+        if (got == 0) {
+            return err(win32_code(code));
+        }
+        if (got < size) {
+            return ok(got as usize);
+        }
+        size = grow_to(size, got);
+    }
+}
+
+// The verbatim form of a relative long path: GetFullPathNameW, then `\\?\` / `\\?\UNC\`.
+fn verbatim_of_full(path: Slice<u8>, out: &mut ArrayList<u16>): bool {
+    var full = ArrayList<u16>.new();
+    var n: usize = 0;
+    match full_units(path, &mut full) {
+        ok(got) => {
+            n = got;
+        },
+        err(code) => {
+            if (code == NO_MEMORY) {
+                return false;
+            }
+            return put_wide(path, out);
+        },
+    }
+    let units = collection::as_slice(&full).slice(0, n);
+    if (n >= 2 && units[0] == 92 && units[1] == 92) {
+        return put_wide("\\\\?\\UNC".bytes(), out) && put_units(units.slice(1, n), out);
+    }
+    if (n >= 3 && units[1] == 58 && units[2] == 92) {
+        return put_wide("\\\\?\\".bytes(), out) && put_units(units, out);
+    }
+    return put_wide(path, out);
+}
+
+fn put_units(units: Slice<u16>, out: &mut ArrayList<u16>): bool {
+    return match collection::try_extend_from_slice(out, units) {
+        ok() => true,
+        err(e) => false,
+    };
+}
+
+/// Appends the absolute form of `path` to `out` (GetFullPathNameW: joined to the current
+/// directory of its drive, `.` / `..` folded lexically, `/` written as `\`).
+pub fn full_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32 {
+    var full = ArrayList<u16>.new();
+    let n = try full_units(path, &mut full);
+    if (!put_wtf8(collection::as_slice(&full).slice(0, n), out)) {
+        return err(NO_MEMORY);
+    }
+    return ok();
+}
+
+/// Appends the final path of `path` (symlinks / junctions resolved; GetFinalPathNameByHandleW,
+/// always verbatim: `\\?\C:\..` / `\\?\UNC\..`) to `out`.
+pub fn final_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32 {
+    let handle = try open_meta(path, true);
+    var buf = ArrayList<u16>.new();
+    var size: u32 = 260;
+    var failed = false;
+    var code: i32 = 0;
+    var n: usize = 0;
+    while (true) {
+        if (!zeroed(&mut buf, size as usize)) {
+            failed = true;
+            code = NO_MEMORY;
+            break;
+        }
+        var got: u32 = 0;
+        var last: u32 = 0;
+        let into: SliceMut<u16> = collection::as_mut_slice(&mut buf);
+        // SAFETY: `buf` holds `size` writable units; the handle is open. Flags 0 = normalized
+        // name, DOS volume (`C:`).
+        unsafe {
+            got = GetFinalPathNameByHandleW(handle as c_size, into.as_mut_ptr(), size, 0);
+            if (got == 0) {
+                last = GetLastError();
+            }
+        }
+        if (got == 0) {
+            failed = true;
+            code = win32_code(last);
+            break;
+        }
+        if (got < size) {
+            n = got as usize;
+            break;
+        }
+        size = grow_to(size, got);
+    }
+    close_handle(handle);
+    if (failed) {
+        return err(code);
+    }
+    if (!put_wtf8(collection::as_slice(&buf).slice(0, n), out)) {
+        return err(NO_MEMORY);
+    }
+    return ok();
+}
+
+/// Creates the directory `path` (its parent must exist).
+pub fn create_dir(path: Slice<u8>) fails i32 {
+    var wide = ArrayList<u16>.new();
+    if (!wide_path_nul(path, &mut wide)) {
+        return err(NO_MEMORY);
+    }
+    var status: c_int = 0;
+    var code: u32 = 0;
+    let name: Slice<u16> = collection::as_slice(&wide);
+    // SAFETY: `wide` is NUL-terminated and outlives the call; default security.
+    unsafe {
+        status = CreateDirectoryW(name.as_ptr(), 0);
+        if (status == 0) {
+            code = GetLastError();
+        }
+    }
+    if (status == 0) {
+        return err(win32_code(code));
+    }
+    return ok();
+}
+
+/// Removes the empty directory `path` (a junction / directory symlink: the link itself).
+pub fn remove_dir(path: Slice<u8>) fails i32 {
+    var wide = ArrayList<u16>.new();
+    if (!wide_path_nul(path, &mut wide)) {
+        return err(NO_MEMORY);
+    }
+    var status: c_int = 0;
+    var code: u32 = 0;
+    let name: Slice<u16> = collection::as_slice(&wide);
+    // SAFETY: `wide` is NUL-terminated and outlives the call.
+    unsafe {
+        status = RemoveDirectoryW(name.as_ptr());
+        if (status == 0) {
+            code = GetLastError();
+        }
+    }
+    if (status == 0) {
+        return err(win32_code(code));
+    }
+    return ok();
+}
+
+/// Appends the entries of directory `path` (names as WTF-8, `.` / `..` skipped) to `names`, and
+/// their kinds to `kinds` (from the listing itself: FindFirstFileW / FindNextFileW).
+pub fn read_dir(
+    path: Slice<u8>,
+    names: &mut ArrayList<OsString>,
+    kinds: &mut ArrayList<u8>
+) fails i32 {
+    var pattern = ArrayList<u8>.new();
+    if (
+        !match collection::try_extend_from_slice(&mut pattern, path) {
+            ok() => true,
+            err(e) => false,
+        }
+    ) {
+        return err(NO_MEMORY);
+    }
+    let last = path[path.len() - 1];
+    if (last != 92 && last != 47) {
+        pattern.push(92);
+    }
+    pattern.push(42); // `*`
+    var wide = ArrayList<u16>.new();
+    if (!wide_path_nul(collection::as_slice(&pattern), &mut wide)) {
+        return err(NO_MEMORY);
+    }
+    // WIN32_FIND_DATAW: attributes @0, reparse tag (dwReserved0) @36, cFileName[260] @44.
+    var data: u8[592] = [0; 592];
+    var handle: c_size = 0;
+    var code: u32 = 0;
+    {
+        let name: Slice<u16> = collection::as_slice(&wide);
+        let into: SliceMut<u8> = &mut data;
+        // SAFETY: `wide` is NUL-terminated; `data` holds a 592-byte WIN32_FIND_DATAW.
+        unsafe {
+            handle = FindFirstFileW(name.as_ptr(), into.as_mut_ptr());
+            if (handle as usize == INVALID_HANDLE) {
+                code = GetLastError();
+            }
+        }
+    }
+    if (handle as usize == INVALID_HANDLE) {
+        if (code == ERROR_FILE_NOT_FOUND) {
+            return ok(); // no entries at all (a drive root can have neither `.` nor `..`)
+        }
+        return err(win32_code(code));
+    }
+    var failed: i32 = 0;
+    while (true) {
+        let v: Slice<u8> = &data;
+        var units = ArrayList<u16>.new();
+        for (var i: usize = 0; i < 260; i += 1) {
+            let unit = (v[44 + 2 * i] as u16) | ((v[45 + 2 * i] as u16) << 8);
+            if (unit == 0) {
+                break;
+            }
+            units.push(unit);
+        }
+        let dots = units.len() == 1 && units[0] == 46 || units.len() == 2 && units[0] == 46 && units[1] == 46;
+        if (!dots) {
+            var bytes = ArrayList<u8>.new();
+            if (!put_wtf8(collection::as_slice(&units), &mut bytes)) {
+                failed = NO_MEMORY;
+                break;
+            }
+            let pushed = match names.try_push(OsString.from_bytes(move bytes)) {
+                ok() => true,
+                err(e) => false,
+            };
+            if (
+                !pushed || !match kinds.try_push(kind_of(le32(v, 0), le32(v, 36))) {
+                    ok() => true,
+                    err(e) => false,
+                }
+            ) {
+                failed = NO_MEMORY;
+                break;
+            }
+        }
+        var more: c_int = 0;
+        var why: u32 = 0;
+        {
+            let into: SliceMut<u8> = &mut data;
+            // SAFETY: the search handle is open; `data` as above.
+            unsafe {
+                more = FindNextFileW(handle, into.as_mut_ptr());
+                if (more == 0) {
+                    why = GetLastError();
+                }
+            }
+        }
+        if (more == 0) {
+            if (why != ERROR_NO_MORE_FILES) {
+                failed = win32_code(why);
+            }
+            break;
+        }
+    }
+    // SAFETY: the search handle is open and not used again.
+    unsafe {
+        FindClose(handle);
+    }
+    if (failed != 0) {
+        return err(failed);
+    }
+    return ok();
+}
+
+/// Gives the open file `handle` the attributes in `mode` (from `stat`) that a replace keeps:
+/// hidden, system, archive, not-content-indexed. Read-only is not copied (a read-only target
+/// cannot be replaced, and a read-only temporary could not be removed); the ACL is not copied.
+pub fn set_permissions(handle: usize, mode: u32) fails i32 {
+    let keep = mode & 8230;
+    if (keep == 0) {
+        return ok(); // 0 in FILE_BASIC_INFO means "leave unchanged"
+    }
+    // FILE_BASIC_INFO: four times (0 = unchanged) then attributes @32; 40 bytes.
+    var info: u8[40] = [0; 40];
+    info[32] = (keep & 255) as u8;
+    info[33] = ((keep >> 8) & 255) as u8;
+    var status: c_int = 0;
+    var code: u32 = 0;
+    {
+        let into: SliceMut<u8> = &mut info;
+        // SAFETY: class 0 = FileBasicInfo, `info` is its 40 bytes; the handle is open for write.
+        unsafe {
+            status = SetFileInformationByHandle(handle as c_size, 0, into.as_mut_ptr(), 40);
+            if (status == 0) {
+                code = GetLastError();
+            }
+        }
+    }
+    if (status == 0) {
+        return err(win32_code(code));
+    }
+    return ok();
 }
 
 // A Win32 error code as i32 (all fit; anything larger keeps its bits as a negative).

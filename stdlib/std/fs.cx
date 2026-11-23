@@ -1,5 +1,7 @@
-/// Files (r6a-os-interop.md R6a.4b): `File` (open / read / write, closed on drop) and whole-file
-/// helpers `read_file`, `write_file`, `write_atomic`, `remove_file`. Paths are
+/// Files and directories (r6a-os-interop.md R6a.4b / 4c): `File` (open / read / write, closed on
+/// drop), whole-file helpers `read_file`, `write_file`, `write_atomic`, `remove_file`, and
+/// `metadata` / `symlink_metadata` / `exists`, `canonical` / `absolute`, `create_dir` /
+/// `create_dir_all` / `remove_dir`, `read_dir`. Paths are
 /// `std::path::PathView`s; a NUL byte in one is `invalid_input` before any OS call (the OS
 /// would read a shorter path). On Windows std uses `CreateFileW` with UTF-16 from the WTF-8
 /// bytes, and an absolute path of 248 bytes or more takes the verbatim `\\?\` form, so long
@@ -9,10 +11,12 @@ module std::fs;
 
 import std::collection::ArrayList;
 import std::collection;
+import std::ffi::OsString;
 import std::io;
 import std::memory::AllocRef;
 import std::path::Path;
 import std::path::PathView;
+import std::string::StringView;
 @target::os("windows")
 import std::sys::windows as sys;
 @target::family("posix")
@@ -230,9 +234,18 @@ fn temp_beside(path: PathView, name: PathView, salt: u64): Path {
     return leaf.to_path();
 }
 
-// Writes `bytes` to the open `file`, then closes it (drop) before returning.
-fn fill(file: File, bytes: Slice<u8>) fails io::Error {
+// Gives the open `file` the permissions `keep` says (when `keep_mode`), writes `bytes` to it,
+// then closes it (drop) before returning.
+fn fill(file: File, bytes: Slice<u8>, keep_mode: bool, mode: u32) fails io::Error {
     var f = move file;
+    if (keep_mode) {
+        // Best effort: a file system that refuses chmod / attribute changes (CIFS, FUSE, vfat:
+        // EPERM / ENOTSUP) keeps the default mode; the write below still decides success.
+        match sys::set_permissions(f.handle, mode) {
+            ok() => {},
+            err(code) => {},
+        }
+    }
     try io::write_all(&mut f, bytes);
     return ok();
 }
@@ -243,9 +256,15 @@ fn fill(file: File, bytes: Slice<u8>) fails io::Error {
 /// it over `path` (MoveFileExW REPLACE_EXISTING / rename(2)). On any failure the temporary file
 /// is removed and the old file stays as it was. Atomic, not durable: nothing is flushed to disk
 /// (D986), so a power cut may lose the new content (never mix it). `path` must name a file
-/// (`invalid_input` when it has no file name). The new file gets default permissions (0666 minus
-/// umask on POSIX, default ACL on Windows): the old file's permission bits / ACL / attributes are
-/// NOT carried over, so a 0600 file becomes 0644 and a script loses +x (debt R6a.4c).
+/// (`invalid_input` when it has no file name). When a file is at `path`, the new one gets its
+/// permissions before any byte is written, through the open handle (never by name, so a swapped
+/// temporary cannot redirect it): POSIX the 0777 bits (setuid / setgid / sticky dropped), Windows
+/// the hidden / system / archive / not-content-indexed attributes. Not carried over: owner /
+/// group, the Windows ACL (the new file takes the directory's inherited ACL) and read-only (a
+/// read-only file cannot be replaced: `permission_denied`). A new path gets the defaults (0666
+/// minus umask / inherited ACL). Copying the permissions is best effort: a file system that
+/// refuses the change (CIFS, FUSE, vfat) leaves the new file at the defaults and the write still
+/// succeeds.
 pub fn write_atomic(path: PathView, bytes: Slice<u8>) fails io::Error {
     try check_path(path);
     var name_end: usize = 0;
@@ -254,6 +273,15 @@ pub fn write_atomic(path: PathView, bytes: Slice<u8>) fails io::Error {
     }
     if (name_end == 0) {
         return err(invalid());
+    }
+    var keep_mode = false;
+    var mode: u32 = 0;
+    match sys::stat_path(path.as_bytes(), true) {
+        ok(s) => {
+            keep_mode = s.kind == sys::KIND_FILE;
+            mode = s.mode;
+        },
+        err(code) => {},
     }
     var options = OpenOptions.new();
     options.write = true;
@@ -267,7 +295,7 @@ pub fn write_atomic(path: PathView, bytes: Slice<u8>) fails io::Error {
         }
         match File.open_with(temp.view(), &options) {
             ok(file) => {
-                match fill(move file, bytes) {
+                match fill(move file, bytes, keep_mode, mode) {
                     ok() => {},
                     err(e) => {
                         let gone = fs_remove_quiet(temp.view());
@@ -303,4 +331,438 @@ pub fn write_atomic(path: PathView, bytes: Slice<u8>) fails io::Error {
 // Best-effort removal of a temporary file; true when it went.
 fn fs_remove_quiet(path: PathView): bool {
     return match remove_file(path) { ok() => true, err(e) => false, };
+}
+
+// ---- Metadata and directories (R6a.4c) ----
+
+/// What a path or directory entry names.
+pub enum FileKind {
+    file,
+    directory,
+    /// A symbolic link (Windows: any name-surrogate reparse point, junctions too), seen only
+    /// through `symlink_metadata` and `read_dir`.
+    symlink,
+    /// A device, pipe, socket, ...
+    other,
+}
+
+/// What `metadata` / `symlink_metadata` found.
+pub struct Metadata {
+    /// The kind.
+    pub kind: FileKind;
+    /// Size in bytes (a directory's size means nothing portable).
+    pub size: u64;
+    /// Last modification: whole seconds since the Unix epoch (raw: no time type yet).
+    pub modified_sec: i64;
+    /// Nanoseconds past `modified_sec` (Windows: multiples of 100).
+    pub modified_nsec: u32;
+}
+
+/// True for a regular file.
+pub fn Metadata.is_file(self: &Self): bool {
+    return match (self.kind) {
+        .file => true,
+        _ => false,
+    };
+}
+
+/// True for a directory.
+pub fn Metadata.is_dir(self: &Self): bool {
+    return match (self.kind) {
+        .directory => true,
+        _ => false,
+    };
+}
+
+/// True for a symlink (only from `symlink_metadata`).
+pub fn Metadata.is_symlink(self: &Self): bool {
+    return match (self.kind) {
+        .symlink => true,
+        _ => false,
+    };
+}
+
+fn kind_from(k: u8): FileKind {
+    if (k == sys::KIND_FILE) {
+        return FileKind.file;
+    }
+    if (k == sys::KIND_DIR) {
+        return FileKind.directory;
+    }
+    if (k == sys::KIND_SYMLINK) {
+        return FileKind.symlink;
+    }
+    return FileKind.other;
+}
+
+fn stat_of(path: PathView, follow: bool): Metadata fails io::Error {
+    try check_path(path);
+    match sys::stat_path(path.as_bytes(), follow) {
+        ok(s) => {
+            return ok(
+                Metadata {
+                    kind: kind_from(s.kind),
+                    size: s.size,
+                    modified_sec: s.sec,
+                    modified_nsec: s.nsec,
+                }
+            );
+        },
+        err(code) => {
+            return err(fail_of(code));
+        },
+    }
+}
+
+/// Kind, size and modification time of what `path` names, following symlinks (a dangling
+/// link is `not_found`).
+pub fn metadata(path: PathView): Metadata fails io::Error {
+    return stat_of(path, true);
+}
+
+/// Like `metadata`, but a symlink (Windows: junction too) describes the link itself.
+pub fn symlink_metadata(path: PathView): Metadata fails io::Error {
+    return stat_of(path, false);
+}
+
+/// True when `path` names something (symlinks followed: a dangling link is false). Only
+/// `not_found` means false; any other failure (no permission, NUL in the path) is an error,
+/// so "cannot tell" never reads as "missing". The answer can be stale by the time it is used:
+/// to create a file only when missing, use `OpenOptions.create_new` instead.
+pub fn exists(path: PathView): bool fails io::Error {
+    match stat_of(path, true) {
+        ok(m) => {
+            return ok(true);
+        },
+        err(e) => {
+            match (e.kind) {
+                .not_found => {
+                    return ok(false);
+                },
+                _ => {
+                    return err(e);
+                },
+            }
+        },
+    }
+}
+
+// True when `path` is a directory now (symlinks followed).
+fn is_dir_now(path: PathView): bool {
+    return match stat_of(path, true) {
+        ok(m) => m.is_dir(),
+        err(e) => false,
+    };
+}
+
+/// The absolute path of `path` with every symlink / junction resolved and `.` / `..` gone
+/// (realpath(3) / GetFinalPathNameByHandleW). `path` must exist. Windows folds `..` in a
+/// non-verbatim path before the lookup (`missing/..` works); POSIX resolves each step (it
+/// fails). The result describes the moment of the call: a symlink changed afterwards can point
+/// elsewhere, so it is no access check. On Windows the OS answer is
+/// verbatim (`\\?\C:\..`); the prefix is dropped when the plain form names the same file
+/// (D849: drive or UNC form, under 260 bytes, no reserved device name such as `CON` / `nul.txt`,
+/// no name ending in `.` or space, no character Win32 paths forbid), else it is kept.
+pub fn canonical(path: PathView): Path fails io::Error {
+    try check_path(path);
+    var out = ArrayList<u8>.new();
+    match sys::final_path(path.as_bytes(), &mut out) {
+        ok() => {},
+        err(code) => {
+            return err(fail_of(code));
+        },
+    }
+    let plain = simplify_verbatim(collection::as_slice(&out));
+    return ok(Path.from_os(OsString.from_bytes(move plain)));
+}
+
+fn lower(b: u8): u8 {
+    if (b >= 65 && b <= 90) {
+        return b + 32;
+    }
+    return b;
+}
+
+fn same_ascii(name: Slice<u8>, text: StringView): bool {
+    let want = text.bytes();
+    if (name.len() != want.len()) {
+        return false;
+    }
+    for (var i: usize = 0; i < name.len(); i += 1) {
+        if (lower(name[i]) != want[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A Win32 reserved device name: the part before the first `.`, trailing spaces dropped, is
+// CON / PRN / AUX / NUL / COM0-9 / LPT0-9 (any case).
+fn reserved_name(name: Slice<u8>): bool {
+    var end: usize = 0;
+    while (end < name.len() && name[end] != 46) {
+        end += 1;
+    }
+    while (end > 0 && name[end - 1] == 32) {
+        end -= 1;
+    }
+    let stem = name.slice(0, end);
+    if (same_ascii(stem, "con") || same_ascii(stem, "prn") || same_ascii(stem, "aux") || same_ascii(
+        stem,
+        "nul"
+    )) {
+        return true;
+    }
+    if (stem.len() == 4 && stem[3] >= 48 && stem[3] <= 57) {
+        let head = stem.slice(0, 3);
+        return same_ascii(head, "com") || same_ascii(head, "lpt");
+    }
+    return false;
+}
+
+// True when every `\`-separated name in `rest` keeps its meaning outside verbatim form.
+fn plain_names(rest: Slice<u8>): bool {
+    var start: usize = 0;
+    for (var i: usize = 0; i <= rest.len(); i += 1) {
+        if (i < rest.len() && rest[i] != 92) {
+            let b = rest[i];
+            // Win32 forbids these in names; `/` would become a separator.
+            if (b < 32 || b == 34 || b == 42 || b == 47 || b == 58 || b == 60 || b == 62 || b == 63 || b == 124) {
+                return false;
+            }
+            continue;
+        }
+        let name = rest.slice(start, i);
+        if (name.len() > 0) {
+            let last = name[name.len() - 1];
+            if (last == 46 || last == 32 || reserved_name(name)) {
+                return false;
+            }
+        }
+        start = i + 1;
+    }
+    return true;
+}
+
+// D849: `\\?\C:\x` -> `C:\x`, `\\?\UNC\srv\share\x` -> `\\srv\share\x` when the plain form
+// reads the same (see `canonical`); anything else is copied unchanged.
+fn simplify_verbatim(bytes: Slice<u8>): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    let n = bytes.len();
+    let verbatim = n >= 4 && bytes[0] == 92 && bytes[1] == 92 && bytes[2] == 63 && bytes[3] == 92;
+    if (verbatim && n >= 7 && n - 4 < 260) {
+        let rest = bytes.slice(4, n);
+        let letter = (lower(rest[0]) >= 97 && lower(rest[0]) <= 122);
+        if (letter && rest[1] == 58 && rest[2] == 92 && plain_names(
+            rest.slice(3, rest.len())
+        )) {
+            collection::extend_from_slice(&mut out, rest);
+            return move out;
+        }
+    }
+    if (verbatim && n >= 8 && n - 6 < 260 && same_ascii(bytes.slice(4, 8), "unc\\")) {
+        let rest = bytes.slice(8, n);
+        if (rest.len() > 0 && plain_names(rest)) {
+            out.push(92);
+            out.push(92);
+            collection::extend_from_slice(&mut out, rest);
+            return move out;
+        }
+    }
+    collection::extend_from_slice(&mut out, bytes);
+    return move out;
+}
+
+/// `path` made absolute without touching the file system beyond the current directory
+/// (symlinks are not resolved; `path` need not exist). Windows: GetFullPathNameW (joined to
+/// the drive's current directory, `.` / `..` folded, `/` -> `\`); a verbatim path comes back
+/// unchanged. POSIX (Rust's rule): joined to the current directory, `.` and repeated `/`
+/// dropped, `..` kept (it may cross a symlink), a leading `//` kept. Empty = `invalid_input`.
+pub fn absolute(path: PathView): Path fails io::Error {
+    if (path.is_empty()) {
+        return err(invalid());
+    }
+    try check_path(path);
+    return absolute_of(path);
+}
+
+@target::os("windows")
+fn absolute_of(path: PathView): Path fails io::Error {
+    match (path.prefix_kind()) {
+        .verbatim => {
+            return ok(path.to_path());
+        },
+        .verbatim_disk => {
+            return ok(path.to_path());
+        },
+        .verbatim_unc => {
+            return ok(path.to_path());
+        },
+        _ => {},
+    }
+    var out = ArrayList<u8>.new();
+    match sys::full_path(path.as_bytes(), &mut out) {
+        ok() => {},
+        err(code) => {
+            return err(fail_of(code));
+        },
+    }
+    return ok(Path.from_os(OsString.from_bytes(move out)));
+}
+
+@target::family("posix")
+fn absolute_of(path: PathView): Path fails io::Error {
+    let bytes = path.as_bytes();
+    var base = ArrayList<u8>.new();
+    if (path.is_absolute()) {
+        base.push(47);
+        if (bytes.len() >= 2 && bytes[1] == 47 && (bytes.len() == 2 || bytes[2] != 47)) {
+            base.push(47);
+        }
+    } else {
+        match sys::current_dir(&mut base) {
+            ok() => {},
+            err(code) => {
+                return err(fail_of(code));
+            },
+        }
+    }
+    var out = Path.from_os(OsString.from_bytes(move base));
+    var cursor = path.cursor();
+    while (true) {
+        if let c = path.next_component(&mut cursor) {
+            match (c.kind) {
+                .normal => {
+                    out.push(path.part(&c));
+                },
+                .parent_dir => {
+                    out.push(path.part(&c));
+                },
+                _ => {},
+            }
+        } else {
+            break;
+        }
+    }
+    return ok(move out);
+}
+
+/// Creates the directory `path`; its parent must exist (`not_found` otherwise) and nothing may
+/// be at `path` (`already_exists`).
+pub fn create_dir(path: PathView) fails io::Error {
+    try check_path(path);
+    match sys::create_dir(path.as_bytes()) {
+        ok() => {
+            return ok();
+        },
+        err(code) => {
+            return err(fail_of(code));
+        },
+    }
+}
+
+/// Creates `path` and every missing parent. A directory that is already there (made by
+/// someone else meanwhile too: create_dir_all racing itself is fine) counts as success; a
+/// file in the way fails. Rust's rule: empty `path` = ok.
+pub fn create_dir_all(path: PathView) fails io::Error {
+    if (path.is_empty()) {
+        return ok();
+    }
+    match create_dir(path) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            match (e.kind) {
+                .not_found => {},
+                _ => {
+                    if (is_dir_now(path)) {
+                        return ok();
+                    }
+                    return err(e);
+                },
+            }
+        },
+    }
+    if let parent = path.parent() {
+        try create_dir_all(parent);
+    } else {
+        return err(io::Error { kind: io::ErrorKind.not_found, code: 0 });
+    }
+    match create_dir(path) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            if (is_dir_now(path)) {
+                return ok();
+            }
+            return err(e);
+        },
+    }
+}
+
+/// Removes the empty directory `path` (`directory_not_empty` otherwise). A symlink / junction
+/// to a directory: Windows removes the link; POSIX fails `not_a_directory`.
+pub fn remove_dir(path: PathView) fails io::Error {
+    try check_path(path);
+    match sys::remove_dir(path.as_bytes()) {
+        ok() => {
+            return ok();
+        },
+        err(code) => {
+            return err(fail_of(code));
+        },
+    }
+}
+
+/// One entry of `read_dir`: its file name (no directory part) and kind (a symlink is `symlink`,
+/// not followed).
+pub struct DirEntry {
+    /// The name.
+    pub name: OsString;
+    /// The kind.
+    pub kind: FileKind;
+}
+
+/// The entries of directory `path`, `.` and `..` left out, in no set order (the OS's). The list
+/// is read in full before return, so changes made meanwhile may or may not show.
+pub fn read_dir(path: PathView): ArrayList<DirEntry> fails io::Error {
+    try check_path(path);
+    var names = ArrayList<OsString>.new();
+    var kinds = ArrayList<u8>.new();
+    match sys::read_dir(path.as_bytes(), &mut names, &mut kinds) {
+        ok() => {},
+        err(code) => {
+            return err(fail_of(code));
+        },
+    }
+    var out = ArrayList<DirEntry>.new();
+    while (true) {
+        if let name = names.pop() {
+            var k = sys::KIND_OTHER;
+            if let got = kinds.pop() {
+                k = got;
+            }
+            if (k == sys::KIND_UNKNOWN) {
+                // The file system did not say (POSIX DT_UNKNOWN): ask lstat.
+                let full = path.join(
+                    PathView.with_style(name.as_bytes(), path.style())
+                );
+                k = match sys::stat_path(full.as_bytes(), false) {
+                    ok(s) => s.kind,
+                    err(code) => sys::KIND_OTHER,
+                };
+            }
+            match out.try_push(DirEntry { name: move name, kind: kind_from(k) }) {
+                ok() => {},
+                err(e) => {
+                    return err(io::Error { kind: io::ErrorKind.out_of_memory, code: 0 });
+                },
+            }
+        } else {
+            break;
+        }
+    }
+    return ok(move out);
 }

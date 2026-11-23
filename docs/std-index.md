@@ -13,7 +13,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::env` (3 items, `stdlib/std/env.cx`)
 - `std::ffi` (13 items, `stdlib/std/ffi.cx`)
 - `std::fmt` (17 items, `stdlib/std/fmt.cx`)
-- `std::fs` (12 items, `stdlib/std/fs.cx`)
+- `std::fs` (27 items, `stdlib/std/fs.cx`)
 - `std::io` (16 items, `stdlib/std/io.cx`)
 - `std::memory` (8 items, `stdlib/std/memory.cx`)
 - `std::memory::alloc_ref` (7 items, `stdlib/std/memory/alloc_ref.cx`)
@@ -28,8 +28,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
 - `std::sys::cmdline` (1 items, `stdlib/std/sys/cmdline.cx`)
-- `std::sys::posix` (13 items, `stdlib/std/sys/posix.cx`)
-- `std::sys::windows` (15 items, `stdlib/std/sys/windows.cx`)
+- `std::sys::posix` (25 items, `stdlib/std/sys/posix.cx`)
+- `std::sys::windows` (28 items, `stdlib/std/sys/windows.cx`)
 
 ## `std::arena`
 
@@ -150,6 +150,21 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `write_file` | fn | `pub fn write_file(path: PathView, bytes: Slice<u8>) fails io::Error` | Writes `bytes` as the whole file (created, or truncated first). |
 | `remove_file` | fn | `pub fn remove_file(path: PathView) fails io::Error` | Deletes the file at `path`. |
 | `write_atomic` | fn | `pub fn write_atomic(path: PathView, bytes: Slice<u8>) fails io::Error` | Replaces the file at `path` with `bytes` so readers see the old or the new content, never a mix: writes a new file beside it (`.<name>.<random>.tmp`, created exclusively: CREATE_NEW / O_EXCL, so an... |
+| `FileKind` | enum | `pub enum FileKind` | What a path or directory entry names. |
+| `Metadata` | struct | `pub struct Metadata` | What `metadata` / `symlink_metadata` found. |
+| `Metadata.is_file` | fn | `pub fn Metadata.is_file(self: &Self): bool` | True for a regular file. |
+| `Metadata.is_dir` | fn | `pub fn Metadata.is_dir(self: &Self): bool` | True for a directory. |
+| `Metadata.is_symlink` | fn | `pub fn Metadata.is_symlink(self: &Self): bool` | True for a symlink (only from `symlink_metadata`). |
+| `metadata` | fn | `pub fn metadata(path: PathView): Metadata fails io::Error` | Kind, size and modification time of what `path` names, following symlinks (a dangling link is `not_found`). |
+| `symlink_metadata` | fn | `pub fn symlink_metadata(path: PathView): Metadata fails io::Error` | Like `metadata`, but a symlink (Windows: junction too) describes the link itself. |
+| `exists` | fn | `pub fn exists(path: PathView): bool fails io::Error` | True when `path` names something (symlinks followed: a dangling link is false). |
+| `canonical` | fn | `pub fn canonical(path: PathView): Path fails io::Error` | The absolute path of `path` with every symlink / junction resolved and `.` / `..` gone (realpath(3) / GetFinalPathNameByHandleW). |
+| `absolute` | fn | `pub fn absolute(path: PathView): Path fails io::Error` | `path` made absolute without touching the file system beyond the current directory (symlinks are not resolved; `path` need not exist). |
+| `create_dir` | fn | `pub fn create_dir(path: PathView) fails io::Error` | Creates the directory `path`; its parent must exist (`not_found` otherwise) and nothing may be at `path` (`already_exists`). |
+| `create_dir_all` | fn | `pub fn create_dir_all(path: PathView) fails io::Error` | Creates `path` and every missing parent. |
+| `remove_dir` | fn | `pub fn remove_dir(path: PathView) fails io::Error` | Removes the empty directory `path` (`directory_not_empty` otherwise). |
+| `DirEntry` | struct | `pub struct DirEntry` | One entry of `read_dir`: its file name (no directory part) and kind (a symlink is `symlink`, not followed). |
+| `read_dir` | fn | `pub fn read_dir(path: PathView): ArrayList<DirEntry> fails io::Error` | The entries of directory `path`, `.` and `..` left out, in no set order (the OS's). |
 
 ## `std::io`
 
@@ -449,6 +464,18 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `remove_file` | fn | `pub fn remove_file(path: Slice<u8>) fails i32` | Deletes the file at `path` (unlink(2)). |
 | `rename_replace` | fn | `pub fn rename_replace(from: Slice<u8>, to: Slice<u8>) fails i32` | Renames `from` to `to`, replacing a file at `to` (rename(2): atomic, not flushed, D986). |
 | `name_entropy` | fn | `pub fn name_entropy(salt: u64): u64` | 64 bits for a temporary file name from getentropy(3) (`salt` mixed in; a failed call leaves the salt). |
+| `KIND_FILE:` | const | `pub const KIND_FILE: u8 = 0` | `FileStat.kind` values (shared with the Windows backend). |
+| `KIND_DIR:` | const | `pub const KIND_DIR: u8 = 1` |  |
+| `KIND_SYMLINK:` | const | `pub const KIND_SYMLINK: u8 = 2` |  |
+| `KIND_OTHER:` | const | `pub const KIND_OTHER: u8 = 3` |  |
+| `KIND_UNKNOWN:` | const | `pub const KIND_UNKNOWN: u8 = 4` | The OS did not say (`DT_UNKNOWN`); the caller asks `stat_path`. |
+| `FileStat` | struct | `pub struct FileStat` | What `stat_path` found. |
+| `stat_path` | fn | `pub fn stat_path(path: Slice<u8>, follow: bool): FileStat fails i32` | Kind, size, mtime and mode of `path` (stat(2); `follow` = false: lstat(2), a symlink itself). |
+| `final_path` | fn | `pub fn final_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32` | Appends the canonical form of `path` (realpath(3): absolute, symlinks resolved) to `out`. |
+| `create_dir` | fn | `pub fn create_dir(path: Slice<u8>) fails i32` | Creates the directory `path` (mode 0777 before umask; its parent must exist). |
+| `remove_dir` | fn | `pub fn remove_dir(path: Slice<u8>) fails i32` | Removes the empty directory `path` (rmdir(2)). |
+| `read_dir` | fn | `pub fn read_dir(path: Slice<u8>, names: &mut ArrayList<OsString>, kinds: &mut ArrayList<u8> ) fails i32` | Appends the entries of directory `path` (`.` / `..` skipped) to `names` and their kinds (`d_type`; KIND_UNKNOWN when the file system does not say) to `kinds`. |
+| `set_permissions` | fn | `pub fn set_permissions(handle: usize, mode: u32) fails i32` | Gives the open file `handle` the permission bits of `mode` (from `stat_path`; setuid / setgid / sticky are dropped). |
 | `exit_process` | fn | `pub fn exit_process(code: i32): never` | Ends the process with `code` (libc `exit`: atexit handlers run; std keeps no buffers). |
 
 ## `std::sys::windows`
@@ -469,4 +496,17 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `remove_file` | fn | `pub fn remove_file(path: Slice<u8>) fails i32` | Deletes the file at `path`. |
 | `rename_replace` | fn | `pub fn rename_replace(from: Slice<u8>, to: Slice<u8>) fails i32` | Renames `from` to `to`, replacing a file at `to` (MoveFileExW REPLACE_EXISTING; atomic on one volume, not flushed: D986). |
 | `name_entropy` | fn | `pub fn name_entropy(salt: u64): u64` | 64 bits for a temporary file name: the performance counter and the process / thread ids, with `salt`. |
+| `KIND_FILE:` | const | `pub const KIND_FILE: u8 = 0` | `FileStat.kind` values (shared with the POSIX backend). |
+| `KIND_DIR:` | const | `pub const KIND_DIR: u8 = 1` |  |
+| `KIND_SYMLINK:` | const | `pub const KIND_SYMLINK: u8 = 2` |  |
+| `KIND_OTHER:` | const | `pub const KIND_OTHER: u8 = 3` |  |
+| `KIND_UNKNOWN:` | const | `pub const KIND_UNKNOWN: u8 = 4` | The OS did not say (POSIX `DT_UNKNOWN`); the caller asks `stat`. |
+| `FileStat` | struct | `pub struct FileStat` | What `stat` found. |
+| `stat_path` | fn | `pub fn stat_path(path: Slice<u8>, follow: bool): FileStat fails i32` | Kind, size, last-write time and attributes of `path`; `follow` = false describes a symlink / junction itself (any name-surrogate reparse point is `KIND_SYMLINK`, like Rust). |
+| `full_path` | fn | `pub fn full_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32` | Appends the absolute form of `path` to `out` (GetFullPathNameW: joined to the current directory of its drive, `.` / `..` folded lexically, `/` written as `\`). |
+| `final_path` | fn | `pub fn final_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32` | Appends the final path of `path` (symlinks / junctions resolved; GetFinalPathNameByHandleW, always verbatim: `\\?\C:\..` / `\\?\UNC\..`) to `out`. |
+| `create_dir` | fn | `pub fn create_dir(path: Slice<u8>) fails i32` | Creates the directory `path` (its parent must exist). |
+| `remove_dir` | fn | `pub fn remove_dir(path: Slice<u8>) fails i32` | Removes the empty directory `path` (a junction / directory symlink: the link itself). |
+| `read_dir` | fn | `pub fn read_dir(path: Slice<u8>, names: &mut ArrayList<OsString>, kinds: &mut ArrayList<u8> ) fails i32` | Appends the entries of directory `path` (names as WTF-8, `.` / `..` skipped) to `names`, and their kinds to `kinds` (from the listing itself: FindFirstFileW / FindNextFileW). |
+| `set_permissions` | fn | `pub fn set_permissions(handle: usize, mode: u32) fails i32` | Gives the open file `handle` the attributes in `mode` (from `stat`) that a replace keeps: hidden, system, archive, not-content-indexed. |
 | `exit_process` | fn | `pub fn exit_process(code: i32): never` | Ends the process with `code` (the exit status a parent sees). |
