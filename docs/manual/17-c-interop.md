@@ -301,9 +301,28 @@ Functions become `pub extern C fn`, structs `pub c struct` (fields `pub`), typed
 C scalars the `c_*` types below (`size_t` -> `c_size`, `uint32_t` -> `u32`). A pointer in a function
 signature is nullable (`c_int*?`, `(const c_char*)?`) because C may pass or return `NULL`; a struct
 field keeps `T*`. A C name that is a Crux keyword gets a trailing `_` and keeps its symbol:
-`int type(int);` becomes `@link::name("type") pub extern C fn type_(..)`. What cannot be bound yet
-(enums, unions, bit-fields, function pointers, variadic functions, `long double`) is listed in a
-`// Not bound:` comment at the end of the file.
+`int type(int);` becomes `@link::name("type") pub extern C fn type_(..)`.
+
+The other C kinds map as follows:
+
+| C | Crux |
+|---|---|
+| `enum E { A, B = 7 };` | `pub c enum E: c_int { A = 0, B = 7 }` (the target's enum integer type) |
+| `enum { N = 4 };` (no name) | `pub const N: c_int = 4;` |
+| `union U { .. };` | `pub c union U { .. }` |
+| `struct T;` used only through `T*` | `pub c opaque T;` (pointer-only) |
+| `typedef int (*cb)(int);` | `pub type cb = extern C fn(c_int): c_int;` (`cb?` in signatures) |
+| `unsigned a : 3;` | `@layout::bits(3) pub a: c_uint;` |
+| `VK_DEFINE_NON_DISPATCHABLE_HANDLE(VkBuffer)` | `pub distinct VkBuffer: u64;` |
+| `#define MAX 64` / `#define SCALE 2.5` | `pub const MAX: c_int = 64;` / `pub const SCALE: f64 = 2.5;` |
+
+A `distinct` over an integer crosses a C signature as that integer: build a handle with
+`VkBuffer.from_repr(v)`, read it with `h.repr()`. A macro is bound when clang evaluates its body to
+an integer or a finite floating constant, with the C type of that value; function-like macros and
+macros that expand to strings, types or anything else are listed with `E0606`; empty macros (include
+guards, flags) are ignored. What cannot be bound (variadic functions, `long double`, globals,
+anonymous nested records, unnamed padding bit-fields) is listed in a `// Not bound:` comment at the
+end of the file.
 
 The header is untrusted input. No default include path is searched: every file it opens must lie
 under the header's own directory, an `--include DIR` or the `--sysroot DIR`, else nothing is

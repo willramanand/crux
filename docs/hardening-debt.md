@@ -1402,4 +1402,9 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] tests | R6a.9a: run test is host-only O0 (no Linux leg run, no O2); no hostile-header seeds (9e) | tests/bind_c/test_bind_c.py | R6a.9e
 - [ ] bind-c | R6a.9a: a pointer field in a `c struct` binds as non-null `T*` (D-C251) though C stores NULL there (`next` of a list tail) -> nullable field layout or overlay | src/bind_c/bind_c.cpp map_type | R6a.9c
 - [ ] bind-c | R6a.9a: a struct registered before its fields map (self-reference) keeps its name if a later field fails -> a referencing item may name a skipped struct (compile error, not wrong code) | src/bind_c/bind_c.cpp record | R6a.9b
+- [ ] bind-c | R6a.9b: unnamed / zero-width (padding) bit-fields skip the whole record (needs an `@layout` padding form) | src/bind_c/bind_c.cpp record | R6a.9d
+- [ ] bind-c | R6a.9b: VK_DEFINE_NON_DISPATCHABLE_HANDLE detected by macro name only; 32-bit `uint64_t` form untested (no 32-bit target) | src/bind_c/bind_c.cpp typedef_decl | R6a.9d
+- [ ] bind-c | R6a.9b: macro pass = second libclang parse of the header (2x parse time on big SDKs; no Vulkan timing yet) | src/bind_c/bind_c.cpp evaluate_macros | R6a.9d
+- [ ] bind-c | R6a.9b: run test host-only O0, no Linux leg; no hostile-macro seeds (huge / recursive bodies rely on clang limits) | tests/bind_c/test_bind_c.py | R6a.9e
+- [ ] lang | R6a.9b: qualified constant chain `m::E.a.raw()` is E0003 (module access) while `m::E.a` works; `T*?` does not coerce to `(const T*)?` (bind-c callers unwrap first) | src/parser.cpp / src/checker.cpp | HX
 - [ ] bind-c | R6a.9a: pointer-to-pointer with inner `const` spelled `const T**` untested against cruxc's parse; libclang crash = process crash (no named error yet) | src/bind_c/bind_c.cpp map_type | R6a.9e

@@ -472,7 +472,7 @@ Estimate: 11 steps / 27 slices
   fn pointers (9b), variadics, `long double`, static / inline functions. No version in the text (golden
   stability; 9c manifest carries it).
 - Tests: ctest `bind-c` (tests/bind_c/test_bind_c.py, registered only when configure found libclang):
-  fixture `tests/bind_c/fixture/shapes.h` -> `shapes.cx.golden` on windows-x64 + linux-x64; golden + main
+  fixture `tests/bind_c/fixture/shapes.h` -> golden (one per target since 9b) on windows-x64 + linux-x64; golden + main
   run against clang-compiled C (host, O0: 11 checks incl. struct by value, sret-size record, nullable
   pointers, keyword-escaped `type`); include outside the roots refused / accepted with `--include`; E0611 x2;
   C syntax error; usage exit 2; libclang absent -> named error while `crux new` + `check` work; crux
@@ -485,6 +485,46 @@ Estimate: 11 steps / 27 slices
     `--include`, so every opened file is under a declared root and output does not depend on the host's
     SDK. Alt: trust clang's resource dir + host SDK (D985 alt).
 - Left: 9b-9e (Steps 9); debt rows `R6a.9a`.
+
+### R6a.9b (branch `r6a-9b-bind-c-kinds`, implementation notes)
+- Enums: named / `typedef enum {..} T` / `typedef enum T T` -> `pub c enum T: R { A = v, .. }`, R =
+  `clang_getEnumDeclIntegerType` on the target (windows-x64 `c_int`, linux-x64 `c_uint` when no constant
+  is negative, so the fixture has one golden per target), values exact (signed / unsigned getter by R).
+  Anonymous enum with no typedef -> `pub const A: c_int = v;` (C11 6.4.4.3 int; wider value keeps R).
+- Unions: `pub c union` through the struct path (`record`, kind from the cursor). Record arrays
+  (`Point[3]`, `Number[2]`) were already fields; fixture covers them.
+- Opaque: an incomplete record reached behind a pointer (`Use::Pointee`) -> `pub c opaque T;` (tag
+  name); `typedef struct T_s T;` with no definition -> `pub c opaque T;` for both names; by value ->
+  skipped ("incomplete type .. by value"). `typedef struct X_T* X` -> opaque `X_T` + `pub type X = X_T*;`
+  (nullable `X?` in signatures).
+- Fn pointers: `fn_pointer` -> `extern C fn(A, B): R` (parts map like a signature, so pointers inside
+  are nullable); in a signature `(extern C fn ..)?` / typedef `cb?`, in a field plain (D-C251 rule);
+  no prototype / variadic / foreign convention -> skipped.
+- Bit-fields: `@layout::bits(N) pub f: T;` (D-C253). Unnamed padding bit-field -> record skipped.
+- Handles: pass 1 visits macro expansions (`DetailedPreprocessingRecord`); a typedef whose expansion
+  location (`clang_getExpansionLocation`) is a `VK_DEFINE_NON_DISPATCHABLE_HANDLE` site and is 8 bytes
+  -> `pub distinct T: u64;` (no `?`). Checker: `c_enum_value` -> `c_distinct_value`: any `distinct`
+  over an integer <= 64 bits crosses a C signature / fn pointer / extern storage as that integer.
+- Macros: object-like, non-builtin, in a bound file, body non-empty (`clang_tokenize` > 1 token; empty
+  = guard / flag, not listed); function-like -> listed. Second parse of an unsaved TU next to the
+  header (`#include` + `static const __typeof__((M)) crux_bind_c_macro_N = (M);`, `-ferror-limit=0`),
+  `clang_Cursor_Evaluate` per var: Int -> exact decimal, Float (finite) -> shortest `to_chars` with a
+  `.`; type from the var (`c_int`, `c_uint`, `c_ulonglong`, `f64`, `f32`..) -> `pub const M: T = v;`
+  after the items. Else listed `E0606 not an integer or floating constant` (string, type, empty).
+- Tests: ctest `bind-c`: fixture adds every kind (3 enums + anonymous, union with array, bit-fields
+  incl. 40-bit, record arrays, fn-ptr typedef + struct of callbacks, opaque, dispatchable +
+  non-dispatchable handle, 10 macros, skipped padding bit-field / global / string + type macros);
+  goldens `shapes.windows-x64.cx.golden` / `shapes.linux-x64.cx.golden`; run test (host O0) calls
+  through enums, union by value, bit-field struct by value, callbacks both ways (Crux export into C,
+  C-returned pointer called from Crux, struct of callbacks with `void*` context), opaque new / add /
+  get / free, both handle kinds, every macro constant; layout parity: every golden record's size,
+  align and non-bit-field offsets (`memory::size_of / align_of / offset_of`) == clang (`sizeof`,
+  `_Alignof`, `__builtin_offsetof` table in the C TU), golden record set == test table keys.
+- Calls:
+  - D-C253 C bit-fields bind as `@layout::bits(N)` fields (H3 storage layout = the C layout, R6a.6
+    twin-tested), no accessor functions. Alt: accessors over an opaque storage word (bindgen style).
+- Left: unnamed padding / zero-width bit-fields, globals (`extern C let`), anonymous nested records,
+  32-bit handle form, fn-ptr in a `T*?`-style nullable field: debt rows `R6a.9b`; 9c-9e (Steps 9).
 
 ### R6a.2a (branch `r6a-2a-io-core`, implementation notes)
 - All Crux, no compiler change. `stdlib/std/io.cx`: `ErrorKind` (other, not_found, permission_denied,

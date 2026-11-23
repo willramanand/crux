@@ -470,6 +470,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0603` | invalid foreign declaration: an `extern C fn` with a body, an `extern C let` / `var` with an initializer or without its C type, a C name or `@link::name` symbol that is no plain ASCII C identifier | [17](17-c-interop.md) |
 | `E0604` | a `match` on a `c enum` without a `_` arm (any value of its integer type is valid) | [17](17-c-interop.md) |
 | `E0605` | an `as` conversion into or out of a `c enum` (use `E.from_raw(v)` / `e.raw()`) | [17](17-c-interop.md) |
+| `E0606` | `crux bind-c` report line (not an error): a macro that clang does not evaluate to an integer or floating constant is not bound | [17](17-c-interop.md) |
 | `E0607` | a `c opaque` type used by value: a local, parameter, field, array element, or a pointer read / write / step through it | [17](17-c-interop.md) |
 | `E0608` | unsupported calling convention (`extern Rust fn`: only `C`) | [17](17-c-interop.md) |
 | `E0609` | type has no C layout here: `c struct` field of a non-C type (`bool`, `char`, `T*?`, view, ...), generic `c struct`, `drop fn` on a `c struct`; or a native type in a C function signature; or a `c struct` / `c union` by value on a target without its C rule yet (only x86_64 Windows / Linux / macOS so far) or of size zero | 13, [17](17-c-interop.md) |
