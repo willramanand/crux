@@ -1,0 +1,306 @@
+/// Files (r6a-os-interop.md R6a.4b): `File` (open / read / write, closed on drop) and whole-file
+/// helpers `read_file`, `write_file`, `write_atomic`, `remove_file`. Paths are
+/// `std::path::PathView`s; a NUL byte in one is `invalid_input` before any OS call (the OS
+/// would read a shorter path). On Windows std uses `CreateFileW` with UTF-16 from the WTF-8
+/// bytes, and an absolute path of 248 bytes or more takes the verbatim `\\?\` form, so long
+/// paths work without the process-wide opt-in (D980). Handles are never inherited by child
+/// processes (Windows: no inheritable security attributes; POSIX: O_CLOEXEC).
+module std::fs;
+
+import std::collection::ArrayList;
+import std::collection;
+import std::io;
+import std::memory::AllocRef;
+import std::path::Path;
+import std::path::PathView;
+@target::os("windows")
+import std::sys::windows as sys;
+@target::family("posix")
+import std::sys::posix as sys;
+
+/// How `File.open_with` opens a file (all false from `OpenOptions.new()`).
+pub struct OpenOptions {
+    /// Read access.
+    pub read: bool;
+    /// Write access.
+    pub write: bool;
+    /// Every write goes to the end of the file (implies write access).
+    pub append: bool;
+    /// Cut an existing file to length 0 (needs `write`).
+    pub truncate: bool;
+    /// Create the file when it is missing (needs `write` or `append`).
+    pub create: bool;
+    /// Create the file; fail `already_exists` when anything is at the path, a symlink too
+    /// (needs `write` or `append`; wins over `create` / `truncate`).
+    pub create_new: bool;
+}
+
+/// No access, no creation.
+pub fn OpenOptions.new(): Self {
+    return OpenOptions {
+        read: false,
+        write: false,
+        append: false,
+        truncate: false,
+        create: false,
+        create_new: false,
+    };
+}
+
+/// An open file. `read` / `write` are single OS calls (short counts possible: use
+/// `io::read_to_end` / `io::write_all`); the handle closes when the `File` is dropped.
+pub struct File impl io::Read, io::Write {
+    handle: usize;
+}
+
+fn invalid(): io::Error {
+    return io::Error { kind: io::ErrorKind.invalid_input, code: 0 };
+}
+
+// io::Error for a backend failure code (`sys.NO_MEMORY` = allocation failed).
+fn fail_of(code: i32): io::Error {
+    if (code == sys::NO_MEMORY) {
+        return io::Error { kind: io::ErrorKind.out_of_memory, code: 0 };
+    }
+    return io::Error.from_os(code);
+}
+
+// A path fit for an OS call: empty = not_found (as the OS says), NUL inside = invalid_input
+// (the OS would read the bytes before it).
+fn check_path(path: PathView) fails io::Error {
+    let bytes = path.as_bytes();
+    if (bytes.len() == 0) {
+        return err(io::Error { kind: io::ErrorKind.not_found, code: 0 });
+    }
+    for (var i: usize = 0; i < bytes.len(); i += 1) {
+        if (bytes[i] == 0) {
+            return err(invalid());
+        }
+    }
+    return ok();
+}
+
+/// Opens an existing file for reading.
+pub fn File.open(path: PathView): File fails io::Error {
+    var options = OpenOptions.new();
+    options.read = true;
+    return File.open_with(path, &options);
+}
+
+/// Creates a file for writing, or truncates the existing one.
+pub fn File.create(path: PathView): File fails io::Error {
+    var options = OpenOptions.new();
+    options.write = true;
+    options.create = true;
+    options.truncate = true;
+    return File.open_with(path, &options);
+}
+
+/// Opens `path` as `options` say. Combinations that cannot work fail `invalid_input` before any
+/// OS call: no access at all, `truncate` without `write` (or with `append`), `create` /
+/// `create_new` without `write` / `append`.
+pub fn File.open_with(path: PathView, options: &OpenOptions): File fails io::Error {
+    let writes = options.write || options.append;
+    if (!options.read && !writes) {
+        return err(invalid());
+    }
+    if (options.truncate && (!options.write || options.append)) {
+        return err(invalid());
+    }
+    if ((options.create || options.create_new) && !writes) {
+        return err(invalid());
+    }
+    try check_path(path);
+    let bytes = path.as_bytes();
+    match sys::open_file(
+        bytes,
+        options.read,
+        options.write,
+        options.append,
+        options.truncate,
+        options.create,
+        options.create_new
+    ) {
+        ok(handle) => {
+            return ok(File { handle: handle });
+        },
+        err(code) => {
+            return err(fail_of(code));
+        },
+    }
+}
+
+/// One OS read (0 = end of file).
+pub fn File.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error {
+    match sys::read_handle(self.handle, buf) {
+        ok(n) => {
+            return ok(n);
+        },
+        err(code) => {
+            return err(io::Error.from_os(code));
+        },
+    }
+}
+
+/// One OS write (may be short).
+pub fn File.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error {
+    match sys::write_handle(self.handle, bytes) {
+        ok(n) => {
+            return ok(n);
+        },
+        err(code) => {
+            return err(io::Error.from_os(code));
+        },
+    }
+}
+
+drop fn File(self: &mut File) {
+    sys::close_handle(self.handle);
+}
+
+/// The whole file, in a list made with `allocator`. Reads to end of file, so a file that grows
+/// or shrinks meanwhile gives what was there at each read, never a cut-off short read; on a
+/// failure nothing partial is returned.
+pub fn read_file(path: PathView, allocator: AllocRef): ArrayList<u8> fails io::Error {
+    var file = try File.open(path);
+    var out = ArrayList<u8>.using(move allocator);
+    try io::read_to_end(&mut file, &mut out);
+    return ok(move out);
+}
+
+/// Writes `bytes` as the whole file (created, or truncated first). Not atomic: a failure can
+/// leave a partial file; see `write_atomic`.
+pub fn write_file(path: PathView, bytes: Slice<u8>) fails io::Error {
+    var file = try File.create(path);
+    try io::write_all(&mut file, bytes);
+    return ok();
+}
+
+/// Deletes the file at `path`.
+pub fn remove_file(path: PathView) fails io::Error {
+    try check_path(path);
+    let bytes = path.as_bytes();
+    match sys::remove_file(bytes) {
+        ok() => {
+            return ok();
+        },
+        err(code) => {
+            return err(fail_of(code));
+        },
+    }
+}
+
+// Temporary names tried before `write_atomic` gives up (each is a fresh 64-bit name, so a
+// clash means another writer is racing on purpose).
+const TEMP_TRIES: u32 = 64;
+
+// Xorshift rounds (shifts and xor only: no overflow): spread the entropy bits over the name.
+fn mix(x: u64): u64 {
+    var z = x ^ 7640891576956012809;
+    for (var i: usize = 0; i < 4; i += 1) {
+        z = z ^ (z << 13);
+        z = z ^ (z >> 7);
+        z = z ^ (z << 17);
+    }
+    return z;
+}
+
+fn hex_digit(v: u64): u8 {
+    if (v < 10) {
+        return 48 + v as u8;
+    }
+    return 87 + v as u8;
+}
+
+// `<dir>/.<name>.<16 hex>.tmp` beside `path` (`name` = its file name).
+fn temp_beside(path: PathView, name: PathView, salt: u64): Path {
+    var file = ArrayList<u8>.new();
+    file.push(46);
+    collection::extend_from_slice(&mut file, name.as_bytes());
+    file.push(46);
+    let value = mix(sys::name_entropy(salt));
+    for (var i: u64 = 0; i < 16; i += 1) {
+        file.push(hex_digit((value >> (60 - 4 * i)) & 15));
+    }
+    collection::extend_from_slice(&mut file, ".tmp".bytes());
+    let leaf = PathView.with_style(collection::as_slice(&file), path.style());
+    if let parent = path.parent() {
+        return parent.join(leaf);
+    }
+    return leaf.to_path();
+}
+
+// Writes `bytes` to the open `file`, then closes it (drop) before returning.
+fn fill(file: File, bytes: Slice<u8>) fails io::Error {
+    var f = move file;
+    try io::write_all(&mut f, bytes);
+    return ok();
+}
+
+/// Replaces the file at `path` with `bytes` so readers see the old or the new content, never a
+/// mix: writes a new file beside it (`.<name>.<random>.tmp`, created exclusively: CREATE_NEW /
+/// O_EXCL, so an existing file or symlink there is never followed or overwritten), then renames
+/// it over `path` (MoveFileExW REPLACE_EXISTING / rename(2)). On any failure the temporary file
+/// is removed and the old file stays as it was. Atomic, not durable: nothing is flushed to disk
+/// (D986), so a power cut may lose the new content (never mix it). `path` must name a file
+/// (`invalid_input` when it has no file name). The new file gets default permissions (0666 minus
+/// umask on POSIX, default ACL on Windows): the old file's permission bits / ACL / attributes are
+/// NOT carried over, so a 0600 file becomes 0644 and a script loses +x (debt R6a.4c).
+pub fn write_atomic(path: PathView, bytes: Slice<u8>) fails io::Error {
+    try check_path(path);
+    var name_end: usize = 0;
+    if let name = path.file_name() {
+        name_end = name.len();
+    }
+    if (name_end == 0) {
+        return err(invalid());
+    }
+    var options = OpenOptions.new();
+    options.write = true;
+    options.create_new = true;
+    var tries: u32 = 0;
+    while (true) {
+        tries += 1;
+        var temp: Path = Path.from("");
+        if let name = path.file_name() {
+            temp = temp_beside(path, name, tries as u64);
+        }
+        match File.open_with(temp.view(), &options) {
+            ok(file) => {
+                match fill(move file, bytes) {
+                    ok() => {},
+                    err(e) => {
+                        let gone = fs_remove_quiet(temp.view());
+                        return err(e);
+                    },
+                }
+                match sys::rename_replace(temp.as_bytes(), path.as_bytes()) {
+                    ok() => {
+                        return ok();
+                    },
+                    err(code) => {
+                        let gone = fs_remove_quiet(temp.view());
+                        return err(fail_of(code));
+                    },
+                }
+            },
+            err(e) => {
+                match (e.kind) {
+                    .already_exists => {
+                        if (tries < TEMP_TRIES) {
+                            continue;
+                        }
+                    },
+                    _ => {},
+                }
+                return err(e);
+            },
+        }
+    }
+    return ok();
+}
+
+// Best-effort removal of a temporary file; true when it went.
+fn fs_remove_quiet(path: PathView): bool {
+    return match remove_file(path) { ok() => true, err(e) => false, };
+}

@@ -7,6 +7,8 @@ module std::sys::windows;
 import std::collection::ArrayList;
 import std::collection;
 import std::ffi::OsString;
+import std::path::PathView;
+import std::path::Style;
 import std::string::utf16;
 import std::sys::cmdline;
 
@@ -39,6 +41,21 @@ extern C fn ExitProcess(code: c_int);
 extern C fn GetCommandLineW(): (const u16*)?;
 extern C fn GetEnvironmentVariableW(name: const u16*, buffer: u16*, size: u32): u32;
 extern C fn GetCurrentDirectoryW(size: u32, buffer: u16*): u32;
+extern C fn CreateFileW(
+    name: const u16*,
+    access: u32,
+    share: u32,
+    security: c_size,
+    disposition: u32,
+    flags: u32,
+    template: c_size
+): c_size;
+extern C fn CloseHandle(handle: c_size): c_int;
+extern C fn DeleteFileW(name: const u16*): c_int;
+extern C fn MoveFileExW(from: const u16*, to: const u16*, flags: u32): c_int;
+extern C fn QueryPerformanceCounter(count: i64*): c_int;
+extern C fn GetCurrentProcessId(): u32;
+extern C fn GetCurrentThreadId(): u32;
 
 // One call moves at most this many bytes (DWORD count); longer requests are short ops.
 const MAX_CHUNK: usize = 1073741824;
@@ -322,6 +339,177 @@ pub fn current_dir(out: &mut ArrayList<u8>) fails i32 {
         }
         size = grow_to(size, got);
     }
+}
+
+// ---- Files (R6a.4b) ----
+
+const INVALID_HANDLE: usize = 18446744073709551615;
+// Paths at least this long (WTF-8 bytes >= UTF-16 units) get the `\\?\` form when absolute:
+// MAX_PATH (260) minus room for a file name a directory call appends (Rust uses 248 too).
+const LONG_PATH: usize = 248;
+
+// The UTF-16 form of `path` (WTF-8, no NUL inside: the caller checks), NUL-terminated. An
+// absolute drive / UNC path of LONG_PATH bytes or more becomes verbatim (`\\?\C:\..` /
+// `\\?\UNC\server\share\..`) after lexical normalization, since the OS reads verbatim paths
+// literally and only those pass MAX_PATH without the process-wide long-path opt-in.
+fn wide_path(path: Slice<u8>, out: &mut ArrayList<u16>): bool {
+    let view = PathView.with_style(path, Style.windows);
+    var long = path.len() >= LONG_PATH && view.is_absolute();
+    var unc = false;
+    match (view.prefix_kind()) {
+        .disk => {},
+        .unc => {
+            unc = true;
+        },
+        _ => {
+            long = false;
+        },
+    }
+    if (!long) {
+        return put_wide(path, out);
+    }
+    let normal = view.normalize();
+    let bytes = normal.as_bytes();
+    if (unc) {
+        // `\\server\share\..` -> `\\?\UNC\server\share\..`
+        return put_wide("\\\\?\\UNC".bytes(), out) && put_wide(bytes.slice(1, bytes.len()), out);
+    }
+    return put_wide("\\\\?\\".bytes(), out) && put_wide(bytes, out);
+}
+
+fn put_wide(bytes: Slice<u8>, out: &mut ArrayList<u16>): bool {
+    return match utf16::from_wtf8(bytes, out) { ok() => true, err(e) => false, };
+}
+
+// `wide_path` plus the NUL.
+fn wide_path_nul(path: Slice<u8>, out: &mut ArrayList<u16>): bool {
+    if (!wide_path(path, out)) {
+        return false;
+    }
+    return match out.try_push(0) { ok() => true, err(e) => false, };
+}
+
+/// Opens `path` (WTF-8, NUL-free) and returns the handle. `create_new` wins over `create` /
+/// `truncate`. The handle is not inherited by child processes; other processes may read,
+/// write and delete the file meanwhile (FILE_SHARE_*, Rust's default).
+pub fn open_file(
+    path: Slice<u8>,
+    read: bool,
+    write: bool,
+    append: bool,
+    truncate: bool,
+    create: bool,
+    create_new: bool
+): usize fails i32 {
+    var wide = ArrayList<u16>.new();
+    if (!wide_path_nul(path, &mut wide)) {
+        return err(NO_MEMORY);
+    }
+    var access: u32 = 0;
+    if (read) {
+        access = access | 2147483648; // GENERIC_READ
+    }
+    if (append) {
+        access = access | 1179924; // FILE_GENERIC_WRITE without FILE_WRITE_DATA
+    } else if (write) {
+        access = access | 1073741824; // GENERIC_WRITE
+    }
+    var disposition: u32 = 3; // OPEN_EXISTING
+    if (create_new) {
+        disposition = 1; // CREATE_NEW
+    } else if (create && truncate) {
+        disposition = 2; // CREATE_ALWAYS
+    } else if (create) {
+        disposition = 4; // OPEN_ALWAYS
+    } else if (truncate) {
+        disposition = 5; // TRUNCATE_EXISTING
+    }
+    var handle: c_size = 0;
+    var code: u32 = 0;
+    let name: Slice<u16> = collection::as_slice(&wide);
+    // SAFETY: `wide` is NUL-terminated and outlives the call; no security attributes (the
+    // handle is not inheritable), no template.
+    unsafe {
+        handle = CreateFileW(name.as_ptr(), access, 7, 0, disposition, 128, 0);
+        if (handle as usize == INVALID_HANDLE) {
+            code = GetLastError();
+        }
+    }
+    if (handle as usize == INVALID_HANDLE) {
+        return err(win32_code(code));
+    }
+    return ok(handle as usize);
+}
+
+/// Closes a handle from `open_file` (errors ignored: the handle is gone either way).
+pub fn close_handle(handle: usize) {
+    // SAFETY: the caller owns `handle` and never uses it again.
+    unsafe {
+        CloseHandle(handle as c_size);
+    }
+}
+
+/// Deletes the file at `path`.
+pub fn remove_file(path: Slice<u8>) fails i32 {
+    var wide = ArrayList<u16>.new();
+    if (!wide_path_nul(path, &mut wide)) {
+        return err(NO_MEMORY);
+    }
+    var status: c_int = 0;
+    var code: u32 = 0;
+    let name: Slice<u16> = collection::as_slice(&wide);
+    // SAFETY: `wide` is NUL-terminated and outlives the call.
+    unsafe {
+        status = DeleteFileW(name.as_ptr());
+        if (status == 0) {
+            code = GetLastError();
+        }
+    }
+    if (status == 0) {
+        return err(win32_code(code));
+    }
+    return ok();
+}
+
+/// Renames `from` to `to`, replacing a file at `to` (MoveFileExW REPLACE_EXISTING; atomic on one
+/// volume, not flushed: D986).
+pub fn rename_replace(from: Slice<u8>, to: Slice<u8>) fails i32 {
+    var wide_from = ArrayList<u16>.new();
+    var wide_to = ArrayList<u16>.new();
+    if (!wide_path_nul(from, &mut wide_from) || !wide_path_nul(to, &mut wide_to)) {
+        return err(NO_MEMORY);
+    }
+    var status: c_int = 0;
+    var code: u32 = 0;
+    let a: Slice<u16> = collection::as_slice(&wide_from);
+    let b: Slice<u16> = collection::as_slice(&wide_to);
+    // SAFETY: both names are NUL-terminated and outlive the call.
+    unsafe {
+        status = MoveFileExW(a.as_ptr(), b.as_ptr(), 1);
+        if (status == 0) {
+            code = GetLastError();
+        }
+    }
+    if (status == 0) {
+        return err(win32_code(code));
+    }
+    return ok();
+}
+
+/// 64 bits for a temporary file name: the performance counter and the process / thread ids,
+/// with `salt`. Not a secret: `write_atomic` relies on CREATE_NEW, never on the name being
+/// unguessable (D847).
+pub fn name_entropy(salt: u64): u64 {
+    var count: i64 = 0;
+    var pid: u32 = 0;
+    var tid: u32 = 0;
+    // SAFETY: `count` outlives the call; the id calls take nothing.
+    unsafe {
+        QueryPerformanceCounter(&raw mut count);
+        pid = GetCurrentProcessId();
+        tid = GetCurrentThreadId();
+    }
+    return (count as u64) ^ ((pid as u64) << 32) ^ ((tid as u64) << 16) ^ (salt << 48);
 }
 
 // A Win32 error code as i32 (all fit; anything larger keeps its bits as a negative).

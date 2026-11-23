@@ -29,6 +29,22 @@ pub enum ErrorKind {
     unexpected_eof,
     out_of_memory,
     write_zero,
+    /// The file (or a directory to create it in) already exists.
+    already_exists,
+    /// A directory where a file was needed.
+    is_a_directory,
+    /// A file where a directory was needed.
+    not_a_directory,
+    /// The directory is not empty.
+    directory_not_empty,
+    /// No space left on the device.
+    storage_full,
+    /// The file system is read-only.
+    read_only_filesystem,
+    /// The name is not a valid file name (or too long) for the OS.
+    invalid_filename,
+    /// Another process holds the file (Windows sharing violation / lock, EBUSY).
+    busy,
 }
 
 /// An I/O failure: a portable `kind` plus the OS error `code` (errno / Win32 error; 0 when
@@ -234,6 +250,27 @@ fn kind_of(code: i32): ErrorKind {
     if (code == 8 || code == 14) {
         return ErrorKind.out_of_memory; // ERROR_NOT_ENOUGH_MEMORY / ERROR_OUTOFMEMORY
     }
+    if (code == 80 || code == 183) {
+        return ErrorKind.already_exists; // ERROR_FILE_EXISTS / ERROR_ALREADY_EXISTS
+    }
+    if (code == 267) {
+        return ErrorKind.not_a_directory; // ERROR_DIRECTORY
+    }
+    if (code == 145) {
+        return ErrorKind.directory_not_empty; // ERROR_DIR_NOT_EMPTY
+    }
+    if (code == 39 || code == 112) {
+        return ErrorKind.storage_full; // ERROR_HANDLE_DISK_FULL / ERROR_DISK_FULL
+    }
+    if (code == 19) {
+        return ErrorKind.read_only_filesystem; // ERROR_WRITE_PROTECT
+    }
+    if (code == 123 || code == 161 || code == 206) {
+        return ErrorKind.invalid_filename; // ERROR_INVALID_NAME / BAD_PATHNAME / FILENAME_EXCED_RANGE
+    }
+    if (code == 32 || code == 33) {
+        return ErrorKind.busy; // ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION
+    }
     return ErrorKind.other;
 }
 
@@ -257,6 +294,47 @@ fn kind_of(code: i32): ErrorKind {
     }
     if (code == 12) {
         return ErrorKind.out_of_memory; // ENOMEM
+    }
+    if (code == 17) {
+        return ErrorKind.already_exists; // EEXIST
+    }
+    if (code == 21) {
+        return ErrorKind.is_a_directory; // EISDIR
+    }
+    if (code == 20) {
+        return ErrorKind.not_a_directory; // ENOTDIR
+    }
+    if (code == 28) {
+        return ErrorKind.storage_full; // ENOSPC
+    }
+    if (code == 30) {
+        return ErrorKind.read_only_filesystem; // EROFS
+    }
+    if (code == 16) {
+        return ErrorKind.busy; // EBUSY
+    }
+    return os_kind(code);
+}
+
+// errno values that differ between Linux and macOS.
+@target::os("linux")
+fn os_kind(code: i32): ErrorKind {
+    if (code == 39) {
+        return ErrorKind.directory_not_empty; // ENOTEMPTY
+    }
+    if (code == 36) {
+        return ErrorKind.invalid_filename; // ENAMETOOLONG
+    }
+    return ErrorKind.other;
+}
+
+@target::os("macos")
+fn os_kind(code: i32): ErrorKind {
+    if (code == 66) {
+        return ErrorKind.directory_not_empty; // ENOTEMPTY
+    }
+    if (code == 63) {
+        return ErrorKind.invalid_filename; // ENAMETOOLONG
     }
     return ErrorKind.other;
 }

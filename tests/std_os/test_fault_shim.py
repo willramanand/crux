@@ -65,6 +65,111 @@ fn main(): i32 {
 """
 
 
+# R6a.4b: std::fs over the same shim. Reads are capped at 7 bytes (read_file must loop to end of
+# file, never return a short read); write_atomic whose writes start failing "disk full" mid-file
+# must fail storage_full, keep the old file and remove its temporary file (the harness lists the
+# directory afterwards).
+FS_PROGRAM = """module app;
+import std::io;
+import std::fs;
+import std::collection::ArrayList;
+import std::collection;
+import std::memory::AllocRef;
+import std::path::PathView;
+
+extern C fn fault_install();
+extern C fn fault_install_reads();
+extern C fn fault_fail_writes_after(n: c_int);
+extern C fn fault_read_calls(): c_int;
+extern C fn fault_failed(): c_int;
+
+fn same(list: &ArrayList<u8>, want: Slice<u8>): bool {
+    let got = collection::as_slice(list);
+    if (got.len() != want.len()) {
+        return false;
+    }
+    for (var i: usize = 0; i < got.len(); i += 1) {
+        if (got[i] != want[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn run(): i32 fails io::Error {
+    unsafe {
+        fault_install();
+        fault_install_reads();
+    }
+    let path = PathView.new("f.txt".bytes());
+    var first: u8[1000] = [0; 1000];
+    var second: u8[1000] = [0; 1000];
+    for (var i: usize = 0; i < 1000; i += 1) {
+        first[i] = (i % 251) as u8;
+        second[i] = 'a' as u8 + (i % 26) as u8;
+    }
+    try fs::write_file(path, &first);
+    let back = try fs::read_file(path, AllocRef.heap());
+    if (!same(&back, &first)) {
+        return ok(1);
+    }
+    var reads: c_int = 0;
+    unsafe {
+        reads = fault_read_calls();
+    }
+    // 1000 bytes in 7-byte reads = 143 calls + the end-of-file read.
+    if (reads < 144) {
+        return ok(2);
+    }
+    unsafe {
+        fault_fail_writes_after(3);
+    }
+    match fs::write_atomic(path, &second) {
+        ok() => {
+            return ok(3);
+        },
+        err(e) => {
+            match (e.kind) {
+                .storage_full => {},
+                _ => {
+                    return ok(4);
+                },
+            }
+        },
+    }
+    var failed: c_int = 0;
+    unsafe {
+        failed = fault_failed();
+        fault_fail_writes_after(-1);
+    }
+    if (failed == 0) {
+        return ok(5);
+    }
+    let kept = try fs::read_file(path, AllocRef.heap());
+    if (!same(&kept, &first)) {
+        return ok(6);
+    }
+    try fs::write_atomic(path, &second);
+    let now = try fs::read_file(path, AllocRef.heap());
+    if (!same(&now, &second)) {
+        return ok(7);
+    }
+    return ok(0);
+}
+
+fn main(): i32 {
+    match run() {
+        ok(code) => {
+            return code;
+        },
+        err(e) => {
+            return 100;
+        },
+    }
+}
+"""
+
+
 def expect(name, condition, detail=""):
     print(("ok   " if condition else "FAIL ") + name)
     if not condition:
@@ -108,6 +213,23 @@ def main():
                ran.returncode == 0, f"exit {ran.returncode} stderr {ran.stderr!r}")
         expect(f"{level} every byte arrives in order", ran.stdout == want,
                f"{len(ran.stdout)} bytes: {ran.stdout[:80]!r}")
+    fs_dir = work / "fs"
+    fs_dir.mkdir()
+    (fs_dir / "main.cx").write_text(FS_PROGRAM, encoding="utf-8")
+    for level, flags in (("O0", []), ("O2", ["--release"])):
+        exe = fs_dir / f"fs-{level}{EXE}"
+        built = subprocess.run([str(cruxc), "build", str(fs_dir / "main.cx"), "-o", str(exe),
+                                "--cache-root", str(work / f"cache-fs-{level}")] + flags,
+                               capture_output=True, text=True, timeout=300, cwd=fs_dir, env=env)
+        if not expect(f"{level} fs builds", built.returncode == 0, built.stdout + built.stderr):
+            continue
+        files = fs_dir / f"files-{level}"
+        files.mkdir()
+        ran = subprocess.run([str(exe)], capture_output=True, timeout=60, cwd=files)
+        expect(f"{level} read_file loops over short reads; failed write_atomic keeps the old file",
+               ran.returncode == 0, f"exit {ran.returncode} stderr {ran.stderr!r}")
+        left = sorted(p.name for p in files.iterdir())
+        expect(f"{level} write_atomic leaves no temporary file", left == ["f.txt"], repr(left))
     if failures:
         print(f"{len(failures)} failure(s)")
         return 1

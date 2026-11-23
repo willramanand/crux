@@ -16,6 +16,14 @@ extern C fn crux_rt_args_count(): c_int;
 extern C fn crux_rt_arg(index: c_int): (const u8*)?;
 extern C fn write(fd: c_int, buffer: const u8*, count: c_size): c_ptrdiff;
 extern C fn exit(code: c_int);
+// `open` is variadic in C (mode is the variadic argument); declared with a fixed mode, which
+// matches the SysV x86-64 / AAPCS64 Linux register convention. Apple arm64 passes variadic
+// arguments on the stack, so macOS needs variadic calls (H9.1a, debt row R6a.4b).
+extern C fn open(path: const u8*, flags: c_int, mode: c_uint): c_int;
+extern C fn close(fd: c_int): c_int;
+extern C fn unlink(path: const u8*): c_int;
+extern C fn rename(from: const u8*, to: const u8*): c_int;
+extern C fn getentropy(buffer: u8*, size: c_size): c_int;
 @target::os("linux")
 extern C fn __errno_location(): c_int*;
 @target::os("macos")
@@ -221,6 +229,154 @@ pub fn current_dir(out: &mut ArrayList<u8>) fails i32 {
         }
         size = size * 2;
     }
+}
+
+// ---- Files (R6a.4b) ----
+
+// open(2) flag values per OS.
+struct OpenFlags {
+    creat: c_int;
+    excl: c_int;
+    trunc: c_int;
+    append: c_int;
+    cloexec: c_int;
+}
+
+@target::os("linux")
+fn open_flags(): OpenFlags {
+    return OpenFlags { creat: 64, excl: 128, trunc: 512, append: 1024, cloexec: 524288 };
+}
+
+@target::os("macos")
+fn open_flags(): OpenFlags {
+    return OpenFlags { creat: 512, excl: 2048, trunc: 1024, append: 8, cloexec: 16777216 };
+}
+
+@target::os("windows")
+fn open_flags(): OpenFlags {
+    return OpenFlags { creat: 0, excl: 0, trunc: 0, append: 0, cloexec: 0 };
+}
+
+// `path` (no NUL inside: the caller checks) plus a NUL.
+fn c_path(path: Slice<u8>, out: &mut ArrayList<u8>): bool {
+    let copied = match collection::try_extend_from_slice(out, path) { ok() => true, err(e) => false, };
+    return copied && match out.try_push(0) { ok() => true, err(e) => false, };
+}
+
+/// Opens `path` (NUL-free) and returns the descriptor (O_CLOEXEC, mode 0666 before umask).
+/// `create_new` wins over `create` / `truncate`. EINTR is retried.
+pub fn open_file(
+    path: Slice<u8>,
+    read: bool,
+    write: bool,
+    append: bool,
+    truncate: bool,
+    create: bool,
+    create_new: bool
+): usize fails i32 {
+    var name = ArrayList<u8>.new();
+    if (!c_path(path, &mut name)) {
+        return err(NO_MEMORY);
+    }
+    let f = open_flags();
+    var flags: c_int = f.cloexec;
+    let writes = write || append;
+    if (read && writes) {
+        flags = flags | 2; // O_RDWR
+    } else if (writes) {
+        flags = flags | 1; // O_WRONLY
+    }
+    if (append) {
+        flags = flags | f.append;
+    }
+    if (create_new) {
+        flags = flags | f.creat | f.excl;
+    } else {
+        if (create) {
+            flags = flags | f.creat;
+        }
+        if (truncate) {
+            flags = flags | f.trunc;
+        }
+    }
+    let c_name: Slice<u8> = collection::as_slice(&name);
+    while (true) {
+        var fd: c_int = 0;
+        // SAFETY: `name` is NUL-terminated and outlives the call.
+        unsafe {
+            fd = open(c_name.as_ptr(), flags, 438);
+        }
+        if (fd >= 0) {
+            return ok(fd as usize);
+        }
+        let code = errno();
+        if (code != EINTR) {
+            return err(code);
+        }
+    }
+    return err(0);
+}
+
+/// Closes a descriptor from `open_file` (never retried: Linux frees it even on EINTR).
+pub fn close_handle(handle: usize) {
+    // SAFETY: the caller owns `handle` and never uses it again.
+    unsafe {
+        close(handle as c_int);
+    }
+}
+
+/// Deletes the file at `path` (unlink(2)).
+pub fn remove_file(path: Slice<u8>) fails i32 {
+    var name = ArrayList<u8>.new();
+    if (!c_path(path, &mut name)) {
+        return err(NO_MEMORY);
+    }
+    var status: c_int = 0;
+    let c_name: Slice<u8> = collection::as_slice(&name);
+    // SAFETY: `name` is NUL-terminated and outlives the call.
+    unsafe {
+        status = unlink(c_name.as_ptr());
+    }
+    if (status != 0) {
+        return err(errno());
+    }
+    return ok();
+}
+
+/// Renames `from` to `to`, replacing a file at `to` (rename(2): atomic, not flushed, D986).
+pub fn rename_replace(from: Slice<u8>, to: Slice<u8>) fails i32 {
+    var a = ArrayList<u8>.new();
+    var b = ArrayList<u8>.new();
+    if (!c_path(from, &mut a) || !c_path(to, &mut b)) {
+        return err(NO_MEMORY);
+    }
+    var status: c_int = 0;
+    let c_a: Slice<u8> = collection::as_slice(&a);
+    let c_b: Slice<u8> = collection::as_slice(&b);
+    // SAFETY: both names are NUL-terminated and outlive the call.
+    unsafe {
+        status = rename(c_a.as_ptr(), c_b.as_ptr());
+    }
+    if (status != 0) {
+        return err(errno());
+    }
+    return ok();
+}
+
+/// 64 bits for a temporary file name from getentropy(3) (`salt` mixed in; a failed call leaves
+/// the salt). Not a secret: `write_atomic` relies on O_EXCL (D847).
+pub fn name_entropy(salt: u64): u64 {
+    var bytes: u8[8] = [0; 8];
+    let into: SliceMut<u8> = &mut bytes;
+    // SAFETY: `into` holds 8 writable bytes (getentropy takes at most 256).
+    unsafe {
+        getentropy(into.as_mut_ptr(), 8);
+    }
+    var value: u64 = salt;
+    for (var i: usize = 0; i < 8; i += 1) {
+        value = (value << 8) ^ (bytes[i] as u64) ^ (value >> 56);
+    }
+    return value;
 }
 
 /// Ends the process with `code` (libc `exit`: atexit handlers run; std keeps no buffers).

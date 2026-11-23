@@ -15456,6 +15456,182 @@ fn main():i32{
                     self.assertEqual(line.split("\t"), want, f"{v[0]} {v[1]!r}")
                 self.assertEqual(len(got), len(self.PATH_VECTORS) + 1)
 
+    FS_PROGRAM = """\
+        module main;
+        import std::io;
+        import std::fs;
+        import std::env;
+        import std::fs::File;
+        import std::fs::OpenOptions;
+        import std::collection::ArrayList;
+        import std::collection;
+        import std::memory::AllocRef;
+        import std::path::Path;
+        import std::path::PathView;
+
+        // Run in an empty directory. Exit 0 = every check passed; else the failing check's number.
+        fn same(list: &ArrayList<u8>, want: Slice<u8>): bool {
+            let got = collection::as_slice(list);
+            if (got.len() != want.len()) {
+                return false;
+            }
+            for (var i: usize = 0; i < got.len(); i += 1) {
+                if (got[i] != want[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        fn read(path: PathView): ArrayList<u8> fails io::Error {
+            return fs::read_file(path, AllocRef.heap());
+        }
+
+        fn kind_is(r: io::Error, want: io::ErrorKind): bool {
+            match (r.kind) {
+                .not_found => { match (want) { .not_found => { return true; }, _ => { return false; }, } },
+                .already_exists => { match (want) { .already_exists => { return true; }, _ => { return false; }, } },
+                .invalid_input => { match (want) { .invalid_input => { return true; }, _ => { return false; }, } },
+                _ => { return false; },
+            }
+        }
+
+        fn run(): i32 fails io::Error {
+            // Empty file.
+            try fs::write_file(PathView.new("empty.bin".bytes()), "".bytes());
+            let empty = try read(PathView.new("empty.bin".bytes()));
+            if (empty.len() != 0) { return ok(1); }
+            // Binary: every byte value, 70 KiB (crosses the 8 KiB read chunk).
+            var data = ArrayList<u8>.new();
+            for (var i: usize = 0; i < 71680; i += 1) {
+                data.push((i * 7 % 256) as u8);
+            }
+            try fs::write_file(PathView.new("bin.dat".bytes()), collection::as_slice(&data));
+            let back = try read(PathView.new("bin.dat".bytes()));
+            if (!same(&back, collection::as_slice(&data))) { return ok(2); }
+            // Missing file.
+            match read(PathView.new("missing.txt".bytes())) {
+                ok(x) => { return ok(3); },
+                err(e) => { if (!kind_is(e, io::ErrorKind.not_found)) { return ok(4); } },
+            }
+            // NUL inside the path: refused before any OS call.
+            match fs::write_file(PathView.new("bin.dat\\u{0}x".bytes()), "a".bytes()) {
+                ok() => { return ok(5); },
+                err(e) => { if (!kind_is(e, io::ErrorKind.invalid_input)) { return ok(6); } },
+            }
+            // create_new on an existing file.
+            var excl = OpenOptions.new();
+            excl.write = true;
+            excl.create_new = true;
+            match File.open_with(PathView.new("bin.dat".bytes()), &excl) {
+                ok(f) => { return ok(7); },
+                err(e) => { if (!kind_is(e, io::ErrorKind.already_exists)) { return ok(8); } },
+            }
+            // Append.
+            try fs::write_file(PathView.new("log.txt".bytes()), "ab".bytes());
+            {
+                var app = OpenOptions.new();
+                app.append = true;
+                var f = try File.open_with(PathView.new("log.txt".bytes()), &app);
+                try io::write_all(&mut f, "cd".bytes());
+            }
+            let log = try read(PathView.new("log.txt".bytes()));
+            if (!same(&log, "abcd".bytes())) { return ok(9); }
+            // Invalid option combination.
+            var bad = OpenOptions.new();
+            bad.read = true;
+            bad.truncate = true;
+            match File.open_with(PathView.new("log.txt".bytes()), &bad) {
+                ok(f) => { return ok(10); },
+                err(e) => { if (!kind_is(e, io::ErrorKind.invalid_input)) { return ok(11); } },
+            }
+            // write_atomic: new file, then replace.
+            try fs::write_atomic(PathView.new("atom.txt".bytes()), "old".bytes());
+            try fs::write_atomic(PathView.new("atom.txt".bytes()), "new content".bytes());
+            let atom = try read(PathView.new("atom.txt".bytes()));
+            if (!same(&atom, "new content".bytes())) { return ok(12); }
+            // write_atomic onto a directory fails; the temp file is removed (checked by the harness).
+            match fs::write_atomic(PathView.new("sub".bytes()), "x".bytes()) {
+                ok() => { return ok(13); },
+                err(e) => {},
+            }
+            // No file name.
+            match fs::write_atomic(PathView.new("..".bytes()), "x".bytes()) {
+                ok() => { return ok(14); },
+                err(e) => { if (!kind_is(e, io::ErrorKind.invalid_input)) { return ok(15); } },
+            }
+            // Long path: absolute, > 300 bytes (Windows: `\\\\?\\` at the call).
+            let cwd = try env::current_dir();
+            var long = Path.from_os(move cwd);
+            // The harness made `a` * 120 / `b` * 120 (no create_dir yet).
+            let letters: u8[3] = ['a' as u8, 'b' as u8, 'n' as u8];
+            for (var k: usize = 0; k < 3; k += 1) {
+                var name = ArrayList<u8>.new();
+                for (var i: usize = 0; i < 120; i += 1) {
+                    name.push(letters[k]);
+                }
+                long.push(PathView.new(collection::as_slice(&name)));
+            }
+            if (long.len() <= 300) { return ok(16); }
+            try fs::write_file(long.view(), "long".bytes());
+            let got = try read(long.view());
+            if (!same(&got, "long".bytes())) { return ok(17); }
+            try fs::write_atomic(long.view(), "longer".bytes());
+            let got2 = try read(long.view());
+            if (!same(&got2, "longer".bytes())) { return ok(18); }
+            try fs::remove_file(long.view());
+            // remove_file.
+            try fs::remove_file(PathView.new("log.txt".bytes()));
+            match fs::remove_file(PathView.new("log.txt".bytes())) {
+                ok() => { return ok(19); },
+                err(e) => { if (!kind_is(e, io::ErrorKind.not_found)) { return ok(20); } },
+            }
+            return ok(0);
+        }
+
+        fn main(): i32 {
+            match run() {
+                ok(code) => { return code; },
+                err(e) => { return 100 + e.code; },
+            }
+        }
+        """
+
+    def test_fs_files(self):
+        # R6a.4b: File / read_file / write_file / write_atomic / remove_file: empty + binary
+        # files, not_found, NUL in the path refused, create_new on an existing file, append,
+        # bad option mix, atomic replace, failed atomic write leaves no temporary file, a path
+        # over 300 bytes (Windows: verbatim form at the call). O0 + O2; linux-x64 + macos-arm64
+        # `check` (posix backend type-checks).
+        source = self.fixture(textwrap.dedent(self.FS_PROGRAM))
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                executable = source.parent / (f"fs-{mode}" + (".exe" if os.name == "nt" else ""))
+                args = ["build", source, "-o", executable, "--format", "json"]
+                if mode == "release":
+                    args.append("--release")
+                result = self.invoke(*args)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                home = source.parent / f"files-{mode}"
+                long_root = str(home.resolve())
+                if os.name == "nt":
+                    long_root = "\\\\?\\" + long_root
+                shutil.rmtree(long_root, ignore_errors=True)
+                (home / "sub").mkdir(parents=True)
+                os.makedirs(os.path.join(long_root, "a" * 120, "b" * 120))
+                run = subprocess.run([str(executable)], capture_output=True, cwd=home,
+                                     timeout=10 * SCALE)
+                self.assertEqual(run.returncode, 0, run)
+                self.assertEqual(sorted(os.listdir(home)),
+                                 ["a" * 120, "atom.txt", "bin.dat", "empty.bin", "sub"])
+                self.assertEqual(os.listdir(home / "sub"), [])
+                self.assertEqual(os.listdir(os.path.join(long_root, "a" * 120, "b" * 120)), [])
+                shutil.rmtree(long_root, ignore_errors=True)
+        for target in ("linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                result = self.invoke("check", source, "--target", target, "--format", "json")
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+
     CMDLINE_PROGRAM = """\
         module main;
         import std::io;

@@ -12,6 +12,9 @@
    (M3) lets a Crux module call vendored code.
 5. io-only (R6a.2a): writing stdout through std::io keeps exactly the stream write path; no
    stdin / read / process / fs / collection code survives.
+6. args-only (R6a.3).
+7. fs read-only (R6a.4b): fs::read_file keeps the open / read / close path; no write / atomic /
+   remove / stream code.
 
 Usage: test_link_size.py <cruxc> <work dir>
 """
@@ -254,6 +257,29 @@ def main():
             if label == "args-debug":
                 expect(f"{label}: args path kept", any(s.startswith("crux_fn_std.env$args") for s in own) and
                        any(s.startswith(SYS + "$args") for s in own), f"{sorted(own)}")
+
+    # 7. R6a.4b fs read-only: a program calling fs::read_file keeps the open / read / close path
+    # and no write / atomic / remove / stream / env code.
+    (work / "fs_read.cx").write_text(
+        "module fs_read;\nimport std::fs;\nimport std::memory::AllocRef;\nimport std::path::PathView;\n\n"
+        "fn main(): i32 {\n    match fs::read_file(PathView.new(\"fs_read.cx\".bytes()), AllocRef.heap()) {\n"
+        "        ok(data) => {\n            if (data.len() > 10) {\n                return 0;\n            }\n"
+        "            return 1;\n        },\n        err(e) => {\n            return 2;\n        },\n    }\n}\n",
+        encoding="utf-8")
+    for label, extra in (("fs", ["--release"]), ("fs-debug", ["--debug=full"])):
+        built, fs_exe, fs_line, text = build(cruxc, work, label, *extra, source="fs_read.cx")
+        if expect(f"{label}: builds", built.returncode == 0 and fs_exe.is_file(), built.stdout + built.stderr):
+            ran = subprocess.run([str(fs_exe)], cwd=work)
+            expect(f"{label}: runs", ran.returncode == 0, f"{ran}")
+            symbols = surviving_symbols(text, crux_inputs(fs_line, work))
+            own = {s for s in symbols if s.startswith("crux_fn_") or s == "main"}
+            print(f"     {label} Crux functions: {sorted(own)}")
+            banned = [s for s in own if any(p in s for p in (
+                "write", "atomic", "remove", "rename", "entropy", "stdout", "std.env", "std.process"))]
+            expect(f"{label}: no write / atomic / remove / stream code", not banned, f"{sorted(banned)}")
+            if label == "fs-debug":
+                expect(f"{label}: read path kept", any("$read_file" in s for s in own) and
+                       any(s.startswith(SYS + "$open_file") for s in own), f"{sorted(own)}")
 
     # 3. Unused vendored function out, used one in (release + debug link).
     (work / "fixv.c").write_text(
