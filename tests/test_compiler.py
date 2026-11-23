@@ -5924,6 +5924,33 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(source, 42, mode=mode)
 
+    def test_fn_reference_meets_fn_bound_runs(self):
+        # R4d d3 slice 5 (D750): a `&Fn(A): R` meets `F: Fn(A): R` and `FnMut`; a `&mut
+        # FnMut(A): R` meets FnMut; instances call vtable slot 0. Old code: E0414.
+        source = (
+            "module main;\n"
+            "fn ap<F: Fn(i32): i32>(f: F, x: i32): i32 { return f(x); }\n"
+            "fn twice<F: FnMut(i32)>(var f: F) { f(1); f(2); }\n"
+            "fn erased(f: &Fn(i32): i32): i32 { return ap(f, 3) + ap(f, 5); }\n"
+            "fn main(): i32 {\n"
+            "    let k = 10;\n"
+            "    let add = fn(v: i32): i32 => v + k;\n"
+            "    if (erased(&add) != 13 + 15) { return 1; }\n"
+            "    var t = 0;\n"
+            "    var b = fn(v: i32) { t = t + v; };\n"
+            "    let r: &mut FnMut(i32) = &mut b;\n"
+            "    twice(r);\n"
+            "    if (t != 3) { return 2; }\n"
+            "    return 42;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+        data = self.reject(
+            "module main;\nfn ap<F: Fn(i32)>(f: F) { f(1); }\n"
+            "fn g(f: &mut FnMut(i32)) { ap(f); }\nfn main() {}\n", "E0414")
+        self.assertTrue(data["diagnostics"], data)
+
     def test_closure_reference_rules(self):
         # R4d d3 slice 3 (D748): `&Fn` loans hold the env (E0202); Fn-ness, signature, and
         # exclusivity mismatches are E0102; owned `Fn(..)` / `&FnOnce` / bounded `&F` as `&Fn`
@@ -5950,7 +5977,7 @@ fn main():i32{
             "owned Fn": ("fn g(f: Fn()) { }\nfn main() {}", "E0901", "only usable behind"),
             "&FnOnce": ("fn g(f: &FnOnce()) { }\nfn main() {}", "E0901", "FnOnce"),
             "&F as &Fn": ("fn ap<F: Fn()>(f: &F) { let r: &Fn() = f; }\nfn main() {}", "E0901",
-                          "slice 4"),
+                          "slice 6"),
         }
         for name, (body, code, text) in cases.items():
             with self.subTest(name=name):

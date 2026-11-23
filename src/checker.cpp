@@ -4897,7 +4897,7 @@ class Checker {
         if (concrete.form == Type::Parameter && fn_bounded(concrete)) {
             s.fail("E0901",
                    mismatch + ": a closure type parameter as `&Fn(..)` is not implemented yet "
-                              "(R4d d3 slice 4); pass it on as `f: F`",
+                              "(R4d d3 slice 6); pass it on as `f: F`",
                    e->span);
         }
         if (concrete.form != Type::Named || found == program.structures->end() ||
@@ -5159,6 +5159,14 @@ class Checker {
         };
         if (argument.fn_pointer()) {
             return !argument.c_fn_pointer() && same(*argument.params, *argument.element);
+        }
+        // d3 slice 5 (D750): a `&Fn(sig)` meets Fn and FnMut, a `&mut FnMut(sig)` FnMut only;
+        // instances call through the vtable (Instantiator::closure_call).
+        if (argument.interface_reference() && argument.element->fn_interface()) {
+            const auto& fn = *argument.element;
+            const bool mutable_closure =
+                fn.fn_interface_mutable() || argument.form == Type::MutableReference;
+            return (p.fn_bound_mutable || !mutable_closure) && same(*fn.params, *fn.element);
         }
         if (argument.form == Type::Parameter) {
             const auto* own = fn_bounded(argument);
@@ -6429,7 +6437,7 @@ class Checker {
         }
         if (current_function && !current_function->generics.empty()) {
             s.fail("E0901",
-                   "a capturing closure in a generic fn is not implemented yet (R4d d3 slice 4); "
+                   "a capturing closure in a generic fn is not implemented yet (R4d d3 slice 6); "
                    "pass the captures as parameters",
                    e->span);
         }

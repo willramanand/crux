@@ -618,7 +618,10 @@ class Instantiator {
     // dispatch, inlinable); a `fn(A): R` -> a call through the pointer value.
     void closure_call(Expr& c, Span span) {
         const Type& target = *c.args[0]->type.element;
-        if (target.fn_pointer()) {
+        // d3 slice 5 (D750): F = `&Fn(A): R` / `&mut FnMut(A): R` -> a vtable slot 0 call on
+        // the fat reference (as the checker shapes a direct `&Fn` call).
+        const bool fn_reference = target.interface_reference() && target.element->fn_interface();
+        if (target.fn_pointer() || fn_reference) {
             // By value (`&f` here) -> `f`; d3 slice 3 `f: &F` -> `*f`.
             if (c.args[0]->kind == Expr::Borrow) {
                 auto callee = std::move(c.args[0]->args[0]);
@@ -633,7 +636,8 @@ class Instantiator {
                 c.args[0] = std::move(deref);
             }
             c.link_name.clear();
-            c.dyn_slot = Expr::fn_pointer_slot;
+            c.dyn_slot = fn_reference ? 0 : Expr::fn_pointer_slot;
+            c.dyn_interface = nullptr;
             return;
         }
         const auto found = program.structures->find(target.name.str());
