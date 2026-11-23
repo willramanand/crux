@@ -4,12 +4,13 @@
 /// `Write.write` may write fewer bytes than asked (a short write); `write_all` loops until all
 /// went out. `Read.read` returns 0 only at end of input; `read_to_end` loops to it. Calls
 /// interrupted by a signal are retried inside std. On Windows the streams use `ReadFile` /
-/// `WriteFile` (D980: never CRT stdio); console text is written as raw bytes for now (R6a.2b
-/// adds `WriteConsoleW`).
+/// `WriteFile` (D980: never CRT stdio); a stream that is a console gets `WriteConsoleW` with the
+/// UTF-8 converted to UTF-16 (a sequence split across two writes is carried, D845).
 module std::io;
 
 import std::collection::ArrayList;
 import std::collection;
+import std::string::utf16::Utf8ToUtf16;
 @target::os("windows")
 import std::sys::windows as sys;
 @target::family("posix")
@@ -60,11 +61,15 @@ pub struct Stdin impl Read {
 /// Standard output.
 pub struct Stdout impl Write {
     handle: usize;
+    console: bool;
+    text: Utf8ToUtf16;
 }
 
 /// Standard error.
 pub struct Stderr impl Write {
     handle: usize;
+    console: bool;
+    text: Utf8ToUtf16;
 }
 
 /// The process's standard input.
@@ -74,12 +79,14 @@ pub fn stdin(): Stdin {
 
 /// The process's standard output.
 pub fn stdout(): Stdout {
-    return Stdout { handle: sys::std_handle(1) };
+    let handle = sys::std_handle(1);
+    return Stdout { handle: handle, console: console_of(handle), text: Utf8ToUtf16.new() };
 }
 
 /// The process's standard error.
 pub fn stderr(): Stderr {
-    return Stderr { handle: sys::std_handle(2) };
+    let handle = sys::std_handle(2);
+    return Stderr { handle: handle, console: console_of(handle), text: Utf8ToUtf16.new() };
 }
 
 /// Reads from standard input; a pipe whose writer closed reads as end of input.
@@ -96,12 +103,61 @@ pub fn Stdin.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails Error {
 
 /// One OS write to standard output (may be short).
 pub fn Stdout.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error {
+    if (self.console) {
+        return write_console(self.handle, &mut self.text, bytes);
+    }
     return write_os(self.handle, bytes);
 }
 
 /// One OS write to standard error (may be short).
 pub fn Stderr.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error {
+    if (self.console) {
+        return write_console(self.handle, &mut self.text, bytes);
+    }
     return write_os(self.handle, bytes);
+}
+
+// Windows: a console stream (GetConsoleMode succeeds) takes UTF-16 text; pipes / files bytes.
+@target::os("windows")
+fn console_of(handle: usize): bool {
+    return sys::is_console(handle);
+}
+
+@target::family("posix")
+fn console_of(handle: usize): bool {
+    return false;
+}
+
+// Converts a prefix of `bytes` (at most one 4096-unit chunk) and writes it with WriteConsoleW.
+// An incomplete trailing sequence is held in `text` and counted as written (D845); invalid
+// UTF-8 shows as U+FFFD.
+@target::os("windows")
+fn write_console(handle: usize, text: &mut Utf8ToUtf16, bytes: Slice<u8>): usize fails Error {
+    if (bytes.len() == 0) {
+        return ok(0);
+    }
+    var units: u16[4096] = [0; 4096];
+    let converted = text.convert(bytes, &mut units);
+    var done: usize = 0;
+    while (done < converted.written) {
+        match sys::write_console(handle, units.slice(done, converted.written)) {
+            ok(n) => {
+                if (n == 0) {
+                    return err(Error { kind: ErrorKind.write_zero, code: 0 });
+                }
+                done += n;
+            },
+            err(code) => {
+                return err(os_error(code));
+            },
+        }
+    }
+    return ok(converted.read);
+}
+
+@target::family("posix")
+fn write_console(handle: usize, text: &mut Utf8ToUtf16, bytes: Slice<u8>): usize fails Error {
+    return write_os(handle, bytes);
 }
 
 fn write_os(handle: usize, bytes: Slice<u8>): usize fails Error {

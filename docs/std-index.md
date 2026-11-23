@@ -21,9 +21,10 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
 - `std::slice` (4 items, `stdlib/std/slice.cx`)
 - `std::string` (25 items, `stdlib/std/string.cx`)
+- `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
 - `std::sys::posix` (4 items, `stdlib/std/sys/posix.cx`)
-- `std::sys::windows` (4 items, `stdlib/std/sys/windows.cx`)
+- `std::sys::windows` (6 items, `stdlib/std/sys/windows.cx`)
 
 ## `std::arena`
 
@@ -287,6 +288,35 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `String.Eq` | fn | `pub fn String.Eq<String>.eq(self: &Self, other: &Self): bool` | `a == b`: byte equality (no normalization, spec section 10). |
 | `String.Eq` | fn | `pub fn String.Eq<StringView>.eq(self: &Self, other: &StringView): bool` | `s == view`: byte equality with a view or literal (`s == "text"`). |
 
+## `std::string::utf16`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `REPLACEMENT:` | const | `pub const REPLACEMENT: u16 = 0xFFFD` | The replacement character U+FFFD, written for each invalid sequence by the lossy helpers. |
+| `Utf16Error` | struct | `pub struct Utf16Error` | An unpaired surrogate in UTF-16 units: its unit offset. |
+| `Utf16View` | ref struct | `pub ref struct Utf16View` | A borrowed `Slice<u16>` known to be well-formed UTF-16 (no unpaired surrogate). |
+| `Utf16View.units` | fn | `pub fn Utf16View.units(self: &Self): Slice<u16>` | The units of the view. |
+| `Utf16View.len` | fn | `pub fn Utf16View.len(self: &Self): usize` | Number of `u16` units. |
+| `CodePoint` | struct | `pub struct CodePoint` | One decoded code point and how many units (1 or 2) it took. |
+| `Converted` | struct | `pub struct Converted` | Result of one `Utf8ToUtf16.convert` call. |
+| `decode_next` | fn | `pub fn decode_next(units: Slice<u16>, at: usize): CodePoint?` | The code point starting at unit offset `at` (a pair, a lone surrogate or a BMP unit), or null when `at` is at or past the end. |
+| `first_error` | fn | `pub fn first_error(units: Slice<u16>): Utf16Error?` | The first unpaired surrogate in `units`, or null when `units` is well-formed UTF-16. |
+| `validate` | fn | `pub fn validate(units: Slice<u16>): bool` | True when `units` is well-formed UTF-16. |
+| `view` | fn | `pub fn view(units: Slice<u16>): Utf16View fails Utf16Error` | `units` as a `Utf16View`, or the first unpaired surrogate. |
+| `encoded_len` | fn | `pub fn encoded_len(c: char): usize` | Units (1 or 2) that encode `c`. |
+| `encode` | fn | `pub fn encode(c: char, out: SliceMut<u16>): usize` | Writes the UTF-16 encoding of `c` to the start of `out` and returns its length (1 or 2). |
+| `wtf8_len` | fn | `pub fn wtf8_len(units: Slice<u16>): usize` | Bytes needed for the WTF-8 form of `units`. |
+| `to_wtf8` | fn | `pub fn to_wtf8(units: Slice<u16>, out: &mut ArrayList<u8>) fails AllocError` | Appends the WTF-8 form of `units` to `out`: pairs become 4-byte UTF-8, unpaired surrogates their 3-byte form. |
+| `wtf8_first_error` | fn | `pub fn wtf8_first_error(bytes: Slice<u8>): utf8::Utf8Error?` | The first invalid sequence in `bytes` as WTF-8, or null when well-formed. |
+| `wtf8_validate` | fn | `pub fn wtf8_validate(bytes: Slice<u8>): bool` | True when `bytes` is well-formed WTF-8. |
+| `wtf16_len` | fn | `pub fn wtf16_len(bytes: Slice<u8>): usize` | UTF-16 units `from_wtf8` writes for `bytes` (invalid stretches count one U+FFFD each). |
+| `from_wtf8` | fn | `pub fn from_wtf8(bytes: Slice<u8>, out: &mut ArrayList<u16>) fails AllocError` | Appends the UTF-16 form of WTF-8 `bytes` to `out`; unpaired surrogates come back as themselves. |
+| `to_wide_nul` | fn | `pub fn to_wide_nul(bytes: Slice<u8>, allocator: AllocRef): ArrayList<u16> fails AllocError` | A NUL-terminated UTF-16 copy of WTF-8 `bytes` in memory from `allocator`, for Windows `*W` calls (`lpFileName` etc.). |
+| `Utf8ToUtf16` | struct | `pub struct Utf8ToUtf16` | Converts UTF-8 written in pieces to UTF-16. |
+| `Utf8ToUtf16.new` | fn | `pub fn Utf8ToUtf16.new(): Self` | A converter with nothing held. |
+| `Utf8ToUtf16.pending_len` | fn | `pub fn Utf8ToUtf16.pending_len(self: &Self): usize` | Bytes held from an incomplete sequence (0..=3). |
+| `Utf8ToUtf16.convert` | fn | `pub fn Utf8ToUtf16.convert(self: &mut Self, bytes: Slice<u8>, out: SliceMut<u16>): Converted` | Converts a prefix of `bytes` into the front of `out`. |
+
 ## `std::string::utf8`
 
 | Item | Kind | Signature | Doc |
@@ -319,4 +349,6 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `std_handle` | fn | `pub fn std_handle(which: u32): usize` | The handle of standard input (0), output (1) or error (2). |
 | `read_handle` | fn | `pub fn read_handle(handle: usize, buf: SliceMut<u8>): usize fails i32` | Reads up to `buf.len()` bytes; 0 = end of input. |
 | `write_handle` | fn | `pub fn write_handle(handle: usize, bytes: Slice<u8>): usize fails i32` | Writes up to `bytes.len()` bytes and returns how many went out. |
+| `is_console` | fn | `pub fn is_console(handle: usize): bool` | True when `handle` is a console (GetConsoleMode succeeds); pipes and files are not. |
+| `write_console` | fn | `pub fn write_console(handle: usize, units: Slice<u16>): usize fails i32` | Writes up to `units.len()` UTF-16 units to console `handle` and returns how many went out. |
 | `exit_process` | fn | `pub fn exit_process(code: i32): never` | Ends the process with `code` (the exit status a parent sees). |

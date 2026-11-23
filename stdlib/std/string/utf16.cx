@@ -1,0 +1,439 @@
+/// UTF-16 and WTF-8 (r6a-os-interop.md R6a.2b, D981): the text form of Windows `*W` calls.
+///
+/// Windows text is "potentially ill-formed UTF-16": any `u16` sequence, including unpaired
+/// surrogates. A raw `Slice<u16>` holds that; `Utf16View` is a `Slice<u16>` checked to be
+/// well-formed (every surrogate paired). WTF-8 (https://simonsapin.github.io/wtf-8/) is UTF-8
+/// extended to encode an unpaired surrogate as its 3-byte form, so OS strings round-trip
+/// losslessly through bytes: `to_wtf8` then `from_wtf8` gives back the same units.
+///
+/// `Utf8ToUtf16` converts a UTF-8 byte stream written in pieces (the Windows console path in
+/// `std::io`): a sequence split across two pieces is carried, never replaced mid-character.
+/// Nothing here allocates except the helpers that take an `ArrayList` or `AllocRef`.
+module std::string::utf16;
+
+import std::collection::ArrayList;
+import std::memory::AllocError;
+import std::memory::AllocRef;
+import std::string::utf8;
+
+/// The replacement character U+FFFD, written for each invalid sequence by the lossy helpers.
+pub const REPLACEMENT: u16 = 0xFFFD;
+
+/// An unpaired surrogate in UTF-16 units: its unit offset.
+pub struct Utf16Error {
+    /// Unit offset of the unpaired surrogate.
+    pub offset: usize;
+}
+
+/// A borrowed `Slice<u16>` known to be well-formed UTF-16 (no unpaired surrogate).
+pub ref struct Utf16View {
+    data: Slice<u16>;
+}
+
+/// The units of the view.
+pub fn Utf16View.units(self: &Self): Slice<u16> {
+    return self.data;
+}
+
+/// Number of `u16` units.
+pub fn Utf16View.len(self: &Self): usize {
+    return self.data.len();
+}
+
+/// One decoded code point and how many units (1 or 2) it took. `value` is a Unicode scalar,
+/// or an unpaired surrogate (0xD800..=0xDFFF) when the input was ill-formed.
+pub struct CodePoint {
+    /// The code point.
+    pub value: u32;
+    /// Units (UTF-16) or bytes (WTF-8) it occupied.
+    pub length: usize;
+}
+
+/// Result of one `Utf8ToUtf16.convert` call.
+pub struct Converted {
+    /// Input bytes consumed (written out or carried to the next call).
+    pub read: usize;
+    /// Units written to the front of `out`.
+    pub written: usize;
+}
+
+fn is_high(unit: u32): bool {
+    return unit >= 0xD800 && unit <= 0xDBFF;
+}
+
+fn is_low(unit: u32): bool {
+    return unit >= 0xDC00 && unit <= 0xDFFF;
+}
+
+/// The code point starting at unit offset `at` (a pair, a lone surrogate or a BMP unit), or
+/// null when `at` is at or past the end.
+pub fn decode_next(units: Slice<u16>, at: usize): CodePoint? {
+    if (at >= units.len()) {
+        return null;
+    }
+    let first = units[at] as u32;
+    if (is_high(first) && at + 1 < units.len()) {
+        let second = units[at + 1] as u32;
+        if (is_low(second)) {
+            let value = 0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00);
+            return CodePoint { value: value, length: 2 };
+        }
+    }
+    return CodePoint { value: first, length: 1 };
+}
+
+/// The first unpaired surrogate in `units`, or null when `units` is well-formed UTF-16.
+pub fn first_error(units: Slice<u16>): Utf16Error? {
+    var at: usize = 0;
+    while (at < units.len()) {
+        if let point = decode_next(units, at) {
+            if (point.value >= 0xD800 && point.value <= 0xDFFF) {
+                return Utf16Error { offset: at };
+            }
+            at += point.length;
+        } else {
+            return null;
+        }
+    }
+    return null;
+}
+
+/// True when `units` is well-formed UTF-16.
+pub fn validate(units: Slice<u16>): bool {
+    if let error = first_error(units) {
+        return false;
+    }
+    return true;
+}
+
+/// `units` as a `Utf16View`, or the first unpaired surrogate. No copy.
+pub fn view(units: Slice<u16>): Utf16View fails Utf16Error {
+    if let error = first_error(units) {
+        return err(error);
+    }
+    return ok(Utf16View { data: units });
+}
+
+/// Units (1 or 2) that encode `c`.
+pub fn encoded_len(c: char): usize {
+    if ((c as u32) >= 0x10000) {
+        return 2;
+    }
+    return 1;
+}
+
+/// Writes the UTF-16 encoding of `c` to the start of `out` and returns its length (1 or 2).
+/// Returns 0 and writes nothing when `out` is too short.
+pub fn encode(c: char, out: SliceMut<u16>): usize {
+    return put_point(c as u32, out, 0);
+}
+
+// Writes code point `value` (scalar or lone surrogate) at `out[at]`; 0 when it does not fit.
+fn put_point(value: u32, out: SliceMut<u16>, at: usize): usize {
+    if (value < 0x10000) {
+        if (at >= out.len()) {
+            return 0;
+        }
+        out[at] = value as u16;
+        return 1;
+    }
+    if (at + 1 >= out.len()) {
+        return 0;
+    }
+    let rest = value - 0x10000;
+    out[at] = (0xD800 + (rest >> 10)) as u16;
+    out[at + 1] = (0xDC00 + (rest & 0x3FF)) as u16;
+    return 2;
+}
+
+// ---- WTF-8 ----
+
+// Bytes (1..=4) of the generalized UTF-8 form of `value`.
+fn point_len8(value: u32): usize {
+    if (value <= 0x7F) {
+        return 1;
+    }
+    if (value <= 0x7FF) {
+        return 2;
+    }
+    if (value <= 0xFFFF) {
+        return 3;
+    }
+    return 4;
+}
+
+/// Bytes needed for the WTF-8 form of `units`.
+pub fn wtf8_len(units: Slice<u16>): usize {
+    var at: usize = 0;
+    var total: usize = 0;
+    while (at < units.len()) {
+        if let point = decode_next(units, at) {
+            total += point_len8(point.value);
+            at += point.length;
+        } else {
+            return total;
+        }
+    }
+    return total;
+}
+
+/// Appends the WTF-8 form of `units` to `out`: pairs become 4-byte UTF-8, unpaired surrogates
+/// their 3-byte form. Lossless: `from_wtf8` gives `units` back. On `AllocError` `out` keeps
+/// its old contents.
+pub fn to_wtf8(units: Slice<u16>, out: &mut ArrayList<u8>) fails AllocError {
+    try out.try_reserve(wtf8_len(units));
+    var at: usize = 0;
+    var buf: u8[4] = [0; 4];
+    while (at < units.len()) {
+        if let point = decode_next(units, at) {
+            let n = point_len8(point.value);
+            var rest = point.value;
+            if (n == 1) {
+                buf[0] = rest as u8;
+            } else {
+                var i: usize = n - 1;
+                while (i > 0) {
+                    buf[i] = (0x80 | (rest & 0x3F)) as u8;
+                    rest = rest >> 6;
+                    i -= 1;
+                }
+                if (n == 2) {
+                    buf[0] = (0xC0 | rest) as u8;
+                } else if (n == 3) {
+                    buf[0] = (0xE0 | rest) as u8;
+                } else {
+                    buf[0] = (0xF0 | rest) as u8;
+                }
+            }
+            var k: usize = 0;
+            while (k < n) {
+                out.push_within_capacity(buf[k]);
+                k += 1;
+            }
+            at += point.length;
+        } else {
+            return ok();
+        }
+    }
+    return ok();
+}
+
+// A WTF-8 step at `at` (< bytes.len()): a code point, or `length` = 0 when invalid. A lone
+// surrogate's 3-byte form is valid unless it is a low surrogate right after a high one (that
+// pair must be the 4-byte form; WTF-8 section 4.2).
+fn wtf8_step(bytes: Slice<u8>, at: usize, after_high: bool): CodePoint {
+    if let d = utf8::decode_next(bytes, at) {
+        return CodePoint { value: d.scalar as u32, length: d.length };
+    }
+    if (bytes[at] == 0xED && at + 2 < bytes.len()) {
+        let b1 = bytes[at + 1];
+        let b2 = bytes[at + 2];
+        if (b1 >= 0xA0 && b1 <= 0xBF && b2 >= 0x80 && b2 <= 0xBF) {
+            let value = 0xD000 | (((b1 & 0x3F) as u32) << 6) | ((b2 & 0x3F) as u32);
+            if (!(after_high && is_low(value))) {
+                return CodePoint { value: value, length: 3 };
+            }
+        }
+    }
+    return CodePoint { value: 0, length: 0 };
+}
+
+/// The first invalid sequence in `bytes` as WTF-8, or null when well-formed. Kinds are
+/// `utf8`'s; an encoded surrogate pair (high then low 3-byte forms) is `surrogate`.
+pub fn wtf8_first_error(bytes: Slice<u8>): utf8::Utf8Error? {
+    var at: usize = 0;
+    var after_high = false;
+    while (at < bytes.len()) {
+        let point = wtf8_step(bytes, at, after_high);
+        if (point.length == 0) {
+            if let e = utf8::first_error(bytes.slice(at, bytes.len())) {
+                if (e.offset == 0) {
+                    return utf8::Utf8Error { offset: at, kind: e.kind };
+                }
+            }
+            return utf8::Utf8Error { offset: at, kind: .surrogate };
+        }
+        after_high = point.length == 3 && is_high(point.value);
+        at += point.length;
+    }
+    return null;
+}
+
+/// True when `bytes` is well-formed WTF-8.
+pub fn wtf8_validate(bytes: Slice<u8>): bool {
+    if let error = wtf8_first_error(bytes) {
+        return false;
+    }
+    return true;
+}
+
+// Bytes of the invalid stretch at `at` replaced by one U+FFFD (>= 1).
+fn invalid_len(bytes: Slice<u8>, at: usize): usize {
+    let m = utf8::maximal_subpart(bytes, at);
+    if (m == 0) {
+        return 3; // a well-formed surrogate form refused as a split pair
+    }
+    return m;
+}
+
+/// UTF-16 units `from_wtf8` writes for `bytes` (invalid stretches count one U+FFFD each).
+pub fn wtf16_len(bytes: Slice<u8>): usize {
+    var at: usize = 0;
+    var total: usize = 0;
+    var after_high = false;
+    while (at < bytes.len()) {
+        let point = wtf8_step(bytes, at, after_high);
+        if (point.length == 0) {
+            total += 1;
+            at += invalid_len(bytes, at);
+            after_high = false;
+        } else {
+            if (point.value >= 0x10000) {
+                total += 2;
+            } else {
+                total += 1;
+            }
+            after_high = point.length == 3 && is_high(point.value);
+            at += point.length;
+        }
+    }
+    return total;
+}
+
+/// Appends the UTF-16 form of WTF-8 `bytes` to `out`; unpaired surrogates come back as
+/// themselves. Invalid stretches (not WTF-8) become U+FFFD each, so any input is safe; check
+/// `wtf8_validate` first to refuse them instead. On `AllocError` `out` keeps its contents.
+pub fn from_wtf8(bytes: Slice<u8>, out: &mut ArrayList<u16>) fails AllocError {
+    try out.try_reserve(wtf16_len(bytes));
+    var at: usize = 0;
+    var after_high = false;
+    var pair: u16[2] = [0; 2];
+    while (at < bytes.len()) {
+        let point = wtf8_step(bytes, at, after_high);
+        if (point.length == 0) {
+            out.push_within_capacity(REPLACEMENT);
+            at += invalid_len(bytes, at);
+            after_high = false;
+        } else {
+            let n = put_point(point.value, &mut pair, 0);
+            out.push_within_capacity(pair[0]);
+            if (n == 2) {
+                out.push_within_capacity(pair[1]);
+            }
+            after_high = point.length == 3 && is_high(point.value);
+            at += point.length;
+        }
+    }
+    return ok();
+}
+
+/// A NUL-terminated UTF-16 copy of WTF-8 `bytes` in memory from `allocator`, for Windows
+/// `*W` calls (`lpFileName` etc.). Invalid stretches become U+FFFD (`from_wtf8`). An embedded
+/// NUL is copied as is (the OS stops there): callers that pass names refuse it first.
+pub fn to_wide_nul(bytes: Slice<u8>, allocator: AllocRef): ArrayList<u16> fails AllocError {
+    var out = ArrayList<u16>.using(move allocator);
+    try out.try_reserve(wtf16_len(bytes) + 1);
+    try from_wtf8(bytes, &mut out);
+    out.push_within_capacity(0);
+    return ok(move out);
+}
+
+// ---- Streaming UTF-8 -> UTF-16 ----
+
+/// Converts UTF-8 written in pieces to UTF-16. A sequence cut at the end of one piece is held
+/// (at most 3 bytes) and finished by the next, so no U+FFFD lands mid-character. Each invalid
+/// sequence (maximal subpart, Unicode 3.9) becomes one U+FFFD.
+pub struct Utf8ToUtf16 {
+    pending: u8[4];
+    held_len: usize;
+}
+
+/// A converter with nothing held.
+pub fn Utf8ToUtf16.new(): Self {
+    return Utf8ToUtf16 { pending: [0; 4], held_len: 0 };
+}
+
+/// Bytes held from an incomplete sequence (0..=3).
+pub fn Utf8ToUtf16.pending_len(self: &Self): usize {
+    return self.held_len;
+}
+
+// One sequence at `at`: (code point or U+FFFD, bytes), or length 0 when `bytes` ends inside a
+// well-formed prefix (truncated: hold it).
+fn convert_step(bytes: Slice<u8>, at: usize): CodePoint {
+    if let d = utf8::decode_next(bytes, at) {
+        return CodePoint { value: d.scalar as u32, length: d.length };
+    }
+    if let e = utf8::first_error(bytes.slice(at, bytes.len())) {
+        if (e.offset == 0) {
+            match (e.kind) {
+                .truncated => {
+                    return CodePoint { value: 0, length: 0 };
+                },
+                _ => {},
+            }
+        }
+    }
+    return CodePoint { value: 0xFFFD, length: utf8::maximal_subpart(bytes, at) };
+}
+
+/// Converts a prefix of `bytes` into the front of `out`. Every byte read is either written
+/// or held for the next call. Progress is guaranteed when `out.len() >= 2` and `bytes` is
+/// not empty; a shorter `out` may read nothing.
+pub fn Utf8ToUtf16.convert(self: &mut Self, bytes: Slice<u8>, out: SliceMut<u16>): Converted {
+    var read: usize = 0;
+    var written: usize = 0;
+    if (self.held_len > 0) {
+        // Finish the held sequence: held bytes + up to 4 - held from `bytes`.
+        var joined: u8[4] = [0; 4];
+        var n: usize = 0;
+        while (n < self.held_len) {
+            joined[n] = self.pending[n];
+            n += 1;
+        }
+        let held = self.held_len;
+        while (n < 4 && n - held < bytes.len()) {
+            joined[n] = bytes[n - held];
+            n += 1;
+        }
+        let point = convert_step(joined.slice(0, n), 0);
+        if (point.length == 0) {
+            // Still incomplete: hold everything (n <= 3 here).
+            var k: usize = held;
+            while (k < n) {
+                self.pending[k] = joined[k];
+                k += 1;
+            }
+            self.held_len = n;
+            return Converted { read: n - held, written: 0 };
+        }
+        let units = put_point(point.value, out, 0);
+        if (units == 0) {
+            return Converted { read: 0, written: 0 };
+        }
+        written = units;
+        // A held prefix is well-formed so far: the sequence or ill-formed subpart covers it.
+        read = point.length - held;
+        self.held_len = 0;
+    }
+    while (read < bytes.len()) {
+        let point = convert_step(bytes, read);
+        if (point.length == 0) {
+            let left = bytes.len() - read;
+            var k: usize = 0;
+            while (k < left) {
+                self.pending[k] = bytes[read + k];
+                k += 1;
+            }
+            self.held_len = left;
+            return Converted { read: bytes.len(), written: written };
+        }
+        let units = put_point(point.value, out, written);
+        if (units == 0) {
+            return Converted { read: read, written: written };
+        }
+        written += units;
+        read += point.length;
+    }
+    return Converted { read: read, written: written };
+}

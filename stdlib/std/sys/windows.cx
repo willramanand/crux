@@ -19,6 +19,14 @@ extern C fn WriteFile(
     done: u32*,
     overlapped: c_size
 ): c_int;
+extern C fn GetConsoleMode(handle: c_size, mode: u32*): c_int;
+extern C fn WriteConsoleW(
+    handle: c_size,
+    buffer: const u16*,
+    count: u32,
+    done: u32*,
+    reserved: c_size
+): c_int;
 extern C fn GetLastError(): u32;
 extern C fn ExitProcess(code: c_int);
 
@@ -85,6 +93,47 @@ pub fn write_handle(handle: usize, bytes: Slice<u8>): usize fails i32 {
         status = WriteFile(
             handle as c_size,
             bytes.as_ptr(),
+            count as u32,
+            &raw mut done,
+            0
+        );
+        if (status == 0) {
+            code = GetLastError();
+        }
+    }
+    if (status == 0) {
+        return err(win32_code(code));
+    }
+    return ok(done as usize);
+}
+
+/// True when `handle` is a console (GetConsoleMode succeeds); pipes and files are not.
+pub fn is_console(handle: usize): bool {
+    var mode: u32 = 0;
+    var status: c_int = 0;
+    // SAFETY: GetConsoleMode writes only `mode`, which outlives the call; any handle value
+    // (also 0 / INVALID_HANDLE_VALUE) just fails.
+    unsafe {
+        status = GetConsoleMode(handle as c_size, &raw mut mode);
+    }
+    return status != 0;
+}
+
+/// Writes up to `units.len()` UTF-16 units to console `handle` and returns how many went
+/// out. The error is the Win32 error code.
+pub fn write_console(handle: usize, units: Slice<u16>): usize fails i32 {
+    var count: usize = units.len();
+    if (count > MAX_CHUNK) {
+        count = MAX_CHUNK;
+    }
+    var done: u32 = 0;
+    var status: c_int = 0;
+    var code: u32 = 0;
+    // SAFETY: `units` is live and readable for `count` units; `done` outlives the call.
+    unsafe {
+        status = WriteConsoleW(
+            handle as c_size,
+            units.as_ptr(),
             count as u32,
             &raw mut done,
             0

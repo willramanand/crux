@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 import unittest
@@ -15014,6 +15015,160 @@ fn main():i32{
                 source = self.fixture(self.IO_ECHO)
                 result = self.invoke("check", source, "--target", target, "--format", "json")
                 self.assertEqual(result.returncode, 0, self.envelope(result))
+
+    UTF16_PROGRAM = """\
+        module main;
+        import std::string::utf16;
+        import std::string::utf16::Utf8ToUtf16;
+        import std::collection::ArrayList;
+        import std::collection;
+        import std::memory::AllocRef;
+
+        // Feeds `bytes` in pieces of `step` bytes; output must equal `want`.
+        fn feed(bytes: Slice<u8>, step: usize, want: Slice<u16>): bool {
+            var conv = Utf8ToUtf16.new();
+            var out: u16[64] = [0; 64];
+            var got: usize = 0;
+            var at: usize = 0;
+            while (at < bytes.len()) {
+                var end = at + step;
+                if (end > bytes.len()) {
+                    end = bytes.len();
+                }
+                var piece = bytes.slice(at, end);
+                while (piece.len() > 0) {
+                    let c = conv.convert(piece, out.slice(got, 64));
+                    if (c.read == 0) {
+                        return false;
+                    }
+                    got += c.written;
+                    piece = piece.slice(c.read, piece.len());
+                }
+                at = end;
+            }
+            if (conv.pending_len() != 0 || got != want.len()) {
+                return false;
+            }
+            for (var i: usize = 0; i < got; i += 1) {
+                if (out[i] != want[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // Every split point of `bytes` into two writes.
+        fn splits(bytes: Slice<u8>, want: Slice<u16>): bool {
+            for (var k: usize = 1; k < bytes.len(); k += 1) {
+                var conv = Utf8ToUtf16.new();
+                var out: u16[16] = [0; 16];
+                let a = conv.convert(bytes.slice(0, k), out.slice(0, 16));
+                let b = conv.convert(bytes.slice(k, bytes.len()), out.slice(a.written, 16));
+                if (a.read != k || a.read + b.read != bytes.len() || a.written + b.written != want.len()) {
+                    return false;
+                }
+                for (var i: usize = 0; i < want.len(); i += 1) {
+                    if (out[i] != want[i]) {
+                        return false;
+                    }
+                }
+            }
+            return feed(bytes, 1, want);
+        }
+
+        fn main(): i32 {
+            let two: u8[4] = [0x61, 0xC3, 0xA9, 0x62];
+            let two_w: u16[3] = [0x61, 0xE9, 0x62];
+            if (!splits(&two, &two_w)) { return 1; }
+            let three: u8[5] = [0x61, 0xE2, 0x82, 0xAC, 0x62];
+            let three_w: u16[3] = [0x61, 0x20AC, 0x62];
+            if (!splits(&three, &three_w)) { return 2; }
+            let four: u8[6] = [0x61, 0xF0, 0x9F, 0x98, 0x80, 0x62];
+            let four_w: u16[4] = [0x61, 0xD83D, 0xDE00, 0x62];
+            if (!splits(&four, &four_w)) { return 3; }
+            // Invalid: truncated then ASCII -> one FFFD; overlong C0 AF -> two FFFD; lone cont.
+            let bad: u8[7] = [0xE2, 0x82, 0x41, 0xC0, 0xAF, 0x80, 0xED];
+            let bad_w: u16[5] = [0xFFFD, 0x41, 0xFFFD, 0xFFFD, 0xFFFD];
+            var conv = Utf8ToUtf16.new();
+            var out: u16[16] = [0; 16];
+            let r = conv.convert(&bad, out.slice(0, 16));
+            // Trailing 0xED is held (a valid prefix), not replaced.
+            if (r.read != 7 || r.written != 5 || conv.pending_len() != 1) { return 4; }
+            for (var i: usize = 0; i < 5; i += 1) { if (out[i] != bad_w[i]) { return 5; } }
+            // Held ED then 0x41: ill-formed -> FFFD + 'A'.
+            let next: u8[1] = [0x41];
+            let r2 = conv.convert(&next, out.slice(0, 16));
+            if (r2.read != 1 || r2.written != 2 || out[0] != 0xFFFD || out[1] != 0x41) { return 6; }
+            // Output too small for a pair: reads nothing.
+            var tiny: u16[1] = [0];
+            var c3 = Utf8ToUtf16.new();
+            let r3 = c3.convert(four.slice(1, 5), &mut tiny);
+            if (r3.read != 0 || r3.written != 0) { return 7; }
+            // UTF-16 validate / view.
+            let good16: u16[3] = [0x61, 0xD83D, 0xDE00];
+            let lone: u16[3] = [0x61, 0xDE00, 0xD83D];
+            if (!utf16::validate(&good16) || utf16::validate(&lone)) { return 8; }
+            if let e = utf16::first_error(&lone) { if (e.offset != 1) { return 9; } } else { return 10; }
+            match utf16::view(&good16) { ok(v) => { if (v.len() != 3) { return 11; } }, err(e) => { return 12; }, }
+            // WTF-8 round trip of unpaired surrogates.
+            var w8 = ArrayList<u8>.new();
+            match utf16::to_wtf8(&lone, &mut w8) { ok() => {}, err(e) => { return 13; }, }
+            // a, ED B8 80, ED A0 BD
+            if (w8.len() != 7 || w8[1] != 0xED || w8[2] != 0xB8 || w8[4] != 0xED || w8[5] != 0xA0) { return 14; }
+            if (!utf16::wtf8_validate(collection::as_slice(&w8))) { return 15; }
+            var back = ArrayList<u16>.new();
+            match utf16::from_wtf8(collection::as_slice(&w8), &mut back) { ok() => {}, err(e) => { return 16; }, }
+            if (back.len() != 3 || back[0] != 0x61 || back[1] != 0xDE00 || back[2] != 0xD83D) { return 17; }
+            // WTF-8 rejects: encoded pair as two 3-byte forms; overlong; > U+10FFFF.
+            let split_pair: u8[6] = [0xED, 0xA0, 0xBD, 0xED, 0xB8, 0x80];
+            if let e = utf16::wtf8_first_error(&split_pair) { if (e.offset != 3) { return 18; } } else { return 19; }
+            let overlong: u8[2] = [0xC0, 0x80];
+            if (utf16::wtf8_validate(&overlong)) { return 20; }
+            let big: u8[4] = [0xF4, 0x90, 0x80, 0x80];
+            if (utf16::wtf8_validate(&big)) { return 21; }
+            // NUL-terminated wide buffer.
+            let name: u8[4] = [0x43, 0x3A, 0xC3, 0xA9];
+            match utf16::to_wide_nul(&name, AllocRef.heap()) {
+                ok(w) => { if (w.len() != 4 || w[2] != 0xE9 || w[3] != 0) { return 22; } },
+                err(e) => { return 23; },
+            }
+            return 42;
+        }
+"""
+
+    def test_utf16_wtf8(self):
+        # R6a.2b: Utf8ToUtf16 (the console path's converter) carries a UTF-8 sequence split at
+        # every point of 2 / 3 / 4-byte sequences and byte-by-byte (no U+FFFD mid-char);
+        # invalid input -> one U+FFFD per maximal subpart, a held prefix finished by an
+        # invalid byte too; a too-small output reads nothing. UTF-16 validate / view, WTF-8
+        # lossless round trip of unpaired surrogates, WTF-8 rejects (split pair, overlong,
+        # > U+10FFFF), NUL-terminated wide buffer. O0 + O2.
+        program = textwrap.dedent(self.UTF16_PROGRAM)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
+    def test_io_split_write_pipe(self):
+        # R6a.2b: a non-console stdout (a pipe) keeps WriteFile bytes: a UTF-8 sequence split
+        # across two writes reaches the pipe unchanged (no conversion, nothing held).
+        program = (
+            "module main;\nimport std::io;\n"
+            "fn main(): i32 {\n    var out = io::stdout();\n"
+            "    let a: u8[2] = [0x61, 0xC3]; let b: u8[2] = [0xA9, 0x62];\n"
+            "    match io::write_all(&mut out, &a) { ok() => {}, err(e) => { return 1; }, }\n"
+            "    match io::write_all(&mut out, &b) { ok() => {}, err(e) => { return 2; }, }\n"
+            "    return 0; }\n")
+        source = self.fixture(program)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                executable = source.parent / (f"split-{mode}" + (".exe" if os.name == "nt" else ""))
+                args = ["build", source, "-o", executable, "--format", "json"]
+                if mode == "release":
+                    args.append("--release")
+                data = self.envelope(self.invoke(*args))
+                self.assertEqual(data["status"], "success", data)
+                run = subprocess.run([str(executable)], capture_output=True, timeout=10 * SCALE)
+                self.assertEqual((run.returncode, run.stdout), (0, b"a\xc3\xa9b"), run.stderr)
 
     def test_fmt_rejects(self):
         # R5.9a D614: format text checked at compile time; holes that borrow the buffer conflict
