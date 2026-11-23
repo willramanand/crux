@@ -2481,8 +2481,66 @@ class Parser {
                     m.structures.push_back(std::move(structure));
                     continue;
                 }
+                // R6a.7 slice 3 (spec 14): `c enum E[: T] [impl I] { a = 1, .. }` = an open
+                // distinct E: T (D-C240: T = c_int unless spelled); `c opaque N;` = an
+                // incomplete C type (pointer use only).
+                const bool c_enum = at("c") && pos + 1 < ts.size() && ts[pos + 1].text == "enum";
+                const bool c_opaque =
+                    at("c") && pos + 1 < ts.size() && ts[pos + 1].text == "opaque";
+                if (c_enum || c_opaque) {
+                    take();
+                    take();
+                    Structure structure;
+                    structure.distinct = c_enum;
+                    structure.c_enum = c_enum;
+                    structure.c_opaque = c_opaque;
+                    structure.span.start = f.span.start;
+                    const auto declared = identifier();
+                    structure.name = declared.text;
+                    expect(Pending::Kind::Structure, structure.name);
+                    structure.module_name = m.name;
+                    structure.public_symbol = f.public_symbol;
+                    structure.target_conditions = std::move(f.target_conditions);
+                    attach_builtins(structure.annotations, 0); // no directive attaches (E0801)
+                    if (c_opaque) {
+                        structure.span.end = need(";").span.end;
+                        m.structures.push_back(std::move(structure));
+                        continue;
+                    }
+                    const auto repr_start = peek().span.start;
+                    Type repr{"c_int"};
+                    if (eat(":")) {
+                        repr = type();
+                    }
+                    structure.fields.push_back(
+                        {"repr", repr, {repr_start, ts[pos - 1].span.end}, false});
+                    if (eat("impl")) {
+                        conformance_list(m, Type{structure.name}, declared.span, false,
+                                         structure.target_conditions, m.structures.size());
+                    }
+                    mark(need("{"), SyntaxLayout::Members);
+                    while (!at("}") && peek().kind != Token::End) {
+                        const auto member = identifier();
+                        need("=");
+                        std::string value = eat("-") ? "-" : "";
+                        const auto number = take();
+                        if (number.kind != Token::Number) {
+                            s.fail("E0003", "a c enum constant takes an integer literal",
+                                   number.span);
+                        }
+                        value += number.text;
+                        structure.c_enum_members.push_back(
+                            {member.text, value, {member.span.start, number.span.end}});
+                        if (!eat(",")) {
+                            break;
+                        }
+                    }
+                    structure.span.end = need("}").span.end;
+                    m.structures.push_back(std::move(structure));
+                    continue;
+                }
                 // H3.1b2 (D-C57): `c struct` = a struct with target C layout; H3.1b3: `c union`
-                // = the same record with every member at offset 0 (`c enum` stays E0901 below).
+                // = the same record with every member at offset 0.
                 const bool c_struct =
                     at("c") && pos + 1 < ts.size() && ts[pos + 1].text == "struct";
                 const bool c_union = at("c") && pos + 1 < ts.size() && ts[pos + 1].text == "union";

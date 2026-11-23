@@ -302,7 +302,17 @@ CPass Backend::sysv_pass(const Type& type, bool result, CRegisters* registers) {
 Callee Backend::c_signature(const Function& f) {
     const bool extend = c_extends_small_integers(*program.target);
     const bool extend_bool = c_bool_zeroext(*program.target);
-    const auto extension = [&](const Type& type) {
+    const auto extension = [&](const Type& written) {
+        // R6a.7 slice 3: a `c enum` (a distinct) extends as its representation.
+        const Type* base = &written;
+        for (size_t links = 0; links < 64 && base->form == Type::Named; ++links) {
+            const auto found = program.structures->find(base->name);
+            if (found == program.structures->end() || !found->second->distinct) {
+                break;
+            }
+            base = &found->second->fields[0].type;
+        }
+        const Type& type = *base;
         Attributes attributes;
         if (type.form == Type::Named && type.name == "bool") {
             if (extend_bool) {

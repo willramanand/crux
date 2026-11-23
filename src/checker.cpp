@@ -435,8 +435,9 @@ const Structure* packed_record(const Program& program, const Type& t) {
 }
 // H3.1b2 (spec section 15 C interop, D699): a `c struct` field type: fixed-width numbers, raw
 // pointers, sized arrays of those, other `c struct`s. Native bool / char / enums, views, owners,
-// references, results and native structs need a C-facing wrapper (E0609). `T*?` too for now:
-// it is still laid out {flag, pointer} (16 bytes), not the null pointer C expects.
+// references, results and native structs need a C-facing wrapper (E0609). A `T*?` c struct
+// field too: in a record it is still laid out {flag, pointer} (16 bytes), not the null pointer
+// C expects (signatures differ, below).
 // R6a.7 slice 2: `T*?` / `(extern C fn ..)?` in a C signature crosses as one C pointer
 // (None = null; lowering/c_abi.cpp c_pass `nullable`).
 bool c_nullable(const Type& t) {
@@ -500,6 +501,15 @@ const Structure* distinct_structure(const Program& program, const Type& t) {
     }
     const auto found = program.structures->find(t.name.str());
     return found != program.structures->end() && found->second->distinct ? found->second : nullptr;
+}
+// R6a.7 slice 3: a `c enum` crosses the C boundary as its integer representation.
+bool c_enum_value(const Program& program, const Type& t) {
+    const auto* d = distinct_structure(program, t);
+    if (!d || !d->c_enum) {
+        return false;
+    }
+    const auto& repr = d->fields[0].type;
+    return repr.form == Type::Named && repr.integer() && repr.bits() <= 64;
 }
 // H2.3b (spec section 15 Raw memory rule 7, D672): whether every bit pattern of `t` is a valid
 // value. Plain = integers, floats, sized arrays of Plain, structs (incl. instances) of all-Plain
@@ -2096,7 +2106,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                 const bool scalar = t.form == Type::Named && !t.character() && t.bits() != 0 &&
                                     t.bits() <= 64 && !native_bool;
                 if (scalar || t.pointer() || t.c_fn_pointer() || c_nullable(t) ||
-                    c_record(program, t) ||
+                    c_record(program, t) || c_enum_value(program, t) ||
                     (t.form == Type::Named && t.integer() && t.bits() == 128) ||
                     (is_result && t.form == Type::Named && t.name == "void")) {
                     return;
@@ -2251,7 +2261,9 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         return Type::compose(type.form, std::move(element));
     }
     if (type.pointer()) {
-        // `void*` / `const void*` are opaque pointers; any pointee is allowed (H2.1a).
+        // `void*` / `const void*` are opaque pointers; any pointee is allowed (H2.1a), a
+        // `c opaque` one too (only here: R6a.7 slice 3).
+        program.opaque_pointee = true;
         return Type::compose(type.form, resolve_type(program, unit, *type.element, span, locals));
     }
     if (type.form == Type::Owner) {
@@ -2446,6 +2458,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
 // checked against array element rules and the prototype value-size bound.
 Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
                   const LocalNames* locals) {
+    const bool pointee = std::exchange(program.opaque_pointee, false);
     if (program.type_nesting >= type_nesting_limit()) {
         unit.source->fail("E0002", type_nesting_message(), span);
     }
@@ -2459,6 +2472,17 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
         }
     } nesting{program.type_nesting};
     auto resolved = resolve_type_shape(program, unit, type, span, locals);
+    if (!pointee && resolved.form == Type::Named && !resolved.args) {
+        // R6a.7 slice 3 (spec 14): a `c opaque` type has no size or value; only `N*`.
+        if (auto found = program.structures->find(resolved.name);
+            found != program.structures->end() && found->second->c_opaque) {
+            unit.source->fail("E0607",
+                              "c opaque type '" + found->second->name +
+                                  "' has no size or value; use it behind a pointer ('" +
+                                  found->second->name + "*')",
+                              span);
+        }
+    }
     if (type_names_spent(program) > program.type_name_budget) {
         unit.source->fail("E0002",
                           "distinct type names exceed " +
@@ -3500,6 +3524,47 @@ class Checker {
             check_value_match(e, type, std::move(expected), statement_context);
             return;
         }
+        if (const auto* d = distinct_structure(program, type); d && d->c_enum) {
+            // R6a.7 slice 3 (spec 14): an open c enum matches its raw value; `.name` arms are
+            // its constants, and `_` is required even when every constant is listed (E0604).
+            const bool fallback = std::ranges::any_of(
+                e.arms, [](const auto& arm) { return arm->wildcard && !arm->guard; });
+            if (!fallback) {
+                s.fail("E0604",
+                       "a match on c enum '" + d->name + "' needs a `_` arm: any " +
+                           display_type(d->fields[0].type) + " value is a valid '" + d->name + "'",
+                       e.span);
+            }
+            const Type repr = d->fields[0].type;
+            const Type enum_type = type; // `type` views e.args[0], rewrapped below
+            dereference(e.args[0]);
+            auto wrapped = std::make_unique<Expr>();
+            wrapped->kind = Expr::PointerMethod;
+            wrapped->text = "distinct_repr";
+            wrapped->span = e.args[0]->span;
+            wrapped->type = repr;
+            wrapped->args.push_back(std::move(e.args[0]));
+            e.args[0] = std::move(wrapped);
+            for (auto& arm : e.arms) {
+                if (arm->variant.empty()) {
+                    continue;
+                }
+                const auto [_, member] = c_enum_member(arm->variant, enum_type);
+                if (!member || !arm->fields.empty()) {
+                    s.fail("E0100",
+                           "c enum '" + d->name + "' has no constant '" + arm->variant.substr(1) +
+                               "'",
+                           arm->span);
+                }
+                MatchArm::ValuePattern pattern;
+                pattern.span = arm->span;
+                pattern.low = c_enum_literal(*member, arm->span);
+                arm->values.push_back(std::move(pattern));
+                arm->variant.clear();
+            }
+            check_value_match(e, repr, std::move(expected), statement_context);
+            return;
+        }
         if (!type.traits || !type.traits->enumeration) {
             s.fail("E0102", "match requires a tagged enum scrutinee", e.span);
         }
@@ -4332,6 +4397,18 @@ class Checker {
         if (structure.poisoned) {
             throw Poisoned{};
         }
+        if (structure.c_opaque) {
+            s.fail("E0607",
+                   "c opaque type '" + structure.name +
+                       "' has no fields; use its owner library's functions",
+                   span);
+        }
+        if (structure.c_enum) {
+            s.fail("E0102",
+                   "c enum '" + structure.name + "' has no fields; use '" + structure.name +
+                       ".from_raw(value)', its constants and '.raw()'",
+                   span);
+        }
         if (structure.distinct) {
             // H3.1c (D-C63): no fields, no initializer; the conversions are explicit.
             s.fail("E0102",
@@ -5058,6 +5135,18 @@ class Checker {
                                                   : std::string()),
                        e->span);
             };
+            // R6a.7 slice 3 (spec 14): a c opaque type has no size or value, so `rd<T>(p: T*)`
+            // inferred from a `Tally*` must not bind T to it (the body reads and binds a T).
+            if (argument.form == Type::Named && !argument.args) {
+                if (const auto opaque = program.structures->find(argument.name);
+                    opaque != program.structures->end() && opaque->second->c_opaque) {
+                    s.fail("E0607",
+                           "c opaque type '" + opaque->second->name +
+                               "' has no size or value; it cannot bind type parameter '" + p.name +
+                               "' of '" + e->text + "' (use it behind a pointer)",
+                           e->span);
+                }
+            }
             if (p.copy_bound && !argument.copyable()) {
                 unmet("Copy", "E0102");
             }
@@ -6456,6 +6545,15 @@ class Checker {
                    e->span);
         }
         const Type& pointee = *receiver_type.element;
+        if (const auto opaque = program.structures->find(pointee.name);
+            pointee.form == Type::Named && opaque != program.structures->end() &&
+            opaque->second->c_opaque && (access || info.arithmetic)) {
+            // R6a.7 slice 3: a `c opaque` pointee has no size: no read / write / arithmetic.
+            s.fail("E0607",
+                   "'" + e->text + "' needs a sized pointee; c opaque type '" +
+                       opaque->second->name + "' has no size or value",
+                   e->span);
+        }
         if (pointer_read_method(e->text) && stores_borrow(pointee)) {
             s.fail("E0102",
                    "'" + e->text + "' copies `" + display_type(pointee) +
@@ -6503,27 +6601,148 @@ class Checker {
         e->type_args.reset();
         e->is_place = false;
     }
+    // R6a.7 slice 3: the `c enum` a path prefix names (`Status`, `m::Status`), else null. No
+    // failure on a non-type prefix (`local.field`), so Name checking may ask first.
+    const Structure* c_enum_named(const std::string& name) {
+        if (name.empty() || local_root(name)) {
+            return nullptr;
+        }
+        const Module* target = &module;
+        auto member = name;
+        if (auto selected = module_member(program, unit, name)) {
+            target = selected->first;
+            member = selected->second;
+        } else if (name.find('.') != std::string::npos) {
+            return nullptr;
+        }
+        auto found = program.structures->find(target->name + '.' + member);
+        if (found == program.structures->end() || !found->second->c_enum) {
+            return nullptr;
+        }
+        return found->second;
+    }
+    // The constant `E.member` (or `.member` against an expected E) of a c enum, else null.
+    std::pair<const Structure*, const Structure::CEnumMember*>
+    c_enum_member(const std::string& text, const std::optional<Type>& expected) {
+        const auto dot = text.find_last_of('.');
+        if (dot == std::string::npos) {
+            return {};
+        }
+        const Structure* d = nullptr;
+        if (dot == 0) {
+            if (expected) {
+                if (auto found = program.structures->find(expected->name);
+                    found != program.structures->end() && found->second->c_enum) {
+                    d = found->second;
+                }
+            }
+        } else {
+            d = c_enum_named(text.substr(0, dot));
+        }
+        if (!d) {
+            return {};
+        }
+        for (const auto& member : d->c_enum_members) {
+            if (member.name == text.substr(dot + 1)) {
+                return {d, &member};
+            }
+        }
+        return {d, nullptr};
+    }
+    // The member's value as a checked literal of the representation (sign kept as a unary).
+    E c_enum_literal(const Structure::CEnumMember& member, Span span) {
+        auto value = std::make_unique<Expr>();
+        value->kind = Expr::Integer;
+        value->span = span;
+        const bool negative = member.value.starts_with('-');
+        value->text = negative ? member.value.substr(1) : member.value;
+        if (!negative) {
+            return value;
+        }
+        auto unary = std::make_unique<Expr>();
+        unary->kind = Expr::Unary;
+        unary->text = "-";
+        unary->span = span;
+        unary->args.push_back(std::move(value));
+        return unary;
+    }
+    // `E.member` -> the identity "distinct_repr" over its literal (type E), like E.from_raw(v).
+    bool c_enum_constant(E& e, const std::optional<Type>& expected) {
+        const auto [d, member] = c_enum_member(e->text, expected);
+        if (!d) {
+            return false;
+        }
+        if (!member) {
+            s.fail("E0100",
+                   "c enum '" + d->name + "' has no constant '" +
+                       e->text.substr(e->text.find_last_of('.') + 1) + "'",
+                   e->span);
+        }
+        if (d->module_name != module.name && !d->public_symbol) {
+            s.fail("E0111", "c enum '" + d->name + "' is private", e->span);
+        }
+        auto literal = c_enum_literal(*member, e->span);
+        expression(literal, d->fields[0].type);
+        const auto dot = e->text.find_last_of('.');
+        e->type = dot == 0 ? *expected
+                           : resolve_type(program, unit, Type{e->text.substr(0, dot)}, e->span);
+        e->kind = Expr::PointerMethod;
+        e->text = "distinct_repr";
+        e->args.clear();
+        e->args.push_back(std::move(literal));
+        e->is_place = false;
+        e->mutable_place = false;
+        return true;
+    }
     // H3.1c (D-C63): `D.from_repr(t)` -> D and `d.repr()` -> T, the only conversions of a
     // `distinct D: T`. Both become the identity Expr::PointerMethod "distinct_repr" (args =
     // {operand}): D lowers to T, so lowering passes the value through.
     // The type a `D.from_repr(..)` / `d.repr()` call has (hint), else nullopt.
+    // R6a.7 slice 3: a `c enum` also spells them `E.from_raw(t)` / `e.raw()` (spec 14); the
+    // suffix length of a builder call `D.from_repr` / `D.from_raw`, else 0 (raw = c enum only).
+    static size_t from_suffix(std::string_view text, bool& raw) {
+        static constexpr std::string_view repr = ".from_repr", from_raw = ".from_raw";
+        raw = text.ends_with(from_raw);
+        return text.ends_with(repr) ? repr.size() : raw ? from_raw.size() : 0;
+    }
+    static size_t read_suffix(std::string_view text, bool& raw) {
+        static constexpr std::string_view repr = ".repr", read_raw = ".raw";
+        raw = text.ends_with(read_raw);
+        return text.ends_with(repr) ? repr.size() : raw ? read_raw.size() : 0;
+    }
+    static bool conversion_fits(const Structure* d, bool raw) {
+        return d && (!raw || d->c_enum);
+    }
+    // `S.b.raw()` / `S.b.repr()`: the call path is a c enum constant plus the read suffix, so
+    // the receiver is the constant, not a module alias (a local root is the usual receiver).
+    bool constant_receiver(const std::string& text) {
+        bool raw = false;
+        const auto suffix = read_suffix(text, raw);
+        return suffix && text.size() > suffix && !local_root(text) &&
+               c_enum_member(text.substr(0, text.size() - suffix), {}).first;
+    }
     std::optional<Type> distinct_conversion_type(const Expr& e) {
-        static constexpr std::string_view from = ".from_repr", repr = ".repr";
-        if (e.kind == Expr::Call && !e.type_args && e.text.ends_with(from) && !local_root(e.text) &&
-            !functions.contains(e.text)) {
-            const Type d = resolve_type(
-                program, unit, Type{e.text.substr(0, e.text.size() - from.size())}, e.span);
-            return distinct_structure(program, d) ? std::optional<Type>{d} : std::nullopt;
+        bool raw = false;
+        if (const auto from = from_suffix(e.text, raw); e.kind == Expr::Call && !e.type_args &&
+                                                        from && !local_root(e.text) &&
+                                                        !functions.contains(e.text)) {
+            const Type d =
+                resolve_type(program, unit, Type{e.text.substr(0, e.text.size() - from)}, e.span);
+            return conversion_fits(distinct_structure(program, d), raw) ? std::optional<Type>{d}
+                                                                        : std::nullopt;
         }
         std::optional<Type> receiver;
-        if (e.kind == Expr::Call && e.args.empty() && e.text.ends_with(repr) &&
-            local_root(e.text)) {
+        if (const auto repr = read_suffix(e.text, raw);
+            e.kind == Expr::Call && e.args.empty() && repr &&
+            (local_root(e.text) || constant_receiver(e.text))) {
             auto object = std::make_unique<Expr>();
             object->kind = Expr::Name;
-            object->text = e.text.substr(0, e.text.size() - repr.size());
+            object->text = e.text.substr(0, e.text.size() - repr);
             object->span = e.span;
             receiver = hint(object);
-        } else if (e.kind == Expr::MethodCall && e.text == "repr" && e.args.size() == 1) {
+        } else if (e.kind == Expr::MethodCall && (e.text == "repr" || e.text == "raw") &&
+                   e.args.size() == 1) {
+            raw = e.text == "raw";
             receiver = hint(e.args[0]);
         }
         if (!receiver) {
@@ -6531,16 +6750,17 @@ class Checker {
         }
         const auto* d =
             distinct_structure(program, receiver->reference() ? *receiver->element : *receiver);
-        return d ? std::optional<Type>{d->fields[0].type} : std::nullopt;
+        return conversion_fits(d, raw) ? std::optional<Type>{d->fields[0].type} : std::nullopt;
     }
     bool distinct_conversion(E& e) {
-        static constexpr std::string_view from = ".from_repr";
-        if (e->kind == Expr::Call && !e->type_args && e->text.ends_with(from) &&
-            !local_root(e->text) && !functions.contains(e->text)) {
-            const Type d = resolve_type(
-                program, unit, Type{e->text.substr(0, e->text.size() - from.size())}, e->span);
+        bool raw = false;
+        if (const auto from = from_suffix(e->text, raw); e->kind == Expr::Call && !e->type_args &&
+                                                         from && !local_root(e->text) &&
+                                                         !functions.contains(e->text)) {
+            const Type d = resolve_type(program, unit,
+                                        Type{e->text.substr(0, e->text.size() - from)}, e->span);
             const auto* target = distinct_structure(program, d);
-            if (!target) {
+            if (!conversion_fits(target, raw)) {
                 return false;
             }
             if (target->module_name != module.name && !target->public_symbol) {
@@ -6553,14 +6773,15 @@ class Checker {
             }
             expression(e->args[0], target->fields[0].type);
             e->type = d;
-        } else if (e->kind == Expr::MethodCall && e->text == "repr" && e->args.size() == 1) {
+        } else if (e->kind == Expr::MethodCall && (e->text == "repr" || e->text == "raw") &&
+                   e->args.size() == 1) {
             const auto receiver = hint(e->args[0]);
             if (!receiver) {
                 return false;
             }
             const auto* target =
                 distinct_structure(program, receiver->reference() ? *receiver->element : *receiver);
-            if (!target) {
+            if (!conversion_fits(target, e->text == "raw")) {
                 return false;
             }
             expression(e->args[0]); // a Copy value (the declaration requires a Copy T)
@@ -6601,7 +6822,10 @@ class Checker {
             chain.push_back(link->fields[0].type);
         }
         const Type& repr = chain.back();
-        if (op != "==" && op != "!=") {
+        // R6a.7 slice 3 (spec 14): a c enum also takes `&` / `|` / `^` within itself (flags);
+        // the T operation is wrapped back into E below.
+        const bool bitwise = d.c_enum && (op == "&" || op == "|" || op == "^");
+        if (op != "==" && op != "!=" && !bitwise) {
             s.fail("E0102",
                    "operator '" + op + "' is not defined on distinct type '" + d.name +
                        "' (only == / != come from its representation; use .repr())",
@@ -6625,6 +6849,16 @@ class Checker {
             }
         }
         e->type = Type{"bool"};
+        if (bitwise) {
+            e->type = repr;
+            auto wrapped = std::make_unique<Expr>();
+            wrapped->kind = Expr::PointerMethod;
+            wrapped->text = "distinct_repr";
+            wrapped->span = e->span;
+            wrapped->type = type;
+            wrapped->args.push_back(std::move(e));
+            e = std::move(wrapped);
+        }
     }
     // H2.2c (D573, D574, D660): `Slice.from_raw_parts([anchor,] p, len)` /
     // `SliceMut.from_raw_parts_mut([anchor,] p, len)`, unsafe. Rewritten to Expr::PointerMethod
@@ -7790,6 +8024,10 @@ class Checker {
             if (bare_generic) {
                 return {}; // the instance comes from the expected type
             }
+            if (e->kind == Expr::Name && dot != std::string::npos &&
+                c_enum_member(e->text, {}).first) {
+                return resolve_type(program, unit, Type{e->text.substr(0, dot)}, e->span);
+            }
             if (auto variant = variant_named(e->text, e->span, {}, e.get())) {
                 return variant->first->type;
             }
@@ -8249,6 +8487,14 @@ class Checker {
             e->text = ok ? ".ok" : ".err";
             e->field_names.assign(count, "payload");
             e->result_constructor = true;
+        }
+        if ((e->kind == Expr::Name || (e->kind == Expr::Variant && e->args.empty())) &&
+            c_enum_constant(e, expected)) {
+            // R6a.7 slice 3: `Status.ok` / `.ok` against an expected c enum
+            if (expected) {
+                coerce(e, *expected);
+            }
+            return;
         }
         if (e->kind == Expr::Initializer && bare_generic_variant(*e)) {
             e->kind = Expr::Variant; // D485: the Variant case infers or takes `expected`
@@ -8823,6 +9069,16 @@ class Checker {
             if (e->kind == Expr::Call) {
                 refuse_capture(e->text, e->span);
             }
+            if (e->kind == Expr::Call && e->args.empty() && constant_receiver(e->text)) {
+                const auto dot = e->text.find_last_of('.');
+                auto object = std::make_unique<Expr>();
+                object->kind = Expr::Name;
+                object->text = e->text.substr(0, dot);
+                object->span = e->span;
+                e->text = e->text.substr(dot + 1);
+                e->kind = Expr::MethodCall;
+                e->args.insert(e->args.begin(), std::move(object));
+            }
             if (e->kind == Expr::Call && local_root(e->text) &&
                 e->text.find('.') != std::string::npos) {
                 auto dot = e->text.find_last_of('.');
@@ -9053,6 +9309,20 @@ class Checker {
         case Expr::Cast: {
             expression(e->args[0]);
             e->type = resolve_local(e->cast_type, e->span);
+            {
+                // R6a.7 slice 3 (spec 14): no unchecked `as` into or out of a c enum, nor from
+                // one into a closed enum: E.from_raw(v) / e.raw() (+ a validating match).
+                const auto* from = distinct_structure(program, e->args[0]->type);
+                const auto* to = distinct_structure(program, e->type);
+                if ((from && from->c_enum) || (to && to->c_enum)) {
+                    s.fail(
+                        "E0605",
+                        "'as' does not convert a c enum; use " +
+                            std::string(to && to->c_enum ? to->name + ".from_raw(v)" : "e.raw()") +
+                            " (a closed enum needs a validating match)",
+                        e->span);
+                }
+            }
             if (e->type.character()) {
                 s.fail("E0102", "'as char' is not a conversion; use char.from_u32(x): char? (D535)",
                        e->span);
@@ -9450,6 +9720,14 @@ class Checker {
                 st.expr = std::move(bin);
             }
             expression(st.expr, st.type);
+            // `f |= x` on a c enum: distinct_compare wrapped the Binary back into the enum type
+            // (checked above). The compound statement (borrowing, lowering) reads args[1] of a
+            // Binary and the old value from the place, so it keeps the repr-typed Binary: the
+            // same IR integer as the enum.
+            if (st.op != "=" && st.expr->kind == Expr::PointerMethod &&
+                st.expr->text == "distinct_repr" && st.expr->args[0]->kind == Expr::Binary) {
+                st.expr = std::move(st.expr->args[0]);
+            }
             if (st.value_first && st.op != "=" && st.expr->kind == Expr::Call) {
                 st.expr->operands_first = true; // `a[i] op= v` on a user type: v before the place
             }
@@ -10329,6 +10607,9 @@ class Phases {
                 c_nullable(resolved) ||
                 (result && resolved.form == Type::Named && resolved.name == "void")) {
                 return;
+            }
+            if (c_enum_value(program, resolved)) {
+                return; // R6a.7 slice 3: a c enum crosses as its integer representation
             }
             // R6a.6: `c struct` / `c union` by value and `i128` / `u128` (clang `__int128`) per
             // the target's C rule (lowering/c_abi.cpp); a rule not implemented is refused here,
@@ -13336,6 +13617,27 @@ class Phases {
                     continue;
                 }
                 each(*unit->source, structure, [&] {
+                    if (structure.c_enum) {
+                        // R6a.7 slice 3 (spec 14): an integer representation, each constant
+                        // in its range (E0501 from the literal check).
+                        const auto& repr = structure.fields[0].type;
+                        if (repr.form != Type::Named || !repr.integer() || repr.bits() > 64) {
+                            unit->source->fail("E0609",
+                                               "c enum '" + structure.name +
+                                                   "' needs an integer representation of at "
+                                                   "most 64 bits, not " +
+                                                   display_type(repr),
+                                               structure.fields[0].span);
+                        }
+                        std::set<std::string> names;
+                        for (const auto& member : structure.c_enum_members) {
+                            if (!names.insert(member.name).second) {
+                                unit->source->fail(
+                                    "E0101", "duplicate c enum constant '" + member.name + "'",
+                                    member.span);
+                            }
+                        }
+                    }
                     if (structure.destructor) {
                         unit->source->fail("E0901",
                                            "a destructor on distinct type '" + structure.name +

@@ -1200,6 +1200,18 @@ struct Structure {
     // `repr: T` that lowers to T itself (size / align / call ABI = T, never a wrapper).
     // Built via `D.from_repr(t)`, read via `d.repr()`; `==` / `!=` from T, nothing else.
     bool distinct = false;
+    // R6a.7 slice 3 (spec 14 C enums): `c enum E[: T] { a = 1, .. }` = a distinct E: T (T =
+    // c_int unless spelled, D-C240) that is open: `E.from_raw(t)` / `e.raw()` (from_repr / repr
+    // too), `E.a` constants, `== != & | ^` within E, a match needs `_` (E0604).
+    struct CEnumMember {
+        std::string name, value; // value = the integer literal as written (sign included)
+        Span span;
+    };
+    bool c_enum = false;
+    std::vector<CEnumMember> c_enum_members = {};
+    // R6a.7 slice 3 (spec 14 incomplete types): `c opaque N;` = no size, fields or value; only
+    // `N*` / `const N*` (E0607 elsewhere).
+    bool c_opaque = false;
 };
 struct Variant {
     std::string name;
@@ -1604,6 +1616,9 @@ struct Program {
     // deepest alias chain referenced by the alias being resolved.
     size_t type_nesting = 0;
     size_t alias_level = 0;
+    // R6a.7 slice 3: the next resolve_type is the direct pointee of a raw pointer, where a
+    // `c opaque` type is allowed (resolve_type consumes it).
+    bool opaque_pointee = false;
     // Distinct type names spell their whole tree, so doubling aliases (`type B = Result<A, A>`)
     // make short source name exponentially long types. Uses are free (interned, shared); the
     // text of distinct names this check creates (interned_type_name_bytes past

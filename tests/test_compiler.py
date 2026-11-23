@@ -5864,6 +5864,97 @@ fn main():i32{
                 self.reject(head + body + "\n", code,
                             status="unsupported" if code == "E0902" else "error")
 
+    def test_c_enum_and_opaque(self):
+        # R6a.7 slice 3 (spec 14): an open `c enum` (repr c_int unless spelled, D-C240), its
+        # constants / from_raw / raw / flags ops / match with `_`, by value in C signatures; a
+        # `c opaque` type only behind pointers; an alias stays the same C type. C twins:
+        # ctest c-callback-twins. Old code: E0901.
+        source = (
+            "module main;\n"
+            "c enum Status: u32 { ok = 0, failed = 1, busy = 7, }\n"
+            "c enum Flags { read = 1, write = 2, exec = 4 }\n"
+            "c enum Neg: i8 { low = -3, high = 5 }\n"
+            "c opaque Handle;\n"
+            "type Int = c_int;\n"
+            "export C fn twice(s: Status): Status { return Status.from_raw(s.raw() * 2); }\n"
+            "export C fn width(x: Int): c_int { return x + 1; }\n"
+            "fn name(s: Status): i32 {\n"
+            "    match s {\n"
+            "        .ok => { return 10; }\n"
+            "        .failed => { return 11; }\n"
+            "        _ => { return 12; }\n"
+            "    }\n"
+            "}\n"
+            "fn hold(h: Handle*?): bool { return h == null; }\n"
+            "fn main(): i32 {\n"
+            "    let s = Status.busy;\n"
+            "    if (s.raw() != 7) { return 1; }\n"
+            "    if (name(Status.ok) != 10 || name(.failed) != 11 || name(Status.from_raw(99)) != 12) { return 2; }\n"
+            "    let f = Flags.read | Flags.exec;\n"
+            "    if (f.raw() != 5) { return 3; }\n"
+            "    if ((f & Flags.write) != Flags.from_raw(0)) { return 4; }\n"
+            "    let n = Neg.low;\n"
+            "    if (n.raw() != -3) { return 5; }\n"
+            "    if (twice(Status.busy).raw() != 14) { return 6; }\n"
+            "    let t: Status = .failed;\n"
+            "    if (t != Status.failed) { return 7; }\n"
+            "    if (!hold(null)) { return 8; }\n"
+            "    let w: Int = 4;\n"
+            "    let c: c_int = width(w);\n"
+            "    if (c != 5) { return 9; }\n"
+            "    return 42;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+        head = ("module main;\n"
+                "c enum Status: u32 { ok = 0, failed = 1 }\n"
+                "c enum Other { a = 0 }\n"
+                "enum Closed { ok, failed }\n"
+                "c opaque Handle;\n")
+        cases = {
+            "match without _": ("fn f(s: Status): i32 { match s { .ok => { return 0; } .failed => { return 1; } } }\n"
+                                "fn main() {}", "E0604", "needs a `_` arm"),
+            "as from c enum": ("fn main() { let x = Status.ok as u32; }", "E0605", "use e.raw()"),
+            "as into c enum": ("fn main() { let x = 1 as Status; }", "E0605", "Status.from_raw(v)"),
+            "other c enum": ("fn main() { let x: Status = Other.a; }", "E0102", "Status"),
+            "no arithmetic": ("fn main() { let x = Status.ok + Status.failed; }", "E0102", "not defined"),
+            "unknown constant": ("fn main() { let x = Status.busy; }", "E0100", "no constant 'busy'"),
+            "float repr": ("c enum F: f32 { a = 0 }\nfn main() {}", "E0609", "integer representation"),
+            "constant range": ("c enum B: u8 { big = 300 }\nfn main() { let x = B.big; }", "E0501", ""),
+            "opaque local": ("fn f(h: Handle*) { unsafe { let v = h.read(); } }\nfn main() {}", "E0607", ""),
+            "opaque param": ("fn f(h: Handle) {}\nfn main() {}", "E0607", "behind a pointer"),
+            "opaque array": ("fn f(h: Handle[2]*) {}\nfn main() {}", "E0607", "no size"),
+            "from_raw on distinct": ("distinct D: u32;\nfn main() { let d = D.from_raw(1); }", "E0110", ""),
+        }
+        for name, (body, code, text) in cases.items():
+            with self.subTest(name=name):
+                data = self.reject(head + body + "\n", code)
+                self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
+
+    def test_c_enum_compound_flags_and_constant_raw(self):
+        # R6a.7 slice 3 review: `flags |= X` / `&=` / `^=` on a c enum (the compound desugar hung
+        # the borrow checker on the wrapped Binary), `E.a.raw()` on a constant (was E0110), and a
+        # c opaque type bound to an inferred generic parameter (was accepted).
+        source = ("module main;\n"
+                  "c enum S { a = 1, b = 2, c = 4 }\n"
+                  "fn main(): i32 {\n"
+                  "    var f = S.a;\n"
+                  "    f |= S.b;\n"
+                  "    f |= S.c;\n"
+                  "    f &= S.from_raw(6);\n"
+                  "    f ^= S.b;\n"
+                  "    return S.b.raw() + f.raw() + S.c.raw();\n"
+                  "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 10, mode=mode)
+        data = self.reject("module main;\nc opaque Tally;\n"
+                           "fn rd<T>(p: T*): T { unsafe { return p.read(); } }\n"
+                           "fn peek(t: Tally*) { let x = rd(t); }\nfn main() {}\n", "E0607")
+        self.assertTrue(any("cannot bind type parameter" in d["message"]
+                            for d in data["diagnostics"]), data)
+
     def test_function_pointer_rules(self):
         # R4d d2: a fn pointer call checks like a call; the forms a pointer cannot carry yet
         # are E0901 (generic fns, borrow results).
@@ -12852,7 +12943,7 @@ fn main():i32{
                  ('c struct S{v:u8;} drop fn S(self:&mut S){}','E0609','no custom destructor'),
                  ('@layout::gpu("hlsl_cbuffer") c struct S{v:u32;}','E0901','(H3.4b)'),
                  ('@layout::cb_element c struct S{v:u32;}','E0901','(H3.4b)'),
-                 ('c enum E{a}','E0901',"'c'")]
+                 ('c opaque O; c struct S{o:O;}','E0607','no size or value')]
         for text,code,needle in rejects:
             with self.subTest(text=text):
                 data=self.reject('module bad; '+text+' fn main(){}',code,

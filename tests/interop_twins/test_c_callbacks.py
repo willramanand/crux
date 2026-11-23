@@ -105,6 +105,40 @@ typedef struct { int32_t (*f)(int32_t, int32_t); int32_t n; } Ops;
 int32_t c_run_ops(const Ops *o, int32_t x) { return o->f(x, o->n); }
 Ops c_get_ops(void) { Ops o = {c_mul, 6}; return o; }
 int32_t c_call_ops(Ops o, int32_t x) { return o.f(x, o.n); }
+
+/* R6a.7 slice 3: a C enum by value both ways (switch in C; an unnamed value stays valid), a
+   u8-represented one (SysV zero extension), and an opaque handle C owns (Crux holds Tally*). */
+typedef enum { ST_OK = 0, ST_FAILED = 1, ST_BUSY = 7 } Status;
+int32_t c_status_code(Status s) {
+    switch (s) {
+    case ST_OK: return 100;
+    case ST_FAILED: return 101;
+    case ST_BUSY: return 107;
+    default: return (int32_t)s;
+    }
+}
+Status c_next_status(Status s) {
+    switch (s) {
+    case ST_OK: return ST_BUSY;
+    case ST_BUSY: return ST_FAILED;
+    default: return (Status)42;
+    }
+}
+Status c_apply_status(Status (*f)(Status), Status s) { return f(s); }
+int32_t c_small(uint8_t s) { return s == 200 ? 1 : 0; }
+uint8_t c_small_back(void) { return 201; }
+typedef struct Tally Tally;
+struct Tally { int32_t n; int32_t live; };
+static Tally c_pool[2];
+Tally *c_tally_new(int32_t start) {
+    for (int i = 0; i < 2; ++i) {
+        if (!c_pool[i].live) { c_pool[i].live = 1; c_pool[i].n = start; return &c_pool[i]; }
+    }
+    return NULL;
+}
+void c_tally_add(Tally *c, int32_t d) { c->n += d; }
+int32_t c_tally_get(const Tally *c) { return c->n; }
+int32_t c_tally_free(Tally *c) { int32_t was = c->live; c->live = 0; return was; }
 """
 
 CRUX_SOURCE = """module app;
@@ -128,6 +162,24 @@ c struct Ops { f: extern C fn(i32, i32): i32; n: i32; }
 extern C fn c_run_ops(o: const Ops*, x: i32): i32;
 extern C fn c_get_ops(): Ops;
 extern C fn c_call_ops(o: Ops, x: i32): i32;
+c enum Status { ok = 0, failed = 1, busy = 7 }
+c enum Small: u8 { big = 200 }
+c opaque Tally;
+extern C fn c_status_code(s: Status): i32;
+extern C fn c_next_status(s: Status): Status;
+extern C fn c_apply_status(f: extern C fn(Status): Status, s: Status): Status;
+extern C fn c_small(s: Small): i32;
+extern C fn c_small_back(): Small;
+extern C fn c_tally_new(start: i32): Tally*?;
+extern C fn c_tally_add(c: Tally*, d: i32);
+extern C fn c_tally_get(c: const Tally*): i32;
+extern C fn c_tally_free(c: Tally*): i32;
+export C fn flip_status(s: Status): Status {
+    match s {
+        .ok => { return Status.failed; }
+        _ => { return Status.from_raw(s.raw() + 1); }
+    }
+}
 export C fn add3(a: i32, b: i32): i32 { return a + b + 3; }
 extern C fn c_set_opt(h: (extern C fn(void*, i32): i32)?, ctx: void*?): i32;
 extern C fn c_get_ctx(): void*?;
@@ -248,6 +300,31 @@ fn main(): i32 {
     if (round != 81) { return 22; }
     unsafe { k = c_probe(echo); }
     if (k != 3) { return 23; }
+    // R6a.7 slice 3: c enum by value both ways, opaque handle round trip.
+    unsafe { k = c_status_code(Status.busy) + c_status_code(Status.from_raw(5)); }
+    if (k != 112) { return 24; }
+    var st = Status.ok;
+    unsafe { st = c_next_status(Status.ok); }
+    if (st != Status.busy) { return 25; }
+    unsafe { st = c_next_status(Status.failed); }
+    if (st.raw() != 42) { return 26; }
+    unsafe { k = c_small(Small.big); }
+    if (k != 1) { return 27; }
+    var sb = Small.big;
+    unsafe { sb = c_small_back(); }
+    if (sb.raw() != 201) { return 28; }
+    unsafe { st = c_apply_status(flip_status, Status.busy); }
+    if (st.raw() != 8) { return 29; }
+    unsafe { st = c_apply_status(flip_status, Status.ok); }
+    if (st != Status.failed) { return 30; }
+    k = 0;
+    unsafe {
+        if let c = c_tally_new(40) {
+            c_tally_add(c, 2);
+            k = c_tally_get(c) + c_tally_free(c);
+        }
+    }
+    if (k != 43) { return 31; }
     return 0;
 }
 """
