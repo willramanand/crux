@@ -1313,7 +1313,7 @@ reason, so the paper code (`tests/r4_paper/`) runs as the paper wrote it. Each i
 Design: docs/architecture/dogfood-fixes.md (calls D-DF1..D-DF9). Reviewer high + verifier on DF.1a, DF.2, DF.3a-c, DF.4a-c.
 
 - [x] DF.0 [O] Design doc (planner): per entry -> rule 11 check, spec text, E-code plan, step; user-review calls
-- [ ] DF.1a [O] Arrays of non-Copy elements: storage, drop glue, store drops old, literal cleanup, `move a[i]` E0206,
+- [x] DF.1a [O] Arrays of non-Copy elements: storage, drop glue, store drops old, literal cleanup, `move a[i]` E0206,
       `[null; N]`, linear / result element rules
 - [ ] DF.1b [O] Views of any `T` + std `memory::replace` / `slice::swap` / ArrayList `as_slice` methods
 - [ ] DF.2 [O] Same-loan store (D128) + model `store_through`

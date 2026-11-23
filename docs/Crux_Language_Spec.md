@@ -507,7 +507,7 @@ fn BufferedWriter.finish(self: BufferedWriter) fails IoError { ... }
 
 - A `linear` type's value must be consumed before every success exit of its scope: moved into a function or field that takes it by value, returned, or moved into another linear owner. Letting it fall out of scope on a normal exit, overwriting it by reassignment, or `discard`-ing it is a compile error naming the consuming functions.
 - On an error exit (failing `try`, `return err(...)`) a live linear value is cleaned up normally: its destructor if declared, then its fields. Panics abort (section 8), as for every type.
-- An aggregate or array with a linear field or element is linear. Generic containers of linear values are specified with generics (section 11).
+- An aggregate or array with a linear field or element is linear. Generic containers of linear values are specified with generics (section 11). Staged: arrays / views of linear elements are not implemented yet (E0901).
 - Linear types are never copyable. A `c struct` cannot be linear.
 - Use linear types where silently skipping a fallible finishing step loses data (buffered writers, transactions, commit protocols). Ordinary resources keep a plain destructor.
 
@@ -527,14 +527,14 @@ let name = String.from("Will");
 - Slicing text validates range and scalar boundaries, and retains the source loan. A mutable byte slice cannot be used to corrupt a live text value.
 - `Path`/`PathView` preserve OS path representations. Converting a path into display text may be fallible or lossy explicitly. Cross-platform text does not imply every filename is UTF-8.
 - C strings require explicit termination and embedded-NUL validation. Native text is not implicitly a `char*`.
-- Fixed arrays use `T[N]`; initializers use `[a, b, c]` with an expected element type. Indexing is bounds checked. Dynamic arrays own contiguous elements, and growth is prohibited during conflicting loans.
+- Fixed arrays use `T[N]`; initializers use `[a, b, c]` with an expected element type. Indexing is bounds checked. Elements may be noncopyable or have destructors (DF.1a): they drop in reverse index order, and a literal left by `try` midway drops the elements built so far in reverse. An element type that holds a result is E0301 (each result is handled where it is made). Dynamic arrays own contiguous elements, and growth is prohibited during conflicting loans.
 - Slice representation includes length. v0 exposes borrowed slices through compiler-known view types and operations, not an unrestricted user mechanism for returning references.
 - Formatting into a writer/buffer is distinct from allocating formatted text. Format-literal checking is a bounded compiler-supported operation, not a general macro expansion interface. Interpolated strings (`$"...{expr,align:format}..."`), raw literals (`"""`) and constant-only `+` on text follow C# with the deviations in `docs/architecture/string-format.md`: no bare allocating interpolation, invariant formatting, compile-time format checks. Staged (R5.9a): `std::fmt::Buffer.try_write($"...") fails FormatOverflow` formats integer (`D X x B` + minimum digits), `bool`, `char` and text holes with `,alignment`; every hole runs once, left to right, even after an overflow, which leaves the buffer unchanged; a bad format is E0125.
 - Allocator choice is visible at owning-container construction; default-allocator conveniences must be documented. Allocation-free `std` facilities require no scheduler or allocator.
 
 ### Array repeat literal and lengths
 
-`[value; N]` creates an array of `N` copies of `value`. It requires an expected type `T[M]` with `N == M`. `value` is checked against `T` and must be copyable; it is evaluated once. `[a, b, c]` keeps its existing meaning.
+`[value; N]` creates an array of `N` copies of `value`. It requires an expected type `T[M]` with `N == M`. `value` is checked against `T` and must be copyable, or be the constant `null` for an optional `T` (each slot starts as a fresh `null`); it is evaluated once. `[a, b, c]` keeps its existing meaning.
 
 An array length is a compile-time integer constant expression of type `usize`: integer literals, names of declared integer `const` items, and `+ - * /` (plus parentheses) over them. Overflow, division by zero and negative results are compile-time errors. `const fn` calls become valid lengths once constant evaluation of `const fn` exists; until then they are rejected with an unsupported-feature diagnostic.
 
@@ -542,6 +542,7 @@ An array length is a compile-time integer constant expression of type `usize`: i
 
 - `Slice<T>`: shared view of contiguous `T` (pointer + length). Created from a shared borrow of an array or an existing view where `Slice<T>` is expected.
 - `SliceMut<T>`: exclusive mutable view of contiguous `T`. Created from `&mut` of a mutable array place or an existing `SliceMut<T>` where `SliceMut<T>` is expected. Follows exclusive-loan rules; a `SliceMut<T>` coerces to `Slice<T>` as a shared reborrow.
+- Element access: a noncopyable `x[i]` is borrowed (`&x[i]`, a method call) or replaced, never copied (E0205) or moved out (`move x[i]` is E0206: swap a value in with `memory::swap(&mut x[i], &mut v)`; `memory::replace` lands with DF.1b). `x[i] = v` drops the old element after `v` is evaluated (section 6). Staged: arrays now (DF.1a); views of noncopyable elements land with DF.1b.
 - Compiler-known operations on arrays and views: `x[i]` (bounds checked), `x.len()`, and `x.slice(start, end)`. `slice` checks `start <= end <= len` at run time (panic: index out of bounds), returns a view of the same mutability as its operand (a shared view from shared access), and carries the operand's loan. Slicing `xs[a..b]`: L1, D632, D-C205 (the range form replaces the `slice` method at L1).
 - Both are compiler-known names available without import, like primitive types.
 

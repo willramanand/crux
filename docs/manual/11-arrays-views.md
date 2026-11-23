@@ -28,8 +28,53 @@ fn main(): i32 {
   (evaluated once): `var row: u8[64] = [0; 64];`.
 - `let saved = cells;` copies the whole array; later writes to `cells` do not touch `saved`.
 - `.len()` is the length as `usize`; indexes are `usize` too (cast with `as usize` from other integers).
-- Arrays can be struct fields, nested (`i32[4][4]`) or optional. Elements must be copyable, cleanup-free
-  values today; an array of owners or results is `E0901`.
+- Arrays can be struct fields, nested (`i32[4][4]`) or optional.
+
+### Arrays of owned elements
+
+Elements may own resources (`own T`, a struct with a destructor, an `own FnMut` handler):
+
+```crux run expect-exit=42
+module arrays::owned;
+
+struct Coin {
+    value: i32;
+}
+
+struct Job {
+    cost: own Coin;
+}
+
+drop fn Job(self: &mut Job) {}
+
+fn job(cost: i32): Job {
+    return { cost: new Coin { value: cost } };
+}
+
+fn main(): i32 {
+    var jobs: Job[3] = [job(1), job(2), job(3)];
+    jobs[1] = job(30); // the old jobs[1] drops after job(30) is built
+    let last: &Job = &jobs[2];
+    var slots: ((own Coin)?)[4] = [null; 4]; // each slot starts as a fresh null
+    slots[0] = new Coin { value: 9 };
+    var total = jobs[1].cost.value + last.cost.value;
+    if let s = &slots[0] {
+        total += s.value;
+    }
+    return total;
+}
+```
+
+- At scope end the elements drop in reverse index order (`jobs[2]`, `jobs[1]`, `jobs[0]`). A literal left by
+  `try` midway drops the elements already built, in reverse.
+- `jobs[i] = v` builds `v` first, then drops the old element, then stores.
+- A noncopyable element is borrowed (`&jobs[i]`, `jobs[i].method()`) or replaced, never copied out
+  (`let j = jobs[0];` is `E0205`) or moved out (`move jobs[0]` is `E0206`; swap a value in with
+  `memory::swap(&mut jobs[0], &mut v)` instead; `memory::replace` and a noncopyable `slice::swap` arrive with
+  DF.1b).
+- `[value; N]` needs a copyable `value`, or `null` for an optional element type.
+- An element holding a result (`Result<i32, E>[2]`) is `E0301`: handle each result where it is made. Arrays of
+  linear elements are not implemented yet (`E0901`).
 
 ## Bounds checks
 

@@ -46,7 +46,9 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   - E0902 `move a[i]` (borrowing.cpp:4497-4499) -> E0206 + replace hint.
   - E0102 "repeat literal requires a copyable element" (checker.cpp:10012) narrowed.
 - std:
-  - Add `memory::replace<T>(dest: &mut T, value: T): T` (memory/core.cx, beside `swap`:21).
+  - Add `memory::replace<T>(dest: &mut T, value: T): T` (memory/core.cx, beside `swap`:21). Then re-point the
+    DF.1a hints at it: E0206 / E0205 texts (borrowing.cpp, now `memory::swap(&mut a[i], &mut v)`), manual
+    11-arrays-views.md (noncopyable element bullet), spec Views element-access bullet, test_compiler.py E0206 assert.
   - `slice::swap` drops `T: Copy` (slice.cx:15; raw swap like `memory::swap`).
   - New `ArrayList.as_slice` / `as_mut_slice` methods for any `T`; the free fns at collection.cx:338/345 are deleted
     (no compat).
@@ -272,3 +274,26 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
 - D-DF7 const params on fns / types / methods only; interface / alias const params and braced `{expr}` args stay out.
 - D-DF8 array elements: linear -> E0901 (limitation), result -> E0301 (rule), `move a[i]` -> E0206 + `memory::replace`.
 - D-DF9 `&&` split in type position only; `?[..]` parens kept (D743).
+
+## Implementation notes
+
+### DF.1a
+- Checker (validate_array_storage): E0901 only for an element holding a `<linear T>` / `Linear` parameter
+  (holds_linear_parameter, checked before the per-name memo: `T` names other parameters elsewhere); a result-bearing
+  element is E0301 (rule). Noncopyable / destructor / `own` elements are stored. Repeat: `[null; N]` passes for
+  any optional element (E0102 text names `null`).
+- Borrowing: `move a[i]` -> E0206 + `memory::replace` / `slice::swap` hint; reading a noncopyable `a[i]` as a value
+  -> E0205. `&a[i]`, `a[i].m()`, `a[i] = v` unchanged (places). No model change (elements not modelled).
+- Lowering: emit_drop has an Array branch: one counter loop, index `N-1-k`, `drop_at(element)` (no unrolling;
+  N = 0 emits nothing). Glue exists only for `needs_cleanup` arrays -> hello unchanged. Array literal: elements stay
+  owned temporaries until all are built, then `consume` each (struct-initializer pattern), so a `try` exit midway
+  drops the built ones in reverse through the pending temporaries. Repeat consumes its value (copies of a `null`).
+  Store `a[i] = v` needed no change: the existing place-store path builds `v`, drops the old element, stores.
+- crux-cache key: not bumped. The compiler build id (`scripts/build_id.cmake`, CMakeLists `CRUX_IDENTITY_INPUTS`)
+  hashes `src/lowering/*` and `src/codegen/*`, so a codegen change already gives a new cache key.
+- Tests: test_compiler.py `test_noncopy_array_elements` (store / scope-end / try-mid-literal frees, `[null; 4]` for
+  generic `K?`, `own FnMut` handlers fill / call / replace, O0 + O2; rejects E0206 / E0205 / E0901 / E0301 / E0102);
+  `test_array_and_slice_rejections` 4 former E0901 cases now accepted; test_sanitizers.py `owned_array` case.
+  RECHECK_INSTANCES=1 clean on the new test; borrow-model fast unsound 0.
+- Found (debt rows): `h = new fn [..]` into a `(own FnMut(..))?` place is E0100 `unknown type '$closure0'` (typed
+  `let` first works); `if let h = &mut slots[i]` gives a non-callable binding (call `(*h)(x)`; DF.6b e11).

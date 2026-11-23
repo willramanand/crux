@@ -328,3 +328,6 @@ type `&Window` (including a self-referential one, `E0207`) are rejected; pass `&
 
 Not yet: generic type arguments (`E0204`), arrays of ref structs (`E0901`) and `StringView` fields that carry
 loans.
+
+An element of an array of noncopyable values is borrowed like a field: `&a[i]` is a loan on `a`, and
+`&mut a[i]` an exclusive one. Moving it out (`move a[i]`) is `E0206` (chapter 11).

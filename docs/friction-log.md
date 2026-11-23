@@ -200,7 +200,7 @@ Entry format:
 - Workaround: `T: Copy` bound on the iterator; handlers in `ArrayList<own FnMut(&Event)>`.
 - Proposal: the R5.4a proposal (no move-out of `view[i]`, drop old on store), plus fixed arrays of
   noncopyable elements (per-element drop).
-- Outcome:
+- Outcome: DF.1a fixed arrays of noncopyable / destructor elements built (handler slots work); views = DF.1b.
 
 ## 2026-11-23 R4d d5 (P2) severity high: const generic parameters not built
 - Hurt: `struct Map<K, V, const N: usize> { used: usize; }` -> `E0901: const generic parameters are not
@@ -245,7 +245,7 @@ Entry format:
   `E0102: a repeat literal requires a copyable element type` (paper Q6 default "allow" not built).
 - Workaround: `K: Copy` and `V: Copy` bounds on the map (any non-Copy key / value now impossible).
 - Proposal: Q6: `[null; N]` (any constant `null`) allowed for any `T?`.
-- Outcome:
+- Outcome: fixed in DF.1a (`[null; N]` for any optional element).
 
 ## 2026-11-23 R4d d5 (P3) severity medium: a generic call does not coerce `&mut arr` to `SliceMut<T>`
 - Hurt: `fn s<T: Copy>(v: SliceMut<T>) {}` `var w: u32[3] = [3, 1, 2]; s(&mut w);` -> `E0102: argument 1

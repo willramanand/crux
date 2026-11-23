@@ -376,6 +376,11 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 
 - [ ] lsp | R6a.4e review nits: (1) print_statement rewrites the call node (`$printN.try_write`) + adds hidden `$io` import -> LSP hover / go-to-def on `println` may hit the hidden Printer; completion may list `$io` -> keep original callee span/text for navigation, skip `$`-prefixed imports in completion | src/checker.cpp print_statement ~11074-11138; (2) Printer.to zero-fills 1 KiB `[0; 1024]` + returns Printer by value per print call -> fold into the R6a.4e perf row, measure in slice 2 printf comparison | stdlib/std/io.cx Printer.to | R6a.4e s2
 
+- [ ] lang | DF.1a: `h = new fn [move k](..) {..}` into a `(own FnMut(..))?` place (local or array slot) is E0100 `unknown type '$closure0'`; a typed `let g: own FnMut(..) = new fn ..; h = move g;` works | src/checker.cpp closure expected-type path | DF.6b
+- [ ] lang | DF.1a: `if let h = &mut slots[i]` over `((own FnMut(..))?)[N]` binds `h` that is "not callable"; `(*h)(x)` works | src/checker.cpp callee | DF.6b (e11)
+- [ ] test | DF.1a: pre-existing RECHECK_INSTANCES=1 E9000 in test_closure_calls_captured_closure_run (old binary too) | tests/test_compiler.py | HX
+- [ ] test | DF.1a fast mode: no long model gen run, no fuzz seeds for array drop glue, no generic dtor-element iterator (needs DF.1b views) | tests/borrow_model, tests/fuzz | DF.1b / DF.8b
+
 ## Tooling (lane C)
 - [x] fmt-cx | (done `s1-fmt-2`) S1 slice 1 lexer: `$"` holes skipped by brace depth (text literal nested in a hole not scanned); `.invalid` has no error codes and no negative tests (C++ E0006 / E0007 / E0100); char literals not validated; trivia not emitted; corpus = 34 files, no fuzz | tools/fmt-cx/lex.cx interpolated / next, tests/test_fmt_cx.py | S1 slice 2
 - [x] fmt-cx | (done `s1-fmt-3`, D-C48 fixed cap 32) S1 slice 2: E0002 `$"` nesting limit not ported, Crux hole / interpolated recursion uncapped (stack overflow on hostile depth) (D-C46) | tools/fmt-cx/lex.cx hole / interpolated | HX
