@@ -722,7 +722,8 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   with `Hash + Eq`, linear GPU command buffer, `own FnMut` handlers); each pain point -> a friction-log entry.
   Check: all compile + run O0 / O2. Done: 5 programs, ctest `r4-paper`, 21 friction entries, 1 parser fix
   (D757, notes `### d5`).
-- d6 [O] R4 end: the c8 set + spec stage table / IMPLEMENTATION.md status, 0.4.0, ROADMAP R4 ticks, STATE.
+- d6 [x] R4 end: the c8 set + spec stage table / IMPLEMENTATION.md status, 0.4.0, ROADMAP R4 ticks, STATE.
+  Done: notes `### d6` (security review, recheck leg, carries).
 
 ## Verification
 - Per step: its named check + the exit gate per commit, G3 G4 on the tip. Fail-on-old shown in the commit body:
@@ -1983,3 +1984,34 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   `test_bound_names_earlier_param_item` (old: E0003 on `Fn(&I.Item)`).
 - Left (debt `R4d d5`): call through `&mut own FnMut`, integer `compare`, generic array -> view coercion,
   diagnostics (E0110 on `Items.over`, `var self` hint), fmt trailing closure, paper rejected cases.
+
+### d6 (branch `r4d-d6-r4-end`; 0.4.0)
+
+- R4 end, FAST MODE. Shipped in R4: borrow engine a1-a8 + sparse engine (R4a / R4a+), `=>` bodies, `wraps`,
+  `ref struct` (b2 / b3 / b6 / b7), generics c1-c5 + c7 (bounds, assoc types, mono instances, `std::ops`),
+  IS1 interface syntax, `&I` (d1 / d1b), closures stages 1-4 + `Fn` / `FnMut` / `FnOnce` bounds, `own Fn..`,
+  `[move]` (d2-d4), `from a, b` (R4-14), receiver-less interface fns (R4-1), dogfood (d5). Spec section 2
+  stage table gained a status column; `docs/IMPLEMENTATION.md` scope / not-implemented lists updated.
+- Carries (not built): R4b b1 / b4 / b5, c6 const generic args -> ROADMAP DF.4 / DF.5 + debt
+  "R4 end carries"; Rhift needs R4-2..R4-13 stay open ROADMAP rows; 21 d5 friction entries -> DF.
+- Security review (untrusted source; R4 adds parser syntax only, no net / file format): probed every R4
+  nesting form at 200 / 1300 / 100000 levels (generic args with and without `>>` runs, `fn(..)` types,
+  `Fn(..)` bounds, generic calls, closures, `[move]` closures, 100000 generic params): all stop at the
+  stack-derived nesting limit (E0002, <= 2.7 s Debug at 100000) or the 256-level instance nesting limit;
+  300 nested move closures build + run. No finding. Test `test_r4_syntax_nesting_bounded`; seeds
+  `tests/fuzz/r4` (2 written + 5 paper programs) in fuzz-replay-* (53 inputs, 0 crash) and
+  run-libfuzzer.sh. libFuzzer runs over them -> HX1 (debt).
+- c8 set: recheck-instances leg (full Win Debug ctest `-j 6`, env on): 127 / 135; conformance per test
+  550 / 556. Two new root causes since c8 (both debt rows, R4d d6): closure instances in generic fns ICE
+  (E0902 ref struct loans; 2 conformance + 1 manual doctest) and `Arena.create<T>` recheck failing with no
+  diagnostic (4 arena tests, r4-paper command_buffer, sanitize-address arena, 2 doctests). The 2
+  vendor-aws-lc fails = parallel fetch rename race (Access denied), env only. ASan closure tests
+  (test_owned_closures_run, test_owned_fn_once_consuming_runs) pass; borrow-model / borrow-diff(-slow)
+  pass. G9 `phase_bench.py` (Release, 10k + 100k O0) record `benchmarks/performance/2026-11-23c`: no
+  scenario flagged (x0.53-x0.99 vs 2026-11-23b; shared host, measure only). G4 Linux (WSL, beside
+  G3): 121 / 129; the 8 fails are outside R4 code (mirror is no git checkout -> fmt-cx-lexer / layout /
+  render; embed drive-letter + nested bytes; test_builtin_layout_annotations_registry; perf-gate Linux
+  `bytes_hashed` +160 vs expected.json; link-size) -> debt row, HX1.
+- Exit gate (rebased tip): G1 PASS, G8 PASS 114 files, G2 PASS 111 / 111, G7 PASS, G3 PASS 135 / 135.
+- Numbers: conformance methods 432 (0.3.23) -> 556; ctest 135 tests; debt R4d rows 70 open / 12 closed
+  (all R4-tagged: 200 open / 98 closed); friction log `R4d d5` 21 entries -> DF.

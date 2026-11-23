@@ -40,16 +40,16 @@ The tags appear in square brackets after rules folded from the Systems Hardware 
 
 ## 2. Implementation stages and conformance
 
-| Stage | Required capability |
-| --- | --- |
-| M0 | Design ledger, lexer/parser, source locations, JSON diagnostics, minimal CLI |
-| M1 | Scalar expressions, control flow, functions/modules, checked arithmetic, LLVM object generation, link and run |
-| M2 | Structs, methods, initialization, own/move/borrowing, optionals/results, deterministic cleanup, defer |
-| M3 | C imports/exports and headers, allocation-free/allocating std layers, strings/arrays, Windows and Linux execution |
-| M4 | Constrained generics, interfaces, tagged-union completeness, type inspection, metadata, package cache and agent queries |
-| M5 | Safe OS threads, synchronization, structured worker jobs and channels |
-| M6 | Async/await, optional executors, cancellation and task scopes |
-| M7 | macOS ARM64 execution, broader ARM64 coverage, debugger/IDE polish, freestanding example, release readiness |
+| Stage | Required capability | Status (0.4.0, R4 end) |
+| --- | --- | --- |
+| M0 | Design ledger, lexer/parser, source locations, JSON diagnostics, minimal CLI | Done (CLI, JSON diagnostics, formatter, LSP E0/E1) |
+| M1 | Scalar expressions, control flow, functions/modules, checked arithmetic, LLVM object generation, link and run | Done (Windows + Linux x64, in-process LLVM codegen) |
+| M2 | Structs, methods, initialization, own/move/borrowing, optionals/results, deterministic cleanup, defer | Done except optional `match` / equality, retained loans into owning temporaries (E0902 sites) |
+| M3 | C imports/exports and headers, allocation-free/allocating std layers, strings/arrays, Windows and Linux execution | Partial: fixed arrays, views, `StringView`, allocators + collections (R5) and std I/O / fs / `bind-c` (R6a) in progress |
+| M4 | Constrained generics, interfaces, tagged-union completeness, type inspection, metadata, package cache and agent queries | Partial: generics (bounds, assoc types, operators, mono instances), interfaces + `&I`, closures stages 1-4 (`Fn` family, `own Fn`, `[move]`), `ref struct`, `wraps`, `from a, b` done; const generic args, `<ref T>`, linear types (ROADMAP DF), metadata / packages open |
+| M5 | Safe OS threads, synchronization, structured worker jobs and channels | Not started (H4 atomics planned) |
+| M6 | Async/await, optional executors, cancellation and task scopes | Not started |
+| M7 | macOS ARM64 execution, broader ARM64 coverage, debugger/IDE polish, freestanding example, release readiness | Not started (debug info + sanitizers from H1 done) |
 
 Tagged errors and simple enums needed by M2 are implemented there; richer union/generic operations mature in M4. Basic cache design starts at M0; M4 denotes its complete package-facing contract. Windows x64 and Linux x64 are developed together rather than porting a Windows-only or Linux-only compiler later. macOS must pass before the first stable release. Stage order does not authorize deleting later requirements.
 

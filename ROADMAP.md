@@ -605,8 +605,11 @@ Goal: lean, current docs. Move superseded files to `docs/archive/`; never delete
 
 Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 (a1-a8) -> R4b surface (b1-b8)
 -> R4c generics (c1-c8) -> R4d `&Interface` + closures + dogfood (d1-d6, 0.4.0). Rows below map to its steps.
+R4 closed at d6 (0.4.0, Notes `### d6`). Open rows below are explicit carries: R4b b1 / b4 / b5 and c6 const
+generic args (-> DF.4 / DF.5 and `docs/hardening-debt.md` "R4 end carries"), Rhift needs R4-2..R4-13 (own
+steps before G1), hardening debt (-> HX1), sign-offs (user).
 
-- [ ] R4 step 0 (before any generics code; user 2026-11-18): design doc `docs/architecture/generics-borrowing.md`:
+- [x] R4 step 0 (before any generics code; user 2026-11-18): design doc `docs/architecture/generics-borrowing.md`:
       default meaning of plain `T` (owned, maybe non-copyable, not `ref`, not `linear`; opt-in bounds `Copy`,
       `Linear`, later `ref`), closure + associated-type borrow rules (`from` defaults); guarantee "checked generic
       body -> no instantiation adds a borrow error or hole"; executable reference model of core borrow rules
@@ -623,17 +626,23 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       - [ ] R4c sign-off (user): `crux run` a generic `Pair<T>` + `fn max<T: ops::Order>` + `impl ops::Add` on a
         user Vec type; confirm E0414 / E0413 read well in the editor (`Output = T` answered: D740, c7f);
         `pwsh -NoProfile -File scripts/gates.ps1 -Gates G1,G8,G2,G7,G3` on main passes
-- [ ] R4d `&Interface` + closures + dogfood (d1-d6, 0.4.0; `r4-foundations.md` `### R4d closures + dyn + dogfood`)
+- [x] R4d `&Interface` + closures + dogfood (d1-d6, 0.4.0; `r4-foundations.md` `### R4d closures + dyn + dogfood`)
       - [x] d1 `&I` / `&mut I` fat refs + vtables, per-method object safety (D741 / D946, E0421; Notes `### d1`)
       - [x] d1b `&I` from type params / generic instances, vtable drop / size / align (D828) + slice 2 drop
         through the vtable slot (Notes `### d1b`; branches r4d-d1b, r5-3b-allocref)
+      - [x] d2 non-capturing closures + `fn(A): R` pointers; d3 borrowing closures, Fn / FnMut bounds, `&Fn`
+        (D746-D750, D754-D755; Notes `### d3 slice 1`-`7`)
       - [x] d4 move closures: `[move x]`, FnOnce bounds, `own Fn..` through `new fn`, consuming
         `own FnOnce` thunk, captured closures called in closures (D751-D753, D756; Notes `### d4 slice 1`-`4`)
       - [x] d5 dogfood: paper P1-P5 as `tests/r4_paper` run tests (ctest `r4-paper`, O0 + O2), 21 friction-log
         `R4d d5` entries, parser fix D757 (Notes `### d5`)
+      - [x] d6 R4 end (0.4.0): c8 set, spec stage table, IMPLEMENTATION.md, fuzz seeds `tests/fuzz/r4`,
+        nesting security test (Notes `### d6`); friction entries -> DF
+      - [ ] Hardening debt (R4d end, FAST MODE): G4 Linux, G10 TSan, G5 / G6, libFuzzer runs over the new
+        seeds, full G9 D43 rows -> HX1 (Notes `### d6`)
 - [x] Remaining M2: optional matching, partial moves (R4a.6: `if let` on `&o` / `&mut o`, local partial
       moves; D146, D147), result obligations through owners/refs (R4a.7, D148-D150)
-- [ ] `ref struct` borrowed structs (spec §6, user 2026-11-18): one scope, `from self.field`, storage limits;
+- [x] `ref struct` borrowed structs (spec §6, user 2026-11-18): one scope, `from self.field`, storage limits;
       before R5 collections/iterators. Design pass done: generics+operators + closures specified (§11); implement with R4 generics
       - [x] R4b b6: marker, borrowed fields, E0207 storage limits, one-scope loans, copyability (D744)
       - [x] R4b b7: `from self.field`, `&RefStruct`, spec `Tokens` example (over `Slice<u8>`; D745)
@@ -643,7 +652,8 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       `return call()`; duplicate-wrap + chain rejection tests, traces, `match .v { cause }`; update fallible examples.
       Simplicity review: D-C210 (generic `wraps` sole variant, checked at declaration), D-C211 (any Result expr at
       `return` / `=>` / `try`)
-- [ ] Destruction redesign (spec §9, user 2026-11-18): `drop T { }` with owned `self` (fields may move out),
+- [ ] Destruction redesign (carry at R4 end: R4b b4 / b5 not built; `linear` -> DF.4, rest debt "R4 end carries")
+      (spec §9, user 2026-11-18): `drop T { }` with owned `self` (fields may move out),
       field defaults (const), `errdefer`, `linear struct` must-finish types; replace `drop fn` (no compat).
       Simplicity review: D-C212 (errdefer args copyable only), D-C213 (no linear owned by a deferred action unless
       consumed by value; never by errdefer)
@@ -689,7 +699,8 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
         lag on save; paste `tests/borrow_shapes.py` live borrowers(3000) into a file: E0002 names `g`, suggests
         `--borrow-work-scale 0`, editor stays responsive
 - [ ] Reject private types in `pub` interfaces (audit #10, spec clarified); iterative operator chains (#12)
-- [ ] Operator interfaces (§11 table + amendment §5 rule 10: `BitAnd` `BitOr` `BitXor` `Shl` `Shr` `BitNot`), with
+      (carry at R4 end: R4b b1 not built -> debt "R4 end carries")
+- [x] Operator interfaces (R4c c7; §11 table + amendment §5 rule 10: `BitAnd` `BitOr` `BitXor` `Shl` `Shr` `BitNot`), with
       generics; tests per operator incl. trap behaviour
 - [ ] `unsafe` boundary + raw pointers -> H2 (amendment §3), right after R4
 - [x] Rhift need R4-1: receiver-less interface functions, called through a type param (`B.create_buffer(..)`) (rhift-design.md §7) **G1 gate** — user-approved D946 / D947 (`r4-rhift-spec-notes.md`), done in 3 slices (notes `### R4-1 slice 1`, `### R4-1 slices 2-3`)
