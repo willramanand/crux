@@ -11,6 +11,7 @@ used the real call fails.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,7 @@ import vendor_c  # noqa: E402
 
 EXE = ".exe" if os.name == "nt" else ""
 SIZE = 1000
+FS_FILE_BYTES = 1000  # f.txt in FS_PROGRAM (its u8[1000] arrays)
 failures = []
 
 PROGRAM = """module app;
@@ -203,12 +205,20 @@ fn run(): i32 fails io::Error {
     unsafe {
         fault_fail_reads_after(-1);
     }
-    // The harness checks the readable text (rule 9f).
+    // The harness checks the readable text of both errors (rule 9f).
     match fs::read_file(PathView.new("missing".bytes()), AllocRef.heap()) {
         ok(data) => {
             return ok(10);
         },
-        err(e) => {},
+        err(e) => {
+            match (e.kind) {
+                .not_found => {},
+                _ => {
+                    return ok(10);
+                },
+            }
+            try io::println($"{e}");
+        },
     }
     let shown = io::Error { kind: io::ErrorKind.device_error, code: 0 };
     try io::println($"{shown}");
@@ -318,6 +328,14 @@ def main():
     cruxc, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
+    # The fs program's fault_fail_reads_after(3) row needs f.txt (FS_FILE_BYTES) to take more than
+    # 3 FAULT_CHUNK reads, else read_file succeeds and the row tests nothing.
+    shim_text = (HERE / "fault_shim.c").read_text(encoding="utf-8")
+    chunk = int(re.search(r"#define FAULT_CHUNK (\d+)u", shim_text).group(1))
+    if not expect("fs file needs more than 3 shim reads",
+                  FS_FILE_BYTES > 3 * chunk and f"u8[{FS_FILE_BYTES}]" in FS_PROGRAM,
+                  f"file {FS_FILE_BYTES} bytes, chunk {chunk}"):
+        return 1
     clang = vendor_c.find_tool(None, ["clang"])
     ar = vendor_c.find_tool(None, ["llvm-ar"])
     (work / "main.cx").write_text(PROGRAM, encoding="utf-8")
@@ -362,8 +380,8 @@ def main():
                ran.returncode == 0, f"exit {ran.returncode} stderr {ran.stderr!r}")
         left = sorted(p.name for p in files.iterdir())
         expect(f"{level} write_atomic leaves no temporary file", left == ["f.txt"], repr(left))
-        expect(f"{level} device_error reads as text", ran.stdout == b"input/output error\n",
-               repr(ran.stdout))
+        expect(f"{level} not_found and device_error read as text",
+               ran.stdout == b"not found\ninput/output error\n", repr(ran.stdout))
     # R6a.4d: the global stdout buffer over failing writes (mid-buffer, at exit).
     out_dir = work / "stdout"
     out_dir.mkdir()
