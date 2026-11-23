@@ -5261,6 +5261,8 @@ fn main():i32{
             # Review fix: the indirect call used the native ABI on a C-convention fn (accepted before).
             "export C fn": ("export C fn add(a: i32, b: i32): i32 { return a + b; }\n"
                             "fn main() { let f: fn(i32, i32): i32 = add; }", "E0901", "extern C fn(T): R"),
+            # D743: a suffix after a result-less fn type needs parens.
+            "bare suffix": ("struct S { a: fn(i32)[2]; }\nfn main() {}", "E0003", "parenthesize a function pointer"),
         }
         for name, (body, code, text) in cases.items():
             with self.subTest(name=name):

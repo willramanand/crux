@@ -481,6 +481,8 @@ fn type_atom(src: Slice<u8>, p: &mut Layout) {
         need(src, p, ")".bytes());
         if (eat(src, p, ":".bytes())) {
             parse_type(src, p);
+        } else if (at(src, p, "[".bytes()) || at(src, p, "?".bytes()) || at(src, p, "*".bytes())) {
+            fail(p); // C++ E0003 (D743): parenthesize a fn pointer type before a suffix
         }
         return;
     }

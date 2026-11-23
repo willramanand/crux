@@ -4,7 +4,7 @@ module ergonomics::callback_registry;
 const MAX_SYSTEMS: usize = 4;
 
 struct World {
-    systems: fn(&mut World)[MAX_SYSTEMS];
+    systems: (fn(&mut World))[MAX_SYSTEMS];
     count: usize;
     score: i32;
 }

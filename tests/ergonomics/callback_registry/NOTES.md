@@ -1,6 +1,6 @@
 # callback_registry: table of systems run on the world
 
-- Natural: yes (R4d d2 slice 1). `systems: fn(&mut World)[4]`, named fns coerce to the pointer
+- Natural: yes (R4d d2 slice 1). `systems: (fn(&mut World))[4]` (D743 parens), named fns coerce to the pointer
   type, `self.systems[i](self)` calls through it. Workarounds: 0.
 - unsafe: no. Lines crux / rust / c: 42 / 19 / 18.
 - Borrow side: `self.systems[i](self)` is accepted: the fn pointer is Copy, so the callee is a

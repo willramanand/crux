@@ -340,7 +340,9 @@ LAYOUT_SNIPPETS = {
     # variant stays not callable (C++ E0102). `fn(A): R` types, also in type arguments.
     "indirect-calls": b"module m;\nfn f() { a[0](1); f()(x); (s.g)(2); (a)(1); }\n",
     "reject-indirect-variant": b"module m;\nfn f() { let a = .v(1); }\n",
-    "fn-pointer-types": (b"module m;\nstruct S { a: fn(&mut S)[4]; b: fn(i32, u8): i32?; }\n"
+    # D743: a suffix after `fn(..)` with no result is refused (C++ E0003): parenthesize.
+    "reject-fn-pointer-suffix": b"module m;\nstruct S { a: fn(&mut S)[4]; }\n",
+    "fn-pointer-types": (b"module m;\nstruct S { a: (fn(&mut S))[4]; b: fn(i32, u8): i32?; }\n"
                          b"fn f(g: fn(): (fn(i32))): fn() { let n = size_of<fn(i32): i32>(); }\n"),
     # c-fmt-generics: `&raw` token set = C++ raw_address_follows (D595); `T.Name` only for a type
     # parameter of the current fn (C++ `type_parameter_names`, D475), cleared after its body.

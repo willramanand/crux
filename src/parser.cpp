@@ -1383,6 +1383,13 @@ class Parser {
             Type result{"void"};
             if (eat(":")) {
                 result = type();
+            } else if (at("[") || at("?") || at("*")) {
+                // D743: a suffix after `fn(..)` never applies to the pointer itself, with or
+                // without a result (`fn(): i32[2]` returns `i32[2]`).
+                s.fail("E0003",
+                       "parenthesize a function pointer type before a suffix: write "
+                       "'(fn(..))[N]'",
+                       peek().span);
             }
             return Type::function_pointer(std::move(params), std::move(result));
         }

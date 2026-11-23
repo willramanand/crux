@@ -479,6 +479,11 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      `(s.f)(x)` (`s.f(x)` stays a method call); `t[i](x)` and a local `f(x)` call directly. A named fn in
      value position always has its exact pointer type (no generic instance coerce yet: E0901). Alt: `s.f(x)`
      falls back to a fn-pointer field when no method matches (ambiguous reading; rejected for now).
+743. D743 (d2 review): a `?` / `[N]` / `*` suffix never applies to a `fn(..)` pointer directly: with a `:`
+     result it binds the result (`fn(): i32[2]` returns `i32[2]`), without one it is E0003 (parenthesize:
+     `(fn(&mut World))[4]`). One rule for both shapes; slice 1 read `fn(&mut World)[4]` as an array of
+     pointers but `fn(): i32[2]` as an array result. Alt: suffix after a result-less `fn(..)` binds the
+     pointer (shorter tables, asymmetric).
 
 ## Steps
 ### R4a borrow engine + M2
