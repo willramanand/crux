@@ -235,7 +235,7 @@ per conformance (`fn Square.Land.area`, called `Square.Land.area(&s)`), and an a
 conformances needs the qualified `type T.I<A>.Name = X;` (chapter 4, Interfaces). Otherwise rename one
 requirement or drop one conformance. In generic code, `T.make(..)` on a type parameter whose bounds both
 declare `make` is `E0416` too: name the interface, `T.Maker.make(..)` (chapter 4, Interface functions
-without `self`).
+without `self`). A value call `x.get()` with two such bounds is the same error; call `T.Maker.get(x)`.
 
 ```crux expect-error=E0416
 module diagnostics::shared_name;

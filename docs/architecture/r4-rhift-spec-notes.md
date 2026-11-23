@@ -98,6 +98,23 @@ Left (slices 2-3):
 - 3: LSP def / hover on `T.name` (bound_requirements entry exists, no test yet); spec 11 Object safety line
   naming `T.m(..)`.
 
+### R4-1 slices 2-3
+Landed (branch `r4-1b-static-iface`); closes R4-1.
+- Value form: `bound_method` raises E0416 for two bounds declaring the name in both forms (`static_call` flag
+  gone); message names `T.A.m(..)` / `T.B.m(..)`, receiver passed as the arg (`T.Maker.get(x)` runs).
+- D947 built at the param: `declare_generics` takes the unit's `imports`; a fn type param (own or adopted owner
+  param) named like a module alias -> E0101 "named like the module alias". Struct / interface params unchecked.
+- LSP: `index_call` links a static bound call on its last path segment (`make` of `T.make` / `T.Maker.make`)
+  to the requirement; the LSP adds the impls -> hover + go-to-def work.
+- Tests: test_compiler.py `test_static_interface_across_modules` (geo / shapes / gen, O0 + O2),
+  `test_static_interface_two_bounds_value_form`, `test_type_param_named_like_module_alias`, generic_fn row
+  E0101 -> E0416; test_lsp.py `test_static_interface_call_hover_and_definition`.
+- Docs: spec 11 Object safety names `T.m(..)`; manual ch13 E0416 value form.
+
+Calls:
+- **D-C245** D-C244 left "param-site error or drop"; built it (plan order: build first): cheap, param-site
+  message beats the use-site E0003 '::' migration error. Only fn generics (struct params: HX debt).
+
 ## R4-13 `ref enum`: tagged unions whose payloads borrow
 
 ### 1. Need

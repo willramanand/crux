@@ -1272,11 +1272,13 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] perf | R6a.8 (D-C243): a `libraries` edit re-keys the CGU slot (objects recompile), only the link needs it | src/main.cpp sanitize_key | perf phase
 - [ ] abi | R6a.8: `@link::name` symbols limited to C identifiers (D-C242); no decorated / versioned names | src/checker.cpp c_symbol_name | bind-c
 - [x] tests | R6a.8: test_compiler `test_c_functions_reject` row `fn x(v: u8*?): c_int;` expects E0609 but R6a.7 slice 2 made `T*?` legal at the C boundary (stale since R6a.7 slice 2, untouched by R6a.8) | tests/test_compiler.py test_c_functions_reject | done c28a0e12
-- [ ] generics | R4-1 s1: no cross-module test (interface + impl + `T.make` caller in 3 modules) | tests/test_compiler.py test_static_interface_* | R4-1 slice 2
-- [ ] generics | R4-1 s1: D947 E0101 at a type param named like an import alias not built (parser E0003 '::' migration hits the use instead, D-C244) | src/checker.cpp static_bound_param | R4-1 slice 2
-- [ ] generics | R4-1 s1: two bounds declaring `m`: static `T.m(..)` -> E0416 + qualified `T.I.m`, value `x.m()` still E0101 'no qualified calls yet' | src/checker.cpp bound_method | R4-1 slice 2
+- [x] generics | R4-1 s1: no cross-module test (interface + impl + `T.make` caller in 3 modules) | tests/test_compiler.py test_static_interface_* | R4-1 slice 2 (done R4-1 s2: test_static_interface_across_modules)
+- [x] generics | R4-1 s1: D947 E0101 at a type param named like an import alias not built (parser E0003 '::' migration hits the use instead, D-C244) | src/checker.cpp static_bound_param | R4-1 slice 2 (done R4-1 s2: declare_generics, D-C245)
+- [x] generics | R4-1 s1: two bounds declaring `m`: static `T.m(..)` -> E0416 + qualified `T.I.m`, value `x.m()` still E0101 'no qualified calls yet' | src/checker.cpp bound_method | R4-1 slice 2 (done R4-1 s2: both forms E0416)
 - [ ] generics | R4-1 s1: qualifier matches the interface's bare name only (`T.m::I.f` / generic interface args `T.I<u8>.f` unsupported) | src/checker.cpp find_function | HX
-- [ ] lsp | R4-1 s1: hover / go-to-def on `T.make` (bound_requirements entry exists) untested | src/checker.cpp bound_method | R4-1 slice 3
+- [x] lsp | R4-1 s1: hover / go-to-def on `T.make` (bound_requirements entry exists) untested | src/checker.cpp bound_method | R4-1 slice 3 (done R4-1 s3: index_call static path + test_lsp test)
+- [ ] generics | R4-1 s2: D947 checks fn type params only; struct / enum / interface params named like a module alias still accepted (D-C245) | src/checker.cpp declare_generics | HX
+- [ ] tests | R4-1 s2-3: no fail-on-old run for the new LSP / D947 / value-form tests (fast mode) | tests/test_compiler.py, tests/test_lsp.py | fast mode
 - [ ] tests | R4-1 s1: no fail-on-old proof run (fast mode; old code E0110 probed by hand) | tests/test_compiler.py | fast mode
 - [ ] debug | R5.4c / R5.5c: gdb pretty-printers for ArrayList / String written, not run (WSL gdb exists, no Linux cruxc build on this host); lists.cx gdb expectations unverified | runtime/debug/crux_gdb.py tests/test_debugger.py | G4 / G11
 - [ ] debug | R5.4c / R5.5c: lldb String view checked ASCII only (non-ASCII text depends on console encoding; lldb summary decodes UTF-8 but no test pins it) | tests/test_debugger.py | HX
