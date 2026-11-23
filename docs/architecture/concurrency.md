@@ -1,0 +1,169 @@
+# R8 concurrency I: threads, scoped jobs, sync, stdout lock (R8.0)
+
+Spec: `docs/Crux_Language_Spec.md` section 12 (Shared safety model, Staging). Roadmap: `ROADMAP.md` `## R8`.
+Builds on H4 (docs/architecture/memory-model.md: `Atomic<T>`, `static`, Share / Transfer). Async = R9, out of scope.
+
+## Problem
+- Spec wants OS threads, scoped worker jobs with borrows, mutexes, bounded channels, Share / Transfer; joining
+  must be a primitive, not a forgettable destructor. Rhift (G2+) needs a job system + linear join (R8-5).
+- Single-thread runtime state today: stdout buffer + hook + busy flag (`runtime/stdout.c:13-35`), unlocked
+  `out_write` / `out_flush` (`stdlib/std/io.cx:621-704`), panic path (`runtime/panic.c:159`), resource counter
+  (`runtime/panic.c:224`). `--sanitize=thread` = E0816 (`src/main.cpp:675-676`). MainThread open items
+  (`docs/architecture/game-ergonomics.md:150-162`).
+- Panics abort, no unwinding (spec section 8) -> no poisoning, no panic payload through join.
+
+## Approach
+
+### 1. Threads (`std::thread`)
+```crux
+let h = thread::spawn(fn [move data](): u64 { return sum(&data); });
+let total = h.join();
+```
+- `thread::spawn<F: FnOnce(): R + Transfer, R: Transfer>(f: F): JoinHandle<R>`; captures must be owned (a borrowing
+  closure is a ref struct -> existing E0204). OS failure -> panic (Rust); `Builder.new().name(t).stack_size(n)
+  .spawn(f): JoinHandle<R> fails io::Error`. Default stack 2 MiB, OS guard page.
+- `JoinHandle.join(self: Self): R`; drop = detach (D-R8.2); R linear -> handle linear (must join).
+- Child panic -> process abort, "thread '<name>' panicked at ..."; runtime serializes panics (atomic flag: first
+  prints, rest park); stdout flush on panic = try-lock.
+- `thread::current_id()`, `yield_now()`, `sleep(d: Duration)`, `available_parallelism()`; minimal new
+  `std::time::Duration` (D-R8.12).
+- Happens-before: spawn -> child start; child end -> join return (OS create / join give the edge).
+
+### 2. Scoped threads (soundness)
+```crux
+var total: u64 = 0;
+thread::scope(fn(s: &thread::Scope) {
+    let a = s.spawn(fn(): u64 { return sum(left); });   // left / right: views declared before scope
+    let b = s.spawn(fn(): u64 { return sum(right); });
+    total = a.join() + b.join();
+});
+```
+`Scope.spawn` (and `jobs::Scope.spawn`, section 7) sit in a compiler-known table (like `src/memory_ops.hpp`).
+Checker rules (`src/borrowing.cpp`, `src/checker.cpp`):
+- S1: a scoped-spawn closure may borrow only places declared outside the scope-body closure (or move owned values).
+  Body locals die before the join -> E0204.
+- S2: loans passed into a scoped spawn stay live until the body closure ends -> a second `&mut` spawn or a direct use
+  of the place conflicts (normal borrow error).
+- S3: the closure must be Transfer (`&T` capture needs T Share, `&mut T` needs T Transfer, moves need Transfer);
+  R Transfer.
+- S4: `&Scope` is a parameter -> storing it beyond the body is E0204; Scope = `impl unsafe Share` (atomic count).
+Argument: `scope` joins every child after the body returns, in its own code, not a destructor; no unwinding can skip
+it (panics abort). A child spawning more children is still counted, so the join covers them. S1 + S2 -> every loan
+outlives its child and is exclusive while it runs; S3 -> no type that is unsafe to cross threads crosses. The parent
+is blocked from body return to join, so it runs no code meanwhile. `ScopedJoinHandle<R>` = ref struct; `join(): R`;
+an unjoined handle is joined at scope end and R dropped; R linear -> handle linear (Rhift R8-5).
+Not proven by this argument: the `std` type erasure (unsafe, `///` invariant = S1-S2); R8.8 reviews it.
+
+### 3. Sync (`std::sync`)
+- `Mutex<T>` = `Atomic<u32>` state (0 free / 1 locked / 2 contended) + `InteriorMut<T>`; lock = CAS 0->1 acquire,
+  short spin, futex wait; unlock = swap(0) release, wake if 2. Const-init (static OK), movable, 4-byte overhead.
+  API (`fn T.m`, rule 9(g)): `Mutex.new`, `lock(self: &Self): MutexGuard<T>` (ref struct; `get(): &T from self`,
+  `get_mut(): &mut T from self`; unlock on drop), `with(f: FnOnce(&mut T): R): R`, `try_lock(): MutexGuard<T>?`,
+  `get_mut`, `into_inner`. `Mutex<T: Transfer> impl unsafe Share;` + `impl unsafe Transfer` (same bound).
+- `Condvar`: futex sequence word; `wait(guard): MutexGuard<T>` (guard moves), `wait_while`, `notify_one` / `notify_all`;
+  timed waits with Duration. `Barrier` (frame sync). RwLock deferred (D-R8.13).
+- `Once<T>`: `get_or_init(f): &T from self`; futex state; Share iff T Share + Transfer.
+- Channels: `sync::channel<T>(capacity): Channel<T>` (fields `sender`, `receiver`), bounded MPSC; `Sender` cloneable;
+  `send(v) fails SendError<T>` (value back), blocks when full; `try_send`; `recv(): T?` (none = all senders gone);
+  `try_recv`. v1 = Mutex + 2 Condvar ring; lock-free later behind perf A/B.
+- `AtomicShared<T>` / `AtomicWeak<T>`: `Shared` API, atomic counts (inc relaxed, dec release + acquire fence);
+  `AtomicShared<T: Share + Transfer> impl unsafe Share;` (+ Transfer, same bound).
+
+### 4. Globals: thread_local, MainThread
+- `thread_local static NAME: T = const;` -> LLVM thread_local (exe local-exec). T need not be Share; T without cleanup
+  (E0862; no TLS destructor registration); a borrow of it cannot leave the function (E0204); crosses threads only via
+  S3 (needs T Share).
+- MainThread (D-C128 / D-C129 as decided). Open items resolved: (a) `with` asks nothing of T; S3 already blocks `&mut T`
+  into jobs unless T Transfer; OS-affine handles are raw-pointer types -> not Transfer. (b) Main id: the Crux entry
+  records it before user `main` (runtime, no user code); library builds: first `with` claims it by CAS. (c) Never
+  Transfer: holds InteriorMut (D-H4.1), declares only `impl unsafe Share`; E0863 test pins it.
+
+### 5. stdout / stderr
+- D852 storage moves into a `static` in `stdlib/std/io.cx` behind a re-entrant lock (owner = TLS address + count);
+  runtime keeps only hook + atexit (`runtime/stdout.c:43-48`). Re-entrant: `stdout().lock()` then `println` on one
+  thread must not deadlock (Rust model).
+- `println`: format into the 1 KiB Printer array unlocked, lock only around `out_write`. `io::stdout().lock(): StdoutLock`
+  (impl Write). `eprint*`: stdout lock -> flush -> stderr write -> unlock (ordering kept).
+- Panic / atexit flush: try-lock; own thread -> busy guard; other owner -> skip (aborting anyway).
+- Gate: 1M println within 1.2x of R6a.4f 26 ms (`docs/hardening-debt.md:329`). If over: "threads started" flag set by
+  spawn skips atomics while single-threaded; foreign threads: Linux `__libc_single_threaded`, Windows documented (D-R8.7).
+
+### 6. OS layer (`stdlib/std/sys/windows.cx`, `stdlib/std/sys/posix.cx`, `stdlib/std/sys/rt.cx`)
+| need | Windows | Linux |
+| --- | --- | --- |
+| create / join | CreateThread, WaitForSingleObject, CloseHandle | pthread_create / pthread_join |
+| futex | WaitOnAddress, WakeByAddressSingle / All (synchronization lib) | futex WAIT / WAKE _PRIVATE via syscall |
+| yield / sleep | SwitchToThread / Sleep | sched_yield / nanosleep |
+| name | SetThreadDescription | pthread_setname_np (15 bytes, truncated) |
+| cpus | GetActiveProcessorCount(ALL) | sched_getaffinity |
+- Futex-word primitives on both OSes: one algorithm, const-init, movable (D-R8.4). macOS later: os_sync_wait_on_address.
+- Per-thread stack-overflow handler (sigaltstack) once the P0007 runtime handler exists.
+
+### 7. Job pool (`std::jobs`)
+- Work-stealing: per-worker Chase-Lev deque, global injector, futex parking; lazily built by `Once` on first use
+  (nothing before main); size = `available_parallelism`; `jobs::Pool.new(n)` explicit. `jobs::scope` = S1-S4; a
+  waiting scope runs jobs itself (nested scopes cannot deadlock). Blocking foreign calls belong on OS threads (spec 12).
+
+### 8. TSan
+- `--sanitize=thread` linux-x64 only (LLVM TSan has no Windows runtime; E0816 stays there, D-R8.11). Same route as H1
+  ASan (`docs/architecture/debug-sanitizers.md` D508-D512): `sanitize_thread` attrs + pass, static runtime link, runtime
+  C variants, set name appended to CGU key only when set (D509), `src/noop.cpp:271` list.
+- Futex locks use acquire / release atomics -> TSan sees the edges unannotated; a deliberate-race test must report.
+
+### Pay for what you use
+- All in std modules, linked only when referenced. Hello world: `tests/vendor/test_link_size.py` pin unchanged
+  (stdout lock = a few atomics; the futex wake import is checked and the pin re-recorded only with lead OK); hello world
+  imports no CreateThread / pthread_create.
+
+## Format bumps, security
+- No stored-format bump: TSan key appended only when set, capabilities sanitizer list additive, `thread_local static`
+  enters `interface_text` (hash self-invalidates).
+- No spec security point (no untrusted parsing; thread names bounded: truncate, interior NUL -> error).
+  R8.8 safety review (high): S1-S4, MainThread, every `impl unsafe` in std::sync / jobs, stdout lock under panic.
+
+## File map
+- Std: new stdlib/std/thread.cx, stdlib/std/sync.cx, stdlib/std/jobs.cx, stdlib/std/time.cx; `stdlib/std/io.cx`,
+  `stdlib/std/sys/windows.cx`, `stdlib/std/sys/posix.cx`, `stdlib/std/sys/rt.cx`.
+- Runtime: `runtime/panic.c` (panic serialization, atomic counter), `runtime/stdout.c` (hook only).
+- Compiler: `src/checker.cpp` + `src/borrowing.cpp` (S1-S4, thread_local), `src/parser.cpp`, `src/main.cpp`,
+  `src/noop.cpp`, `src/codegen/link.cpp` (TSan link).
+- Docs: spec section 12 amendment (scope rules, thread_local), new docs/manual/22-threads.md.
+- Tests: new tests/std_os/test_threads.py; `tests/test_compiler.py` (rejects); `tests/interop_twins/` litmus rerun.
+
+## Steps
+- R8.1 [O] OS layer + spawn / JoinHandle / Builder / current_id / yield / sleep / Duration / available_parallelism;
+  panic serialization. Check: Win + Linux spawn / join values, 1000 spawn-join loop, names, child panic message + exit
+  code, link-size pin, no thread imports in hello world.
+- R8.2 [O] TSan (linux-x64). Check: deliberate race reported; atomics clean; H4.4 litmus rerun on Crux threads.
+- R8.3 [O] `thread::scope` + S1-S4 + closure markers + linear handles. Check: rejects (body-local borrow, two `&mut`
+  spawns, `&Cell` capture, non-Transfer R, Scope escape); runs under TSan; R8-5 linear join test.
+- R8.4 [O] Mutex / Condvar / Once / Barrier. Check: 8 threads x 10^6 increments exact; condvar ping-pong; Once with
+  64 racers inits once; static Mutex; TSan clean; uncontended lock + unlock within 1.2x of a Rust twin.
+- R8.5 [O] stdout / stderr lock + `stdout().lock()` + static storage + `thread_local static` + MainThread. Check:
+  8 x 10^5 println, every line parses (no tearing); TSan clean; 1M println <= 1.2x 26 ms; MainThread off-main +
+  re-entry traps; E0863 non-Transfer test; per-thread TLS values.
+- R8.6 [O] Channels + AtomicShared / AtomicWeak. Check: 4 producers x 10^6, per-producer order kept; disconnect +
+  backpressure; AtomicShared differential vs `Shared`; clone / drop races under TSan.
+- R8.7 [O] `std::jobs` pool + `jobs::scope`. Check: nested scopes no deadlock; parallel sum = serial; TSan;
+  speedup >= 0.7 x cores on the 8-core bench.
+- R8.8 [O] Phase end: safety review high + manual chapter + gates + phase_bench record.
+
+## Verification
+Per step checks; Linux std thread tests also under TSan each step from R8.2; each commit builds + fast tier; full
+Debug at step end; R8.8 = all gates + reviewer high.
+
+## Decisions (default taken; user may overrule)
+- D-R8.1 Scoped API = library `thread::scope` + compiler-known spawn table. Alt: `jobs { spawn .. }` block primitive.
+- D-R8.2 JoinHandle drop detaches (Rust / Go). Alt: drop joins (jthread).
+- D-R8.3 `spawn` OS failure panics; `Builder.spawn` fails io::Error.
+- D-R8.4 Futex-word Mutex / Condvar / Once on both OSes. Alt: SRWLOCK + pthread_mutex.
+- D-R8.5 Mutex: guard + `with`; no poisoning.
+- D-R8.6 Channels bounded MPSC only; `recv(): T?`. Alt: + unbounded / MPMC.
+- D-R8.7 stdout lock always on, re-entrant; single-thread elision only if the 1.2x gate fails.
+- D-R8.8 stdout storage moves to a Crux static (runtime keeps hook).
+- D-R8.9 `thread_local static`: T without cleanup, function-local borrow.
+- D-R8.10 Main thread id from Crux entry; library mode: first `with` claims.
+- D-R8.11 TSan Linux only.
+- D-R8.12 Minimal `std::time::Duration` lands in R8.1 (Rust names).
+- D-R8.13 RwLock deferred until a corpus need.
+- D-R8.14 Default thread stack 2 MiB.

@@ -1,0 +1,150 @@
+# H4 memory model, atomics, statics (H4.0 gate doc)
+
+Spec: `docs/Crux_Language_Spec.md` section 12 "Memory model gate" + "Atomics, memory model and statics" rules 1-9,
+section 4 `static` (line 115). Roadmap: `ROADMAP.md` `## H4`. Threads on top: docs/architecture/concurrency.md (R8.0).
+
+## Problem
+
+- Gate (section 12) wants orderings, ops + widths, happens-before, publication, join/exit edges, C interop before
+  threads. Rules 1-9 fix the shape; open: lock-free table per profile, exact marker inference, generic markers,
+  lowering route, static emission, litmus method.
+- Today: `InteriorMut<T>` landed GE.1b (`stdlib/std/memory/core.cx:85`; trait bits `src/crux.hpp:369-372`;
+  no noalias / readonly `src/lowering/abi.cpp:98-100`). `impl unsafe Share/Transfer` = E0901
+  (`src/checker.cpp:14586-14591`, `src/checker.cpp:15101-15106`). `static` not reserved (`src/parser.cpp:19-25`).
+  E0860-E0863 only in spec section 19, absent from `src/diagnostic_index.inc`. No atomic LLVM calls
+  (`src/codegen/llvm_api.def:208` = LLVMSetVolatile only). CPU fixed `"x86-64"` (`src/codegen/emit.cpp:214`) -> no cx16.
+
+## Approach
+
+### A. Model (rule 1)
+- C11 / C++20 as LLVM implements it: relaxed -> monotonic, acquire, release, acq_rel, seq_cst. No consume.
+  Plain ops = seq_cst.
+- Happens-before: release store / RMW -> acquire load reading it (C++20 release sequences); fence pairs
+  (`fence(.release)`; relaxed store ... relaxed load; `fence(.acquire)`); seq_cst total order. R8 adds
+  spawn -> child start, child end -> join return, unlock -> lock, send -> recv.
+- Data race = UB; safe code cannot reach it (Share / Transfer + borrows). Unsafe-only UB: mixed-size access
+  (overlapping atomics of different width / partial), concurrent atomic + non-atomic access to one location,
+  atomic op on a misaligned pointer.
+- Publication: statics are constant-initialized image data -> visible to every thread, no edge needed.
+- Volatile is not atomic (rule 9): MMIO = volatile, cross-context sync = atomics + fences.
+
+### B. `Atomic<T>` (rules 2-4)
+- T: bool (i8 0/1), u8-u64, i8-i64, usize, isize, `T*`, `T*?`, u128/i128 where the table says so. Pointer atomics:
+  load / store / swap / CAS only (no fetch arithmetic, provenance; D-H4.5). bool: no add / sub / min / max.
+- Ops per rule 4 + `new` (const), `into_inner`, `get_mut(self: &mut Self): &mut T` (exclusive), `as_ptr(self: &Self): T*`
+  (C handoff; deref unsafe), `is_lock_free()` constant. `compare_exchange` `fails T` = current value.
+- Lowering: compiler-provided methods (table next to `src/memory_ops.hpp:18-39`, same LSP detail route), not std
+  bodies: order must be constant at the call (E0861) and O0 emits one instruction, no switch (D-H4.3).
+- E0861: load with release / acq_rel; store with acquire / acq_rel; CAS failure order release / acq_rel; fence relaxed;
+  non-constant order.
+- Sink: atomic load / store / rmw / cmpxchg / fence beside `src/lowering/sink.hpp:122-126`; LLVM sink beside
+  `src/codegen/llvm_sink.cpp:1017-1035` (+ LLVMSetOrdering, LLVMBuildAtomicRMW, LLVMBuildAtomicCmpXchg, LLVMSetWeak,
+  LLVMBuildFence in `src/codegen/llvm_api.def`); `src/lowering/text_sink.cpp` mirrors.
+
+| T | windows-x64 | linux-x64 | windows / linux / macos arm64 (IR-only now) |
+| --- | --- | --- | --- |
+| bool, 8-64-bit ints, usize / isize, pointers | lock-free | lock-free | lock-free |
+| u128 / i128 | E0860 until H5.2 baseline gets cx16 (D-H4.4) | E0860 unless cpu >= x86-64-v2 (H5.2) | lock-free (LDXP/STXP; LSE2 cpu -> LDP/STP) |
+
+- macos-x64 = linux-x64 row. No outline atomics on aarch64 (no libgcc `__aarch64_*` dependency, D-H4.8); LSE via H5.2 cpu.
+- x86-64 128-bit load = `lock cmpxchg16b` (writes) -> atomics must sit in writable memory (section F places them).
+- E0860 text names target + missing feature: "u128 atomics on linux-x64 need cx16 (cpu = \"x86-64-v2\")".
+
+### C. Fences, signals, ISRs (rule 5)
+- `fence(order)` -> LLVM fence; `compiler_fence(order)` -> single-thread fence (no instruction).
+- `std::atomic`: no OS import, no allocation -> legal in signal handlers + `extern interrupt fn`. Manual: a handler
+  touches only lock-free atomic statics + compiler_fence; a Mutex in a handler deadlocks.
+
+### D. C `_Atomic` interop (rule 3)
+- Layout = T, align raised to size = C `_Atomic T` (lock-free). `src/bind_c/`: `_Atomic T` -> `Atomic<T>`;
+  non-lock-free `_Atomic` (struct, long double) and `atomic_flag` (impl-defined size) -> E0860 at import (D-H4.10).
+- `extern C var flag: Atomic<u32>` allowed. Same instruction mapping as clang / MSVC (x86 seq_cst store = xchg,
+  aarch64 ldar / stlr) -> C and Crux may race-free share one object.
+
+### E. InteriorMut / Share / Transfer (rules 6-7)
+- Scalars, bool, floats, fn pointers, payload-free enums: Share + Transfer. Raw pointers (`T*`, `const T*`, `T*?`): neither.
+- `InteriorMut<T>`: neither (spec rule 7 as written, D-H4.1). `Cell<T>` -> neither (`stdlib/std/cell.cx:12`).
+  `Shared<T>` / `Weak<T>` hold raw pointers -> neither (`stdlib/std/shared.cx:40`), correct for non-atomic counts.
+- `&T`: Share iff T Share; Transfer iff T Share. `&mut T`: Share iff T Share; Transfer iff T Transfer.
+  `Slice<T>` as `&T`, `SliceMut<T>` as `&mut T`.
+- `own T`, arrays, optionals, results, struct fields, enum payloads (private too), generic instances after
+  substitution: all-of. Closures = struct of captures (rules above). Interface refs / `own Fn..`: neither in H4.
+- Override: `impl unsafe Share` / `impl unsafe Transfer` (list or statement) + `///` invariant comment (E0863 without).
+  List form = every instance. Conditional = statement with bounds in the type's own module (marker-only exception to
+  E0415): `Mutex<T: Transfer> impl unsafe Share;` (D-H4.2). `Atomic<T>`: unconditional `impl unsafe Share, Transfer`.
+- Bounds `T: Share` / `T: Transfer` hold structurally (like `Plain`); failure = E0863 with field path
+  ("Job.counter: Cell<i32> holds InteriorMut").
+- Code: `share` / `transfer` bits beside `interior` (`src/crux.hpp:371-372`), computed in `settle_traits`
+  (`src/checker.cpp:1391-1405`) + traits fixpoint (`src/checker.cpp:15486-15530`), published in `interface_text`
+  (`src/checker.cpp:16123`). The GE.1b noalias rule is unchanged.
+
+### F. Statics (rule 8)
+- `[pub] static NAME: T = const_expr;` module scope, not generic. `static` joins reserved words (corpus scan for
+  identifiers named `static`).
+- E0862: T not Share, initializer not constant, or `NAME = v` (hint: mutate through T's API). Constant = literals,
+  const items, aggregates of constants, compiler-known constructors `Atomic.new`, `InteriorMut.new` (std only); R8 adds
+  `Mutex.new`, `Once.new`, `MainThread.new` until `const fn` (D-H4.6).
+- T with a destructor: allowed, never dropped (Rust; D-H4.7). `&NAME` loans never expire inside a function; returning
+  `&NAME` = E0204 until a `from static` contract exists.
+- Emission (`src/lowering/module.cpp`, `src/codegen/cgu.cpp`): one LLVM global in the defining module's CGU; no
+  InteriorMut -> `constant` (.rodata), else writable (.data / .bss when zero). Other CGUs: external hidden declaration
+  (P1c D34 route). Private -> internal. `@layout::align`, `@link::` directives (as H6.2 lands them) apply.
+- Interface text: name + type, not initializer -> editing an initializer rebuilds only the defining module.
+- Gate: no `.init_array` / `.CRT$XC*` entries in non-sanitizer builds (sanitizer ctors `src/codegen/emit.cpp:99` excluded).
+
+### G. Litmus plan (H4.4)
+- Harness: C twin (new tests/interop_twins/test_litmus.py + C driver) starts 2-4 threads (pthread / CreateThread),
+  spin barrier per round, calls Crux `export C fn` litmus bodies; 10^6 rounds; outcome histogram.
+- Forbidden = 0: MP (rel / acq), SB (seq_cst), LB (rel / acq), CoRR (relaxed), IRIW (seq_cst).
+- Sensitivity control: SB with rel / acq must show r1 = r2 = 0 at least once on x86-64, else "harness blind" fail.
+- aarch64: IR + object checks now; run rows open until an ARM host. R8.2 reruns on Crux threads.
+
+## Format bumps, security
+- `interface_text` gains `share=` / `transfer=` per type + static items -> deep interface hashes change -> old slots
+  miss; no `crux-cache-5` bump (`src/noop.cpp:141`). Capabilities JSON (`src/main.cpp:209`): additive per-target
+  `atomic_lock_free` byte sizes. No lock / manifest change.
+- Spec security list has no H4 point (no untrusted parsing). H4.6 = soundness review (high), extends H2's unsafe
+  boundary: E0863 bypass hunt (generic instance, enum payload, alias, C struct with pointer fields, closure capture),
+  static placement, order validation.
+
+## File map
+- Checker: `src/checker.cpp` (markers, E0863, statics, E0860-E0862), `src/crux.hpp`, `src/parser.cpp`, `src/diagnostic_index.inc`.
+- Lowering / codegen: `src/memory_ops.hpp` (op table), `src/lowering/sink.hpp`, `src/lowering/builder.cpp`,
+  `src/lowering/text_sink.cpp`, `src/codegen/llvm_sink.cpp`, `src/codegen/llvm_api.def`, `src/lowering/module.cpp`.
+- Std: new stdlib/std/atomic.cx (`Atomic`, `MemoryOrder`, `fence`, `compiler_fence`); `stdlib/std/cell.cx` doc line.
+- Docs: spec section 12 amendment (D-H4.2 statement, compiler-provided ops, placement), new
+  docs/manual/21-atomics-statics.md, `docs/manual/15-interior-mutability.md` pointer.
+- Tests: `tests/test_compiler.py` (rejection / IR), `tests/interop_twins/` (C twin, litmus).
+
+## Steps
+- H4.0 [O] This doc. Check: lead review; spec amendment list agreed.
+- H4.1 [O] Share / Transfer inference, `impl unsafe` + `///` (E0863), conditional statement, structural bounds,
+  E0860-E0863 index rows, `interface_text`. Check: rejects (Cell not Share, raw-pointer struct, missing `///`,
+  Cell in generic instance / enum payload / closure capture); accepts (documented impl, conditional Mutex-shape);
+  private Cell field flips the interface hash; GE.1b IR scan test still green.
+- H4.2 [O] `Atomic<T>` ops + `_explicit` + `fence` / `compiler_fence`, E0860 / E0861. Check: IR per op x order;
+  x86-64 asm (`lock xadd`, xchg seq_cst store, `mfence`); aarch64 IR + object (ldar / stlr / ldaxr / stlxr);
+  C `_Atomic` twin, both sides fetch_add one object; E0860 u128 linux-x64; E0861 table.
+- H4.3 [O] Statics. Check: multi-module statics; llvm-readobj: no `.init_array` / `.CRT$XC*` (Win + Linux);
+  .rodata vs .data placement; P1c cache: initializer edit rebuilds only definer; E0862 tests.
+- H4.4 [O] Litmus (section G). Check: forbidden 0 in 10^6 per test; sensitivity control observed.
+- H4.5 [S] CI:23 / CI:83 C atomics import note, R8 pointer, manual chapter. Check: doc link + manual fixture tests.
+- H4.6 [O] Phase end: soundness review high + gates.
+
+## Verification
+Per step checks above; each commit builds + fast tier; full Debug at step end; H4.6 = all gates + reviewer high.
+
+## Decisions (default taken; user may overrule)
+- D-H4.1 `InteriorMut` -> neither marker (spec as written). Alt: Rust UnsafeCell (Transfer iff T Transfer) -> Cell
+  structs movable to threads, but MainThread then needs an opt-out marker type + spec change.
+- D-H4.2 Conditional markers = bounded statement in own module. Alt: implicit "every type argument has the marker"
+  (breaks `Atomic<T*>` unless special-cased).
+- D-H4.3 Atomic ops compiler-provided. Alt: raw intrinsics + std bodies (order switch at O0).
+- D-H4.4 u128 atomics E0860 on x86-64 until H5.2; then windows-x64 baseline cx16 (Win 8.1+ requires it).
+  Alt: `+cx16` for windows-x64 now.
+- D-H4.5 No pointer fetch arithmetic in H4.
+- D-H4.6 Compiler-known constructor list until `const fn`.
+- D-H4.7 Static T with destructor allowed, never dropped. Alt: E0862.
+- D-H4.8 No outline atomics on aarch64.
+- D-H4.9 Litmus via C-twin threads now, Crux threads at R8.2.
+- D-H4.10 Non-lock-free `_Atomic` / `atomic_flag` imports -> E0860.

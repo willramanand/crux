@@ -854,7 +854,7 @@ Lane C (tooling):
 
 ## H4 Atomics + memory model + statics (user 2026-11-23: H4.0 + H4.1 before G1, H4.2-H4.3 lanes B / C now; after H3; before P2, R8, G; R5 needs only H4.1 `InteriorMut<T>` for `Shared<T>` mutation, rest parallel to R5, user 2026-11-22) — design: `docs/architecture/memory-model.md` (spec §12 gate), spec: amendment §7
 
-- [ ] H4.0 [O] Memory-model gate doc (spec §12 Memory model gate): C11 / C++20 model via LLVM, orderings, mixed-size,
+- [x] H4.0 [O] Memory-model gate doc (spec §12 Memory model gate): C11 / C++20 model via LLVM, orderings, mixed-size,
       C `_Atomic` interop, ISR / signal use, lock-free table per profile, litmus plan
 - [ ] H4.1 [O] `InteriorMut<T>`, `Share` / `Transfer` inference + `unsafe impl` (E0863); no `readonly` / `noalias`
       through InteriorMut. Check: IR scan test; rejection tests. InteriorMut core landed in GE.1b (trait +
@@ -1473,9 +1473,10 @@ budget = merge gate (user 2026-11-22, doc §4.2).
 - [ ] JSON, hashing, compression; Vortex asset packer with independent archive verification
 - [ ] More collections, native integration
 
-## R8 Concurrency I: threads + jobs (spec §12 staging, user 2026-11-18)
+## R8 Concurrency I: threads + jobs (spec §12 staging, user 2026-11-18) — design: `docs/architecture/concurrency.md`
+(steps R8.1-R8.8 + D-R8.1..14 there; rows below = scope, tick per doc step)
 
-- [ ] R8.0 [O] Concurrency design doc (docs/architecture/concurrency.md, planner; before G1, user 2026-11-23):
+- [x] R8.0 [O] Concurrency design doc (`docs/architecture/concurrency.md`, planner; before G1, user 2026-11-23):
       thread spawn / join API, scoped jobs + borrow rules, Mutex / Condvar / channels, thread-local, stdout lock,
       TSan plan, Win + Linux OS layer, step list for the rest of R8 (after G1, before G2)
 - [ ] Threads build on H4 (memory model, `Atomic<T>`, `static`, `Share` / `Transfer`): thread join / exit
