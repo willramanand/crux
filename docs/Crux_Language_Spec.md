@@ -647,6 +647,8 @@ Operators on user types are available only by implementing fixed `std::ops` inte
 - Built-in numeric types keep their section 5 semantics. Floating-point types do not implement `Order` (NaN); `std` provides an explicit IEEE total-order comparison for sorting.
 - `&&`, `||`, `??`, assignment, `move`, `&` and `as` are not overloadable.
 
+A requirement without a `self` receiver (`fn make(v: i32): Self;`) is called on a type: `Counter.make(1)` on a concrete type, `T.make(1)` on a type parameter `T` whose bound declares it (static dispatch; each instance calls its type's function directly). When two bounds of `T` declare the name, the call names the interface: `T.Maker.make(1)` (`E0416` otherwise). A `self` requirement may be called the same way (`T.get(&t)`). Calling a receiver-less requirement on a value is `E0102` (D946).
+
 Generic bodies are checked against declared requirements without speculative overload search. Backend specialization can still require concrete work; the compiler must cache it. Code size and compilation time from specialization are measured, not presumed absent.
 
 ### Object safety

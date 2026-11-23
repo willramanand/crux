@@ -72,6 +72,32 @@ fn two<T: Maker + Factory>(): T { return T.make(1); }            // E0416: call 
 - reject: no bound (E0102); two bounds (E0416) + qualified ok; bad arg type (E0102); param named like alias (E0101).
 - old-code proof: every accept test fails on main with E0110.
 
+### R4-1 slice 1
+Landed (branch `r4-1-static-iface`): seams 1 + 2 of §5 together (lowering was ~20 lines, so the call runs).
+- Checker: `static_bound_param` (src/checker.cpp, before `find_function`) -> `T.name` / `T.I.name` with T a
+  non-const type param of `current_function` (owner params included), no local `T` -> `bound_method(.., qualified,
+  static_call)`. Qualified key `I.name` filters bounds by interface name (unknown bound -> E0102). Two bounds,
+  static form -> E0416 naming both qualified calls; value form `x.m()` keeps its E0101 (pinned test).
+- Call site stores T in `Expr::cast_type` (unused on Calls; no new field, no padding change).
+- Lowering: `src/codegen/instances.cpp` clone -> bound Call with `cast_type.form == Parameter` probes
+  `template_method` / `concrete_method` with the substituted T and the bare member name -> direct call.
+- Already true before (probed): declaration, conformance (E0412 / E0413), concrete `S.make(..)`, `&I` E0421,
+  value call E0102 ("type-qualified call").
+- Tests: test_compiler.py `test_static_interface_*` (run O0 + O2 + RECHECK_INSTANCES, Rhift backend shape with
+  `Self.Device` / `fails`, O0 IR direct call + O2 no `crux_vt$` / indirect call, 8-row reject table).
+- Docs: manual ch04 `### Interface functions without self`, ch13 E0416 row + text, spec 11 paragraph.
+
+Calls:
+- **D-C244** D947 (type param named like an import alias -> E0101 at the param) not built: module paths use
+  `::` now, so `T.x` is never a module path; such a name gets the parser's E0003 "module access uses '::'"
+  migration error at the use. Left for slice 2 as a clearer param-site error, or drop D947.
+
+Left (slices 2-3):
+- 2: cross-module interface + impl test; E0101 at the param per D947 (or drop, D-C244); value-form two-bound
+  call E0101 -> E0416 with qualified `x.I.m()` (one rule for both forms).
+- 3: LSP def / hover on `T.name` (bound_requirements entry exists, no test yet); spec 11 Object safety line
+  naming `T.m(..)`.
+
 ## R4-13 `ref enum`: tagged unions whose payloads borrow
 
 ### 1. Need

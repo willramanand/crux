@@ -233,7 +233,9 @@ fn main(): i32 {
 requirements must agree. Two interfaces that require `area` with different signatures need one qualified method
 per conformance (`fn Square.Land.area`, called `Square.Land.area(&s)`), and an associated type named in two
 conformances needs the qualified `type T.I<A>.Name = X;` (chapter 4, Interfaces). Otherwise rename one
-requirement or drop one conformance.
+requirement or drop one conformance. In generic code, `T.make(..)` on a type parameter whose bounds both
+declare `make` is `E0416` too: name the interface, `T.Maker.make(..)` (chapter 4, Interface functions
+without `self`).
 
 ```crux expect-error=E0416
 module diagnostics::shared_name;
@@ -426,7 +428,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0413` | interface: a conformance method or type does not match the requirement, or is not a requirement (also: an operator method declaring `fails`) | 13, [16](16-operators.md) |
 | `E0414` | interface: bound met by a type that does not declare the conformance (with its args: `T: ops::Mul<f32>`); a closure type that does not meet `F: Fn(A): R` / `FnMut(A): R` ([18](18-closures.md)) | 13, [16](16-operators.md) |
 | `E0415` | interface: conformance declared in a module owning none of its parts | 13 |
-| `E0416` | interface: same-named requirements disagree, or an ambiguous associated type | 13 |
+| `E0416` | interface: same-named requirements disagree, an ambiguous associated type, or a `T.name(..)` two bounds declare ([4](04-structs-methods.md)) | 13 |
 | `E0417` | interface: conformance method of a `pub` interface on a `pub` type is not `pub` | 13 |
 | `E0418` | interface: same interface declared twice for one type | 13 |
 | `E0419` | interface: a member definition repeats its generic owner's parameters (`fn Holder<T>.I<A>.m`) | [4](04-structs-methods.md) |

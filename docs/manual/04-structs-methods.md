@@ -419,6 +419,59 @@ other interface it is `E0102`. The old `impl I for T { .. }` block is removed: i
 and the parser skips it. The interface errors `E0412`-`E0418` and `E0701` have examples in
 [Diagnostics](13-diagnostics.md#interface-and-conformance-errors).
 
+### Interface functions without `self`
+
+A requirement may leave out `self`: `fn make(v: i32): Self;` is a factory every implementor
+provides as `fn T.make`. Concrete code calls it on the type (`Counter.make(1)`). Generic code
+holds no value to call it on, so it names the type parameter instead: `T.make(1)` calls the
+requirement of `T`'s bound, and each instance calls its own type's fn directly (static
+dispatch, no table). When two bounds declare the same name, qualify the call with the
+interface, `T.Maker.make(1)` (`E0416` otherwise). A `self` requirement can be called the same
+way (`T.get(&t)` is `t.get()`). Calling a receiver-less requirement on a value is `E0102`, and
+through `&I` it is `E0421`: there is no value to find the table.
+
+```crux run expect-exit=21
+module structs::factories;
+
+interface Maker {
+    fn make(v: i32): Self;
+    fn get(self: &Self): i32;
+}
+
+struct Counter impl Maker {
+    n: i32;
+}
+
+fn Counter.make(v: i32): Counter {
+    return Counter { n: v };
+}
+
+fn Counter.get(self: &Counter): i32 {
+    return self.n;
+}
+
+struct Doubler impl Maker {
+    n: i32;
+}
+
+fn Doubler.make(v: i32): Doubler {
+    return Doubler { n: v * 2 };
+}
+
+fn Doubler.get(self: &Doubler): i32 {
+    return self.n;
+}
+
+fn build<T: Maker>(v: i32): i32 {
+    let made = T.make(v);
+    return made.get();
+}
+
+fn main(): i32 {
+    return build<Counter>(5) + build<Doubler>(5) + Counter.make(6).get();
+}
+```
+
 ### Interface references
 
 `&I` and `&mut I` borrow any value whose type implements `I` and call its methods through a

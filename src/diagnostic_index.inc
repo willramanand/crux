@@ -177,7 +177,7 @@ static const DiagnosticCode diagnostic_codes[] = {
     {"E0413", "interface: a conformance method or type does not match the requirement, or is not a requirement (also: an operator method declaring `fails`)", 49, 1},
     {"E0414", "interface: bound met by a type that does not declare the conformance (with its args: `T: ops::Mul<f32>`); a closure type that does not meet `F: Fn(A): R` / `FnMut(A): R` ([18](18-closures.md))", 50, 1},
     {"E0415", "interface: conformance declared in a module owning none of its parts", 51, 1},
-    {"E0416", "interface: same-named requirements disagree, or an ambiguous associated type", 52, 1},
+    {"E0416", "interface: same-named requirements disagree, an ambiguous associated type, or a `T.name(..)` two bounds declare ([4](04-structs-methods.md))", 52, 1},
     {"E0417", "interface: conformance method of a `pub` interface on a `pub` type is not `pub`", 53, 1},
     {"E0418", "interface: same interface declared twice for one type", 54, 1},
     {"E0419", "interface: a member definition repeats its generic owner's parameters (`fn Holder<T>.I<A>.m`)", 55, 1},
