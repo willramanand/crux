@@ -1302,6 +1302,20 @@ reason, so the paper code (`tests/r4_paper/`) runs as the paper wrote it. Each i
       `own Fn` type arg, generic-method `<T>` note, fmt trailing closure, forward-ref bound
 - [ ] DF.8 [O] Re-run d5: paper programs without workarounds (+ P1b IterMut), friction entries closed; phase end
 
+## SX Std developer experience pass (user 2026-11-23; lane C after R6a.9b, before HX1; std-standards.md rule 9)
+
+Goal: every std module shipped so far is friendly and fast by default. New std steps meet rule 9 as they land;
+this pass retrofits what exists. Language-level blockers -> DF / backlog rows, not std hacks.
+
+- [ ] SX.0 [O] Common-tasks corpus `tests/std_dx/`: ~5-10 everyday tasks per module (alloc / Arena, ArrayList,
+      String / StringView / utf16, fmt, io, env, path, fs, process) in Crux + Rust + Go twins; score line count +
+      ceremony per task; ranked fix list (doc section in std-standards.md)
+- [ ] SX.1 [O] Text + formatting fixes (String building, `$".."` into String / ArrayList<u8>, StringView ops)
+- [ ] SX.2 [O] Collections + allocators fixes (default-allocator one-call paths, iteration, common ops)
+- [ ] SX.3 [O] OS fixes (env / path / fs / process beyond R6a.4e: readable errors, one-call read/write text)
+- [ ] SX.4 [O] Re-score corpus; every task <= ~1.2x Rust lines or a logged language reason; perf rule 5 on the
+      friendly paths; manual "common tasks" sections doctested
+
 ## SA Simplicity audit (user 2026-11-23; after S1 sign-off, before G1 Rhift)
 
 Goal: keep the "C simplicity" half of the north star honest before Rhift locks patterns in. Feature count grew

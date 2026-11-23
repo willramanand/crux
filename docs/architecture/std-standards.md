@@ -81,6 +81,16 @@ Wrapper rules:
    tlsfuzzer / h2spec against the Crux API; external security review of the wrapper before marked stable.
 8. **Developer ergonomics:** misuse hard: types encode validated states (e.g. `StringView` = valid UTF-8), errors
    are specific enums, no silent lossy conversion (lossy = explicit function).
+9. **Friendly + fast by default (user 2026-11-23):** std aims for a clean, smooth developer experience unless that
+   needs a major language change (then: friction-log entry + DF / backlog row, never a std-side hack). Gate per
+   module: (a) a doctested "common tasks" section in its manual chapter; each task written in Crux + Rust + Go,
+   Crux within ~1.2x Rust's line count and no extra ceremony; (b) no ceremony a user must repeat: no caller-side
+   storage arrays for everyday text, no `.bytes()` to pass text, `try` works where `match` was needed, `main` may
+   `fails`; (c) the friendly path IS the fast path (no slower convenience layer; perf gate rule 5 runs on it);
+   (d) names follow Rust / Go when the meaning is the same (`push`, `len`, `read_line`, `println`), Crux-only names
+   need a reason; (e) explicit allocators stay (pay for what you use), but each allocating API has the obvious
+   default reachable in one call; (f) errors print readably (`io::Error` -> "not found: <path>"). Reviewer checks
+   (a)-(f) on every std step.
 
 ## Standards map (extend as modules arrive)
 
