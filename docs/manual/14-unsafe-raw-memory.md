@@ -367,6 +367,49 @@ fn main(): i32 {
 }
 ```
 
+## Shared ownership
+
+`std::shared::Shared<T>` is a reference-counted owner (single thread): `Shared.new(v)` moves `v`
+into one heap block {strong, weak, value}; `s.clone()` adds a strong reference; the last strong
+drop drops the value. `s.get()` borrows the value (`&T`, no count change, no auto-deref).
+Mutation goes through a cell: `Shared<Cell<T>>`. `s.downgrade()` gives a `Weak<T>` that keeps
+the block but not the value; `w.upgrade()` is a new `Shared<T>` while a strong reference lives,
+else `null`. Counts change only in `clone`, `downgrade`, `upgrade` and the drops.
+
+A cycle of `Shared` values is never freed (a safe leak); point back with `Weak` instead. A count
+that would pass `usize::MAX` (only reachable by `memory::forget`-ing clones) stops the program
+with `P0009` "reference count overflow"; a failed block allocation is `P0009` "allocation
+failed". `T` follows the generic rules: a `<linear T>` value or a borrow cannot go in (E0102,
+E0204).
+
+```crux run expect-exit=42
+module raw::shared_counts;
+
+import std::cell::Cell;
+import std::shared::Shared;
+
+fn main(): i32 {
+    let total = Shared.new(Cell.new(40));
+    let alias = total.clone();
+    alias.get().set(alias.get().get() + 2);
+    let watch = total.downgrade();
+    {
+        let gone = move alias;
+    }
+    if (total.strong_count() != 1) {
+        return 1;
+    }
+    let value = total.get().get();
+    {
+        let last = move total;
+    }
+    if let back = watch.upgrade() {
+        return 2;
+    }
+    return value;
+}
+```
+
 ## Views from raw parts
 
 A view over raw memory: `Slice.from_raw_parts(p, len)` / `SliceMut.from_raw_parts_mut(p, len)`

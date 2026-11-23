@@ -12129,6 +12129,125 @@ fn main():i32{
             ' return 42; }')
         self.native(program, 42)
 
+    SHARED_PRELUDE = ('module main; import std::shared::Shared; import std::shared::Weak;'
+                      ' import std::cell::Cell; ')
+
+    def test_std_shared(self):
+        # R5.3a (r5-alloc-collections.md): Shared<T> / Weak<T> counts, upgrade after the last
+        # strong -> null, mutation through Shared<Cell<T>>.
+        program = self.SHARED_PRELUDE + (
+            'struct Item { v: i32; } '
+            'fn main(): i32 {'
+            ' let a = Shared.new(Item { v: 40 }); let b = a.clone();'
+            ' if (a.strong_count() != 2 || !a.ptr_eq(&b)) { return 1; }'
+            ' let w = a.downgrade(); let w2 = w.clone(); if (a.weak_count() != 2) { return 2; }'
+            ' if let c = w.upgrade() { if (c.get().v != 40 || c.strong_count() != 3) { return 3; } }'
+            ' else { return 4; }'
+            ' if (b.strong_count() != 2) { return 5; }'
+            ' let m = Shared.new(Cell.new(1)); let m2 = m.clone(); m2.get().set(41);'
+            ' if (m.get().get() != 41) { return 6; }'
+            ' { let gone = move a; } { let gone = move b; }'
+            ' if (w2.strong_count() != 0) { return 7; }'
+            ' if let late = w2.upgrade() { return 8; }'
+            ' return a_value(); } fn a_value(): i32 { return 42; }')
+        for mode in ('debug', 'release'):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        # The value drops exactly once, at the last strong drop, while a Weak still holds the
+        # block (its own `new` box freed then too); the Weak frees the block later.
+        body = ('import std::shared::Shared; struct Item { v: i32; } struct D { item: own Item; }'
+                ' drop fn D(self: &mut D) {}'
+                ' fn main(): i32 { let a = Shared.new(D { item: new Item { v: 1 } });'
+                ' let w = a.downgrade(); let b = a.clone();'
+                ' { let gone = move a; } if (w.strong_count() != 1) { return 1; }'
+                ' { let gone = move b; } if (w.strong_count() != 0) { return 2; }'
+                ' if let s = w.upgrade() { return 3; } return 42; }')
+        for mode in ('debug', 'release'):
+            with self.subTest(drop=mode):
+                run = self.resources(body, 42, frees=[1], mode=mode)[2]
+                drops = [line.split()[1] for line in run.stderr.splitlines()
+                         if line.startswith('crux.drop')]
+                self.assertEqual(drops, ['std.shared.Shared<resources.D>',
+                                         'std.shared.Shared<resources.D>', 'resources.D',
+                                         'std.shared.Weak<resources.D>'], run.stderr)
+        # A cycle is a safe leak: the trace shows both boxes allocated, never freed or dropped.
+        cycle = ('import std::shared::Shared; import std::cell::Cell; struct Item { v: i32; }'
+                 ' struct Node { next: Cell<Shared<Node>?>; item: own Item; }'
+                 ' drop fn Node(self: &mut Node) {}'
+                 ' fn main(): i32 {'
+                 ' let a = Shared.new(Node { next: Cell.new(null), item: new Item { v: 1 } });'
+                 ' let b = Shared.new(Node { next: Cell.new(a.clone()), item: new Item { v: 2 } });'
+                 ' a.get().next.set(b.clone()); return 42; }')
+        source = self.fixture('module resources; ' + cycle)
+        executable = source.parent / ('resources.exe' if os.name == 'nt' else 'resources')
+        result = self.invoke('build', source, '-o', executable, '--trace-resources', '--format',
+                             'json')
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertEqual(run.returncode, 42, run.stderr)
+        events = [line.split()[0] + ' ' + line.split()[-1] for line in run.stderr.splitlines()]
+        self.assertEqual(events, ['crux.alloc resources.Item', 'crux.alloc resources.Item',
+                                  'crux.drop std.shared.Shared<resources.Node>',
+                                  'crux.drop std.shared.Shared<resources.Node>'], run.stderr)
+        # Linear and borrowed T are refused by the generic-parameter rules (D-C216, D824).
+        rejects = [('fn f<linear T>(v: T) { let s = Shared.new(move v); }', 'E0102', 'is linear'),
+                   ('fn f() { let x = 1; let s = Shared.new(&x); }', 'E0204', 'borrowed'),
+                   ('fn g<T>(v: T) {} fn f<linear T>(v: T) { g(move v); }', 'E0102', 'is linear')]
+        for body, code, text in rejects:
+            with self.subTest(reject=body):
+                data = self.reject(self.SHARED_PRELUDE + body + ' fn main() {}', code)
+                self.assertEqual(data['diagnostics'][0]['code'], code, data)
+                self.assertIn(text, data['diagnostics'][0]['message'], data)
+
+    def test_std_shared_count_guard(self):
+        # R5.3a security guard: a count at usize::MAX (reachable by forgetting clones) stops
+        # the program on clone / downgrade / upgrade instead of wrapping into a use after free.
+        # The test pokes both counts through the block pointer (Shared's only field).
+        poke = ('fn main(): i32 { let a = Shared.new(1); let w0 = a.downgrade();'
+                ' unsafe { let p = (&raw a).cast<usize*>().read();'
+                ' p.write(18446744073709551615); p.add(1).write(18446744073709551615); } ')
+        for step in ('let b = a.clone();', 'let w = a.downgrade();',
+                     'let s = w0.upgrade();'):
+            with self.subTest(step=step):
+                source = self.fixture(self.SHARED_PRELUDE + 'import std::memory; ' + poke + step
+                                      + ' memory::forget(move a); return 0; }')
+                executable = source.parent / ('program.exe' if os.name == 'nt' else 'program')
+                result = self.invoke('build', source, '-o', executable, '--format', 'json')
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                run = subprocess.run([str(executable)], capture_output=True, text=True,
+                                     timeout=10 * SCALE)
+                self.assertEqual(run.returncode, 3, run.stderr)
+                self.assertIn('P0009', run.stderr)
+                self.assertIn('reference count overflow', run.stderr)
+
+    def test_std_shared_count_ops(self):
+        # R5.3a: count updates (Cell.set / increment) live only in clone / drop / downgrade /
+        # upgrade; get / strong_count / weak_count / new / main never touch a count.
+        program = self.SHARED_PRELUDE + (
+            'struct Item { v: i32; } '
+            'fn main(): i32 { let a = Shared.new(Item { v: 40 }); let b = a.clone();'
+            ' let w = a.downgrade(); let w2 = w.clone(); let n = a.strong_count() + a.weak_count();'
+            ' if let c = w.upgrade() { return c.get().v + (n as i32) - 2; } return 0; }')
+        source = self.fixture(program)
+        executable = source.parent / ('program.exe' if os.name == 'nt' else 'program')
+        result = self.invoke('build', source, '-o', executable, '--format', 'json', '--emit-llvm')
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
+        records = [path for path in (WORK / '.crux/compiler/cache').glob('*/metadata.json')
+                   if json.loads(path.read_text())['output'] == str(executable)]
+        self.assertTrue(records)
+        ir = ''.join(slot_ir(path.parent) for path in records)
+        writers = set()
+        for match in re.finditer(r'^define [^\n]*@(crux_fn_[^\s(]+)\(', ir, re.M):
+            body = function_body(ir, match.group(1))
+            if 'Cell.set$' in body or 'std.shared$increment' in body:
+                writers.add(re.sub(r'\$g[0-9a-f]+$', '', match.group(1)))
+        expected = {'crux_fn_std.shared$increment', 'crux_fn_std.shared$Shared.clone',
+                    'crux_fn_std.shared$Shared.downgrade', 'crux_fn_std.shared$$drop.Shared',
+                    'crux_fn_std.shared$Weak.upgrade', 'crux_fn_std.shared$Weak.clone',
+                    'crux_fn_std.shared$$drop.Weak', 'crux_fn_std.cell$Cell.set'}
+        self.assertEqual(writers, expected)
+
     def test_layout_gpu_rules(self):
         # H3.4a (layout-control.md "GPU check", L22-L26): `@layout::gpu` checks the engine
         # layout against std140 / std430 / scalar, never pads. Old compilers: E0901 "(H3.4)".

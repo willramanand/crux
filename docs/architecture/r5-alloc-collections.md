@@ -204,6 +204,15 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   methods renamed `alloc` / `free` / `realloc` (C names; no compat aliases). `realloc` may move the block (C
   semantics); a future in-place `resize` is a separate method. Runtime C symbols keep `crux_rt_allocate` /
   `crux_rt_deallocate` / `crux_rt_reallocate` (internal, not user-visible).
+- D824 [L] (R5.3a builder) A `<linear T>` value passed to a generic function / method whose parameter is not
+  `<linear P>` = E0102 "is linear ... does not admit linear types" (D-C216 had no admission check, so
+  `Shared.new(move v)` took a linear `v`). Owner generics keep the prefix (`struct S<linear T>` methods);
+  `Uninit<linear T>` (D589). Alt: rely on per-instance checks once `linear struct` declarations land.
+- D825 (R5.3a builder) `Shared` count overflow and block OOM stop with `assert` (`P0009` "reference count
+  overflow" / "allocation failed"): std has no P0005 trap yet. Counts may reach `usize::MAX - 1` (Rust
+  caps at `isize::MAX`). Alt: a `memory::` OOM-trap intrinsic giving `P0005` (also wanted by R5.4 `push`).
+- D826 (R5.3a builder) `Shared` extras beyond the plan: `strong_count`, `weak_count`, `ptr_eq`,
+  `Weak.strong_count`, `Weak.clone`. No `Weak.new()` (dangling) and no `try_new` until a caller needs them.
 
 Estimate: 13 steps / 30 slices
 
@@ -239,6 +248,25 @@ Estimate: 13 steps / 30 slices
   when L7 lands (D820 keeps align). `Heap.realloc` re-checks `new_size` through `from_size_align`.
 - Bad conformance = E0412 (missing method) / E0413 (wrong signature, e.g. `alloc` without `fails`): the
   plan's E0411 was retired by D706 (interface-syntax-revert.md).
+
+### R5.3
+- R5.3a (slice 1): `stdlib/std/shared.cx`: private `Block<T>` {strong, weak: `Cell<usize>`, value} from
+  `memory::alloc`; `weak` = Weak count + 1 for all strongs (Rust scheme). Last strong drop reads the value
+  out (drops it) then gives up the shared weak unit; last weak frees. Access = private `inner(): &Block<T>
+  from self` through a one-element `Slice.from_raw_parts(self, p, 1)` anchored view (`&*self.block` returning
+  from self = E0902, D662). Increments go through `increment` (assert != usize::MAX, D825).
+- Checker (D824): `check_call` generic inference rejects a linear argument for a non-linear parameter via
+  `holds_linear`; `adopt_owner_generics` copies `linear`; `Uninit<linear T>`. Instance-site check
+  (`check_instance_bounds`) never sees `S<T>` in signatures / annotations -> debt row.
+- `ref struct` / `linear struct` declarations do not exist yet: the reject tests use `<linear T>` (E0102) and
+  a borrowed `T` (E0204 "generic type arguments cannot be borrowed references").
+- Count-op check uses `--emit-llvm` (same IR `ir_snapshot.py` freezes): functions calling `Cell.set` or
+  `increment` = exactly increment / clone x2 / downgrade / upgrade / drop x2 (`test_std_shared_count_ops`).
+- Tests: `test_std_shared` (O0 + O2 counts, `Shared<Cell<i32>>` mutation, upgrade after last strong -> null,
+  trace: value dropped once inside the 2nd Shared drop, its box freed; cycle trace = 2 allocs, 0 frees, no
+  Node drop; rejects), `test_std_shared_count_guard` (counts poked to usize::MAX -> clone / downgrade /
+  upgrade P0009), sanitize-address Shared + Weak run, manual ch14 `## Shared ownership` doctest.
+- R5.3b (AllocRef) not started: slice 2.
 - `defer` takes a statement, not `unsafe { }`: tests free through a safe generic `release(a, p, l)` helper.
 - Tests: `test_std_allocator` (O0 + O2: Layout vectors usize max / 2^63 / 0 / 3 / 2^60 * 8 / isize::MAX, Heap
   round trip + realloc keeps bytes, huge alloc -> out_of_memory, E0412 / E0413), `test_std_testing_allocators`

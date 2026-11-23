@@ -1127,3 +1127,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] runtime | R5.1b: raw trio not traced (D818) and size / align of free are trusted (no debug check that they match the block) | runtime/panic.c crux_rt_* | R5.2b Counting / HX
 - [ ] std | R5.2: Layout guards tested by vectors only (no fuzz / property sweep over size x align); Counting does not verify that the free layout matches the alloc one | stdlib/std/memory.cx Layout.from_size_align, stdlib/std/memory/testing.cx Counting.free | HX
 - [ ] std | R5.2: Allocator round trip + Failing sweep not run on Linux (WSL) in the step (FAST MODE) | tests/test_compiler.py test_std_allocator | phase-end G4
+- [ ] std | R5.3a: H4.1 `Share` rejection test for `Shared<T>` / `Weak<T>` lands with H4.1 (no Share check yet) | tests/test_compiler.py test_std_shared | H4.1
+- [ ] std | R5.3a: `ref struct T` rejection untested (`ref struct` declarations not implemented); borrowed T = E0204 only | stdlib/std/shared.cx | ref struct step
+- [ ] checker | R5.3a D824: linear admission checked only at generic call inference; `S<T>` with linear T in signatures / annotations (`let s: Shared<T>?`) not checked (check_instance_bounds not reached) | src/checker.cpp check_instance_bounds | HX1
+- [ ] std | R5.3a D825: Shared OOM / count overflow = P0009 assert, error location in std/shared.cx not the caller; wants a P0005 trap intrinsic | stdlib/std/shared.cx Shared.new / increment | R5.4
+- [ ] std | R5.3a: Shared / Weak not run on Linux (WSL) or under --unsafe-checks in the step (FAST MODE) | tests/test_compiler.py test_std_shared | phase-end G4

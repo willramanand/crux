@@ -125,6 +125,26 @@ fn main(): i32 {
     return r;
 }
 """
+# R5.3a: Shared / Weak: clones, a Weak outliving the value (block freed by the Weak), the value's
+# own box dropped once, upgrade after the last strong -> null; exit 0 = clean under ASan.
+SHARED_SOURCE = """module main;
+import std::shared::Shared;
+import std::shared::Weak;
+struct Item { v: i32; }
+struct Holder { item: own Item; }
+fn main(): i32 {
+    let a = Shared.new(Holder { item: new Item { v: 7 } });
+    let b = a.clone();
+    let w = b.downgrade();
+    if (a.get().item.v + b.get().item.v != 14) { return 1; }
+    { let gone = move a; }
+    { let gone = move b; }
+    if let s = w.upgrade() { return 2; }
+    let w2 = w.clone();
+    if (w2.strong_count() != 0) { return 3; }
+    return 0;
+}
+"""
 # The asan pass's out-of-line report call for a 4-byte load (Crux `item.value`).
 ASAN_CHECK = b"__asan_report_load4"
 
@@ -290,6 +310,15 @@ def main() -> int:
     f.check(result.returncode == 0, f"heap build: {result.stdout}{result.stderr}")
     clean = run(program=program)
     f.check(clean.returncode == 0, f"heap: exit {clean.returncode}: {clean.stderr[-2000:]}")
+    # R5.3a: Shared / Weak drop + free order runs clean under ASan.
+    shared_source = work / "shared.cx"
+    shared_source.write_text(SHARED_SOURCE, encoding="utf-8")
+    program = out / f"shared{suffix}"
+    result = cruxc_run(cruxc, "build", str(shared_source), "-o", str(program), "--cache-root",
+                       str(cache), "--format", "json", *asan)
+    f.check(result.returncode == 0, f"shared build: {result.stdout}{result.stderr}")
+    clean = run(program=program)
+    f.check(clean.returncode == 0, f"shared: exit {clean.returncode}: {clean.stderr[-2000:]}")
     # D508: sets that do not build here, and check.
     # Fuzzer sets without --fuzz-target are E0005 (slice 5d; tests/test_fuzzer.py builds them).
     for flag, code in (("--sanitize=thread", "E0816"), ("--sanitize=fuzzer", "E0005"),

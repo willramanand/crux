@@ -1,0 +1,169 @@
+/// Shared ownership by reference counting (R5.3a, spec section 6, D957). Single-threaded: the
+/// counts live in `std::cell::Cell`, so neither type is `Share` (H4.1 adds the check).
+///
+/// - `Shared<T>` owns one strong reference to a heap block {strong, weak, value}. `clone()`
+///   adds a strong reference; the last strong drop drops the value. `get()` borrows it; there
+///   is no auto-deref and no hidden count change on access (spec section 6). Mutation goes
+///   through `Shared<Cell<T>>`.
+/// - `Weak<T>` (from `downgrade()`) keeps the block, not the value: `upgrade()` gives a new
+///   `Shared<T>` while a strong reference lives, else `null`. The block is freed when the last
+///   strong and the last weak reference are gone.
+/// - A cycle of `Shared` values is never freed: a safe leak (spec section 1 rule 3). Break
+///   cycles with `Weak`.
+/// - A count that would pass `usize::MAX` (only reachable by `memory::forget`-ing clones)
+///   stops the program (`P0009` "reference count overflow"), never wraps into a use after free.
+///
+/// The block comes from the global heap (`memory::alloc`, one pointer wide, D957); allocation
+/// failure stops the program (`P0009` "allocation failed"). `T` follows the generic-parameter
+/// rules: a linear or `ref struct` `T` is rejected.
+module std::shared;
+
+import std::cell::Cell;
+import std::memory;
+
+/// The heap block. `weak` counts the `Weak` values plus one for all strong ones together, so
+/// the block outlives the value while any `Weak` exists.
+struct Block<T> {
+    strong: Cell<usize>;
+    weak: Cell<usize>;
+    value: T;
+}
+
+/// The largest count (`usize::MAX`); reaching it on an increment is the overflow guard.
+const MAX_COUNT: usize = 18446744073709551615;
+
+/// One strong reference to a reference-counted `T`.
+pub struct Shared<T> {
+    block: Block<T>*;
+}
+
+/// One weak reference: keeps the block, not the value.
+pub struct Weak<T> {
+    block: Block<T>*;
+}
+
+/// Adds one to a count; stops the program instead of wrapping.
+fn increment(count: &Cell<usize>) {
+    let n = count.get();
+    assert(n != MAX_COUNT, "reference count overflow");
+    count.set(n + 1);
+}
+
+/// Frees a block whose value is already gone (strong 0, weak 0).
+fn release<T>(block: Block<T>*) {
+    unsafe {
+        memory::free(block.cast<u8>(), memory::size_of<Block<T>>(), memory::align_of<Block<T>>());
+    }
+}
+
+/// Moves `value` into a new block with strong 1.
+pub fn Shared.new(value: T): Self {
+    let found = memory::alloc(memory::size_of<Block<T>>(), memory::align_of<Block<T>>());
+    assert(found != null, "allocation failed");
+    unsafe {
+        let block = (found ?? memory::without_provenance<u8>(0)).cast<Block<T>>();
+        block.write(Block<T> { strong: Cell.new(1), weak: Cell.new(1), value: move value });
+        return Shared<T> { block: block };
+    }
+}
+
+/// The block, as a one-element view anchored on `self` (D662: a plain `&*p` cannot leave the
+/// function). Sound while `self` lives: a strong reference keeps the block and the value.
+fn Shared.inner(self: &Self): &Block<T> from self {
+    unsafe {
+        let view = Slice.from_raw_parts(self, self.block.cast_const(), 1);
+        return &view[0];
+    }
+}
+
+/// A shared borrow of the value (no count change).
+pub fn Shared.get(self: &Self): &T from self {
+    return &self.inner().value;
+}
+
+/// Another strong reference to the same value (strong + 1).
+pub fn Shared.clone(self: &Self): Self {
+    increment(&self.inner().strong);
+    return Shared<T> { block: self.block };
+}
+
+/// A weak reference to the same block (weak + 1).
+pub fn Shared.downgrade(self: &Self): Weak<T> {
+    increment(&self.inner().weak);
+    return Weak<T> { block: self.block };
+}
+
+/// The number of strong references (this one included).
+pub fn Shared.strong_count(self: &Self): usize {
+    return self.inner().strong.get();
+}
+
+/// The number of `Weak` references.
+pub fn Shared.weak_count(self: &Self): usize {
+    return self.inner().weak.get() - 1;
+}
+
+/// True when both refer to the same block.
+pub fn Shared.ptr_eq(self: &Self, other: &Shared<T>): bool {
+    return self.block == other.block;
+}
+
+/// Strong - 1; the last strong reference drops the value, then gives up the strong side's
+/// weak share (freeing the block when no `Weak` is left).
+drop fn Shared(self: &mut Self) {
+    let block = self.block;
+    let n = self.inner().strong.get();
+    self.inner().strong.set(n - 1);
+    if (n == 1) {
+        unsafe {
+            // Read the value out so it drops at the end of this block; the block itself stays
+            // until weak reaches 0 (a `Weak.upgrade` now sees strong 0).
+            let value = (&raw mut (*block).value).read();
+        }
+        let w = self.inner().weak.get();
+        self.inner().weak.set(w - 1);
+        if (w == 1) {
+            release(block);
+        }
+    }
+}
+
+/// The block (anchored view, as `Shared.inner`). Sound while `self` lives: a weak reference
+/// keeps the block; its `value` may be gone, so only the counts are read through it.
+fn Weak.inner(self: &Self): &Block<T> from self {
+    unsafe {
+        let view = Slice.from_raw_parts(self, self.block.cast_const(), 1);
+        return &view[0];
+    }
+}
+
+/// A new strong reference while the value lives (strong + 1), else `null`.
+pub fn Weak.upgrade(self: &Self): Shared<T>? {
+    let strong = &self.inner().strong;
+    if (strong.get() == 0) {
+        return null;
+    }
+    increment(strong);
+    return Shared<T> { block: self.block };
+}
+
+/// Another weak reference to the same block (weak + 1).
+pub fn Weak.clone(self: &Self): Self {
+    increment(&self.inner().weak);
+    return Weak<T> { block: self.block };
+}
+
+/// The number of strong references left (0 once the value is gone).
+pub fn Weak.strong_count(self: &Self): usize {
+    return self.inner().strong.get();
+}
+
+/// Weak - 1; the last reference of either kind frees the block.
+drop fn Weak(self: &mut Self) {
+    let block = self.block;
+    let w = self.inner().weak.get();
+    self.inner().weak.set(w - 1);
+    if (w == 1) {
+        release(block);
+    }
+}
