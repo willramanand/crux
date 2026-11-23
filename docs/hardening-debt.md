@@ -1230,3 +1230,10 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] perf | R5.4b: ArrayList push/index/pop vs C++ vector + Rust Vec parity bench deferred to perf phase | scripts/benchmark_runtime.py | perf phase
 - [ ] tests | R5.4b FAST: ArrayList ops + differential not run on Linux (WSL) O0 / O2; differential covers i64 only (no owned-T model), no O2 IR check that insert / remove lower to one memmove | tests/test_compiler.py test_std_arraylist_differential | phase-end G4
 - [ ] std | R5.4b: list `==` is free fn `collection::equal` (D835, waits for conditional conformance); shrink_to_fit realloc failure silently keeps the block (no test, Failing sweep not run on shrink) | stdlib/std/collection.cx equal / shrink_to_fit | HX1
+- [ ] std | R5.3d slice 2: `std::memory` split into `core` <- `shared` <- `alloc_ref` + facade not done (D829 path stays) | stdlib/std/memory.cx | R5.3d slice 2
+- [x] closures | R4d d3 s1: `cruxc capabilities` keeps `closures` unsupported (stage partial); add an unsupported_details line | src/main.cpp:180 | done d3 slice 2
+- [ ] closures | R4d d3 s2: no recheck-instances leg for Fn-bound calls (cloned call = direct closure call; recheck path untested) | src/codegen/instances.cpp closure_call | HX1
+- [ ] closures | R4d d3 s2: no model / differential (borrow_shapes) cases for closure type args; loans rely on the by-value ref struct argument rule | tests/borrow_shapes.py | HX1
+- [ ] closures | R4d d3 s2: E0414 names the env as `main::$closure0$env`; LSP hover shows bound `F: Fn` without its signature | src/checker.cpp meets_fn_bound, src/lsp/features_navigation.cpp:1131 | HX1
+- [ ] closures | R4d d3 s2: F in a generic body may flow into another generic's unbounded T (locals only, no escape since signatures keep F whole) and raw-memory writes of F are unchecked | src/checker.cpp closure_parameters_stay | HX1
+- [ ] closures | R4d d3 s2: `(*p)(x)` / `a[i](x)` on an F-typed place E0901; Fn bound + other bounds E0901; Fn-shared F not copyable (needs `move f`) | src/checker.cpp fn_pointer_call | HX1

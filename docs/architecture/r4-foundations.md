@@ -511,6 +511,12 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      checked before the enclosing fn) or Rust-style unique-immutable borrows.
      Alt: keep the referent local live while any reference to it is (liveness change; allows `let r =
      &t`, deferred to debt).
+747. D747 (d3 slice 2): `F: Fn(A): R` / `FnMut(A): R` bound only a generic fn's own parameter,
+     and F appears in its signature only as a whole parameter type (`F`, `&F`, `&mut F`; E0204
+     otherwise), so a closure type argument (a ref struct holding loans) never outlives the call;
+     its loans are the by-value argument's. Instances call the closure fn directly. A `fn(A): R`
+     pointer meets the bound. F is noncopyable in the body (`move f`). Alt: Rust-style copyable
+     F when every capture is shared, or letting F flow into results with the loans carried.
 828. D828 (d1b builder) vtable release slots are trailing: `[req 0..N-1, drop, size, align]` (N = requirement
      count). Requirement slot indices stay as d1; `drop` = T's drop glue `crux_drop$T(ptr)` or null when T needs
      no cleanup; size / align = `ptr inttoptr (i64 w to ptr)` (LLVM alloc size / ABI align). One `[N+3 x ptr]`
@@ -608,8 +614,9 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   dispatch through bounds, `&Fn` through d1. Check: ownership rejections per stage (spec §13 Closure implementation staging), model cases.
   - d3 slice 1 [x] capturing closures as locals: anonymous ref struct env, Fn / FnMut by body, loans to last
     use, E0102 to `fn(A): R` (D746, notes `### d3 slice 1`).
-  - d3 slice 2 [ ] `F: Fn(A): R` bounds (static dispatch), `&Fn` / `&mut FnMut`, borrow-typed / nested /
-    generic-fn captures.
+  - d3 slice 2 [x] `F: Fn(A): R` / `FnMut(A): R` bounds on generic fns, static dispatch per closure type
+    (D747, notes `### d3 slice 2`).
+  - d3 slice 3 [ ] `&Fn` / `&mut FnMut` through d1 fat refs, borrow-typed / nested / generic-fn captures.
 - d4 [O] Stage 4: `[move x]`, `own Fn..` through `new`, the all-owned rule. Check: trace tests (each capture dropped
   once).
 - d5 [O] Dogfood: a1's paper code as `tests/r4_paper/` run tests (iterators over Slice, sort_by, fixed-capacity Map
@@ -1573,3 +1580,32 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 - Left (slice 2+): `F: Fn(A): R` / `FnMut` bounds with static dispatch (mono, ref struct type args D665
   for Fn-bounded params), `&Fn` / `&mut FnMut` through d1 fat refs, capturing borrow-typed bindings
   (`self`, slices), nested / generic-fn captures, recheck-instances leg, capabilities `closures` detail.
+
+### d3 slice 2 (branch `r4d-d3b-closures`; D747)
+
+- Parser: a bound `Fn(A, B): R` / `FnMut(..)` / `FnOnce(..)` (spec grammar fn_interface) keeps the
+  name in `GenericParam::bounds` and the signature as a `fn(..)` type in `fn_bound`.
+- Checker (`resolve_bounds` with `function_bounds`, `closure_parameters_stay`, `meets_fn_bound`,
+  `fn_bounded`, `substitute_signature`): the signature resolves part by part into `fn_signature`
+  (may name type params). Struct / enum params, combined bounds, `<linear F>`, FnOnce: E0901.
+  F only as a whole param type `F` / `&F` / `&mut F`; in the result or inside another type E0204.
+  A call `f(a)` on `f: F` (`fn_pointer_call`) becomes a Call with args[0] = `&f` (`&mut f` for
+  FnMut; `var f` else E0104), link `closure_bound_call` marker, type = the bound's result.
+  Generic call sites: the argument meets the bound when it is a closure env of that signature (an
+  FnMut env only for FnMut), a Crux `fn(..)` pointer (named fn, literal), or an enclosing fn's own
+  Fn-bounded param (E0414 otherwise). `hint` returns nothing for a capturing literal so inference
+  checks it (F = its env), not the literal's fn pointer type.
+- Instances (`Instantiator::closure_call`): F = env -> direct call of `env.closure`'s link name
+  with the env reference (note_callee for cross-CGU); F = fn pointer -> a pointer call on `f`.
+- Loans: the env is an ordinary by-value ref struct argument, so its loans hold through the call
+  (E0202 on `ap(c, &mut x)` / mutation before the call); no D665 relaxation was needed in the
+  checker (fn call type args were never E0204; F stays opaque + noncopyable in the body, so pass
+  it on with `move f`).
+- Tests: `test_closure_bounds_static_dispatch_runs` (Fn, FnMut `var f`, nested generic pass,
+  `Fn(T): T`, named fn, inline capturing literal; O0 + O2; O2 IR direct `call @..$closure0`, no
+  `call i32 %`), `test_closure_bound_rules` (E0204 x 2, E0202 x 2, E0414 x 3, E0104, E0901 x 2).
+  Manual ch18 `Closure bounds` (run + E0204 blocks), ch13 E0414 row; capabilities
+  `unsupported_details.closures` (stage partial).
+- Left (slice 3+): `&Fn` / `&mut FnMut` through d1 fat refs (vtable call slot), capturing
+  borrow-typed bindings (`self`, slices), nested / generic-fn captures, recheck-instances leg for
+  bound calls, LSP hover of the Fn bound signature, model / differential cases.
