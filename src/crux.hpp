@@ -629,9 +629,14 @@ struct Type {
                (reference() || ref_struct() || (element && element->contains_borrow()) ||
                 (error && error->contains_borrow()));
     }
-    // R4b b6: a `ref struct` value (borrowed fields; storage limited, spec 6).
+    // R4b b6: a `ref struct` value (borrowed fields; storage limited, spec 6). DF.3a (D122):
+    // a `<ref T>` parameter's value counts as one too (an opaque loan set, same storage sites).
     bool ref_struct() const {
-        return form == Named && traits && traits->borrows;
+        return (form == Named || form == Parameter) && traits && traits->borrows;
+    }
+    // DF.3a (D122): a `<ref T>` parameter's value; its loans have no field structure.
+    bool borrow_parameter() const {
+        return form == Parameter && traits && traits->borrows;
     }
     bool contains_ref_struct() const {
         return ref_struct() ||
@@ -729,6 +734,7 @@ struct GenericParam {
     std::vector<std::string> bounds;  // interface paths, `+`-joined in source
     std::optional<Type> const_type;   // set for `const N: T`
     bool linear = false;              // D-C216: the `<linear T>` prefix
+    bool ref = false;                 // DF.3a (D122): the `<ref T>` prefix (borrowed args)
     std::optional<Type> default_type; // R4c c7: `<Rhs = Self>` (interface params only)
     // Checker (c3): the opaque Type::Parameter type, and each bound's interface + its unit.
     Type type = {};
@@ -1905,7 +1911,7 @@ std::filesystem::path failed_ir_path(const std::filesystem::path& slot);
 void save_failed_ir(const std::filesystem::path& staged, const std::filesystem::path& dump);
 std::string interface_text(const Module& module);
 // The unit's public interface folded with those of everything it imports, transitively (P1c 14a):
-// BLAKE3("crux-deep-8\n" + <interface_text byte count> + "\n" + interface_text + the deep hash
+// BLAKE3("crux-deep-9\n" + <interface_text byte count> + "\n" + interface_text + the deep hash
 // of each distinct direct import, in deep_import_order), 64 hex digits. Equal deep hashes = the
 // unit's own interface and every interface it can observe are unchanged, so dependents need no
 // rebuild. Independent of unit indices (adding an unrelated module shifts them, not the hash).

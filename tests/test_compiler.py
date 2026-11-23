@@ -7452,6 +7452,53 @@ fn main():i32{
         "fn Core.map(self: &Core, buf: &mut Buf): &mut Buf from self, buf "
         "{ buf.len = self.scale as usize; return &mut *buf; }\n")
 
+    def test_ref_generic_param_runs(self):
+        # DF.3a (D122 / D123): `<ref T>` admits borrowed args; the result borrows from the
+        # input (D123 default), through a nested `ref` call and a generic ref struct.
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        source = ("module m; fn id<ref U>(x:U):U{return move x;} "
+                  "fn outer<ref T>(x:T):T{return id(move x);} "
+                  "fn pick<ref T>(x:T,y:T,second:bool):T from x, y{if(second){return move y;}return move x;} "
+                  "ref struct W<ref T>{t:T;} "
+                  "fn bump<ref T>(x:T):T{return move x;} "
+                  "fn main():i32{let a:u32=30;let b:u32=7;let r=outer(&a);let p=pick(&a,&b,true);"
+                  "let w=W<&u32>{t:&b};var m:u32=1;let q=bump(&mut m);*q+=3;"
+                  "return (*r+*p+*w.t) as i32-(m as i32)+2;}")
+        self.accept(source, env=recheck)
+        self.native(source, exit_code=42)
+        self.native(source, exit_code=42, mode="release")
+        # `ref` / `linear` stay parameter names when no name follows.
+        self.accept("module m; fn f<ref>(x:ref):ref{return move x;} fn main():i32{return 0;}")
+
+    def test_ref_generic_param_rejects(self):
+        # Old compiler: plain `T` + `&u32` passed admission (E0902 later), `<ref T>` was E0003.
+        data = self.reject("module m; fn id<T>(x:T):T{return move x;} "
+                           "fn main():i32{let a:u32=3;let r=id(&a);return (*r) as i32;}", "E0204")
+        self.assertIn("declare `<ref T>`", data["diagnostics"][0]["message"])
+        self.reject("module m; struct B<T>{t:T;} fn main():i32{let a:u32=3;let b=B<&u32>{t:&a};return 0;}", "E0204")
+        # A `ref T` value is not Copy (it may hold an exclusive loan) and not a plain arg.
+        self.reject("module m; fn dup<ref T>(x:T):void{let a=x;let b=x;} fn main():i32{return 0;}", "E0205")
+        self.reject("module m; fn inner<U>(x:U):void{} fn outer<ref T>(x:T):void{inner(move x);} "
+                    "fn main():i32{return 0;}", "E0204")
+        # Storage: only where a ref struct may live.
+        self.reject("module m; struct H<ref T>{t:T;} fn main():i32{return 0;}", "E0207")
+        self.reject("module m; fn arr<ref T>(x:T):void{let a:T[1]=[move x];} fn main():i32{return 0;}",
+                    "E0901", status="unsupported")
+        # The result borrows its input: no escape past the source's scope; two inputs need `from`.
+        self.reject("module m; fn id<ref T>(x:T):T{return move x;} fn main():i32{let z:u32=0;var r:&u32=&z;"
+                    "{let a:u32=3;r=id(&a);}return (*r) as i32;}", "E0204")
+        self.reject("module m; fn two<ref T>(x:T,y:T):T{return move y;} fn main():i32{return 0;}", "E0204")
+        self.reject("module m; fn keep<ref T>(x:T,y:T):void{} fn main():i32{var v:u32=1;keep(&mut v,&mut v);return 0;}",
+                    "E0202")
+        # DF.2 debt probe: a ref struct stored through `&mut T` (accepted before DF.3a). Plain T
+        # no longer admits it; `ref T` runs the same-loan store check in the generic body.
+        probe = ("module m; ref struct It{{rest:&u32;}} fn set<{}T>(p:&mut T,v:T):void{{*p=move v;}} "
+                 "fn main():i32{{let a:u32=1;var it=It{{rest:&a}};{{let b:u32=2;set(&mut it,It{{rest:&b}});}}"
+                 "return (*it.rest) as i32;}}")
+        self.reject(probe.format(""), "E0204")
+        self.reject(probe.format("ref "), "E0204",
+                    env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+
     def test_multi_source_returned_borrow_runs(self):
         # R4-14 slice 1 (D949): `from a, b` results borrow the union of the listed inputs;
         # shared + exclusive sources give a `&mut` result (Rhift `core.map(&mut buf)`, U9).

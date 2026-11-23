@@ -439,6 +439,11 @@ fn generic_params(src: Slice<u8>, p: &mut Layout) {
             take(src, p);
             prefix = true;
         }
+        // DF.3a: `<ref T>` / `<linear ref T>` prefix, same rule as `linear`.
+        if (at(src, p, "ref".bytes()) && lex::code(lex::next(src, p.tok.end).kind) == 0) {
+            take(src, p);
+            prefix = true;
+        }
         let constant = prefix == false && eat(src, p, "const".bytes());
         identifier(src, p);
         p.params_end = p.last_end;
@@ -609,8 +614,10 @@ fn type_parameter(src: Slice<u8>, p: &mut Layout, name: lex::Token): bool {
                 k += 1;
             }
         }
+        // DF.3a: a `linear` / `ref` prefix keeps the slot open for the name after it.
+        let prefix = param_slot && (is(src, t, "linear".bytes()) || is(src, t, "ref".bytes()));
         param_slot = depth == 1 && (is(src, t, "<".bytes()) || is(src, t, ",".bytes()) ||
-                                    is(src, t, "const".bytes()));
+                                    is(src, t, "const".bytes()) || prefix);
     }
     return false;
 }

@@ -1275,7 +1275,14 @@ class Parser {
                 take();
                 param.linear = true;
             }
-            const bool constant = !param.linear && eat("const");
+            // DF.3a (D122): `<ref T>` admits borrowed arguments; `<linear ref T>` both (the
+            // order of `linear ref struct`). Same rule: a lone `ref` is a parameter named ref.
+            if (at("ref") && !type_remainder && pos + 1 < ts.size() &&
+                ts[pos + 1].kind == Token::Word) {
+                take();
+                param.ref = true;
+            }
+            const bool constant = !param.linear && !param.ref && eat("const");
             auto name = identifier();
             param.name = name.text;
             param.span = name.span;

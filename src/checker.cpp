@@ -90,6 +90,20 @@ bool imported_type(const Unit& unit, const std::string& name) {
 // never a struct / enum field, `own` payload or array element. The borrow engine still sees
 // StringView as a plain value; the storage ban is what keeps a borrowed view from escaping.
 // `stores_borrow` lives in crux.hpp (D665 instance check shares it).
+// DF.3a (D122): E0204 text for a borrowed argument bound to a plain `T` (hint: `<ref T>`).
+std::string borrowed_argument_message(const GenericParam& p, const Type& argument,
+                                      std::string_view owner) {
+    std::string message = "generic type arguments cannot be borrowed references: type ";
+    message += display_type(argument);
+    message += " borrows, but '";
+    message += p.name;
+    message += "' in '";
+    message += owner;
+    message += "' does not admit borrowed types (declare `<ref ";
+    message += p.name;
+    message += ">`)";
+    return message;
+}
 // The completion probe to fill when `name` (a '.'-joined path) ends in the probe identifier
 // inside the root unit and nothing was recorded yet (D207); null otherwise.
 CompletionProbe* open_probe(const Program& program, const Unit& unit, std::string_view name) {
@@ -1580,8 +1594,8 @@ Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
         if (arg.name == "void") {
             unit.source->fail("E0102", "a type argument must be a value type", written[i].span);
         }
-        if (stores_borrow(arg)) {
-            unit.source->fail("E0204", "generic type arguments cannot be borrowed references",
+        if (!param.ref && stores_borrow(arg)) {
+            unit.source->fail("E0204", borrowed_argument_message(param, arg, type.name.str()),
                               written[i].span);
         }
         args.push_back(std::move(arg));
@@ -4292,8 +4306,10 @@ class Checker {
                 message += " { .. }";
                 s.fail("E0102", message, e->span);
             }
-            if (stores_borrow(*bound[i])) {
-                s.fail("E0204", "generic type arguments cannot be borrowed references", e->span);
+            if (!shape.generics[i].ref && stores_borrow(*bound[i])) {
+                s.fail("E0204",
+                       borrowed_argument_message(shape.generics[i], *bound[i], template_name),
+                       e->span);
             }
             args.push_back(*bound[i]);
         }
@@ -5729,6 +5745,11 @@ class Checker {
                            e->text + "' does not admit linear types (declare `<linear " + p.name +
                            ">`)",
                        e->span);
+            }
+            // DF.3a (D122): a borrowed argument needs a `<ref P>` parameter (a plain one may
+            // store it anywhere). A closure bound implies `ref` (D122, d3).
+            if (!p.ref && !p.fn_signature && stores_borrow(argument)) {
+                s.fail("E0204", borrowed_argument_message(p, argument, e->text), e->span);
             }
             for (size_t j = 0; j < p.interfaces.size(); ++j) {
                 const auto* interface = p.interfaces[j].second;
@@ -12626,6 +12647,7 @@ class Phases {
             copy.bound_args = p.bound_args;
             copy.const_type = p.const_type;
             copy.linear = p.linear; // D824: `struct S<linear T>` methods admit linear T too
+            copy.ref = p.ref;       // DF.3a: and `struct S<ref T>` methods borrowed T
             generics.push_back(std::move(copy));
             self->push_back(TypeArgument{Type{p.name}, nullptr, p.span});
         }
@@ -13935,6 +13957,17 @@ class Phases {
                 }
                 p.interfaces.emplace_back(owner, interface);
                 p.interface_args.push_back(std::move(arguments));
+            }
+            if (p.ref) {
+                // DF.3a (D122): a `ref T` value carries an opaque loan set, stored only where a
+                // ref struct may be. Without `Copy` it may hold an exclusive loan.
+                const bool copies = p.copy_bound || p.plain_bound;
+                if (!p.type.traits) {
+                    p.type.traits = std::make_shared<TypeTraits>();
+                }
+                p.type.traits->copyable = copies;
+                p.type.traits->borrows = true;
+                p.type.traits->mutable_borrows = !copies;
             }
         }
     }
@@ -16103,7 +16136,11 @@ void recheck_root(Program& program, bool executable, bool& needs_full) {
 std::string generic_names(const std::vector<GenericParam>& generics) {
     std::string text;
     for (const auto& g : generics) {
-        text += (text.empty() ? "<" : ",") + g.name;
+        // DF.3a: the `linear` / `ref` prefixes change which instances exist (crux-deep-9).
+        text += text.empty() ? "<" : ",";
+        text += g.linear ? "linear " : "";
+        text += g.ref ? "ref " : "";
+        text += g.name;
     }
     return text.empty() ? text : text + ">";
 }
@@ -16263,7 +16300,8 @@ std::string interface_text(const Module& module) {
     for (const auto& f : module.functions) {
         if (f.public_symbol) {
             // IS1 A6: a qualified member under its key (its link name changes with it).
-            out << "fn " << (f.conformance_qualifier ? qualified_member_name(f) : f.name) << '(';
+            out << "fn " << (f.conformance_qualifier ? qualified_member_name(f) : f.name)
+                << generic_names(f.generics) << '(';
             for (const auto& p : f.parameters) {
                 out << p.type.name << ',';
             }
@@ -16346,7 +16384,7 @@ const std::string& deep_interface_hash(const Program& program, size_t unit) {
         const auto text = interface_text(program.units[at]->module) + "reexports\n" +
                           imported_symbol_identities(program, at, true);
         Hasher hasher;
-        hasher.update("crux-deep-8\n").update(std::to_string(text.size()) + '\n').update(text);
+        hasher.update("crux-deep-9\n").update(std::to_string(text.size()) + '\n').update(text);
         for (auto import : imports) {
             if (memo[import].empty()) {
                 // Unreachable: every import was pushed above this unit, so it is hashed first.

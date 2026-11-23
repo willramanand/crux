@@ -3,8 +3,8 @@ module r4_paper::iterators;
 // P1 (generics-borrowing.md "Paper code"): an iterator over a Slice, a generic `count` with a
 // closure filter, two items from one iterator, a sum loop.
 // Deviations from the paper (each one a docs/friction-log.md "R4d d5" entry):
-// - items are copies (`Item = T`, `T: Copy`), not `&T`: `<ref T>` / `ref type` are not built and
-//   a `Slice<T>` of an unbounded `T` is E0901;
+// - items are copies (`Item = T`, `T: Copy`), not `&T`: `ref type` is not built (DF.3b);
+//   `count` takes `<ref I>` (DF.3a: the iterator is a ref struct, a plain `I` is E0204);
 // - the cursor keeps an index instead of re-slicing `self.rest` (E0902 store through `&mut`);
 // - `count`'s `F: Fn(&I.Item): bool` was E0003 before this step's parser fix.
 
@@ -37,7 +37,7 @@ fn Items.next(self: &mut Items<T>): T? {
     return first;
 }
 
-fn count<I: Iterator, F: Fn(&I.Item): bool>(var it: I, keep: F): usize {
+fn count<ref I: Iterator, F: Fn(&I.Item): bool>(var it: I, keep: F): usize {
     var n: usize = 0;
     while (true) {
         if let item = it.next() {

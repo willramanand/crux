@@ -2539,6 +2539,12 @@ class BorrowChecker {
         }
         if (type.reference()) {
             paths.emplace_back(std::move(prefix), type.form);
+        } else if (type.borrow_parameter()) {
+            // DF.3a (D122): a `ref T` value's loans are opaque: one loan at its own path,
+            // exclusive unless `T: Copy` (only shared borrows copy).
+            paths.emplace_back(std::move(prefix), type.traits->mutable_borrows
+                                                      ? Type::MutableReference
+                                                      : Type::SharedReference);
         } else if (type.form == Type::Optional) {
             prefix.push_back(optional_payload);
             borrow_paths(*type.element, std::move(prefix), paths);
@@ -2570,7 +2576,7 @@ class BorrowChecker {
             } else if (current->form == Type::Result && i + 1 < path.size() && path[i + 1] == 0) {
                 current = path[i] == 0 ? current->element.get() : current->error.get();
                 i += 2;
-            } else if (current->ref_struct() &&
+            } else if (current->ref_struct() && !current->borrow_parameter() &&
                        path[i] < program.structures->at(current->name)->fields.size()) {
                 current = &program.structures->at(current->name)->fields[path[i]].type;
                 ++i;
@@ -2578,7 +2584,8 @@ class BorrowChecker {
                 throw std::logic_error("internal error: invalid carried-reference type projection");
             }
         }
-        if (!current->reference()) {
+        // DF.3a: a `ref T` value's opaque loan ends at the parameter type (no referent).
+        if (!current->reference() && !current->borrow_parameter()) {
             throw std::logic_error(
                 "internal error: carried-reference projection is not a reference");
         }
@@ -2601,7 +2608,8 @@ class BorrowChecker {
         if (!type.contains_borrow()) {
             return true;
         }
-        if (type.reference()) {
+        if (type.reference() || type.borrow_parameter()) {
+            // DF.3a: a `ref T` value's one opaque loan sits at its own path, like a reference.
             const LoanSet refs = value.references.def();
             return std::any_of(refs.begin(), refs.end(),
                                [&](const Reference& reference) { return reference.at == prefix; });
@@ -2900,7 +2908,9 @@ class BorrowChecker {
             std::vector<std::pair<Projection, Type::Form>> paths;
             borrow_paths(*input, {}, paths);
             for (const auto& [at, kind] : paths) {
-                if (kind == Type::MutableReference && *reference_type(*input, at).element == type) {
+                // A `ref T` path (DF.3a) has no referent type: it never names `type`.
+                const auto& carried = reference_type(*input, at);
+                if (kind == Type::MutableReference && carried.element && *carried.element == type) {
                     return found->second;
                 }
             }
