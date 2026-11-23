@@ -15,7 +15,7 @@ struct MemoryOperation {
     std::string_view signature;
 };
 
-inline constexpr std::array<MemoryOperation, 15> memory_operations = {{
+inline constexpr std::array<MemoryOperation, 18> memory_operations = {{
     {"size_of", "size_of<T>(): usize"},
     {"align_of", "align_of<T>(): usize"},
     {"offset_of", "offset_of<T>(.field): usize"},
@@ -32,6 +32,11 @@ inline constexpr std::array<MemoryOperation, 15> memory_operations = {{
     {"set_bytes", "unsafe set_bytes<T>(dest: T*, value: u8, count: usize)"},
     {"with_exposed_provenance", "unsafe with_exposed_provenance<T>(address: usize): T*"},
     {"without_provenance", "unsafe without_provenance<T>(address: usize): T*"},
+    // R5.1b: raw allocation (runtime crux_rt_*); None on failure, align a power of two.
+    {"allocate", "allocate(size: usize, align: usize): u8*?"},
+    {"deallocate", "unsafe deallocate(p: u8*, size: usize, align: usize)"},
+    {"reallocate",
+     "unsafe reallocate(p: u8*, old_size: usize, align: usize, new_size: usize): u8*?"},
 }};
 
 inline constexpr bool is_memory_operation(std::string_view name) {

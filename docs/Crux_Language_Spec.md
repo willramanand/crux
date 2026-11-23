@@ -1334,6 +1334,9 @@ Rules:
    - `p.read()` (bitwise move-out), `p.write(v)` (no destructor runs on the old value), `read_unaligned`,
      `write_unaligned`, `read_volatile`, `write_volatile`.
    - `memory::copy` (memmove), `memory::copy_nonoverlapping` (memcpy), `memory::set_bytes`, `p.drop_in_place()`.
+   - `memory::deallocate(pointer: u8*, size: usize, align: usize)` and
+     `memory::reallocate(pointer: u8*, old_size: usize, align: usize, new_size: usize): u8*?`: the block must come from
+     the matching allocator call with the same size and alignment.
    - `memory::with_exposed_provenance<T>(addr)` and `memory::without_provenance<T>(addr)`: integer-to-pointer is
      unsafe (above).
    - `memory::transmute<U>(v)` and `u.assume_init()`.
@@ -1342,6 +1345,8 @@ Rules:
    - `p.addr(): usize` (no expose), `p.with_addr(a)` (keeps `p`'s provenance, lowered as GEP from `p`),
      `p.expose_provenance(): usize` (ptrtoint, exposes the allocation).
    - Pointer `==`, `!=` and `<` compare addresses. `memory::forget(v)` (a leak is allowed by §1.3).
+   - `memory::allocate(size: usize, align: usize): u8*?`: null on failure; a non-power-of-two `align` is E0844 for a
+     constant and `P0010` at runtime.
    - Only for `Plain` types: `memory::bitcast<U>(v)`, `bytes_of(&v): Slice<u8>`,
      `bytes_of_mut(&mut v): SliceMut<u8>`, `zeroed<T>()`, and `read_from<T>(bytes: Slice<u8>, offset: usize): T`
      (bounds-checked unaligned copy, `P0006`).
@@ -1803,6 +1808,7 @@ New stable codes (range E08xx was unused; envelope schema 1.0 unchanged):
 | E0841 | GPU buffer layout rule violated |
 | E0842 | Invalid bitfield width, type or constant value |
 | E0843 | Retired (R5.1a): heap allocation honours the type's alignment |
+| E0844 | Raw allocation (`std::memory` allocate / deallocate / reallocate) with a constant alignment that is not a power of two |
 | E0850 | Invalid SIMD element type or lane count |
 | E0851 | Target-feature function used outside a context that enables its features |
 | E0852 | Shuffle index not constant or out of range |
@@ -1814,6 +1820,7 @@ New stable codes (range E08xx was unused; envelope schema 1.0 unchanged):
 | E0871 | Variadic function definition |
 | E0872 | Dynamic symbol type is not a foreign function or raw pointer type |
 | P0008 | Unsafe precondition violated (unsafe checks) |
+| P0010 | Raw allocation alignment not a power of two (runtime) |
 | PKG0011 | Linker script or link arguments declared outside the root package |
 
 Reused: E0608 (calling conventions), E0607, E0609, E0611, E0120-E0123, E0005, E0901 (user annotations),

@@ -5833,7 +5833,9 @@ class LspTests(unittest.TestCase):
         # every op the checker accepts completes (copy / set_bytes / provenance makers too).
         ops=('size_of','align_of','offset_of','bitcast','transmute','bytes_of','bytes_of_mut',
              'zeroed','read_from','forget','copy','copy_nonoverlapping','set_bytes',
-             'with_exposed_provenance','without_provenance')
+             'with_exposed_provenance','without_provenance',
+             'allocate','deallocate','reallocate')  # R5.1b: 18 rows
+        self.assertEqual(len(ops),18)
         for label in ('Uninit',)+ops:
             self.assertIn(label,items)
         self.assertEqual(sum(1 for i in result['items'] if i['label'] in ops),len(ops))

@@ -68,8 +68,10 @@ fn main():i32{
     return y-5;
 }
 """
-# R5.1a: `new` of over-aligned types (64 / 4096) and a plain one; exit 0 = aligned + freed.
+# R5.1a: `new` of over-aligned types (64 / 4096) and a plain one; R5.1b: the raw trio
+# (realloc of a 4096-aligned block); exit 0 = aligned + freed.
 ALIGNED_SOURCE = """module main;
+import std::memory;
 @layout::align(64) struct A{v:i32;}
 @layout::align(4096) struct B{v:u8;}
 struct P{x:i64;}
@@ -80,6 +82,17 @@ fn main():i32{
     let pa=&raw *a;
     let pb=&raw *b;
     if(pa.addr()%64!=0||pb.addr()%4096!=0){return 1;}
+    var spare:u8=0;
+    let f=&raw mut spare;
+    let r=memory::allocate(100,4096)??f;
+    if(r==f){return 2;}
+    unsafe{
+        r.add(99).write(5);
+        let s=memory::reallocate(r,100,4096,200)??f;
+        if(s==f){return 3;}
+        if(s.add(99).read()!=5){return 4;}
+        memory::deallocate(s,200,4096);
+    }
     return a.v+(b.v as i32)+(c.x as i32)-6;
 }
 """

@@ -254,6 +254,48 @@ fn main() {
 }
 ```
 
+## Raw allocation
+
+`import std::memory;` also adds the raw heap: the safe `memory::allocate(size, align): u8*?`
+(None when the heap is out of memory or `size` passes `isize::MAX`; size 0 still gives a
+unique block), `unsafe memory::deallocate(p, size, align)` and `unsafe memory::reallocate(p,
+old_size, align, new_size): u8*?` (bytes up to the smaller size are kept; on None `p` stays
+live). `p` must come from this trio with the same `size` and `align`. `align` is a power of
+two: a constant that is not is `E0844`, a runtime one panics `P0010`. `new` uses the same
+aligned runtime, so `@layout::align(64)` types heap-allocate too.
+
+```crux run expect-exit=42
+module raw::raw_alloc;
+
+import std::memory;
+
+fn main(): i32 {
+    var spare: u8 = 0;
+    let fallback = &raw mut spare;
+    let p = memory::allocate(16, 64) ?? fallback;
+    if (p == fallback || p.addr() % 64 != 0) {
+        return 1;
+    }
+    unsafe {
+        p.write(40);
+        let q = memory::reallocate(p, 16, 64, 4096) ?? fallback;
+        if (q == fallback) {
+            memory::deallocate(p, 16, 64);
+            return 2;
+        }
+        let kept = q.read();
+        memory::deallocate(q, 4096, 64);
+        return (kept as i32) + 2;
+    }
+}
+```
+
+| Function | Safe | Result |
+| --- | --- | --- |
+| `memory::allocate(size, align)` | yes | `u8*?`: a block of `size` bytes aligned to `align`, None on failure |
+| `memory::deallocate(p, size, align)` | `unsafe` | frees a block from `allocate` / `reallocate` |
+| `memory::reallocate(p, old_size, align, new_size)` | `unsafe` | `u8*?`: the moved block, None leaves `p` live |
+
 ## Views from raw parts
 
 A view over raw memory: `Slice.from_raw_parts(p, len)` / `SliceMut.from_raw_parts_mut(p, len)`

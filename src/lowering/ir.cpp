@@ -58,6 +58,7 @@ static const char* panic_text(const std::string& category) {
         {"P0008.overflow", "unsafe precondition violated: address overflow"},
         {"P0008.overlap", "unsafe precondition violated: overlap"},
         {"P0008.slice", "unsafe precondition violated: slice length"},
+        {"P0010", "allocation alignment is not a power of two"},
     };
     auto found = texts.find(category);
     if (found == texts.end()) {

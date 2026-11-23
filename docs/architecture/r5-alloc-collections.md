@@ -180,5 +180,32 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
 - D966 Binary primitives = `std::bytes::{ByteWriter, ByteReader}`, endian named per call (`write_u32_le`), reader
   `fails Truncated`.
 - D967 ArrayList / Map / Set share one `std::collection` module (spec `:1469` flat paths).
+- D816 (R5.1b builder) Constant non-power-of-two align = new code `E0844` (E0843 stays retired, not reused);
+  runtime one = new panic `P0010` (always on: `allocate` is safe, not a `--unsafe-checks` P0008).
+- D817 (R5.1a builder) Windows align > 16 = malloc(size + align) + raw pointer stored below the payload, not
+  `_aligned_malloc` (pulls libucrt align.obj: hello world 114688 -> 121856 bytes, link-size gate fails). Linux
+  keeps `aligned_alloc`. Over-aligned realloc = allocate + copy + free (no in-place growth above 16).
+- D818 (R5.1b builder) Raw trio blocks carry no trace header and print no `crux.alloc` lines (std
+  `testing::Counting` R5.2b counts instead); size 0 = a unique 1-byte block; size > isize::MAX = None.
 
 Estimate: 13 steps / 30 slices
+
+## Implementation notes
+
+### R5.1
+- Runtime `runtime/panic.c`: `crux_allocate(bytes, align, type, file, line, col)`, `crux_deallocate(p, bytes,
+  align, type)`; shared `crux_block_allocate` / `crux_block_free` (align <= 16 malloc, else D817). Trace header
+  area = max(16, align), id in its last 8 bytes (old union header was 8 bytes on Windows -> 16-aligned types
+  were misaligned under `--trace-resources`). Guards: align power of two, size <= isize::MAX, size + align and
+  header + size never wrap.
+- Raw trio `crux_rt_allocate(size, align)` / `crux_rt_deallocate(p, size, align)` / `crux_rt_reallocate(p, old,
+  align, new)`: NULL on failure (old block stays live). Declared on first use through `module.resolve`
+  (`src/lowering/module.cpp`), so programs without them get no extra IR.
+- Checker `raw_allocation` (`src/checker.cpp`, before the copy / provenance branch): `allocate` safe, the others
+  E0830 outside `unsafe`; constant align -> E0844 (D816). Lowering `pointer_method` emits the P0010 guard
+  only for non-constant align; `u8*?` present = result != null.
+- Cache: link identity already hashes the embedded runtime bytes (`src/main.cpp` `crux-runtime-6`), so a
+  runtime change relinks; `crux-cache-5` kept. Link-size gate equal (114688 = C twin).
+- Tests: `test_aligned_new` (64 / 4096, O0 + O2, traced pairs), `test_raw_allocation` (size 0, huge -> None,
+  realloc keeps bytes both paths, P0010, E0844, E0830, arity), sanitize-address aligned + raw run, LSP 18 rows,
+  manual ch14 `## Raw allocation` doctest. Linux (WSL) run not done in this step (debt row).

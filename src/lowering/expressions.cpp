@@ -876,6 +876,35 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         auto view = fn.insert(fn.poison(ir(e.type)), data, 0);
         return fn.insert(view, length, 1);
     }
+    if (op == "allocate" || op == "deallocate" || op == "reallocate") {
+        // R5.1b: runtime crux_rt_* (NULL = None). A non-constant align is checked here (P0010,
+        // always on: allocate is safe); a constant one was checked by the checker (E0844).
+        std::vector<Arg> args;
+        for (const auto& arg : e.args) {
+            args.emplace_back(expression(*arg));
+        }
+        const size_t align_at = op == "allocate" ? 1 : 2;
+        if (!e.args[align_at]->constant) {
+            const auto i64 = types.i64();
+            const auto align = args[align_at].value;
+            const auto low =
+                fn.binary(BinOp::And, align, fn.binary(BinOp::Sub, align, fn.integer(i64, "1")));
+            const auto zero = fn.integer(i64, "0");
+            guard(
+                fn.binary(BinOp::Or, fn.icmp(Pred::Eq, align, zero), fn.icmp(Pred::Ne, low, zero)),
+                "P0010", e.span);
+        }
+        // reallocate(p, old, align, new) -> crux_rt_reallocate(p, old, align, new): same order.
+        auto result = fn.call(module.callee("crux_rt_" + op), std::move(args));
+        if (op == "deallocate") {
+            return {};
+        }
+        if (present) {
+            *present = fn.icmp(Pred::Ne, fn.cast(CastOp::PtrToAddr, *result, types.i64()),
+                               fn.integer(types.i64(), "0"));
+        }
+        return *result;
+    }
     if (op == "forget") {
         // The operand's owned temporary is never dropped; an aggregate is built in scratch
         // (H2.2b slice 2: `forget(move h)` of a struct is a memory value, never SSA).

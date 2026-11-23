@@ -1105,3 +1105,6 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] editors | L5: LSP has no label semantic token, hover or go-to-definition from `break outer` to its loop | src/lsp | R3 later
 - [ ] docs | doc-links gate dead link on main: r5-alloc-collections.md:6 -> memory-model.md (missing) | docs/architecture/r5-alloc-collections.md:6 | lead
 - [ ] operators | D740 parametric struct arg `Box<Wrap<U>>` (bound E0420) is checked per concrete instance only, not in generic code (check_instance_bounds continue); fn-call args are checked parametric | src/checker.cpp check_instance_bounds | HX
+- [ ] runtime | R5.1a: aligned `new` + raw trio not run on Linux (WSL) in the step (FAST MODE, G4 phase end): aligned_alloc path, ASan Linux | runtime/panic.c crux_block_allocate | HX1 / phase-end G4
+- [ ] runtime | R5.1a: over-aligned blocks have slack (Windows malloc + align, Linux aligned_alloc rounding): ASan misses an overflow into it; `CRUX_INTERNAL_RUNTIME_FAULT` planted read lands in slack for align > 16 types | runtime/panic.c | HX
+- [ ] runtime | R5.1b: raw trio not traced (D818) and size / align of deallocate are trusted (no debug check that they match the block) | runtime/panic.c crux_rt_* | R5.2b Counting / HX

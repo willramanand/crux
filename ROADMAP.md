@@ -929,6 +929,8 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 
 ## R5 Allocation + collections + owned text
 
+- [x] R5.1a aligned `new` / drop (E0843 retired) + R5.1b raw `memory::allocate` / `deallocate` / `reallocate`
+      (r5-alloc-collections.md `### R5.1`; branch r5-1-alloc)
 - [ ] Allocator interface, `ArrayList<T>` growable (name: user 2026-11-20; contiguous + grows; never `Vec`:
   `Vec2` / `Vec3` / `Vec4` stay free for math), owned `String` (`String.from`), checked `from_utf8`
 - [ ] Map/Set, formatting into writers, binary primitives
