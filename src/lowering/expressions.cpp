@@ -82,11 +82,18 @@ std::pair<Addr, Value> Backend::array_storage(const Expr& base) {
 }
 Value Backend::interface_reference(const Expr& coercion) {
     const auto data = expression(*coercion.args[0]);
-    auto found = vtables.find(coercion.link_name);
+    std::string table_name = coercion.link_name;
+    std::vector<std::string> slot_names = coercion.field_names;
+    if (table_name == fn_pointer_vtable) {
+        // d3 slice 6 (D754): `&p` of a `fn(A): R` -> one thunk slot per IR signature.
+        slot_names = {fn_pointer_thunk(*coercion.args[0]->type.element)};
+        table_name = "crux_vt$" + slot_names[0];
+    }
+    auto found = vtables.find(table_name);
     if (found == vtables.end()) {
         std::vector<Callee> slots;
-        slots.reserve(coercion.field_names.size() + 1);
-        for (const auto& slot : coercion.field_names) {
+        slots.reserve(slot_names.size() + 1);
+        for (const auto& slot : slot_names) {
             slots.push_back(slot.empty() ? Callee{} : module.callee(slot));
         }
         // d1b (D828): trailing release slots after the requirements: T's drop glue (null when
@@ -95,10 +102,9 @@ Value Backend::interface_reference(const Expr& coercion) {
         slots.push_back(concrete.needs_cleanup() ? module.callee(drop_name(concrete)) : Callee{});
         const auto held = ir(concrete);
         const std::vector<uint64_t> words{types.alloc_size(held), types.alignment(held)};
-        found = vtables
-                    .emplace(coercion.link_name,
-                             module.vtable(coercion.link_name, !cgu.whole_program, slots, words))
-                    .first;
+        found =
+            vtables.emplace(table_name, module.vtable(table_name, !cgu.whole_program, slots, words))
+                .first;
     }
     const auto table = found->second.value(types);
     consume(*coercion.args[0]); // d4 slice 3: an `own Env` moves into the `own Fn(..)`

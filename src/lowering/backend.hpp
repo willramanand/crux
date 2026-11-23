@@ -85,6 +85,9 @@ class Backend {
     // Names of the program's structs and enums: the Named types memory() keeps in memory.
     std::unordered_set<std::string_view> memory_names;
     std::vector<Type> drop_types;
+    // d3 slice 6 (D754): `fn(A): R` -> `&Fn` thunk names, each emitted once per module (queue).
+    std::set<std::string> fn_thunks;
+    std::vector<std::pair<std::string, Callee>> fn_thunk_queue;
     uint64_t owned_temporary_id = 0, scratch_id = 0; // per function; 64-bit, cannot overflow
     // Scratch slots by IR type that hold nothing live: free for the next scratch().
     std::map<IrType, std::vector<Addr>> spare_scratch;
@@ -347,6 +350,10 @@ class Backend {
     // R4d d4 slice 3 (D753): frees an `own Fn(..)` {env, vtable}: the vtable drop slot (null =
     // no cleanup) on the env, then crux_deallocate by the size / align slots (D828 layout).
     void release_owned_closure(const Value& fat);
+    // d3 slice 6 (D754): the `(ptr env, A..): R` thunk that calls the `fn(A): R` pointer stored
+    // at env (vtable slot 0 of `&p` as `&Fn`); named after the IR signature, defined once.
+    std::string fn_pointer_thunk(const Type& pointer);
+    void emit_fn_pointer_thunk(const std::string& name, const Callee& target);
     // Slot `index` of a `count`-slot vtable `table` (`&I` / `&Fn(..)` / `own Fn(..)`).
     Value vtable_slot(const Value& table, std::size_t count, std::size_t index);
     // The trace label of a `new` block of `payload`: its type, or one shared `closure` label for

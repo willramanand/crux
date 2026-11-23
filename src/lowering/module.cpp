@@ -3,6 +3,88 @@
 #include <cctype>
 
 namespace crux::lowering {
+std::string Backend::fn_pointer_thunk(const Type& pointer) {
+    Function shape;
+    shape.result = *pointer.element;
+    for (const auto& param : *pointer.params) {
+        crux::Parameter p{};
+        p.type = param;
+        shape.parameters.push_back(std::move(p));
+    }
+    shape.link_name = "fnptr";
+    auto target = signature(shape);
+    // Named after the IR signature: pointers of one ABI share a thunk, and every CGU that
+    // needs it defines the same body (linkonce, like drop glue).
+    std::string name = "crux_fnthunk$" + target.result.text();
+    const auto mangle = [&](const IrType& type) {
+        name += '$';
+        for (const char c : type.text()) {
+            name += std::isalnum(static_cast<unsigned char>(c)) ? c : '_';
+        }
+    };
+    // Attributes are part of the ABI (`zeroext` on a bool, backend.hpp): `fn(bool)` and
+    // `fn(u8)` share an IR type but not a thunk, else one body calls with the other's contract.
+    const auto attributes = [&](const Attributes& a) {
+        if (!a.empty()) {
+            name += '$' + attributes_text(a);
+        }
+    };
+    mangle(target.sret ? target.sret : types.void_type());
+    attributes(target.result_attributes);
+    for (size_t i = 0; i < target.params.size(); ++i) {
+        mangle(target.params[i]);
+        if (target.pointees[i]) {
+            mangle(target.pointees[i]);
+        }
+        if (i < target.param_attributes.size()) {
+            attributes(target.param_attributes[i]);
+        }
+    }
+    for (char& c : name) {
+        c = std::isalnum(static_cast<unsigned char>(c)) || c == '$' ? c : '_';
+    }
+    if (fn_thunks.insert(name).second) {
+        Callee thunk = target;
+        thunk.name = name;
+        thunk.params.insert(thunk.params.begin(), types.ptr());
+        thunk.pointees.insert(thunk.pointees.begin(), IrType());
+        thunk.param_attributes.insert(thunk.param_attributes.begin(), Attributes{});
+        module.declare(thunk);
+        fn_thunk_queue.emplace_back(name, target);
+    }
+    return name;
+}
+void Backend::emit_fn_pointer_thunk(const std::string& name, const Callee& target) {
+    std::vector<Parameter> parameters{{{}, "%env"}};
+    for (size_t i = 0; i < target.params.size(); ++i) {
+        parameters.push_back({{}, "%a" + std::to_string(i)});
+    }
+    fn.define(cgu.whole_program ? "internal" : "linkonce_odr hidden", module.callee(name),
+              parameters, {});
+    if (debug()) {
+        sink.debug_artificial(name);
+    }
+    const auto pointer = fn.load(fn.parameter("%env", types.ptr()));
+    std::vector<Arg> arguments;
+    for (size_t i = 0; i < target.params.size(); ++i) {
+        const auto arg_name = "%a" + std::to_string(i);
+        if (target.pointees[i]) {
+            arguments.emplace_back(fn.parameter(arg_name, target.pointees[i]), types);
+        } else {
+            arguments.emplace_back(fn.argument(arg_name));
+        }
+    }
+    if (target.sret) {
+        const auto dest = fn.parameter("%ret", target.sret);
+        fn.call_indirect(target, pointer, arguments, &dest);
+        fn.ret();
+    } else if (const auto result = fn.call_indirect(target, pointer, arguments)) {
+        fn.ret(*result);
+    } else {
+        fn.ret();
+    }
+    close_function();
+}
 void Backend::emit_drop(const Type& type) {
     const auto& name = drop_names.at(type.name);
     fn.define(cgu.whole_program ? "internal" : "linkonce_odr hidden", module.callee(name),
@@ -272,6 +354,10 @@ void Backend::run() {
         // Emitting a child helper can grow the queue.
         auto type = drop_types[i];
         emit_drop(type);
+    }
+    for (size_t i = 0; i < fn_thunk_queue.size(); ++i) {
+        const auto thunk = fn_thunk_queue[i];
+        emit_fn_pointer_thunk(thunk.first, thunk.second);
     }
     // ir-verify goes to the entry CGU only; llvm-fatal to whichever CGU the driver set it for
     // (the entry CGU unless CRUX_INTERNAL_IR_FAULT_CGU names another, P1c 13).

@@ -6031,6 +6031,86 @@ fn main():i32{
             "fn g(f: &mut FnMut(i32)) { ap(f); }\nfn main() {}\n", "E0414")
         self.assertTrue(data["diagnostics"], data)
 
+    def test_fn_pointer_and_bounded_fn_reference_run(self):
+        # R4d d3 slice 6 (D754): `&p` of a `fn(A): R` is a `&Fn(A): R` / `&mut FnMut(A): R`
+        # (a thunk loads the pointer and calls it: Direct, bool, sret and Indirect ABIs); a
+        # bounded `&F` / `&mut F` erases per instance (closure env, fn pointer). Old code: E0102
+        # / E0901.
+        source = (
+            "module main;\n"
+            "struct Big { a: i64; b: i64; c: i64; d: i64; e: i64; f: i64; }\n"
+            "fn add1(v: i32): i32 { return v + 1; }\n"
+            "fn neg(b: bool): bool { return !b; }\n"
+            "fn mk(v: i64): Big { return Big { a: v, b: v, c: v, d: v, e: v, f: v + 1 }; }\n"
+            "fn sum(b: Big): i64 { return b.a + b.f; }\n"
+            "fn call(f: &Fn(i32): i32, x: i32): i32 { return f(x); }\n"
+            "fn callb(f: &Fn(bool): bool, x: bool): bool { return f(x); }\n"
+            "fn callbig(f: &Fn(i64): Big, x: i64): i64 { let b = f(x); return b.a + b.f; }\n"
+            "fn callsum(f: &Fn(Big): i64, b: Big): i64 { return f(b); }\n"
+            "fn callm(f: &mut FnMut(i32): i32, x: i32): i32 { return f(x); }\n"
+            "fn erase<F: Fn(i32): i32>(f: &F, x: i32): i32 { return call(f, x); }\n"
+            "fn erase_mut<F: FnMut(i32)>(f: &mut F) {\n"
+            "    let r: &mut FnMut(i32) = &mut *f; r(1); r(2);\n"
+            "}\n"
+            "fn twice<F: FnMut(i32): i32>(f: &mut F, x: i32): i32 {\n"
+            "    let a = callm(f, x);\n"
+            "    return a + callm(f, x);\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    var acc = 0;\n"
+            "    var bump = fn(v: i32): i32 { acc = acc + v; return acc; };\n"
+            "    if (twice(&mut bump, 2) != 6) { return 9; }\n"
+            "    let p: fn(i32): i32 = add1;\n"
+            "    if (call(&p, 4) != 5) { return 1; }\n"
+            "    var q: fn(i32): i32 = add1;\n"
+            "    if (callm(&mut q, 6) != 7) { return 2; }\n"
+            "    let n: fn(bool): bool = neg;\n"
+            "    if (callb(&n, true)) { return 3; }\n"
+            "    let m: fn(i64): Big = mk;\n"
+            "    if (callbig(&m, 20) != 41) { return 4; }\n"
+            "    let s: fn(Big): i64 = sum;\n"
+            "    if (callsum(&s, mk(3)) != 7) { return 8; }\n"
+            "    if (erase(&p, 9) != 10) { return 5; }\n"
+            "    let k = 100;\n"
+            "    let add = fn(v: i32): i32 => v + k;\n"
+            "    if (erase(&add, 1) != 101) { return 6; }\n"
+            "    var t = 0;\n"
+            "    var b = fn(v: i32) { t = t + v; };\n"
+            "    erase_mut(&mut b);\n"
+            "    if (t != 3) { return 7; }\n"
+            "    return 42;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+        self.accept(source, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+
+    def test_fn_pointer_thunks_keep_abi_attributes(self):
+        # R4d d3 slice 6 fix: `fn(bool): u8` (param `i8 zeroext`) and `fn(u8): u8` share an IR
+        # type but not a thunk name; old code made one thunk, calling the bool pointer without
+        # `zeroext`.
+        source = self.fixture(
+            "module main;\n"
+            "fn flag(b: bool): u8 { if (b) { return 1; } return 0; }\n"
+            "fn same(v: u8): u8 { return v; }\n"
+            "fn callb(f: &Fn(bool): u8): u8 { return f(true); }\n"
+            "fn callu(f: &Fn(u8): u8): u8 { return f(41); }\n"
+            "fn main(): i32 {\n"
+            "    let p: fn(bool): u8 = flag;\n"
+            "    let q: fn(u8): u8 = same;\n"
+            "    return (callb(&p) + callu(&q)) as i32;\n"
+            "}\n")
+        executable = source.parent / ("thunk_abi.exe" if os.name == "nt" else "thunk_abi")
+        result = self.invoke("build", source, "-o", executable, "--emit-llvm", "--format", "json")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
+        slots = [path.parent for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                 if json.loads(path.read_text())["output"] == str(executable)]
+        ir = "".join(slot_ir(slot) for slot in slots)
+        thunks = re.findall(r"^define [^\n]*@\"?(crux_fnthunk[^\"(]*)\"?\(([^\n]*)\)", ir, re.M)
+        self.assertEqual(len({name for name, _ in thunks}), 2, thunks)
+        self.assertTrue(any("zeroext" in params for _, params in thunks), thunks)
+
     def test_closure_reference_rules(self):
         # R4d d3 slice 3 (D748): `&Fn` loans hold the env (E0202); Fn-ness, signature, and
         # exclusivity mismatches are E0102; owned `Fn(..)` / `&FnOnce` / bounded `&F` as `&Fn`
@@ -6056,8 +6136,15 @@ fn main():i32{
                               "has no method 'call'"),
             "owned Fn": ("fn g(f: Fn()) { }\nfn main() {}", "E0901", "only usable behind"),
             "&FnOnce": ("fn g(f: &FnOnce()) { }\nfn main() {}", "E0901", "FnOnce"),
-            "&F as &Fn": ("fn ap<F: Fn()>(f: &F) { let r: &Fn() = f; }\nfn main() {}", "E0901",
-                          "slice 6"),
+            "FnMut &F as &Fn": ("fn ap<F: FnMut()>(f: &mut F) { let r: &Fn() = f; }\n"
+                                "fn main() {}", "E0102", "may need exclusive"),
+            "fn pointer signature": ("fn one(): i32 { return 1; }\nfn main() {\n"
+                                     "let p: fn(): i32 = one; let r: &Fn(i32): i32 = &p; }",
+                                     "E0102", "signature differs"),
+            "fn pointer reassigned": ("fn one(): i32 { return 1; }\nfn two(): i32 { return 2; }\n"
+                                      "fn main(): i32 { var p: fn(): i32 = one;\n"
+                                      "let r: &Fn(): i32 = &p; p = two; return r(); }",
+                                      "E0202", "access conflicts"),
         }
         for name, (body, code, text) in cases.items():
             with self.subTest(name=name):

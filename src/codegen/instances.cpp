@@ -666,6 +666,46 @@ class Instantiator {
         c.dyn_slot = -1;
         note_callee(c.link_name);
     }
+    // d3 slice 6 (D754): a bounded `&F` -> `&Fn(A): R` Cast the checker left open, with F
+    // substituted: a closure env -> its one-slot vtable (as the checker builds it); a `fn(A): R`
+    // -> the lowering thunk vtable; F = the same `&Fn` / `&mut FnMut` -> `*f` itself.
+    E fn_vtable(E c) {
+        const Type concrete = *c->args[0]->type.element;
+        const Type& sig = *c->type.element;
+        if (concrete.fn_pointer()) {
+            c->link_name = std::string(fn_pointer_vtable);
+            return c;
+        }
+        if (concrete.interface_reference()) {
+            if (concrete != c->type) {
+                fail(current_unit, "E0901",
+                     "a `" + display_type(concrete) + "` through a bounded `&F` as `" +
+                         display_type(c->type) + "` is not implemented yet; pass it as `f: F`",
+                     c->span);
+            }
+            auto deref = std::make_unique<Expr>();
+            deref->kind = Expr::Dereference;
+            deref->span = c->span;
+            deref->type = concrete;
+            deref->is_place = true;
+            deref->args.push_back(std::move(c->args[0]));
+            return deref;
+        }
+        const auto found = program.structures->find(concrete.name.str());
+        if (concrete.form != Type::Named || found == program.structures->end() ||
+            !found->second->closure) {
+            fail(current_unit, "E0102",
+                 "internal: a bounded `&F` as `&Fn` in a generic instance got " +
+                     display_type(concrete),
+                 c->span);
+        }
+        const Function& closure = *found->second->closure;
+        c->link_name = "crux_vt$" + concrete.name.str() + '$' +
+                       sig.name.str().substr(0, sig.name.str().find('('));
+        c->field_names = {closure.link_name};
+        note_callee(closure.link_name);
+        return c;
+    }
     static E clone_node(const Expr& e) {
         auto c = std::make_unique<Expr>();
         c->kind = e.kind;
@@ -743,6 +783,10 @@ class Instantiator {
         c->dyn_slot_calls = e.dyn_slot_calls;
         if (e.kind == Expr::Cast && e.dyn_interface) {
             dyn_vtable(*c);
+        }
+        if (e.kind == Expr::Cast && e.link_name.empty() && c->type.interface_reference() &&
+            c->type.element->fn_interface()) {
+            return fn_vtable(std::move(c));
         }
         if (e.link_name == closure_bound_call) {
             closure_call(*c, e.span);

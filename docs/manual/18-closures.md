@@ -387,10 +387,38 @@ fn main() {
 }
 ```
 
+A plain `fn(A): R` pointer becomes a `&Fn(A): R` the same way: `&p` borrows the pointer and a
+small thunk calls through it (an `extern C fn` pointer cannot, `E0102`). Inside a generic fn a
+bounded `f: &F` (or `&mut F` for `FnMut`) passes on as `&Fn` (or `&mut FnMut`); each instance
+builds the vtable for its F. An `F: FnMut` parameter cannot become a shared `&Fn` (`E0102`).
+
+```crux run expect-exit=42
+module closures::erased_pointer;
+
+fn double(v: i32): i32 {
+    return v * 2;
+}
+
+fn run(f: &Fn(i32): i32, x: i32): i32 {
+    return f(x);
+}
+
+fn erase<F: Fn(i32): i32>(f: &F, x: i32): i32 {
+    return run(f, x);
+}
+
+fn main(): i32 {
+    let p: fn(i32): i32 = double;
+    let k = 10;
+    let add = fn(v: i32): i32 => v + k;
+    return run(&p, 5) + erase(&p, 6) + erase(&add, 10);
+}
+```
+
 ## What does not work yet
 
-A closure bound on a struct or enum parameter, combined with other bounds, `&FnOnce` and a
-bounded `&F` as `&Fn` are `E0901`; a `fn(A): R` pointer does not become `&Fn` (`E0102`). A
+A closure bound on a struct or enum parameter, combined with other bounds and `&FnOnce` are
+`E0901`. A
 closure that moves a capture out (`FnOnce` by body) as `own FnOnce(..)` is `E0901` (pass it to
 an `F: FnOnce(..)` bound). A capturing closure in a generic fn, capturing a noncopyable ref
 struct without `move`, assigning a captured borrow itself and a body that rebinds a captured

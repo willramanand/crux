@@ -4930,11 +4930,82 @@ class Checker {
         const Type concrete = *e->type.element;
         const std::string mismatch = "expected " + display(target) + ", found " + display(e->type);
         const auto found = program.structures->find(concrete.name.str());
+        const auto same_signature = [&](const std::vector<Type>& params, const Type& returns) {
+            bool same = params.size() == sig.params->size() && returns == *sig.element;
+            for (size_t i = 0; same && i < params.size(); ++i) {
+                same = params[i] == (*sig.params)[i];
+            }
+            if (!same) {
+                s.fail("E0102", mismatch + ": the signature differs", e->span);
+            }
+        };
+        const auto erased_cast = [&](std::string link) {
+            auto cast = std::make_unique<Expr>();
+            cast->kind = Expr::Cast;
+            cast->type = target;
+            cast->cast_type = target;
+            cast->span = e->span;
+            cast->link_name = std::move(link);
+            // A `&mut` place (`f: &mut F` passed on) is not copyable: reborrow it as `&mut *f`
+            // like any `&mut` argument, so the source stays usable after the call.
+            if (e->type.form == Type::MutableReference &&
+                (e->kind == Expr::Name || (e->kind == Expr::Member && e->is_place))) {
+                auto dereference = std::make_unique<Expr>();
+                dereference->kind = Expr::Dereference;
+                dereference->span = e->span;
+                dereference->type = *e->type.element;
+                dereference->is_place = true;
+                dereference->mutable_place = true;
+                const Type reference = e->type;
+                dereference->args.push_back(std::move(e));
+                auto borrow = std::make_unique<Expr>();
+                borrow->kind = Expr::Borrow;
+                borrow->text = "&mut";
+                borrow->span = dereference->span;
+                borrow->type = reference;
+                borrow->args.push_back(std::move(dereference));
+                e = std::move(borrow);
+            }
+            cast->args.push_back(std::move(e));
+            e = std::move(cast);
+        };
+        const auto exclusive = [&] {
+            if (target.form == Type::MutableReference && e->type.form != Type::MutableReference) {
+                s.fail("E0102", mismatch + ": a shared reference cannot give exclusive access",
+                       e->span);
+            }
+        };
+        // d3 slice 6 (D754): a bounded `&F` / `&mut F` -> `&Fn` / `&mut FnMut`. The vtable
+        // depends on F, so the Cast stays open (empty link_name) and each instance fills it
+        // (Instantiator::fn_vtable).
         if (concrete.form == Type::Parameter && fn_bounded(concrete)) {
-            s.fail("E0901",
-                   mismatch + ": a closure type parameter as `&Fn(..)` is not implemented yet "
-                              "(R4d d3 slice 6); pass it on as `f: F`",
-                   e->span);
+            const auto& bound = *fn_bounded(concrete);
+            if (target.form == Type::Owner || bound.fn_bound_once ||
+                (bound.fn_bound_mutable && !sig.fn_interface_mutable())) {
+                s.fail("E0102",
+                       mismatch + ": a `" + concrete.name.str() + ": " +
+                           (bound.fn_bound_once ? "FnOnce" : "FnMut") +
+                           "` parameter may need exclusive or consuming access; take it as `" +
+                           (bound.fn_bound_once ? "f: F` and call it" : "&mut FnMut(..)`"),
+                       e->span);
+            }
+            exclusive();
+            same_signature(*bound.fn_signature->params, *bound.fn_signature->element);
+            erased_cast({});
+            return;
+        }
+        // d3 slice 6 (D754): `&p` of a native `fn(A): R` pointer -> `&Fn(A): R`: the data
+        // pointer is the pointer's slot; lowering emits a thunk (Backend::fn_pointer_thunk)
+        // that loads it and calls through it.
+        if (concrete.fn_pointer() && target.form != Type::Owner) {
+            if (concrete.c_fn_pointer()) {
+                s.fail("E0102", mismatch + ": an `extern C fn(..)` pointer has no Crux thunk",
+                       e->span);
+            }
+            exclusive();
+            same_signature(*concrete.params, *concrete.element);
+            erased_cast(std::string(fn_pointer_vtable));
+            return;
         }
         if (concrete.form != Type::Named || found == program.structures->end() ||
             !found->second->closure) {
@@ -4944,10 +5015,7 @@ class Checker {
                        "pointer)",
                    e->span);
         }
-        if (target.form == Type::MutableReference && e->type.form != Type::MutableReference) {
-            s.fail("E0102", mismatch + ": a shared reference cannot give exclusive access",
-                   e->span);
-        }
+        exclusive();
         const Function& closure = *found->second->closure;
         if (found->second->closure_once && sig.fn_interface_once()) {
             s.fail("E0901",
@@ -6636,7 +6704,7 @@ class Checker {
         }
         if (current_function && !current_function->generics.empty()) {
             s.fail("E0901",
-                   "a capturing closure in a generic fn is not implemented yet (R4d d3 slice 6); "
+                   "a capturing closure in a generic fn is not implemented yet (R4d d3 slice 7); "
                    "pass the captures as parameters",
                    e->span);
         }
