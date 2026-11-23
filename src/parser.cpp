@@ -3010,7 +3010,86 @@ class Parser {
             m.functions.push_back(std::move(closure));
         }
         closures.clear();
+        failing_main(m);
         return m;
+    }
+    // R6a.4e slice 2 (D851): `fn main(): T fails E` (T = void or i32) keeps its body as
+    // `$main`; a synthesized `fn main(): i32` runs it and on `err(e)` does
+    // `discard $io.eprintln($"error: {e}"); return 1;` (hidden `import std::io as $io`), so E
+    // must be a hole type (`description()` for named types, D851). Every node spans `main`.
+    void failing_main(Module& m) {
+        auto user = std::ranges::find_if(m.functions, [](const Function& f) {
+            return f.name == "main" && f.result.form == Type::Result && f.parameters.empty() &&
+                   f.generics.empty() && !f.receiver && !f.poisoned && f.result.element &&
+                   (f.result.element->name == "void" || f.result.element->name == "i32");
+        });
+        if (user == m.functions.end()) {
+            return;
+        }
+        const Span span = user->span;
+        const bool status = user->result.element->name == "i32";
+        user->name = "$main";
+        m.imports.push_back({"std.io", "$io", span, {}, false});
+        const auto node = [&](Expr::Kind kind, std::string text) {
+            auto e = std::make_unique<Expr>();
+            e->kind = kind;
+            e->text = std::move(text);
+            e->span = span;
+            return e;
+        };
+        const auto statement = [&](Stmt::Kind kind, E expr) {
+            auto st = std::make_unique<Stmt>();
+            st->kind = kind;
+            st->span = span;
+            st->expr = std::move(expr);
+            return st;
+        };
+        const auto block = [&](std::vector<S> statements) {
+            auto b = std::make_unique<Stmt>();
+            b->kind = Stmt::Block;
+            b->span = span;
+            b->statements = std::move(statements);
+            return b;
+        };
+        const auto arm = [&](const char* variant, const char* binding, S body) {
+            auto a = std::make_unique<MatchArm>();
+            a->span = span;
+            a->variant = variant;
+            a->positional = true;
+            if (binding) {
+                a->fields.push_back("payload");
+                a->bindings.push_back(binding);
+            }
+            a->body = std::move(body);
+            return a;
+        };
+        auto text = node(Expr::Integer, "error: ");
+        text->literal = Expr::Literal::Text;
+        auto message = node(Expr::Binary, "+");
+        message->interpolation = true;
+        message->args.push_back(std::move(text));
+        message->args.push_back(node(Expr::Name, "$e"));
+        auto print = node(Expr::Call, "$io.eprintln");
+        print->module_segments = 1;
+        print->args.push_back(std::move(message));
+        std::vector<S> failed;
+        failed.push_back(statement(Stmt::Discard, std::move(print)));
+        failed.push_back(statement(Stmt::Return, node(Expr::Integer, "1")));
+        std::vector<S> done;
+        done.push_back(
+            statement(Stmt::Return, status ? node(Expr::Name, "$v") : node(Expr::Integer, "0")));
+        auto match = node(Expr::Match, "");
+        match->args.push_back(node(Expr::Call, "$main"));
+        match->arms.push_back(arm(".ok", status ? "$v" : nullptr, block(std::move(done))));
+        match->arms.push_back(arm(".err", "$e", block(std::move(failed))));
+        std::vector<S> body;
+        body.push_back(statement(Stmt::Match, std::move(match)));
+        Function wrapper;
+        wrapper.name = "main";
+        wrapper.span = span;
+        wrapper.result = Type{"i32"};
+        wrapper.body = block(std::move(body));
+        m.functions.push_back(std::move(wrapper));
     }
     // L3 (D637, D640): `test "name" [panics Pxxxx] { body }` at module scope. The name is one
     // plain string literal without control characters (the runner lists names one per line,

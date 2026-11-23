@@ -15285,6 +15285,147 @@ fn main():i32{
         data = self.envelope(result)
         self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0301"])
 
+    def build_io_program(self, text, name):
+        source = self.fixture(textwrap.dedent(text))
+        executable = source.parent / (name + (".exe" if os.name == "nt" else ""))
+        data = self.envelope(self.invoke("build", source, "-o", executable, "--format", "json"))
+        self.assertEqual(data["status"], "success", data)
+        return executable
+
+    def test_io_main_fails(self):
+        # R6a.4e slice 2 (D851): `main(): void|i32 fails E` prints `error: <e>` to stderr and
+        # exits 1; io::Error prints its kind text, a user E its `description()`. A BufWriter
+        # alive in main still flushes (drop) on the error path.
+        io_error = self.build_io_program("""\
+            module main;
+            import std::fs;
+            import std::io;
+            import std::path::PathView;
+
+            fn main() fails io::Error {
+                try io::println("before");
+                try fs::remove_file(PathView.new("no-such-file.txt".bytes()));
+                try io::println("after");
+                return ok();
+            }
+            """, "main-fails-io")
+        run = subprocess.run([str(io_error)], capture_output=True, timeout=10 * SCALE,
+                             cwd=io_error.parent)
+        self.assertEqual((run.returncode, run.stdout, run.stderr),
+                         (1, b"before\n", b"error: not found\n"))
+        user = self.build_io_program("""\
+            module main;
+            import std::io;
+            import std::string::StringView;
+
+            enum Problem {
+                empty,
+            }
+
+            fn Problem.description(self: &Self): StringView {
+                return "input was empty";
+            }
+
+            fn check(n: i32): i32 fails Problem {
+                if (n == 0) {
+                    return err(.empty);
+                }
+                return ok(n);
+            }
+
+            fn main(): i32 fails Problem {
+                var out = io::BufWriter.new(io::stdout());
+                discard io::write_str(&mut out, "buffered\\n");
+                let n = try check(3);
+                try check(n - 3);
+                return ok(n);
+            }
+            """, "main-fails-user")
+        run = subprocess.run([str(user)], capture_output=True, timeout=10 * SCALE)
+        self.assertEqual((run.returncode, run.stdout, run.stderr),
+                         (1, b"buffered\n", b"error: input was empty\n"))
+        status = self.build_io_program("""\
+            module main;
+            fn main(): i32 fails u8 {
+                return ok(7);
+            }
+            """, "main-fails-ok")
+        self.assertEqual(subprocess.run([str(status)], timeout=10 * SCALE).returncode, 7)
+        result = self.invoke("check", self.fixture(
+            "module main;\nenum Bad {\n    oops,\n}\nfn main(): i32 fails Bad {\n"
+            "    return err(.oops);\n}\n"), "--format", "json")
+        data = self.envelope(result)
+        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0107"])
+        self.assertIn("description", data["diagnostics"][0]["message"])
+
+    def test_io_read_line_bufwriter(self):
+        # R6a.4e slice 2: Stdin.read_line keeps the newline (CRLF too), returns 0 at end of
+        # input, keeps a last line without newline, U+FFFD for bad UTF-8; BufWriter output
+        # arrives once flushed by drop; a line_flushed writer flushes per line.
+        executable = self.build_io_program("""\
+            module main;
+            import std::io;
+            import std::string::String;
+
+            fn main(): i32 fails io::Error {
+                var input = io::stdin();
+                var out = io::BufWriter.with_capacity(64, io::stdout());
+                var lines: i32 = 0;
+                while (true) {
+                    var line = String.new();
+                    let n = try input.read_line(&mut line);
+                    if (n == 0) {
+                        break;
+                    }
+                    lines += 1;
+                    try out.write_str("[");
+                    try out.write_str(line.view());
+                    try out.write_str("]");
+                }
+                var errors = io::BufWriter.line_flushed(io::stderr());
+                try errors.write_str("done\\n");
+                return ok(lines);
+            }
+            """, "read-line")
+        cases = [
+            (b"h\xc3\xa9llo\r\nb\n\nlast", 4, b"[h\xc3\xa9llo\r\n][b\n][\n][last]"),
+            (b"", 0, b""),
+            (b"\xff\n", 1, b"[\xef\xbf\xbd\n]"),
+            (b"x" * 200 + b"\n", 1, b"[" + b"x" * 200 + b"\n]"),
+        ]
+        for data, lines, want in cases:
+            with self.subTest(data=data[:12]):
+                run = subprocess.run([str(executable)], input=data, capture_output=True,
+                                     timeout=10 * SCALE)
+                self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                 (lines, want, b"done\n"))
+
+    def test_io_closed_stdout(self):
+        # R6a.4e slice 2 (D844): printing into a pipe whose reader closed fails broken_pipe
+        # (POSIX: a program importing std::io ignores SIGPIPE from startup) -> `main fails`
+        # prints it, exit 1.
+        executable = self.build_io_program("""\
+            module main;
+            import std::io;
+
+            fn main() fails io::Error {
+                var i: i32 = 0;
+                while (i < 1000000) {
+                    try io::println($"line {i}");
+                    i += 1;
+                }
+                return ok();
+            }
+            """, "closed-stdout")
+        process = subprocess.Popen([str(executable)], stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE)
+        process.stdout.read(10)
+        process.stdout.close()
+        stderr = process.stderr.read()
+        process.stderr.close()
+        process.wait(timeout=30 * SCALE)
+        self.assertEqual((process.returncode, stderr), (1, b"error: broken pipe\n"))
+
     ENV_PROGRAM = """\
         module main;
         import std::env;

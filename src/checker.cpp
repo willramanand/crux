@@ -9833,6 +9833,43 @@ class Checker {
             if (type.floating()) {
                 s.fail("E0901", "float interpolation holes land in R5.9b (D965)", at);
             }
+            // D851: a named type with `description(self: &Self): StringView` formats as that
+            // text (Rust's `Error::description`); `main(): .. fails E` prints E this way.
+            const auto declares_description = [&] {
+                const std::string name = type.name.str();
+                const auto dot = name.find_last_of('.');
+                if (type.form != Type::Named || format.spec || dot == std::string::npos ||
+                    (!program.structures->contains(name) &&
+                     !program.enumerations->contains(name))) {
+                    return false;
+                }
+                const auto method = name.substr(dot + 1) + ".description";
+                return std::ranges::any_of(program.units, [&](const auto& u) {
+                    return u->module.name == std::string_view(name).substr(0, dot) &&
+                           std::ranges::any_of(u->module.functions,
+                                               [&](const Function& f) { return f.name == method; });
+                });
+            };
+            const auto* describe =
+                declares_description() ? find_method(type, "description", at) : nullptr;
+            if (describe && describe->parameters.size() == 1 && describe->result.string_view()) {
+                auto view = std::make_unique<Expr>();
+                view->kind = Expr::MethodCall;
+                view->text = "description";
+                view->span = at;
+                view->args.push_back(std::move(value));
+                auto call = step("fmt_text");
+                call->args.push_back(std::move(view));
+                align(*call);
+                finish->args.push_back(std::move(call));
+                continue;
+            }
+            if (value->kind == Expr::Name && value->text == "$e") {
+                s.fail("E0107",
+                       "main's error type cannot be printed: 'fails E' needs an integer, bool, "
+                       "char, text or a type with 'description(self: &Self): StringView' (D851)",
+                       at);
+            }
             s.fail("E0102",
                    "this hole type cannot be formatted: holes take integers, bool, char, "
                    "StringView or String (D603)",
@@ -11982,7 +12019,10 @@ class Checker {
             recover(s, [&] {
                 auto it = functions.find("main");
                 if (it == functions.end()) {
-                    s.fail("E0107", "executable requires fn main() or fn main(): i32", {0, 0});
+                    s.fail(
+                        "E0107",
+                        "executable requires fn main() or fn main(): i32 (either may add fails E)",
+                        {0, 0});
                 }
                 auto& f = *it->second;
                 if (f.poisoned) {
@@ -11990,7 +12030,10 @@ class Checker {
                 }
                 if (!f.parameters.empty() || !f.generics.empty() ||
                     (f.result.name != "void" && f.result.name != "i32")) {
-                    s.fail("E0107", "main must take no parameters and return void or i32", f.span);
+                    s.fail("E0107",
+                           "main must take no parameters and return void or i32 (either may add "
+                           "fails E)",
+                           f.span);
                 }
             });
         }
