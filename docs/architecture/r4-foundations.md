@@ -531,6 +531,12 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      captures only the enclosing closure's own params / locals (beyond it: E0901). Alt: Rust's
      unique-immutable borrow for `&mut` captures (always exclusive); chaining nested captures
      through the outer `$env`.
+750. D750 (d3 slice 5): a nested closure capturing a name from beyond its enclosing closure
+     makes the enclosing closure capture it too (its scan takes the inner literal's captures
+     with their flags, so an inner write makes both FnMut); the inner env borrows through the
+     outer `$env` (`$env.x` / `&*$env.x` / `&mut *$env.x`). A `&Fn(A): R` meets `F: Fn(A): R`
+     and `FnMut`, a `&mut FnMut` meets FnMut; instances call vtable slot 0. Alt: copy the
+     outer field into the inner env only (no chained loan); `&Fn` meeting FnMut refused.
 828. D828 (d1b builder) vtable release slots are trailing: `[req 0..N-1, drop, size, align]` (N = requirement
      count). Requirement slot indices stay as d1; `drop` = T's drop glue `crux_drop$T(ptr)` or null when T needs
      no cleanup; size / align = `ptr inttoptr (i64 w to ptr)` (LLVM alloc size / ABI align). One `[N+3 x ptr]`
@@ -634,9 +640,10 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
     captures (`self`, slices, `&T`) (D748, notes `### d3 slice 3`).
   - d3 slice 4 [x] `&mut T` captures reborrow shared / exclusive by body, copyable ref struct captures,
     closures nested in closures (own params / locals) (D749, notes `### d3 slice 4`).
-  - d3 slice 5 [ ] generic-fn captures (+ recheck-instances leg), nested captures beyond the enclosing
-    closure, bounded `&F` as `&Fn`, `&Fn` meeting an Fn bound, fn ptr as `&Fn` (thunk), model cases for
-    closure loans (notes `### d3 slice 4` Left).
+  - d3 slice 5 [x] nested captures beyond the enclosing closure (chained through its `$env`), `&Fn`
+    meeting an Fn / FnMut bound (D750, notes `### d3 slice 5`).
+  - d3 slice 6 [ ] generic-fn captures (+ recheck-instances leg), bounded `&F` as `&Fn`, fn ptr as
+    `&Fn` (thunk), model cases for closure loans (notes `### d3 slice 5` Left).
 - d4 [O] Stage 4: `[move x]`, `own Fn..` through `new`, the all-owned rule. Check: trace tests (each capture dropped
   once).
 - d5 [O] Dogfood: a1's paper code as `tests/r4_paper/` run tests (iterators over Slice, sort_by, fixed-capacity Map
@@ -1689,3 +1696,28 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   bounded `&F` as `&Fn` (per-instance vtable, d1b style); `&Fn` meeting an `F: Fn` bound
   (`Instantiator::closure_call` dynamic call); fn pointer as `&Fn` (thunk); model / differential
   cases for closure loans; LSP hover of Fn bounds.
+
+### d3 slice 5 (branch `r4d-d3e-closures`; D750)
+
+- Nested chaining: `scan_closure` takes a `nested` lookup (`capturing_closure`, which marks the
+  closure scanned before scanning so recursion ends); a `$closure<M>` Name in the body merges M's
+  captures that are this closure's outer names (flags OR-ed, methods appended). `closure_value`
+  resolves each capture's `Source`: a local of the enclosing closure (`scopes[scope_floor..]`) or a
+  module binding as before, else the enclosing closure's capture -> type from its env field (by-copy
+  field = the binding type; else the pointee, `mut` = field is `&mut`), initializer place `$env.x`
+  (by-copy) / `*$env.x`. Loans then chain like b7 two-level loans (E0202 on the source through
+  the outer closure's last use). Works at any depth.
+- `&Fn` meets bound: `meets_fn_bound` accepts `&Fn(sig)` (Fn / FnMut bounds) and `&mut FnMut(sig)` /
+  `&mut Fn(sig)` (FnMut only). `Instantiator::closure_call`: F = an `&Fn` / `&mut FnMut` -> same
+  shape as the fn-pointer case (unwrap `&f`, else `*f`) with `dyn_slot` 0, `dyn_interface` null.
+  `ap(&f)` with `f: &Fn` stays E0902 (reference to reference-holding storage).
+- Tests: `test_closure_nested_chain_captures_run` (3-deep shared, FnMut chain with a method + param,
+  `&T` by-copy + `&mut T` reborrow chains, write chain; O0 + O2; E0202), `test_borrowing_closure_rules`
+  nested case -> outer FnMut through `let` E0104, `test_fn_reference_meets_fn_bound_runs` (`&Fn` to
+  Fn, `&mut FnMut` to FnMut; O0 + O2; `&mut FnMut` to Fn E0414). Manual ch18 (`Closure
+  references` erased-bound block, `Capturing &mut borrows` chained capture), ch13 E0901 row;
+  capabilities `closures` detail.
+- Left (slice 6): captures in generic fns (closure fn + env generic over the enclosing fn's type
+  params, instance per instance, recheck-instances leg); bounded `&F` as `&Fn` (per-instance
+  vtable, d1b style); fn pointer as `&Fn` (thunk fn whose env is `&fn(A): R`); model /
+  differential cases for closure loans (borrow_shapes); LSP hover of Fn bounds.

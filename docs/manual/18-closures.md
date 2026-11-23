@@ -191,6 +191,28 @@ fn main(): i32 {
 }
 ```
 
+A `&Fn(A): R` also meets an `F: Fn(A): R` or `FnMut(A): R` bound (a `&mut FnMut(A): R` meets
+`FnMut`), so a type-erased closure can go on into a generic helper; that instance calls through
+the vtable.
+
+```crux run expect-exit=42
+module closures::erased_bound;
+
+fn apply<F: Fn(i32): i32>(f: F, x: i32): i32 {
+    return f(x);
+}
+
+fn erased(f: &Fn(i32): i32): i32 {
+    return apply(f, 1) + apply(f, 2);
+}
+
+fn main(): i32 {
+    let k = 18;
+    let add = fn(v: i32): i32 => v + k;
+    return erased(&add) + 3;
+}
+```
+
 An `FnMut` closure does not become `&Fn` (`E0102`), nor does a value that is not a capturing
 closure (a `fn(A): R` pointer stays one).
 
@@ -211,7 +233,9 @@ A closure can capture a `&mut T` binding such as a method's `self: &mut S`. When
 reads through it, the closure holds a shared reborrow (`Fn`); when it writes through it (`*p = v`,
 `self.n = v`, a `self: &mut` method) it holds the exclusive reborrow and is an `FnMut`. Either way
 the original reference is borrowed while the closure lives (`E0202`). A closure nested in another
-closure captures that closure's own parameters and locals.
+closure captures that closure's own parameters and locals, and names from further out too: the
+enclosing closure then captures them as well, and the inner one borrows through it (a write makes
+both `FnMut`).
 
 ```crux run expect-exit=42
 module closures::mut_capture;
@@ -229,19 +253,20 @@ fn Counter.add_twice(self: &mut Counter, v: i32): i32 {
 
 fn main(): i32 {
     var c = Counter { n: 1 };
+    let base = 1;
     let scale = fn(k: i32): i32 {
-        let twice = fn(x: i32): i32 => x * k;
+        let twice = fn(x: i32): i32 => x * k + base;
         return twice(2);
     };
-    return c.add_twice(10) + scale(10);
+    return c.add_twice(10) + scale(10) - base;
 }
 ```
 
 ## What does not work yet
 
 A closure bound on a struct or enum parameter, combined with other bounds, `FnOnce`, an owned
-`Fn(..)` type, `&FnOnce` and a bounded `&F` as `&Fn` are `E0901`. A nested closure capturing a name
-from outside its enclosing closure, a capturing closure in a generic fn, capturing a noncopyable
+`Fn(..)` type, `&FnOnce` and a bounded `&F` as `&Fn` are `E0901`; a `fn(A): R` pointer does not
+become `&Fn` (`E0102`). A capturing closure in a generic fn, capturing a noncopyable
 ref struct, assigning a captured borrow itself and a body that rebinds a captured name are
 `E0901`. Capture lists
 (`fn [move x]() { .. }`) and `own Fn..` are R4d d4.
