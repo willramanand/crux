@@ -161,9 +161,8 @@ void Backend::begin_function(const Function& f) {
             // The record's bytes arrive as one integer: spilled into its own slot.
             local.slot = fn.stack_slot(slot(p.symbol), ir(p.type));
             c_store_result(callee.c_params[i], fn.argument("%arg" + std::to_string(i)), local.slot);
-        } else if (c_how(i) == CPass::Kind::Indirect) {
-            local.slot = fn.parameter(slot(p.symbol), ir(p.type));
-        } else if (how == Passing::Indirect) {
+        } else if (c_how(i) == CPass::Kind::Indirect || how == Passing::Indirect) {
+            // The caller's copy is the slot (a C fn's scalars are never native Indirect).
             local.slot = fn.parameter(slot(p.symbol), ir(p.type));
         } else if (how == Passing::Direct) {
             // One scalar parameter per leaf, stored straight into the slot.
