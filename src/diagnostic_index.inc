@@ -45,7 +45,7 @@ static const DiagnosticChapter diagnostic_chapters[] = {
     {"08-optionals-enums.md", "Optionals, enums and `match`", "`match`", "match"},
     {"08-optionals-enums.md", "Optionals, enums and `match`", "`match`", "match"},
     {"08-optionals-enums.md", "Optionals, enums and `match`", "Matching values", "matching-values"},
-    {"08-optionals-enums.md", "Optionals, enums and `match`", "", ""},
+    {"08-optionals-enums.md", "Optionals, enums and `match`", "Guards", "guards"},
     {"13-diagnostics.md", "Reading diagnostics", "Interface and conformance errors", "interface-and-conformance-errors"},
     {"16-operators.md", "Operators on your own types", "Generic code", "generic-code"},
     {"16-operators.md", "Operators on your own types", "Generic code", "generic-code"},
