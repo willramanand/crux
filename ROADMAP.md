@@ -1278,6 +1278,24 @@ proposed language/std change); reviewed per phase end -> spec amendments or std 
 - [ ] S5 Perf: self-hosted compiler meets P1 budgets, faster than C++ compiler on the large-project generator
 - [ ] S6 LSP + project CLI in Crux; C++ tree retired to bootstrap-only (or removed per seed policy)
 
+## DF Dogfood fixes (user 2026-11-23; lane A after R4 d6, before HX1 / H9; DF.6-DF.7 may run in lane C)
+
+Goal: every R4d d5 friction entry (docs/friction-log.md `R4d d5`, 21 entries, 5 high) fixed or ruled out with a
+reason, so the paper code (`tests/r4_paper/`) runs as the paper wrote it. Each item passes spec rule 11 first
+(reuse an existing concept before adding one; feeds SA).
+
+- [ ] DF.0 [O] Design doc (planner): per entry -> rule 11 check, spec text, E-code plan, step; user-review calls
+- [ ] DF.1 [O] Views / fixed arrays of non-Copy elements (per-element drop, no move out of `view[i]`, drop old on store)
+- [ ] DF.2 [O] Same-loan store (D128): re-slice a view field through `&mut self`
+- [ ] DF.3 [O] `<ref T>` / `ref type Item` (D122 / D124): iterators over `&T`
+- [ ] DF.4 [O] Linear types (`linear struct` or must-use `own`, per DF.0): must-consume command buffers
+- [ ] DF.5 [O] Const generics, integer `N` only (fixed-capacity containers)
+- [ ] DF.6 [O] Medium entries: int `compare`, generic static call inference + error, borrow of struct literal,
+      generic `&mut arr` -> `SliceMut<T>`, `own FnMut` call in a container, `[null; N]` generic optional
+- [ ] DF.7 [S] Low entries: `&&T` lexing, `?[..]` suffix parens, `var self` hint, Result methods, fn-ptr over generic,
+      `own Fn` type arg, generic-method `<T>` note, fmt trailing closure, forward-ref bound
+- [ ] DF.8 [O] Re-run d5: paper programs without workarounds (+ P1b IterMut), friction entries closed; phase end
+
 ## SA Simplicity audit (user 2026-11-23; after S1 sign-off, before G1 Rhift)
 
 Goal: keep the "C simplicity" half of the north star honest before Rhift locks patterns in. Feature count grew
