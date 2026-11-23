@@ -311,6 +311,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] std | GE.1a FAST: no ASan run of `memory::swap` raw read / write (sanitizer infra exists, tests/test_sanitizers.py); no Linear-T swap test | stdlib/std/memory.cx swap | HX
 - [ ] std | GE.1a slice 2 (D-C124): `get_two_mut` / `split_at_mut` / pair + chunk iteration blocked on `ref struct` (R4b b6-b7) + compiler-known disjoint view split; std has no message-carrying panic for i == j | stdlib/std/slice.cx | GE.1a slice 2
 - [ ] crux | L3 review nit: module_sources drops tests/ + examples/ by path-prefix match vs package.root/name; source_root spelled differently (same dir) slips through -> compare canonical paths | src/project.cpp:992
+- [ ] checker | L5 review: (should) no test that borrow / move CFG follows labeled jumps (only exit codes, drop order, parse/check) | tests/test_compiler.py:3677, src/borrow_cfg.cpp:187,394; (nit) labeled-jump branch relies on s.fail [[noreturn]] before loop_breaks[target - 1] -> explicit guard | src/checker.cpp:8357
 
 ## Parked
 - (none yet)
