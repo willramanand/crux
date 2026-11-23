@@ -387,7 +387,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0009` | byte literal outside ASCII | [3](03-types.md) |
 | `E0100` | unknown name (or invalid character) | [12](12-targets.md) |
 | `E0101` | duplicate name | [4](04-structs-methods.md) |
-| `E0102` | type mismatch (also: an operator on a type without its `std::ops` conformance; a capturing closure where a `fn(A): R` pointer is expected) | [3](03-types.md), [9](09-errors.md), [16](16-operators.md), [18](18-closures.md) |
+| `E0102` | type mismatch (also: an operator on a type without its `std::ops` conformance; a capturing closure where a `fn(A): R` pointer is expected; an `FnMut` / mismatched closure as `&Fn(A): R`) | [3](03-types.md), [9](09-errors.md), [16](16-operators.md), [18](18-closures.md) |
 | `E0103` | missing initializer field or enum payload field | [4](04-structs-methods.md) |
 | `E0104` | assignment to an immutable place (`let`, `&`, `Slice<T>`; also `a[i] = v` on a type without `ops::IndexMut`; calling an `FnMut` closure bound with `let`) | [1](01-tour.md), [11](11-arrays-views.md), [16](16-operators.md), [18](18-closures.md) |
 | `E0105` | `break` / `continue` outside a loop | |
@@ -465,7 +465,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0891` | `@build::embed` file missing, not a regular file (directory, device) or unreadable | [11](11-arrays-views.md) |
 | `E0892` | `@build::embed` file over the embed bound (4 GiB - 1 bytes) | [11](11-arrays-views.md) |
 | `E0894` | `@build::embed_text` file is not valid UTF-8 | [11](11-arrays-views.md) |
-| `E0901` | unsupported feature or target route; generics parsed, not checked yet; a closure capture form not landed yet (nested / generic fn / borrowed capture, R4d d3) | [12](12-targets.md), [4](04-structs-methods.md), [18](18-closures.md) |
+| `E0901` | unsupported feature or target route; generics parsed, not checked yet; a closure capture form not landed yet (nested / generic fn / `&mut` capture, owned `Fn(..)`, `&FnOnce`, R4d d3-d4) | [12](12-targets.md), [4](04-structs-methods.md), [18](18-closures.md) |
 | `E0902` | analysis cannot prove a pattern safe (conservative ownership limit) | [6](06-borrowing.md), [14](14-unsafe-raw-memory.md) |
 | `E0910` | `break label` / `continue label` names no enclosing loop | [1](01-tour.md) |
 | `E0911` | loop label shadows the label of an enclosing loop | [1](01-tour.md) |

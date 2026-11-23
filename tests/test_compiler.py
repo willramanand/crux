@@ -5590,8 +5590,8 @@ fn main():i32{
                               "E0102", "capturing closure cannot become"),
             "generic fn": ("fn g<T>(x: T): i32 { let k = 1; let f = fn(): i32 => k; return f(); }\n"
                            "fn main() {}", "E0901", "generic fn"),
-            "borrow capture": ("fn h(r: &i32): i32 { let f = fn(): i32 => *r; return f(); }\n"
-                               "fn main() {}", "E0901", "capturing a borrow"),
+            "mut borrow capture": ("fn h(r: &mut i32) { let f = fn() { *r = 1; }; f(); }\n"
+                                   "fn main() {}", "E0901", "capturing a mutable borrow"),
             "nested": ("fn main() { let k = 1; let o = fn(): i32 { let i = fn(): i32 => k;\n"
                        "return i(); }; }", "E0901", "inside a closure"),
             "rebind": ("fn main() { let k = 1; let f = fn(): i32 { let k = 2; return k; }; }",
@@ -5677,10 +5677,92 @@ fn main():i32{
             "struct bound": ("struct S<F: Fn()> { n: i32; }\nfn main() {}", "E0901",
                              "closure bound on a type's parameter"),
             "FnOnce": ("fn ap<F: FnOnce()>(f: F) { }\nfn main() {}", "E0901", "FnOnce"),
-            "call through &F": ("fn ap<F: Fn(): i32>(f: &F): i32 { return f(); }\nfn main() {}",
-                                "E0901", "slice 3"),
-            "call through &mut F": ("fn ap<F: FnMut(): i32>(f: &mut F): i32 { return f(); }\n"
-                                    "fn main() {}", "E0901", "slice 3"),
+            "FnMut through &F": ("fn ap<F: FnMut()>(f: &F) { f(); }\nfn main() {}", "E0102",
+                                 "call it through `&mut F`"),
+        }
+        for name, (body, code, text) in cases.items():
+            with self.subTest(name=name):
+                data = self.reject("module main;\n" + body + "\n", code,
+                                   status="unsupported" if code == "E0901" else "error")
+                self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
+
+    def test_closure_references_run(self):
+        # R4d d3 slice 3 (D748): `&Fn(A): R` / `&mut FnMut(A): R` erase a closure through a
+        # one-call-slot d1 vtable; `f: &F` / `&mut F` call a bounded closure; shared borrows
+        # (`self: &S`, slices, `&T`, a `&Fn`) are captured as-is. Old code: E0901 "slice 3" /
+        # "capturing a borrow", E0003 on `Fn(` in a type.
+        source = (
+            "module main;\n"
+            "struct Acc { base: i32; }\n"
+            "fn Acc.add(self: &Acc, v: i32): i32 { return self.base + v; }\n"
+            "fn Acc.sum(self: &Acc, xs: Slice<i32>): i32 {\n"
+            "    var t = 0;\n"
+            "    let f = fn(v: i32): i32 => self.add(v) + self.base;\n"
+            "    for (var i: usize = 0; i < 3; i += 1) { t = t + f(xs[i]); }\n"
+            "    return t;\n"
+            "}\n"
+            "fn total(xs: Slice<i32>, k: &i32): i32 {\n"
+            "    let at = fn(i: usize): i32 => xs[i] * *k;\n"
+            "    return at(0) + at(1);\n"
+            "}\n"
+            "fn run(f: &Fn(i32): i32, x: i32): i32 { return f(x) + f(1); }\n"
+            "fn wrap(f: &Fn(i32): i32): i32 { let g = fn(v: i32): i32 => f(v) + 1; return g(1); }\n"
+            "fn bump(f: &mut FnMut(i32)) { f(1); f(2); }\n"
+            "fn via<F: Fn(i32): i32>(f: &F): i32 { return f(5); }\n"
+            "fn viam<F: FnMut(i32)>(f: &mut F) { f(10); }\n"
+            "fn dbl(x: i32): i32 { return x * 2; }\n"
+            "fn main(): i32 {\n"
+            "    let base = 10;\n"
+            "    let add = fn(v: i32): i32 => base + v;\n"
+            "    if (run(&add, 1) != 22) { return 1; }\n"
+            "    let r: &Fn(i32): i32 = &add;\n"
+            "    if (r(0) != 10) { return 2; }\n"
+            "    var total_ = 0;\n"
+            "    var b = fn(v: i32) { total_ = total_ + v; };\n"
+            "    bump(&mut b);\n"
+            "    viam(&mut b);\n"
+            "    if (total_ != 13) { return 3; }\n"
+            "    if (via(&add) != 15) { return 4; }\n"
+            "    let p: fn(i32): i32 = dbl;\n"
+            "    if (via(&p) != 10) { return 5; }\n"
+            "    if (wrap(&add) != 12) { return 6; }\n"
+            "    let a = Acc { base: 1 };\n"
+            "    let xs: i32[3] = [1, 2, 3];\n"
+            "    if (a.sum(&xs) != 12) { return 7; }\n"
+            "    if (total(&xs, &base) != 30) { return 8; }\n"
+            "    return 42;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+
+    def test_closure_reference_rules(self):
+        # R4d d3 slice 3 (D748): `&Fn` loans hold the env (E0202); Fn-ness, signature, and
+        # exclusivity mismatches are E0102; owned `Fn(..)` / `&FnOnce` / bounded `&F` as `&Fn`
+        # and mutable-borrow captures wait (E0901).
+        cases = {
+            "mutate while live": ("fn main(): i32 { var x = 1; let c = fn(): i32 => x;\n"
+                                  "let r: &Fn(): i32 = &c; x = 2; return r(); }", "E0202",
+                                  "access conflicts"),
+            "captured borrow outlived": ("fn main(): i32 { var x = 1; let r = &x;\n"
+                                         "let c = fn(): i32 => *r; x = 2; return c(); }",
+                                         "E0202", "access may conflict"),
+            "FnMut to Fn": ("fn main() { var t = 0; var b = fn() { t += 1; };\n"
+                            "let r: &Fn() = &b; }", "E0102", "mutates its captures"),
+            "call FnMut through &": ("fn g(f: &FnMut()) { f(); }\nfn main() {}", "E0102",
+                                     "call it through `&mut FnMut()`"),
+            "signature differs": ("fn main() { let k = 1; let c = fn(): i32 => k;\n"
+                                  "let r: &Fn(i32): i32 = &c; }", "E0102", "signature differs"),
+            "shared to &mut": ("fn main() { var t = 0; var b = fn() { t += 1; };\n"
+                               "let r: &mut FnMut() = &b; }", "E0102", "exclusive access"),
+            "not a closure": ("fn main() { let k = 1; let r: &Fn(): i32 = &k; }", "E0102",
+                              "only a reference to a capturing closure"),
+            "method on &Fn": ("fn g(f: &Fn()) { f.call(); }\nfn main() {}", "E0102",
+                              "has no method 'call'"),
+            "owned Fn": ("fn g(f: Fn()) { }\nfn main() {}", "E0901", "only usable behind"),
+            "&FnOnce": ("fn g(f: &FnOnce()) { }\nfn main() {}", "E0901", "FnOnce"),
+            "&F as &Fn": ("fn ap<F: Fn()>(f: &F) { let r: &Fn() = f; }\nfn main() {}", "E0901",
+                          "slice 4"),
         }
         for name, (body, code, text) in cases.items():
             with self.subTest(name=name):

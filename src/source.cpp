@@ -1079,6 +1079,12 @@ Type Type::function_pointer(std::vector<Type> params, Type result, bool c_abi) {
     made.element = std::make_shared<const Type>(std::move(result));
     return made;
 }
+Type Type::fn_interface_type(const std::string& kind, std::vector<Type> params, Type result) {
+    Type made = function_pointer(std::move(params), std::move(result));
+    made.form = Interface;
+    made.name = kind + made.name.str().substr(2); // `fn(..)` -> `Fn(..)`
+    return made;
+}
 // Hot in lowering (every IR type query): dispatch on the length first, then compare against
 // fixed-length views, instead of a chain of strlen + compare calls.
 int Type::bits() const {

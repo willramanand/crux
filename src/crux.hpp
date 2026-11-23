@@ -565,6 +565,8 @@ struct Type {
     // R6a.7: `c_abi` = `extern C fn(params): result`, called with the C convention (the name
     // starts with "extern C ", so a C and a native pointer of one signature differ).
     static Type function_pointer(std::vector<Type> params, Type result, bool c_abi = false);
+    // R4d d3 slice 3: the `Fn(params): result` interface leaf (`kind` = Fn / FnMut / FnOnce).
+    static Type fn_interface_type(const std::string& kind, std::vector<Type> params, Type result);
     bool fn_pointer() const {
         return form == FnPointer;
     }
@@ -604,6 +606,15 @@ struct Type {
     // R4d d1: `&I` / `&mut I`, a fat `{data, vtable}` borrow (dynamic dispatch).
     bool interface_reference() const {
         return reference() && element && element->form == Interface;
+    }
+    // R4d d3 slice 3 (D748): the referent of `&Fn(A): R` / `&mut FnMut(A): R`, an Interface
+    // leaf carrying the signature like a FnPointer (`params`, `element` = result); `name`
+    // spells `Fn(..)` / `FnMut(..)` / `FnOnce(..)`. Its vtable has one call slot.
+    bool fn_interface() const {
+        return form == Interface && params != nullptr;
+    }
+    bool fn_interface_mutable() const {
+        return fn_interface() && name.str().starts_with("FnMut(");
     }
     bool contains_borrow() const {
         return !pointer() && !fn_pointer() &&
@@ -1120,6 +1131,7 @@ struct Function {
     struct Capture {
         std::string name;
         bool assigned = false, receiver = false, called = false;
+        bool by_copy = false; // d3 slice 3 (D748): a shared borrow held as-is (`$env.x`)
         std::vector<std::string> methods; // `x.m(..)` direct method names (receiver decides)
     };
     std::vector<Capture> closure_captures;

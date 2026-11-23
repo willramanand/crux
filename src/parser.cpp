@@ -1448,6 +1448,24 @@ class Parser {
             return Type::function_pointer(std::move(params), std::move(result), c_abi);
         }
         const auto path_start = peek().span.start;
+        if (const auto& word = peek().text; (word == "Fn" || word == "FnMut" || word == "FnOnce") &&
+                                            pos + 1 < ts.size() && ts[pos + 1].text == "(") {
+            // R4d d3 slice 3 (D748): `Fn(A): R` as a type (the referent of `&Fn(A): R`).
+            const std::string kind = take().text;
+            mark(need("("), SyntaxLayout::List);
+            std::vector<Type> params;
+            if (!at(")")) {
+                do {
+                    params.push_back(type());
+                } while (eat(",") && !at(")"));
+            }
+            need(")");
+            Type result{"void"};
+            if (eat(":")) {
+                result = type();
+            }
+            return Type::fn_interface_type(kind, std::move(params), std::move(result));
+        }
         auto name = path();
         if (layout) {
             layout->type_paths.push_back({path_start, ts[pos - 1].span.end});

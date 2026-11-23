@@ -619,8 +619,19 @@ class Instantiator {
     void closure_call(Expr& c, Span span) {
         const Type& target = *c.args[0]->type.element;
         if (target.fn_pointer()) {
-            auto callee = std::move(c.args[0]->args[0]);
-            c.args[0] = std::move(callee);
+            // By value (`&f` here) -> `f`; d3 slice 3 `f: &F` -> `*f`.
+            if (c.args[0]->kind == Expr::Borrow) {
+                auto callee = std::move(c.args[0]->args[0]);
+                c.args[0] = std::move(callee);
+            } else {
+                auto deref = std::make_unique<Expr>();
+                deref->kind = Expr::Dereference;
+                deref->span = c.args[0]->span;
+                deref->type = target;
+                deref->is_place = true;
+                deref->args.push_back(std::move(c.args[0]));
+                c.args[0] = std::move(deref);
+            }
             c.link_name.clear();
             c.dyn_slot = Expr::fn_pointer_slot;
             return;

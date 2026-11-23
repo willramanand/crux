@@ -153,12 +153,64 @@ fn main(): i32 {
 }
 ```
 
+A bounded closure may also come in by reference: `f: &F` calls it for `Fn`, `f: &mut F` for
+`FnMut` (`E0102` when an `FnMut` is called through `&F`).
+
+## Closure references
+
+`&Fn(A): R` and `&mut FnMut(A): R` erase the closure type: one function takes any closure of that
+signature through a fat reference {env, vtable} and calls it through the vtable (dynamic dispatch,
+like `&I` in [chapter 4](04-structs-methods.md#interface-references)). Write `&c` (or `&mut c` for an `FnMut`) to make one;
+the closure stays borrowed while the reference lives (`E0202`). A closure reads its shared-borrow
+captures as they are: a method's `self: &S`, a slice, a `&T` or a `&Fn` parameter.
+
+```crux run expect-exit=42
+module closures::references;
+
+fn run(f: &Fn(i32): i32): i32 {
+    return f(1) + f(2);
+}
+
+fn feed(f: &mut FnMut(i32)) {
+    f(10);
+}
+
+fn scale(xs: Slice<i32>, k: &i32): i32 {
+    let at = fn(i: usize): i32 => xs[i] * *k;
+    return at(0) + at(1);
+}
+
+fn main(): i32 {
+    let base = 5;
+    let add = fn(v: i32): i32 => base + v;
+    var total = 0;
+    var bump = fn(v: i32) { total = total + v; };
+    feed(&mut bump);
+    let xs: i32[2] = [1, 1];
+    return run(&add) + total + scale(&xs, &base) + 9;
+}
+```
+
+An `FnMut` closure does not become `&Fn` (`E0102`), nor does a value that is not a capturing
+closure (a `fn(A): R` pointer stays one).
+
+```crux expect-error=E0102
+module closures::fnmut_ref;
+
+fn main(): i32 {
+    var t = 0;
+    var b = fn() { t += 1; };
+    let r: &Fn() = &b;
+    return 0;
+}
+```
+
 ## What does not work yet
 
-`&Fn` / `&mut FnMut` references are the next slice. A closure bound on a struct or enum
-parameter, combined with other bounds, or `FnOnce` is `E0901`. A capture inside a closure literal nested in another
-closure, a capturing closure in a generic fn, capturing a binding of borrowed type (`&T`, slices,
-ref structs) and a body that rebinds a captured name are `E0901`. Capture lists
+A closure bound on a struct or enum parameter, combined with other bounds, `FnOnce`, an owned
+`Fn(..)` type, `&FnOnce` and a bounded `&F` as `&Fn` are `E0901`. A capture inside a closure
+literal nested in another closure, a capturing closure in a generic fn, capturing a `&mut T` or
+ref struct binding and a body that rebinds a captured name are `E0901`. Capture lists
 (`fn [move x]() { .. }`) and `own Fn..` are R4d d4.
 
 A generic function cannot become a pointer yet (wrap one instance in a non-generic fn), nor can a

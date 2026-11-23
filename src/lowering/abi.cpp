@@ -323,7 +323,8 @@ Value Backend::dynamic_call(const Expr& call, const std::vector<Arg>& operands, 
     const auto fat = operands[0].value;
     const auto data = fn.extract(fat, 0);
     const auto table = fn.extract(fat, 1);
-    const auto count = call.dyn_interface->requirements.size();
+    // d3 slice 3: a `&Fn(..)` call (no Interface) uses slot 0 of a one-call-slot vtable.
+    const auto count = call.dyn_interface ? call.dyn_interface->requirements.size() : 1;
     const auto slots = Addr::assume(table, types.array(count, types.ptr()));
     const auto target =
         fn.load(fn.element(slots, fn.integer(types.i64(), std::to_string(call.dyn_slot)), true));

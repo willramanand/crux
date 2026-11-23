@@ -2232,6 +2232,34 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         }
         return Type::compose(Type::Optional, std::move(element));
     }
+    if (type.fn_interface()) {
+        unit.source->fail("E0901",
+                          "a closure type " + display(type) +
+                              " is only usable behind `&` / `&mut` (an owned `own Fn(..)` is "
+                              "R4d d4); for static dispatch write a bound `<F: Fn(..)>`",
+                          span);
+    }
+    if (type.reference() && type.element->fn_interface()) {
+        // R4d d3 slice 3 (D748): `&Fn(A): R` / `&mut FnMut(A): R`, a fat {env, vtable}
+        // reference; the signature resolves (and is refused) like a `fn(A): R` pointer's.
+        const std::string& spelled = type.element->name.str();
+        const std::string kind = spelled.substr(0, spelled.find('('));
+        if (kind == "FnOnce") {
+            unit.source->fail("E0901",
+                              "`&FnOnce(..)` is not implemented (FnOnce consumes its closure: "
+                              "R4d d4 `own FnOnce`)",
+                              span);
+        }
+        Type pointer = *type.element;
+        pointer.form = Type::FnPointer;
+        pointer.name = "fn" + spelled.substr(kind.size());
+        auto resolved = resolve_type(program, unit, pointer, span, locals);
+        if (!resolved.fn_pointer()) {
+            return resolved;
+        }
+        return Type::compose(type.form,
+                             Type::fn_interface_type(kind, *resolved.params, *resolved.element));
+    }
     if (type.reference()) {
         // R4d d1 (spec 11 Object safety): `&I` / `&mut I` naming an interface is a fat
         // interface reference; a generic interface (`&I<A>`) is not dispatchable yet.
@@ -4731,6 +4759,11 @@ class Checker {
     // R4d d1: the synthetic callee of `r.m(..)` with `r: &I` / `&mut I` (a dynamic call through
     // the vtable slot of requirement `m`); its receiver parameter is the receiver's own type.
     Function* dyn_method(const Type& receiver, const std::string& name, Span span) {
+        if (receiver.element->fn_interface()) {
+            s.fail("E0102",
+                   display(receiver) + " has no method '" + name + "'; call the closure as `f(..)`",
+                   span);
+        }
         const Interface* interface = interface_of(program, *receiver.element);
         if (!interface) {
             throw std::logic_error("internal error: interface reference without an interface");
@@ -4808,6 +4841,59 @@ class Checker {
     Function* any_method(const Type& receiver, const std::string& name, Span span) {
         return receiver.interface_reference() ? dyn_method(receiver, name, span)
                                               : find_method(receiver, name, span);
+    }
+    // R4d d3 slice 3 (D748): `&c` / `&mut c` of a capturing closure -> `&Fn(A): R` /
+    // `&mut FnMut(A): R`: a d1 Cast whose one-slot vtable holds the closure's fn (it takes the
+    // env pointer first, so the data pointer is its `$env`). Loans: the Cast passes its source's
+    // through like any `&I` (borrowing.cpp), so the env stays borrowed while the ref lives.
+    void fn_interface_coercion(E& e, const Type& target) {
+        const Type& sig = *target.element;
+        const Type concrete = *e->type.element;
+        const std::string mismatch = "expected " + display(target) + ", found " + display(e->type);
+        const auto found = program.structures->find(concrete.name.str());
+        if (concrete.form == Type::Parameter && fn_bounded(concrete)) {
+            s.fail("E0901",
+                   mismatch + ": a closure type parameter as `&Fn(..)` is not implemented yet "
+                              "(R4d d3 slice 4); pass it on as `f: F`",
+                   e->span);
+        }
+        if (concrete.form != Type::Named || found == program.structures->end() ||
+            !found->second->closure) {
+            s.fail("E0102",
+                   mismatch + ": only a reference to a capturing closure becomes " +
+                       display(target) + " (a named fn or non-capturing literal is a `fn(..)` " +
+                       "pointer)",
+                   e->span);
+        }
+        if (target.form == Type::MutableReference && e->type.form != Type::MutableReference) {
+            s.fail("E0102", mismatch + ": a shared reference cannot give exclusive access",
+                   e->span);
+        }
+        const Function& closure = *found->second->closure;
+        if (found->second->closure_mutable && !sig.fn_interface_mutable()) {
+            s.fail("E0102",
+                   mismatch + ": the closure mutates its captures (FnMut); take it as `&mut " +
+                       "FnMut(..)`",
+                   e->span);
+        }
+        bool same =
+            closure.parameters.size() == sig.params->size() + 1 && closure.result == *sig.element;
+        for (size_t i = 1; same && i < closure.parameters.size(); ++i) {
+            same = closure.parameters[i].type == (*sig.params)[i - 1];
+        }
+        if (!same) {
+            s.fail("E0102", mismatch + ": the closure's signature differs", e->span);
+        }
+        auto cast = std::make_unique<Expr>();
+        cast->kind = Expr::Cast;
+        cast->type = target;
+        cast->cast_type = target;
+        cast->span = e->span;
+        cast->link_name = "crux_vt$" + concrete.name.str() + '$' +
+                          sig.name.str().substr(0, sig.name.str().find('('));
+        cast->field_names = {closure.link_name};
+        cast->args.push_back(std::move(e));
+        e = std::move(cast);
     }
     // R4d d1: `&T` / `&mut T` -> `&I` / `&mut I` for a T implementing I: a Cast carrying the
     // (T, I) vtable (link_name) and its slots in requirement order (field_names; "" = a
@@ -5769,10 +5855,59 @@ class Checker {
             e->text = found->second->closure->name;
             return false;
         }
-        if ((pointer.form == Type::SharedReference || pointer.form == Type::MutableReference) &&
-            pointer.element && fn_bounded(*pointer.element)) {
-            s.fail("E0901", "calling through `&F` / `&mut F` is not implemented (R4d d3 slice 3)",
-                   e->args[0]->span);
+        // R4d d3 slice 3 (D748): `f(a)` on `f: &F` / `&mut F` (F Fn-bounded) passes `f` itself
+        // as the env reference (FnMut needs `&mut F`); instances lower it like the by-value
+        // bound call (Instantiator::closure_call).
+        if (const auto* bound =
+                pointer.reference() && pointer.element ? fn_bounded(*pointer.element) : nullptr) {
+            if (bound->fn_bound_mutable && pointer.form != Type::MutableReference) {
+                s.fail("E0102",
+                       "closure '" + display(*pointer.element) +
+                           "' is FnMut: call it through `&mut " + display(*pointer.element) + "`",
+                       e->args[0]->span);
+            }
+            const auto& sig = *bound->fn_signature;
+            if (e->args.size() - 1 != sig.params->size()) {
+                s.fail("E0102",
+                       "wrong argument count for closure call: expected " +
+                           std::to_string(sig.params->size()) + ", found " +
+                           std::to_string(e->args.size() - 1),
+                       e->span);
+            }
+            for (size_t i = 0; i < sig.params->size(); ++i) {
+                consume_view(e->args[i + 1], (*sig.params)[i]);
+            }
+            e->type = *sig.element;
+            e->link_name = std::string(closure_bound_call);
+            e->dyn_slot = Expr::fn_pointer_slot;
+            return true;
+        }
+        // R4d d3 slice 3 (D748): `f(a)` on `f: &Fn(A): R` / `&mut FnMut(A): R` calls vtable
+        // slot 0 with the env pointer (Backend::dynamic_call, like a d1 `&I` method).
+        if (pointer.interface_reference() && pointer.element->fn_interface()) {
+            const Type& sig = *pointer.element;
+            if (sig.fn_interface_mutable() && pointer.form != Type::MutableReference) {
+                s.fail("E0102",
+                       "a " + display(sig) +
+                           " closure mutates its captures: call it through `&mut " + display(sig) +
+                           "`",
+                       e->args[0]->span);
+            }
+            if (e->args.size() - 1 != sig.params->size()) {
+                s.fail("E0102",
+                       "wrong argument count for a call through " + display(pointer) +
+                           ": expected " + std::to_string(sig.params->size()) + ", found " +
+                           std::to_string(e->args.size() - 1),
+                       e->span);
+            }
+            for (size_t i = 0; i < sig.params->size(); ++i) {
+                consume_view(e->args[i + 1], (*sig.params)[i]);
+            }
+            e->type = *sig.element;
+            e->link_name.clear();
+            e->dyn_interface = nullptr;
+            e->dyn_slot = 0;
+            return true;
         }
         if (!pointer.fn_pointer()) {
             s.fail("E0102",
@@ -6003,11 +6138,20 @@ class Checker {
             return std::ranges::any_of(f.closure_captures,
                                        [&](const auto& c) { return c.name == root; });
         };
-        const auto env_read = [](const std::string& name, Span span) {
+        // d3 slice 3: a by-copy capture (a shared borrow) is the field itself: `x` -> `$env.x`.
+        const auto copied = [&](const std::string& text) {
+            const auto root = text.substr(0, text.find('.'));
+            return std::ranges::any_of(f.closure_captures,
+                                       [&](const auto& c) { return c.name == root && c.by_copy; });
+        };
+        const auto env_read = [&](const std::string& name, Span span) -> E {
             auto field = std::make_unique<Expr>();
             field->kind = Expr::Name;
             field->text = "$env." + name;
             field->span = span;
+            if (copied(name)) {
+                return field;
+            }
             auto deref = std::make_unique<Expr>();
             deref->kind = Expr::Dereference;
             deref->text = "*";
@@ -6029,7 +6173,8 @@ class Checker {
                 }
             } else if (e->kind == Expr::Call && !e->text.empty() && captured(e->text)) {
                 const auto dot = e->text.find('.');
-                if (dot != std::string::npos && e->text.find('.', dot + 1) == std::string::npos) {
+                if (dot != std::string::npos && e->text.find('.', dot + 1) == std::string::npos &&
+                    !copied(e->text)) {
                     // `x.m(..)` -> `(*$env.x).m(..)`: the receiver is the captured place (a
                     // reborrow), not a copy of the field's reference.
                     e->args.insert(e->args.begin(), env_read(e->text.substr(0, dot), e->span));
@@ -6110,12 +6255,12 @@ class Checker {
         if (current_function && current_function->closure) {
             s.fail("E0901",
                    "a capturing closure inside a closure is not implemented yet (R4d d3 slice "
-                   "2); lift the inner one to a named fn",
+                   "4); lift the inner one to a named fn",
                    e->span);
         }
         if (current_function && !current_function->generics.empty()) {
             s.fail("E0901",
-                   "a capturing closure in a generic fn is not implemented yet (R4d d3 slice 2); "
+                   "a capturing closure in a generic fn is not implemented yet (R4d d3 slice 4); "
                    "pass the captures as parameters",
                    e->span);
         }
@@ -6136,14 +6281,28 @@ class Checker {
         env.type = Type{module.name + "." + env.name};
         env.type.traits = std::make_shared<TypeTraits>();
         env.type.traits->borrows = true;
-        for (const auto& c : closure.closure_captures) {
+        for (auto& c : closure.closure_captures) {
             const auto& b = lookup(c.name, e->span);
             if (b.type.contains_borrow()) {
-                s.fail("E0901",
-                       "closure captures '" + c.name + "' of borrowed type " + display(b.type) +
-                           ": capturing a borrow is not implemented yet (R4d d3 slice 2); pass "
-                           "it as a parameter",
-                       e->span);
+                // d3 slice 3 (D748): a shared borrow (`&T`, `self: &S`, `Slice<T>`,
+                // StringView) is copied into the env as-is; its loans become the env's.
+                const bool shared =
+                    (b.type.form == Type::SharedReference || b.type.string_view()) &&
+                    b.type.copyable();
+                if (!shared || c.assigned) {
+                    s.fail("E0901",
+                           "closure captures '" + c.name + "' of borrowed type " + display(b.type) +
+                               ": capturing a mutable borrow or ref struct is not implemented "
+                               "yet (R4d d3 slice 4); pass it as a parameter",
+                           e->span);
+                }
+                c.by_copy = true;
+                Field field;
+                field.name = c.name;
+                field.type = b.type;
+                field.span = e->span;
+                env.fields.push_back(std::move(field));
+                continue;
             }
             bool mut = c.assigned || (c.receiver && b.mut);
             for (const auto& m : c.methods) {
@@ -6196,6 +6355,11 @@ class Checker {
             name->kind = Expr::Name;
             name->text = c.name;
             name->span = e->span;
+            if (c.by_copy) {
+                e->field_names.push_back(c.name);
+                e->args.push_back(std::move(name));
+                continue;
+            }
             auto borrow = std::make_unique<Expr>();
             borrow->kind = Expr::Borrow;
             borrow->text = env_type_field_mutable(env_type, i) ? "&mut" : "&";
@@ -6278,6 +6442,10 @@ class Checker {
         // receiver call through it is fine).
         if (target.interface_reference() && e->type.reference() && !e->type.interface_reference() &&
             !e->type.slice()) {
+            if (target.element->fn_interface()) {
+                fn_interface_coercion(e, target);
+                return;
+            }
             interface_coercion(e, target);
             return;
         }

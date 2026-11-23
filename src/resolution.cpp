@@ -63,6 +63,15 @@ std::string display_type(const Type& type) {
     case Type::Parameter:
         return type.name.str();
     case Type::Interface:
+        if (type.fn_interface()) { // R4d d3 slice 3: `Fn(A): R`
+            const std::string& spelled = type.name.str();
+            std::string text = spelled.substr(0, spelled.find('(') + 1);
+            for (size_t i = 0; i < type.params->size(); ++i) {
+                text += (i ? ", " : "") + display_type((*type.params)[i]);
+            }
+            text += ')';
+            return type.element->name == "void" ? text : text + ": " + display_type(*type.element);
+        }
         return display_name(type.name.str());
     case Type::Named:
         // String literals have type StringView without an import: show the short name.
