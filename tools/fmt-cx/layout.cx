@@ -414,6 +414,12 @@ fn generic_params(src: Slice<u8>, p: &mut Layout) {
     if (at(src, p, "<".bytes()) == false) {
         return;
     }
+    // D757: a later parameter's bound may name an earlier one's associated type; the list's own
+    // names count while it is read (`params_end` grows), the outer range comes back after.
+    let outer_start = p.params_start;
+    let outer_end = p.params_end;
+    p.params_start = p.tok.start;
+    p.params_end = p.tok.start;
     mark_here(p, angle_open);
     take(src, p);
     while (p.failed == 0) {
@@ -426,13 +432,14 @@ fn generic_params(src: Slice<u8>, p: &mut Layout) {
         }
         let constant = prefix == false && eat(src, p, "const".bytes());
         identifier(src, p);
+        p.params_end = p.last_end;
         if (constant) {
             need(src, p, ":".bytes());
             parse_type(src, p);
         } else if (eat(src, p, ":".bytes())) {
-            path(src, p);
+            bound(src, p);
             while (p.failed == 0 && eat(src, p, "+".bytes())) {
-                path(src, p);
+                bound(src, p);
             }
         }
         // R4c c7: `<Rhs = Self>` interface parameter default.
@@ -443,7 +450,42 @@ fn generic_params(src: Slice<u8>, p: &mut Layout) {
             break;
         }
     }
+    p.params_start = outer_start;
+    p.params_end = outer_end;
     close_angle(src, p);
+}
+
+// True at `Fn(`, `FnMut(` or `FnOnce(` (C++ parser.cpp: the word, then `(` right after).
+fn at_fn_interface(src: Slice<u8>, p: &mut Layout): bool {
+    let word = at(src, p, "Fn".bytes()) || at(src, p, "FnMut".bytes()) || at(src, p, "FnOnce".bytes());
+    return word && is(src, lex::next(src, p.tok.end), "(".bytes());
+}
+
+// `(A, B): R` after `Fn` / `FnMut` / `FnOnce` (R4d d3: bounds and `&Fn(A): R` types).
+fn fn_interface_tail(src: Slice<u8>, p: &mut Layout) {
+    mark_need(src, p, "(".bytes(), list);
+    if (at(src, p, ")".bytes()) == false) {
+        while (p.failed == 0) {
+            parse_type(src, p);
+            if (eat(src, p, ",".bytes()) == false || at(src, p, ")".bytes())) {
+                break;
+            }
+        }
+    }
+    need(src, p, ")".bytes());
+    if (eat(src, p, ":".bytes())) {
+        parse_type(src, p);
+    }
+}
+
+// One generic bound: an interface path (`ops::Mul<f32>` args) or `Fn(A): R` (C++ generic_params).
+fn bound(src: Slice<u8>, p: &mut Layout) {
+    if (at_fn_interface(src, p)) {
+        take(src, p);
+        fn_interface_tail(src, p);
+        return;
+    }
+    path(src, p);
 }
 
 fn type_atom(src: Slice<u8>, p: &mut Layout) {
@@ -479,6 +521,12 @@ fn type_atom(src: Slice<u8>, p: &mut Layout) {
         } else if (at(src, p, "[".bytes()) || at(src, p, "?".bytes()) || at(src, p, "*".bytes())) {
             fail(p); // C++ E0003 (D743): parenthesize a fn pointer type before a suffix
         }
+        return;
+    }
+    if (at_fn_interface(src, p)) {
+        // R4d d3: `Fn(A): R` / `own FnMut(&E)` interface types.
+        take(src, p);
+        fn_interface_tail(src, p);
         return;
     }
     let self_type = at(src, p, "Self".bytes());
@@ -1363,6 +1411,12 @@ fn primary(src: Slice<u8>, p: &mut Layout, named: bool, statement_match: bool): 
         return shape_variant;
     }
     if (eat(src, p, "new".bytes())) {
+        if (eat(src, p, "fn".bytes())) {
+            // R4d d4 (D753): `new fn [move x](..) { .. }` boxes the closure; it ends the
+            // expression like a plain closure literal (C++ `expr` returns it).
+            closure_literal(src, p);
+            return shape_closure;
+        }
         path(src, p);
         if (at(src, p, "<".bytes())) {
             type_arguments(src, p);
