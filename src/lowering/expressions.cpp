@@ -880,6 +880,7 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         // R5.1b: runtime crux_rt_* (NULL = None). A non-constant align is checked here (P0010,
         // always on: allocate is safe); a constant one was checked by the checker (E0844).
         std::vector<Arg> args;
+        args.reserve(e.args.size());
         for (const auto& arg : e.args) {
             args.emplace_back(expression(*arg));
         }
@@ -895,7 +896,7 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
                 "P0010", e.span);
         }
         // reallocate(p, old, align, new) -> crux_rt_reallocate(p, old, align, new): same order.
-        auto result = fn.call(module.callee("crux_rt_" + op), std::move(args));
+        auto result = fn.call(module.callee("crux_rt_" + op), args);
         if (op == "deallocate") {
             return {};
         }
