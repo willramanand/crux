@@ -3,6 +3,10 @@
 Lead briefs say "rules: docs/agents/brief.md" instead of pasting these. Read once at start.
 
 ## All agents
+- Writing `.cx`: read `docs/agents/crux-for-agents.md` (Rust / C / Zig -> Crux table, doctest-checked) and look
+  up std items in `docs/std-index.md` (generated) instead of guessing.
+- Suspected compiler/std bug while writing .cx: minimal repro first (<= 15 lines), then friction-log entry or
+  debt row with the repro; never silent workaround.
 - Start: read `STATE.md` only, then only the doc sections / lines the brief names (offset/limit, grep first).
   Never read whole files > 300 lines.
 - Never run `C:\repos\cairn\build\cruxc.exe` (locks lead rebuilds): build in your worktree or a private copy.

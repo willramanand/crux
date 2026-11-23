@@ -561,6 +561,9 @@ workspace symbols), incremental frontend for per-keystroke latency, measured lat
       - [x] Steps 1-8 per crux-doc.md `## Steps` (1 done: `///` spans in AST + body/tag split; 2 done: `cruxc check --doc-check`; 3 done: E0705 links + `cruxc doc --format json`; 5 done: C++ Markdown `src/doc/markdown.cpp` + shared vectors; 6 done: HTML site `cruxc doc --format html`; 7 done: `crux doc` wrapper + `all.html` + search, `@example` doc-tests (`test_manual.py --doc-json`); 8 done: std doc errors E0700 / E0707 + ctest `doc-examples-std`; 4 done: LSP hover / signatureHelp via `src/doc/editor.cpp`, D286)
 - [x] Phase end (branch `m-phase-end`, crux-doc.md notes `### Phase end`): gates G1 G8 G2 G7 G3, offline site
       check script, `--doc-check` off = 0 cost on build, security review of the doc parsers / renderer (D332)
+- [x] AX agent aids (user 2026-11-23, `ax-agent-aids`, D-C250): `docs/agents/crux-for-agents.md` Rust / C / Zig
+      -> Crux sheet (ctest `agents-doctest`), foreign-spelling diagnostic notes, `docs/std-index.md`
+      (`scripts/gen_std_index.py`, ctest `std-index`), brief.md links + minimal-repro rule
 - [ ] Sign-off: user reads tour + ownership chapters, writes a small program from the manual alone
 - [ ] Sign-off `crux doc`: automated `ctest --test-dir build -R "doc-|manual"` green; manual: `cruxc doc
       examples/imports/main.cx --format html --out C:\repos\tmp\docsite --std-root examples/imports/std`, open

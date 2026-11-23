@@ -731,6 +731,9 @@ if(BUILD_TESTING)
   set_tests_properties(manual-doctest PROPERTIES LABELS fast)
   add_test(NAME manual-doctest-selftest COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_manual_selftest.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-manual-selftest-work")
   set_tests_properties(manual-doctest-selftest PROPERTIES LABELS fast)
+  # AX (D-C250): the agent cheat sheet docs/agents/crux-for-agents.md runs through the same runner.
+  add_test(NAME agents-doctest COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_manual.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-agents-work" --docs "${CMAKE_CURRENT_SOURCE_DIR}/docs/agents")
+  set_tests_properties(agents-doctest PROPERTIES LABELS fast)
   # Relative Markdown links + backticked docs/ paths resolve; docs/archive/ exempt (docs-consolidation.md).
   add_test(NAME doc-links COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_doc_links.py" "${CMAKE_CURRENT_SOURCE_DIR}")
   set_tests_properties(doc-links PROPERTIES LABELS fast)
@@ -748,6 +751,9 @@ if(BUILD_TESTING)
   # `crux explain` + the generated diagnostic index (src/diagnostic_index.inc) in sync with manual chapter 13 (D263).
   add_test(NAME diagnostic-index COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_explain.py" "$<TARGET_FILE:crux>")
   set_tests_properties(diagnostic-index PROPERTIES LABELS fast)
+  # AX (D-C250): docs/std-index.md (every `pub` std item) in sync with stdlib/.
+  add_test(NAME std-index COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_std_index.py" --check)
+  set_tests_properties(std-index PROPERTIES LABELS fast)
   # H1 debug-info unit checks: remap_path (D294).
   add_executable(crux-debug-unit-tests tests/debug_unit.cpp)
   target_link_libraries(crux-debug-unit-tests PRIVATE crux_frontend)
