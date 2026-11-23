@@ -596,6 +596,70 @@ fn main(): i32 {
 }
 ```
 
+## GPU layouts
+
+`@layout::gpu("std140" | "std430" | "scalar")` on a `c struct` checks that its C layout is
+already valid for that shader buffer rule; it never moves a field. Each field's offset must be
+a multiple of its GPU base alignment, an array's stride must equal the GPU stride (std140
+rounds array and struct alignment up to 16), a vector must not straddle a 16-byte boundary
+(std140 / std430), and no field may sit in the padding after a struct or array. A field mapped
+to a GPU vector spells `@layout::vec` on a scalar array `T[2..4]` (`T` = `i16 u16 i32 u32 f32
+i64 u64 f64`); a plain `T[N]` is always a GPU array. A `vec3` aligns to 16 bytes (4 scalars)
+in std140 / std430 and to its scalar in `scalar`. Fields named with a leading `_` are CPU-only
+padding: they take bytes and have no shader member. Any mismatch is E0841, which names the
+field, the CPU value, the rule's value and a fix: `xs: f32[8]` in std140 is "array stride 4 on
+the CPU, std140 needs 16". `bool` (1 byte in Crux, 4 in GLSL / HLSL), pointers and bitfields
+are E0841 too. `hlsl_cbuffer` lands later (E0901). Pin the offsets your shader reflects with
+`static_assert(memory::offset_of<..>(..) == N)`, so a shader change shows up as E0835.
+
+```crux run expect-exit=42
+module raw::gpu;
+
+import std::memory;
+
+@layout::gpu("std140")
+c struct Light {
+    @layout::vec position: f32[4];
+    @layout::vec color: f32[4];
+}
+
+@layout::gpu("std140")
+c struct Frame {
+    @layout::vec eye: f32[3]; // vec3 at 0, a scalar may follow at 12
+    time: f32;
+    count: u32;
+    _pad: u32[3];
+    lights: Light[2]; // struct array: base alignment 16, stride 32
+}
+
+@layout::gpu("scalar")
+c struct Vertex {
+    weight: f32;
+    @layout::vec normal: f32[3]; // scalar layout: vec3 aligns to 4
+}
+
+static_assert(memory::offset_of<Frame>(.time) == 12, "shares the vec3's 16 bytes");
+static_assert(memory::offset_of<Frame>(.lights) == 32, "after the padding");
+static_assert(memory::offset_of<Vertex>(.normal) == 4, "scalar vec3");
+
+fn main(): i32 {
+    let frame = Frame {
+        eye: [0.0, 1.0, 2.0],
+        time: 0.5,
+        count: 2,
+        _pad: [0, 0, 0],
+        lights: [
+            Light { position: [0.0, 0.0, 0.0, 1.0], color: [1.0, 1.0, 1.0, 1.0] },
+            Light { position: [1.0, 0.0, 0.0, 1.0], color: [1.0, 0.0, 0.0, 1.0] },
+        ],
+    };
+    if (memory::size_of<Frame>() != 96 || frame.count != 2) {
+        return 1;
+    }
+    return 42;
+}
+```
+
 ## `Plain` types and byte operations
 
 A type is `Plain` when every bit pattern is a valid value: integers, floats, sized arrays of

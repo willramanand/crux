@@ -213,8 +213,9 @@ Each row: case — expected — test (step).
   C read / write both directions Win + Linux (L21). Done (`h3-3b-native-bits`, `### H3.3b`, D814: native + packed
   bitfields, twins 6 profiles + host byte image). L21 C round trip + L15 `c enum` + Linux run = debt rows (no
   `extern C` / `c enum` in tree).
-- H3.4a `@layout::gpu` std140 / std430 / scalar checker + `@layout::vec` registry row + E0841 text; `scripts/gen_gpu_layout_fixtures.py`
+- [x] H3.4a `@layout::gpu` std140 / std430 / scalar checker + `@layout::vec` registry row + E0841 text; `scripts/gen_gpu_layout_fixtures.py`
   (offline, VulkanSDK slangc + spirv-reflect) -> `tests/fixtures/gpu_layout/*.json`. Tests: L22-L26 + fixtures.
+  Done (`h3-4a-gpu`, `### H3.4a`, D815: `_` padding fields, glslang oracle).
 - H3.4b `hlsl_cbuffer` (dxc reflection fixtures) + mapping rows `Simd` / `f16` / `bf16` (D-C60, tests gated on H7,
   D-C62) + Rhift-shaped generated module (R-G7). Tests: L27-L29, generated module, E0835 + E0841 flips.
 - H3.5 [S] polish only: formatter + tree-sitter / VS Code / Zed grammars + LSP hover size / align (lane C); manual
@@ -385,6 +386,13 @@ Each row: case — expected — test (step).
   `c struct`): Itanium never pads before a bitfield under any pack (clang probe: `a:4; b:30` puts b
   at bit 4 for both `__attribute__((packed))` and `pragma pack(2)`), so fields straddle units;
   MSVC keeps its unit rule at the capped alignment. D812's E0901 removed.
+- D815 (H3.4a, lane B) [L] a `@layout::gpu` field whose name starts with `_` (`_pad: u32[3]`) is CPU-only
+  padding: it takes bytes, the GPU check skips it (no shader member, no stride / alignment check), so the
+  E0841 fix "insert padding" works in std140 (`u32[3]` would otherwise be a stride-4 array). Oracle tool
+  (D-C61 deviation): `glslangValidator -V` (GLSL reference compiler, same SDK) + `spirv-reflect -y`
+  instead of `slangc`; same SPIR-V offsets, GLSL is the spec's notation. `@layout::vec` only on fields of
+  a `@layout::gpu` record (parser target `GpuField`), so a nested record holding vectors carries
+  `@layout::gpu` too; a nested record is checked under the outer rule.
 
 ## Implementation notes
 
@@ -574,3 +582,24 @@ Each row: case — expected — test (step).
   native `Pixel` + `PageEntry` run doctest.
 - Left (hardening-debt.md H3.3b rows): L21 C read / write both directions (no `extern C`), L15
   (`c enum` not in tree), Linux / arm64 run of the byte image (G4 / HX).
+
+### H3.4a (branch `h3-4a-gpu`)
+- `src/layout.cpp` `gpu_check` (`GpuChecker`): walks the c struct with the engine rule (`field_layout` +
+  align-up, same as `layout_report`), maps each field (D-C60: 2 / 4 / 8-byte scalars, `@layout::vec T[2..4]` =
+  vecN align 2s / 4s / 4s (scalar: s), arrays align = element (std140 round 16), stride = size rounded to
+  it, nested `c struct` = max member align (std140 16), size rounded) and fails E0841 on: offset not a
+  multiple of the base align, vector straddle (std140 / std430), CPU element stride != GPU stride, a member
+  below the end-of-aggregate floor (`align_up(off + size, align)` after a struct / array), bitfields,
+  non-GPU types. Nested records walk once per use. Called from the checker `layouts()` pass after all
+  nominal layouts (`each` = recovery). `gpu_field_check` runs in the field pass before E0609: `@layout::vec`
+  shape E0802 (L23c), `bool` E0841 (L25).
+- Registry: `gpu` effective on `c struct`, `hlsl_cbuffer` refused in `Parser::attach_builtins` (E0901
+  "(H3.4b)"), `vec` effective on `GpuField` (parser passes it for fields of a gpu record), `cb_element` ->
+  "(H3.4b)". `capabilities` lists gpu + vec effective.
+- Tests: `test_layout_gpu_rules` (L22-L26 accept / reject with message text, padding floor, pointer,
+  bitfield), `test_gpu_layout_fixtures` (13 cases from `tests/fixtures/gpu_layout/cases.json`: generated
+  `static_assert(offset_of)` per reflected member + `size_of<elem>() == stride`; ok cases check clean,
+  E0841 cases also fail E0835 with the directives stripped). Manual ch. 14 `## GPU layouts` + doctest,
+  ch. 13 E0841 row.
+- Left (hardening-debt.md H3.4a rows): matrices / arrays of vectors not mapped, nested-record errors point
+  into the inner record with the outer name, `distinct` fields refused, no Linux run of the fixture script.

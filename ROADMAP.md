@@ -810,7 +810,7 @@ Lane C (tooling):
         twins 6 profiles + host byte image O0 / O2 (`h3-3b-native-bits`)
       Check: C twin read / write both directions, Win + Linux = hardening-debt.md H3.3b rows (no `extern C` yet)
 - [ ] H3.4 [O] `@layout::gpu(...)` checker (std140, std430, scalar, hlsl_cbuffer), E0841. Slices: a GLSL rules +
-      slangc / spirv-reflect fixtures, b hlsl_cbuffer + dxc fixtures + Simd / f16 rows + Rhift generated module.
+      slangc / spirv-reflect fixtures [x] (`h3-4a-gpu`, D815), b hlsl_cbuffer + dxc fixtures + Simd / f16 rows + Rhift generated module.
       Check: Vulkan spec offset / stride cases + DXC cbuffer reflection fixtures (generated offline, committed)
 - [ ] H3.5 [S] Interface hash includes layout directives; formatter + grammars + LSP; manual chapter "Layout".
       Check: interface-change cache test; manual-doctest
