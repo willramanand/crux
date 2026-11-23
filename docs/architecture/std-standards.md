@@ -87,6 +87,7 @@ Wrapper rules:
 | Module | Standard | Conformance source |
 |---|---|---|
 | `std::string::utf8` (R2) | RFC 3629, Unicode 16 ch. 3 (D92, U+FFFD best practice) | Unicode test data, Markus Kuhn stress test |
+| `std::memory` allocators (R5.2) | C11 `aligned_alloc` contract (power-of-two align), object size <= `isize::MAX` | Layout overflow vectors, `testing::Failing` k-sweep + `Counting` leak check, ASan round trip |
 | text/unicode (R5) | UAX #15 normalization, UAX #29 segmentation | Unicode `NormalizationTest.txt`, `GraphemeBreakTest.txt` |
 | formatting / float text (R5) | IEEE 754-2019, shortest round-trip | Ryu/Grisu vectors, round-trip fuzz |
 | base64/hex (R7) | RFC 4648 | RFC 4648 §10 vectors |

@@ -187,6 +187,15 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   keeps `aligned_alloc`. Over-aligned realloc = allocate + copy + free (no in-place growth above 16).
 - D818 (R5.1b builder) Raw trio blocks carry no trace header and print no `crux.alloc` lines (std
   `testing::Counting` R5.2b counts instead); size 0 = a unique 1-byte block; size > isize::MAX = None.
+- D819 (R5.2a builder) `AllocError` = enum `{ out_of_memory, invalid_layout }` (one error type for `Layout`
+  constructors and allocators, so `try Layout.array<T>(n)` works inside `fails AllocError`). Alt: Rust-style
+  separate `LayoutError` + ZST `AllocError`.
+- D820 (R5.2a builder) `Allocator.reallocate(block, old: Layout, new_size: usize)` keeps `old.align()` (matches
+  the raw intrinsic; no align change on resize). Alt: a full new `Layout` (align change = allocate + copy).
+- D821 (R5.2b builder) `Failing.new(inner, k)` fails exactly request `k` (0-based; `allocate` + `reallocate`
+  counted together, `deallocate` never), later ones pass. Alt: fail every request from `k` on.
+- D822 (R5.2b builder) `Failing<A: Allocator>` / `Counting<A: Allocator>` wrap their inner allocator by value
+  (`inner()` borrows it), so they stack (`Counting.new(Failing.new(Heap {}, k))`). Alt: Heap-only wrappers.
 
 Estimate: 13 steps / 30 slices
 
@@ -209,3 +218,22 @@ Estimate: 13 steps / 30 slices
 - Tests: `test_aligned_new` (64 / 4096, O0 + O2, traced pairs), `test_raw_allocation` (size 0, huge -> None,
   realloc keeps bytes both paths, P0010, E0844, E0830, arity), sanitize-address aligned + raw run, LSP 18 rows,
   manual ch14 `## Raw allocation` doctest. Linux (WSL) run not done in this step (debt row).
+
+### R5.2
+- Std only, no compiler change: `stdlib/std/memory.cx` (`AllocError` D819, `Layout`, `interface Allocator`,
+  `Heap`), `stdlib/std/memory/testing.cx` (`Failing` D821, `Counting`; generic wrappers D822).
+- `Layout` fields are private `bytes` / `alignment` (a field named like its accessor is E0101). Guards in
+  `Layout.from_size_align`: align 0 / not a power of two / > isize::MAX (2^63) -> `invalid_layout`;
+  `size > isize::MAX - (align - 1)` -> `invalid_layout` (checked before any add). `Layout.array<T>(n)`: element 0
+  -> size 0; else `n > (isize::MAX - (align - 1)) / element` -> `invalid_layout` before the multiply. So every
+  `Layout` reaching `Heap` is valid and the intrinsic's P0010 guard never fires from std.
+- `reallocate` is a required method (L7 default bodies not landed); default body = allocate + copy + deallocate
+  when L7 lands (D820 keeps align). `Heap.reallocate` re-checks `new_size` through `from_size_align`.
+- Bad conformance = E0412 (missing method) / E0413 (wrong signature, e.g. `allocate` without `fails`): the
+  plan's E0411 was retired by D706 (interface-syntax-revert.md).
+- `defer` takes a statement, not `unsafe { }`: tests free through a safe generic `release(a, p, l)` helper.
+- Tests: `test_std_allocator` (O0 + O2: Layout vectors usize max / 2^63 / 0 / 3 / 2^60 * 8 / isize::MAX, Heap
+  round trip + realloc keeps bytes, huge allocate -> out_of_memory, E0412 / E0413), `test_std_testing_allocators`
+  (k = 0..4 sweep over a 5-request fn -> out_of_memory + live 0 + request count; k = 5 peak 112 / 4 allocs),
+  sanitize-address Heap + Counting round trip, manual ch14 `## Allocators` doctest. Link size unchanged (std
+  not linked by hello world).

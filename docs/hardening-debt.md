@@ -1123,3 +1123,5 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] runtime | R5.1a: aligned `new` + raw trio not run on Linux (WSL) in the step (FAST MODE, G4 phase end): aligned_alloc path, ASan Linux | runtime/panic.c crux_block_allocate | HX1 / phase-end G4
 - [ ] runtime | R5.1a: over-aligned blocks have slack (Windows malloc + align, Linux aligned_alloc rounding): ASan misses an overflow into it; `CRUX_INTERNAL_RUNTIME_FAULT` planted read lands in slack for align > 16 types | runtime/panic.c | HX
 - [ ] runtime | R5.1b: raw trio not traced (D818) and size / align of deallocate are trusted (no debug check that they match the block) | runtime/panic.c crux_rt_* | R5.2b Counting / HX
+- [ ] std | R5.2: Layout guards tested by vectors only (no fuzz / property sweep over size x align); Counting does not verify that deallocate layout matches the allocate one | stdlib/std/memory.cx Layout.from_size_align, stdlib/std/memory/testing.cx Counting.deallocate | HX
+- [ ] std | R5.2: Allocator round trip + Failing sweep not run on Linux (WSL) in the step (FAST MODE) | tests/test_compiler.py test_std_allocator | phase-end G4
