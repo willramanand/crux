@@ -5,11 +5,14 @@ the same code + span (corpus files C++ rejects + the SNIPPETS below).
 
 Usage: test_fmt_cx.py [--layout] <cruxc> <crux-lex-probe> <workdir> [file.cx ...]
 (`--layout`: slice 3 layout parser roles vs `crux-lex-probe --roles`, see LAYOUT_PROGRAM.)
-       test_fmt_cx.py --render <cruxc> <crux> <workdir> [file.cx ...]
-(`--render`: slices 5-6 `writer::format_checked` output bytes vs `crux fmt`, default options +
-OPTION_SETS, safety-net trips NET_TRIPS, see RENDER_PROGRAM.)
+       test_fmt_cx.py --render <cruxc> <crux> <fmt-cx> <workdir> [file.cx ...]
+(`--render`: slice 8 `fmt-cx` exe output bytes vs `crux fmt`, default options + OPTION_SETS;
+generated programs for the safety-net trips NET_TRIPS and BAD_OPTIONS.)
+       test_fmt_cx.py --cli|--fuzz <fmt-cx> <crux> <workdir>
+(`--cli`: exit codes, stdin, directory walk, config lookup, untouched files; `--fuzz`: seeded
+differential vs `crux fmt` over the `crux-fuzz-formatter` seed set.)
 
-Today Crux has no file / stdin I/O (R6a), so each file is embedded: the harness writes one
+Lexer / layout modes embed each file (they compare internal tables, not CLI output): the harness writes one
 program per input holding the source bytes and the C++ triples (from crux-lex-probe) as array
 literals; it walks `lex::piece` from 0 and exits 0 on a match, 10 + piece index (capped) at the
 first mismatch, 1 / 2 on a length mismatch. A rejected input (probe prints
@@ -20,9 +23,11 @@ stream ends without one, 4 on a different code / span).
 import concurrent.futures
 import os
 import pathlib
+import random
 import shutil
 import subprocess
 import sys
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LEXER = ROOT / "tools" / "fmt-cx" / "lex.cx"
@@ -545,65 +550,9 @@ def check_layout(cruxc, probe, work, index, path):
     return f"ok {path.name}: {len(roles) // 2} C++ roles", True, len(roles) // 2
 
 
-# `--render` (slices 5-6): `writer::format_checked` output == `crux fmt` output, bytes compared
-# inside the program for the default options (an empty `--config`). Exit: 5 + `failed` Crux
-# refused, 2 length differs after an equal prefix, 20 + line (capped 220) of the first differing
-# byte. Then each OPTION_SETS entry k (slice 6) formats again with those options and compares
-# length + a polynomial hash (mod a 32-bit prime; one build per file, no stack for 12 outputs):
-# exit 230 + k on a mismatch, or when Crux and `crux fmt` disagree on refusing.
-RENDER_PROGRAM = """module fmt_cx_check;
-import lex;
-import layout;
-import writer;
-fn digest(f: &mut writer::Format): u64 {{
-    var h: u64 = 0;
-    var i: usize = 0;
-    while (i < f.len) {{
-        h = (h * 31 + f.out[i] as u64) % 4294967291;
-        i += 1;
-    }}
-    return h;
-}}
-fn main(): i32 {{
-    var src: u8[{n}] = [{src}];
-    var want: u8[{m}] = [{want}];
-    var p = layout::empty();
-    var f = writer::empty();
-    var c = writer::check_empty();
-    writer::format_checked(&src, &mut p, &mut f, &mut c);
-    if (f.failed != 0) {{
-        return (5 + f.failed) as i32;
-    }}
-    var i: usize = 0;
-    var line: usize = 1;
-    while (i < f.len && i + 1 < want.len()) {{
-        if (f.out[i] != want[i]) {{
-            if (line > 200) {{
-                return 220;
-            }}
-            return (20 + line) as i32;
-        }}
-        if (want[i] == 10) {{
-            line += 1;
-        }}
-        i += 1;
-    }}
-    if (f.len + 1 != want.len()) {{
-        return 2;
-    }}
-{sets}    return 0;
-}}
-"""
-
-# One option set check inside RENDER_PROGRAM: `want` = (length, hash) or None (`crux fmt`
-# refuses: Crux must refuse too, E0902 -> `failed` 6).
-SET_CHECK = """    f.options = writer::defaults();
-{assign}    writer::format_checked(&src, &mut p, &mut f, &mut c);
-    if ({mismatch}) {{
-        return {code};
-    }}
-"""
-
+# `--render` (slice 8): each corpus file goes through the real `fmt-cx` exe (`--stdin
+# --stdin-filepath --config`) and `crux fmt` with the same arguments, default options +
+# OPTION_SETS: bytes equal, or both refuse (a C++ E0902 refusal needs the Crux E0902 line).
 # Slice 6 option matrix: each option non-default once + 2 combos. Name -> (`crux fmt` TOML,
 # Crux `Options` assignments).
 OPTION_SETS = [
@@ -624,13 +573,6 @@ OPTION_SETS = [
      ["indent_width = 8", "line_width = 120", "wrapping = .always", "newline = .crlf",
       "commas = .multiline"]),
 ]
-
-
-def digest(data):
-    h = 0
-    for b in data:
-        h = (h * 31 + b) % 4294967291
-    return h
 
 
 RENDER_REFUSE_PROGRAM = """module fmt_cx_check;
@@ -728,55 +670,234 @@ def check_bad_options(cruxc, work, name, assign):
 CAP_REFUSALS = {"deep-interpolation.cx"}
 
 
-def oracle_run(crux, folder, data, name, toml):
+def run_formatter(command, folder, data, name, toml):
+    """`crux fmt` or `fmt-cx` over stdin with config `toml`: (output bytes, "") or (None, stderr)."""
     config = folder / f"{name}.toml"
     config.write_text(toml, encoding="utf-8")
-    run = subprocess.run([crux, "fmt", "--stdin", "--stdin-filepath", str(folder / "in.cx"),
-                          "--config", str(config)], input=data, capture_output=True)
+    run = subprocess.run(command + ["--stdin", "--stdin-filepath", str(folder / "in.cx"),
+                                    "--config", str(config)], input=data, capture_output=True,
+                         timeout=120)
     if run.returncode != 0:
-        why = run.stderr.decode("utf-8", "replace").strip().splitlines()
-        return None, why[0] if why else f"exit {run.returncode}"
+        why = run.stderr.decode("utf-8", "replace").strip()
+        return None, why or f"exit {run.returncode}"
     return run.stdout, ""
 
 
-def check_render(cruxc, crux, work, index, path):
+def differ(fmt_cx, crux, folder, data, name, toml):
+    """None when `fmt-cx` == `crux fmt` (bytes, or both refuse), else what differs."""
+    want, why = run_formatter([crux, "fmt"], folder, data, name, toml)
+    got, crux_why = run_formatter([fmt_cx], folder, data, name, toml)
+    if want is None:
+        if got is not None:
+            return f"C++ refuses ({why.splitlines()[0]}), Crux formats"
+        if "E0902" in why and "E0902" not in crux_why:
+            return f"C++ E0902, Crux refuses otherwise ({crux_why.splitlines()[-1]})"
+        return None
+    if got is None:
+        return f"Crux refuses ({crux_why.splitlines()[-1]})"
+    if got != want:
+        at = next((i for i, (a, b) in enumerate(zip(got, want)) if a != b), min(len(got), len(want)))
+        return f"bytes differ at {at} (line {want[:at].count(b'\n') + 1}), {len(got)} vs {len(want)}"
+    return None
+
+
+def check_render(fmt_cx, crux, work, index, path):
     folder = work / f"{index:03d}_{path.stem}"
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
     data = path.read_bytes()
-    src = ", ".join(str(b) for b in data)
-    want, why = oracle_run(crux, folder, data, "default", "")
-    if want is None:
-        # E0902 = the C++ safety net: Crux must trip its own (`failed` 6); else any refusal.
-        refused = "(f.failed == 6)" if "E0902" in why else "(f.failed != 0)"
-        status, detail = build_and_run(cruxc, folder, RENDER_REFUSE_PROGRAM.format(
-            n=len(data), src=src, refused=refused))
-        if status != 0:
-            return f"FAIL {path.name}: C++ refuses ({why}), Crux exit {status} {detail}", False, 0
-        return f"ok {path.name}: refused", True, 0
-    sets = ""
-    for k, (name, toml, assign) in enumerate(OPTION_SETS):
-        out, why = oracle_run(crux, folder, data, name, toml)
-        if out is None:
-            mismatch = "f.failed != 6" if "E0902" in why else "f.failed == 0"
-        else:
-            mismatch = (f"f.failed != 0 || f.len != {len(out)} || "
-                        f"digest(&mut f) != {digest(out)}")
-        sets += SET_CHECK.format(assign="".join(f"    f.options.{a};\n" for a in assign),
-                                 mismatch=mismatch, code=230 + k)
-    status, detail = build_and_run(cruxc, folder, RENDER_PROGRAM.format(
-        n=len(data), src=src, m=len(want) + 1, want=", ".join(str(b) for b in want + b"\0"),
-        sets=sets))
-    if status is None:
-        return f"FAIL {path.name}: {detail}", False, 0
-    if status == 10 and path.name in CAP_REFUSALS:
-        return f"skip {path.name}: Crux cap refuses (D-C48)", True, 0
-    if status != 0:
-        where = f" (line {status - 20})" if 20 <= status < 230 else ""
-        if status >= 230:
-            where = f" (options {OPTION_SETS[status - 230][0]})"
-        return f"FAIL {path.name}: exit {status}{where}", False, 0
-    return f"ok {path.name}: {len(want)} bytes x {len(OPTION_SETS) + 1} option sets", True, len(want)
+    size = 0
+    for name, toml, _ in [("default", "", [])] + OPTION_SETS:
+        problem = differ(fmt_cx, crux, folder, data, name, toml)
+        if problem and path.name in CAP_REFUSALS and problem.startswith("Crux refuses"):
+            return f"skip {path.name}: Crux cap refuses (D-C48)", True, 0
+        if problem:
+            return f"FAIL {path.name}: options {name}: {problem}", False, 0
+        if name == "default":
+            size = len(run_formatter([crux, "fmt"], folder, data, name, toml)[0] or b"")
+            if size == 0 and data:
+                return f"ok {path.name}: refused", True, 0
+    return f"ok {path.name}: {size} bytes x {len(OPTION_SETS) + 1} option sets", True, size
+
+
+# `--fuzz` (slice 8): differential over the C++ `crux-fuzz-formatter` seed set (the replay dirs in
+# CMakeLists.txt) plus MUTANTS seeded mutations of each (fixed RNG seed): bytes equal or both
+# refuse. Mutations: delete / duplicate / swap a range, insert a token, truncate.
+FUZZ_DIRS = ["examples", "tests/fuzz/regressions", "tests/fuzz/text", "tests/fuzz/r4"]
+MUTANTS = 24
+FUZZ_TOKENS = [b"{", b"}", b"(", b")", b";", b",", b"\n", b"//x\n", b"/*c*/", b"$\"{a}\"", b"fn ",
+               b"let ", b"match x {", b"=>", b"<", b">", b"::", b"\"", b"'", b"@", b"\r\n", b" "]
+
+
+def mutate(data, rng):
+    if not data:
+        return rng.choice(FUZZ_TOKENS)
+    n = len(data)
+    a = rng.randrange(n)
+    b = min(n, a + rng.randrange(1, 64))
+    kind = rng.randrange(5)
+    if kind == 0:
+        return data[:a] + data[b:]
+    if kind == 1:
+        return data[:b] + data[a:b] + data[b:]
+    if kind == 2:
+        c = rng.randrange(n)
+        d = min(n, c + (b - a))
+        if c < a:
+            a, b, c, d = c, d, a, b
+        if b > c:
+            return data[:a] + data[b:]
+        return data[:a] + data[c:d] + data[b:c] + data[a:b] + data[d:]
+    if kind == 3:
+        return data[:a] + rng.choice(FUZZ_TOKENS) + data[a:]
+    return data[:a]
+
+
+def fuzz_inputs():
+    seeds = sorted(p for d in FUZZ_DIRS for p in (ROOT / d).rglob("*") if p.is_file())
+    rng = random.Random(8)
+    inputs = []
+    for seed in seeds:
+        data = seed.read_bytes()
+        inputs.append((seed.relative_to(ROOT).as_posix(), data))
+        for k in range(MUTANTS):
+            inputs.append((f"{seed.relative_to(ROOT).as_posix()}#{k}", mutate(data, rng)))
+    return seeds, inputs
+
+
+def check_fuzz(fmt_cx, crux, work, index, name, data):
+    folder = work / f"fuzz{index:05d}"
+    folder.mkdir(parents=True, exist_ok=True)
+    problem = differ(fmt_cx, crux, folder, data, "default", "")
+    if problem:
+        (work / f"mismatch{index:05d}.cx").write_bytes(data)
+        if pathlib.PurePosixPath(name.split("#")[0]).name in CAP_REFUSALS and \
+           problem.startswith("Crux refuses"):
+            return f"skip {name}: Crux cap refuses (D-C48)", True
+        return f"FAIL {name}: {problem} (input mismatch{index:05d}.cx)", False
+    shutil.rmtree(folder, ignore_errors=True)
+    return f"ok {name}", True
+
+
+# `--cli` (slice 8): the exe's own behavior (exit codes, stdin, directory walk, config lookup,
+# untouched files) in a scratch tree.
+UGLY = b"module m;\nfn f( a:i32 ) {   g(a); }\n"
+PRETTY = b"module m;\nfn f(a: i32) {\n    g(a);\n}\n"
+PRETTY_2 = b"module m;\nfn f(a: i32) {\n  g(a);\n}\n"
+
+
+def check_cli(fmt_cx, crux, work):
+    root = work / "cli"
+    shutil.rmtree(root, ignore_errors=True)
+    failures = []
+
+    def run(*args, data=None, cwd=None):
+        return subprocess.run([fmt_cx, *map(str, args)], input=data, capture_output=True,
+                              cwd=cwd or root, timeout=60)
+
+    def expect(label, condition, detail=""):
+        if not condition:
+            failures.append(f"FAIL cli {label} {detail}".rstrip())
+
+    tree = {
+        "a.cx": UGLY, "ok.cx": PRETTY, "sub/b.cx": UGLY, "sub/deep/crux-fmt.toml": b"indent_width = 2\n",
+        "sub/deep/c.cx": UGLY, ".hidden/h.cx": UGLY, "build/x.cx": UGLY, "vendor/v.cx": UGLY,
+        "notes.txt": b"x", "bad.cx": b"module m;\nfn f( {\n",
+    }
+    for name, data in tree.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(data)
+    # --stdin: formatted bytes on stdout; --check over stdin: exit 1 + the name on stderr.
+    r = run("--stdin", "--stdin-filepath", "in.cx", data=UGLY)
+    expect("stdin", (r.returncode, r.stdout) == (0, PRETTY), r.stderr)
+    r = run("--stdin", "--stdin-filepath", "sub/deep/in.cx", data=UGLY)
+    expect("stdin-config", (r.returncode, r.stdout) == (0, PRETTY_2), r.stderr)
+    r = run("--stdin", "--stdin-filepath", "in.cx", "--check", data=UGLY)
+    expect("stdin-check", r.returncode == 1 and b"needs formatting" in r.stderr, r.returncode)
+    r = run("--stdin", "--check", "--stdin-filepath", "in.cx", data=PRETTY)
+    expect("stdin-check-clean", (r.returncode, r.stdout, r.stderr) == (0, b"", b""), r.stderr)
+    # --check over a directory: exit 1, the unformatted files listed (hidden / build / vendor
+    # skipped), nothing written.
+    r = run("--check", "sub", "a.cx", "ok.cx")
+    listed = sorted(line.rsplit(os.sep, 1)[-1] for line in r.stderr.decode().splitlines())
+    expect("check", r.returncode == 1 and listed == ["a.cx", "b.cx", "c.cx"], r.stderr)
+    expect("check-no-write", (root / "a.cx").read_bytes() == UGLY)
+    r = run("--check", "ok.cx")
+    expect("check-clean", (r.returncode, r.stderr) == (0, b""), r.stderr)
+    # A refused input: exit 2, no file touched (all inputs format before any write).
+    r = run(".", "bad.cx")
+    expect("refuse", r.returncode == 2 and b"FMT0003" in r.stderr, r.stderr)
+    expect("refuse-no-write", (root / "a.cx").read_bytes() == UGLY)
+    (root / "bad.cx").unlink()
+    # Write mode: a directory walk rewrites the unformatted files (config from the nested dir),
+    # leaves formatted / skipped ones alone (mtime kept).
+    old = (root / "ok.cx").stat().st_mtime_ns
+    time.sleep(0.05)
+    r = run(".")
+    expect("write", r.returncode == 0, r.stderr)
+    expect("write-a", (root / "a.cx").read_bytes() == PRETTY)
+    expect("write-nested-config", (root / "sub/deep/c.cx").read_bytes() == PRETTY_2)
+    expect("write-unchanged-mtime", (root / "ok.cx").stat().st_mtime_ns == old)
+    expect("skip-hidden", (root / ".hidden/h.cx").read_bytes() == UGLY)
+    expect("skip-build", (root / "build/x.cx").read_bytes() == UGLY)
+    expect("skip-vendor", (root / "vendor/v.cx").read_bytes() == UGLY)
+    r = run("--check", ".")
+    expect("idempotent", (r.returncode, r.stderr) == (0, b""), r.stderr)
+    # Config lookup from a nested directory = `crux fmt`'s.
+    (root / "sub/deep/c.cx").write_bytes(UGLY)
+    want = subprocess.run([crux, "fmt", "--stdin", "--stdin-filepath", "sub/deep/c.cx"], input=UGLY,
+                          capture_output=True, cwd=root).stdout
+    expect("config-oracle", want == PRETTY_2)
+    r = run("sub/deep/c.cx")
+    expect("config-file", (root / "sub/deep/c.cx").read_bytes() == want, r.stderr)
+    # @LIST, errors: unknown option / bad config key / duplicate file / missing file -> exit 2.
+    (root / "a.cx").write_bytes(UGLY)
+    (root / "list.txt").write_bytes(b"\xef\xbb\xbfa.cx\r\n\r\n")
+    r = run("@list.txt")
+    expect("list", r.returncode == 0 and (root / "a.cx").read_bytes() == PRETTY, r.stderr)
+    r = run("--bogus")
+    expect("unknown-option", r.returncode == 2 and r.stderr.startswith(b"FMT0001"), r.stderr)
+    (root / "bad.toml").write_bytes(b"tabs = true\n")
+    r = run("--config", "bad.toml", "a.cx")
+    expect("bad-config", r.returncode == 2 and b"unknown formatter setting 'tabs'" in r.stderr,
+           r.stderr)
+    (root / "bad.toml").write_bytes(b"line_width = 300\n")
+    r = run("--config", "bad.toml", "a.cx")
+    expect("config-range", r.returncode == 2 and b"invalid formatter setting" in r.stderr, r.stderr)
+    r = run("a.cx", "a.cx")
+    expect("duplicate", r.returncode == 2 and b"duplicate formatter target" in r.stderr, r.stderr)
+    r = run("missing.cx")
+    expect("missing", r.returncode == 2 and b"FMT0002" in r.stderr, r.stderr)
+    r = run()
+    expect("no-operand", r.returncode == 2, r.stderr)
+    r = run("--stdin", data=UGLY)
+    expect("stdin-no-path", r.returncode == 2, r.stderr)
+    # Dedup + write target are canonical paths (C++ `fs::canonical`): a link operand writes
+    # through to its target, link + target named together is a duplicate (POSIX only: Windows
+    # symlinks need a privilege).
+    if os.name != "nt":
+        (root / "real.cx").write_bytes(UGLY)
+        (root / "link.cx").symlink_to("real.cx")
+        r = run("link.cx")
+        expect("link-write", r.returncode == 0 and (root / "link.cx").is_symlink()
+               and (root / "real.cx").read_bytes() == PRETTY, r.stderr)
+        r = run("link.cx", "real.cx")
+        expect("link-duplicate", r.returncode == 2 and b"duplicate formatter target" in r.stderr,
+               r.stderr)
+    else:
+        # The same file spelled in another case is one target.
+        r = run("a.cx", "A.CX")
+        expect("case-duplicate", r.returncode == 2 and b"duplicate formatter target" in r.stderr,
+               r.stderr)
+    # Many files: a directory of 300 (one sorted walk, one dedup pass) formats each once.
+    many = root / "many"
+    many.mkdir()
+    for n in range(300):
+        (many / f"f{n:03}.cx").write_bytes(UGLY)
+    r = run("many", "many/f007.cx", "many")
+    expect("many", r.returncode == 0 and all((many / f"f{n:03}.cx").read_bytes() == PRETTY
+                                              for n in range(300)), r.stderr)
+    return failures
 
 
 def build_and_run(cruxc, folder, program):
@@ -836,15 +957,45 @@ def check(cruxc, probe, work, index, path):
     return f"ok {path.name}: {len(want) // 3} pieces", True, len(want) // 3
 
 
+def cli_or_fuzz(mode, fmt_cx, crux, work):
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    if mode == "--cli":
+        failures = check_cli(fmt_cx, crux, work)
+        for line in failures:
+            print(line)
+        print(f"fmt-cx cli: {len(failures)} failed")
+    else:
+        seeds, inputs = fuzz_inputs()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+            results = list(pool.map(lambda job: check_fuzz(fmt_cx, crux, work, job[0], *job[1]),
+                                    enumerate(inputs)))
+        failures = [line for line, passed in results if not passed]
+        skipped = sum(1 for line, _ in results if line.startswith("skip"))
+        for line in failures:
+            print(line)
+        print(f"fmt-cx fuzz: {len(seeds)} seeds, {len(inputs)} inputs, {skipped} cap skips, "
+              f"{len(failures)} mismatches")
+    if not failures:
+        shutil.rmtree(work, ignore_errors=True)
+    return 1 if failures else 0
+
+
 def main():
     args = sys.argv[1:]
     layout = bool(args) and args[0] == "--layout"
     render = bool(args) and args[0] == "--render"
-    if layout or render:
+    mode = args[0] if args and args[0] in ("--cli", "--fuzz") else ""
+    if layout or render or mode:
         args = args[1:]
-    if len(args) < 3:
+    if len(args) < 3 or render and len(args) < 4:
         print(__doc__)
         return 2
+    if mode:
+        return cli_or_fuzz(mode, args[0], args[1], pathlib.Path(args[2]))
+    fmt_cx = ""
+    if render:
+        fmt_cx = args.pop(2)
     cruxc, probe, work = args[0], args[1], pathlib.Path(args[2])
     work.mkdir(parents=True, exist_ok=True)
     files = [pathlib.Path(p) for p in args[3:]]
@@ -858,7 +1009,7 @@ def main():
                 case.write_bytes(data)
                 files.append(case)
         with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
-            results = list(pool.map(lambda job: check_render(cruxc, probe, work, *job),
+            results = list(pool.map(lambda job: check_render(fmt_cx, probe, work, *job),
                                     enumerate(files)))
             if not args[3:]:
                 results += list(pool.map(lambda item: check_net(cruxc, work, item[0], *item[1]),

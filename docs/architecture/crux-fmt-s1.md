@@ -87,7 +87,7 @@ Port the algorithm, not the lines. Crux-idiomatic shape:
    commas, newline auto D206), signature + fixpoint safety net (E0902); D-C87-D-C89.
 7. [x] slice 7 `s1-fmt-7`: tables -> `ArrayList`, output -> `ArrayList<u8>` (D-C249); capacity
    limits dropped (memory `no-arbitrary-limits`), depth caps kept.
-8. after R6a: real CLI `fmt-cx` exe (files, `--check`, `--stdin`, config lookup); harness reads
+8. [x] slice 8 `s1-fmt-8`: real CLI `fmt-cx` exe (files, `--check`, `--stdin`, config lookup); harness reads
    corpus files directly; fuzz differential (C++ `crux-fuzz-formatter` seeds -> both formatters,
    bytes equal or both refuse).
 9. perf A/B vs C++ (`crux fmt` on corpus + generated 100k project, paired, host lease); then decide
@@ -100,8 +100,11 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
 
 - `tools/fmt-cx/lex.cx` (module `lex`): tokens. Later `trivia`, `layout.cx`, `items.cx`, `render.cx`,
   `writer.cx`, `options.cx`, `main.cx` (CLI after R6a). Crux project (not `src/`): built by `cruxc`.
+- `tools/fmt-cx/main.cx` (module `fmt_cx`, slice 8): the CLI; CMake target `fmt-cx` builds
+  `fmt-cx.exe` with the in-tree `cruxc` (ALL).
 - `tests/lex_probe.cpp` (`crux-lex-probe`): C++ token dump; grows `--roles` (slice 3).
-- `tests/test_fmt_cx.py`: harness (`<cruxc> <probe> <workdir> [files]`), ctest `fmt-cx-lexer` (fast).
+- `tests/test_fmt_cx.py`: harness (`<cruxc> <probe> <workdir> [files]`), ctest `fmt-cx-lexer` (fast);
+  `--render` / `--cli` / `--fuzz` drive the exe (ctest `fmt-cx-render`, `fmt-cx-cli`, `fmt-cx-fuzz`).
 
 ## Verification plan
 
@@ -200,6 +203,13 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   `String` has no byte append (only validated `StringView` / `char`); CLI (slice 8) converts
   once via `String.from_utf8`. `failed` 2 (table overflow) retired; caps left = depth
   (`layout::max_depth` 256, `writer::max_groups` 512, `lex::max_nesting` 32 D-C48).
+- D-C258 (slice 8): `fmt-cx` CLI scope = the C++ `crux fmt` human CLI (FILE / DIR / `@LIST`,
+  `--check`, `--stdin` + `--stdin-filepath`, `--config`, same messages + exit codes 0 / 1 / 2,
+  same walk skips, `crux-fmt.toml` walk-up); left out: no-operand package discovery (refused
+  FMT0001: needs the manifest reader), `--format json` (refused), full TOML (subset: `key =
+  value`, `#` comments, integers, booleans, strings without escapes; else FMT0001), source size
+  cap, source-changed-meanwhile recheck, diagnostic positions (refusals print `E0902` / code
+  lines, no line:col). Output goes out as bytes (no `String.from_utf8`, D-C249 note superseded).
 - D-C47 (slice 2): differential corpus = every `.cx` in the repo (minus `.git`, `.claude`,
   `third_party`, `build*`) + 44 inline snippets; files C++ rejects are negative cases (code + span
   must match), so fixture rejects (`char-rejects.cx`, `editors/.../invalid.cx`) count too.
@@ -348,3 +358,21 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   splits, 4200 statement ends, 12403 roles, 1200 `<` open in one scan) == C++ roles.
 - ctest: lexer 178 ok, layout 169 ok (20817 roles), render 205 ok (522 KB output, 56 refused);
   `deep-interpolation.cx` stays a D-C48 depth-cap skip. Render ~29 s (-j 3 with lexer + layout).
+
+### slice 8 (`s1-fmt-8`)
+- `tools/fmt-cx/main.cx` (~800 lines): args via `env::args` (`OsString` bytes), files gathered as
+  one byte blob + `Entry` spans (absolute, `normalize`d), per-directory insertion sort by name
+  (separators low = C++ `std::set<fs::path>` order), skips hidden / `third_party` / `vendor` /
+  `build*` dirs + links (`read_dir` kinds), config walk-up cached per directory, all inputs
+  formatted before any `fs::write_atomic` (only changed files), stdin via `io::read_to_end`, stdout
+  via `io::BufWriter`. `main(): i32 fails io::Error` wraps `run(): i32 fails Stop` (exit 2 needs
+  catching: `main fails` exits 1, friction log).
+- Fuzz find fixed: layout accepted assignment to a non-place (`a + b += 1`, C++ E0106); new
+  `shape_place` (deref / index) + check in `simple` (snippets `render-assign-*`).
+- Harness: `--render` now runs the exe per file x 12 option sets (no generated wrapper; NET_TRIPS /
+  BAD_OPTIONS keep generated programs for internal hooks); `--cli` 27 checks (stdin, check exit
+  codes, walk skips, nested config == `crux fmt`, mtime kept, `@LIST`, errors); `--fuzz` 53 seeds
+  (`crux-fuzz-formatter` replay dirs) x (1 + 24 seeded mutants) = 1325 inputs, 0 mismatches
+  (2 D-C48 cap skips).
+- ctest: render 239 ok (720 KB, 64 refused) ~27 s, cli ~3 s, fuzz ~18 s, lexer / layout unchanged.
+- Left (slice 9 / HX): D-C258 omissions, perf A/B vs `crux fmt` (slice 9), fuzz on option sets.

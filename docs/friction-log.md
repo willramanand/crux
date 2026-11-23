@@ -334,3 +334,43 @@ Entry format:
 - Proposal: hug a last block-closure argument (`record(&mut cb, fn(p: &mut Pass) {` .. `});`), like
   rustfmt / gofmt / zig fmt.
 - Outcome:
+
+## 2026-11-23 S1 slice 8 (fmt-cx CLI) severity medium: block arms in value-producing `match`
+- Hurt: `let x = match fs::read_dir(p) { ok(l) => move l, err(e) => { report; return err(..); } };`
+  is E0901 "block arms in value-producing match expressions are not implemented". Every fallible
+  std call that needs a reported error turns into a statement `match` + flag / early return
+  (tools/fmt-cx/main.cx `absolute`, `read_all`, `walk`).
+- Workaround: statement `match` with `return` in the `ok` arm, error path after it.
+- Proposal: block arms yielding a value (Rust), or `try .. else |e| { .. }` style catch.
+- Outcome:
+
+## 2026-11-23 S1 slice 8 (fmt-cx CLI) severity low: no `if` expression, no composite `const`
+- Hurt: `bit = if (indent) 1 else 2;` is E0003; `const help: StringView = "..";` is E0901
+  (composite constants). Both are routine in CLI code.
+- Workaround: `var` + `if` statement; `fn help_text(): StringView { return ".."; }`.
+- Proposal: `if (c) a else b` expressions; `StringView` constants from literals.
+- Outcome:
+
+## 2026-11-23 S1 slice 8 (fmt-cx CLI) severity low: `main fails E` exit code fixed at 1
+- Hurt: a tool with exit 1 = "needs formatting" and 2 = error cannot let errors reach `main`
+  (`error: ..` + exit 1 collides with the check result).
+- Workaround: `main(): i32 fails io::Error` calls `run(): i32 fails Stop` and maps errors to 2.
+- Proposal: an `exit_code(self)` hook on E (like `description`), or `process::exit` docs.
+- Outcome:
+
+## 2026-11-23 S1 slice 8 (fmt-cx CLI) severity low: byte-slice helpers + sort missing
+- Hurt: comparing an `OsString` argument with `"--check"` needs a hand `same(a, b)` loop (no
+  `Slice<u8>` `==` / `starts_with` / `ends_with`); sorting `read_dir` entries needs a hand
+  insertion sort (std has no `slice::sort`); no TOML reader for `crux-fmt.toml` (hand subset).
+- Workaround: helpers in tools/fmt-cx/main.cx (`same`, `before`, `is_source`, `parse_config`).
+- Proposal: `slice::equal` / `starts_with` / `ends_with`, `slice::sort_by`, later `std::toml`.
+- Outcome:
+
+## 2026-11-23 S1 slice 8 (fmt-cx CLI) severity low: temporaries and `StringView` holes
+- Hurt: `at.view().parent()` in `if let` is E0204 (retained reference borrows a temporary);
+  `$"{s.view()}"` for a `String` is E0902 (D557 view from a borrowed input); `std::ffi::OsString`
+  in a type position is E0110 (needs an import).
+- Workaround: bind `let here = at.view();` first; `{s}` (a `String` hole works); `import
+  std::ffi::OsString;`.
+- Proposal: temporary lifetime extension in `if let`; E0902 note "use `{s}`".
+- Outcome:

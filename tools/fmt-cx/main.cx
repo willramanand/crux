@@ -1,0 +1,896 @@
+// fmt-cx: the Crux formatter as a command-line tool (S1 slice 8, crux-fmt-s1.md). Same CLI as the
+// C++ `crux fmt` where it overlaps: FILE / DIR / @LIST operands, `--check`, `--stdin`
+// `--stdin-filepath PATH`, `--config PATH`, `crux-fmt.toml` looked up from each file's directory
+// upward. Exit 0 success, 1 needs formatting (`--check`), 2 error. Every input is formatted before
+// any file is written; a file is replaced (fs::write_atomic) only when its bytes change.
+module fmt_cx;
+import lex;
+import layout;
+import writer;
+import std::collection;
+import std::collection::ArrayList;
+import std::env;
+import std::ffi::OsString;
+import std::fs;
+import std::io;
+import std::memory::AllocRef;
+import std::path::Path;
+import std::path::PathView;
+import std::string::String;
+import std::string::StringView;
+
+/// A failure already reported on stderr (exit 2).
+enum Stop {
+    reported,
+    io wraps io::Error,
+}
+
+/// One input file: its absolute, normalized (logical) path in `Tool.names`, its canonical path in
+/// `Tool.keys` (dedup key + write target, like C++ `fs::canonical`), its formatted bytes in
+/// `Tool.outs`.
+struct Entry {
+    name_start: usize;
+    name_end: usize;
+    key_start: usize;
+    key_end: usize;
+    explicit: bool;
+    dropped: bool;
+    changed: bool;
+    out_start: usize;
+    out_end: usize;
+}
+
+struct Tool {
+    check: bool;
+    names: ArrayList<u8>;
+    keys: ArrayList<u8>;
+    entries: ArrayList<Entry>;
+    outs: ArrayList<u8>;
+    // `--config PATH`: one set of options for every file.
+    fixed: bool;
+    fixed_options: writer::Options;
+    // The last looked-up directory and its options (files arrive grouped by directory).
+    cached: bool;
+    cache_dir: ArrayList<u8>;
+    cache_options: writer::Options;
+}
+
+fn help_text(): StringView {
+    return "fmt-cx [FILE|DIR|@LIST]... [--check] [--config PATH]\nfmt-cx --stdin --stdin-filepath PATH [--check] [--config PATH]\nDIR: every .cx file below it (hidden and build directories and links skipped). @LIST: one\nUTF-8 path per line, relative to the current directory.\nFiles are replaced only after all inputs format safely.\nExit: 0 success, 1 needs formatting in check mode, 2 error.";
+}
+
+fn same(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Byte order; with `components`, separators sort below every other byte so sorted names give the
+/// C++ component-wise `std::set<fs::path>` order.
+fn before(a: Slice<u8>, b: Slice<u8>, components: bool): bool {
+    var i: usize = 0;
+    while (i < a.len() && i < b.len()) {
+        var x = a[i] as u32;
+        var y = b[i] as u32;
+        if (components && (x == 47 || x == 92)) {
+            x = 0;
+        }
+        if (components && (y == 47 || y == 92)) {
+            y = 0;
+        }
+        if (x != y) {
+            return x < y;
+        }
+        i += 1;
+    }
+    return a.len() < b.len();
+}
+
+/// Sorts `order` (indices) by the keys `buf[starts[i]..ends[i]]`, ties by index: bottom-up merge
+/// sort, O(n log n).
+fn sort_order(
+    buf: Slice<u8>,
+    starts: &ArrayList<usize>,
+    ends: &ArrayList<usize>,
+    order: &mut ArrayList<usize>,
+    components: bool
+) {
+    let n = order.len();
+    var tmp = ArrayList<usize>.new();
+    var z: usize = 0;
+    while (z < n) {
+        tmp.push(0);
+        z += 1;
+    }
+    var width: usize = 1;
+    while (width < n) {
+        var lo: usize = 0;
+        while (lo < n) {
+            var mid = lo + width;
+            if (mid > n) {
+                mid = n;
+            }
+            var hi = lo + 2 * width;
+            if (hi > n) {
+                hi = n;
+            }
+            var a = lo;
+            var b = mid;
+            var o = lo;
+            while (o < hi) {
+                var take_a = false;
+                if (a < mid && b < hi) {
+                    let x = order[a];
+                    let y = order[b];
+                    // Take the right run's element only when strictly before the left's (stable).
+                    take_a = !before(
+                        buf.slice(starts[y], ends[y]),
+                        buf.slice(starts[x], ends[x]),
+                        components
+                    );
+                } else {
+                    take_a = a < mid;
+                }
+                if (take_a) {
+                    tmp[o] = order[a];
+                    a += 1;
+                } else {
+                    tmp[o] = order[b];
+                    b += 1;
+                }
+                o += 1;
+            }
+            lo += 2 * width;
+        }
+        var c: usize = 0;
+        while (c < n) {
+            order[c] = tmp[c];
+            c += 1;
+        }
+        width *= 2;
+    }
+}
+
+fn shown(bytes: Slice<u8>): String {
+    return String.from_utf8_lossy(bytes);
+}
+
+fn fail(code: StringView, message: StringView, what: Slice<u8>): void fails Stop {
+    let text = shown(what);
+    try io::eprintln($"{code}: {message}{text}");
+    return err(.reported);
+}
+
+fn absolute(given: Slice<u8>): Path fails Stop {
+    match fs::absolute(PathView.new(given)) {
+        ok(path) => {
+            return ok(path.view().normalize());
+        },
+        err(e) => {},
+    }
+    try fail("FMT0002", "cannot resolve path: ", given);
+    return err(.reported);
+}
+
+fn read_all(path: &Path, what: StringView): ArrayList<u8> fails Stop {
+    match fs::read_file(path.view(), AllocRef.heap()) {
+        ok(bytes) => {
+            return ok(move bytes);
+        },
+        err(e) => {},
+    }
+    try fail("FMT0002", what, path.as_bytes());
+    return err(.reported);
+}
+
+fn add(tool: &mut Tool, path: &Path, explicit: bool) {
+    let start = tool.names.len();
+    collection::extend_from_slice(&mut tool.names, path.as_bytes());
+    // Dedup key + write target: the symlink-resolved path. A path that does not resolve (missing)
+    // keeps its logical name; `run_files` reports it as not a file.
+    let key_start = tool.keys.len();
+    var resolved = false;
+    match fs::canonical(path.view()) {
+        ok(real) => {
+            collection::extend_from_slice(&mut tool.keys, real.as_bytes());
+            resolved = true;
+        },
+        err(e) => {},
+    }
+    if (!resolved) {
+        collection::extend_from_slice(&mut tool.keys, path.as_bytes());
+    }
+    tool.entries.push(
+        Entry {
+            name_start: start,
+            name_end: tool.names.len(),
+            key_start: key_start,
+            key_end: tool.keys.len(),
+            explicit: explicit,
+            dropped: false,
+            changed: false,
+            out_start: 0,
+            out_end: 0,
+        }
+    );
+}
+
+fn hidden_or_unowned(name: Slice<u8>): bool {
+    if (name.len() > 0 && name[0] == 46) {
+        return true;
+    }
+    return same(name, "third_party".bytes()) || same(name, "vendor".bytes()) || same(
+        name,
+        "build".bytes()
+    ) || same(name, "build-release".bytes()) || same(name, "build-linux".bytes()) || same(
+        name,
+        "build-linux-release".bytes()
+    );
+}
+
+fn is_source(name: Slice<u8>): bool {
+    let n = name.len();
+    return n > 3 && name[n - 3] == 46 && name[n - 2] == 99 && name[n - 1] == 120;
+}
+
+/// Regular `.cx` files below `dir` in sorted order; hidden / tool directories and links skipped
+/// (C++ `project::directory_sources`).
+fn walk(tool: &mut Tool, dir: &Path): void fails Stop {
+    var entries = ArrayList<fs::DirEntry>.new();
+    var readable = false;
+    match fs::read_dir(dir.view()) {
+        ok(list) => {
+            entries = move list;
+            readable = true;
+        },
+        err(e) => {},
+    }
+    if (!readable) {
+        try fail("FMT0002", "cannot read directory: ", dir.as_bytes());
+    }
+    var buf = ArrayList<u8>.new();
+    var starts = ArrayList<usize>.new();
+    var ends = ArrayList<usize>.new();
+    var order = ArrayList<usize>.new();
+    var i: usize = 0;
+    while (i < entries.len()) {
+        starts.push(buf.len());
+        collection::extend_from_slice(&mut buf, entries[i].name.as_bytes());
+        ends.push(buf.len());
+        order.push(i);
+        i += 1;
+    }
+    sort_order(buf.as_slice(), &starts, &ends, &mut order, true);
+    var j: usize = 0;
+    while (j < order.len()) {
+        let entry = &entries[order[j]];
+        let name = entry.name.as_bytes();
+        let child = dir.view().join(PathView.new(name));
+        match entry.kind {
+            .directory => {
+                if (!hidden_or_unowned(name)) {
+                    try walk(tool, &child);
+                }
+            },
+            .file => {
+                if (is_source(name)) {
+                    add(tool, &child, false);
+                }
+            },
+            _ => {},
+        }
+        j += 1;
+    }
+    return ok();
+}
+
+/// `@LIST`: one path per line (BOM, CR and blank lines ignored).
+fn response_file(tool: &mut Tool, list: Slice<u8>): void fails Stop {
+    if (list.len() == 0) {
+        try io::eprintln("FMT0001: @ must be followed by a path list file");
+        return err(.reported);
+    }
+    let path = PathView.new(list).to_path();
+    var text = try read_all(&path, "cannot read path list: @");
+    var at: usize = 0;
+    if (text.len() >= 3 && text[0] == 239 && text[1] == 187 && text[2] == 191) {
+        at = 3;
+    }
+    while (at < text.len()) {
+        var end = at;
+        while (end < text.len() && text[end] != 10) {
+            end += 1;
+        }
+        var stop = end;
+        if (stop > at && text[stop - 1] == 13) {
+            stop -= 1;
+        }
+        if (stop > at) {
+            try operand(tool, text.as_slice().slice(at, stop));
+        }
+        at = end + 1;
+    }
+    return ok();
+}
+
+fn operand(tool: &mut Tool, given: Slice<u8>): void fails Stop {
+    let path = try absolute(given);
+    let directory = match fs::metadata(path.view()) {
+        ok(m) => m.is_dir(),
+        err(e) => false,
+    };
+    if (directory) {
+        try walk(tool, &path);
+    } else {
+        add(tool, &path, true);
+    }
+    return ok();
+}
+
+// ---- configuration (`crux-fmt.toml`, the C++ keys) ----
+
+fn blank(b: u8): bool => b == 32 || b == 9 || b == 13;
+
+fn bare_key(b: u8): bool {
+    return (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95 || b == 45;
+}
+
+fn invalid_setting(key: Slice<u8>, config: Slice<u8>): void fails Stop {
+    let k = shown(key);
+    let c = shown(config);
+    try io::eprintln($"FMT0001: invalid formatter setting '{k}' in {c}");
+    return err(.reported);
+}
+
+fn toml_error(config: Slice<u8>, line: usize): void fails Stop {
+    let c = shown(config);
+    try io::eprintln($"FMT0001: invalid formatter TOML: {c} line {line}");
+    return err(.reported);
+}
+
+/// The `crux-fmt.toml` subset the C++ keys need: `key = value` lines, `#` comments, integers,
+/// booleans, basic / literal strings without escapes.
+fn parse_config(text: Slice<u8>, config: Slice<u8>, o: &mut writer::Options): void fails Stop {
+    *o = writer::defaults();
+    var seen: u32 = 0;
+    var at: usize = 0;
+    var line: usize = 1;
+    if (text.len() >= 3 && text[0] == 239 && text[1] == 187 && text[2] == 191) {
+        at = 3;
+    }
+    while (at < text.len()) {
+        var end = at;
+        while (end < text.len() && text[end] != 10) {
+            end += 1;
+        }
+        var i = at;
+        while (i < end && blank(text[i])) {
+            i += 1;
+        }
+        if (i < end && text[i] != 35) {
+            let key_start = i;
+            while (i < end && bare_key(text[i])) {
+                i += 1;
+            }
+            let key = text.slice(key_start, i);
+            while (i < end && blank(text[i])) {
+                i += 1;
+            }
+            if (key.len() == 0 || i == end || text[i] != 61) {
+                try toml_error(config, line);
+            }
+            i += 1;
+            while (i < end && blank(text[i])) {
+                i += 1;
+            }
+            // Value: a quoted string, or a bare word up to a comment / blank.
+            var quoted = false;
+            var value_start = i;
+            var value_end = i;
+            if (i < end && (text[i] == 34 || text[i] == 39)) {
+                let quote = text[i];
+                quoted = true;
+                value_start = i + 1;
+                value_end = value_start;
+                while (value_end < end && text[value_end] != quote) {
+                    if (text[value_end] == 92 && quote == 34) {
+                        try invalid_setting(key, config);
+                    }
+                    value_end += 1;
+                }
+                if (value_end == end) {
+                    try toml_error(config, line);
+                }
+                i = value_end + 1;
+            } else {
+                while (value_end < end && !blank(text[value_end]) && text[value_end] != 35) {
+                    value_end += 1;
+                }
+                i = value_end;
+            }
+            while (i < end && blank(text[i])) {
+                i += 1;
+            }
+            if (i < end && text[i] != 35 || value_end == value_start && !quoted) {
+                try toml_error(config, line);
+            }
+            let value = text.slice(value_start, value_end);
+            try setting(key, value, quoted, config, o, &mut seen, line);
+        }
+        at = end + 1;
+        line += 1;
+    }
+    return ok();
+}
+
+fn number(value: Slice<u8>): u64? {
+    var start: usize = 0;
+    if (value.len() > 0 && value[0] == 43) {
+        start = 1;
+    }
+    if (start == value.len() || value.len() - start > 9) {
+        return null;
+    }
+    var n: u64 = 0;
+    var i = start;
+    while (i < value.len()) {
+        if (value[i] < 48 || value[i] > 57) {
+            return null;
+        }
+        n = n * 10 + (value[i] - 48) as u64;
+        i += 1;
+    }
+    return n;
+}
+
+fn setting(
+    key: Slice<u8>,
+    value: Slice<u8>,
+    quoted: bool,
+    config: Slice<u8>,
+    o: &mut writer::Options,
+    seen: &mut u32,
+    line: usize
+): void fails Stop {
+    var bit: u32 = 0;
+    if (same(key, "indent_width".bytes()) || same(key, "line_width".bytes())) {
+        let indent = same(key, "indent_width".bytes());
+        var low: u64 = 40;
+        var high: u64 = 240;
+        bit = 2;
+        if (indent) {
+            bit = 1;
+            low = 1;
+            high = 16;
+        }
+        // A signed integer the C++ range check refuses all the same.
+        let n = number(value) ?? 0;
+        if (quoted || n < low || n > high) {
+            if (!quoted && value.len() > 0 && value[0] != 45 && n == 0 && number(value) == null) {
+                try toml_error(config, line);
+            }
+            try invalid_setting(key, config);
+        }
+        if (indent) {
+            o.indent_width = n as usize;
+        } else {
+            o.line_width = n as usize;
+        }
+    } else if (same(key, "use_tabs".bytes())) {
+        bit = 4;
+        if (quoted || !(same(value, "true".bytes()) || same(value, "false".bytes()))) {
+            try invalid_setting(key, config);
+        }
+        o.use_tabs = same(value, "true".bytes());
+    } else if (same(key, "brace_style".bytes())) {
+        bit = 8;
+        if (quoted && same(value, "attached".bytes())) {
+            o.braces = .attached;
+        } else if (quoted && same(value, "next_line".bytes())) {
+            o.braces = .next_line;
+        } else {
+            try invalid_setting(key, config);
+        }
+    } else if (same(key, "wrap".bytes())) {
+        bit = 16;
+        if (quoted && same(value, "width".bytes())) {
+            o.wrapping = .width;
+        } else if (quoted && same(value, "preserve".bytes())) {
+            o.wrapping = .preserve;
+        } else if (quoted && same(value, "always".bytes())) {
+            o.wrapping = .always;
+        } else {
+            try invalid_setting(key, config);
+        }
+    } else if (same(key, "trailing_commas".bytes())) {
+        bit = 32;
+        if (quoted && same(value, "preserve".bytes())) {
+            o.commas = .keep;
+        } else if (quoted && same(value, "multiline".bytes())) {
+            o.commas = .multiline;
+        } else {
+            try invalid_setting(key, config);
+        }
+    } else if (same(key, "newline".bytes())) {
+        bit = 64;
+        if (quoted && same(value, "auto".bytes())) {
+            o.newline = .auto;
+        } else if (quoted && same(value, "lf".bytes())) {
+            o.newline = .lf;
+        } else if (quoted && same(value, "crlf".bytes())) {
+            o.newline = .crlf;
+        } else {
+            try invalid_setting(key, config);
+        }
+    } else {
+        let k = shown(key);
+        let c = shown(config);
+        try io::eprintln($"FMT0001: unknown formatter setting '{k}' in {c}");
+        return err(.reported);
+    }
+    if ((*seen & bit) != 0) {
+        try toml_error(config, line);
+    }
+    *seen = *seen | bit;
+    return ok();
+}
+
+fn load_config(path: &Path, o: &mut writer::Options): void fails Stop {
+    let text = try read_all(path, "cannot read formatter configuration: ");
+    if (text.len() > 65536) {
+        try fail("FMT0001", "formatter configuration exceeds 64 KiB: ", path.as_bytes());
+    }
+    try parse_config(text.as_slice(), path.as_bytes(), o);
+    return ok();
+}
+
+/// The options for `file` (absolute, normalized): `--config`, else the nearest `crux-fmt.toml`
+/// in its directory or above, else the defaults.
+fn options_for(tool: &mut Tool, file: PathView): writer::Options fails Stop {
+    if (tool.fixed) {
+        return ok(tool.fixed_options);
+    }
+    if let dir = file.parent() {
+        if (tool.cached && same(tool.cache_dir.as_slice(), dir.as_bytes())) {
+            return ok(tool.cache_options);
+        }
+        tool.cache_dir.clear();
+        collection::extend_from_slice(&mut tool.cache_dir, dir.as_bytes());
+        tool.cached = true;
+        tool.cache_options = writer::defaults();
+        var at = dir.to_path();
+        while (true) {
+            let candidate = at.view().join(PathView.new("crux-fmt.toml".bytes()));
+            var kind = 0;
+            match fs::metadata(candidate.view()) {
+                ok(m) => {
+                    kind = 2;
+                    if (m.is_file()) {
+                        kind = 1;
+                    }
+                },
+                err(e) => {},
+            }
+            if (kind == 2) {
+                try fail(
+                    "FMT0001",
+                    "formatter configuration is not a file: ",
+                    candidate.as_bytes()
+                );
+            }
+            if (kind == 1) {
+                var o = writer::defaults();
+                try load_config(&candidate, &mut o);
+                tool.cache_options = o;
+                break;
+            }
+            let here = at.view();
+            if let up = here.parent() {
+                if (up.len() == 0 || up.len() == here.len()) {
+                    break;
+                }
+                let next = up.to_path();
+                at = move next;
+            } else {
+                break;
+            }
+        }
+        return ok(tool.cache_options);
+    }
+    return ok(writer::defaults());
+}
+
+// ---- formatting ----
+
+/// Formats `src` with `options` into `out`; false (reported) when Crux refuses.
+fn format_one(
+    src: Slice<u8>,
+    options: writer::Options,
+    name: Slice<u8>,
+    p: &mut layout::Layout,
+    f: &mut writer::Format,
+    c: &mut writer::Check
+): void fails Stop {
+    f.options = options;
+    writer::format_checked(src, p, f, c);
+    if (f.failed == 0) {
+        return ok();
+    }
+    try io::eprintln("FMT0003: source cannot be formatted safely; no edits applied");
+    let n = shown(name);
+    if (f.failed == 6) {
+        try io::eprintln(
+            $"{n}:1:1: E0902: formatter cannot safely preserve this syntax; source unchanged"
+        );
+    } else if (f.failed == 7) {
+        try io::eprintln($"{n}:1:1: E0005: invalid formatter options");
+    } else {
+        try io::eprintln($"{n}: fmt-cx refused (code {f.failed})");
+    }
+    return err(.reported);
+}
+
+fn run_stdin(
+    tool: &mut Tool,
+    given: Slice<u8>,
+    p: &mut layout::Layout,
+    f: &mut writer::Format,
+    c: &mut writer::Check
+): i32 fails Stop {
+    let path = try absolute(given);
+    let options = try options_for(tool, path.view());
+    var input = io::stdin();
+    var data = ArrayList<u8>.new();
+    match io::read_to_end(&mut input, &mut data) {
+        ok(n) => {},
+        err(e) => {
+            try io::eprintln("FMT0002: cannot completely read standard input");
+            return err(.reported);
+        },
+    }
+    try format_one(data.as_slice(), options, path.as_bytes(), p, f, c);
+    let formatted = f.out.as_slice().slice(0, f.len);
+    if (tool.check) {
+        if (same(formatted, data.as_slice())) {
+            return ok(0);
+        }
+        let n = shown(path.as_bytes());
+        try io::eprintln($"needs formatting: {n}");
+        return ok(1);
+    }
+    var out = io::BufWriter.new(io::stdout());
+    try io::write_all(&mut out, formatted);
+    try out.flush();
+    return ok(0);
+}
+
+fn run_files(
+    tool: &mut Tool,
+    p: &mut layout::Layout,
+    f: &mut writer::Format,
+    c: &mut writer::Check
+): i32 fails Stop {
+    // Drop repeats by canonical target: a file named twice is an error, a file reached again
+    // through a directory (or a link) is formatted once. Sort the keys, scan equal runs.
+    var starts = ArrayList<usize>.new();
+    var ends = ArrayList<usize>.new();
+    var order = ArrayList<usize>.new();
+    var i: usize = 0;
+    while (i < tool.entries.len()) {
+        starts.push(tool.entries[i].key_start);
+        ends.push(tool.entries[i].key_end);
+        order.push(i);
+        i += 1;
+    }
+    sort_order(tool.keys.as_slice(), &starts, &ends, &mut order, false);
+    // The lowest-indexed entry that repeats an explicit one explicitly (reported like the first
+    // such pair in input order).
+    var conflict = tool.entries.len();
+    var k: usize = 0;
+    while (k < order.len()) {
+        let keep = order[k];
+        var m = k + 1;
+        while (m < order.len() && same(
+            tool.keys.as_slice().slice(starts[order[m]], ends[order[m]]),
+            tool.keys.as_slice().slice(starts[keep], ends[keep])
+        )) {
+            let dup = order[m];
+            if (tool.entries[dup].explicit && tool.entries[keep].explicit && dup < conflict) {
+                conflict = dup;
+            }
+            tool.entries[keep].explicit = tool.entries[keep].explicit || tool.entries[dup].explicit;
+            tool.entries[dup].dropped = true;
+            m += 1;
+        }
+        k = m;
+    }
+    if (conflict < tool.entries.len()) {
+        let e = tool.entries[conflict];
+        try fail(
+            "FMT0001",
+            "duplicate formatter target: ",
+            tool.names.as_slice().slice(e.name_start, e.name_end)
+        );
+    }
+    var changed = false;
+    i = 0;
+    while (i < tool.entries.len()) {
+        let e = tool.entries[i];
+        if (!e.dropped) {
+            let path = PathView.new(
+                tool.names.as_slice().slice(e.name_start, e.name_end)
+            ).to_path();
+            let regular = match fs::metadata(path.view()) {
+                ok(m) => m.is_file(),
+                err(x) => false,
+            };
+            if (!regular) {
+                try fail("FMT0002", "source is not a file: ", path.as_bytes());
+            }
+            let options = try options_for(tool, path.view());
+            let data = try read_all(&path, "cannot read source: ");
+            try format_one(data.as_slice(), options, path.as_bytes(), p, f, c);
+            let formatted = f.out.as_slice().slice(0, f.len);
+            let start = tool.outs.len();
+            collection::extend_from_slice(&mut tool.outs, formatted);
+            tool.entries[i].out_start = start;
+            tool.entries[i].out_end = tool.outs.len();
+            tool.entries[i].changed = !same(formatted, data.as_slice());
+            changed = changed || tool.entries[i].changed;
+        }
+        i += 1;
+    }
+    i = 0;
+    while (i < tool.entries.len()) {
+        let e = tool.entries[i];
+        if (!e.dropped && e.changed) {
+            let name = tool.names.as_slice().slice(e.name_start, e.name_end);
+            if (tool.check) {
+                let n = shown(name);
+                try io::eprintln($"needs formatting: {n}");
+            } else {
+                // Write through links: replace the canonical target, not a link to it.
+                match fs::write_atomic(
+                    PathView.new(tool.keys.as_slice().slice(e.key_start, e.key_end)),
+                    tool.outs.as_slice().slice(e.out_start, e.out_end)
+                ) {
+                    ok() => {},
+                    err(x) => {
+                        try fail("FMT0002", "cannot replace source: ", name);
+                    },
+                }
+            }
+        }
+        i += 1;
+    }
+    if (tool.check && changed) {
+        return ok(1);
+    }
+    return ok(0);
+}
+
+fn run(args: &ArrayList<OsString>): i32 fails Stop {
+    var tool = Tool {
+        check: false,
+        names: ArrayList<u8>.new(),
+        keys: ArrayList<u8>.new(),
+        entries: ArrayList<Entry>.new(),
+        outs: ArrayList<u8>.new(),
+        fixed: false,
+        fixed_options: writer::defaults(),
+        cached: false,
+        cache_dir: ArrayList<u8>.new(),
+        cache_options: writer::defaults(),
+    };
+    var stdin_mode = false;
+    var stdin_at: usize = 0;
+    var config_at: usize = 0;
+    var operands = false;
+    var i: usize = 1;
+    while (i < args.len()) {
+        let a = args[i].as_bytes();
+        let takes_value = same(a, "--stdin-filepath".bytes()) || same(a, "--config".bytes()) || same(
+            a,
+            "--format".bytes()
+        );
+        if (takes_value && i + 1 == args.len()) {
+            try fail("FMT0001", "missing value after ", a);
+        }
+        if (same(a, "--check".bytes())) {
+            tool.check = true;
+        } else if (same(a, "--stdin".bytes()) || same(a, "-".bytes())) {
+            stdin_mode = true;
+        } else if (same(a, "--stdin-filepath".bytes())) {
+            i += 1;
+            stdin_at = i;
+        } else if (same(a, "--config".bytes())) {
+            i += 1;
+            config_at = i;
+        } else if (same(a, "--format".bytes())) {
+            i += 1;
+            if (!same(args[i].as_bytes(), "human".bytes())) {
+                try io::eprintln("FMT0001: fmt-cx supports --format human only");
+                return err(.reported);
+            }
+        } else if (same(a, "--help".bytes()) || same(a, "-h".bytes())) {
+            try io::println(help_text());
+            return ok(0);
+        } else if (a.len() > 0 && a[0] == 45) {
+            try fail("FMT0001", "unknown formatter option: ", a);
+        } else {
+            operands = true;
+        }
+        i += 1;
+    }
+    if (stdin_mode && (operands || stdin_at == 0) || !stdin_mode && stdin_at != 0) {
+        try io::eprintln(
+            "FMT0001: provide files, directories or @FILE lists, or --stdin --stdin-filepath PATH without file arguments"
+        );
+        return err(.reported);
+    }
+    if (!stdin_mode && !operands) {
+        try io::eprintln(
+            "FMT0001: fmt-cx needs files, directories or @FILE lists (no package discovery yet)"
+        );
+        return err(.reported);
+    }
+    if (config_at != 0) {
+        let config = try absolute(args[config_at].as_bytes());
+        let regular = match fs::metadata(config.view()) {
+            ok(m) => m.is_file(),
+            err(e) => false,
+        };
+        if (!regular) {
+            try fail("FMT0001", "missing formatter configuration: ", config.as_bytes());
+        }
+        var o = writer::defaults();
+        try load_config(&config, &mut o);
+        tool.fixed = true;
+        tool.fixed_options = o;
+    }
+    var p = layout::empty();
+    var f = writer::empty();
+    var c = writer::check_empty();
+    if (stdin_mode) {
+        return run_stdin(
+            &mut tool,
+            args[stdin_at].as_bytes(),
+            &mut p,
+            &mut f,
+            &mut c
+        );
+    }
+    i = 1;
+    while (i < args.len()) {
+        let a = args[i].as_bytes();
+        if (same(a, "--stdin-filepath".bytes()) || same(a, "--config".bytes()) || same(
+            a,
+            "--format".bytes()
+        )) {
+            i += 1;
+        } else if (a.len() > 0 && a[0] == 64) {
+            try response_file(&mut tool, a.slice(1, a.len()));
+        } else if (a.len() > 0 && a[0] != 45) {
+            try operand(&mut tool, a);
+        }
+        i += 1;
+    }
+    return run_files(&mut tool, &mut p, &mut f, &mut c);
+}
+
+fn main(): i32 fails io::Error {
+    let args = env::args();
+    let code = match run(&args) {
+        ok(n) => n,
+        err(e) => 2,
+    };
+    return ok(code);
+}
