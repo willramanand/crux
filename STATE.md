@@ -17,8 +17,8 @@ Roadmap: `ROADMAP.md`. Spec: `docs/Crux_Language_Spec.md` (one file, D3 done; so
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G4 full Rhift (user 2026-11-21), 3 lanes, order = ROADMAP "Order" block. G0 Rhift design doc = lane C after vendored step 7, in worktree `C:/repos/rhift-wt/g0` branch `g0-crux-layout` (7ecd3d9: C3 tree -> `reference/c3/`; backup pushed: master = tag `c3-final`, h3a/h3j/h3k, `c3-stash-vk15a`). G0 brief: Crux-native design to flex/test language, C3 = goals/scenarios only (memory `rhift-ptah-paused`); on done -> walk user through doc, G1 blocked until user OK.
-**NEXT A:** DF.1b views of any T + std memory::replace / slice::swap / ArrayList as_slice methods (dogfood-fixes.md `### DF.1` + Steps DF.1b).
-  Done `df-1a-noncopy-arrays` DF.1a: arrays of noncopyable / dtor elements (drop glue reverse, try mid-literal, E0206 / E0205 / E0301, `[null; N]`; notes `### DF.1a`, debt DF.1a). Lane A next D758.
+**NEXT A:** DF.2 same-loan store (D128) + model store_through (dogfood-fixes.md `### DF.2` + Steps DF.2).
+  Done `df-1b-views-any-t` DF.1b: views of any T (linear -> E0901 in signatures too), std `memory::replace`, `slice::swap` any T, `ArrayList.as_slice` / `as_mut_slice` methods (free fns gone), hints name replace (notes `### DF.1b`, debt DF.1b). Lane A next D758.
   User review lane A: D-DF1-D-DF9 (dogfood-fixes.md Calls), D740-D757 (r4-foundations.md Calls); older: each doc's Calls + `git log -p -- STATE.md`.
 **NEXT B:** R6a.5 R6a-I end (r6a-os-interop.md step 5 ~line 97: security review args/env/path/fs, perf read_file/write_atomic vs C++/Rust, manual 'OS and files', version bump); 4d fault pass may go to lane C.
   Done `r6a-4e2-io-dx` R6a.4e slice 2 D851: main `fails E` (parser `failing_main` wrapper, `description()` hole rule, E0107), `io::BufWriter`, `Stdin.read_line`, perf (BufWriter 0.25x C printf; direct println syscall-bound), manual ch20 Common tasks (notes `### R6a.4e slice 2`, debt `R6a.4e s2`). Lane B next free D852.

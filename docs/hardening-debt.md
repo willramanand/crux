@@ -379,7 +379,9 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] lang | DF.1a: `h = new fn [move k](..) {..}` into a `(own FnMut(..))?` place (local or array slot) is E0100 `unknown type '$closure0'`; a typed `let g: own FnMut(..) = new fn ..; h = move g;` works | src/checker.cpp closure expected-type path | DF.6b
 - [ ] lang | DF.1a: `if let h = &mut slots[i]` over `((own FnMut(..))?)[N]` binds `h` that is "not callable"; `(*h)(x)` works | src/checker.cpp callee | DF.6b (e11)
 - [ ] test | DF.1a: pre-existing RECHECK_INSTANCES=1 E9000 in test_closure_calls_captured_closure_run (old binary too) | tests/test_compiler.py | HX
-- [ ] test | DF.1a fast mode: no long model gen run, no fuzz seeds for array drop glue, no generic dtor-element iterator (needs DF.1b views) | tests/borrow_model, tests/fuzz | DF.1b / DF.8b
+- [ ] test | DF.1a fast mode: no long model gen run, no fuzz seeds for array drop glue (generic dtor-element iterator done in DF.1b) | tests/borrow_model, tests/fuzz | DF.8b
+- [ ] docs | DF.1b rule 9 (a): manual ch11 / ch19 have no "common tasks" section (Crux + Rust + Go) for replace / swap / as_slice | docs/manual/11-arrays-views.md, docs/manual/19-collections.md | SX
+- [ ] lang | DF.1b: linear-element view check covers fn signatures + bodies; methods of generic structs (`fn Box.m(v: Slice<T>)` with the struct's `<linear T>`) not probed | src/checker.cpp bodies() signature loop | HX
 
 ## Tooling (lane C)
 - [x] fmt-cx | (done `s1-fmt-2`) S1 slice 1 lexer: `$"` holes skipped by brace depth (text literal nested in a hole not scanned); `.invalid` has no error codes and no negative tests (C++ E0006 / E0007 / E0100); char literals not validated; trivia not emitted; corpus = 34 files, no fuzz | tools/fmt-cx/lex.cx interpolated / next, tests/test_fmt_cx.py | S1 slice 2

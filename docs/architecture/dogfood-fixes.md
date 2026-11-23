@@ -297,3 +297,25 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   RECHECK_INSTANCES=1 clean on the new test; borrow-model fast unsound 0.
 - Found (debt rows): `h = new fn [..]` into a `(own FnMut(..))?` place is E0100 `unknown type '$closure0'` (typed
   `let` first works); `if let h = &mut slots[i]` gives a non-callable binding (call `(*h)(x)`; DF.6b e11).
+
+### DF.1b
+- Views of noncopyable / destructor `T` already checked + ran after DF.1a (no E0901 left for them): `Slice<D>`
+  params, generic `Slice<T>` returns `from self`, `ref struct Walk<T>{view: Slice<T>}` iterator, stores through
+  `SliceMut<T>`. Element rules = the array ones (borrowing.cpp Index path is shared).
+- Checker: views of linear elements were silently accepted in fn signatures (the per-name memo skipped the
+  referent array, and the signature pass ran without the fn's own generics). validate_array_storage now checks
+  `type.slice()` before the memo; the bodies() signature loop scopes `TypeParameters` -> E0901 "views of linear
+  elements".
+- Hints: E0206 / E0205 name `memory::replace(&mut a[i], v)` (E0206 also `slice::swap(view, i, j)`).
+- std: `memory::replace<T>` (memory/core.cx, re-exported by `std::memory`); `slice::swap<T>` any `T` (two
+  bounds-checked `&raw mut view[i]`, early return on `i == j`, bitwise read / write); `ArrayList.as_slice` /
+  `as_mut_slice` methods, free fns deleted; all callers (std, tests, fmt-cx, manual) rewritten by script; grep 0
+  `collection::as_slice` callers.
+- Rule 9: (b) methods, no `&list` ceremony; (c) bitwise moves, no extra work; (d) Rust names `replace`, `swap`,
+  `as_slice`, `as_mut_slice`; (e)-(g) n/a. (a) ch11 / ch19 have no "common tasks" section yet -> debt row.
+- Tests: test_compiler.py `test_views_of_noncopy_elements` (generic iterator over `ArrayList<D>` view, replace,
+  swap incl. `i == j`, generic store through `SliceMut<T>`, frees [3, 1, 4, 5, 2], 5 drops, O0 + O2; rejects E0206
+  / E0205 on views, E0901 linear views incl. via `Bx<T>`); test_std_swap unchanged (Copy cases still pass);
+  test_sanitizers.py `owned_array` adds replace + swap through a `SliceMut<D>`. RECHECK_INSTANCES=1 clean.
+- Left: DF.1a closure debt rows (`h = new fn` into `(own FnMut)?` E0100, `if let h = &mut slots[i]` not
+  callable) are closure checker paths, not views -> stay DF.6b.

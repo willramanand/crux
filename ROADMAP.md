@@ -1315,7 +1315,7 @@ Design: docs/architecture/dogfood-fixes.md (calls D-DF1..D-DF9). Reviewer high +
 - [x] DF.0 [O] Design doc (planner): per entry -> rule 11 check, spec text, E-code plan, step; user-review calls
 - [x] DF.1a [O] Arrays of non-Copy elements: storage, drop glue, store drops old, literal cleanup, `move a[i]` E0206,
       `[null; N]`, linear / result element rules
-- [ ] DF.1b [O] Views of any `T` + std `memory::replace` / `slice::swap` / ArrayList `as_slice` methods
+- [x] DF.1b [O] Views of any `T` + std `memory::replace` / `slice::swap` / ArrayList `as_slice` methods
 - [ ] DF.2 [O] Same-loan store (D128) + model `store_through`
 - [ ] DF.3a [O] `<ref T>` parse, admission + hint, storage limits, D123 `from`; deep-9
 - [ ] DF.3b [O] `ref type` + D124 contracts, K15, dropck K20, refs to borrow-carrying values + K8
