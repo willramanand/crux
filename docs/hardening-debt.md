@@ -81,6 +81,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] wrapping | LSP hover / semantic tokens / completion not checked for the new tokens (src/lsp other lane) | src/lsp | R1d.4 (done c-debt-batch9: test_wrapping_operators_tokens_hover_completion)
 - [ ] tidy | G8 on r1d-4 tip: only finding = `bugprone-exception-escape` in `LockedEntry` (from main 2e6afb5, lane C, not R1d.4 code) | src/project.cpp:696 | R1d.4
 - [ ] wrapping | G5 IR snapshot / perf-gate not run (FAST MODE; no-wrapping programs unchanged by construction) | src/lowering/expressions.cpp | R1d.4
+- [ ] all | R4c phase end (FAST MODE): G4 Linux, G10 TSan, G5, G6, fuzz replay + libFuzzer, full G9 D43 rows (phase_end.ps1 T2 / T3 vs R4a-end cache, Win + Linux) not run; recheck-instances Win Debug only; G9 generics shape 10k O2 / 100k O0 wall budgets missed on both generic + mono trees (PERFORMANCE.md "R4c phase end", D739) | scripts/phase_end.ps1 | R4c c8
+- [ ] perf | `bench_generics.py` has no test (scratch-shaped bench; `test_generics_trees` covers the generator side) | scripts/bench_generics.py | R4c c8
 
 ## Review carries
 - [x] lsp | D277 pinned part (C batch 16, narrowed C batch 17): loader E0110 import message spells `::` (import_spelling); a local named like an import alias (`d.n`, alias `d`) is not respelled in E0102 / E0202 messages | tests/test_compiler.py test_diagnostics_d277_loader_spells_colons_and_alias_named_locals_keep_dots | R3d.2b

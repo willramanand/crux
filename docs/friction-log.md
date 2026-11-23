@@ -14,6 +14,19 @@ Entry format:
 - Outcome: (filled at phase-end review) amendment / roadmap / won't fix + why
 ```
 
+## Reviews
+
+### R4c phase end (generics, 2026-11-22)
+- No entry was written during R4c itself (c1-c7 built features, no dogfood code); the review covers the entries
+  that name generics. None is fully fixed, so none moves out; outcomes filled below.
+- Partly fixed: S1 slice 2 `Result<T, E>` (user generic enums + generic fns build now; std `Result` / `?` = R5);
+  S1 slice 3 "generic calls E0901" (generic calls build; `ArrayList` = R5, `ref struct` = R4b).
+- Open, R4c-shaped: GE.0 scene_graph `Store<Node>.new()` on an unknown type still reports E0901 "explicit type
+  arguments are parsed but not checked yet" before E0100 (checker.cpp:3919) -> R4c carry; std `Store<T>` = R5.
+- Open, other phases: defer loan (R4a), nested `fails` spelling (spec), `std::io` (R6a), static view arrays,
+  `ref struct` (R4b), `&mut` -> `&` reborrow + two-phase borrows (R4a), two `&mut` into one array (GE.1),
+  receiver borrows (GE.1 / D-C118), fn pointers (R4d d2), `Uninit` refs (lane B), return-move spelling (lane A).
+
 ## Entries
 
 ## 2026-11-20 M step 2 (manual ch. 07) defer holds its loan to block exit
@@ -68,7 +81,7 @@ Entry format:
   (D-C45); hand-written `escape_end` / `char_end` for `std::min`.
 - Proposal: generic `Result` + `?`-style propagation for value-returning scanners after R4c;
   `std` integer `min` / `max`.
-- Outcome:
+- Outcome: (R4c review) partly fixed: user generic enums / fns build (c5); std `Result` + `?` + `min` / `max` -> R5.
 
 ## 2026-11-21 S1 slice 3 (fmt-cx layout) no `&mut T` -> `&T` at call sites
 - Hurt: read-only helpers (`at`, `ended`, `opens`) taking `p: &Layout` cannot be called with the
@@ -91,7 +104,7 @@ Entry format:
   struct` not built), so `src` is threaded beside `p` through every function.
 - Workaround: capacity consts + `layout::empty()` with `[x; N]` repeat literals; `(src, p)` pairs.
 - Proposal: R5 `ArrayList<Mark>`; `ref struct Parser { src: Slice<u8>, .. }`.
-- Outcome:
+- Outcome: (R4c review) generic calls build now (c3 / c4); `ArrayList` -> R5, `ref struct` -> R4b.
 
 ## 2026-11-22 GE.0 (pairwise_collision, double_buffer) two `&mut` into one array
 - Hurt: `resolve(&mut bodies[i], &mut bodies[j]);` and `step(&b[cur], &mut b[1 - cur]);` ->
@@ -114,7 +127,8 @@ Entry format:
   checked yet" (reported before E0100 unknown type: misleading first error).
 - Workaround: 60-line hand-written generational store for one node type.
 - Proposal: std `Store<T>` / `Handle<T>` with R5 collections; unknown-type error first (lane A).
-- Outcome:
+- Outcome: (R4c review) still E0901 first on 0.3.22 tip (checker.cpp:3919) -> R4c carry (r4-foundations.md
+  `### c8`); std `Store<T>` -> R5.
 
 ## 2026-11-22 GE.0 (callback_registry) no function-pointer types
 - Hurt: `systems: fn(&mut World)[4];` -> E0003 expected identifier (spec section 11 fn types).

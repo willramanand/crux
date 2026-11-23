@@ -456,6 +456,11 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      Output), not the left type; an operand with no hint (a generic call, result `T.Output`) beside an untyped
      number literal is checked first and types the literal (`sum(f, f) != 4.0`, f: f32). Alt: keep the f64
      literal fallback and require a typed `let`.
+739. D739 (c8): G9 at the R4c end = paired, interleaved generic-vs-monomorphic CPU ratio (`gen_project.py
+     --generics` vs `--generics mono`, Release crux, 10k O0 / O2 + 100k O0, cold + noop, 5 pairs, limit 1.10
+     as D195) + exe bytes. The D43 wall budget rows and the CPU rows vs the cached R4a-end baseline
+     (`phase_end.ps1` T2 / T3, Win + Linux, quiet host) are not run (FAST MODE) -> ROADMAP "Hardening debt (R4c
+     phase end)". Alt: the full phase_end G9 now.
 
 ## Steps
 ### R4a borrow engine + M2
@@ -1275,3 +1280,45 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   E0901 parameter arg, E0413 fails). Manual ch 16 "Generic code" (run doctest), ch 13 E0413 / E0414 rows.
 - Left (c7 open, needs a design call): chains `a + b + c` on T (needs `Output = T` constraints, spec 11
   says no bounds on associated types initially); bound args naming type parameters; debt rows below.
+
+### c8 (branch `r4c-c8-end`; D739; 0.3.23)
+
+- Phase end, FAST MODE: gates G1 G8 G2 G7 G3 on the tip; G4 / G10 / G5 / G6 / fuzz replay / libFuzzer runs and
+  the full G9 D43 rows -> ROADMAP "Hardening debt (R4c phase end)" (HX). Security review: not needed (R4c adds
+  no net protocol, persistence / file format or untrusted-input parser; generics are compile-time only).
+- G9 generics shape (D739): `gen_project.py --generics` adds per module `Cell{k}<T>` + `pack{k}` / `pick{k}`
+  used at u64 and u32 (own module + owned children: cross-module instances); `--generics mono` = the same
+  code hand-monomorphized. `scripts/bench_generics.py` (Release, 5 pairs); numbers `docs/PERFORMANCE.md`
+  "R4c phase end". Test `test_gen_project.py` `test_generics_trees`.
+- Recheck-instances (D115): full Win Debug ctest with `CRUX_INTERNAL_RECHECK_INSTANCES=1` (`-j 6`): 124 / 125,
+  0 E9000 (ICE count 0); the one fail = `borrow-scaling` CPU cap under the parallel load (10.89 > 10 s,
+  timing only; passes in G3). Linux recheck not run (HX).
+- Friction review: `docs/friction-log.md` "Reviews / R4c phase end" (no R4c entries; 2 partly fixed, 1 open
+  R4c-shaped, rest other phases).
+
+#### R4c carry (open items, one line each; source in brackets)
+- QUESTION (user): chains `a + b + c` on T need `Output = T` (assoc-type equality bound); spec 11 says no
+  bounds on associated types -> allow `T: ops::Add<Output = T>`? [c7 slice 5 Left; STATE User review]
+- Bound args naming a type parameter (`T: ops::Mul<T>`, `U: Mul<T>`) E0901; generic-instance targets keep the
+  args-free bound check. [c7 slice 5]
+- Builtin arrays / slices do not meet `T: ops::Index`; IndexMut Output check skipped for type parameters;
+  `hint` of a generic call returning `&T.Output` unprojected (bind with a typed `let`). [c7 slice 4]
+- `as` aliases in scalar-left statements; char Eq / Order under bounds; explicit `a.compare(&b)` on a scalar
+  instance E0901. [c7 slice 3]
+- Const generics: `N` as a value in bodies; methods / impls / destructors on const-generic types; const params
+  on aliases / fns / interfaces; const arg = const item name or braced `{ expr }`; const-arg inference from
+  field values; `memory::size_of` in a repeat count. [c5 slice 7 Left = c6 rest]
+- Impls for another module's generic type; associated types in generic impls. [c5 slice 7 Left]
+- Generic requirements / impl methods (D469 -> R4d). [c3 Left]
+- Bounds / const params on interface params; `T.Name` / `Self.Name` of generic-interface params; static
+  `i32.make()` on primitives untested. [c2 Leftovers]
+- Unknown type with explicit args (`Store<Node>.new()`) reports E0901 before E0100 (checker.cpp:3919). [friction
+  GE.0 scene_graph]
+- E0102 stands in for E0401 (arity / inference) and E0704 (unmet bound). [debt c3 slice 2]
+- c4 slice 3: DISubprogram names with type args, `$g` demangle side table, Linux G4 generic fuzz, 500-seq
+  generic fuzz on Release. [c4 Notes]
+- Lane C: tree-sitter `<linear T>` / `<Rhs = Self>` / bound args + Zed re-pin; LSP on interface symbol
+  imports. [debt c7 slice 2]
+- Recheck-instances + G9 generics shape on Linux; full G9 D43 rows vs the R4a-end cache (D739). [c8]
+- `docs/hardening-debt.md`: 83 open `generics` / `interfaces` / `operators` rows (+ c7 `tests` / `lsp` /
+  `editors` rows :1039-:1041) -> HX1. [debt]
