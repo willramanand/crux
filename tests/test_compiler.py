@@ -11651,6 +11651,8 @@ fn main():i32{
                    '@layout::gpu("std430") c struct S{ a:f32; xs:f32[2]; }',  # L23b
                    '@layout::gpu("scalar") c struct S{ a:f32; @layout::vec p:f32[3]; }',  # L26
                    '@layout::gpu("std140") c struct L{ @layout::vec p:f32[4]; }'
+                   ' @layout::gpu("std140") c struct S{ l:L; }',  # nested last member, sizes agree
+                   '@layout::gpu("std140") c struct L{ @layout::vec p:f32[4]; }'
                    ' @layout::gpu("std140") c struct S{ t:f32; _pad:u32[3]; l:L; ls:L[2]; m:f64; }']
         for decl in accepts:
             with self.subTest(accept=decl):
@@ -11671,6 +11673,13 @@ fn main():i32{
                     'std430 needs a multiple of 16'),  # L26
                    ('c struct I{ a:f32; } @layout::gpu("std140") c struct S{ i:I; b:f32; }',
                     'E0841', "sits in the padding after 'i'"),
+                   ('c struct I{ a:f32; } @layout::gpu("std140") c struct S{ i:I; }',
+                    'E0841', 'c struct is 4 bytes on the CPU, std140 makes it 16'),  # last member
+                   ('@layout::align(32) @layout::gpu("std140") c struct I{ @layout::vec a:f32[4]; }'
+                    ' @layout::gpu("std140") c struct S{ i:I; }',
+                    'E0841', 'c struct is 32 bytes on the CPU, std140 makes it 16'),
+                   ('@layout::gpu("std140") c struct S{ _w:f32[4]; }', 'E0841',  # D815 narrowed
+                    'array stride 4 on the CPU, std140 needs 16'),
                    ('@layout::gpu("std430") c struct S{ p:u32*; }', 'E0841',
                     'not GPU-representable'),
                    ('@layout::gpu("std430") c struct S{ @layout::bits(3) f:u32; }', 'E0841',

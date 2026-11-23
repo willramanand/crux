@@ -177,6 +177,20 @@ std::uint64_t gpu_scalar(const Type& t) {
     return 0;
 }
 
+// D815: a `_`-named field of unsigned integers (`_pad: u32[3]`, `_a: u32`) is CPU-only padding with
+// no shader member. Any other `_`-named field (`_w: f32[4]`) is a real member and gets every check.
+bool cpu_padding(const Field& field) {
+    if (!field.name.starts_with('_')) {
+        return false;
+    }
+    const Type* t = &field.type;
+    if (t->form == Type::Array && t->element) {
+        t = t->element.get();
+    }
+    return t->form == Type::Named &&
+           (t->name == "u8" || t->name == "u16" || t->name == "u32" || t->name == "u64");
+}
+
 bool has_directive(const std::vector<BuiltinAnnotation>& annotations, std::string_view name) {
     return std::any_of(annotations.begin(), annotations.end(),
                        [&](const auto& a) { return a.space == "layout" && a.name == name; });
@@ -253,14 +267,15 @@ struct GpuChecker {
             fail("bitfields are not GPU-representable; use whole u32 fields", record.span);
         }
         std::uint64_t running = 0, end = 0, floor = 0, align = 1;
-        std::string floor_after;
+        std::string floor_after, size_mismatch;
+        Span size_span{};
         for (const auto& field : record.fields) {
             const auto cpu =
                 field_layout(storage_layout(program, field.type), record, field, *program.target);
             const auto offset = align_up(running, cpu.align);
             running = offset + cpu.size;
             end = std::max(end, running);
-            if (field.name.starts_with('_')) {
+            if (cpu_padding(field)) {
                 continue; // D815: `_pad: u32[3]` is CPU-only padding, no shader member
             }
             const auto gpu = describe(field.type, has_directive(field.annotations, "vec"), field);
@@ -308,12 +323,27 @@ struct GpuChecker {
                          field.span);
                 }
             }
+            if (size_mismatch.empty() && gpu.aggregate && gpu.stride == 0 &&
+                cpu.size != gpu.size) {
+                // A nested record: its CPU size must be the GPU size (spec check 2 + struct size
+                // rounding), else the next member or the block end lands elsewhere on the GPU.
+                // Reported after the loop so a later member's padding / alignment finding (the
+                // sharper message) wins.
+                size_mismatch = at + ": the c struct is " + std::to_string(cpu.size) +
+                                " bytes on the CPU, " + rule + " makes it " +
+                                std::to_string(gpu.size) +
+                                "; pad it (or drop its @layout::align) so both agree";
+                size_span = field.span;
+            }
             if (gpu.aggregate) {
                 floor = align_up(offset + gpu.size, gpu.align);
                 floor_after = field.name;
             } else {
                 floor = 0;
             }
+        }
+        if (!size_mismatch.empty()) {
+            fail(size_mismatch, size_span);
         }
         return {end, align};
     }
