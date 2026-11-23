@@ -503,6 +503,9 @@ bool plain_rule(const Program& program, const Type& t, std::set<std::string>& op
     case Type::SharedReference:
     case Type::MutableReference:
         return fail([&] { return shown() + " is a reference"; });
+    case Type::Interface:
+        // R4d d1: only ever behind a reference, never a value of its own.
+        return fail([&] { return shown() + " is an interface"; });
     case Type::Owner:
         return fail([&] { return shown() + " is an owner"; });
     case Type::Optional:

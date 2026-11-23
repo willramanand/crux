@@ -820,6 +820,7 @@ struct Expr {
     WideConstant constant;
     std::optional<double> floating_constant;
     int symbol = -1;
+    int dyn_slot = -1; // R4d d1: see dyn_interface
     // D557: a StringView (or a borrow made from one) that may view borrowed bytes the borrow
     // engine does not track (`utf8::view`). Only a call argument, `byte_len()` receiver or
     // `try` operand may consume it, so it never outlives the call that made it.
@@ -835,17 +836,17 @@ struct Expr {
     // UTF-8 bytes and there is no integer constant. `@build::embed_text` is one too.
     // Bytes: `@build::embed("file")` typed `Slice<u8>`; `text` holds the file's bytes (L4).
     enum class Literal : uint8_t { Number, Char, Byte, Text, Bytes } literal = Literal::Number;
+    // The `type_args` (below) were written before a later `.member` (`Pair<u8>.make()`): they
+    // belong to the type, not to a generic method (`Holder.pick<i32>()`, D468).
+    bool type_args_on_type = false;
+    // The parser wrote the impl target for `Self` here (impl method body): a generic target
+    // becomes its parametric instance in adopt_owner_generics (c5 slice 7).
+    bool self_spelled = false;
     size_t tree_depth = 1;
     size_t module_segments = 0;
     // `size_of<T>()`, `ArrayList<u8>.create()`: explicit type arguments on a Name (spec section
     // 11 expression rule, D560); refused by the checker (E0901) until generics are checked.
     std::shared_ptr<const TypeArguments> type_args;
-    // The args were written before a later `.member` (`Pair<u8>.make()`): they belong to the
-    // type, not to a generic method (`Holder.pick<i32>()`, D468).
-    bool type_args_on_type = false;
-    // The parser wrote the impl target for `Self` here (impl method body): a generic target
-    // becomes its parametric instance in adopt_owner_generics (c5 slice 7).
-    bool self_spelled = false;
     std::shared_ptr<const InstanceCall> instance_call; // R4c c4: set on a generic fn's call
     std::string link_name;
     // IS1 A6 slice 2: a bound call's interface (Function::bound_interface), else nullptr.
@@ -854,8 +855,8 @@ struct Expr {
     // interface and the requirement's vtable slot; link_name is empty. A coercion `&T` ->
     // `&I` is a Cast typed interface_reference() whose link_name = the vtable symbol and
     // field_names = the slot functions' link names ("" = a slot not callable through `&I`).
+    // (dyn_slot sits beside `symbol` so Expr carries no padding hole.)
     const Interface* dyn_interface = nullptr;
-    int dyn_slot = -1;
     // c7 slice 5 (D737): the bound's written interface args (Function::bound_arguments).
     std::shared_ptr<const std::vector<Type>> bound_arguments;
     std::optional<size_t> borrow_source;
