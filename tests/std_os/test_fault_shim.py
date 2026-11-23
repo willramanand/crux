@@ -108,6 +108,7 @@ import std::path::PathView;
 extern C fn fault_install();
 extern C fn fault_install_reads();
 extern C fn fault_fail_writes_after(n: c_int);
+extern C fn fault_fail_reads_after(n: c_int);
 extern C fn fault_read_calls(): c_int;
 extern C fn fault_failed(): c_int;
 
@@ -182,6 +183,58 @@ fn run(): i32 fails io::Error {
     if (!same(&now, &second)) {
         return ok(7);
     }
+    // R6a.4d: a read failing mid-file (device error) fails read_file with device_error.
+    unsafe {
+        fault_fail_reads_after(3);
+    }
+    match fs::read_file(path, AllocRef.heap()) {
+        ok(data) => {
+            return ok(8);
+        },
+        err(e) => {
+            match (e.kind) {
+                .device_error => {},
+                _ => {
+                    return ok(9);
+                },
+            }
+        },
+    }
+    unsafe {
+        fault_fail_reads_after(-1);
+    }
+    // The harness checks the readable text (rule 9f).
+    match fs::read_file(PathView.new("missing".bytes()), AllocRef.heap()) {
+        ok(data) => {
+            return ok(10);
+        },
+        err(e) => {},
+    }
+    let shown = io::Error { kind: io::ErrorKind.device_error, code: 0 };
+    try io::println($"{shown}");
+    // R6a.4d: a plain write_file running out of space fails storage_full (no atomicity promised:
+    // the file holds a prefix, removed here so the harness sees only f.txt).
+    let other = PathView.new("g.txt".bytes());
+    unsafe {
+        fault_fail_writes_after(2);
+    }
+    match fs::write_file(other, &first) {
+        ok() => {
+            return ok(11);
+        },
+        err(e) => {
+            match (e.kind) {
+                .storage_full => {},
+                _ => {
+                    return ok(12);
+                },
+            }
+        },
+    }
+    unsafe {
+        fault_fail_writes_after(-1);
+    }
+    try fs::remove_file(other);
     return ok(0);
 }
 
@@ -194,6 +247,57 @@ fn main(): i32 {
             return 100;
         },
     }
+}
+"""
+
+
+# R6a.4d: the global stdout buffer (R6a.4f) over failing writes. `mid`: prints past the 8 KiB
+# buffer while every write fails -> the print that fills it fails storage_full (exit 0 = right
+# kind). `exit`: a println held in the buffer, then writes fail -> the exit flush drops the
+# failure (nobody to report to): exit 0, nothing written.
+STDOUT_PROGRAM = """module app;
+import std::io;
+import std::env;
+
+extern C fn fault_install();
+extern C fn fault_fail_writes_after(n: c_int);
+
+fn main(): i32 {
+    let args = env::args();
+    unsafe {
+        fault_install();
+    }
+    if (args.len() > 1 && args[1].as_bytes()[0] == 'e' as u8) {
+        match io::println("held") {
+            ok() => {},
+            err(e) => {
+                return 1;
+            },
+        }
+        unsafe {
+            fault_fail_writes_after(0);
+        }
+        return 0;
+    }
+    unsafe {
+        fault_fail_writes_after(0);
+    }
+    for (var i: usize = 0; i < 100; i += 1) {
+        match io::print("0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789") {
+            ok() => {},
+            err(e) => {
+                match (e.kind) {
+                    .storage_full => {
+                        return 0;
+                    },
+                    _ => {
+                        return 3;
+                    },
+                }
+            },
+        }
+    }
+    return 2;
 }
 """
 
@@ -258,6 +362,39 @@ def main():
                ran.returncode == 0, f"exit {ran.returncode} stderr {ran.stderr!r}")
         left = sorted(p.name for p in files.iterdir())
         expect(f"{level} write_atomic leaves no temporary file", left == ["f.txt"], repr(left))
+        expect(f"{level} device_error reads as text", ran.stdout == b"input/output error\n",
+               repr(ran.stdout))
+    # R6a.4d: the global stdout buffer over failing writes (mid-buffer, at exit).
+    out_dir = work / "stdout"
+    out_dir.mkdir()
+    (out_dir / "main.cx").write_text(STDOUT_PROGRAM, encoding="utf-8")
+    for level, flags in (("O0", []), ("O2", ["--release"])):
+        exe = out_dir / f"out-{level}{EXE}"
+        built = subprocess.run([str(cruxc), "build", str(out_dir / "main.cx"), "-o", str(exe),
+                                "--cache-root", str(work / f"cache-out-{level}")] + flags,
+                               capture_output=True, text=True, timeout=300, cwd=out_dir, env=env)
+        if not expect(f"{level} stdout builds", built.returncode == 0, built.stdout + built.stderr):
+            continue
+        ran = subprocess.run([str(exe), "mid"], capture_output=True, timeout=60)
+        expect(f"{level} print filling a failing stdout fails storage_full",
+               ran.returncode == 0 and ran.stdout == b"", f"exit {ran.returncode} {ran.stdout[:40]!r}")
+        ran = subprocess.run([str(exe), "exit"], capture_output=True, timeout=60)
+        expect(f"{level} failing exit flush is dropped quietly",
+               (ran.returncode, ran.stdout, ran.stderr) == (0, b"", b""), repr(ran))
+    # R6a.4d: the fs fault program under ASan (no leak / bad access on the error paths), where
+    # this build carries the ASan runtime (E0816 otherwise).
+    exe = fs_dir / f"fs-asan{EXE}"
+    built = subprocess.run([str(cruxc), "build", str(fs_dir / "main.cx"), "-o", str(exe),
+                            "--sanitize=address", "--cache-root", str(work / "cache-fs-asan")],
+                           capture_output=True, text=True, timeout=300, cwd=fs_dir, env=env)
+    if "E0816" in built.stdout + built.stderr:
+        print("skip: no ASan runtime in this build")
+    elif expect("ASan fs builds", built.returncode == 0, built.stdout + built.stderr):
+        files = fs_dir / "files-asan"
+        files.mkdir()
+        ran = subprocess.run([str(exe)], capture_output=True, timeout=120, cwd=files)
+        expect("ASan fs fault paths run clean", ran.returncode == 0 and b"ERROR: AddressSanitizer"
+               not in ran.stderr, f"exit {ran.returncode} stderr {ran.stderr[-1500:]!r}")
     if failures:
         print(f"{len(failures)} failure(s)")
         return 1

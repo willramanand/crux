@@ -16526,6 +16526,242 @@ fn main():i32{
                 result = self.invoke("check", source, "--target", target, "--format", "json")
                 self.assertEqual(result.returncode, 0, self.envelope(result))
 
+    FAULTS_PROGRAM = r"""
+        module main;
+        import std::io;
+        import std::fs;
+        import std::env;
+        import std::collection::ArrayList;
+        import std::collection;
+        import std::memory::AllocRef;
+        import std::path::PathView;
+
+        // `<case> <path> [rounds]`: one OS fault case (R6a.4d). Prints `ok ..` or the error's
+        // readable text (io::Error.description); exit 0 unless the program itself broke.
+        fn report(e: io::Error) fails io::Error {
+            try io::println($"{e}");
+            return ok();
+        }
+
+        fn whole(path: PathView) fails io::Error {
+            let data = try fs::read_file(path, AllocRef.heap());
+            let n = data.len();
+            try io::println($"ok {n}");
+            return ok();
+        }
+
+        // Opens `path`, removes it while open, then reads the open file to its end.
+        fn deleted(path: PathView) fails io::Error {
+            var file = try fs::File.open(path);
+            try fs::remove_file(path);
+            var buf: u8[64] = [0; 64];
+            var total: usize = 0;
+            while (true) {
+                let n = try file.read(&mut buf);
+                if (n == 0) {
+                    break;
+                }
+                total += n;
+            }
+            if (try fs::exists(path)) {
+                try io::println($"ok {total} true");
+            } else {
+                try io::println($"ok {total} false");
+            }
+            return ok();
+        }
+
+        // read_dir `rounds` times while the harness deletes entries; read_dir never fails and every
+        // entry's metadata is there or gone, never another error.
+        fn listing(dir: PathView, rounds: usize) fails io::Error {
+            var seen: usize = 0;
+            var gone: usize = 0;
+            for (var r: usize = 0; r < rounds; r += 1) {
+                let entries = try fs::read_dir(dir);
+                for (var i: usize = 0; i < entries.len(); i += 1) {
+                    let child = dir.join(PathView.new(entries[i].name.as_bytes()));
+                    match fs::metadata(child.view()) {
+                        ok(m) => {
+                            seen += 1;
+                        },
+                        err(e) => {
+                            // Windows: a file whose delete is still pending fails to open
+                            // ERROR_ACCESS_DENIED (STATUS_DELETE_PENDING; Rust the same).
+                            match (e.kind) {
+                                .not_found => {
+                                    gone += 1;
+                                },
+                                .permission_denied => {
+                                    gone += 1;
+                                },
+                                _ => {
+                                    return err(e);
+                                },
+                            }
+                        },
+                    }
+                }
+            }
+            try io::println($"ok {seen} {gone}");
+            return ok();
+        }
+
+        fn run(): i32 fails io::Error {
+            let args = env::args();
+            if (args.len() < 3) {
+                return ok(2);
+            }
+            // Cases by first letter: read, atomic, meta, canon, tree, deleted, listing.
+            let case = args[1].as_bytes()[0];
+            let path = PathView.new(args[2].as_bytes());
+            var outcome: i32 = 0;
+            if (case == 'r' as u8) {
+                match whole(path) { ok() => {}, err(e) => { try report(e); }, }
+            } else if (case == 'a' as u8) {
+                match fs::write_atomic(path, "new".bytes()) {
+                    ok() => { try io::println("ok"); },
+                    err(e) => { try report(e); },
+                }
+            } else if (case == 'm' as u8) {
+                match fs::metadata(path) {
+                    ok(m) => { try io::println("ok"); },
+                    err(e) => { try report(e); },
+                }
+            } else if (case == 'c' as u8) {
+                match fs::canonical(path) {
+                    ok(c) => { try io::println("ok"); },
+                    err(e) => { try report(e); },
+                }
+            } else if (case == 't' as u8) {
+                match fs::create_dir_all(path) {
+                    ok() => { try io::println("ok"); },
+                    err(e) => { try report(e); },
+                }
+            } else if (case == 'd' as u8) {
+                match deleted(path) { ok() => {}, err(e) => { try report(e); }, }
+            } else if (case == 'l' as u8) {
+                match listing(path, 50) { ok() => {}, err(e) => { try report(e); }, }
+            } else {
+                outcome = 3;
+            }
+            return ok(outcome);
+        }
+
+        fn main(): i32 {
+            match run() {
+                ok(code) => { return code; },
+                err(e) => { return 100; },
+            }
+        }
+        """
+
+    def test_fs_faults(self):
+        # R6a.4d fault pass over real OS failures (the std-os-fault shim covers short / failing
+        # reads and writes): sharing violation (Windows: a handle opened with no sharing) on
+        # read and on write_atomic (temp removed, target intact), deleted-while-open, read_dir
+        # while entries vanish, create_dir_all through a file, canonical of a dangling symlink,
+        # metadata under a directory the user may not search. Each prints the kind's text.
+        source = self.fixture(textwrap.dedent(self.FAULTS_PROGRAM).lstrip())
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                executable = source.parent / (f"faults-{mode}" + (".exe" if os.name == "nt" else ""))
+                args = ["build", source, "-o", executable, "--format", "json"]
+                if mode == "release":
+                    args.append("--release")
+                result = self.invoke(*args)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                home = (source.parent / f"faults-{mode}-home").resolve()
+                shutil.rmtree(home, ignore_errors=True)
+                home.mkdir(parents=True)
+
+                def case(*argv):
+                    run = subprocess.run([str(executable), *argv], capture_output=True, cwd=home,
+                                         timeout=60 * SCALE)
+                    self.assertEqual(run.returncode, 0, run)
+                    return run.stdout.decode().strip()
+
+                target = home / "held.txt"
+                target.write_bytes(b"old")
+                if os.name == "nt":
+                    import ctypes
+                    from ctypes import wintypes
+                    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                    kernel32.CreateFileW.restype = wintypes.HANDLE
+                    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                                     ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+                                                     wintypes.HANDLE]
+                    # GENERIC_READ, no sharing, OPEN_EXISTING.
+                    handle = kernel32.CreateFileW(str(target), 0x80000000, 0, None, 3, 0, None)
+                    self.assertNotEqual(handle, wintypes.HANDLE(-1).value)
+                    try:
+                        self.assertEqual(case("read", "held.txt"), "resource busy")
+                        # MoveFileExW onto a file open without FILE_SHARE_DELETE: ERROR_ACCESS_DENIED (as Rust).
+                        self.assertEqual(case("atomic", "held.txt"), "permission denied")
+                    finally:
+                        kernel32.CloseHandle(handle)
+                    self.assertEqual(target.read_bytes(), b"old")
+                    self.assertEqual(sorted(os.listdir(home)), ["held.txt"])
+                self.assertEqual(case("atomic", "held.txt"), "ok")
+                self.assertEqual(target.read_bytes(), b"new")
+
+                gone = home / "gone.txt"
+                gone.write_bytes(b"x" * 200)
+                self.assertEqual(case("deleted", "gone.txt"), "ok 200 false")
+                self.assertFalse(gone.exists())
+
+                (home / "tree" / "a").mkdir(parents=True)
+                (home / "tree" / "a" / "file").write_bytes(b"")
+                self.assertEqual(case("tree", "tree/a/file/b/c"),
+                                 "already exists" if os.name == "nt" else "not a directory")  # as Rust
+                self.assertEqual(sorted(os.listdir(home / "tree" / "a")), ["file"])
+
+                try:
+                    os.symlink("missing-target", home / "dangling")
+                    linked = True
+                except OSError:  # Windows without the symlink privilege / developer mode
+                    linked = False
+                if linked:
+                    self.assertEqual(case("canon", "dangling"), "not found")
+
+                many = home / "many"
+                many.mkdir()
+                for i in range(2000):
+                    (many / f"e{i:04d}").write_bytes(b"")
+                lister = subprocess.Popen([str(executable), "listing", "many"], cwd=home,
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                for i in range(2000):
+                    (many / f"e{i:04d}").unlink()
+                out, errs = lister.communicate(timeout=60 * SCALE)
+                self.assertEqual(lister.returncode, 0, (out, errs))
+                self.assertTrue(out.decode().startswith("ok "), out)
+
+                locked = home / "locked"
+                (locked / "inner").mkdir(parents=True)
+                if os.name == "nt":
+                    # Deny reading `inner`'s attributes and listing `locked` (listing the parent
+                    # grants FILE_READ_ATTRIBUTES on its children) to everyone; the owner can
+                    # still reset both.
+                    for path, rights in ((locked / "inner", "(RA)"), (locked, "(RD)")):
+                        deny = subprocess.run(["icacls", str(path), "/deny", "*S-1-1-0:" + rights],
+                                              capture_output=True)
+                        self.assertEqual(deny.returncode, 0, deny)
+                    try:
+                        self.assertEqual(case("meta", "locked/inner"), "permission denied")
+                    finally:
+                        for path in (locked, locked / "inner"):
+                            subprocess.run(["icacls", str(path), "/reset"], capture_output=True)
+                elif os.geteuid() != 0:
+                    os.chmod(locked, 0)
+                    try:
+                        self.assertEqual(case("meta", "locked/inner"), "permission denied")
+                    finally:
+                        os.chmod(locked, 0o755)
+                shutil.rmtree(home, ignore_errors=True)
+        for target in ("linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                result = self.invoke("check", source, "--target", target, "--format", "json")
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+
     CMDLINE_PROGRAM = """\
         module main;
         import std::io;

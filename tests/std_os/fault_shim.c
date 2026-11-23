@@ -5,7 +5,9 @@
  *   - POSIX: every other call fails with EINTR first, so the backend's retry loop must run;
  *   - after fault_fail_writes_after(n), n more calls work and every later one fails "disk full"
  *     (Windows ERROR_DISK_FULL, POSIX ENOSPC) until fault_fail_writes_after(-1).
- * fault_install_reads() does the same for the read call: at most FAULT_CHUNK bytes per call.
+ * fault_install_reads() does the same for the read call: at most FAULT_CHUNK bytes per call;
+ * after fault_fail_reads_after(n), n more reads work and every later one fails with a device
+ * error (Windows ERROR_CRC, POSIX EIO) until fault_fail_reads_after(-1) (R6a.4d).
  * fault_calls() / fault_eintr() / fault_read_calls() / fault_failed() report how often each
  * happened. Test code only; never shipped. */
 
@@ -16,6 +18,7 @@ static int eintr;
 static int read_calls;
 static int failed;
 static int fail_after = -1;
+static int read_fail_after = -1;
 
 int fault_calls(void) {
     return calls;
@@ -32,6 +35,9 @@ int fault_failed(void) {
 void fault_fail_writes_after(int n) {
     fail_after = n;
 }
+void fault_fail_reads_after(int n) {
+    read_fail_after = n;
+}
 
 /* True when this write must fail (the countdown reached 0). */
 static int write_fails(void) {
@@ -45,6 +51,18 @@ static int write_fails(void) {
     return 0;
 }
 
+/* True when this read must fail. */
+static int read_fails(void) {
+    if (read_fail_after == 0) {
+        ++failed;
+        return 1;
+    }
+    if (read_fail_after > 0) {
+        --read_fail_after;
+    }
+    return 0;
+}
+
 #if defined(_WIN32)
 
 typedef int(__stdcall* write_file_fn)(void*, const void*, unsigned long, unsigned long*, void*);
@@ -54,6 +72,7 @@ __declspec(dllimport) int __stdcall VirtualProtect(void* address, unsigned long 
 __declspec(dllimport) void __stdcall SetLastError(unsigned long code);
 #define FAULT_PAGE_READWRITE 0x04u
 #define FAULT_ERROR_DISK_FULL 112u
+#define FAULT_ERROR_CRC 23u
 
 /* The program's import-address-table slots for kernel32 WriteFile / ReadFile (the CRT imports
  * them too, so a second definition would be a duplicate symbol: patch the slots instead). */
@@ -78,6 +97,10 @@ static int __stdcall fault_write_file(void* handle, const void* buffer, unsigned
 static int __stdcall fault_read_file(void* handle, void* buffer, unsigned long count,
                                      unsigned long* done, void* overlapped) {
     ++read_calls;
+    if (read_fails()) {
+        SetLastError(FAULT_ERROR_CRC);
+        return 0;
+    }
     if (count > FAULT_CHUNK) {
         count = FAULT_CHUNK;
     }
@@ -145,6 +168,10 @@ ssize_t write(int fd, const void* buffer, size_t count) {
 ssize_t read(int fd, void* buffer, size_t count) {
     if (reads_on) {
         ++read_calls;
+        if (read_fails()) {
+            errno = EIO;
+            return -1;
+        }
         if (count > FAULT_CHUNK) {
             count = FAULT_CHUNK;
         }

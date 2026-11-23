@@ -206,7 +206,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `BufWriter` | struct | `pub struct BufWriter<W: Write> impl Write` | Collects small writes into one buffer and hands them to `W` in large pieces: a loop of short `write_str` calls costs one OS call per buffer instead of one per call. |
 | `BufWriter.new` | fn | `pub fn BufWriter.new(inner: W): Self` | A writer over `inner` with the default 8 KiB buffer. |
 | `BufWriter.with_capacity` | fn | `pub fn BufWriter.with_capacity(size: usize, inner: W): Self` | A writer over `inner` holding up to `size` bytes (at least 1). |
-| `BufWriter.line_flushed` | fn | `pub fn BufWriter.line_flushed(inner: W): Self` | A writer over `inner` that also flushes after every write holding a newline (Rust's `LineWriter`): output shows up line by line, as an interactive program wants. |
+| `BufWriter.line_flushed` | fn | `pub fn BufWriter.line_flushed(inner: W): Self` | A writer over `inner` that writes every complete line through at once: a write holding a newline sends everything up to its last newline and keeps the tail after it (Rust's `LineWriter`), so output... |
 | `BufWriter.capacity` | fn | `pub fn BufWriter.capacity(self: &Self): usize` | The buffer size in bytes. |
 | `BufWriter.buffered` | fn | `pub fn BufWriter.buffered(self: &Self): usize` | How many bytes wait in the buffer. |
 | `BufWriter.get_ref` | fn | `pub fn BufWriter.get_ref(self: &Self): &W from self` | The wrapped writer. |

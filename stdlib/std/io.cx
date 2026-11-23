@@ -55,6 +55,8 @@ pub enum ErrorKind {
     invalid_filename,
     /// Another process holds the file (Windows sharing violation / lock, EBUSY).
     busy,
+    /// The device failed the read or write (EIO; Windows CRC / read / write fault).
+    device_error,
 }
 
 /// An I/O failure: a portable `kind` plus the OS error `code` (errno / Win32 error; 0 when
@@ -962,6 +964,7 @@ pub fn Error.description(self: &Self): StringView {
         .read_only_filesystem => "read-only file system",
         .invalid_filename => "invalid file name",
         .busy => "resource busy",
+        .device_error => "input/output error",
     };
 }
 
@@ -1014,6 +1017,9 @@ fn kind_of(code: i32): ErrorKind {
     if (code == 32 || code == 33) {
         return ErrorKind.busy; // ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION
     }
+    if (code == 23 || code == 29 || code == 30 || code == 1117) {
+        return ErrorKind.device_error; // ERROR_CRC / WRITE_FAULT / READ_FAULT / IO_DEVICE
+    }
     return ErrorKind.other;
 }
 
@@ -1055,6 +1061,9 @@ fn kind_of(code: i32): ErrorKind {
     }
     if (code == 16) {
         return ErrorKind.busy; // EBUSY
+    }
+    if (code == 5) {
+        return ErrorKind.device_error; // EIO
     }
     return os_kind(code);
 }
