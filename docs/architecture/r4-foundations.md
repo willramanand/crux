@@ -461,6 +461,14 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      as D195) + exe bytes. The D43 wall budget rows and the CPU rows vs the cached R4a-end baseline
      (`phase_end.ps1` T2 / T3, Win + Linux, quiet host) are not run (FAST MODE) -> ROADMAP "Hardening debt (R4c
      phase end)". Alt: the full phase_end G9 now.
+740. D740 [user 2026-11-22] (c7f): a bound on a std::ops interface with an associated `Output` (Add Sub Mul
+     Div Rem Neg, BitAnd BitOr BitXor BitNot, Shl Shr; bare or with bound args, `T: ops::Mul<f32>`; not
+     Index / IndexMut) implies `Output = T` in the generic body: `T.Output` resolves to T and the bound
+     operator call returns T, so `a + b + c`, `-a * b`, `v * 2.0 * 3.0` chain on T. A conformance with
+     Output != Self still conforms (non-generic use unchanged, D738 hint), but standing for such a T is
+     E0420 at the instantiation site (generic call, generic type instance; also a scalar statement
+     conformance, `f32 impl Mul<V>` with Output V). No `Output = X` bound syntax (maybe later, spec 11
+     note). Alt (not taken): option 1 `T: ops::Add<Output = T>` assoc-type equality bounds.
 
 ## Steps
 ### R4a borrow engine + M2
@@ -1279,7 +1287,8 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   Neg Output, `sum(f, f) != 4.0` both sides), `test_operator_bound_args_rejected` (E0414 x 3, E0102 count,
   E0901 parameter arg, E0413 fails). Manual ch 16 "Generic code" (run doctest), ch 13 E0413 / E0414 rows.
 - Left (c7 open, needs a design call): chains `a + b + c` on T (needs `Output = T` constraints, spec 11
-  says no bounds on associated types initially); bound args naming type parameters; debt rows below.
+  says no bounds on associated types initially; decided D740, done c7f); bound args naming type
+  parameters; debt rows below.
 
 ### c8 (branch `r4c-c8-end`; D739; 0.3.23)
 
@@ -1296,9 +1305,30 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 - Friction review: `docs/friction-log.md` "Reviews / R4c phase end" (no R4c entries; 2 partly fixed, 1 open
   R4c-shaped, rest other phases).
 
+### c7f (branch `r4c-c7f`; D740)
+
+- `output_is_self(interface)` (checker.cpp, beside `builtin_operator_conformance`): std.ops, has `type
+  Output`, not Index / IndexMut. `resolve_type` maps a written `T.Output` to T when a bound of T is one;
+  `bound_signature_type` takes the bound interface and maps `Self.Output` to the parameter, so the
+  synthesized bound method returns T (chains: the left operand of the next operator is T again).
+- E0420 (`check_output_is_self`, after each E0414 check in the generic call check and
+  `check_instance_bounds`): projects the concrete argument's Output for that one bound
+  (`project_associated` on a one-interface copy of the GenericParam) and fails when it is not the
+  argument. A builtin scalar's Output is itself; a statement conformance's is its own.
+- `checkable_first` (D738) also accepts a generic fn whose result is a parameter with such a bound
+  (was: a projection result), so `scale(v, 3.0).x != 6.0` keeps typing the literal.
+- Tests: `test_operator_chains_on_t_run` (O0 + O2 + recheck-instances build: `a + b + c`, `let s: T = a +
+  b; s + a + b`, `-a * b`, `v * 2.0 * 3.0`, `((a ^ b) << b) + a`; V, N structs, i32, f32, u32),
+  `test_operator_chains_on_t_rejected` (E0420 x 3: call, generic struct, scalar statement; W Output fine
+  outside generics). `test_operator_bound_args_run` / `test_operator_scalar_statement_under_bound_args`
+  moved to Output = Self (their W / V Outputs are E0420 now). Fails on old: "expected T, found T.Output".
+  Manual ch 16 "Chains on `T`" (run + E0420 doctests), ch 13 E0420 row.
+- Left: a `distinct` type never meets ops bounds (D706) so it is no implementor; `T: ops::Add +
+  ops::Index` makes a written `T.Output` T (Index's Output shadowed); see hardening-debt.md c7f rows.
+
 #### R4c carry (open items, one line each; source in brackets)
-- QUESTION (user): chains `a + b + c` on T need `Output = T` (assoc-type equality bound); spec 11 says no
-  bounds on associated types -> allow `T: ops::Add<Output = T>`? [c7 slice 5 Left; STATE User review]
+- Decided D740 [user 2026-11-22], done c7f: a bare operator bound implies `Output = T` (chains on T);
+  Output != Self -> E0420 at the instance. `Output = X` bound syntax maybe later. [c7 slice 5 Left]
 - Bound args naming a type parameter (`T: ops::Mul<T>`, `U: Mul<T>`) E0901; generic-instance targets keep the
   args-free bound check. [c7 slice 5]
 - Builtin arrays / slices do not meet `T: ops::Index`; IndexMut Output check skipped for type parameters;
