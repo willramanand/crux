@@ -77,8 +77,8 @@ literals work as on that type. Fixed-width numbers (`i8` .. `u64`, `f32`, `f64`)
 (`T*`, `const T*`) are C elements too.
 
 `i128` / `u128` are C's `__int128` / `unsigned __int128` (16-byte aligned). On x86_64 Windows
-a 128-bit parameter passes as a pointer to a caller copy, as clang does; a 128-bit result there
-(XMM0) is refused for now (`E0609`): return it through an out pointer.
+a 128-bit parameter passes as a pointer to a caller copy and a 128-bit result comes back in XMM0,
+as clang does; on x86_64 Linux / macOS both travel in a pair of integer registers.
 
 Native types with no C meaning are refused in a C signature (`E0609`): `bool` (use `c_bool`),
 `char`, enums, native structs (use a `c struct`), views, references, optionals (`T*?` lands
@@ -102,7 +102,15 @@ A `c struct` or `c union` (target C layout, including `@layout::packed`, `@layou
 On x86_64 Windows (MSVC x64 convention) a record of 1, 2, 4 or 8 bytes travels in one integer
 register; any other size passes as a pointer to a copy the caller makes, and such a result is
 written through a hidden pointer the caller supplies. Float-only records also use the integer
-registers there. Every shape is checked against clang-compiled C in both directions.
+registers there.
+
+On x86_64 Linux and macOS (System V convention) a record of at most 16 bytes is split into
+eightbytes: one holding only `f32` / `f64` goes in an SSE register, any other in an integer
+register, so `{ x: f32, n: i32 }` is one integer register and `{ a: f64, b: i64 }` is one of
+each. Larger records, records with a misaligned field, and records that no longer fit in the
+free registers (six integer, eight SSE) are copied onto the stack; a large result is written
+through a hidden pointer. Every shape is checked against clang-compiled C in both directions
+on Windows and Linux.
 
 ```crux ignore
 module interop::point;
@@ -119,6 +127,6 @@ export C fn point_flip(p: Point): Point {
 }
 ```
 
-Other targets refuse records by value for now (`E0609`, "pass a pointer"): the x86_64 Linux /
-macOS rule (SysV classification) follows in R6a.6 slice 2, ARM64 after it. The compiler never
+ARM64 targets refuse records by value for now (`E0609`, "pass a pointer"); their rule (AAPCS64)
+follows in R6a.6 slice 3. The compiler never
 guesses a convention it does not implement.

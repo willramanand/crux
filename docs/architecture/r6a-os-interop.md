@@ -250,3 +250,34 @@ Estimate: 11 steps / 27 slices
   value" + ch13 E0609 row.
 - Calls: none new (spec 14 + clang decide every rule).
 - Debt: `docs/hardening-debt.md` rows `abi | R6a.6`.
+
+### R6a.6 slice 2 (branch `r6a-6b-sysv`, implementation notes)
+- Scope: 6b SysV x64 records + Win64 i128 result + linux-gnu twin leg (6c x86 half). AArch64 = slice 3 (E0609
+  kept, debt row).
+- Checker `c_signature`: records accepted when `c_aggregate_rule` != Unsupported (Win64, SysV); `i128` / `u128`
+  accepted on every target (AArch64 = plain scalar, debt).
+- `Backend::sysv_pass` (c_abi.cpp) = clang `X86_64ABIInfo`: walk the record into leaves (bit offset, width, IR
+  type, fp, `view` = inside clang's IR shape, bitfield, union `pad`); > 16 bytes or a misaligned field -> MEMORY;
+  else class each eightbyte (INTEGER wins merge). Part types = GetINTEGERTypeAtOffset (`i64` / `ptr` / i8-i32 with
+  no user data to the eightbyte end / `iN` to the record end) and GetSSETypeAtOffset (`double` / `float` /
+  `<2 x float>`); pair widening when hi does not start at byte 8 (GetX86_64ByValArgumentPair). Union IR = best
+  member (largest align, then size, first wins) + `[N x i8]` pad leaves: the pad byte types the hi part (`i8`,
+  shape U16). A record whose shape starts with an `i128` (both INTEGER) = that one `i128` (clang 23).
+- Registers: `CRegisters {6, 8}` threaded through `c_signature` in order: sret takes one INTEGER, scalars take
+  one each, a record needs all its eightbytes free else the whole record goes `byval(T) align max(align, 8)`
+  (clang getIndirectResult), except an <= 8-byte, 8-aligned record once no INTEGER register is left (`iN`
+  direct on the stack). Results: `{ lo, hi }` literal struct (RAX / RDX / XMM0 / XMM1) or sret.
+- CPass gained `coerce_hi` + `byval`; Attributes gained `byval(T) align N` (text sink + LLVM C API type
+  attribute); IrTypes gained `vector(N, T)`. Two-part Coerce: params = `%argN` + `%argN.hi` (hi stored at +8,
+  align min(align, 8)); call sites load both halves (`c_arguments`); results via `c_store_result` /
+  `c_load_result` (extract / insert). Win64 i128 result = Coerce `<2 x i64>` align 16 (non-memory value spilled
+  through a scratch slot at the call; `return` of a Coerce result stores to `%retslot`).
+- Tests: `c-struct-twins` 84 shapes (11 new SysV classing shapes: f32+u8, f32+f64, f64+f32, i64+f32+f32,
+  f32+f32+i32, union f32/f64, union u32[3]/f32, `{i128}`, `{i128, u8}`, `u64 a:3`, packed u8+f64) + register
+  exhaustion per shape (5 / 6 u64 before, 7 f64 before, a trailing scalar after) + i128 `c_wmul` / `c_umix`
+  both ways; checks print `FAILED CHECK n` (exit 1; Linux truncates > 255). IR leg: `crux-c-abi-probe` (now on
+  the frontend stack: twin sums nest past the main-thread depth budget, E0002) prints windows-x64 / linux-x64 /
+  macos-x64 signatures, each == `clang --target=<triple> -S -emit-llvm`. Run leg: Windows host + linux-gnu in the
+  WSL mirror (clang-23), O0 + O2, all green. test_compiler: x86_64 hosts accept a record + i128 by value.
+- Calls: none new (psABI + clang 23 decide every rule).
+- Debt: `docs/hardening-debt.md` rows `abi | R6a.6 slice 2`.

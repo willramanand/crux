@@ -1042,8 +1042,9 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
         E0609 / E0610 / E0611 / E0830, C-conv sigs `src/lowering/c_abi.cpp`, ctest `c-scalar-twins` (D-C2 port),
         manual ch17, M3a "partial". Linux twin leg = debt (G4)
   - [ ] R6a.6 `c struct` / `c union` by value: [x] slice 1 Win64 + i128 (`r6a-6-cstruct`, ctest `c-struct-twins`
-        73 generated shapes both ways O0 + O2 + IR shape vs clang; other targets E0609); [ ] slice 2 SysV x64 +
-        Win64 i128 result; [ ] slice 3 linux-gnu twin leg + AArch64
+        73 generated shapes both ways O0 + O2 + IR shape vs clang; other targets E0609); [x] slice 2 SysV x64 +
+        Win64 i128 result + linux-gnu twin leg (`r6a-6b-sysv`, 84 shapes + reg exhaustion, run Windows + Linux,
+        IR vs clang on 3 x86_64 targets); [ ] slice 3 AArch64
 - [ ] C ABI imports/exports rest (M3; incl. `i128` / `u128` twin call test vs clang `__int128`, int128.md D46), `std::io` errors, `std::fs::file_size_utf8` + conformance + fault injection
 - [ ] Path/PathView, files, buffered I/O, env, args, time
 
