@@ -1290,17 +1290,27 @@ Goal: every R4d d5 friction entry (docs/friction-log.md `R4d d5`, 21 entries, 5 
 reason, so the paper code (`tests/r4_paper/`) runs as the paper wrote it. Each item passes spec rule 11 first
 (reuse an existing concept before adding one; feeds SA).
 
-- [ ] DF.0 [O] Design doc (planner): per entry -> rule 11 check, spec text, E-code plan, step; user-review calls
-- [ ] DF.1 [O] Views / fixed arrays of non-Copy elements (per-element drop, no move out of `view[i]`, drop old on store)
-- [ ] DF.2 [O] Same-loan store (D128): re-slice a view field through `&mut self`
-- [ ] DF.3 [O] `<ref T>` / `ref type Item` (D122 / D124): iterators over `&T`
-- [ ] DF.4 [O] Linear types (`linear struct` or must-use `own`, per DF.0): must-consume command buffers
-- [ ] DF.5 [O] Const generics, integer `N` only (fixed-capacity containers)
-- [ ] DF.6 [O] Medium entries: int `compare`, generic static call inference + error, borrow of struct literal,
-      generic `&mut arr` -> `SliceMut<T>`, `own FnMut` call in a container, `[null; N]` generic optional
-- [ ] DF.7 [S] Low entries: `&&T` lexing, `?[..]` suffix parens, `var self` hint, Result methods, fn-ptr over generic,
-      `own Fn` type arg, generic-method `<T>` note, fmt trailing closure, forward-ref bound
-- [ ] DF.8 [O] Re-run d5: paper programs without workarounds (+ P1b IterMut), friction entries closed; phase end
+Design: docs/architecture/dogfood-fixes.md (calls D-DF1..D-DF9). Reviewer high + verifier on DF.1a, DF.2, DF.3a-c, DF.4a-c.
+
+- [x] DF.0 [O] Design doc (planner): per entry -> rule 11 check, spec text, E-code plan, step; user-review calls
+- [ ] DF.1a [O] Arrays of non-Copy elements: storage, drop glue, store drops old, literal cleanup, `move a[i]` E0206,
+      `[null; N]`, linear / result element rules
+- [ ] DF.1b [O] Views of any `T` + std `memory::replace` / `slice::swap` / ArrayList `as_slice` methods
+- [ ] DF.2 [O] Same-loan store (D128) + model `store_through`
+- [ ] DF.3a [O] `<ref T>` parse, admission + hint, storage limits, D123 `from`; deep-9
+- [ ] DF.3b [O] `ref type` + D124 contracts, K15, dropck K20, refs to borrow-carrying values + K8
+- [ ] DF.3c [O] `slice::split_first` / `split_at` (std) + P1 / P1b as written + K16
+- [ ] DF.4a [O] `linear struct` on the E0301 obligation engine + consumer rule + E0208 + spec §9; deep-10
+- [ ] DF.4b [O] `<linear T>` body obligations, annotation instance bounds (debt :1283 / :1029), defer / errdefer
+- [ ] DF.4c [O] Linear closures (D125, K19) + model `lin`; P4 as written
+- [ ] DF.5a [O] Fn const params, `N` as value, inference from lengths, const-item args; deep-11
+- [ ] DF.5b [O] Methods / impls / dtors on const-generic types + P2 as written; security review of const args
+- [ ] DF.6a [O] lane C: int / char / bool methods + D126 fix, `&mut`->`&`, generic `&mut arr` -> `SliceMut<T>`
+- [ ] DF.6b [O] lane C: static-call inference + message, `&expr` temp borrow, `own FnMut` callee
+- [ ] DF.7a [S] lane C: `&&` split, full-type expression type args, E0101 / E0104 / E0205 notes, cheat sheet
+- [ ] DF.7b [O] S1 lane after slice 8: Result `is_ok` / `is_err`, fn ptr over generic, fmt hugs last closure
+- [ ] DF.8a [O] Paper without workarounds + P1b + paper rejected cases; friction outcomes filled
+- [ ] DF.8b [O] Phase end: full gates, RECHECK, model gen, ASan, fuzz seeds, security review, sign-off
 
 ## SX Std developer experience pass (user 2026-11-23; lane C after R6a.9b, before HX1; std-standards.md rule 9)
 

@@ -1,0 +1,273 @@
+# Dogfood fixes (DF): the paper code as written
+
+Status: DF.0 design (planner 2026-11-23, saved by lead). Inputs: friction-log `R4d d5` (21 entries), the R5.4a
+ArrayList entry, the S1 `&mut`->`&` entry; generics-borrowing.md D120-D129, Q3-Q9, paper P1-P5; spec §1 rule 11.
+Calls keep their D-DF labels (final).
+
+## Problem
+d5 ported P1-P5 to `tests/r4_paper/*.cx`. Every program carries workarounds:
+- P1: copies + index.
+- P2: module `const N` + `K: Copy`.
+- P4: exit-70 runtime linear check.
+- P5: ArrayList handlers + `F: Fn`.
+
+5 high gaps -> paper design not writable. The rest -> spelling costs, or errors that do not name the fix. Rhift G1 / H9
+lock patterns in -> fix first. Most fixes = specified but not built (§9 linear, §11 const, D122-D128) -> few new concepts.
+
+## Entry -> verdict -> step (e# = friction-log order)
+- e1 `<ref T>`/`ref type` -> build (D122/D124) -> DF.3. e2 re-slice through `&mut self` -> build (D128) -> DF.2.
+- e3 non-Copy views/arrays + R5.4a -> build -> DF.1. e4 const N -> build c6 rest -> DF.5. e5 linear -> build §9 -> DF.4.
+- e6 int `compare`, e10 generic `&mut arr`->`SliceMut<T>`, e19b `&mut T`->`&T` (+S1 entry) -> DF.6a.
+- e7 static call on generic type, e8 borrow of a non-place, e11 `own FnMut` callee -> DF.6b. e9 `[null; N]` -> DF.1a
+  (needs non-Copy arrays; moved from DF.6).
+- e13 `own Fn` type arg, e14a `&&` lexing, e16 method `<T>` note, e20 `var self` hint -> DF.7a. e14b `& &T` -> DF.3b.
+- e12 fn ptr over generic, e15 Result methods, e21 fmt trailing closure -> DF.7b.
+- NOT fixed:
+  - e17 `?[..]` parens: D743 = one suffix rule. The error already names the fix; DF.1 makes the parenthesized form
+    compile -> outcome "kept".
+  - e19a implicit move of a returned local `&mut`: spec §5:219 bans partially implicit moves -> cut; replaced by an
+    E0205 note (DF.7a, D-DF5).
+  - e18: already fixed (D757); DF.8 closes it.
+
+## Approach
+### DF.1 Non-Copy arrays + views (e3, e9, R5.4a)
+- Rule 11: pass. Lifts an E0901 limitation. Drop / store rules = existing §6 (old value dropped after the RHS) and §9
+  (reverse cleanup). (c) = C array of structs + dtor loop. Moving an element out = library (`memory::replace`), not syntax.
+- Spec:
+  - §10 Views: "element type any `T`. A noncopyable `x[i]` is borrowed or replaced, never moved out (`move x[i]` E0206:
+    use `memory::replace` / `slice::swap`). `x[i] = v` drops the old element after `v`."
+  - §10 arrays (:530): "noncopyable / destructor elements dropped in reverse index order; a literal left by `try`
+    midway drops the built elements in reverse".
+  - §10 repeat (:537): "`value` copyable, or the constant `null` (fresh per slot, Q6)".
+  - §9 (:510): "arrays / views of linear elements: not yet (E0901)".
+- E-codes:
+  - E0901 checker.cpp:3271-3274 removed for noncopyable / destructor elements; kept for linear, message names it.
+  - Result-bearing elements -> E0301 as a permanent rule (D-DF8).
+  - E0902 `move a[i]` (borrowing.cpp:4497-4499) -> E0206 + replace hint.
+  - E0102 "repeat literal requires a copyable element" (checker.cpp:10012) narrowed.
+- std:
+  - Add `memory::replace<T>(dest: &mut T, value: T): T` (memory/core.cx, beside `swap`:21).
+  - `slice::swap` drops `T: Copy` (slice.cx:15; raw swap like `memory::swap`).
+  - New `ArrayList.as_slice` / `as_mut_slice` methods for any `T`; the free fns at collection.cx:338/345 are deleted
+    (no compat).
+- Model: no new shape (indices already overlap; elements not modelled). Drop correctness = trace + ASan.
+- Tests:
+  - Run O0+O2: `((own FnMut(&Event))?)[8]` fill / call / replace; generic iterator over destructor elements; `[null; 4]`
+    for generic `K?`; drop trace (store drops old once, scope end reverse, `try` mid-literal).
+  - Reject: `move v[i]` E0206, `let x = v[i]` E0205, linear-element array E0901, `Result<..>[2]` E0301.
+  - ASan: test_sanitizers.py case (owned elements stored through a view).
+- Risks: drop glue at O0 (size gate: hello unchanged, glue only for drop types); arrays of ref structs stay local-only.
+
+### DF.2 Same-loan store (e2, D128)
+- Rule 11: pass. Lifts an E0902 conservative limit; the rule was already decided (D128); no syntax.
+- Spec §6 `ref struct` "One scope" bullet, added: "Through a reference, a borrow-carrying field may take only a value
+  whose loans the referent already holds (`self.rest = self.rest.slice(1, n)`; an exclusive view moves out first:
+  `self.rest = (move self.rest).slice(1, n)`). Any other loan -> E0204. The caller's view of the loans never grows."
+- E-codes: E0902 at checker.cpp:11157-11171 removed. Violations -> E0204, checked in borrowing.cpp: loans stored
+  through `&mut` ⊆ the referent's two-level loans (D745).
+- Model: NEW shape `('store_through', r, refexpr)` on an `Item`-reference param with a view field; seeds give both
+  verdicts.
+- Tests:
+  - Run: P1 `next` re-slicing `Slice<u32>`; `SliceMut` move-out + restore.
+  - Reject E0204: `self.rest = other_param`; `= local_view`; `SliceMut` re-slice without `move`.
+- Risks: soundness core -> reviewer high + verifier.
+
+### DF.3 `<ref T>` / `ref type` (e1, e14b; D122-D124)
+- Rule 11: pass. Already specified (D122/D124); §20 grammar already has `ref` in `generic_param`. Mirrors `ref struct`
+  and the `<linear T>` prefix (one prefix concept). (f): plain `T` = owned, `ref T` = borrowed. (g): every R5 std iterator
+  needs it.
+- Spec:
+  - §11 new bullet: "`<ref T>` admits borrowed args (references, views, ref structs, borrowing closures). A `T` value is
+    stored only where a ref struct may (§6); an aggregate with a `T` field is a `ref struct` (E0204). Dropping a value
+    holding `T` uses its loans (no early end). `ref type X;` lets a conformance's `X` borrow; `Self.X` results depend on
+    the loans `self` holds (`from self.field`); a lending impl is E0204. `Fn..` bounds imply `ref`."
+  - §6: "A reference may point at a borrow-carrying value (`& &T`, `&Slice<T>`, `&mut StringView`); stores through it
+    follow DF.2."
+  - §20 interface: `[ "ref" ] "type" identifier ";"`.
+- E-codes:
+  - E0003 on `<ref I>` (parser.cpp:1273, beside `linear`) gone.
+  - E0204 "generic type arguments cannot be borrowed" (checker.cpp:1573, 4210) kept for plain params + hint
+    "declare `<ref T>`".
+  - E0902 references to ref-containing storage (checker.cpp:2345, 10134) removed; E0901 `&mut` view (checker.cpp:2352,
+    D558) removed.
+  - K15 -> E0204, K20 -> E0202, K8 -> E0204.
+- Model: the c4 generator gets `<ref T>` instances (K20, K16d) + K8; unsound = 0. `CRUX_INTERNAL_RECHECK_INSTANCES=1`
+  on every commit (D126).
+- Q9: `split_first` / `split_at` = `std::slice` library fns with `unsafe` inside, not compiler-known (D-DF6).
+- Tests:
+  - Run: P1 as written (`Item = &T`, `count<ref I: Iterator, F: Fn(&I.Item): bool>`, two live items); P1b IterMut.
+  - Reject: K8, K15, K16a/b/d, K20 x3, plain `T` given `&u32`.
+- Risks: soundness core (reviewer high + verifier); loan-set cost in generic bodies (borrow_scaling gate).
+
+### DF.4 Linear types (e5)
+- Choice (D-DF1): build the specified `linear struct` (§9, D-C213), not a must-use `own`. Rule 11:
+  - `linear` is already a concept: `<linear T>` admission is built (checker.cpp:5640, 13569), and `forget` rejects
+    linear values (D584, :8393).
+  - A must-use `own` would be a second concept. It forces `new` (heap: hidden cost per (a)/(d) for a GPU handle). It
+    never reaches `<linear T>` bodies.
+- Engine: reuse result obligations. The E0301 sites (borrowing.cpp:3714 scope exit, :5125/:5151 overwrite, :4588
+  field selection) become E0208 for linear values. Discharged only by a move; error exits clean up normally.
+- Consumer rule (spec gap, D-DF2): a by-value `self` method of the type, in its module, ends the value. Its success
+  exits destroy `self` normally (destructor, then fields). Elsewhere only a move ends it. E0208 names these methods.
+- Spec §9 Linear: add the consumer bullet, plus: "`<linear T>` bodies (§11) carry the same obligation; plain `T` params,
+  `new`, `forget`, `discard` reject linear values."
+- E-codes:
+  - E0208 added (diagnostic_index.inc:171ff). E0003 on `linear struct` (parser.cpp:2674 path) gone.
+  - Soundness debt fixed here: hardening-debt.md:1283 (annotation instances such as `let s: Shared<T>?` not bound-
+    checked) and :1029.
+- Model: NEW type `lin` beside `res`. Only a move / `take` discharges it; `discard` rejects; scope end while pending
+  rejects.
+- Tests:
+  - Run: P4 as written, O0+O2. Trace: an error exit runs the destructor once.
+  - Reject: scope end; overwrite; discard; `fn lose<linear T>(x: T) {}`; `neg_defer_owns_linear`; `errdefer` owner;
+    K19 (into plain `FnOnce`, into `new`, read-only capture); `linear` + Copy; `c struct`.
+  - ASan: error-exit cleanup.
+- Risks: result verdicts must stay identical (full suite + model); `match move` on linear `T?`; `try` inside a consumer.
+
+### DF.5 Const generics, integer N (e4 = c6 rest)
+- Rule 11: pass. Already specified (§11:589). In C terms = an array length inside a struct. Integer only; no type-level
+  computation.
+- Built (D484): struct / enum params, `T[N]`, layout, arithmetic checked per instance.
+- Left (r4-foundations.md:1246):
+  - `N` as a value in bodies.
+  - Methods / impls / destructors on const-generic types.
+  - Fn const params.
+  - A const item name as the arg (`Map<K, V, CAP>`).
+  - Inference from array lengths (`sum(&a)`, `a: f32[4]`).
+- Spec:
+  - §10 lengths (:539): + "a const generic parameter".
+  - §11 bullet: + "arg = integer literal, const item or enclosing const param; inferred from argument array lengths.
+    Interface / alias const params: not yet (E0901, D-DF7)."
+- E-codes: E0901 at checker.cpp:12229-12230 removed. :12531 (alias) and :12817 (interface) kept, with the limitation
+  named.
+- Model: none.
+- Tests:
+  - Run: P2 as written (`Map<K, V, const N>`, `[null; N]`, `% N`, `Map<Key, u32, 64>.empty()`); inferred `sum`.
+  - Reject: N mismatch E0102; two args binding N differently E0102; negative for `usize`; > 1 MiB instance E0002.
+  - `N - 1` at N = 0 stays a runtime trap, not a compile error (K17).
+- Risks: instance count (D117 bound), names with values (mangling / debug / LSP / doc), code size per N (measure).
+
+### DF.6 Mediums (lane C; independent of DF.1-DF.5)
+- a. Integer / `char` `compare` + `eq`, `bool` `eq` (e6):
+  - Rule 11: removes a special case (the type meets the `Order` bound but has no method).
+  - `builtin_operator_conformance` (checker.cpp:1657) types resolve in `find_method` (:5825-5841). Add `char` if it
+    is missing there.
+  - Also fix: a bare `compare` result is E0901 at instantiation (a D126 violation).
+  - Spec §11 Operators: +1 line.
+- a. `&mut T` passes where `&T` is expected (e19b, S1):
+  - Rule 11: same rule as `SliceMut`->`Slice` (§10) and the owner coercion (§6); compiler-defined, not a user
+    conversion (rule 6).
+  - Spec §5:196: +"…and as a shared reborrow where `&T` is expected". D129 unchanged.
+- a. Generic `&mut arr` -> `SliceMut<T>` (e10): the coercion at checker.cpp:10141-10146 runs for a generic expected
+  type, binding `T` from the element. Spec §10 Views: "…including a generic view".
+- b. Static call on a generic type (e7):
+  - Spec §11:592 already specifies inference from args (`Pair.make(1, 2)`) -> build it.
+  - `qualified` (checker.cpp:4567-4579) tries generic type names before E0110; the expected type binds too.
+  - A failure reuses the E0102 "cannot infer" text (:5587) -> "write Items<..>.over".
+- b. `&expr` on a non-place (e8):
+  - Rule 11: reuses the borrowed-receiver temporary (borrowing.cpp:3856); (c) = C99 compound literal.
+  - Any value expression; lives to the end of the statement (D-DF3). Kept past it -> E0204 "bind it first".
+  - E0106 (checker.cpp:10120) stays only for non-values. Spec §6: +1 line.
+- b. `own FnMut` callee (e11):
+  - An IndexMut place counts as a mutable callee (checker.cpp:10130 `mutable_index`).
+  - A callee typed `&own Fn..` / `&mut own FnMut..` auto-derefs (:6343), as `.` does.
+  - Spec §11 Closures: +1 line.
+- Model: none new (reborrow shapes exist).
+- Tests: run + reject per item, O0+O2. Rejects: temp kept past its statement E0204; reborrow conflict E0202; ambiguous
+  inference E0102. A trace checks when the temp is dropped.
+
+### DF.7 Lows (lane C)
+- a [S]:
+  - `&&` = two `&` in type position only (spec §3, D-DF9). Expression type args take full types (§11:591 already).
+  - Notes:
+    - E0101 (checker.cpp:12233, :12548): "methods of `Items<T>` already have `T`".
+    - E0104 (:11154): "declare `var self: C`" when the root is a by-value param.
+    - E0205 (borrowing.cpp:4412): "write `move v` / `return move v;`" (no auto-fix, spec §5).
+  - Cheat-sheet rows.
+- b [O]:
+  - Result `is_ok()` / `is_err()` (D-DF4; spec §8 +1). By value: handles the result, drops payloads; a linear payload
+    is E0208.
+  - Fn pointer types over type params (checker.cpp:2209): substituted per instance, compared exactly (D128).
+  - fmt hugs a last block-closure argument: src/formatter.cpp + tools/fmt-cx/layout.cx (diff = 0) + docs/FORMATTING.md.
+    After S1 slice 8 (fmt-cx conflict), in the S1 lane.
+
+## File map
+- src/parser.cpp: generic_params :1256 (`ref`), struct decl :2674 (`linear`), interface :2736 (`ref type`), type
+  prefix (`&&`), expression type args.
+- src/checker.cpp: :3261 array storage, :10012 repeat, :10134 / :2343 refs to borrow-carrying values, :11157 store-
+  through, :1573 / :4210 borrowed generic args, :7949 holds_linear, :12229 const params, :1657 / :5825 builtin methods,
+  :4567 static calls, :10120 temp borrow, :6343 callee, :2209 fn ptr.
+- src/borrowing.cpp: obligations (:3714, :4588, :5125), move-out (:4497), store-through loans, dropck. Lowering: array
+  drop glue.
+- src/diagnostic_index.inc (E0208 + texts). src/crux.hpp:1908 + checker.cpp:16119 (`crux-deep-N`).
+- stdlib/std: memory/core.cx, slice.cx, collection.cx, ops.cx docs.
+- src/formatter.cpp, tools/fmt-cx/layout.cx; editors tree-sitter (`ref`, `linear struct`, `&&`, const args).
+- tests: test_compiler.py, borrow_model/{model,gen,seeds}.py, test_sanitizers.py, r4_paper/*, test_r4_paper.py,
+  test_fmt_cx.py.
+- docs: spec §3 / §5 / §6 / §8-§11 / §20; manual 05, 06, 07, 11, 16, 18, 19; docs/agents/crux-for-agents.md;
+  generics-borrowing.md (paper respelled, Q9).
+
+## Steps (dependency order; lane A serial unless marked)
+- DF.1a [O] Arrays of non-Copy elements: storage, drop glue, store-drops-old, literal cleanup, `move a[i]` E0206,
+  `[null; N]`, result / linear element rules. Check: run O0+O2 + trace + ASan; rejects fail on old (E0901).
+- DF.1b [O] Views of any `T` + std `replace` / `swap` / ArrayList methods (free fns gone) + manual 11. Check: generic
+  dtor-element iterator runs O0+O2; std tests; grep 0 callers of `collection::as_slice`.
+- DF.2 [O] Same-loan store + model `store_through`. Check: model unsound 0; run / reject; reviewer high + verifier.
+- DF.3a [O] `<ref T>` parse, admission + hint, storage limits, D123 `from`; bump deep-9. Check: parser tests; RECHECK on;
+  reject plain `T` + borrowed arg.
+- DF.3b [O] `ref type` + D124 contracts, K15, dropck K20, refs to borrow-carrying values + K8. Check: model gen with
+  `ref` instances unsound 0; K rows; RECHECK.
+- DF.3c [O] `slice::split_first` / `split_at` (std) + P1 / P1b as written + K16. Check: iterators.cx without
+  deviations O0+O2; K16 rejects.
+- DF.4a [O] `linear struct` + type flag + obligation on the E0301 engine + consumer rule + E0208 + spec §9; deep-10.
+  Check: rejects + P4 core runs + error-exit trace; result tests unchanged.
+- DF.4b [O] `<linear T>` body obligations, annotation instance bounds (debt :1283 / :1029), defer / errdefer D-C213.
+  Check: `lose` E0208; neg_defer tests; RECHECK.
+- DF.4c [O] Linear closures (D125, K19) + model `lin`. Check: K19 cases; model unsound 0; P4 as written.
+- DF.5a [O] Fn const params, `N` as a value, inference from lengths, const-item args; deep-11. Check: run / reject; RECHECK.
+- DF.5b [O] Methods / impls / dtors on const-generic types + P2 as written; security review of const args. Check:
+  fixed_map.cx without deviations O0+O2; E0002 / D117 tests.
+- DF.6a [O] lane C: int / char / bool methods + D126 fix, `&mut`->`&`, generic `&mut arr`. Check: run / reject; model
+  differential; RECHECK.
+- DF.6b [O] lane C: static-call inference + message, temp borrow, `own FnMut` callee. Check: run / reject; temp drop trace.
+- DF.7a [S] lane C: `&&` split, full-type expression type args, E0101 / E0104 / E0205 notes, cheat sheet. Check:
+  parser + message tests fail on old; tree-sitter corpus.
+- DF.7b [O] S1 lane after slice 8: Result `is_ok` / `is_err`, fn ptr over generic, fmt hug. Check: run / reject; fmt
+  corpus idempotent; fmt-cx diff 0. If before DF.4: DF.4a adds the `is_err()` on linear payload test.
+- DF.8a [O] Paper without workarounds + P1b + paper rejected cases (debt :1350); generics-borrowing.md paper respelled;
+  every friction outcome filled. Check: ctest r4-paper O0+O2; rejected cases fail on old.
+- DF.8b [O] Phase end: full gates, RECHECK full suite, long model gen run, ASan suite, fuzz seeds for new syntax,
+  security review, spec stage table, IMPLEMENTATION.md, capabilities JSON, version, sign-off. Check: gates green;
+  phase_bench recorded.
+
+## Verification
+- Per edit targeted; per commit fast; step end = full Debug on tip (test tiers). Each rejection test is shown to fail
+  on old code (commit body).
+- Borrow / linear / generic slices: borrow_model differential unsound = 0 (seeds + gen), RECHECK_INSTANCES = 0
+  diagnostics, borrow_scaling unchanged.
+- Drop slices (DF.1, DF.4, DF.6b): drop-order trace tests + ASan in test_sanitizers.py.
+- Paper: `r4-paper` O0+O2 with stdout equal; DF.8 = no deviations, rejected cases present. Size gate: hello world
+  unchanged.
+
+## Format bump + security
+- Deep interface hash `crux-deep-8` -> 9 (DF.3a, `ref` params / `ref type`), -> 10 (DF.4a, `linear` marker), -> 11
+  (DF.5a, fn const params). DF.1 / DF.2 / DF.6 / DF.7 only accept more programs -> no bump.
+- `crux-cache` key not bumped: the compiler build id covers codegen (DF.1a confirms; bump if not). Capabilities JSON
+  advertises each feature in its slice.
+- Security review: DF.5b (const value range, instance count D117, 1 MiB E0002) and DF.8b (new parser paths + interface
+  text; fuzz seeds).
+- Memory safety: reviewer high + verifier on DF.1a, DF.2, DF.3a-c, DF.4a-c.
+
+## Calls (default taken; user may overrule)
+- D-DF1 linear = the specified `linear struct` on the E0301 obligation engine, not a must-use `own` (heap-forced, a
+  second concept).
+- D-DF2 consumer = a by-value `self` method of the type in its own module; elsewhere only a move ends a linear value.
+- D-DF3 `&expr` on a non-place: any value expression, temporary to the end of the statement (not literals only, not
+  block scope).
+- D-DF4 Result tests = methods `is_ok()` / `is_err()` (by value, handles the result), not an `if let err(_) = r`
+  pattern form.
+- D-DF5 implicit move of a returned local reference cut (spec §5:219); E0205 note only.
+- D-DF6 Q9 `split_first` / `split_at` = std library fns with `unsafe` inside, not compiler-known (amends Q9).
+- D-DF7 const params on fns / types / methods only; interface / alias const params and braced `{expr}` args stay out.
+- D-DF8 array elements: linear -> E0901 (limitation), result -> E0301 (rule), `move a[i]` -> E0206 + `memory::replace`.
+- D-DF9 `&&` split in type position only; `?[..]` parens kept (D743).
