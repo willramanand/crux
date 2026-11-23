@@ -240,6 +240,13 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] parser | R4d d2 s2 FAST: capture detection = enclosing params / let / var / if-let names only; a `for` / `match` / pattern binding captured by a closure gives plain E0100, not the d3 E0901 | src/parser.cpp closure_literal, local_names | d3
 - [ ] parser | R4d d2 s2 fix: `if let x = ..` pushes `x` into local_names for the rest of the enclosing block (its scope is the then-block), so a later closure naming a module `x` gives a false E0901 capture error | src/parser.cpp simple / local_names | d3
 - [ ] parser | R4d d2 s2 FAST: closure inside a generic fn naming `T` fails (lifted fn has no generics) | src/parser.cpp closure_literal | d3
+- [ ] borrow | R4b b6 FAST: no borrow-model (tests/borrow_model) / differential cases for ref struct fields; soundness covered by test_ref_struct_rules only | tests/borrow_model/model.py | HX1
+- [ ] borrow | R4b b6: `&RefStruct` / `self: &mut Tokens` stays E0902 (references to reference-containing storage); needs two-level loans | src/checker.cpp Borrow + resolve_type E0902 | b7
+- [ ] borrow | R4b b6: a ref struct type argument stays E0204 (D665 sound); closures (d3) and generic containers need a bound that admits ref structs | src/checker.cpp E0204 generic args | d3
+- [ ] borrow | R4b b6: local fixed arrays of ref structs are E0901 (arrays of borrowed elements), spec allows them | src/checker.cpp array element borrow | b7
+- [ ] borrow | R4b b6 FAST: destructor-before-loans-end for a ref struct with `drop` untested (no trace test) | tests/test_compiler.py test_ref_struct_runs | b7
+- [ ] borrow | R4b b6: StringView fields carry no loans in the engine (D555-D558 bans keep transient views out) | src/borrowing.cpp borrow_paths | StringView-to-std step
+- [ ] lsp | R4b b6 FAST: no hover / semantic-token check that `ref` shows as a modifier on `ref struct` | src/lsp | HX1
 - [ ] tooling | R4d d2 s2 FAST: lifted `$closure<N>` fns may show in LSP document symbols / outline / doc output; not filtered or tested | src/lsp*, src/doc* | HX
 - [ ] tooling | R4d d2 s2 FAST: VS Code TextMate grammar not updated for `fn(A): R` types / `=>` closures; no Zed highlight query specific to closures | editors/vscode | HX
 - [ ] tests | R4d d2 s2 FAST: no cross-module closure test, no closure-with-`fails` result test, no closure in a const / static initializer test | tests/test_compiler.py | HX

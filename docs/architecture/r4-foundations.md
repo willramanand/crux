@@ -484,6 +484,14 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      `(fn(&mut World))[4]`). One rule for both shapes; slice 1 read `fn(&mut World)[4]` as an array of
      pointers but `fn(): i32[2]` as an array result. Alt: suffix after a result-less `fn(..)` binds the
      pointer (shorter tables, asymmetric).
+744. D744 (b6): a `ref struct` value is a borrowed aggregate in the engine: each borrowed field's loans sit at
+     that field's projection (like `?&T` payloads), so field assignment replaces / adds that field's loans and the
+     whole value keeps them through its last use. Storage limits are E0207 (field of a non-ref struct, enum
+     payload, `new` / `own`, global); a type argument stays E0204 (D665: type args never hold borrows) until
+     generics specify ref struct args. `&RefStruct` (and so `self: &Tokens` methods) stays E0902 "references to
+     reference-containing storage" until the engine models two-level loans (b7). A ref struct parameter's
+     loans root at their own field paths (distinct referents), so `*c.m += *c.v.p` is not a self-conflict.
+     Alt: one summary loan per ref struct value (simpler, rejects every disjoint field use).
 828. D828 (d1b builder) vtable release slots are trailing: `[req 0..N-1, drop, size, align]` (N = requirement
      count). Requirement slot indices stay as d1; `drop` = T's drop glue `crux_drop$T(ptr)` or null when T needs
      no cleanup; size / align = `ptr inttoptr (i64 w to ptr)` (LLVM alloc size / ABI align). One `[N+3 x ptr]`
@@ -1478,3 +1486,23 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   callee; O0 + O2 + recheck-instances), `test_closure_literal_rules` (E0901 x 4, E0003 x 2, E0102), fmt-cx layout
   snippets (5), LSP `test_hover_shows_function_pointers_and_closures`, manual ch18 (3 blocks). fn pointer `==` /
   `!=` not added (debt row stays).
+
+### b6 (branch `r4b-b6-refstruct`; D744)
+
+- Parser: `ref struct` (`ref` a plain word elsewhere) -> `Structure::ref_struct`; checker sets
+  `TypeTraits::borrows` at declaration (and on generic instances), `mutable_borrows` in the traits fixpoint /
+  `settle_traits`. `Type::ref_struct()` / `contains_ref_struct()`; `contains_borrow()`, `stores_borrow()` and
+  `contains_mutable_borrow()` see ref structs, so existing E0204 escape / return rules apply unchanged.
+- Fields: borrowed field in a plain struct E0204 ("only in ref struct fields"); a ref struct field in a plain
+  struct, an enum payload, `new` / `own V`, a global -> E0207; type argument E0204 (D665). Copyability falls out
+  of field copyability (`&mut` field -> noncopyable, E0205 on copy).
+- Engine (`borrowing.cpp`): `borrow_paths` / `reference_type` / `available` descend ref struct fields; a place
+  read of a borrowed field (`v.p`) projects the local's loans (was results-only); a read through a reference is
+  E0902. Parameters of ref struct type root each field loan at its field path (D744).
+- Tooling: tree-sitter `struct_declaration` layout `ref` + corpus case, highlights (`ref` keyword), Zed re-pin,
+  VS Code struct pattern, fmt-cx `declaration` mirror; C++ formatter needs nothing (parser layout marks).
+- Tests: `test_ref_struct_runs` (O0 + O2: nested, copy, field assign, by-value param / result, `&mut` field),
+  `test_ref_struct_rules` (E0202 x 4 incl. field-assign and returned loans, E0205, E0204 x 4, E0207 x 5).
+  Manual ch6 `Borrowed structs` block, ch13 E0207. Not done (b7 / debt): `&RefStruct`, `from self.field`,
+  local fixed arrays of ref structs (E0901 arrays of borrowed elements), destructor-before-loans trace, model
+  cases.
