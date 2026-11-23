@@ -280,6 +280,9 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 
 - [ ] std | R5.4b: shrink_to_fit `err(e) => {}` drops realloc failure silently; comment assumes every allocator can shrink -> document contract on Allocator or keep block + test with a shrink-failing allocator | stdlib/std/collection.cx:264-275 | HX
 
+- [ ] std | R5.5a: String == StringView uses byte loop slice_equal while String == String uses collection::equal; neither memcmp -> one shared memory compare | stdlib/std/string.cx:112 | HX
+- [ ] tests | R5.5a: self-aliasing `s.push_str(s.view())` correctly E0202 but untested -> add guard row | tests/test_compiler.py test_std_string_guards | HX
+
 ## Tooling (lane C)
 - [x] fmt-cx | (done `s1-fmt-2`) S1 slice 1 lexer: `$"` holes skipped by brace depth (text literal nested in a hole not scanned); `.invalid` has no error codes and no negative tests (C++ E0006 / E0007 / E0100); char literals not validated; trivia not emitted; corpus = 34 files, no fuzz | tools/fmt-cx/lex.cx interpolated / next, tests/test_fmt_cx.py | S1 slice 2
 - [x] fmt-cx | (done `s1-fmt-3`, D-C48 fixed cap 32) S1 slice 2: E0002 `$"` nesting limit not ported, Crux hole / interpolated recursion uncapped (stack overflow on hostile depth) (D-C46) | tools/fmt-cx/lex.cx hole / interpolated | HX
