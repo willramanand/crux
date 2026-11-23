@@ -99,8 +99,36 @@ fn main(): i32 {
 A `c struct` or `c union` field may be an `extern C fn(T): R` (an ops table, a window class's
 procedure); call it as `(ops.f)(x)` in `unsafe`. A part may be `c_bool`, never native `bool`.
 
-A nullable `(extern C fn(T): R)?` or `void*?` works inside Crux, but not yet at the C boundary
-(`E0609`): pass a raw pointer for now.
+## Nullable pointers at the C boundary: `T*?`
+
+A C pointer that may be `NULL` is `T*?` in Crux (a const one `(const T*)?`, a callback that
+may be missing `(extern C fn(T): R)?`). In a C signature or a C function pointer type it
+crosses as one plain C pointer: `null` goes to C as `NULL`, and a `NULL` from C arrives as
+`null`, so an `if let` checks it before use. A plain `T*` promises C it is never `NULL`. Other optionals
+(`i32?`, a `c struct?`) have no C form (`E0609`); neither does a `T*?` field of a `c struct`
+yet (`E0609`: it is still the 16-byte Crux optional there).
+
+```crux run expect-exit=0
+module interop::nullable;
+
+export C fn first_or(values: (const c_int*)?, fallback: c_int): c_int {
+    if let p = values {
+        unsafe { return p.read(); }
+    }
+    return fallback;
+}
+
+fn main(): i32 {
+    let f: extern C fn((const c_int*)?, c_int): c_int = first_or;
+    let seven: c_int = 7;
+    var got: c_int = 0;
+    unsafe { got = f(null, 35) + f(&raw seven, 0); }
+    if (got != 42) {
+        return 1;
+    }
+    return 0;
+}
+```
 
 ## C scalar types
 

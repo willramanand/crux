@@ -311,7 +311,16 @@ Estimate: 11 steps / 27 slices
     bind-c safe wrappers (D-C238); Crux-to-Crux callbacks use native `fn(A): R`. Rejected: Rust split (safe
     `extern "C" fn` + `unsafe extern C fn`). Later, only on real friction: overlay marks a function safe
     (like Rust 2024 `safe fn` in `unsafe extern`), no new pointer type.
-- Left: slice 2 = `T*?` / `(extern C fn ..)?` at the C boundary (Optional is `{i1, T}` in IR: needs a
-  null-niche conversion row in c_pass, E0609 today), 7b `c opaque` / `c enum` (E0604 / E0605) + alias
-  identity, 7c `extern C let / var` (E0601-E0603) + dllimport data twin via a test DLL. Debt rows
-  `abi | R6a.7`.
+- Slice 2 (branch `r6a-7b-ctypes`) = the nullable boundary. Optional keeps its `{i1, ptr}` IR; `c_pass`
+  gives `T*?` / `(extern C fn ..)?` a Coerce row with `coerce = ptr` and `nullable` set (one INTEGER
+  register on SysV), so every R6a.6 Coerce site (operands, export params, call results, returns,
+  deferred calls) reuses it; the helpers convert: out = `select flag, payload, null` (None's payload
+  is not 0), in = `{ptr != null, ptr}`. New builder / sink op `select` (text + LLVM C API
+  `LLVMBuildSelect`). Checker `c_nullable` accepts it in C signatures and C fn pointer parts; another
+  optional stays E0609 (message names the nullable pointer rule); a `T*?` `c struct` field stays
+  E0609 (layout unchanged). Tests: c-callback-twins NULL handler / context round trip, nullable
+  callback stored and called by C, C calling a Crux export taking / returning `void*?`;
+  test_c_function_pointers run + `i32?` E0609. Manual ch17 section.
+- Left: slice 3 = 7b `c opaque` / `c enum` (open, `from_raw` / `raw`, E0604 / E0605; `distinct`
+  record is the likely base) + alias identity, slice 4 = 7c `extern C let / var` (E0601-E0603) +
+  dllimport data twin via a test DLL (Linux: plain extern global). Debt rows `abi | R6a.7`.
