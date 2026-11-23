@@ -157,6 +157,12 @@ pub fn write_handle(handle: usize, bytes: Slice<u8>): usize fails i32 {
 
 /// Error code std reports for an allocation failure in the calls below (errno is positive).
 pub const NO_MEMORY: i32 = -1;
+
+/// True when the OS can take `bytes` (a path or variable name) as they are: POSIX names are
+/// plain bytes, so always (R6a.5; the Windows backend refuses bytes that are not WTF-8).
+pub fn os_bytes_ok(bytes: Slice<u8>): bool {
+    return true;
+}
 const ERANGE: i32 = 34;
 
 // Appends the NUL-terminated C string at `p` (not the NUL) to `out`; false on allocation

@@ -16863,6 +16863,96 @@ fn main():i32{
                 result = self.invoke("check", source, "--target", target, "--format", "json")
                 self.assertEqual(result.returncode, 0, self.envelope(result))
 
+    BOUNDARY_PROGRAM = r"""
+        module main;
+        import std::io;
+        import std::fs;
+        import std::env;
+        import std::memory::AllocRef;
+        import std::path::PathView;
+        import std::string::StringView;
+
+        fn show(tag: StringView, failed: io::Error?) fails io::Error {
+            if let e = failed {
+                try io::println($"{tag} {e}");
+            } else {
+                try io::println($"{tag} ok");
+            }
+            return ok();
+        }
+
+        // R6a.5 trust-boundary rows: each prints `<row> ok` or the error's text.
+        fn main(): i32 fails io::Error {
+            // `=` past byte 0 never names a variable (getenv("A=B") would match `A=B=x`).
+            if let v = try env::var_os("CRUX_S=SET") {
+                try io::println("eq set");
+            } else {
+                try io::println("eq unset");
+            }
+            // Not WTF-8 (0xFF): Windows would alias it with U+FFFD; POSIX takes the bytes.
+            let bad: u8[5] = [98, 255, 46, 116, 120];
+            let p = PathView.new(&bad);
+            try show("write", match fs::write_file(p, "x".bytes()) { ok() => null, err(e) => e, });
+            try show("atomic", match fs::write_atomic(p, "x".bytes()) { ok() => null, err(e) => e, });
+            try show("read", match fs::read_file(p, AllocRef.heap()) { ok(d) => null, err(e) => e, });
+            try show("meta", match fs::metadata(p) { ok(m) => null, err(e) => e, });
+            // write_atomic onto a symlink replaces the link, never writes through it.
+            let link = PathView.new("link".bytes());
+            if (try fs::exists(link)) {
+                try show("link", match fs::write_atomic(link, "new".bytes()) { ok() => null, err(e) => e, });
+            }
+            return ok(0);
+        }
+        """
+
+    def test_os_boundary_security(self):
+        # R6a.5 security review rows (args / env / path / fs boundary): env name with `=` is unset
+        # (getenv would match another entry's tail); a path that is not WTF-8 is invalid_input on
+        # Windows (U+FFFD would alias two names) and plain bytes on POSIX; write_atomic onto a
+        # symlink swaps the link (target untouched). NUL in paths / names, verbatim long paths,
+        # no inherited handles: covered by test_fs_files / test_env_args_var_cwd / R6a.4c rows.
+        source = self.fixture(textwrap.dedent(self.BOUNDARY_PROGRAM).lstrip())
+        env = dict(os.environ, CRUX_S="SET=x")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                executable = source.parent / (f"boundary-{mode}" + (".exe" if os.name == "nt" else ""))
+                args = ["build", source, "-o", executable, "--format", "json"]
+                if mode == "release":
+                    args.append("--release")
+                result = self.invoke(*args)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                home = source.parent / f"boundary-{mode}-home"
+                shutil.rmtree(home, ignore_errors=True)
+                home.mkdir()
+                (home / "real.txt").write_bytes(b"old")
+                try:
+                    os.symlink("real.txt", home / "link")
+                    linked = True
+                except OSError:  # Windows without the symlink privilege / developer mode
+                    linked = False
+                run = subprocess.run([str(executable)], capture_output=True, env=env, cwd=home,
+                                     timeout=30 * SCALE)
+                self.assertEqual(run.returncode, 0, run)
+                lines = run.stdout.decode("utf-8").splitlines()
+                self.assertEqual(lines[0], "eq unset")
+                if os.name == "nt":
+                    self.assertEqual(lines[1:5], ["write invalid input", "atomic invalid input",
+                                                  "read invalid input", "meta invalid input"])
+                    self.assertFalse(any(name != "real.txt" and name != "link"
+                                         for name in os.listdir(home)), os.listdir(home))
+                else:
+                    self.assertEqual(lines[1:5], ["write ok", "atomic ok", "read ok", "meta ok"])
+                if linked:
+                    self.assertEqual(lines[5:], ["link ok"])
+                    self.assertFalse((home / "link").is_symlink())
+                    self.assertEqual((home / "link").read_bytes(), b"new")
+                    self.assertEqual((home / "real.txt").read_bytes(), b"old")
+                shutil.rmtree(home, ignore_errors=True)
+        for target in ("linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                result = self.invoke("check", source, "--target", target, "--format", "json")
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+
     CMDLINE_PROGRAM = """\
         module main;
         import std::io;

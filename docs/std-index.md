@@ -28,8 +28,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
 - `std::sys::cmdline` (1 items, `stdlib/std/sys/cmdline.cx`)
-- `std::sys::posix` (26 items, `stdlib/std/sys/posix.cx`)
-- `std::sys::windows` (28 items, `stdlib/std/sys/windows.cx`)
+- `std::sys::posix` (27 items, `stdlib/std/sys/posix.cx`)
+- `std::sys::windows` (29 items, `stdlib/std/sys/windows.cx`)
 
 ## `std::arena`
 
@@ -489,6 +489,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `read_handle` | fn | `pub fn read_handle(handle: usize, buf: SliceMut<u8>): usize fails i32` | Reads up to `buf.len()` bytes; 0 = end of input. |
 | `write_handle` | fn | `pub fn write_handle(handle: usize, bytes: Slice<u8>): usize fails i32` | Writes up to `bytes.len()` bytes and returns how many went out. |
 | `NO_MEMORY:` | const | `pub const NO_MEMORY: i32 = -1` | Error code std reports for an allocation failure in the calls below (errno is positive). |
+| `os_bytes_ok` | fn | `pub fn os_bytes_ok(bytes: Slice<u8>): bool` | True when the OS can take `bytes` (a path or variable name) as they are: POSIX names are plain bytes, so always (R6a.5; the Windows backend refuses bytes that are not WTF-8). |
 | `args` | fn | `pub fn args(out: &mut ArrayList<OsString>) fails i32` | Appends the process arguments (argv from the entry shim, D982) to `out`. |
 | `env_var` | fn | `pub fn env_var(name: Slice<u8>, out: &mut ArrayList<u8>): bool fails i32` | Appends the value of environment variable `name` (no NUL inside: the caller checks) to `out`; false when it is unset. |
 | `current_dir` | fn | `pub fn current_dir(out: &mut ArrayList<u8>) fails i32` | Appends the current directory to `out` (getcwd, buffer doubled on ERANGE). |
@@ -521,6 +522,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `is_console` | fn | `pub fn is_console(handle: usize): bool` | True when `handle` is a console (GetConsoleMode succeeds); pipes and files are not. |
 | `write_console` | fn | `pub fn write_console(handle: usize, units: Slice<u16>): usize fails i32` | Writes up to `units.len()` UTF-16 units to console `handle` and returns how many went out. |
 | `NO_MEMORY:` | const | `pub const NO_MEMORY: i32 = -1` | Error code std reports for an allocation failure in the calls below (no Win32 code is negative except ones past 0x7FFFFFFF, which these calls never return). |
+| `os_bytes_ok` | fn | `pub fn os_bytes_ok(bytes: Slice<u8>): bool` | True when the OS can take `bytes` (a path or variable name) as they are: well-formed WTF-8. |
 | `args` | fn | `pub fn args(out: &mut ArrayList<OsString>) fails i32` | Appends the process arguments (GetCommandLineW split by `cmdline::split`) to `out`. |
 | `env_var` | fn | `pub fn env_var(name: Slice<u8>, out: &mut ArrayList<u8>): bool fails i32` | Appends the value of environment variable `name` (WTF-8, no NUL inside: the caller checks) to `out` as WTF-8; false when it is unset. |
 | `current_dir` | fn | `pub fn current_dir(out: &mut ArrayList<u8>) fails i32` | Appends the current directory (WTF-8) to `out`. |

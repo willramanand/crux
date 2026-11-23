@@ -70,7 +70,8 @@ fn fail_of(code: i32): io::Error {
 }
 
 // A path fit for an OS call: empty = not_found (as the OS says), NUL inside = invalid_input
-// (the OS would read the bytes before it).
+// (the OS would read the bytes before it), bytes the OS cannot take as they are (Windows: not
+// WTF-8, which would alias another name) = invalid_input.
 fn check_path(path: PathView) fails io::Error {
     let bytes = path.as_bytes();
     if (bytes.len() == 0) {
@@ -80,6 +81,9 @@ fn check_path(path: PathView) fails io::Error {
         if (bytes[i] == 0) {
             return err(invalid());
         }
+    }
+    if (!sys::os_bytes_ok(bytes)) {
+        return err(invalid());
     }
     return ok();
 }

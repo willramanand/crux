@@ -200,6 +200,13 @@ pub const NO_MEMORY: i32 = -1;
 const MAX_COMMAND_LINE: usize = 32768;
 const ERROR_ENVVAR_NOT_FOUND: u32 = 203;
 
+/// True when the OS can take `bytes` (a path or variable name) as they are: well-formed WTF-8.
+/// Anything else would reach the OS with U+FFFD in place of each bad stretch, so two different
+/// byte strings could name one file (R6a.5): std refuses them (`invalid_input`) instead.
+pub fn os_bytes_ok(bytes: Slice<u8>): bool {
+    return utf16::wtf8_validate(bytes);
+}
+
 /// Appends the process arguments (GetCommandLineW split by `cmdline::split`) to `out`.
 pub fn args(out: &mut ArrayList<OsString>) fails i32 {
     var line: (const u16*)? = null;
