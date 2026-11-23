@@ -6109,13 +6109,22 @@ class Checker {
             return &f.closure_captures.back();
         };
         const auto place_root = [&](const Expr* place) {
-            while (place && (place->kind == Expr::Member || place->kind == Expr::Index) &&
+            bool deref = false, nested = false;
+            while (place &&
+                   (place->kind == Expr::Member || place->kind == Expr::Index ||
+                    place->kind == Expr::Dereference) &&
                    !place->args.empty()) {
+                deref = deref || place->kind == Expr::Dereference;
+                nested = true;
                 place = place->args[0].get();
             }
             if (place && place->kind == Expr::Name) {
                 if (auto* c = capture(place->text)) {
-                    c->assigned = true;
+                    // d3 slice 4: `*x = v` / `x.f = v` write through x (a `&mut T` capture
+                    // reborrows exclusively); only `x = v` / `x.f` assign the binding itself.
+                    nested = nested || place->text.find('.') != std::string::npos;
+                    c->written_through = c->written_through || nested;
+                    c->assigned = c->assigned || !deref;
                 }
             }
         };
@@ -6192,6 +6201,12 @@ class Checker {
             return std::ranges::any_of(f.closure_captures,
                                        [&](const auto& c) { return c.name == root && c.by_copy; });
         };
+        const auto reborrowed = [&](const std::string& text) {
+            const auto root = text.substr(0, text.find('.'));
+            return std::ranges::any_of(f.closure_captures, [&](const auto& c) {
+                return c.name == root && c.reborrow == 2;
+            });
+        };
         const auto env_read = [&](const std::string& name, Span span) -> E {
             auto field = std::make_unique<Expr>();
             field->kind = Expr::Name;
@@ -6221,6 +6236,27 @@ class Checker {
                 }
             } else if (e->kind == Expr::Call && !e->text.empty() && captured(e->text)) {
                 const auto dot = e->text.find('.');
+                if (dot != std::string::npos && e->text.find('.', dot + 1) == std::string::npos &&
+                    reborrowed(e->text)) {
+                    // d3 slice 4: `x.m(..)` on an exclusive `&mut T` capture -> `(*$env.x).m(..)`
+                    // (the field's `&mut` reborrows; copying it out would move it).
+                    auto field = std::make_unique<Expr>();
+                    field->kind = Expr::Name;
+                    field->text = "$env." + e->text.substr(0, dot);
+                    field->span = e->span;
+                    auto deref = std::make_unique<Expr>();
+                    deref->kind = Expr::Dereference;
+                    deref->text = "*";
+                    deref->span = e->span;
+                    deref->args.push_back(std::move(field));
+                    e->args.insert(e->args.begin(), std::move(deref));
+                    e->text = e->text.substr(dot + 1);
+                    e->kind = Expr::MethodCall;
+                    for (size_t i = 1; i < e->args.size(); ++i) {
+                        self(self, e->args[i]);
+                    }
+                    return;
+                }
                 if (dot != std::string::npos && e->text.find('.', dot + 1) == std::string::npos &&
                     !copied(e->text)) {
                     // `x.m(..)` -> `(*$env.x).m(..)`: the receiver is the captured place (a
@@ -6331,17 +6367,50 @@ class Checker {
         env.type.traits->borrows = true;
         for (auto& c : closure.closure_captures) {
             const auto& b = lookup(c.name, e->span);
+            if (b.type.form == Type::MutableReference && !b.type.interface_reference()) {
+                // d3 slice 4 (D749): a `&mut T` capture (`self: &mut S`) reborrows into the env:
+                // `&*x` when the body only reads through it, `&mut *x` (an FnMut env holding the
+                // exclusive loan) when it assigns / takes `&mut` / calls a mutating method.
+                const auto& pointee = *b.type.element;
+                if (c.assigned && !c.written_through) {
+                    s.fail("E0901",
+                           "closure assigns captured reference '" + c.name +
+                               "' itself; rebinding a captured borrow is not supported, "
+                               "assign through it ('*" +
+                               c.name + " = ..') or pass it as a parameter",
+                           e->span);
+                }
+                bool mut = c.assigned || c.written_through || c.receiver;
+                for (const auto& m : c.methods) {
+                    mut = mut || mutating_method(pointee, m);
+                }
+                c.by_copy = true;
+                c.reborrow = mut ? 2 : 1;
+                env.closure_mutable = env.closure_mutable || mut;
+                Field field;
+                field.name = c.name;
+                field.type = mut ? b.type : Type::compose(Type::SharedReference, pointee);
+                field.span = e->span;
+                env.fields.push_back(std::move(field));
+                continue;
+            }
             if (b.type.contains_borrow()) {
                 // d3 slice 3 (D748): a shared borrow (`&T`, `self: &S`, `Slice<T>`,
                 // StringView) is copied into the env as-is; its loans become the env's.
-                const bool shared =
-                    (b.type.form == Type::SharedReference || b.type.string_view()) &&
-                    b.type.copyable();
-                if (!shared || c.assigned) {
+                // d3 slice 4 (D749): any copyable borrow-holding value (a shared-only ref
+                // struct too) copies the same way.
+                if (!b.type.copyable()) {
                     s.fail("E0901",
                            "closure captures '" + c.name + "' of borrowed type " + display(b.type) +
-                               ": capturing a mutable borrow or ref struct is not implemented "
-                               "yet (R4d d3 slice 4); pass it as a parameter",
+                               ": capturing a noncopyable ref struct or `&mut` interface "
+                               "reference is not implemented yet (R4d d4 `[move x]`); pass it "
+                               "as a parameter",
+                           e->span);
+                } else if (c.assigned) {
+                    s.fail("E0901",
+                           "closure assigns captured borrow '" + c.name +
+                               "'; rebinding a captured borrow is not supported, pass it as a "
+                               "parameter",
                            e->span);
                 }
                 c.by_copy = true;
@@ -6352,7 +6421,9 @@ class Checker {
                 env.fields.push_back(std::move(field));
                 continue;
             }
-            bool mut = c.assigned || (c.receiver && b.mut);
+            // `(*o).n = v` / `*o = v` on an `own T` write through the binding (the place walk
+            // clears `assigned` at a Dereference), so they need the same `&mut` env slot.
+            bool mut = c.assigned || c.written_through || (c.receiver && b.mut);
             for (const auto& m : c.methods) {
                 mut = mut || (b.mut && mutating_method(b.type, m));
             }
@@ -6403,6 +6474,21 @@ class Checker {
             name->kind = Expr::Name;
             name->text = c.name;
             name->span = e->span;
+            if (c.by_copy && c.reborrow != 0) {
+                auto deref = std::make_unique<Expr>();
+                deref->kind = Expr::Dereference;
+                deref->text = "*";
+                deref->span = e->span;
+                deref->args.push_back(std::move(name));
+                auto borrow = std::make_unique<Expr>();
+                borrow->kind = Expr::Borrow;
+                borrow->text = c.reborrow == 2 ? "&mut" : "&";
+                borrow->span = e->span;
+                borrow->args.push_back(std::move(deref));
+                e->field_names.push_back(c.name);
+                e->args.push_back(std::move(borrow));
+                continue;
+            }
             if (c.by_copy) {
                 e->field_names.push_back(c.name);
                 e->args.push_back(std::move(name));

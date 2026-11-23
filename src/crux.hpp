@@ -1132,7 +1132,10 @@ struct Function {
     struct Capture {
         std::string name;
         bool assigned = false, receiver = false, called = false;
-        bool by_copy = false; // d3 slice 3 (D748): a shared borrow held as-is (`$env.x`)
+        bool by_copy = false;         // d3 slice 3 (D748): a shared borrow held as-is (`$env.x`)
+        bool written_through = false; // d3 slice 4: `*x = v` (x itself is not assigned)
+        // d3 slice 4 (D749): a `&mut T` capture reborrowed into the env: 1 = `&*x`, 2 = `&mut *x`.
+        uint8_t reborrow = 0;
         std::vector<std::string> methods; // `x.m(..)` direct method names (receiver decides)
     };
     std::vector<Capture> closure_captures;

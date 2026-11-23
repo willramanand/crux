@@ -5705,8 +5705,15 @@ fn main():i32{
                               "E0102", "capturing closure cannot become"),
             "generic fn": ("fn g<T>(x: T): i32 { let k = 1; let f = fn(): i32 => k; return f(); }\n"
                            "fn main() {}", "E0901", "generic fn"),
+            # d3 slice 4 (D749): a written-through `&mut` capture makes an FnMut (was E0901).
             "mut borrow capture": ("fn h(r: &mut i32) { let f = fn() { *r = 1; }; f(); }\n"
-                                   "fn main() {}", "E0901", "capturing a mutable borrow"),
+                                   "fn main() {}", "E0104", "mutable place"),
+            "noncopyable ref struct capture": (
+                "ref struct M { p: &mut i32; }\n"
+                "fn h(m: M): i32 { let f = fn(): i32 => *m.p; return f(); }\nfn main() {}",
+                "E0901", "noncopyable ref struct"),
+            "rebind &mut capture": ("fn h(r: &mut i32, q: &mut i32) { var f = fn() { r = q; };\n"
+                                    "f(); }\nfn main() {}", "E0901", "assigns captured reference"),
             "nested": ("fn main() { let k = 1; let o = fn(): i32 { let i = fn(): i32 => k;\n"
                        "return i(); }; }", "E0901", "inside a closure"),
             "rebind": ("fn main() { let k = 1; let f = fn(): i32 { let k = 2; return k; }; }",
@@ -5884,6 +5891,83 @@ fn main():i32{
                 data = self.reject("module main;\n" + body + "\n", code,
                                    status="unsupported" if code == "E0901" else "error")
                 self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
+
+    def test_closure_mut_reference_captures_run(self):
+        # R4d d3 slice 4 (D749): a `&mut T` capture (`self: &mut S`) reborrows into the env:
+        # shared (`&*x`, Fn) when the body only reads, exclusive (`&mut *x`, FnMut) when it
+        # writes through it; a copyable ref struct copies in. Old code: E0901 "capturing a
+        # mutable borrow or ref struct".
+        source = (
+            "module main;\n"
+            "struct S { n: i32; }\n"
+            "ref struct V { p: &i32; k: i32; }\n"
+            "fn S.get(self: &S): i32 { return self.n; }\n"
+            "fn S.inc(self: &mut S) { self.n += 1; }\n"
+            "fn S.run(self: &mut S): i32 {\n"
+            "    let f = fn(): i32 => self.n + self.get();\n"
+            "    let a = f();\n"
+            "    var g = fn(v: i32) { self.n = self.n + v; self.inc(); };\n"
+            "    g(5);\n"
+            "    g(1);\n"
+            "    return a + self.n;\n"
+            "}\n"
+            "fn twice(p: &mut i32): i32 {\n"
+            "    var h = fn() { *p = *p * 2; };\n"
+            "    h();\n"
+            "    h();\n"
+            "    let r = fn(): i32 => *p + 1;\n"
+            "    return r();\n"
+            "}\n"
+            "fn view(v: V): i32 { let f = fn(): i32 => *v.p + v.k; return f(); }\n"
+            "fn main(): i32 {\n"
+            "    var s = S { n: 1 };\n"
+            "    if (s.run() != 2 + 9) { return 1; }\n"
+            "    var k = 3;\n"
+            "    if (twice(&mut k) != 13) { return 2; }\n"
+            "    if (k != 12) { return 3; }\n"
+            "    if (view(V { p: &k, k: 1 }) != 13) { return 4; }\n"
+            "    return 42;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+        cases = {
+            "read capture holds shared loan": (
+                "struct S { n: i32; }\nfn S.run(self: &mut S): i32 {\n"
+                "let f = fn(): i32 => self.n; self.n = 5; return f(); }", "E0202",
+                "shared loan"),
+            "write capture holds exclusive loan": (
+                "fn t(p: &mut i32): i32 { var h = fn() { *p += 1; }; let a = *p; h();\n"
+                "return a; }", "E0202", "exclusive loan"),
+        }
+        for name, (body, code, text) in cases.items():
+            with self.subTest(name=name):
+                data = self.reject("module main;\n" + body + "\nfn main() {}\n", code)
+                self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
+
+    def test_closure_owner_deref_write_runs(self):
+        # R4d d3 slice 4 fix: `(*o).n = v` / `*o = v` in a closure writes through a captured
+        # `own T` (FnMut). Old code: E0104 "cannot assign through an immutable place" (the
+        # env held `&o`); `o.n = v` (auto-deref) already worked.
+        source = (
+            "module main;\n"
+            "struct C { n: i32; }\n"
+            "fn main(): i32 {\n"
+            "    var o = new C { n: 1 };\n"
+            "    var f = fn() { (*o).n = 5; };\n"
+            "    f();\n"
+            "    if (o.n != 5) { return 1; }\n"
+            "    var g = fn() { *o = C { n: 7 }; };\n"
+            "    g();\n"
+            "    if (o.n != 7) { return 2; }\n"
+            "    var h = fn() { o.n = 9; };\n"
+            "    h();\n"
+            "    if (o.n != 9) { return 3; }\n"
+            "    return 42;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
 
     def test_ref_struct_runs(self):
         # R4b b6 (spec 6 Borrowed structs): borrowed fields in a `ref struct`, nested ref
