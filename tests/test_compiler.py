@@ -13454,6 +13454,107 @@ fn main():i32{
             "    return 42; }\n")
         self.native(program, 42)
 
+    STRING_PRELUDE = (
+        "module main; import std::memory::Heap; import std::memory::AllocRef;"
+        " import std::memory::testing::Counting; import std::memory::testing::Failing;"
+        " import std::shared::Shared; import std::collection::ArrayList;"
+        " import std::string::String; import std::string::StringView; import std::string;"
+        " import std::string::utf8;\n"
+        "fn size(v: StringView): usize { return v.byte_len(); }\n")
+
+    def test_std_string(self):
+        # R5.5a (D836): owned String over ArrayList<u8>. new allocates nothing; push / push_str
+        # append UTF-8; == with String and StringView (ops::Eq<Rhs>); from_utf8 takes the bytes
+        # without copying or drops them on error; clear keeps capacity; drop frees (live 0).
+        program = self.STRING_PRELUDE + (
+            "fn main(): i32 {\n"
+            "    let c = Shared.new(Counting.new(Heap {}));\n"
+            "    { var s = String.using(AllocRef.shared(c.clone()));\n"
+            "      if (s.len() != 0 || s.capacity() != 0 || !s.is_empty()"
+            " || c.get().allocations() != 0) { return 1; }\n"
+            "      s.push('h'); s.push_str(\"ello \"); s.push('\\u{E9}'); s.push('\\u{1F600}');\n"
+            "      if (s.len() != 12 || size(s.view()) != 12) { return 2; }\n"
+            "      if (s != \"hello \\u{E9}\\u{1F600}\" || s == \"hello\") { return 3; }\n"
+            "      let label: StringView = \"hello \\u{E9}\\u{1F600}\";\n"
+            "      let copy = String.from(label);\n"
+            "      if (!(s == label) || !(s == copy) || copy != s) { return 4; }\n"
+            "      let cap = s.capacity(); s.clear();\n"
+            "      if (s.len() != 0 || s.capacity() != cap || s != \"\") { return 5; }\n"
+            "      var bytes = ArrayList<u8>.using(AllocRef.shared(c.clone()));\n"
+            "      bytes.push(0x63); bytes.push(0xC3); bytes.push(0xA9);\n"
+            "      let before = c.get().allocations();\n"
+            "      let t = match String.from_utf8(move bytes) { ok(t) => move t,"
+            " err(e) => String.new(), };\n"
+            "      if (t != \"c\\u{E9}\" || c.get().allocations() != before) { return 6; }\n"
+            "      var bad = ArrayList<u8>.using(AllocRef.shared(c.clone()));\n"
+            "      bad.push(0x61); bad.push(0xE2); bad.push(0x82);\n"
+            "      let failed = match String.from_utf8(move bad) { ok(u) => 0 as usize,"
+            " err(e) => e.offset, };\n"
+            "      if (failed != 1) { return 7; } }\n"
+            "    if (c.get().live_blocks() != 0) { return 8; }\n"
+            "    var w = String.with_capacity(40);\n"
+            "    if (w.capacity() < 40) { return 9; }\n"
+            "    var q = string::String.new(); q.push('x'); if (q != \"x\") { return 10; }\n"
+            "    return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
+    def test_std_string_utf8_vectors(self):
+        # R5.5a: every tests/vectors/utf8.json decode vector through String.from_utf8: valid
+        # input becomes the text (same bytes), invalid input fails with the vector's offset +
+        # kind. main returns the 1-based index of the first failing vector, 0 when all pass.
+        vectors = json.loads((ROOT / "tests/vectors/utf8.json").read_text(encoding="utf-8"))
+        kinds = vectors["kinds"]
+        arms = " ".join(f".{kind} => {i}," for i, kind in enumerate(kinds))
+        checks = []
+        for index, case in enumerate(vectors["decode"], 1):
+            data = [int(x, 16) for x in case["hex"].split()]
+            pushes = " ".join(f"b.push({v});" for v in data)
+            error = case["error"]
+            want = (f"{error['offset']}, {kinds.index(error['kind'])}" if error
+                    else f"{len(data)}, -1")
+            checks.append(f"{{ var b = ArrayList<u8>.new(); {pushes}"
+                          f" if (!check(move b, {want})) {{ return {index}; }} }}")
+        program = self.STRING_PRELUDE + (
+            f"fn kind_id(k: utf8::Utf8ErrorKind): i32 {{ return match k {{ {arms} }}; }}\n"
+            "fn check(b: ArrayList<u8>, n: usize, kind: i32): bool {\n"
+            "    return match String.from_utf8(move b) {\n"
+            "        ok(s) => kind == -1 && s.len() == n,\n"
+            "        err(e) => kind != -1 && e.offset == n && kind_id(e.kind) == kind,\n"
+            "    }; }\n"
+            "fn main(): i32 {" + " ".join(checks) + " return 0; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+
+    def test_std_string_guards(self):
+        # R5.5a: a String view cannot be bound while the string may grow (E0902 until views
+        # carry loans, D557), nor returned past its owner; plain growth stops the program on
+        # allocator failure (P0009, D830); `String` without an import names the import.
+        for body in ("var s = String.from(\"ab\"); let v = s.view(); s.push('c');",
+                     "let s = String.from(\"ab\"); let v: StringView = s.view();"):
+            with self.subTest(body=body):
+                self.reject(self.STRING_PRELUDE + "fn main() { " + body + " }\n", "E0902",
+                            "unsupported")
+        self.reject(self.STRING_PRELUDE + "fn f(): StringView { let s = String.from(\"ab\");"
+                    " return s.view(); }\nfn main() {}\n", "E0902", "unsupported")
+        data = self.reject("module main; fn main() { let s: String = String.new(); }\n", "E0100")
+        self.assertIn("import std::string::String", data["diagnostics"][0]["message"], data)
+        for grow in ("s.push('a');", "s.push_str(\"abc\");"):
+            with self.subTest(grow=grow):
+                source = self.fixture(self.STRING_PRELUDE + (
+                    "fn main(): i32 { let f = Shared.new(Failing.new(Heap {}, 0));"
+                    " var s = String.using(AllocRef.shared(f.clone())); " + grow +
+                    " return 0; }\n"))
+                executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+                result = self.invoke("build", source, "-o", executable, "--format", "json")
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                run = subprocess.run([str(executable)], capture_output=True, text=True,
+                                     timeout=10 * SCALE)
+                self.assertEqual(run.returncode, 3, run.stderr)
+                self.assertIn("P0009", run.stderr)
+
     def test_std_arraylist(self):
         # R5.4a (D830, D831): ArrayList<T> over AllocRef. Heap list grows from 0 (no alloc until
         # the first push); index / index_mut (generic owner Index); pop; views; ZST never

@@ -2420,7 +2420,10 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                               span);
         }
         if (member == "String") {
-            unit.source->fail("E0901", "the owned String type is not implemented", span);
+            unit.source->fail("E0100",
+                              "unknown type 'String': import it with `import "
+                              "std::string::String;`",
+                              span);
         }
         if (auto* probe = open_probe(program, unit, type.name.str())) {
             probe->kind = CompletionProbe::Type;

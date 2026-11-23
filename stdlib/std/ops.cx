@@ -82,8 +82,8 @@ pub interface BitNot {
 }
 
 /// `a == b` and `a != b` (`!=` is `!a.eq(&b)`).
-pub interface Eq {
-    fn eq(self: &Self, other: &Self): bool;
+pub interface Eq<Rhs = Self> {
+    fn eq(self: &Self, other: &Rhs): bool;
 }
 
 /// The result of `Order.compare`: how the receiver sorts against the other value.

@@ -12,7 +12,7 @@ and the wrapping operators (`+%` ..) stay built in.
 | `& \| ^` | `BitAnd`, `BitOr`, `BitXor` | `bitand` / `bitor` / `bitxor` |
 | `<< >>` | `Shl<Rhs = Self>`, `Shr` | `shl` / `shr` |
 | unary `~` | `BitNot` | `bitnot` |
-| `== !=` | `Eq` | `eq(self: &Self, other: &Self): bool` |
+| `== !=` | `Eq<Rhs = Self>` | `eq(self: &Self, other: &Rhs): bool` |
 | `< <= > >=` | `Order` (requires `Eq`) | `compare(self: &Self, other: &Self): Ordering` |
 
 ## Arithmetic and equality

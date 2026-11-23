@@ -1,0 +1,124 @@
+/// Owned growable UTF-8 text (spec section 10). `String` owns its bytes in an `ArrayList<u8>`
+/// and keeps them well-formed UTF-8: every safe operation appends whole scalars or validated
+/// text, so `view()` never needs to re-check. The read-only borrowed view `StringView` stays
+/// compiler-known; `import std::string::StringView;` names it as before.
+///
+/// Allocation follows `ArrayList` (D952, D830): `new` / `from` use the global heap, `using(a)`
+/// takes an explicit allocator, and the plain growing methods stop the program with `P0009` when
+/// the allocator fails.
+module std::string;
+
+import std::memory::AllocRef;
+import std::collection;
+import std::collection::ArrayList;
+import std::ops::Eq;
+import std::string::StringView;
+import std::string::utf8;
+import std::string::utf8::Utf8Error;
+
+/// Owned, growable, always well-formed UTF-8 text. Invariant: `bytes` holds well-formed UTF-8.
+pub struct String impl Eq, Eq<StringView> {
+    bytes: ArrayList<u8>;
+}
+
+/// An empty string on the global heap. Allocates nothing until the first push.
+pub fn String.new(): Self {
+    return String { bytes: ArrayList<u8>.new() };
+}
+
+/// An empty string whose bytes come from `allocator`.
+pub fn String.using(allocator: AllocRef): Self {
+    return String { bytes: ArrayList<u8>.using(move allocator) };
+}
+
+/// An empty string on the global heap with room for at least `bytes` bytes.
+pub fn String.with_capacity(bytes: usize): Self {
+    var made = String.new();
+    made.bytes.reserve(bytes);
+    return move made;
+}
+
+/// An owned copy of `text` on the global heap.
+pub fn String.from(text: StringView): Self {
+    var made = String.new();
+    made.push_str(text);
+    return move made;
+}
+
+/// Takes ownership of `bytes` as text without copying, or fails with the first invalid
+/// sequence (its byte offset and kind); on failure `bytes` is dropped (D956).
+pub fn String.from_utf8(bytes: ArrayList<u8>): Self fails Utf8Error {
+    if let error = utf8::first_error(collection::as_slice(&bytes)) {
+        return err(error);
+    }
+    return ok(String { bytes: move bytes });
+}
+
+/// Length in bytes (not scalars).
+pub fn String.len(self: &Self): usize {
+    return self.bytes.len();
+}
+
+/// True when the string holds no bytes.
+pub fn String.is_empty(self: &Self): bool {
+    return self.bytes.is_empty();
+}
+
+/// Bytes the string can hold before it next allocates.
+pub fn String.capacity(self: &Self): usize {
+    return self.bytes.capacity();
+}
+
+/// Removes all text, keeping the allocation.
+pub fn String.clear(self: &mut Self) {
+    self.bytes.clear();
+}
+
+/// Makes room for at least `additional` more bytes; stops the program when the allocator fails.
+pub fn String.reserve(self: &mut Self, additional: usize) {
+    self.bytes.reserve(additional);
+}
+
+/// Appends the UTF-8 encoding of `c`; stops the program when the allocator fails.
+pub fn String.push(self: &mut Self, c: char) {
+    var encoded: u8[4] = [0; 4];
+    let n = utf8::encode(c, &mut encoded);
+    collection::extend_from_slice(&mut self.bytes, (&encoded).slice(0, n));
+}
+
+/// Appends `text`; stops the program when the allocator fails.
+pub fn String.push_str(self: &mut Self, text: StringView) {
+    collection::extend_from_slice(&mut self.bytes, text.bytes());
+}
+
+/// The text as a read-only view, borrowing the string (no copy).
+pub fn String.view(self: &Self): StringView {
+    // SAFETY: `bytes` is well-formed UTF-8 (the String invariant); the view borrows `self`.
+    unsafe {
+        return StringView.from_utf8_unchecked(collection::as_slice(&self.bytes));
+    }
+}
+
+/// `a == b`: byte equality (no normalization, spec section 10).
+pub fn String.Eq<String>.eq(self: &Self, other: &Self): bool {
+    return collection::equal(&self.bytes, &other.bytes);
+}
+
+/// `s == view`: byte equality with a view or literal (`s == "text"`).
+pub fn String.Eq<StringView>.eq(self: &Self, other: &StringView): bool {
+    return slice_equal(collection::as_slice(&self.bytes), other.bytes());
+}
+
+fn slice_equal(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}

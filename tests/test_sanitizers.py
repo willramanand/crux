@@ -207,6 +207,31 @@ fn main(): i32 {
     return 0;
 }
 """
+STRING_SOURCE = """module main;
+import std::memory::Heap;
+import std::memory::testing::Counting;
+import std::memory::AllocRef;
+import std::shared::Shared;
+import std::collection::ArrayList;
+import std::string::String;
+fn main(): i32 {
+    let c = Shared.new(Counting.new(Heap {}));
+    {
+        var s = String.using(AllocRef.shared(c.clone()));
+        var i = 0;
+        while (i < 300) { s.push('\\u{E9}'); s.push_str("ab"); i = i + 1; }
+        if (s.len() != 1200) { return 1; }
+        s.clear();
+        s.push('\\u{1F600}');
+        var bytes = ArrayList<u8>.using(AllocRef.shared(c.clone()));
+        bytes.push(0xC3); bytes.push(0x28);
+        let bad = match String.from_utf8(move bytes) { ok(t) => false, err(e) => true, };
+        if (!bad) { return 2; }
+    }
+    if (c.get().live_blocks() != 0) { return 3; }
+    return 0;
+}
+"""
 # The asan pass's out-of-line report call for a 4-byte load (Crux `item.value`).
 ASAN_CHECK = b"__asan_report_load4"
 
@@ -399,6 +424,15 @@ def main() -> int:
     f.check(result.returncode == 0, f"arraylist build: {result.stdout}{result.stderr}")
     clean = run(program=program)
     f.check(clean.returncode == 0, f"arraylist: exit {clean.returncode}: {clean.stderr[-2000:]}")
+    # R5.5a: String growth, clear, from_utf8's error path (bytes dropped) run clean.
+    string_source = work / "string.cx"
+    string_source.write_text(STRING_SOURCE, encoding="utf-8")
+    program = out / f"string{suffix}"
+    result = cruxc_run(cruxc, "build", str(string_source), "-o", str(program), "--cache-root",
+                       str(cache), "--format", "json", *asan)
+    f.check(result.returncode == 0, f"string build: {result.stdout}{result.stderr}")
+    clean = run(program=program)
+    f.check(clean.returncode == 0, f"string: exit {clean.returncode}: {clean.stderr[-2000:]}")
     # D508: sets that do not build here, and check.
     # Fuzzer sets without --fuzz-target are E0005 (slice 5d; tests/test_fuzzer.py builds them).
     for flag, code in (("--sanitize=thread", "E0816"), ("--sanitize=fuzzer", "E0005"),
