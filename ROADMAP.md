@@ -629,7 +629,7 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
 - [ ] `ref struct` borrowed structs (spec §6, user 2026-11-18): one scope, `from self.field`, storage limits;
       before R5 collections/iterators. Design pass done: generics+operators + closures specified (§11); implement with R4 generics
       - [x] R4b b6: marker, borrowed fields, E0207 storage limits, one-scope loans, copyability (D744)
-      - [ ] R4b b7: `from self.field`, `&RefStruct`, spec `Tokens` example
+      - [x] R4b b7: `from self.field`, `&RefStruct`, spec `Tokens` example (over `Slice<u8>`; D745)
 - [x] Expression bodies `=> expr` (spec §4, user 2026-11-18): named functions first (parser, formatter, LSP/editor
       grammars, `fails` + void cases, tests); closure `=>` bodies land with closure stage 1. No implicit block returns.
 - [x] Error wrapping `name wraps E` (spec §8, user 2026-11-18; done `r4b-b3-wraps`, traces wait for error traces): enum variant with `cause: E`, one-step wrap in `try` /

@@ -492,6 +492,16 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      reference-containing storage" until the engine models two-level loans (b7). A ref struct parameter's
      loans root at their own field paths (distinct referents), so `*c.m += *c.v.p` is not a self-conflict.
      Alt: one summary loan per ref struct value (simpler, rejects every disjoint field use).
+745. D745 (b7): `&R` / `&mut R` (R a ref struct) = two-level loans. `&t` merges the loans t carries into the
+     new reference's permits (+ child edges), so they stay live while the reference does. A `&R` parameter
+     gets one loan per borrowed field path at {param, [carried_loans, path]}, a child of the parameter's own
+     loan; reading `self.p` yields it, `&R` (shared outer) makes `&mut` fields read-only (E0104). `from
+     p.a.b` names a field path: callee loans must lie under it (E0204), caller reborrows what that field
+     carried at the `&t` site (recorded per loan, since t may die right after). Limits (slice 1): `&R`
+     only as a whole parameter type or a call argument (no local binding / result / field / nesting:
+     E0902; field `&R` incl. self-reference E0207); storing a borrow through the reference is E0902.
+     Alt: keep the referent local live while any reference to it is (liveness change; allows `let r =
+     &t`, deferred to debt).
 828. D828 (d1b builder) vtable release slots are trailing: `[req 0..N-1, drop, size, align]` (N = requirement
      count). Requirement slot indices stay as d1; `drop` = T's drop glue `crux_drop$T(ptr)` or null when T needs
      no cleanup; size / align = `ptr inttoptr (i64 w to ptr)` (LLVM alloc size / ABI align). One `[N+3 x ptr]`
@@ -548,7 +558,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 - b6 [O] `ref struct` I (D113): marker; borrowed fields only there (E0204 :3011); storage limits (E0207);
   one-scope loans incl. field assignment; copyability; destructor runs before the loans end. Check: a rejection
   test per storage site; model cases.
-- b7 [O] `ref struct` II: `from self.field`; the spec's `Tokens` example runs; asset-packer + small Rhift-style API
+- b7 [O] [x] `ref struct` II: `from self.field`; the spec's `Tokens` example runs; asset-packer + small Rhift-style API
   test (spec §6 Borrowed structs (`ref struct`)); self-reference rejected. Check: run tests O0 / O2, model differential.
 - b8 [S] Phase end: the a8 set + fuzz seeds for the new syntax, manual chapter list, bump.
 
@@ -1506,3 +1516,24 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   Manual ch6 `Borrowed structs` block, ch13 E0207. Not done (b7 / debt): `&RefStruct`, `from self.field`,
   local fixed arrays of ref structs (E0901 arrays of borrowed elements), destructor-before-loans trace, model
   cases.
+
+### b7 (branch `r4b-b7-refstruct2`; D745)
+
+- Parser: `from p.a.b` -> `Function::borrow_from_fields`; checker resolves to `borrow_field` (indices) on
+  the source's ref struct (through `&` / `&mut`), E0204 unknown / unborrowed field, mutable result needs
+  `&mut` outer + mutable field; copied to call Exprs (`borrow_field`), instances, fingerprint, hover text.
+- Types: `&R` / `&mut R` resolve when R is a ref struct (D558 E0901 skipped: no borrow store through it);
+  `references_borrowing()` bans `&R` in results, nested param types, `let` bindings (E0902) and ref struct
+  fields (E0207, "cannot reference itself" for `&N` in N); assignment of a borrow-typed place reached
+  through a `&R` is E0902; `through_shared()` makes `*self.m` read-only when `self: &M` (E0104).
+- Engine (`borrowing.cpp`): `carried_loans` marker, `carried_parameters` (per `&R` param, child loans of
+  the param loan), `carried_references()` (local value / param map), `borrowed_carried` (per `&t` loan),
+  `field_references()` (call result for `from p.field`), `verify_return` field-prefix check (no sparse
+  fast path then). `borrow_cfg.cpp`: `&t` of a ref struct reads t (its loans are present at the borrow).
+- Tests: `test_ref_struct_two_level_runs` (O0 + O2: Tokens over `Slice<u8>` with `from self.text`
+  results across calls, Rhift-style `Ctx { &mut World, &mut Log, &i32 }` via `&mut Ctx`, asset packer),
+  `test_ref_struct_two_level_rules` (E0202 x 4, E0204 x 4, E0104, E0902 x 5, E0207 x 2). Manual ch6
+  Tokens block, ch13 E0207 row.
+- Deviation: the spec `Tokens` uses `text: StringView`; StringView carries no loans yet (D555-D558), so
+  `Tokens.over(text: StringView)` is E0204 "a returned borrow requires a borrowed input" -> the example
+  runs over `Slice<u8>` until the StringView-to-std step.

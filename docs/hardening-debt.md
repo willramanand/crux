@@ -241,7 +241,12 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] parser | R4d d2 s2 fix: `if let x = ..` pushes `x` into local_names for the rest of the enclosing block (its scope is the then-block), so a later closure naming a module `x` gives a false E0901 capture error | src/parser.cpp simple / local_names | d3
 - [ ] parser | R4d d2 s2 FAST: closure inside a generic fn naming `T` fails (lifted fn has no generics) | src/parser.cpp closure_literal | d3
 - [ ] borrow | R4b b6 FAST: no borrow-model (tests/borrow_model) / differential cases for ref struct fields; soundness covered by test_ref_struct_rules only | tests/borrow_model/model.py | HX1
-- [ ] borrow | R4b b6: `&RefStruct` / `self: &mut Tokens` stays E0902 (references to reference-containing storage); needs two-level loans | src/checker.cpp Borrow + resolve_type E0902 | b7
+- [x] borrow | R4b b6: `&RefStruct` / `self: &mut Tokens` stays E0902 (references to reference-containing storage); needs two-level loans | src/checker.cpp Borrow + resolve_type E0902 | b7 (done b7, D745)
+- [ ] borrow | R4b b7 slice 1: `let r = &t` (t a ref struct) is E0902: t's loans are pruned at its last direct use, so reads through r need t kept live while r is (liveness) | src/checker.cpp Binding references_borrowing, src/borrow_cfg.cpp | HX1
+- [ ] borrow | R4b b7: `&R` results, `?&R` / nested `&R` params, `&R` fields (E0902 / E0207) unsupported | src/checker.cpp references_borrowing | HX1
+- [ ] borrow | R4b b7: storing a borrow through `&mut R` (`self.p = q`, `*self = v`) is E0902; needs "stored loan must come from the referent's own carried loans" rule | src/checker.cpp Stmt::Assign | HX1
+- [ ] borrow | R4b b7: spec `Tokens` over `StringView` still E0204 (StringView carries no loans; manual / tests use `Slice<u8>`) | src/checker.cpp borrow_source | StringView-to-std step
+- [ ] borrow | R4b b7 FAST: no borrow-model / differential cases for `&R` two-level loans or `from p.field`; sparse CROSSCHECK (I7) not run on the new child edges | tests/borrow_model, src/borrowing.cpp carried_parameters | HX1
 - [ ] borrow | R4b b6: a ref struct type argument stays E0204 (D665 sound); closures (d3) and generic containers need a bound that admits ref structs | src/checker.cpp E0204 generic args | d3
 - [ ] borrow | R4b b6: local fixed arrays of ref structs are E0901 (arrays of borrowed elements), spec allows them | src/checker.cpp array element borrow | b7
 - [ ] borrow | R4b b6 FAST: destructor-before-loans-end for a ref struct with `drop` untested (no trace test) | tests/test_compiler.py test_ref_struct_runs | b7
