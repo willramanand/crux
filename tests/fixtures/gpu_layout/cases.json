@@ -1,0 +1,248 @@
+{
+ "oracle": "glslangValidator -V + spirv-reflect -y",
+ "glslang": "Glslang Version: 11:16.2.0",
+ "cases": [
+  {
+   "name": "l22_std430",
+   "rule": "std430",
+   "glsl": " vec3 p; float w;",
+   "crux": "@layout::gpu(\"std430\") c struct S { @layout::vec p: f32[3]; w: f32; }",
+   "verdict": "ok",
+   "members": [
+    {
+     "name": "p",
+     "offset": 0
+    },
+    {
+     "name": "w",
+     "offset": 12
+    }
+   ]
+  },
+  {
+   "name": "l22_std140",
+   "rule": "std140",
+   "glsl": " vec3 p; float w;",
+   "crux": "@layout::gpu(\"std140\") c struct S { @layout::vec p: f32[3]; w: f32; }",
+   "verdict": "ok",
+   "members": [
+    {
+     "name": "p",
+     "offset": 0
+    },
+    {
+     "name": "w",
+     "offset": 12
+    }
+   ]
+  },
+  {
+   "name": "l23_std140",
+   "rule": "std140",
+   "glsl": " float xs[8];",
+   "crux": "@layout::gpu(\"std140\") c struct S { xs: f32[8]; }",
+   "verdict": "E0841",
+   "members": [
+    {
+     "name": "xs",
+     "offset": 0,
+     "stride": 16
+    }
+   ]
+  },
+  {
+   "name": "l23b_std140",
+   "rule": "std140",
+   "glsl": " float xs[4];",
+   "crux": "@layout::gpu(\"std140\") c struct S { xs: f32[4]; }",
+   "verdict": "E0841",
+   "members": [
+    {
+     "name": "xs",
+     "offset": 0,
+     "stride": 16
+    }
+   ]
+  },
+  {
+   "name": "l23b_std430",
+   "rule": "std430",
+   "glsl": " float a; float xs[2];",
+   "crux": "@layout::gpu(\"std430\") c struct S { a: f32; xs: f32[2]; }",
+   "verdict": "ok",
+   "members": [
+    {
+     "name": "a",
+     "offset": 0
+    },
+    {
+     "name": "xs",
+     "offset": 4,
+     "stride": 4
+    }
+   ]
+  },
+  {
+   "name": "l24_std140",
+   "rule": "std140",
+   "glsl": "struct I { float ia; }; float a; I i;",
+   "crux": "c struct I { ia: f32; } @layout::gpu(\"std140\") c struct S { a: f32; i: I; }",
+   "verdict": "E0841",
+   "members": [
+    {
+     "name": "a",
+     "offset": 0
+    },
+    {
+     "name": "i",
+     "offset": 16
+    }
+   ]
+  },
+  {
+   "name": "l26_scalar",
+   "rule": "scalar",
+   "glsl": " float a; vec3 p;",
+   "crux": "@layout::gpu(\"scalar\") c struct S { a: f32; @layout::vec p: f32[3]; }",
+   "verdict": "ok",
+   "members": [
+    {
+     "name": "a",
+     "offset": 0
+    },
+    {
+     "name": "p",
+     "offset": 4
+    }
+   ]
+  },
+  {
+   "name": "l26_std430",
+   "rule": "std430",
+   "glsl": " float a; vec3 p;",
+   "crux": "@layout::gpu(\"std430\") c struct S { a: f32; @layout::vec p: f32[3]; }",
+   "verdict": "E0841",
+   "members": [
+    {
+     "name": "a",
+     "offset": 0
+    },
+    {
+     "name": "p",
+     "offset": 16
+    }
+   ]
+  },
+  {
+   "name": "light_std140",
+   "rule": "std140",
+   "glsl": "struct Light { vec4 pos; vec4 color; }; float t; Light l; Light lights[2]; double m;",
+   "crux": "@layout::gpu(\"std140\") c struct Light { @layout::vec pos: f32[4]; @layout::vec color: f32[4]; } @layout::gpu(\"std140\") c struct S { t: f32; _pad: u32[3]; l: Light; lights: Light[2]; m: f64; }",
+   "verdict": "ok",
+   "members": [
+    {
+     "name": "t",
+     "offset": 0
+    },
+    {
+     "name": "l",
+     "offset": 16
+    },
+    {
+     "name": "lights",
+     "offset": 48,
+     "stride": 32
+    },
+    {
+     "name": "m",
+     "offset": 112
+    }
+   ]
+  },
+  {
+   "name": "tail_std140",
+   "rule": "std140",
+   "glsl": "struct I { float ia; }; I i; float b;",
+   "crux": "c struct I { ia: f32; } @layout::gpu(\"std140\") c struct S { i: I; b: f32; }",
+   "verdict": "E0841",
+   "members": [
+    {
+     "name": "i",
+     "offset": 0
+    },
+    {
+     "name": "b",
+     "offset": 16
+    }
+   ]
+  },
+  {
+   "name": "dvec3_std430",
+   "rule": "std430",
+   "glsl": " dvec3 d; double e;",
+   "crux": "@layout::gpu(\"std430\") c struct S { @layout::vec d: f64[3]; e: f64; }",
+   "verdict": "ok",
+   "members": [
+    {
+     "name": "d",
+     "offset": 0
+    },
+    {
+     "name": "e",
+     "offset": 24
+    }
+   ]
+  },
+  {
+   "name": "vec2_std140",
+   "rule": "std140",
+   "glsl": " float a; vec2 v;",
+   "crux": "@layout::gpu(\"std140\") c struct S { a: f32; @layout::vec v: f32[2]; }",
+   "verdict": "E0841",
+   "members": [
+    {
+     "name": "a",
+     "offset": 0
+    },
+    {
+     "name": "v",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "name": "ivec4_std430",
+   "rule": "std430",
+   "glsl": " uint n; uint _a; uint _b; uint _c; ivec4 v; int arr[3];",
+   "crux": "@layout::gpu(\"std430\") c struct S { n: u32; _a: u32; _b: u32; _c: u32; @layout::vec v: i32[4]; arr: i32[3]; }",
+   "verdict": "ok",
+   "members": [
+    {
+     "name": "n",
+     "offset": 0
+    },
+    {
+     "name": "_a",
+     "offset": 4
+    },
+    {
+     "name": "_b",
+     "offset": 8
+    },
+    {
+     "name": "_c",
+     "offset": 12
+    },
+    {
+     "name": "v",
+     "offset": 16
+    },
+    {
+     "name": "arr",
+     "offset": 32,
+     "stride": 4
+    }
+   ]
+  }
+ ]
+}

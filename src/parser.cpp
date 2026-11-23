@@ -975,6 +975,12 @@ class Parser {
                            std::string(step) + ")",
                        a.span);
             }
+            if (a.space == "layout" && a.name == "gpu" && a.text && *a.text == "hlsl_cbuffer") {
+                s.fail("E0901",
+                       "'@layout::gpu(\"hlsl_cbuffer\")' parsed but has no layout effect yet "
+                       "(H3.4b)",
+                       a.span);
+            }
         }
         into = std::move(builtins);
         builtins.clear();
@@ -1005,15 +1011,16 @@ class Parser {
             (ts[at_token + 1].text == "struct" || ts[at_token + 1].text == "union");
         return word == "struct" || word == "let" || word == "var" || c_record;
     }
-    // A struct field's `@` stack: `@target` stays top-level only (E0122).
-    std::vector<BuiltinAnnotation> field_builtins() {
+    // A struct field's `@` stack: `@target` stays top-level only (E0122). H3.4a: a field of a
+    // `@layout::gpu` record also takes `@layout::vec` (GpuField); elsewhere it is E0801.
+    std::vector<BuiltinAnnotation> field_builtins(bool gpu_record = false) {
         auto conditions = target_annotations();
         if (!conditions.empty()) {
             s.fail("E0122", "target annotations attach to top-level imports and declarations",
                    conditions.front().span);
         }
         std::vector<BuiltinAnnotation> result;
-        attach_builtins(result, annotations::Field);
+        attach_builtins(result, annotations::Field | (gpu_record ? annotations::GpuField : 0U));
         return result;
     }
     std::vector<TargetPredicate> target_annotations() {
@@ -2420,8 +2427,13 @@ class Parser {
                                          structure.target_conditions, m.structures.size());
                     }
                     mark(need("{"), SyntaxLayout::Members);
+                    const bool gpu_record =
+                        std::any_of(structure.annotations.begin(), structure.annotations.end(),
+                                    [](const BuiltinAnnotation& a) {
+                                        return a.space == "layout" && a.name == "gpu";
+                                    });
                     while (!at("}") && peek().kind != Token::End) {
-                        auto field_annotations = field_builtins();
+                        auto field_annotations = field_builtins(gpu_record);
                         bool visible = visibility();
                         auto name = identifier();
                         need(":");

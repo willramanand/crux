@@ -11063,7 +11063,8 @@ fn main():i32{
         self.assertEqual(rows['layout::gpu']['choices'],['std140','std430','scalar','hlsl_cbuffer'])
         self.assertEqual({name for name,row in rows.items() if row['effective']},
                          {'target::os','target::arch','target::family','layout::align',
-                          'layout::packed','layout::bits','build::embed','build::embed_text'})  # bits: c struct since H3.3a
+                          'layout::packed','layout::bits','layout::gpu','layout::vec',
+                          'build::embed','build::embed_text'})  # bits: c struct since H3.3a; gpu + vec H3.4a
 
     def test_layout_align_records(self):
         # H3.1b (layout-control.md L5, L6, L30): the size / offset bytes are pinned against
@@ -11632,7 +11633,8 @@ fn main():i32{
                  ('c struct S{p:u8*?;}','E0609','has no C layout'),
                  ('c struct S<T>{v:T;}','E0609','cannot be generic'),
                  ('c struct S{v:u8;} drop fn S(self:&mut S){}','E0609','no custom destructor'),
-                 ('@layout::gpu("std140") c struct S{v:u8;}','E0901','(H3.4)'),
+                 ('@layout::gpu("hlsl_cbuffer") c struct S{v:u32;}','E0901','(H3.4b)'),
+                 ('@layout::cb_element c struct S{v:u32;}','E0901','(H3.4b)'),
                  ('c enum E{a}','E0901',"'c'")]
         for text,code,needle in rejects:
             with self.subTest(text=text):
@@ -11640,6 +11642,71 @@ fn main():i32{
                                  'unsupported' if code=='E0901' else 'error')
                 self.assertEqual(data['diagnostics'][0]['code'],code,data)
                 self.assertIn(needle,data['diagnostics'][0]['message'],data)
+
+    def test_layout_gpu_rules(self):
+        # H3.4a (layout-control.md "GPU check", L22-L26): `@layout::gpu` checks the engine
+        # layout against std140 / std430 / scalar, never pads. Old compilers: E0901 "(H3.4)".
+        accepts = ['@layout::gpu("std430") c struct S{ @layout::vec p:f32[3]; w:f32; }',  # L22
+                   '@layout::gpu("std140") c struct S{ @layout::vec p:f32[3]; w:f32; }',  # L22
+                   '@layout::gpu("std430") c struct S{ a:f32; xs:f32[2]; }',  # L23b
+                   '@layout::gpu("scalar") c struct S{ a:f32; @layout::vec p:f32[3]; }',  # L26
+                   '@layout::gpu("std140") c struct L{ @layout::vec p:f32[4]; }'
+                   ' @layout::gpu("std140") c struct S{ t:f32; _pad:u32[3]; l:L; ls:L[2]; m:f64; }']
+        for decl in accepts:
+            with self.subTest(accept=decl):
+                self.accept('module main; ' + decl + ' fn main(){}')
+        rejects = [('@layout::gpu("std140") c struct S{ xs:f32[8]; }', 'E0841',
+                    'array stride 4 on the CPU, std140 needs 16'),  # L23
+                   ('@layout::gpu("std140") c struct S{ xs:f32[4]; }', 'E0841',
+                    'write `@layout::vec f32[4]`'),  # L23b
+                   ('@layout::gpu("std140") c struct S{ @layout::vec xs:f32[5]; }', 'E0802',
+                    'T[2..4]'),  # L23c
+                   ('@layout::gpu("std140") c struct S{ @layout::vec xs:bool[2]; }', 'E0802',
+                    'bool[2]'),  # L23c
+                   ('c struct S{ @layout::vec xs:f32[2]; }', 'E0801', '@layout::gpu c struct'),
+                   ('c struct I{ a:f32; } @layout::gpu("std140") c struct S{ a:f32; i:I; }',
+                    'E0841', "'i' (c struct I) at offset 4: std140 needs a multiple of 16"),  # L24
+                   ('@layout::gpu("std430") c struct S{ b:bool; }', 'E0841', 'use u32'),  # L25
+                   ('@layout::gpu("std430") c struct S{ a:f32; @layout::vec p:f32[3]; }', 'E0841',
+                    'std430 needs a multiple of 16'),  # L26
+                   ('c struct I{ a:f32; } @layout::gpu("std140") c struct S{ i:I; b:f32; }',
+                    'E0841', "sits in the padding after 'i'"),
+                   ('@layout::gpu("std430") c struct S{ p:u32*; }', 'E0841',
+                    'not GPU-representable'),
+                   ('@layout::gpu("std430") c struct S{ @layout::bits(3) f:u32; }', 'E0841',
+                    'bitfields')]
+        for decl, code, text in rejects:
+            with self.subTest(reject=decl):
+                data = self.reject('module main; ' + decl + ' fn main(){}', code)
+                self.assertEqual(data['diagnostics'][0]['code'], code, data)
+                self.assertIn(text, data['diagnostics'][0]['message'], data)
+
+    def test_gpu_layout_fixtures(self):
+        # H3.4a (D815): scripts/gen_gpu_layout_fixtures.py reflects each case's GLSL block
+        # (glslangValidator + spirv-reflect). Per case: the `@layout::gpu` twin gets one
+        # generated static_assert(offset_of) per reflected member (+ array stride = element
+        # size). Verdict ok -> checks clean (CPU == oracle); E0841 -> the checker refuses, and
+        # without the directives the static_asserts fail (E0835: CPU really differs).
+        data = json.loads((ROOT / 'tests/fixtures/gpu_layout/cases.json').read_text())
+        self.assertGreaterEqual(len(data['cases']), 10)
+        for case in data['cases']:
+            with self.subTest(case=case['name']):
+                asserts = ''
+                for m in case['members']:
+                    asserts += (f' static_assert(memory::offset_of<S>(.{m["name"]}) == '
+                                f'{m["offset"]}, "{m["name"]}");')
+                    if 'stride' in m:
+                        element = re.search(r'\b' + m['name'] + r':\s*(\w+)\[', case['crux'])[1]
+                        asserts += (f' static_assert(memory::size_of<{element}>() == '
+                                    f'{m["stride"]}, "{m["name"]} stride");')
+                program = 'module main; import std::memory; {} {} fn main(){{}}'
+                if case['verdict'] == 'ok':
+                    self.accept(program.format(case['crux'], asserts))
+                    continue
+                data_ = self.reject(program.format(case['crux'], ''), 'E0841')
+                self.assertEqual(data_['diagnostics'][0]['code'], 'E0841', data_)
+                plain = re.sub(r'@layout::\w+(\("[^"]*"\))?\s*', '', case['crux'])
+                self.reject(program.format(plain, asserts), 'E0835')
 
     def test_c_union_decls(self):
         # H3.1b3 (spec section 15 C unions, D701): `c union` decl, every member at offset 0

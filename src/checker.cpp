@@ -9883,6 +9883,7 @@ class Phases {
                                                field.span);
                         }
                         check_bitfield(*unit->source, structure, field);
+                        layout::gpu_field_check(*unit->source, structure, field);
                         if (structure.c_layout && !c_compatible(program, field.type)) {
                             unit->source->fail(
                                 "E0609",
@@ -11770,6 +11771,17 @@ class Phases {
             }
             for (auto& enumeration : unit.module.enumerations) {
                 measure(*unit.source, enumeration);
+            }
+        }
+        // H3.4a: `@layout::gpu` checks the measured layout (E0841, src/layout.cpp gpu_check).
+        for (size_t index : units_in_order()) {
+            const Visiting visiting(program, program.units[index].get());
+            auto& unit = *program.units[index];
+            for (auto& structure : unit.module.structures) {
+                if (structure.c_layout && !structure.poisoned) {
+                    each(*unit.source, structure,
+                         [&] { layout::gpu_check(program, *unit.source, structure); });
+                }
             }
         }
         // R4c c5: instances the signatures made (fields resolved, traits settle next).

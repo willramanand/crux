@@ -14,7 +14,8 @@ constexpr unsigned record = Struct | CStruct | CUnion;
 // Layout rows not effective yet (D695) on a target are refused (E0901): align is effective on
 // struct since H3.1b, field + c struct since H3.1b2 (c union H3.1b3, static H4.3, D696), packed
 // on struct since H3.2a, c struct since H3.2b, bits on c struct fields since H3.3a (native +
-// packed H3.3b, checker), gpu / vec / cb_element H3.4.
+// packed H3.3b, checker), gpu (std140 / std430 / scalar) + vec H3.4a, hlsl_cbuffer + cb_element
+// H3.4b.
 constexpr std::array<Entry, 11> table = {{
     {"target",
      "os",
@@ -57,9 +58,18 @@ constexpr std::array<Entry, 11> table = {{
      Struct | CStruct,
      {}},
     {"layout", "bits", Field, Argument::BitWidth, {}, "fields of struct, c struct", Field, {}},
-    {"layout", "gpu", CStruct, Argument::Choice, gpu_rules, "c struct", 0, "H3.4"},
-    {"layout", "vec", GpuField, Argument::None, {}, "fields of a @layout::gpu c struct", 0, "H3.4"},
-    {"layout", "cb_element", CStruct, Argument::None, {}, "c struct", 0, "H3.4"},
+    // H3.4a: std140 / std430 / scalar check (layout::gpu_check); `hlsl_cbuffer` lands in H3.4b
+    // (Parser::attach_builtins refuses it, E0901).
+    {"layout", "gpu", CStruct, Argument::Choice, gpu_rules, "c struct", CStruct, "H3.4b"},
+    {"layout",
+     "vec",
+     GpuField,
+     Argument::None,
+     {},
+     "fields of a @layout::gpu c struct",
+     GpuField,
+     {}},
+    {"layout", "cb_element", CStruct, Argument::None, {}, "c struct", 0, "H3.4b"},
     // L4: compile-time file embed (core-ergonomics.md section 4); expression position only.
     {"build", "embed", Expression, Argument::EmbedPath, {}, "expressions", Expression, {}},
     {"build", "embed_text", Expression, Argument::EmbedPath, {}, "expressions", Expression, {}},
