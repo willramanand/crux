@@ -4931,7 +4931,8 @@ class BorrowChecker {
             [[fallthrough]];
         default: {
             // R4d d1: `&T` -> `&I` keeps the operand's loans (the fat ref is the same borrow).
-            if (e.kind == Expr::Cast && e.type.interface_reference()) {
+            // d4 slice 3 (D753): `own Env` -> `own Fn(..)` moves its operand in the same way.
+            if (e.kind == Expr::Cast && (e.type.interface_reference() || e.type.owned_closure())) {
                 return expression(*e.args[0], state);
             }
             Value result = unknown(e.type);

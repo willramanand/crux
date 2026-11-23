@@ -2235,19 +2235,20 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
     if (type.fn_interface()) {
         unit.source->fail("E0901",
                           "a closure type " + display(type) +
-                              " is only usable behind `&` / `&mut` (an owned `own Fn(..)` is "
-                              "R4d d4); for static dispatch write a bound `<F: Fn(..)>`",
+                              " is only usable behind `&` / `&mut` / `own`; for static "
+                              "dispatch write a bound `<F: Fn(..)>`",
                           span);
     }
-    if (type.reference() && type.element->fn_interface()) {
+    if ((type.reference() || type.form == Type::Owner) && type.element->fn_interface()) {
         // R4d d3 slice 3 (D748): `&Fn(A): R` / `&mut FnMut(A): R`, a fat {env, vtable}
         // reference; the signature resolves (and is refused) like a `fn(A): R` pointer's.
+        // d4 slice 3 (D753): `own Fn(..)` / `own FnMut(..)` / `own FnOnce(..)` own the env.
         const std::string& spelled = type.element->name.str();
         const std::string kind = spelled.substr(0, spelled.find('('));
-        if (kind == "FnOnce") {
+        if (kind == "FnOnce" && type.reference()) {
             unit.source->fail("E0901",
                               "`&FnOnce(..)` is not implemented (FnOnce consumes its closure: "
-                              "R4d d4 `own FnOnce`)",
+                              "take `own FnOnce(..)` or a bound `<F: FnOnce(..)>`)",
                               span);
         }
         Type pointer = *type.element;
@@ -2618,7 +2619,7 @@ StorageLayout layout_step(const Type& type, const Part& part, const Nominal& nom
         append_field(out, part(*type.error));
         return finish_record(out);
     }
-    if (type.slice() || type.string_view() || type.interface_reference()) {
+    if (type.slice() || type.string_view() || type.interface_reference() || type.owned_closure()) {
         return {16, 8}; // R4d d1: an interface reference = {data, vtable}
     }
     if (type.reference() || type.form == Type::Owner || type.pointer() || type.fn_pointer()) {
@@ -4948,15 +4949,23 @@ class Checker {
                    e->span);
         }
         const Function& closure = *found->second->closure;
+        if (found->second->closure_once && sig.fn_interface_once()) {
+            s.fail("E0901",
+                   mismatch + ": a closure that moves a capture out (its fn takes the env by "
+                              "value) as `own FnOnce(..)` is not implemented yet (needs a "
+                              "by-pointer thunk); pass it to a bound `<F: FnOnce(..)>`",
+                   e->span);
+        }
         if (found->second->closure_once) {
             s.fail("E0102",
                    mismatch + ": the closure moves a capture out (FnOnce); call it directly",
                    e->span);
         }
-        if (found->second->closure_mutable && !sig.fn_interface_mutable()) {
+        if (found->second->closure_mutable && !sig.fn_interface_mutable() &&
+            !sig.fn_interface_once()) {
             s.fail("E0102",
-                   mismatch + ": the closure mutates its captures (FnMut); take it as `&mut " +
-                       "FnMut(..)`",
+                   mismatch + ": the closure mutates its captures (FnMut); take it as `" +
+                       (target.form == Type::Owner ? "own" : "&mut") + " FnMut(..)`",
                    e->span);
         }
         bool same =
@@ -4977,6 +4986,52 @@ class Checker {
         cast->field_names = {closure.link_name};
         cast->args.push_back(std::move(e));
         e = std::move(cast);
+    }
+    // R4d d4 slice 3 (D753): `new fn [move x](..) { .. }` -> `own Env`, coerced to `own Fn(..)`
+    // where one is expected. All-owned rule: an env holding a borrow cannot leave its frame, so
+    // every capture must be a `[move x]` (or a copied value without loans).
+    void boxed_closure(E& e) {
+        expression(e->args[0]);
+        const Type env = e->args[0]->type;
+        const auto found = program.structures->find(env.name.str());
+        if (env.form != Type::Named || found == program.structures->end() ||
+            !found->second->closure) {
+            s.fail("E0102",
+                   "`new fn ..` boxes a capturing closure's env; a closure that captures "
+                   "nothing is a `fn(..)` pointer and needs no box",
+                   e->span);
+        }
+        std::string borrowed;
+        for (const auto& field : found->second->fields) {
+            if (field.type.contains_borrow()) {
+                borrowed += (borrowed.empty() ? "'" : ", '") + field.name + "'";
+            }
+        }
+        if (!borrowed.empty()) {
+            s.fail("E0207",
+                   "a boxed closure must own its captures (all-owned rule), but it borrows " +
+                       borrowed + "; move them in with `fn [move x, ..]`",
+                   e->span);
+        }
+        e->type = Type::compose(Type::Owner, env);
+    }
+    // `own Env` -> `own Fn(..)`: the d1 vtable Cast of fn_interface_coercion over an owner (the
+    // data pointer is the box); the source moves into the fat owner.
+    void owned_closure_coercion(E& e, const Type& target) {
+        if (e->is_place && e->kind == Expr::Name) {
+            auto name = std::make_unique<Expr>();
+            name->kind = Expr::Name;
+            name->text = e->text;
+            name->span = e->span;
+            auto moved = std::make_unique<Expr>();
+            moved->kind = Expr::Move;
+            moved->text = "move";
+            moved->span = e->span;
+            moved->args.push_back(std::move(name));
+            e = std::move(moved);
+            expression(e);
+        }
+        fn_interface_coercion(e, target);
     }
     // R4d d1: `&T` / `&mut T` -> `&I` / `&mut I` for a T implementing I: a Cast carrying the
     // (T, I) vtable (link_name) and its slots in requirement order (field_names; "" = a
@@ -5999,6 +6054,66 @@ class Checker {
             e->dyn_slot = Expr::fn_pointer_slot;
             return true;
         }
+        // R4d d4 slice 3 (D753): `f(a)` on `f: own Fn(..)` / `own FnMut(..)` calls through a
+        // borrowed view of the fat owner (`&f` / `&mut f` cast to `&Fn` / `&mut FnMut`, same
+        // {env, vtable}); `own FnOnce(..)` passes `move f` and the call frees the env after.
+        if (pointer.owned_closure()) {
+            const Type& sig = *pointer.element;
+            if (!e->args[0]->is_place) {
+                s.fail("E0901",
+                       "calling an `own " + display(sig) +
+                           "` needs a place (`f(x)`); bind it "
+                           "first",
+                       e->args[0]->span);
+            }
+            // The callee place is checked already: wrap it as the checker's own Borrow / Move
+            // nodes would come out (a closure's `$env.f` capture included).
+            auto view = std::make_unique<Expr>();
+            view->span = e->args[0]->span;
+            if (sig.fn_interface_once()) {
+                view->kind = Expr::Move;
+                view->text = "move";
+                view->type = pointer;
+                record_partial_move(*e->args[0]);
+            } else {
+                view->kind = Expr::Borrow;
+                view->text = sig.fn_interface_mutable() ? "&mut" : "&";
+                if (sig.fn_interface_mutable() && !e->args[0]->mutable_place) {
+                    s.fail("E0104", "an exclusive borrow requires a mutable place", view->span);
+                }
+                view->type = Type::compose(sig.fn_interface_mutable() ? Type::MutableReference
+                                                                      : Type::SharedReference,
+                                           pointer);
+            }
+            view->args.push_back(std::move(e->args[0]));
+            if (!sig.fn_interface_once()) {
+                auto cast = std::make_unique<Expr>();
+                cast->kind = Expr::Cast;
+                cast->type = Type::compose(sig.fn_interface_mutable() ? Type::MutableReference
+                                                                      : Type::SharedReference,
+                                           sig);
+                cast->cast_type = cast->type;
+                cast->span = view->span;
+                cast->args.push_back(std::move(view));
+                view = std::move(cast);
+            }
+            e->args[0] = std::move(view);
+            if (e->args.size() - 1 != sig.params->size()) {
+                s.fail("E0102",
+                       "wrong argument count for a call through " + display(pointer) +
+                           ": expected " + std::to_string(sig.params->size()) + ", found " +
+                           std::to_string(e->args.size() - 1),
+                       e->span);
+            }
+            for (size_t i = 0; i < sig.params->size(); ++i) {
+                consume_view(e->args[i + 1], (*sig.params)[i]);
+            }
+            e->type = *sig.element;
+            e->link_name.clear();
+            e->dyn_interface = nullptr;
+            e->dyn_slot = 0;
+            return true;
+        }
         // R4d d3 slice 3 (D748): `f(a)` on `f: &Fn(A): R` / `&mut FnMut(A): R` calls vtable
         // slot 0 with the env pointer (Backend::dynamic_call, like a d1 `&I` method).
         if (pointer.interface_reference() && pointer.element->fn_interface()) {
@@ -6233,6 +6348,8 @@ class Checker {
                             c->receiver = c->receiver || gc.receiver;
                             c->called = c->called || gc.called;
                             c->written_through = c->written_through || gc.written_through;
+                            // d4 slice 3 (D753): an inner `[move x]` moves x out of this env.
+                            c->consumed = c->consumed || gc.moved;
                             c->methods.insert(c->methods.end(), gc.methods.begin(),
                                               gc.methods.end());
                         }
@@ -6547,12 +6664,16 @@ class Checker {
             if (c.moved) {
                 // d4 (D751): `[move x]`: the env owns x (field type = x's type, initializer
                 // `move x`), the body reads / writes `$env.x`; moving it out makes FnOnce.
-                if (b.chained && !b.type.copyable()) {
+                // d4 slice 3 (D753): moving an enclosing closure's owned capture made that
+                // closure FnOnce (its scan saw this list), so its `$env` is by value and the
+                // initializer `move $env.x` is a partial move of it.
+                if (b.chained && !b.type.copyable() &&
+                    current_function->parameters[0].type.element) {
                     s.fail("E0901",
                            "closure nested in a closure moves '" + c.name +
-                               "', which the enclosing closure captures; moving out of an "
-                               "enclosing closure's env is not supported, move it into a local "
-                               "of the enclosing closure first",
+                               "', which the enclosing closure captures by reference; move it "
+                               "into the enclosing closure first with `fn [move " +
+                               c.name + "](..)`",
                            e->span);
                 }
                 bool mut = c.assigned || c.written_through || c.receiver;
@@ -6801,6 +6922,10 @@ class Checker {
         if (e->type.form == Type::Pointer && target.form == Type::ConstPointer &&
             *e->type.element == *target.element) {
             e->type = target;
+            return;
+        }
+        if (target.owned_closure() && e->type.form == Type::Owner && !e->type.owned_closure()) {
+            owned_closure_coercion(e, target);
             return;
         }
         // R4d d1: `&T` -> `&I` (spec 11 Object safety); `&mut I` -> `&I` stays a mismatch (a
@@ -9338,6 +9463,10 @@ class Checker {
             break;
         }
         case Expr::New: {
+            if (e->args[0]->kind == Expr::Name && e->args[0]->text.starts_with("$closure")) {
+                boxed_closure(e);
+                break;
+            }
             validate_qualification(e->args[0]); // `new Pair<T> { .. }`: E0901 (R4c c1)
             auto type = literal_type(*e->args[0], {});
             expression(e->args[0], type);

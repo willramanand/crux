@@ -16,10 +16,12 @@ void Backend::emit_drop(const Type& type) {
         auto label_text = type_label(type).value(types);
         fn.call(module.callee("crux_note_drop"), {label_text});
     };
-    if (type.form == Type::Owner) {
+    if (type.owned_closure()) {
+        release_owned_closure(fn.load(object));
+    } else if (type.form == Type::Owner) {
         auto payload = fn.load(object);
         drop_at(*type.element, Addr::assume(payload, ir(*type.element)));
-        auto label_text = type_label(*type.element).value(types);
+        auto label_text = box_label(*type.element).value(types);
         // R5.1a: the block's size + align pick the matching free (_aligned_free above 16).
         const auto held = ir(*type.element);
         fn.call(module.callee("crux_deallocate"),

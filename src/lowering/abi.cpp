@@ -307,6 +307,10 @@ Value Backend::call_value(const Expr& call, const Addr& dest) {
     }
     return value;
 }
+Value Backend::vtable_slot(const Value& table, std::size_t count, std::size_t index) {
+    const auto slots = Addr::assume(table, types.array(count, types.ptr()));
+    return fn.load(fn.element(slots, fn.integer(types.i64(), std::to_string(index)), true));
+}
 Value Backend::dynamic_call(const Expr& call, const std::vector<Arg>& operands, const Addr& dest) {
     // The signature from the call's own argument and result types; the `&I` receiver (Scalar
     // {ptr, ptr}) becomes the thin data pointer the implementing method takes.
@@ -325,12 +329,14 @@ Value Backend::dynamic_call(const Expr& call, const std::vector<Arg>& operands, 
     const auto table = fn.extract(fat, 1);
     // d3 slice 3: a `&Fn(..)` call (no Interface) uses slot 0 of a one-call-slot vtable.
     const auto count = call.dyn_interface ? call.dyn_interface->requirements.size() : 1;
-    const auto slots = Addr::assume(table, types.array(count, types.ptr()));
-    const auto target =
-        fn.load(fn.element(slots, fn.integer(types.i64(), std::to_string(call.dyn_slot)), true));
+    const auto target = vtable_slot(table, count, static_cast<std::size_t>(call.dyn_slot));
     std::vector<Arg> arguments = operands;
     arguments[0] = Arg(data);
     auto result = fn.call_indirect(signature, target, arguments, signature.sret ? &dest : nullptr);
+    if (call.args[0]->type.owned_closure()) {
+        // d4 slice 3 (D753): an `own FnOnce(..)` call consumed `f`: free its env now.
+        release_owned_closure(fat);
+    }
     return result ? *result : Value{};
 }
 // R4d d2: a call through a `fn(..)` pointer (args[0], one Scalar `ptr` operand). The signature

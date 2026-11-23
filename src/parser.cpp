@@ -1886,15 +1886,16 @@ class Parser {
                 left->kind = Expr::Variant;
             }
         } else if (t.text == "new") {
-            if (at("fn")) {
-                s.fail("E0901",
-                       "`new` of a closure (`own Fn(..)` stored callbacks) is not implemented "
-                       "yet (R4d d4 slice 3); call the closure where it is made, or use a "
-                       "named fn",
-                       peek().span);
-            }
             left = std::make_unique<Expr>();
             left->kind = Expr::New;
+            if (at("fn")) {
+                // R4d d4 slice 3 (D753): `new fn [move x](..) { .. }` boxes the closure's env;
+                // the checker coerces the `own Env` to `own Fn(..)`.
+                auto keyword = take();
+                left->args.push_back(closure_literal(keyword));
+                left->span = {t.span.start, left->args[0]->span.end};
+                return left;
+            }
             auto value = std::make_unique<Expr>();
             value->text = path(&value->module_segments);
             value->span.start = t.span.start;

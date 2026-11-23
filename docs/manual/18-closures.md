@@ -338,14 +338,63 @@ fn main(): i32 {
 }
 ```
 
+A closure nested in a closure may list an enclosing closure's capture too (`fn [move x]` inside
+`fn [move x]`): the enclosing closure then gives it away, so it becomes `FnOnce`. If the
+enclosing closure only borrows `x`, that is `E0205` (list it with `move` there first).
+
+## Owned closures
+
+`new fn [move x](..) { .. }` boxes a closure on the heap; where an `own Fn(A): R`,
+`own FnMut(A): R` or `own FnOnce(A): R` is expected, the box becomes that owned closure, which a
+struct field can hold, a function can return and a caller can drop at any time. The box must own
+everything it uses (the all-owned rule): a closure that still borrows a name is `E0207` (list it
+with `move`). A closure that captures nothing is a `fn(A): R` pointer and needs no box
+(`E0102`). Calling `own Fn` borrows it; calling `own FnMut` needs a `var` binding (`E0104`
+otherwise); calling `own FnOnce` consumes it (a second call is `E0201`) and frees the box. Each
+capture is dropped once, when the owner is dropped or the `FnOnce` call ends.
+
+```crux run expect-exit=42
+module closures::owned;
+
+struct Job { id: i32; }
+
+drop fn Job(self: &mut Job) { }
+
+struct Handler { on_event: own Fn(i32): i32; }
+
+fn make(base: i32): own Fn(i32): i32 {
+    let job = Job { id: base };
+    return new fn [move job](k: i32): i32 => job.id + k;
+}
+
+fn main(): i32 {
+    let h = Handler { on_event: make(30) };
+    let n = Job { id: 0 };
+    var count: own FnMut(): i32 = new fn [move n](): i32 { n.id += 1; return n.id; };
+    count();
+    let f = move h.on_event;
+    let last: own FnOnce(): i32 = new fn [move f](): i32 => f(10);
+    return last() + count();
+}
+```
+
+```crux expect-error=E0207
+module closures::owned_borrow;
+
+fn main() {
+    let limit = 3;
+    let check: own Fn(i32): bool = new fn(v: i32): bool => v < limit;
+}
+```
+
 ## What does not work yet
 
-A closure bound on a struct or enum parameter, combined with other bounds, an
-owned `Fn(..)` type, `&FnOnce` and a bounded `&F` as `&Fn` are `E0901`; a `fn(A): R` pointer does
-not become `&Fn` (`E0102`). A capturing closure in a generic fn, capturing a noncopyable
-ref struct without `move`, assigning a captured borrow itself, a body that rebinds a captured
-name and a nested closure moving a name its enclosing closure captures are `E0901`. `new` of a
-closure (`own Fn..` stored callbacks) is R4d d4 slice 3 (`E0901`).
+A closure bound on a struct or enum parameter, combined with other bounds, `&FnOnce` and a
+bounded `&F` as `&Fn` are `E0901`; a `fn(A): R` pointer does not become `&Fn` (`E0102`). A
+closure that moves a capture out (`FnOnce` by body) as `own FnOnce(..)` is `E0901` (pass it to
+an `F: FnOnce(..)` bound). A capturing closure in a generic fn, capturing a noncopyable ref
+struct without `move`, assigning a captured borrow itself and a body that rebinds a captured
+name are `E0901`.
 
 A generic function cannot become a pointer yet (wrap one instance in a non-generic fn), nor can a
 function returning a borrow (`E0901`). An `export C fn` uses the C calling convention, so it does

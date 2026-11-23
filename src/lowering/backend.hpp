@@ -344,6 +344,14 @@ class Backend {
     Value cast(const Value& value, const Type& from, const Type& to, Span span);
     // R4d d1: `&T` -> `&I` (a Cast with dyn_interface): {data pointer, this module's vtable}.
     Value interface_reference(const Expr& coercion);
+    // R4d d4 slice 3 (D753): frees an `own Fn(..)` {env, vtable}: the vtable drop slot (null =
+    // no cleanup) on the env, then crux_deallocate by the size / align slots (D828 layout).
+    void release_owned_closure(const Value& fat);
+    // Slot `index` of a `count`-slot vtable `table` (`&I` / `&Fn(..)` / `own Fn(..)`).
+    Value vtable_slot(const Value& table, std::size_t count, std::size_t index);
+    // The trace label of a `new` block of `payload`: its type, or one shared `closure` label for
+    // a closure env (an `own Fn(..)` frees it without knowing the env type).
+    Addr box_label(const Type& payload);
     // R4d d1: a call through vtable slot `call.dyn_slot` of its `&I` receiver.
     Value dynamic_call(const Expr& call, const std::vector<Arg>& operands, const Addr& dest);
     // R4d d2: a call through the `fn(..)` pointer args[0].

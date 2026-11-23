@@ -25,7 +25,7 @@ std::optional<IrType> ir_shape(IrTypes& types, const Type& t, const NamedShape& 
     if (t.slice() || t.string_view()) {
         return types.literal({types.ptr(), types.i64()}, true);
     }
-    if (t.interface_reference()) {
+    if (t.interface_reference() || t.owned_closure()) {
         return types.literal({types.ptr(), types.ptr()}, true); // R4d d1: {data, vtable}
     }
     if (t.reference() || t.form == Type::Owner || t.pointer() || t.fn_pointer()) {

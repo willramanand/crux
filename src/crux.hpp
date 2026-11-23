@@ -616,6 +616,14 @@ struct Type {
     bool fn_interface_mutable() const {
         return fn_interface() && name.str().starts_with("FnMut(");
     }
+    bool fn_interface_once() const {
+        return fn_interface() && name.str().starts_with("FnOnce(");
+    }
+    // R4d d4 slice 3 (D753): `own Fn(A): R` (FnMut / FnOnce), an owned fat {env, vtable}; the
+    // only Owner that is not one thin pointer.
+    bool owned_closure() const {
+        return form == Owner && element && element->fn_interface();
+    }
     bool contains_borrow() const {
         return !pointer() && !fn_pointer() &&
                (reference() || ref_struct() || (element && element->contains_borrow()) ||

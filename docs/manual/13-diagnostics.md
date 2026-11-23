@@ -414,7 +414,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0101` | duplicate name | [4](04-structs-methods.md) |
 | `E0102` | type mismatch (also: an operator on a type without its `std::ops` conformance; a capturing closure where a `fn(A): R` pointer is expected; an `FnMut` / `FnOnce` / mismatched closure as `&Fn(A): R`; an `FnOnce`-bounded `F` called through `&F`) | [3](03-types.md), [9](09-errors.md), [16](16-operators.md), [18](18-closures.md) |
 | `E0103` | missing initializer field or enum payload field | [4](04-structs-methods.md) |
-| `E0104` | assignment to an immutable place (`let`, `&`, `Slice<T>`; also `a[i] = v` on a type without `ops::IndexMut`; calling an `FnMut` closure bound with `let`) | [1](01-tour.md), [11](11-arrays-views.md), [16](16-operators.md), [18](18-closures.md) |
+| `E0104` | assignment to an immutable place (`let`, `&`, `Slice<T>`; also `a[i] = v` on a type without `ops::IndexMut`; calling an `FnMut` closure or `own FnMut(..)` bound with `let`) | [1](01-tour.md), [11](11-arrays-views.md), [16](16-operators.md), [18](18-closures.md) |
 | `E0105` | `break` / `continue` outside a loop | |
 | `E0106` | borrow or move of something that is not a place | |
 | `E0107` | bad entry point: needs `fn main()` or `fn main(): i32`, no parameters | |
@@ -436,7 +436,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0204` | reference outlives its source, or returned borrow not from the declared input(s) (`from a, b`: from a listed input; duplicate / non-borrowed name; `&mut` from a `&` input: only the sealed `Arena.create` list) | [6](06-borrowing.md) |
 | `E0205` | overlapping move / reassignment (also: a closure moving out a capture it only borrows; list it as `[move x]`) | [5](05-ownership.md), [18](18-closures.md) |
 | `E0206` | use of a partly moved value, or partial move out of a type with a destructor | [5](05-ownership.md) |
-| `E0207` | `ref struct` stored outside locals, parameters, results and other ref structs, or a ref struct field referencing a ref struct (self-reference) | [6](06-borrowing.md) |
+| `E0207` | `ref struct` stored outside locals, parameters, results and other ref structs, or a ref struct field referencing a ref struct (self-reference); a `new fn ..` closure that borrows a capture (all-owned rule, list it as `[move x]`) | [6](06-borrowing.md), [18](18-closures.md) |
 | `E0210` | invalid destructor result or effect | [7](07-cleanup.md) |
 | `E0301` | unhandled result | [9](09-errors.md) |
 | `E0302` | `try` outside a matching fallible function | [9](09-errors.md) |
@@ -491,7 +491,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0891` | `@build::embed` file missing, not a regular file (directory, device) or unreadable | [11](11-arrays-views.md) |
 | `E0892` | `@build::embed` file over the embed bound (4 GiB - 1 bytes) | [11](11-arrays-views.md) |
 | `E0894` | `@build::embed_text` file is not valid UTF-8 | [11](11-arrays-views.md) |
-| `E0901` | unsupported feature or target route; generics parsed, not checked yet; a closure capture form not landed yet (generic-fn / borrowed noncopyable ref struct capture, bounded `&F` as `&Fn`, owned `Fn(..)` / `new` of a closure, `&FnOnce`, R4d d3-d4) | [12](12-targets.md), [4](04-structs-methods.md), [18](18-closures.md) |
+| `E0901` | unsupported feature or target route; generics parsed, not checked yet; a closure capture form not landed yet (generic-fn / borrowed noncopyable ref struct capture, bounded `&F` as `&Fn`, a consuming closure as `own FnOnce(..)`, `&FnOnce`, R4d d3-d4) | [12](12-targets.md), [4](04-structs-methods.md), [18](18-closures.md) |
 | `E0902` | analysis cannot prove a pattern safe (conservative ownership limit) | [6](06-borrowing.md), [14](14-unsafe-raw-memory.md) |
 | `E0910` | `break label` / `continue label` names no enclosing loop | [1](01-tour.md) |
 | `E0911` | loop label shadows the label of an enclosing loop | [1](01-tour.md) |

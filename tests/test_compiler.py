@@ -6119,12 +6119,10 @@ fn main():i32{
             "FnMut through let": (
                 "fn main() { let c = Res { id: 1 }; let o = fn [move c](): i32 { c.id += 1;\n"
                 "return c.id; }; o(); }", "E0104", "mutable place"),
-            "nested move of outer capture": (
+            "nested move of borrowed outer capture": (
                 "fn main() { let c = Res { id: 1 }; let o = fn(): i32 {\n"
-                "let i = fn [move c](): i32 => c.id; return i(); }; o(); }", "E0901",
-                "enclosing closure captures"),
-            "new closure": ("fn main() { let c = 1; let o = new fn [move c]() {}; }", "E0901",
-                            "own Fn"),
+                "let i = fn [move c](): i32 => c.id; return i(); }; o(); }", "E0205",
+                "fn [move c]"),
             "capture shadowed by parameter": (
                 "fn main() { let c = 1; let o = fn [move c](c: i32): i32 => c; }", "E0100",
                 "shadowed by a parameter"),
@@ -6193,6 +6191,134 @@ fn main():i32{
                 self.resources(flag, frees=[], mode=mode, drops=[
                     "Res", "$closure1$env", "Res", "$closure2$env", "Res", "$closure3$env",
                     "Res"])
+
+    def test_owned_closures_run(self):
+        # R4d d4 slice 3 (D753): `new fn [move x](..)` boxes an all-owned env; `own Fn(..)` /
+        # `own FnMut(..)` call vtable slot 0 through a borrowed view, `own FnOnce(..)` consumes
+        # the box (call, then drop slot + free); a dropped owner releases via the vtable drop
+        # slot and the size / align slots. Each capture drops once, each box frees once.
+        # Old code: E0901 "`new` of a closure ... is not implemented yet".
+        run = (
+            "struct Res { id: i32; }\n"
+            "drop fn Res(self: &mut Res) { }\n"
+            "fn make(base: i32): own Fn(i32): i32 {\n"
+            "    let r = Res { id: base };\n"
+            "    return new fn [move r](k: i32): i32 => r.id + k;\n"
+            "}\n"
+            "fn run(f: own FnOnce(): i32): i32 { return f(); }\n"
+            "fn main(): i32 {\n"
+            "    let f = make(10);\n"
+            "    if (f(1) != 11 || f(2) != 12) { return 1; }\n"
+            "    let c = Res { id: 5 };\n"
+            "    var g: own FnMut(): i32 = new fn [move c](): i32 { c.id += 1; return c.id; };\n"
+            "    if (g() != 6 || g() != 7) { return 2; }\n"
+            "    let n = 3;\n"
+            "    let o: own FnOnce(): i32 = new fn [move n](): i32 => n * 2;\n"
+            "    if (run(move o) != 6) { return 3; }\n"
+            "    let d = Res { id: 8 };\n"
+            "    let p: own FnOnce(): i32 = new fn [move d](): i32 => d.id;\n"
+            "    if (p() != 8) { return 4; }\n"
+            "    return 42;\n"
+            "}\n")
+        moves = (
+            "struct Res { id: i32; }\n"
+            "drop fn Res(self: &mut Res) { }\n"
+            "struct Holder { f: own Fn(i32): i32; }\n"
+            "fn main(): i32 {\n"
+            "    let r = Res { id: 2 };\n"
+            "    let o = new fn [move r](k: i32): i32 => r.id * k;\n"
+            "    let f: own Fn(i32): i32 = o;\n"
+            "    let h = Holder { f: move f };\n"
+            "    let g = move h.f;\n"
+            "    if (g(5) != 10) { return 1; }\n"
+            "    let s = Res { id: 3 };\n"
+            "    let unused: own Fn(): i32 = new fn [move s](): i32 => s.id;\n"
+            "    let t = Res { id: 4 };\n"
+            "    let kept = Holder { f: new fn [move t](k: i32): i32 => t.id + k };\n"
+            "    return 42;\n"
+            "}\n")
+        nested = (
+            "struct Res { id: i32; }\n"
+            "drop fn Res(self: &mut Res) { }\n"
+            "fn main(): i32 {\n"
+            "    let c = Res { id: 3 };\n"
+            "    let o = fn [move c](): i32 {\n"
+            "        let i = fn [move c](): i32 => c.id;\n"
+            "        return i();\n"
+            "    };\n"
+            "    if (o() != 3) { return 1; }\n"
+            "    let d = Res { id: 4 };\n"
+            "    let mk = fn [move d](): own Fn(): i32 {\n"
+            "        return new fn [move d](): i32 => d.id * 2;\n"
+            "    };\n"
+            "    let f = mk();\n"
+            "    if (f() != 8) { return 2; }\n"
+            "    return 42;\n"
+            "}\n")
+        expected = {
+            "run": (run, [3, 4, 2, 1], ["$closure3$env", "Res", "$closure1$env", "Res",
+                                        "$closure0$env", "Res"]),
+            "moves": (moves, [3, 2, 1], ["Holder", "$closure2$env", "Res", "$closure1$env",
+                                         "Res", "$closure0$env", "Res"]),
+            "nested": (nested, [1], ["$closure1$env", "Res", "$closure3$env", "Res"]),
+        }
+        for case, (body, frees, drops) in expected.items():
+            for mode in ("debug", "release"):
+                with self.subTest(case=case, mode=mode):
+                    self.resources(body, frees=frees, mode=mode, drops=drops)
+        # ASan: the boxes and their vtable release run clean.
+        source = self.fixture("module resources; " + run)
+        executable = source.parent / "asan.exe"
+        data = self.envelope(self.invoke("build", source, "-o", executable, "--sanitize=address",
+                                         "--format", "json"))
+        if data["diagnostics"] and data["diagnostics"][0]["code"] == "E0816":
+            return  # no ASan runtime captured by this build
+        self.assertEqual(data["diagnostics"], [], data)
+        result = subprocess.run([str(executable)], capture_output=True, text=True,
+                                timeout=30 * SCALE)
+        self.assertEqual(result.returncode, 42, result.stderr)
+
+    def test_owned_closure_rules(self):
+        # R4d d4 slice 3 (D753): the all-owned rule at `new`, owned closure kinds, consumption.
+        pre = ("module main;\nstruct Res { id: i32; }\ndrop fn Res(self: &mut Res) { }\n"
+               "fn consume(r: Res): i32 { return r.id; }\n")
+        res = "let r = Res { id: 1 };"
+        cases = {
+            "borrowed capture": (
+                "fn main() { let n = 1; let f: own Fn(): i32 = new fn(): i32 => n; }",
+                "E0207", "all-owned rule"),
+            "mixed capture": (
+                "fn main() { let n = 1; " + res + " let f: own Fn(): i32 =\n"
+                "new fn [move r](): i32 => r.id + n; }", "E0207", "borrows 'n'"),
+            "FnMut through let": (
+                "fn main() { " + res + " let g: own FnMut(): i32 =\n"
+                "new fn [move r](): i32 { r.id += 1; return r.id; }; g(); }", "E0104",
+                "mutable place"),
+            "FnMut as own Fn": (
+                "fn main() { " + res + " let f: own Fn(): i32 =\n"
+                "new fn [move r](): i32 { r.id += 1; return r.id; }; }", "E0102",
+                "own FnMut"),
+            "own FnOnce called twice": (
+                "fn main() { " + res + " let o: own FnOnce(): i32 =\n"
+                "new fn [move r](): i32 => r.id; o(); o(); }", "E0201", "moved"),
+            "box moved twice": (
+                "fn main() { " + res + " let o = new fn [move r](): i32 => r.id;\n"
+                "let f: own Fn(): i32 = o; let g: own Fn(): i32 = o; }", "E0201", "moved"),
+            "non-capturing": ("fn main() { let f: own Fn(): i32 = new fn(): i32 => 1; }",
+                              "E0102", "needs no box"),
+            "signature": (
+                "fn main() { " + res + " let f: own Fn(i32): i32 =\n"
+                "new fn [move r](): i32 => r.id; }", "E0102", "signature differs"),
+            "&FnOnce": ("fn ap(f: &FnOnce(): i32) { }", "E0901", "own FnOnce"),
+            "consuming env as own FnOnce": (
+                "fn main() { " + res + " let o: own FnOnce(): i32 =\n"
+                "new fn [move r](): i32 => consume(move r); }", "E0901", "by-pointer thunk"),
+        }
+        for name, (text, code, needle) in cases.items():
+            with self.subTest(name=name):
+                data = self.reject(pre + text + "\n", code,
+                                   status="unsupported" if code == "E0901" else "error")
+                self.assertTrue(any(needle in d["message"] for d in data["diagnostics"]), data)
 
     def test_move_closure_nested_in_once_runs(self):
         # R4d d4 fix: a closure nested in an FnOnce closure (env by value) reads the outer
@@ -11406,7 +11532,7 @@ fn main():i32{
 
     def test_unsupported_and_cli(self):
         # `unsafe {}` (R2 step 5) and string literals (R2 step 3) are implemented: still-future forms only.
-        for body in ["fn f(x:(own i32)[2]){} fn main(){}", "async fn main(){}", "fn main(){let x=1;let f=new fn [move x](){};}"]:
+        for body in ["fn f(x:(own i32)[2]){} fn main(){}", "async fn main(){}", "fn f(g: Fn(): i32){} fn main(){}"]:
             self.reject('module tests::future;\n'+body, "E0901", "unsupported")
         # The legacy conformance list is refused for good (E0003 since E0411 retired, D706),
         # not unsupported.
@@ -11638,10 +11764,11 @@ fn main():i32{
 
     def test_future_function_expressions_are_explicitly_unsupported(self):
         # R4d d2: plain function expressions (no capture list) compile and run; capture lists
-        # (`[move x]`) run since R4d d4; `new` of a closure (`own Fn`) stays refused (d4 slice 2).
+        # (`[move x]`) run since R4d d4, `own Fn` since d4 slice 3; a consuming closure as
+        # `own FnOnce` stays refused (needs a by-pointer thunk).
         for mode in ('debug','release'):
             self.native('module callbacks; fn main():i32{let callback=fn(value:i32):i32{return value*2;};return callback(21);}',42,mode=mode)
-        source=self.fixture('module callbacks; struct Resource{} fn main(){let resource=new Resource{};let callback=new fn [move resource](){};}')
+        source=self.fixture('module callbacks; struct Resource{} fn eat(r: own Resource){} fn main(){let resource=new Resource{};let callback: own FnOnce() = new fn [move resource](){ eat(move resource); };}')
         result=self.envelope(self.invoke('check',source,'--format','json'))
         self.assertEqual(result['status'],'unsupported')
         self.assertEqual(result['diagnostics'][0]['code'],'E0901')

@@ -140,7 +140,7 @@ std::shared_ptr<const DebugType> Backend::debug_type(const Type& type) {
         pointer->align_bits = 64;
         made->members.push_back({"ptr", 0, pointer});
         made->members.push_back({"len", 64, debug_type(Type("usize"))});
-    } else if (type.interface_reference()) {
+    } else if (type.interface_reference() || type.owned_closure()) {
         // R4d d1: `&I` = `{data: *u8, vtable: *u8}` (the referent's type is erased).
         made->kind = DebugType::Struct;
         for (const char* part : {"data", "vtable"}) {

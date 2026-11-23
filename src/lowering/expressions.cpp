@@ -101,8 +101,36 @@ Value Backend::interface_reference(const Expr& coercion) {
                     .first;
     }
     const auto table = found->second.value(types);
+    consume(*coercion.args[0]); // d4 slice 3: an `own Env` moves into the `own Fn(..)`
     auto fat = fn.insert(fn.poison(ir(coercion.type)), data, 0);
     return fn.insert(fat, table, 1);
+}
+void Backend::release_owned_closure(const Value& fat) {
+    const auto data = fn.extract(fat, 0);
+    const auto table = fn.extract(fat, 1);
+    // A closure vtable: [call, drop, size, align] (one call slot, D748 + D828).
+    auto slot = [&](std::size_t i) { return vtable_slot(table, 4, i); };
+    const auto drop = slot(1);
+    auto yes = label(), end = label();
+    fn.br(fn.icmp(Pred::Ne, drop, fn.null_pointer()), yes, end);
+    begin(yes);
+    const Callee glue{"crux_drop", types.void_type(), {types.ptr()}, {IrType{}}, {}};
+    fn.call_indirect(glue, drop, {Arg(data)});
+    jump(end);
+    begin(end);
+    const auto size = fn.cast(CastOp::PtrToInt, slot(2), types.i64());
+    const auto align = fn.cast(CastOp::PtrToInt, slot(3), types.i64());
+    fn.call(module.callee("crux_deallocate"),
+            {data, size, align, type_label(Type{"closure"}).value(types)});
+}
+Addr Backend::box_label(const Type& payload) {
+    if (payload.form == Type::Named) {
+        const auto found = program.structures->find(payload.name.str());
+        if (found != program.structures->end() && found->second->closure) {
+            return type_label(Type{"closure"});
+        }
+    }
+    return type_label(payload);
 }
 Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span) {
     if (from == to) {
@@ -650,7 +678,7 @@ Value Backend::expression_value(const Expr& e) {
             value = expression(*e.args[0]);
         }
         auto [ln, col] = source->position(e.span.start);
-        const auto label = type_label(payload).value(types);
+        const auto label = box_label(payload).value(types);
         // R5.1a: the payload's own alignment (`@layout::align(64)` gets a 64-aligned block).
         const auto held = ir(payload);
         auto allocated = fn.call(
@@ -725,7 +753,12 @@ Value Backend::expression_value(const Expr& e) {
     case Expr::Call:
         return call_value(e, {});
     case Expr::Cast:
-        if (e.type.interface_reference()) {
+        if (e.type.interface_reference() && e.args[0]->type.reference() &&
+            e.args[0]->type.element->owned_closure()) {
+            // d4 slice 3 (D753): `&f` of an `own Fn(..)` viewed as `&Fn(..)`: the same fat pair.
+            return fn.load(referent(*e.args[0], *e.args[0]->type.element));
+        }
+        if (e.type.interface_reference() || e.type.owned_closure()) {
             return interface_reference(e);
         }
         return cast(expression(*e.args[0]), e.args[0]->type, e.type, e.span);
