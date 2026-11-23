@@ -16,7 +16,7 @@ constexpr unsigned record = Struct | CStruct | CUnion;
 // on struct since H3.2a, c struct since H3.2b, bits on c struct fields since H3.3a (native +
 // packed H3.3b, checker), gpu (std140 / std430 / scalar) + vec H3.4a, hlsl_cbuffer + cb_element
 // H3.4b.
-constexpr std::array<Entry, 12> table = {{
+constexpr std::array<Entry, 13> table = {{
     {"target",
      "os",
      Declaration,
@@ -73,6 +73,16 @@ constexpr std::array<Entry, 12> table = {{
     // R6a.7 slice 4 (D-C241): an `extern C let / var` defined in a DLL; Windows reads it
     // through the import table (`__imp_name`), other targets ignore it.
     {"link", "dllimport", Static, Argument::None, {}, "extern C let / var", Static, {}},
+    // R6a.8 (spec 15, D-C242): the C symbol of an `extern` / `export C fn` or an
+    // `extern C let / var` when it differs from the Crux name; an ASCII C identifier.
+    {"link",
+     "name",
+     CFunction | Static,
+     Argument::Symbol,
+     {},
+     "extern / export C fn, extern C let / var",
+     CFunction | Static,
+     {}},
     // L4: compile-time file embed (core-ergonomics.md section 4); expression position only.
     {"build", "embed", Expression, Argument::EmbedPath, {}, "expressions", Expression, {}},
     {"build", "embed_text", Expression, Argument::EmbedPath, {}, "expressions", Expression, {}},
@@ -94,6 +104,8 @@ std::string_view argument_name(Argument argument) {
         return "string_choice";
     case Argument::EmbedPath:
         return "embed_path";
+    case Argument::Symbol:
+        return "symbol_text";
     }
     return "none";
 }

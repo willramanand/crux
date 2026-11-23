@@ -3315,7 +3315,7 @@ class Checker {
             s.fail("E0101", "duplicate module item '" + g.name + "'", g.span);
         }
         const int id = fresh_id(g.span);
-        scope[g.name] = {g.type, id, g.mutable_binding, {}, {}, g.name, false, true};
+        scope[g.name] = {g.type, id, g.mutable_binding, {}, {}, g.link_name, false, true};
         foreign_symbols.insert(id);
     }
 
@@ -10732,11 +10732,25 @@ class Phases {
     // A C function's name is its linker symbol: ASCII C identifier only (no module punctuation,
     // no `$`, no non-ASCII, which a linker or header would mangle or misread), not a method, not
     // generic, one definition / declaration per symbol, never the runtime's names (E0611).
+    // R6a.8: `@link::name("sym")` makes `sym` the symbol (same rules); the Crux name is then
+    // any plain identifier, still no method.
     void c_symbol(Unit& unit, const Function& f) {
-        c_symbol_name(unit, f.name, f.span, f.destructor_target.empty(), "function");
+        const bool plain =
+            f.destructor_target.empty() && f.name.find_first_of(".$") == std::string::npos;
+        c_symbol_name(unit, f.link_name, f.span, plain, "function");
         if (!f.generics.empty()) {
             unit.source->fail("E0609", "a C function cannot be generic", f.span);
         }
+    }
+    // R6a.8: the `@link::name("sym")` text among `annotations`, else `name`.
+    static std::string link_symbol(const std::vector<BuiltinAnnotation>& annotations,
+                                   const std::string& name) {
+        for (const auto& a : annotations) {
+            if (a.space == "link" && a.name == "name" && a.text) {
+                return *a.text;
+            }
+        }
+        return name;
     }
     // R6a.7 slice 4: a function's or an `extern C let / var`'s C symbol (`what` names it).
     void c_symbol_name(Unit& unit, const std::string& name, Span span, bool plain,
@@ -10772,7 +10786,8 @@ class Phases {
     // a sized `c struct` / `c union`, `i128` / `u128`, or a fixed array of those (E0609). Its
     // name is the C symbol (E0603 / E0611 as for functions).
     void c_storage(Unit& unit, GlobalDeclaration& g) {
-        c_symbol_name(unit, g.name, g.span, true, "global");
+        g.link_name = link_symbol(g.annotations, g.name);
+        c_symbol_name(unit, g.link_name, g.span, true, "global");
         const Type& spelled = *g.annotation;
         g.type = resolve_type(program, unit, spelled, g.span);
         if (!c_storage_fits(g.type, spelled)) {
@@ -11601,8 +11616,9 @@ class Phases {
             }
             for (auto& f : unit->module.functions) {
                 if (f.c_abi != Function::CAbi::None) {
-                    // R6a.1 (spec 14): the declared name is the linker name, unprefixed.
-                    f.link_name = f.name;
+                    // R6a.1 (spec 14): the declared name is the linker name, unprefixed;
+                    // R6a.8: `@link::name("sym")` names it instead.
+                    f.link_name = link_symbol(f.annotations, f.name);
                     each(*unit->source, f, [&] { c_symbol(*unit, f); });
                     continue;
                 }

@@ -959,6 +959,13 @@ class Parser {
                    directive_name(a) + " is an expression (`let data = " + directive_name(a) +
                        "(\"file\");`), not a declaration directive",
                    a.span);
+            break;
+        case annotations::Argument::Symbol:
+            // R6a.8: the symbol's spelling is checked with the declaration (E0603 / E0611).
+            if (!a.text) {
+                bad("takes the C symbol as a text: `@link::name(\"symbol\")`");
+            }
+            break;
         }
         builtins.push_back(std::move(a));
     }
@@ -1010,10 +1017,12 @@ class Parser {
         if (at_token >= ts.size()) {
             return false;
         }
-        // R6a.7 slice 4: `extern C let / var` takes `@link::dllimport`.
-        if (ts[at_token].text == "extern" && at_token + 2 < ts.size() &&
-            ts[at_token + 1].text == "C" &&
-            (ts[at_token + 2].text == "let" || ts[at_token + 2].text == "var")) {
+        // R6a.7 slice 4: `extern C let / var` takes `@link::dllimport`; R6a.8: `extern` /
+        // `export C fn` and `extern C let / var` take `@link::name`.
+        if ((ts[at_token].text == "extern" || ts[at_token].text == "export") &&
+            at_token + 2 < ts.size() && ts[at_token + 1].text == "C" &&
+            (ts[at_token + 2].text == "let" || ts[at_token + 2].text == "var" ||
+             ts[at_token + 2].text == "fn" || ts[at_token + 2].text == "unsafe")) {
             return true;
         }
         const auto& word = ts[at_token].text;
@@ -2727,6 +2736,9 @@ class Parser {
                         keyword.text == "extern" ? Function::CAbi::Extern : Function::CAbi::Export;
                     // Spec 14: an imported call needs an unsafe block, scalars included.
                     f.unsafe_function = f.c_abi == Function::CAbi::Extern;
+                    if (!c_storage) {
+                        attach_builtins(f.annotations, annotations::CFunction); // R6a.8
+                    }
                 }
                 if (!at("fn")) {
                     if (at("var") || at("let")) {
@@ -2736,6 +2748,15 @@ class Parser {
                         global.public_symbol = f.public_symbol;
                         global.target_conditions = std::move(f.target_conditions);
                         attach_builtins(global.annotations, annotations::Static);
+                        for (const auto& a : global.annotations) {
+                            if (!c_storage && a.space == "link" && a.name == "name") {
+                                // Spec 15: `@link::name` only on `export` / `extern` items.
+                                s.fail("E0801",
+                                       "@link::name attaches to extern / export C fn, extern C "
+                                       "let / var",
+                                       a.span);
+                            }
+                        }
                         global.name = identifier().text;
                         if (eat(":")) {
                             global.annotation = type();

@@ -24,6 +24,8 @@ enum Target : unsigned {
     // L4 (D-C217): an expression; only `@build::embed` / `@build::embed_text`, which the parser
     // reads in expression position (Parser::embedding), never through a declaration stack.
     Expression = 1U << 7,
+    // R6a.8: an `extern C fn` / `export C fn` (`@link::name`).
+    CFunction = 1U << 8,
 };
 
 enum class Argument {
@@ -34,6 +36,7 @@ enum class Argument {
     BitWidth,           // `@layout::bits(W)`, W >= 1 (upper bound = field width, H3.3a)
     Choice,             // `@layout::gpu("std140")`: one string of `choices`
     EmbedPath,          // `@build::embed("file")`: a package-relative path literal (L4)
+    Symbol,             // `@link::name("sym")`: a C symbol text (R6a.8; checked E0603 / E0611)
 };
 
 struct Entry {

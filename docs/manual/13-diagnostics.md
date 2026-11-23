@@ -435,14 +435,14 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0501` | bad constant arithmetic (overflow, constant index) | [3](03-types.md), [11](11-arrays-views.md) |
 | `E0601` | C storage (`extern C let` / `var`) read or written outside `unsafe { }`, or a safe reference `&g` / `&mut g` to it (use `&raw`) | [17](17-c-interop.md) |
 | `E0602` | write to read-only C storage: assignment to an `extern C let` or `&raw mut` of it | [17](17-c-interop.md) |
-| `E0603` | invalid foreign declaration: an `extern C fn` with a body, an `extern C let` / `var` with an initializer or without its C type, a C name that is no plain ASCII C identifier | [17](17-c-interop.md) |
+| `E0603` | invalid foreign declaration: an `extern C fn` with a body, an `extern C let` / `var` with an initializer or without its C type, a C name or `@link::name` symbol that is no plain ASCII C identifier | [17](17-c-interop.md) |
 | `E0604` | a `match` on a `c enum` without a `_` arm (any value of its integer type is valid) | [17](17-c-interop.md) |
 | `E0605` | an `as` conversion into or out of a `c enum` (use `E.from_raw(v)` / `e.raw()`) | [17](17-c-interop.md) |
 | `E0607` | a `c opaque` type used by value: a local, parameter, field, array element, or a pointer read / write / step through it | [17](17-c-interop.md) |
 | `E0608` | unsupported calling convention (`extern Rust fn`: only `C`) | [17](17-c-interop.md) |
 | `E0609` | type has no C layout here: `c struct` field of a non-C type (`bool`, `char`, `T*?`, view, ...), generic `c struct`, `drop fn` on a `c struct`; or a native type in a C function signature; or a `c struct` / `c union` by value on a target without its C rule yet (only x86_64 Windows / Linux / macOS so far) or of size zero | 13, [17](17-c-interop.md) |
 | `E0610` | C binding feature not implemented yet (`export C let` / `var`: Crux-defined storage C reads) | [17](17-c-interop.md) |
-| `E0611` | duplicate C symbol across the program, or one reserved by the runtime (`main`, `crux_*`) | [17](17-c-interop.md) |
+| `E0611` | duplicate C symbol across the program (`@link::name` symbols included), or one reserved by the runtime (`main`, `crux_*`) | [17](17-c-interop.md) |
 | `E0612` | `c union` member read / write / borrow outside an `unsafe { }` block (no active member is tracked) | 13 |
 | `E0801` | unknown built-in annotation (`@layout::...`), or one on a declaration it does not attach to | 13 |
 | `E0802` | bad built-in annotation argument (`@layout::align(3)`: not a power of two) | 13 |

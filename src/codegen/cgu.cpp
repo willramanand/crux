@@ -24,7 +24,7 @@ Partition partition(const Program& program, bool optimize) {
         }
         for (const auto& g : unit->module.globals) {
             if (g.c_extern) {
-                result.foreign_globals.emplace(g.name, &g);
+                result.foreign_globals.emplace(g.link_name.empty() ? g.name : g.link_name, &g);
             }
         }
     }

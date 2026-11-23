@@ -1044,6 +1044,8 @@ struct ReplacementCall {
 struct Function {
     std::string name;
     std::string link_name;
+    // R6a.8: an `extern` / `export C fn`'s directives (`@link::name`).
+    std::vector<BuiltinAnnotation> annotations;
     std::string inline_hint;
     std::string destructor_target;
     std::string borrow_from;
@@ -1272,6 +1274,8 @@ struct GlobalDeclaration {
     // program reads (and for `var` writes) in unsafe code; `type` = the resolved T, the symbol
     // = name. `dllimport` = `@link::dllimport` (Windows: through `__imp_name`, D-C241).
     Type type = {};
+    // R6a.8: the C symbol (`@link::name("sym")`, else name); set by the checker.
+    std::string link_name = {};
     std::vector<TargetPredicate> target_conditions = {};
     std::vector<BuiltinAnnotation> annotations = {};
     Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
