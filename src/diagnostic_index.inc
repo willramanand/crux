@@ -69,7 +69,7 @@ static const DiagnosticChapter diagnostic_chapters[] = {
     {"14-unsafe-raw-memory.md", "Unsafe and raw memory", "Layout queries and `static_assert`", "layout-queries-and-static_assert"},
     {"14-unsafe-raw-memory.md", "Unsafe and raw memory", "Layout queries and `static_assert`", "layout-queries-and-static_assert"},
     {"14-unsafe-raw-memory.md", "Unsafe and raw memory", "Raw pointers", "raw-pointers"},
-    {"14-unsafe-raw-memory.md", "Unsafe and raw memory", "", ""},
+    {"14-unsafe-raw-memory.md", "Unsafe and raw memory", "GPU layouts", "gpu-layouts"},
     {"14-unsafe-raw-memory.md", "Unsafe and raw memory", "Bitfields", "bitfields"},
     {"13-diagnostics.md", "Reading diagnostics", "", ""},
     {"02-toolchain.md", "The toolchain", "`crux`: projects", "crux-projects"},

@@ -260,7 +260,7 @@ struct GpuChecker {
             const auto offset = align_up(running, cpu.align);
             running = offset + cpu.size;
             end = std::max(end, running);
-            if (field.name.starts_with("_")) {
+            if (field.name.starts_with('_')) {
                 continue; // D815: `_pad: u32[3]` is CPU-only padding, no shader member
             }
             const auto gpu = describe(field.type, has_directive(field.annotations, "vec"), field);
@@ -268,10 +268,15 @@ struct GpuChecker {
             const auto at =
                 "field '" + field.name + "' (" + gpu.what + ") at offset " + std::to_string(offset);
             if (offset < floor) {
-                fail(at + " sits in the padding after '" + floor_after + "': " + rule +
-                         " places the next member at " + std::to_string(floor) +
-                         " or later; insert padding before it",
-                     field.span);
+                std::string message = at;
+                message.append(" sits in the padding after '")
+                    .append(floor_after)
+                    .append("': ")
+                    .append(rule)
+                    .append(" places the next member at ")
+                    .append(std::to_string(floor))
+                    .append(" or later; insert padding before it");
+                fail(message, field.span);
             }
             if (offset % gpu.align != 0) {
                 fail(at + ": " + rule + " needs a multiple of " + std::to_string(gpu.align) +
@@ -290,8 +295,9 @@ struct GpuChecker {
                                       " bytes (a c struct element)";
                     if (gpu_scalar(*field.type.element) && field.type.length >= 2 &&
                         field.type.length <= 4) {
-                        fix = "for a vector write `@layout::vec " + display_type(field.type) +
-                              "` (or Simd), else " + fix;
+                        std::string vector = "for a vector write `@layout::vec ";
+                        vector.append(display_type(field.type)).append("` (or Simd), else ");
+                        fix = vector.append(fix);
                     }
                     if (rule == "std140") {
                         fix += " or use std430";
