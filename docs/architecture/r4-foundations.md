@@ -565,6 +565,14 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      enclosing closure's capture consumes it there (outer FnOnce; E0205 when the outer borrows
      x). Box trace label = `closure` for every env. Alt: Rust `Box<dyn Fn>` with implicit
      unsizing of any `own Env`; a thunk per once closure now.
+754. D754 (d3 slice 6): `&p` / `&mut p` of a native `fn(A): R` coerces to `&Fn(A): R` / `&mut
+     FnMut(A): R`: data pointer = the pointer's slot, vtable slot 0 = a lowering thunk `(ptr env,
+     A..): R` that loads the pointer and calls it (named after the IR signature, linkonce like
+     drop glue); `extern C fn` pointers E0102. A bounded `&F` / `&mut F` coerces when the bound
+     allows the target kind (FnMut bound -> `&mut FnMut` only, FnOnce bound never; E0102) and the
+     signature matches; each instance fills the vtable (closure env -> its vtable, fn pointer ->
+     thunk, F = the same `&Fn` -> `*f`, other `&Fn` kinds E0901). Alt: refuse fn pointers (users
+     wrap them in a closure); Rust-style blanket `impl Fn for fn`.
 828. D828 (d1b builder) vtable release slots are trailing: `[req 0..N-1, drop, size, align]` (N = requirement
      count). Requirement slot indices stay as d1; `drop` = T's drop glue `crux_drop$T(ptr)` or null when T needs
      no cleanup; size / align = `ptr inttoptr (i64 w to ptr)` (LLVM alloc size / ABI align). One `[N+3 x ptr]`
@@ -670,8 +678,10 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
     closures nested in closures (own params / locals) (D749, notes `### d3 slice 4`).
   - d3 slice 5 [x] nested captures beyond the enclosing closure (chained through its `$env`), `&Fn`
     meeting an Fn / FnMut bound (D750, notes `### d3 slice 5`).
-  - d3 slice 6 [ ] generic-fn captures (+ recheck-instances leg), bounded `&F` as `&Fn`, fn ptr as
-    `&Fn` (thunk), model cases for closure loans (notes `### d3 slice 5` Left).
+  - d3 slice 6 [x] bounded `&F` as `&Fn` (per-instance vtable), fn ptr as `&Fn` (thunk), recheck
+    leg (D754, notes `### d3 slice 6`).
+  - d3 slice 7 [ ] generic-fn captures (+ recheck-instances leg), model / differential cases for
+    closure loans (notes `### d3 slice 6` Left).
 - d4 [O] Stage 4: `[move x]`, `own Fn..` through `new`, the all-owned rule. Check: trace tests (each capture dropped
   once).
   - d4 slice 1 [x] `[move x]` capture lists (owned env, dropped once), FnOnce by body (env by value,
@@ -1758,6 +1768,29 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   params, instance per instance, recheck-instances leg); bounded `&F` as `&Fn` (per-instance
   vtable, d1b style); fn pointer as `&Fn` (thunk fn whose env is `&fn(A): R`); model /
   differential cases for closure loans (borrow_shapes); LSP hover of Fn bounds.
+
+### d3 slice 6 (branch `r4d-d3f-closures`; D754)
+
+- Checker (`fn_interface_coercion`): a native `fn(A): R` referent -> Cast with link marker
+  `fn_pointer_vtable` (`crux_vt$fnptr`, crux.hpp); an Fn-bounded parameter referent -> Cast with an
+  empty link_name (kind + signature checked against the bound, E0102). Loans: the Cast passes the
+  source's, so `p = other` while the `&Fn` lives is E0202.
+- Instances (`Instantiator::fn_vtable`, from `finish_clone` on an open `&Fn` Cast): F = closure env
+  -> `crux_vt$<env>$Fn|FnMut` + slot = its fn (`note_callee`); F = `fn(..)` -> the marker; F = the
+  same `&Fn` type -> `*f` (no Cast); another `&Fn` kind E0901.
+- Lowering (`Backend::fn_pointer_thunk`, module.cpp): thunk `crux_fnthunk$<IR sig>` declared on
+  first use, queued (`fn_thunk_queue`) and defined after drop glue: loads the pointer from `%env`,
+  `call_indirect` with the pointer's own signature, forwarding Direct leaves / Indirect pointers /
+  sret. Vtable `crux_vt$crux_fnthunk$..` = `[thunk, null, 8, 8]`.
+- Tests: `test_fn_pointer_and_bounded_fn_reference_run` (fn ptr as `&Fn` / `&mut FnMut`, bool,
+  sret result, Indirect param, bounded `&F` with fn ptr + closure, `&mut F` -> `&mut FnMut`;
+  O0 + O2 + recheck-instances), `test_closure_reference_rules` (`&F` case -> FnMut-bound E0102;
+  fn ptr signature E0102; reassigned fn ptr E0202). Manual ch18 `Closure references`, ch13
+  E0102 row; capabilities `closures` detail.
+- Left (slice 7, time box): captures in generic fns (closure fn + env generic over the enclosing
+  fn's type params, instance per instance, recheck-instances leg; E0901 today); model /
+  differential cases for closure loans (borrow_model has no closure shape; s2-s5 model debt rows
+  stay open); `&r` of an `&Fn` local through `&F` (E0902); LSP hover of Fn bounds.
 
 ### d4 slice 1 (branch `r4d-d4-move-closures`; D751)
 
