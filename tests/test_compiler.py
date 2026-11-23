@@ -5441,6 +5441,102 @@ fn main():i32{
                                    status="unsupported" if code == "E0901" else "error")
                 self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
 
+    def test_ref_struct_runs(self):
+        # R4b b6 (spec 6 Borrowed structs): borrowed fields in a `ref struct`, nested ref
+        # structs, field assignment adds a loan, a shared-only ref struct copies, by-value
+        # params / results carry the field loans. Old code: E0204 on the first field.
+        source = (
+            "module main;\n"
+            "ref struct View { p: &i32; n: i32; }\n"
+            "ref struct Cursor { v: View; m: &mut i32; }\n"
+            "fn View.get(self: View): i32 { return *self.p + self.n; }\n"
+            "fn make(p: &i32): View { return View { p: p, n: 1 }; }\n"
+            "fn field(v: View): &i32 { return v.p; }\n"
+            "fn bump(c: Cursor) { *c.m += *c.v.p; }\n"
+            "fn main(): i32 {\n"
+            "    let x = 40;\n"
+            "    let v = View { p: &x, n: 1 };\n"
+            "    let w = v;\n"
+            "    if (v.get() != 41 || w.get() != 41 || *make(&x).p != 40) { return 1; }\n"
+            "    if (*field(v) != 40) { return 2; }\n"
+            "    var y = 0;\n"
+            "    var c = Cursor { v: v, m: &mut y };\n"
+            "    let z = 2;\n"
+            "    c.v.p = &z;\n"
+            "    bump(move c);\n"
+            "    if (y != 2) { return 3; }\n"
+            "    var k = 1;\n"
+            "    let r = View { p: &k, n: 0 };\n"
+            "    let a = *r.p;\n"
+            "    k = 41;\n"
+            "    return a + k;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+
+    def test_ref_struct_mut_field_reborrow(self):
+        # R4b b6 fix: a `&mut` field of a ref struct reborrows when passed to a call (a context
+        # struct with `&mut World` fields), on a param and on a local, and stays usable after.
+        # Old code: E0205 "noncopyable fields/payloads require move" on `g(c.p)`.
+        source = (
+            "module main;\n"
+            "ref struct M { p: &mut i32; n: i32; }\n"
+            "ref struct Outer { m: M; }\n"
+            "fn g(p: &mut i32) { *p += 1; }\n"
+            "fn f(c: M) { g(c.p); g(c.p); }\n"
+            "fn h(o: Outer) { g(o.m.p); }\n"
+            "fn main(): i32 {\n"
+            "    var x = 0;\n"
+            "    let c = M { p: &mut x, n: 5 };\n"
+            "    g(c.p);\n"
+            "    g(c.p);\n"
+            "    f(move c);\n"
+            "    var y = 0;\n"
+            "    h(Outer { m: M { p: &mut y, n: 1 } });\n"
+            "    return x + y + 37;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+
+    def test_ref_struct_rules(self):
+        # R4b b6: loans held until the ref struct's last use (E0202), escapes (E0204), the
+        # storage limits (E0207, one per site), `&mut` fields make it noncopyable (E0205).
+        head = ("module main;\nref struct V { p: &i32; }\nref struct M { p: &mut i32; }\n"
+                "fn make(p: &i32): V { return V { p: p }; }\n")
+        cases = {
+            "mutate while live": ("fn main(): i32 { var x = 1; let v = V { p: &x }; x = 2; "
+                                  "return *v.p; }", "E0202"),
+            "field assign loan": ("fn main(): i32 { var x = 1; let y = 2; var v = V { p: &y }; "
+                                  "v.p = &x; x = 3; return *v.p; }", "E0202"),
+            "returned loan": ("fn main(): i32 { var x = 1; let v = make(&x); x = 2; "
+                              "return *v.p; }", "E0202"),
+            "exclusive alias": ("fn main(): i32 { var x = 1; let m = M { p: &mut x }; "
+                                "let r = &x; *m.p = 2; return *r; }", "E0202"),
+            "mut not copyable": ("fn main(): i32 { var x = 1; let m = M { p: &mut x }; "
+                                 "let n = m; *n.p = 2; return *m.p; }", "E0205"),
+            "field reborrow twice": ("fn g2(a: &mut i32, b: &mut i32) {}\n"
+                                     "fn main(): i32 { var x = 1; let m = M { p: &mut x }; "
+                                     "g2(m.p, m.p); return 0; }", "E0202"),
+            "escape return": ("fn f(): V { let x = 1; return V { p: &x }; }\nfn main() {}",
+                              "E0204"),
+            "escape scope": ("fn main(): i32 { let y = 0; var v = V { p: &y }; "
+                             "{ let x = 1; v.p = &x; } return *v.p; }", "E0204"),
+            "plain struct field": ("struct S { p: &i32; }\nfn main() {}", "E0204"),
+            "struct field": ("struct S { v: V; }\nfn main() {}", "E0207"),
+            "enum payload": ("enum E { A { v: V } }\nfn main() {}", "E0207"),
+            "new": ("fn main() { let x = 1; let o = new V { p: &x }; }", "E0207"),
+            "owner type": ("fn f(o: own V) {}\nfn main() {}", "E0207"),
+            "global": ("const k: i32 = 1;\nconst g: V = V { p: &k };\nfn main() {}", "E0207"),
+            # D665 stays sound: type arguments never hold borrows (debt: d3 / generics).
+            "generic arg": ("struct B<T> { t: T; }\n"
+                            "fn main() { let x = 1; let b = B<V> { t: V { p: &x } }; }", "E0204"),
+        }
+        for name, (body, code) in cases.items():
+            with self.subTest(name=name):
+                self.reject(head + body + "\n", code)
+
     def test_function_pointer_rules(self):
         # R4d d2: a fn pointer call checks like a call; the forms a pointer cannot carry yet
         # are E0901 (generic fns, borrow results).

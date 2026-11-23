@@ -2464,7 +2464,11 @@ class Parser {
                 const bool c_struct =
                     at("c") && pos + 1 < ts.size() && ts[pos + 1].text == "struct";
                 const bool c_union = at("c") && pos + 1 < ts.size() && ts[pos + 1].text == "union";
-                if (c_struct || c_union) {
+                // R4b b6 (D113): `ref struct` = a struct that may hold borrows (`ref` is a plain
+                // word elsewhere).
+                const bool ref_struct =
+                    at("ref") && pos + 1 < ts.size() && ts[pos + 1].text == "struct";
+                if (c_struct || c_union || ref_struct) {
                     take();
                 }
                 if (c_union) {
@@ -2474,6 +2478,7 @@ class Parser {
                     Structure structure;
                     structure.c_layout = c_struct || c_union;
                     structure.c_union = c_union;
+                    structure.ref_struct = ref_struct;
                     structure.span.start = f.span.start;
                     const auto structure_name = identifier();
                     structure.name = structure_name.text;

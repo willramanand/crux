@@ -888,6 +888,11 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
         enum_declaration(src, p);
         return;
     }
+    // R4b b6 (C++ parser `ref_struct`): `ref struct`; `ref` is a plain word elsewhere.
+    if (spells(src, p.tok, "ref".bytes()) &&
+        spells(src, lex::next(src, p.tok.end), "struct".bytes())) {
+        eat(src, p, "ref".bytes());
+    }
     if (eat(src, p, "struct".bytes())) {
         struct_declaration(src, p);
         return;

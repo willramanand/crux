@@ -370,6 +370,10 @@ struct TypeTraits {
     // `interior` = the value holds one (root or any field / payload, settled with the traits).
     bool interior_root = false;
     bool interior = false;
+    // R4b b6 (spec 6 Borrowed structs): a `ref struct` (marker, set at declaration) holds the
+    // loans of its borrowed fields; `mutable_borrows` = some field holds an exclusive one.
+    bool borrows = false;
+    bool mutable_borrows = false;
 };
 struct Expr;
 // Immutable, shared spelling of a type. A resolved name spells the whole type tree, so a chain
@@ -598,12 +602,22 @@ struct Type {
     }
     bool contains_borrow() const {
         return !pointer() && !fn_pointer() &&
-               (reference() || (element && element->contains_borrow()) ||
+               (reference() || ref_struct() || (element && element->contains_borrow()) ||
                 (error && error->contains_borrow()));
+    }
+    // R4b b6: a `ref struct` value (borrowed fields; storage limited, spec 6).
+    bool ref_struct() const {
+        return form == Named && traits && traits->borrows;
+    }
+    bool contains_ref_struct() const {
+        return ref_struct() ||
+               (!pointer() && !fn_pointer() && element &&
+                (element->contains_ref_struct() || (error && error->contains_ref_struct())));
     }
     bool contains_mutable_borrow() const {
         return !pointer() && !fn_pointer() &&
-               (form == MutableReference || (element && element->contains_mutable_borrow()) ||
+               (form == MutableReference || (ref_struct() && traits->mutable_borrows) ||
+                (element && element->contains_mutable_borrow()) ||
                 (error && error->contains_mutable_borrow()));
     }
     bool slice() const {
@@ -777,7 +791,7 @@ inline bool stores_borrow(const Type& type) {
     if (type.pointer()) {
         return false;
     }
-    return type.reference() || type.string_view() ||
+    return type.reference() || type.string_view() || type.ref_struct() ||
            (type.element && stores_borrow(*type.element)) ||
            (type.error && stores_borrow(*type.error));
 }
@@ -1154,6 +1168,8 @@ struct Structure {
     // H3.1b3 (D701): `c union` (c_layout too): every member at offset 0, size = max rounded to
     // max align, member access unsafe (E0612), an initializer names exactly one member.
     bool c_union = false;
+    // R4b b6 (D113, spec 6): `ref struct`: borrowed fields allowed, storage limited (E0207).
+    bool ref_struct = false;
     // H3.1c (spec section 5, D-C63): `distinct D: T;` = a nominal record of one hidden field
     // `repr: T` that lowers to T itself (size / align / call ABI = T, never a wrapper).
     // Built via `D.from_repr(t)`, read via `d.repr()`; `==` / `!=` from T, nothing else.

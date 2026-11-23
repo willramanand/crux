@@ -1338,7 +1338,9 @@ template <typename Fields> void settle_traits(TypeTraits& traits, const Fields& 
     traits.cleanup = traits.destructor;
     traits.results = false;
     traits.interior = traits.interior_root;
+    traits.mutable_borrows = false;
     each_field([&](const Type& t) {
+        traits.mutable_borrows = traits.mutable_borrows || t.contains_mutable_borrow();
         traits.copyable = traits.copyable && t.copyable();
         traits.cleanup = traits.cleanup || (!traits.never_drops && t.needs_cleanup());
         traits.results = traits.results || t.contains_result();
@@ -1961,6 +1963,8 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         instance.type.traits->interior_root =
             structure->module_name == "std.memory" && structure->name == "InteriorMut";
         instance.type.traits->destructor = structure->destructor != nullptr;
+        instance.type.traits->borrows = structure->ref_struct;
+        instance.ref_struct = structure->ref_struct;
         instance.instance_of = structure;
         instance.instance_args = std::move(args);
         instance.instance_depth = depth;
@@ -2186,7 +2190,9 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
     }
     if (type.form == Type::Owner) {
         auto element = resolve_type(program, unit, *type.element, span, locals);
-        if (stores_borrow(element)) {
+        if (element.contains_ref_struct()) {
+            unit.source->fail("E0207", "a ref struct cannot be placed in owned storage", span);
+        } else if (stores_borrow(element)) {
             unit.source->fail("E0204", "owned storage cannot contain borrowed references", span);
         }
         if (element.name == "void") {
@@ -7946,6 +7952,10 @@ class Checker {
             validate_qualification(e->args[0]); // `new Pair<T> { .. }`: E0901 (R4c c1)
             auto type = literal_type(*e->args[0], {});
             expression(e->args[0], type);
+            // R4b b6 (spec 6): a ref struct's loans are scoped; never heap storage.
+            if (e->args[0]->type.contains_ref_struct()) {
+                s.fail("E0207", "a ref struct cannot be placed in owned storage (`new`)", e->span);
+            }
             // R5.1a: `new` allocates at the payload's alignment (E0843 retired).
             e->type = Type::compose(Type::Owner, std::move(type));
             break;
@@ -9629,7 +9639,9 @@ class Checker {
             s.fail("E0101", "constant conflicts with function '" + c.name + "'", c.span);
         }
         c.type = resolve_type(program, unit, c.type, c.span);
-        if (c.type.contains_borrow()) {
+        if (c.type.contains_ref_struct()) {
+            s.fail("E0207", "a ref struct cannot be stored in a global", c.span);
+        } else if (c.type.contains_borrow()) {
             s.fail("E0204", "borrowed references cannot be stored in globals", c.span);
         }
         // This pass runs before struct fields and enum payloads resolve, so composite
@@ -10414,6 +10426,7 @@ class Phases {
                     structure.module_name = unit->module.name;
                     structure.type = Type{unit->module.name + "." + structure.name};
                     structure.type.traits = std::make_shared<TypeTraits>();
+                    structure.type.traits->borrows = structure.ref_struct;
                     (*program.structures)[structure.type.name] = &structure;
                     if (declare_type_generics(source, structure.generics)) {
                         structure.generic_unit = unit.get();
@@ -10671,10 +10684,20 @@ class Phases {
                                                field.span);
                         }
                         field.type = resolve_type(program, *unit, field.type, field.span);
-                        if (stores_borrow(field.type)) {
+                        // R4b b6 (spec 6): borrowed fields only in a `ref struct`; a ref
+                        // struct value only in another ref struct (E0207).
+                        if (!structure.ref_struct && field.type.contains_ref_struct()) {
                             unit->source->fail(
-                                "E0204", "borrowed references cannot be stored in struct fields",
+                                "E0207", "a ref struct can only be a field of another ref struct",
                                 field.span);
+                        } else if (!structure.ref_struct && stores_borrow(field.type)) {
+                            unit->source->fail(
+                                "E0204",
+                                "borrowed references can only be stored in ref struct fields",
+                                field.span);
+                        } else if (structure.ref_struct && structure.c_layout) {
+                            unit->source->fail("E0207", "a ref struct cannot have C layout",
+                                               field.span);
                         }
                         if (field.type.name == "void") {
                             unit->source->fail("E0102", "struct fields cannot have type void",
@@ -10723,7 +10746,11 @@ class Phases {
                             if (variant.wraps) {
                                 check_wrap_target(*unit, field);
                             }
-                            if (stores_borrow(field.type)) {
+                            if (field.type.contains_ref_struct()) {
+                                unit->source->fail(
+                                    "E0207", "a ref struct cannot be stored in an enum payload",
+                                    field.span);
+                            } else if (stores_borrow(field.type)) {
                                 unit->source->fail(
                                     "E0204",
                                     "borrowed references cannot be stored in enum payloads",
@@ -12624,15 +12651,19 @@ class Phases {
                     bool results = false;
                     bool interior =
                         structure.module_name == "std.memory" && structure.name == "InteriorMut";
+                    bool mutable_borrows = false;
                     for (const auto& field : structure.fields) {
                         copyable = copyable && field.type.copyable();
                         cleanup = cleanup || field.type.needs_cleanup();
                         results = results || field.type.contains_result();
                         interior = interior || field.type.contains_interior_mut();
+                        mutable_borrows = mutable_borrows || field.type.contains_mutable_borrow();
                     }
                     auto& traits = *structure.type.traits;
                     changed = changed || traits.copyable != copyable || traits.cleanup != cleanup ||
-                              traits.results != results || traits.interior != interior;
+                              traits.results != results || traits.interior != interior ||
+                              traits.mutable_borrows != mutable_borrows;
+                    traits.mutable_borrows = mutable_borrows;
                     traits.copyable = copyable;
                     traits.cleanup = cleanup;
                     traits.results = results;

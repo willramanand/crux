@@ -167,3 +167,55 @@ fn main(): i32 {
 References cannot be stored in struct fields or globals. Not yet: borrowed `match` on enums (`E0902`) and
 references to reference-containing storage (`E0902`). Patterns the analysis cannot prove safe report `E0902`
 ("unsupported") rather than guessing.
+
+## Borrowed structs (`ref struct`)
+
+A plain struct cannot hold a reference (`E0204`). A `ref struct` can: its fields may be `&T`, `&mut T`, views,
+`StringView` or other ref structs. The value keeps every loan stored into it, at construction or by a later
+field assignment, until its last use:
+
+```crux run expect-exit=42
+module borrowing::ref_struct;
+
+ref struct Window {
+    data: &i32;
+    offset: i32;
+}
+
+fn Window.read(self: Window): i32 {
+    return *self.data + self.offset;
+}
+
+fn main(): i32 {
+    var value = 40;
+    let window = Window { data: &value, offset: 2 };
+    let result = window.read();
+    value = 0; // fine: `window` is not used after this
+    return result + value;
+}
+```
+
+Writing `value` while `window` is still used later is `E0202`, like any live loan. A ref struct with only
+shared borrows and copyable fields is copyable; a `&mut` field makes it move-only.
+
+Ref structs live only in locals, parameters, return values and other ref structs. A field of a plain struct, an
+enum payload, `new`, `own` and globals are `E0207`:
+
+```crux expect-error=E0207
+module borrowing::ref_struct_storage;
+
+ref struct Window {
+    data: &i32;
+}
+
+struct Holder {
+    window: Window;
+}
+
+fn main(): i32 {
+    return 0;
+}
+```
+
+Not yet: generic type arguments (`E0204`), references to a ref struct (`&Window`, `E0902`), arrays of ref
+structs (`E0901`) and `from self.field` results.

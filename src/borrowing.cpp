@@ -2351,6 +2351,14 @@ class BorrowChecker {
             borrow_paths(*type.element, std::move(success), paths);
             prefix.insert(prefix.end(), {1, 0});
             borrow_paths(*type.error, std::move(prefix), paths);
+        } else if (type.ref_struct()) {
+            // R4b b6: a ref struct carries each borrowed field's loans at that field's path.
+            const auto& fields = program.structures->at(type.name)->fields;
+            for (size_t f = 0; f < fields.size(); ++f) {
+                auto field = prefix;
+                field.push_back(f);
+                borrow_paths(fields[f].type, std::move(field), paths);
+            }
         } else {
             throw std::logic_error(
                 "internal error: unsupported borrowed aggregate reached analysis");
@@ -2365,6 +2373,10 @@ class BorrowChecker {
             } else if (current->form == Type::Result && i + 1 < path.size() && path[i + 1] == 0) {
                 current = path[i] == 0 ? current->element.get() : current->error.get();
                 i += 2;
+            } else if (current->ref_struct() &&
+                       path[i] < program.structures->at(current->name)->fields.size()) {
+                current = &program.structures->at(current->name)->fields[path[i]].type;
+                ++i;
             } else {
                 throw std::logic_error("internal error: invalid carried-reference type projection");
             }
@@ -2424,6 +2436,17 @@ class BorrowChecker {
             }
             const bool exists = !possible.empty();
             set_tags(value, prefix, std::move(possible));
+            return exists;
+        }
+        if (type.ref_struct()) {
+            // R4b b6: a ref struct exists only when every borrowed field can.
+            const auto& fields = program.structures->at(type.name)->fields;
+            bool exists = true;
+            for (size_t f = 0; f < fields.size(); ++f) {
+                auto field = prefix;
+                field.push_back(f);
+                exists = available(fields[f].type, value, std::move(field)) && exists;
+            }
             return exists;
         }
         throw std::logic_error("internal error: unsupported borrowed-value availability");
@@ -4348,10 +4371,18 @@ class BorrowChecker {
                 std::optional<Value> result;
                 for (const auto& place : accessed) {
                     access(place, false, state, e.span);
-                    if (e.type.contains_result()) {
+                    if (e.type.contains_result() || e.type.contains_borrow()) {
                         // A copy out of a reference parameter's referent starts fresh
                         // obligations; the referent's stay with the caller (D148).
+                        // R4b b6: a borrowed field of a ref struct local copies its loans.
                         const auto* local = local_find(state, place.path);
+                        if (e.type.contains_borrow() &&
+                            (!local || obligation_prefix(place.path.fields) != place.path.fields)) {
+                            source.fail("E0902",
+                                        "a borrowed field read through a reference is not "
+                                        "supported yet",
+                                        e.span);
+                        }
                         auto projected =
                             local && obligation_prefix(place.path.fields) == place.path.fields
                                 ? projection(local->value, place.path.fields, e.type)
@@ -4361,7 +4392,7 @@ class BorrowChecker {
                     }
                 }
                 if (result) {
-                    if (take) {
+                    if (take && e.type.contains_result()) {
                         consume(accessed, state);
                     }
                     return std::move(*result);
@@ -4440,7 +4471,23 @@ class BorrowChecker {
                 size_t argument_start = state.held().size();
                 int source_local = -1;
                 Value argument;
-                if (arg->kind == Expr::Name && arg->type.form == Type::MutableReference) {
+                // R4b b6 fix: a `&mut` field of a local ref struct (`g(c.p)`) is reborrowed like a
+                // `&mut` local, not moved out (a partial move).
+                const Expr* reborrow_root = nullptr;
+                if (arg->type.form == Type::MutableReference) {
+                    if (arg->kind == Expr::Name) {
+                        reborrow_root = arg.get();
+                    } else if (arg->kind == Expr::Member && arg->is_place) {
+                        const Expr* base = arg.get();
+                        while (base->kind == Expr::Member && base->is_place) {
+                            base = base->args[0].get();
+                        }
+                        if (base->kind == Expr::Name && base->link_name.empty()) {
+                            reborrow_root = base;
+                        }
+                    }
+                }
+                if (reborrow_root) {
                     auto value = expression(*arg, state, true);
                     Value reborrow;
                     const LoanSet value_refs = value.references.def();
@@ -4449,13 +4496,13 @@ class BorrowChecker {
                         Access place{loan.path, reference.permits, loan.mut,
                                      value_refs.size() == 1};
                         add_parent(place, reference.loan);
-                        place.ignore_local = arg->symbol;
+                        place.ignore_local = reborrow_root->symbol;
                         place.held_limit = argument_start;
                         reborrow.references.add(borrow(*arg, place, true, state));
                     }
                     retain(state, reborrow);
                     argument = std::move(reborrow);
-                    source_local = arg->symbol;
+                    source_local = reborrow_root->symbol;
                 } else {
                     argument = expression(*arg, state);
                 }
@@ -5742,8 +5789,11 @@ class BorrowChecker {
             if (parameter.type.contains_borrow()) {
                 std::vector<std::pair<Projection, Type::Form>> paths;
                 borrow_paths(parameter.type, {}, paths);
+                // R4b b6: a ref struct's borrowed fields name distinct referents (the caller
+                // made them non-conflicting), so each loan roots at its own field path.
+                const bool fields = parameter.type.contains_ref_struct();
                 for (auto& [at, kind] : paths) {
-                    Path path{Root::parameter(parameter.symbol), {}};
+                    Path path{Root::parameter(parameter.symbol), fields ? at : Projection{}};
                     int id = next_loan(parameter.span);
                     add_loan({std::move(path), kind == Type::MutableReference, parameter.span},
                              true);
