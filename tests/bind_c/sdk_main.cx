@@ -1,0 +1,103 @@
+module app;
+// R6a.9d run test (tests/bind_c/test_bind_c_sdk.py): Win32 window class + hidden window and a
+// VkInstance through bind-c output of the real SDK headers. Exit 0 = all ok, 90 = no Vulkan
+// driver (vkCreateInstance failed), other = the failing check; layout() gets clang values.
+import vk;
+import win;
+import std::memory;
+
+export C fn wndproc(h: win::HWND?, m: win::UINT, w: win::WPARAM, l: win::LPARAM): win::LRESULT {
+    unsafe {
+        return win::DefWindowProcW(h, m, w, l);
+    }
+}
+
+fn window(): i32 {
+    unsafe {
+        let hmod = win::GetModuleHandleW(null);
+        var instance = memory::without_provenance<win::HINSTANCE__>(0);
+        if let m = hmod { instance = m; } else { return 40; }
+        // "CruxBindC9d"
+        let name: c_ushort[12] = [67, 114, 117, 120, 66, 105, 110, 100, 67, 57, 100, 0];
+        let cls: win::WNDCLASSEXW = {
+            cbSize: 80,
+            style: 0,
+            lpfnWndProc: wndproc,
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: instance,
+            hIcon: memory::without_provenance<win::HICON__>(0),
+            hCursor: memory::without_provenance<win::HICON__>(0),
+            hbrBackground: memory::without_provenance<win::HBRUSH__>(0),
+            lpszMenuName: memory::without_provenance<c_ushort>(0),
+            lpszClassName: &raw name[0],
+            hIconSm: memory::without_provenance<win::HICON__>(0),
+        };
+        let atom = win::RegisterClassExW(&raw cls);
+        if (atom == 0) { return 41; }
+        // WS_OVERLAPPEDWINDOW, not shown (no WS_VISIBLE): a hidden window.
+        let hwnd = win::CreateWindowExW(0, &raw name[0], &raw name[0], 13565952, 0, 0, 64, 64,
+                                        null, null, instance, null);
+        if let h = hwnd {
+            var msg: win::MSG = {
+                hwnd: h, message: 0, wParam: 0, lParam: 0, time: 0, pt: { x: 0, y: 0 },
+            };
+            while (win::PeekMessageW(&raw mut msg, null, 0, 0, 1) != 0) {
+                discard win::TranslateMessage(&raw msg);
+                discard win::DispatchMessageW(&raw msg);
+            }
+            if (win::DestroyWindow(h) == 0) { return 43; }
+        } else {
+            return 42;
+        }
+        if (win::UnregisterClassW(&raw name[0], instance) == 0) { return 44; }
+    }
+    return 0;
+}
+
+fn vulkan(): i32 {
+    unsafe {
+        // "crux"
+        let app_name: c_char[5] = [99, 114, 117, 120, 0];
+        let app: vk::VkApplicationInfo = {
+            sType: vk::VkStructureType.VK_STRUCTURE_TYPE_APPLICATION_INFO,
+            pNext: memory::without_provenance<void>(0),
+            pApplicationName: &raw app_name[0],
+            applicationVersion: 1,
+            pEngineName: &raw app_name[0],
+            engineVersion: 1,
+            apiVersion: vk::VK_API_VERSION_1_0,
+        };
+        let info: vk::VkInstanceCreateInfo = {
+            sType: vk::VkStructureType.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+            pNext: memory::without_provenance<void>(0),
+            flags: 0,
+            pApplicationInfo: &raw app,
+            enabledLayerCount: 0,
+            ppEnabledLayerNames: memory::without_provenance<const c_char*>(0),
+            enabledExtensionCount: 0,
+            ppEnabledExtensionNames: memory::without_provenance<const c_char*>(0),
+        };
+        // A pointer-sized out slot: `&raw mut` of a `VkInstance?` is not a `VkInstance*`.
+        var slot: u64 = 0;
+        let out = (&raw mut slot).cast<vk::VkInstance>();
+        let result = vk::vkCreateInstance(&raw info, null, out);
+        if (result != vk::VkResult.VK_SUCCESS) { return 90; }
+        if (slot == 0) { return 51; }
+        vk::vkDestroyInstance(out.read(), null);
+    }
+    return 0;
+}
+
+fn layout(): i32 {
+LAYOUT_CHECKS
+    return 0;
+}
+
+fn main(): i32 {
+    let l = layout();
+    if (l != 0) { return l; }
+    let w = window();
+    if (w != 0) { return w; }
+    return vulkan();
+}
