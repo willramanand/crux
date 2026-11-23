@@ -65,14 +65,33 @@ fn main(): i32 {
 Closures cannot declare type parameters (use a named generic fn) and cannot be called where they
 are written (`fn() { .. }()` is `E0003`; bind it first).
 
-## What does not work yet
+## Borrowing closures
 
-A literal that uses a parameter or local of the function around it captures it. Capturing
-closures are the next stage (R4d d3: borrowing closures, `Fn` / `FnMut` / `FnOnce`), so today the
-compiler reports `E0901` and names the capture; pass the value as a parameter instead. Capture
-lists (`fn [move x]() { .. }`) are R4d d4.
+A literal that uses a parameter or local of the function around it captures it by borrow: the
+closure is an anonymous `ref struct` whose fields are `&x` (the body only reads x) or `&mut x`
+(the body assigns x, takes `&mut x`, or calls a `self: &mut` method on it). A closure that reads
+only is `Fn` and can be called through a `let`; one that mutates is `FnMut` and needs a `var`
+(calling it takes `&mut` of the closure, `E0104` otherwise). Its loans last until its last call,
+like any ref struct ([chapter 6](06-borrowing.md)): touching a mutably captured variable while the
+closure is still used later is `E0202`.
 
-```crux expect-error=E0901
+```crux run expect-exit=42
+module closures::borrowing;
+
+fn main(): i32 {
+    let base = 10;
+    let add = fn(v: i32): i32 => base + v;
+    var total = 0;
+    var bump = fn(v: i32) { total = total + v; };
+    bump(add(1));
+    bump(add(9));
+    return total + 12;
+}
+```
+
+A capturing closure never becomes a `fn(A): R` pointer (it carries borrows): `E0102`.
+
+```crux expect-error=E0102
 module closures::capture;
 
 fn adder(k: i32): fn(i32): i32 {
@@ -80,9 +99,17 @@ fn adder(k: i32): fn(i32): i32 {
 }
 
 fn main(): i32 {
-    return adder(1)(2);
+    return 0;
 }
 ```
+
+## What does not work yet
+
+Capturing closures can only be called as locals today: `F: Fn(A): R` bounds and `&Fn` /
+`&mut FnMut` references are the next slice. A capture inside a closure literal nested in another
+closure, a capturing closure in a generic fn, capturing a binding of borrowed type (`&T`, slices,
+ref structs) and a body that rebinds a captured name are `E0901`. Capture lists
+(`fn [move x]() { .. }`) and `own Fn..` are R4d d4.
 
 A generic function cannot become a pointer yet (wrap one instance in a non-generic fn), nor can a
 function returning a borrow (`E0901`). An `export C fn` uses the C calling convention, so it does

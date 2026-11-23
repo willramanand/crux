@@ -1099,9 +1099,20 @@ struct Function {
     // `{ expr; }` for a plain void result). Tooling only: semantics read `body`.
     bool expression_body = false;
     // R4d d2: a lifted closure literal (`$closure<N>`); `closure_outer` = the enclosing params /
-    // locals it may not capture yet (checker E0901 naming d3).
+    // locals it may capture.
     bool closure = false;
     std::vector<std::string> closure_outer;
+    // R4d d3 (D746): the outer names the body uses (computed once, before the body is
+    // rewritten); `mutated` = assigned / `&mut`-borrowed / a method receiver of a `var`.
+    // A capturing closure gets a hidden first param `$env: &Env` (Fn) or `&mut Env` (FnMut),
+    // and each captured `x` in its body reads `*$env.x`.
+    struct Capture {
+        std::string name;
+        bool assigned = false, receiver = false, called = false;
+        std::vector<std::string> methods; // `x.m(..)` direct method names (receiver decides)
+    };
+    std::vector<Capture> closure_captures;
+    bool closure_scanned = false, closure_rewritten = false;
     // D110 partial moves: local symbol -> field paths (field indices from the local) that some
     // `move local.f..` in the body moves out, for fields that need cleanup. Recorded by the
     // checker for every such move, reachable or not; lowering gives each a drop flag. Sorted,
@@ -1180,6 +1191,10 @@ struct Structure {
     bool c_union = false;
     // R4b b6 (D113, spec 6): `ref struct`: borrowed fields allowed, storage limited (E0207).
     bool ref_struct = false;
+    // R4d d3 (D746): the anonymous ref struct of a capturing closure literal (fields = the
+    // captures as `&T` / `&mut T`); calling a value of it calls `closure` with `&v` / `&mut v`.
+    Function* closure = nullptr;
+    bool closure_mutable = false;
     // H3.1c (spec section 5, D-C63): `distinct D: T;` = a nominal record of one hidden field
     // `repr: T` that lowers to T itself (size / align / call ABI = T, never a wrapper).
     // Built via `D.from_repr(t)`, read via `d.repr()`; `==` / `!=` from T, nothing else.
@@ -1510,6 +1525,8 @@ struct Program {
     // an ordinary nominal type in `structures` / `enumerations` under its instance name.
     std::vector<std::unique_ptr<Structure>> structure_instances;
     std::vector<std::unique_ptr<Enumeration>> enumeration_instances;
+    // R4d d3: capturing closures' environment structs (`mod.$closure<N>$env`), made in bodies.
+    std::vector<std::unique_ptr<Structure>> closure_environments;
     // P1c 15: every file-system probe the loader made (path, result), replayed by the no-op
     // fast path (D42): a probe whose answer changes would resolve the build differently.
     std::vector<InputProbe> inputs_log;

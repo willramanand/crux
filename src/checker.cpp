@@ -5513,6 +5513,19 @@ class Checker {
         }
         expression(e->args[0]);
         const Type pointer = e->args[0]->type;
+        // R4d d3: calling a closure value calls its fn with `&v` (Fn) / `&mut v` (FnMut).
+        if (auto found = program.structures->find(pointer.name.str());
+            !pointer.fn_pointer() && pointer.form == Type::Named &&
+            found != program.structures->end() && found->second->closure) {
+            auto borrow = std::make_unique<Expr>();
+            borrow->kind = Expr::Borrow;
+            borrow->text = found->second->closure_mutable ? "&mut" : "&";
+            borrow->span = e->args[0]->span;
+            borrow->args.push_back(std::move(e->args[0]));
+            e->args[0] = std::move(borrow);
+            e->text = found->second->closure->name;
+            return false;
+        }
         if (!pointer.fn_pointer()) {
             s.fail("E0102",
                    e->args[0]->kind == Expr::Name
@@ -5632,10 +5645,344 @@ class Checker {
             }
             s.fail("E0901",
                    "closure captures '" + root +
-                       "': capturing closures are not implemented yet (R4d d3, spec 13 "
-                       "Closure implementation staging); pass it as a parameter",
+                       "' where captures are not supported yet (a capturing closure inside a "
+                       "closure or a generic fn); pass it as a parameter",
                    span);
         }
+    }
+    // R4d d3 (D746): the outer names a closure body uses, scanned once before any rewrite.
+    // `assigned` = an assignment / `&mut` place root; `receiver` = a method call receiver
+    // (`x.m(..)`); `called` = `x(..)`. Names the body binds itself are recorded in `rebound`.
+    static void scan_closure(Function& f, std::vector<std::string>& rebound) {
+        if (!f.closure || !f.body) {
+            return;
+        }
+        const auto capture = [&](const std::string& text) -> Function::Capture* {
+            const auto root = text.substr(0, text.find('.'));
+            if (std::ranges::find(f.closure_outer, root) == f.closure_outer.end()) {
+                return nullptr;
+            }
+            for (const auto& p : f.parameters) {
+                if (p.name == root) {
+                    return nullptr;
+                }
+            }
+            for (auto& c : f.closure_captures) {
+                if (c.name == root) {
+                    return &c;
+                }
+            }
+            f.closure_captures.push_back({root});
+            return &f.closure_captures.back();
+        };
+        const auto place_root = [&](const Expr* place) {
+            while (place && (place->kind == Expr::Member || place->kind == Expr::Index) &&
+                   !place->args.empty()) {
+                place = place->args[0].get();
+            }
+            if (place && place->kind == Expr::Name) {
+                if (auto* c = capture(place->text)) {
+                    c->assigned = true;
+                }
+            }
+        };
+        // A match arm's block body is a statement; `expr` reaches it through `walk_stmt`.
+        std::function<void(const Stmt*)> walk_stmt;
+        const auto expr = [&](const auto& self, const Expr* e) -> void {
+            if (!e) {
+                return;
+            }
+            if (e->kind == Expr::Name) {
+                capture(e->text);
+            } else if (e->kind == Expr::Call && !e->text.empty()) {
+                if (auto* c = capture(e->text)) {
+                    const auto dot = e->text.find('.');
+                    if (dot == std::string::npos) {
+                        c->called = true;
+                    } else if (e->text.find('.', dot + 1) == std::string::npos) {
+                        c->methods.push_back(e->text.substr(dot + 1));
+                    } else {
+                        c->receiver = true;
+                    }
+                }
+            } else if (e->kind == Expr::Borrow && e->text == "&mut" && !e->args.empty()) {
+                place_root(e->args[0].get());
+            }
+            for (const auto& a : e->args) {
+                self(self, a.get());
+            }
+            for (const auto& arm : e->arms) {
+                self(self, arm->guard.get());
+                self(self, arm->expr.get());
+                for (const auto& b : arm->bindings) {
+                    rebound.push_back(b);
+                }
+                walk_stmt(arm->body.get());
+            }
+        };
+        const auto stmt = [&](const auto& self, const Stmt* st) -> void {
+            if (!st) {
+                return;
+            }
+            if (st->kind == Stmt::Assign) {
+                place_root(st->place.get());
+            }
+            if (st->kind == Stmt::Binding || st->kind == Stmt::For || st->kind == Stmt::IfLet) {
+                rebound.push_back(st->name);
+            }
+            expr(expr, st->expr.get());
+            expr(expr, st->condition.get());
+            expr(expr, st->place.get());
+            for (const auto& child : st->statements) {
+                self(self, child.get());
+            }
+            self(self, st->body.get());
+            self(self, st->otherwise.get());
+            self(self, st->init.get());
+            self(self, st->increment.get());
+        };
+        walk_stmt = [&](const Stmt* st) { stmt(stmt, st); };
+        stmt(stmt, f.body.get());
+    }
+    // R4d d3: rewrites each captured `x` in a closure body to `*$env.x` (`x.f` / `x.m(..)` to
+    // `$env.x.f` / `$env.x.m(..)`, which read through the field's reference; `x(..)` calls
+    // `(*$env.x)(..)`).
+    static void rewrite_closure(Function& f) {
+        const auto captured = [&](const std::string& text) {
+            const auto root = text.substr(0, text.find('.'));
+            return std::ranges::any_of(f.closure_captures,
+                                       [&](const auto& c) { return c.name == root; });
+        };
+        const auto env_read = [](const std::string& name, Span span) {
+            auto field = std::make_unique<Expr>();
+            field->kind = Expr::Name;
+            field->text = "$env." + name;
+            field->span = span;
+            auto deref = std::make_unique<Expr>();
+            deref->kind = Expr::Dereference;
+            deref->text = "*";
+            deref->span = span;
+            deref->args.push_back(std::move(field));
+            return deref;
+        };
+        std::function<void(S&)> walk_stmt;
+        const auto expr = [&](const auto& self, E& e) -> void {
+            if (!e) {
+                return;
+            }
+            if (e->kind == Expr::Name && captured(e->text)) {
+                if (e->text.find('.') != std::string::npos) {
+                    e->text = "$env." + e->text;
+                } else {
+                    e = env_read(e->text, e->span);
+                    return;
+                }
+            } else if (e->kind == Expr::Call && !e->text.empty() && captured(e->text)) {
+                const auto dot = e->text.find('.');
+                if (dot != std::string::npos && e->text.find('.', dot + 1) == std::string::npos) {
+                    // `x.m(..)` -> `(*$env.x).m(..)`: the receiver is the captured place (a
+                    // reborrow), not a copy of the field's reference.
+                    e->args.insert(e->args.begin(), env_read(e->text.substr(0, dot), e->span));
+                    e->text = e->text.substr(dot + 1);
+                    e->kind = Expr::MethodCall;
+                    for (size_t i = 1; i < e->args.size(); ++i) {
+                        self(self, e->args[i]);
+                    }
+                    return;
+                }
+                if (dot != std::string::npos) {
+                    e->text = "$env." + e->text;
+                } else {
+                    e->args.insert(e->args.begin(), env_read(e->text, e->span));
+                    e->text.clear();
+                    for (size_t i = 1; i < e->args.size(); ++i) {
+                        self(self, e->args[i]);
+                    }
+                    return;
+                }
+            }
+            for (auto& a : e->args) {
+                self(self, a);
+            }
+            for (auto& arm : e->arms) {
+                self(self, arm->guard);
+                self(self, arm->expr);
+                walk_stmt(arm->body);
+            }
+        };
+        const auto stmt = [&](const auto& self, S& st) -> void {
+            if (!st) {
+                return;
+            }
+            expr(expr, st->expr);
+            expr(expr, st->condition);
+            expr(expr, st->place);
+            for (auto& child : st->statements) {
+                self(self, child);
+            }
+            self(self, st->body);
+            self(self, st->otherwise);
+            self(self, st->init);
+            self(self, st->increment);
+        };
+        walk_stmt = [&](S& st) { stmt(stmt, st); };
+        stmt(stmt, f.body);
+    }
+    // R4d d3: `$closure<N>` when it names a closure literal of this module that captures.
+    Function* capturing_closure(const std::string& name, Span span) {
+        if (!name.starts_with("$closure") || !functions.contains(name)) {
+            return nullptr;
+        }
+        auto* f = find_function(name, span);
+        if (!f || !f->closure) {
+            return nullptr;
+        }
+        if (!f->closure_scanned) {
+            std::vector<std::string> rebound;
+            scan_closure(*f, rebound);
+            f->closure_scanned = true;
+            for (const auto& c : f->closure_captures) {
+                if (std::ranges::find(rebound, c.name) != rebound.end()) {
+                    s.fail("E0901",
+                           "closure rebinds captured name '" + c.name +
+                               "' in its body; rename the inner binding",
+                           f->span);
+                }
+            }
+        }
+        return f->closure_captures.empty() ? nullptr : f;
+    }
+    // R4d d3 (D746): a capturing closure literal = an initializer of its anonymous ref struct
+    // `mod.$closure<N>$env` whose fields borrow the captures (`&x`, or `&mut x` when the body
+    // mutates x), so the b6 / b7 engine holds the loans to the value's last use. The closure fn
+    // gets the hidden first param `$env: &Env` (Fn) / `&mut Env` (FnMut).
+    void closure_value(E& e, Function& closure, const std::optional<Type>& expected) {
+        if (current_function && current_function->closure) {
+            s.fail("E0901",
+                   "a capturing closure inside a closure is not implemented yet (R4d d3 slice "
+                   "2); lift the inner one to a named fn",
+                   e->span);
+        }
+        if (current_function && !current_function->generics.empty()) {
+            s.fail("E0901",
+                   "a capturing closure in a generic fn is not implemented yet (R4d d3 slice 2); "
+                   "pass the captures as parameters",
+                   e->span);
+        }
+        if (expected && expected->fn_pointer()) {
+            s.fail("E0102",
+                   "a capturing closure cannot become a function pointer " + display(*expected) +
+                       " (it borrows '" + closure.closure_captures.front().name +
+                       "'); call it directly, or capture nothing",
+                   e->span);
+        }
+        auto made = std::make_unique<Structure>();
+        auto& env = *made;
+        env.name = closure.name + "$env";
+        env.module_name = module.name;
+        env.span = closure.span;
+        env.ref_struct = true;
+        env.closure = &closure;
+        env.type = Type{module.name + "." + env.name};
+        env.type.traits = std::make_shared<TypeTraits>();
+        env.type.traits->borrows = true;
+        for (const auto& c : closure.closure_captures) {
+            const auto& b = lookup(c.name, e->span);
+            if (b.type.contains_borrow()) {
+                s.fail("E0901",
+                       "closure captures '" + c.name + "' of borrowed type " + display(b.type) +
+                           ": capturing a borrow is not implemented yet (R4d d3 slice 2); pass "
+                           "it as a parameter",
+                       e->span);
+            }
+            bool mut = c.assigned || (c.receiver && b.mut);
+            for (const auto& m : c.methods) {
+                mut = mut || (b.mut && mutating_method(b.type, m));
+            }
+            env.closure_mutable = env.closure_mutable || mut;
+            Field field;
+            field.name = c.name;
+            field.type =
+                Type::compose(mut ? Type::MutableReference : Type::SharedReference, b.type);
+            field.span = e->span;
+            env.fields.push_back(std::move(field));
+        }
+        settle_traits(*env.type.traits, [&](const auto& visit) {
+            for (const auto& f : env.fields) {
+                visit(f.type);
+            }
+        });
+        const Type env_type = env.type;
+        const bool mutable_env = env.closure_mutable;
+        (*program.structures)[env.type.name.str()] = &env;
+        program.closure_environments.push_back(std::move(made));
+        {
+            std::set<std::string> active;
+            measure_layout(program, active, env_type, s, e->span);
+        }
+        const Type param_type =
+            Type::compose(mutable_env ? Type::MutableReference : Type::SharedReference, env_type);
+        if (closure.parameters.empty() || closure.parameters[0].name != "$env") {
+            Parameter p{"$env", param_type, closure.span, false};
+            closure.parameters.insert(closure.parameters.begin(), std::move(p));
+        } else {
+            closure.parameters[0].type = param_type;
+        }
+        if (!closure.closure_rewritten) {
+            closure.closure_rewritten = true;
+            rewrite_closure(closure);
+        }
+        e->kind = Expr::Initializer;
+        e->text.clear();
+        e->field_names.clear();
+        e->args.clear();
+        for (size_t i = 0; i < closure.closure_captures.size(); ++i) {
+            const auto& c = closure.closure_captures[i];
+            auto name = std::make_unique<Expr>();
+            name->kind = Expr::Name;
+            name->text = c.name;
+            name->span = e->span;
+            auto borrow = std::make_unique<Expr>();
+            borrow->kind = Expr::Borrow;
+            borrow->text = env_type_field_mutable(env_type, i) ? "&mut" : "&";
+            borrow->span = e->span;
+            borrow->args.push_back(std::move(name));
+            e->field_names.push_back(c.name);
+            e->args.push_back(std::move(borrow));
+        }
+        expression(e, env_type);
+    }
+    // D746: does `x.m(..)` on a T take `self: &mut T`? A method found on a struct decides; an
+    // unknown one (enum, impl, interface, missing) is conservatively mutating.
+    bool mutating_method(const Type& type, const std::string& name) {
+        // The built-in array / StringView accessors (`len`, `slice`, `bytes`, `byte_len`) read.
+        if ((type.form == Type::Array || type.string_view()) && array_method(type, name)) {
+            return false;
+        }
+        if (type.form != Type::Named) {
+            return true;
+        }
+        auto found = program.structures->find(type.name.str());
+        if (found == program.structures->end()) {
+            return true;
+        }
+        const auto* named = found->second->instance_of ? found->second->instance_of : found->second;
+        for (const auto& target : program.units) {
+            if (target->module.name != named->module_name) {
+                continue;
+            }
+            for (const auto& f : target->module.functions) {
+                if (f.name == named->name + '.' + name && !f.parameters.empty() &&
+                    f.parameters[0].name == "self") {
+                    return f.parameters[0].type.form == Type::MutableReference;
+                }
+            }
+        }
+        return true;
+    }
+    bool env_type_field_mutable(const Type& env, size_t i) {
+        return program.structures->at(env.name.str())->fields.at(i).type.form ==
+               Type::MutableReference;
     }
     int bind(const std::string& name, const Type& type, bool mut, Span span,
              WideConstant constant = {}, std::optional<double> floating_constant = {}) {
@@ -8223,6 +8570,10 @@ class Checker {
             break;
         case Expr::Name: {
             refuse_capture(e->text, e->span);
+            if (auto* closure = capturing_closure(e->text, e->span)) {
+                closure_value(e, *closure, expected);
+                return;
+            }
             if (variant_named(e->text, e->span, expected, e.get())) {
                 e->kind = Expr::Variant;
                 expression(e, expected);
@@ -9819,6 +10170,18 @@ class Checker {
         }
     }
     void body(Function& f) {
+        // R4d d3: a capturing closure's body checks only after its literal rewrote it (the
+        // enclosing body runs first); a literal that never checked has reported its error.
+        if (f.closure && !f.closure_rewritten) {
+            if (!f.closure_scanned) {
+                std::vector<std::string> rebound;
+                scan_closure(f, rebound);
+                f.closure_scanned = true;
+            }
+            if (!f.closure_captures.empty()) {
+                return;
+            }
+        }
         // D115: a generic body checks once, here, with its parameters opaque.
         const TypeParameters generic_scope(program, f);
         scope_floor = scopes.size();
@@ -13250,6 +13613,15 @@ void forget_root_checking(Program& program) {
         }
         return false;
     };
+    // R4d d3: the root's closure environments are remade when their literal checks again; the
+    // other units keep theirs (their checked ASTs still name them).
+    std::erase_if(program.closure_environments, [&](const auto& env) {
+        if (env->module_name != name) {
+            return false;
+        }
+        program.structures->erase(env->type.name.str());
+        return true;
+    });
     const auto rooted = [&](const auto& instance) {
         return instance->root_made || names_root(instance->type.name.str());
     };

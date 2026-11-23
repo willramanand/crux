@@ -5424,30 +5424,128 @@ fn main():i32{
                     "}\n", 42)
 
     def test_closure_literal_rules(self):
-        # R4d d2 slice 2: a capture is E0901 naming d3; capture lists are d4; type params and
-        # an immediate call are E0003.
+        # R4d d2 slice 2: capture lists are d4; type params and an immediate call are E0003.
+        # R4d d3 slice 1: a capturing closure where a fn pointer is expected is E0102.
         cases = {
             "capture param": ("fn f(k: i32): fn(i32): i32 { return fn(x: i32): i32 => x + k; }\n"
-                              "fn main() {}", "E0901", "closure captures 'k'"),
-            "capture local": ("fn main() { let k = 1; let f = fn(): i32 { return k; }; }",
-                              "E0901", "R4d d3"),
-            "capture call": ("fn main() { let g = fn(): i32 => 1; let f = fn(): i32 => g(); }",
-                             "E0901", "closure captures 'g'"),
+                              "fn main() {}", "E0102", "capturing closure cannot become"),
             # Review fix: a same-named module item must not stand in for the capture.
             "shadowed const": ("const k: i32 = 100;\n"
                                "fn apply(f: fn(i32): i32, v: i32): i32 { return f(v); }\n"
                                "fn main(): i32 { let k = 1; return apply(fn(x: i32): i32 => x + k, 0); }",
-                               "E0901", "closure captures 'k'"),
+                               "E0102", "it borrows 'k'"),
             "shadowed fn": ("fn helper(): i32 { return 100; }\n"
                             "fn apply(f: fn(): i32): i32 { return f(); }\n"
                             "fn main(): i32 { let helper = fn(): i32 => 1; "
-                            "return apply(fn(): i32 => helper()); }", "E0901", "closure captures 'helper'"),
+                            "return apply(fn(): i32 => helper()); }", "E0102", "it borrows 'helper'"),
             "capture list":("fn main() { let k = 1; let f = fn [move k]() {}; }", "E0901", "R4d d4"),
             "generic": ("fn main() { let f = fn<T>(x: T) {}; }", "E0003", "type parameters"),
             "immediate call": ("fn main() { let r = fn(): i32 { return 1; }(); }", "E0003",
                                "parenthesize a closure"),
             "signature": ("fn main() { let f: fn(i64): i32 = fn(x: i32): i32 => x; }", "E0102",
                           "found fn(i32): i32"),
+        }
+        for name, (body, code, text) in cases.items():
+            with self.subTest(name=name):
+                data = self.reject("module main;\n" + body + "\n", code,
+                                   status="unsupported" if code == "E0901" else "error")
+                self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
+
+    def test_borrowing_closures_run(self):
+        # R4d d3 slice 1 (spec 11 Closures, D746): a capturing literal = an anonymous ref struct
+        # of `&x` / `&mut x` fields; Fn (reads) vs FnMut (assigns, `&mut`, a `&mut self` method)
+        # by the body; called as a local. Captures: scalar, struct field, array element, a fn
+        # pointer local, method receivers. Old code: E0901 "capturing closures are not
+        # implemented yet".
+        source = (
+            "module main;\n"
+            "struct Counter { n: i32; }\n"
+            "fn Counter.add(self: &mut Counter, v: i32) { self.n += v; }\n"
+            "fn Counter.get(self: &Counter): i32 { return self.n; }\n"
+            "fn main(): i32 {\n"
+            "    let base = 10;\n"
+            "    let add = fn(v: i32): i32 => base + v;\n"
+            "    var total = 0;\n"
+            "    var bump = fn(v: i32) { total = total + v; };\n"
+            "    bump(add(1));\n"
+            "    bump(add(2));\n"
+            "    if (total != 23) { return 1; }\n"
+            "    var c = Counter { n: 1 };\n"
+            "    var push = fn(v: i32) { c.add(v); };\n"
+            "    push(2);\n"
+            "    push(3);\n"
+            "    let peek = fn(): i32 => c.get() * 2;\n"
+            "    if (peek() != 12 || c.n != 6) { return 2; }\n"
+            "    let g = fn(x: i32): i32 => x + 1;\n"
+            "    let call = fn(): i32 => g(4);\n"
+            "    if (call() != 5) { return 3; }\n"
+            "    var arr: i32[3] = [1, 2, 3];\n"
+            "    var set = fn(i: usize, v: i32) { arr[i] = v; };\n"
+            "    set(1, 20);\n"
+            "    let sum = fn(): i32 => arr[0] + arr[1] + arr[2];\n"
+            "    if (sum() != 24) { return 4; }\n"
+            "    var k = 0;\n"
+            "    var inc = fn() { let p = &mut k; *p += 1; };\n"
+            "    inc();\n"
+            "    inc();\n"
+            "    return k * 21;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+
+    def test_borrowing_closures_in_match_arms_and_builtin_methods(self):
+        # Review fix (R4d d3): a captured name used only in a match arm's block body (and an
+        # `if let` body) is captured, not E0901; a read-only builtin method (`arr.len()`) on a
+        # `var` array keeps the closure Fn, so it binds with `let`.
+        source = (
+            "module main;\n"
+            "enum Op { add { v: i32 }, reset }\n"
+            "fn main(): i32 {\n"
+            "    var total = 0;\n"
+            "    var apply = fn(op: Op) {\n"
+            "        match op {\n"
+            "            .add { v } => { total = total + v; }\n"
+            "            .reset => { total = 0; }\n"
+            "        }\n"
+            "    };\n"
+            "    apply(Op.add { v: 30 });\n"
+            "    apply(Op.add { v: 10 });\n"
+            "    var seen = 0;\n"
+            "    var note = fn(op: Op) {\n"
+            "        if let .add { v } = op { seen = seen + v; }\n"
+            "    };\n"
+            "    note(Op.add { v: 2 });\n"
+            "    note(Op.reset);\n"
+            "    var arr: i32[3] = [1, 2, 3];\n"
+            "    let n = fn(): usize => arr.len();\n"
+            "    if (n() != 3) { return 1; }\n"
+            "    return total + seen;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+
+    def test_borrowing_closure_rules(self):
+        # R4d d3 slice 1: the closure's loans are the ref struct's (E0202 while it is live);
+        # FnMut needs a `var` (E0104); not-yet stages are E0901.
+        cases = {
+            "mutate while live": ("fn main(): i32 { var t = 0; var b = fn(v: i32) { t = t + v; };\n"
+                                  "t = 5; b(1); return t; }", "E0202", "access may conflict"),
+            "read while FnMut live": ("fn main(): i32 { var t = 0; var b = fn() { t += 1; };\n"
+                                      "let r = t; b(); return r; }", "E0202", "access may conflict"),
+            "FnMut through let": ("fn main() { var t = 0; let b = fn() { t += 1; }; b(); }",
+                                  "E0104", "mutable place"),
+            "to fn pointer": ("fn main() { let k = 1; let f: fn(): i32 = fn(): i32 => k; }",
+                              "E0102", "capturing closure cannot become"),
+            "generic fn": ("fn g<T>(x: T): i32 { let k = 1; let f = fn(): i32 => k; return f(); }\n"
+                           "fn main() {}", "E0901", "generic fn"),
+            "borrow capture": ("fn h(r: &i32): i32 { let f = fn(): i32 => *r; return f(); }\n"
+                               "fn main() {}", "E0901", "capturing a borrow"),
+            "nested": ("fn main() { let k = 1; let o = fn(): i32 { let i = fn(): i32 => k;\n"
+                       "return i(); }; }", "E0901", "inside a closure"),
+            "rebind": ("fn main() { let k = 1; let f = fn(): i32 { let k = 2; return k; }; }",
+                       "E0901", "rebinds captured name 'k'"),
         }
         for name, (body, code, text) in cases.items():
             with self.subTest(name=name):

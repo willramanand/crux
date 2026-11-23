@@ -1444,6 +1444,37 @@ class LspTests(unittest.TestCase):
                 self.assertEqual(stats['probe_body_rechecks'],stats['probe_rechecks'])
                 self.assertEqual(fresh.stop(),0)
 
+    def test_root_recheck_keeps_other_units_closure_environments(self):
+        # R4d d3 review fix: a root recheck drops only the root's closure environments; a
+        # capturing closure in a dependency keeps its `$closureN$env` struct (its checked body
+        # still names it), while the root's own closure is remade on each recheck.
+        self.write('shapes/gauge.cx','module shapes::gauge;\n\npub fn bump(base: i32): i32 {\n'
+                   '    var t = 0;\n    var add = fn(v: i32) { t = t + v + base; };\n    add(1);\n'
+                   '    add(2);\n    return t;\n}\n')
+        main=('module main;\nimport shapes::gauge as gauge;\n\nfn main(): i32 {\n'
+              '    var n = 0;\n    var step = fn() { n += 1; };\n    step();\n'
+              '    //BODY\n    return gauge::bump(n);\n}\n')
+        path=self.write('main.cx',main)
+        client=self.raw_client(None)
+        client.result('initialize',{'processId':None,'rootUri':None,'capabilities':{},
+                                    'initializationOptions':{'crux':{'testing':True}}})
+        client.notify('initialized',{})
+        client.open(path,main)
+        self.assertEqual(errors(client.diagnostics(path)),[])
+        client.version=1
+        before=client.result('crux/stats',{})
+        for fragment in ('    let r = n;','    let r = gauge::bump(n);','    let r = n + 1;'):
+            text=main.replace('//BODY',fragment)
+            client.version+=1
+            client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':client.version},
+                                                    'contentChanges':[{'text':text}]})
+            self.assertEqual(errors(client.diagnostics(path,client.version)),[],fragment)
+            client.result('textDocument/completion',{'textDocument':{'uri':uri(path)},
+                                                     'position':position(text,text.index(fragment)+len(fragment)-1,False)})
+        after=client.result('crux/stats',{})
+        self.assertGreaterEqual(after['probe_rechecks']-before['probe_rechecks'],1)
+        self.assertEqual(client.stop(),0)
+
     def test_completion_at_the_module_name_runs_no_probe(self):
         # D339 (C bench 5): the module declaration's name answers top-level keywords from the current
         # analysis, as the probe did; no probe analysis, and the next probe still finds a base it rechecks.
