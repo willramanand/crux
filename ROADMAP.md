@@ -1093,6 +1093,15 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       `SafeArray<T>` owner + scoped access guard (`SafeArrayAccessData` / `UnaccessData`, bounds from the descriptor),
       binding tool maps them; `IDispatch` late binding later. Check (Win): WMI query (`IWbemClassObject::Get`),
       Shell `IPropertyStore` read, SAFEARRAY round trip, VT mismatch -> error not UB, leak trace
+- [ ] H9.5 [O] (backlog, user ask 2026-11-23; spec §14 lists C++ interop deferred) C++ interop via generated shim
+      (cxx / autocxx model, not direct ABI): `[cpp-import.<name>]` in crux.toml -> bind-c C++ mode (libclang) emits a
+      C++ thunk TU (`extern "C"` wrappers, compiled with clang, linked in) + Crux decls. Classes = opaque owners
+      (ctor -> constructor fn, dtor -> drop; C++ objects never bitwise-moved: heap or pinned, since C++ moves run
+      code), methods / overloads -> distinct names, exceptions caught in the thunk -> `fails CppException`,
+      templates only for instantiations listed in config, std::string / vector / span bridged by copy or view.
+      No direct Itanium / MSVC mangling, vtables or inheritance (needs clang inside the compiler: conflicts with
+      D984 + build speed). Deps: R6a.9 + 9e, H9.3 patterns. Check: Jolt or similar C++ lib round trip, exception
+      -> fails, dtor once (trace), both triples
 - [ ] H9.4 [O] Objective-C runtime, generated sends, `Id<T>`. Check (macOS host): NSString round trip, Crux
       subclass method called by Foundation; stays open (never claimed) until a macOS host runs it
 - [ ] H9.5 [O] Blocks ABI (stack / global / heap from `own Fn`). Check (macOS): `dispatch_sync` + NSArray
