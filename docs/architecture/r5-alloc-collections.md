@@ -483,3 +483,19 @@ Estimate: 13 steps / 30 slices
   reference), sanitize-address `string` (+ lossy over truncated tails, try_reserve).
 - libFuzzer leg not run: the repo's libFuzzer harnesses are C++ only (`tests/fuzz`), no harness links
   Crux-compiled code -> seeded differential instead, debt row.
+### R5.4c
+- Manual `19-collections.md` (new chapter; ch 11 keeps a pointer): API table, owning elements (index_mut, pop /
+  remove / insert move out, drop order, `Counting` live 0), `try_` vs P0009 (`Failing`), free fns `as_slice` /
+  `extend_from_slice` / `equal` (D831 / D835); 6 doctests. Spec section 16 path fix is at `:1474` (plan said
+  `:1469`).
+- Tests: `test_std_collections_composed` (ArrayList<String>, nested lists, nested Tracked drop order, Counting
+  live 0; O0 + O2), LSP `test_std_collection_and_string_hover_and_completion` (hover on type / method / local,
+  completion on `xs.` / `s.`; no server change, generic std owners already resolved).
+- Debug views: natvis `ArrayList<*>` (`[capacity]` + items), lldb synthetic + summary (`len=N`), gdb printer;
+  fixture `tests/debugger/lists.cx`; `test_debugger.py` lldb-formatters, cdb `dx` and natvis cases.
+### R5.5c
+- Manual ch 3 "Owned text: `String`": String vs StringView table, E0902 bound-view block, `from_utf8` /
+  lossy, `try_` + `Failing`. r2-text.md R5.5c note. Stale "owned String E0901" wording dropped.
+- Tests: `test_std_text_pipeline` (push_utf8_lossy, join, bytes back through from_utf8, lossy decode, Failing
+  try_push_str; O0 + O2).
+- Views: natvis / lldb / gdb show `String` as quoted text (`text = "hello list"`).

@@ -1269,3 +1269,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] generics | R4-1 s1: qualifier matches the interface's bare name only (`T.m::I.f` / generic interface args `T.I<u8>.f` unsupported) | src/checker.cpp find_function | HX
 - [ ] lsp | R4-1 s1: hover / go-to-def on `T.make` (bound_requirements entry exists) untested | src/checker.cpp bound_method | R4-1 slice 3
 - [ ] tests | R4-1 s1: no fail-on-old proof run (fast mode; old code E0110 probed by hand) | tests/test_compiler.py | fast mode
+- [ ] debug | R5.4c / R5.5c: gdb pretty-printers for ArrayList / String written, not run (WSL gdb exists, no Linux cruxc build on this host); lists.cx gdb expectations unverified | runtime/debug/crux_gdb.py tests/test_debugger.py | G4 / G11
+- [ ] debug | R5.4c / R5.5c: lldb String view checked ASCII only (non-ASCII text depends on console encoding; lldb summary decodes UTF-8 but no test pins it) | tests/test_debugger.py | HX
+- [ ] debug | R5.4c / R5.5c: ArrayList view not run on Linux lldb (DWARF type names `std::collection::ArrayList<i32>` assumed same as PDB) | tests/test_debugger.py | G4
+- [ ] tests | R5.4c / R5.5c: composed conformance + LSP test not run on Linux O0 / O2 (G4) | tests/test_compiler.py tests/test_lsp.py | G4
+- [ ] tests | R5.4c: no LSP hover test for `try_` / free fn docs (hover shows signature only; no doc comments in std yet) | tests/test_lsp.py | R3

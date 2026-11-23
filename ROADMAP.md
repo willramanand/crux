@@ -969,6 +969,11 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [x] R5.5b String `from_utf8_lossy` / `push_utf8_lossy` (U+FFFD per maximal subpart) + `try_` twins of
       every growing op (r5-alloc-collections.md `### R5.5b`; branch r5-5b-string-lossy; D837; Kuhn +
       Unicode 3.9 vectors, 10^6 seeded differential vs `src/utf8.h`, Failing sweep)
+- [x] R5.4c manual ch 19 collections (ArrayList API, ownership / drop, P0009, `try_`, free fns), ArrayList +
+      String composed conformance, LSP hover / completion test, natvis + lldb + gdb ArrayList / String views
+      (r5-alloc-collections.md `### R5.4c`; branch r5-45c-docs-views; gdb leg not run here, debt row)
+- [x] R5.5c manual ch 3 "Owned text: String", r2-text.md note, text-pipeline conformance, String shown as text
+      in natvis / lldb / gdb (r5-alloc-collections.md `### R5.5c`; same branch)
 - [ ] Allocator interface, `ArrayList<T>` growable (name: user 2026-11-20; contiguous + grows; never `Vec`:
   `Vec2` / `Vec3` / `Vec4` stay free for math), owned `String` (`String.from`), checked `from_utf8`
 - [ ] Map/Set, formatting into writers, binary primitives
