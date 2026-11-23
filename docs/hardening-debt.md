@@ -1242,3 +1242,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] closures | R4d d3 s2: `(*p)(x)` / `a[i](x)` on an F-typed place E0901; Fn bound + other bounds E0901; Fn-shared F not copyable (needs `move f`) | src/checker.cpp fn_pointer_call | HX1
 - [ ] tests | R5.5a FAST: String not run on Linux O0 / O2; Failing no-leak sweep needs `try_` twins (R5.5b), only k = 0 P0009 + Counting live 0 + ASan run now | tests/test_compiler.py test_std_string_guards | R5.5b / G4
 - [ ] std | R5.5a: `String.view()` is a transient StringView (D557): `let v = s.view()` / `s.view().bytes()` = E0902 whose message names `utf8::view`; real `from self` loan when views carry loans | src/checker.cpp E0902 transient_view | HX1
+- [ ] fmt | R6a.8: fmt-cx still has no builtin annotations (`@link::name` / `@link::dllimport`), so neither is in the fmt-cx corpus (C++ fmt keeps them) | tools/fmt-cx/layout.cx annotations | S1
+- [ ] abi | R6a.8: Linux leg of test_link_libraries_manifest (`-lm`, `cos` via `@link::name`) not run here | tests/test_project.py | G4
+- [ ] perf | R6a.8 (D-C243): a `libraries` edit re-keys the CGU slot (objects recompile), only the link needs it | src/main.cpp sanitize_key | perf phase
+- [ ] abi | R6a.8: `@link::name` symbols limited to C identifiers (D-C242); no decorated / versioned names | src/checker.cpp c_symbol_name | bind-c
+- [ ] tests | R6a.8: test_compiler `test_c_functions_reject` row `fn x(v: u8*?): c_int;` expects E0609 but R6a.7 slice 2 made `T*?` legal at the C boundary (stale since R6a.7 slice 2, untouched by R6a.8) | tests/test_compiler.py test_c_functions_reject | HX

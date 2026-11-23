@@ -1072,6 +1072,7 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
         indirect calls (`r6a-7-callbacks`, D-C239, ctest `c-callback-twins`, manual ch17); [x] slice 2 nullable
         `T*?` / `(..)?` at the C boundary (`r6a-7b-ctypes`, null-niche Coerce row); [x] slice 3 7b `c opaque` /
         `c enum` (`r6a-7c-opaque-enum`, D-C240, E0604 / E0605 / E0607); [x] slice 4 7c `extern C let / var` + dllimport (`r6a-7d-extern-data`, D-C241, E0601 / E0602, ctest `c-data-twins`)
+  - [x] R6a.8 link inputs: `crux.toml [target.<name>] libraries` -> link line (bare names, D988) + `@link::name` on extern / export C items (`r6a-8-link-inputs`, D-C242 / D-C243, user32 `MessageBeep` twin, rejected-name table + mutant, cache key)
 - [ ] C ABI imports/exports rest (M3; incl. `i128` / `u128` twin call test vs clang `__int128`, int128.md D46), `std::io` errors, `std::fs::file_size_utf8` + conformance + fault injection
 - [ ] Path/PathView, files, buffered I/O, env, args, time
 

@@ -368,3 +368,38 @@ Estimate: 11 steps / 27 slices
     guess from the link inputs (R6a.8 `libraries`) or always go through `__imp_` + auto-import thunks
     like MinGW; rejected: never guessed, and lld-link has no data auto-import.
 - Left: debt rows `abi | R6a.7 slice 4`; Linux twin leg runs in G4.
+
+### R6a.8 (branch `r6a-8-link-inputs`, implementation notes)
+- Libraries: `crux.toml [target.<name>] libraries = [..]` (project.cpp `package_at`): known target
+  names only (target.cpp table), only the `libraries` key, array of strings, each
+  `valid_link_library` (target.cpp: `[A-Za-z0-9_.+-]`, 1..128 bytes, no leading `-` / `.`, so never
+  a flag, path or `..`), <= 256 per target, no repeats; all PKG0001, value never echoed (index
+  only). `Package::libraries` joins the resolution table (lock digest) only when present.
+  project_main unions every graph package's list for the selected target (first use wins, <= 256)
+  -> cruxc `--link-lib=NAME` (re-validated, E0005; `check` refuses it). cruxc: `name.lib` (COFF) /
+  `-lname` (ELF / Mach-O) appended to `link_extra`; `link_libraries_key` (`libs=a,b`) joins
+  `sanitize_key` (CGU slot, no-op manifest, driver in-process no-op) and `link_identity`, so a list
+  edit misses and a revert hits the earlier slot.
+- `@link::name("sym")`: annotations row (`CFunction | Static`, `Argument::Symbol`), parser
+  `directive_attachable` takes `extern` / `export C fn|unsafe|let|var`, `extern` / `export C fn`
+  attach to `Function::annotations`; on a plain `let` / `var` E0801 (parser). Checker
+  `link_symbol` -> `Function::link_name` / new `GlobalDeclaration::link_name`; `c_symbol_name`
+  checks the symbol (E0603 identifier, E0611 runtime / duplicate) and the Crux name stays a
+  plain non-method identifier. `bind_foreign` + `cgu.cpp foreign_globals` key by link_name.
+- Tests: test_project `test_link_libraries_manifest` (Windows: user32 `MessageBeep` via
+  `@link::name` rename runs, exit 7; key removed -> E9002 link miss; revert -> hit; another
+  target's list keeps the key; lock moves only with the key; 17-row rejected-name table + 4 shape
+  rows PKG0001, no echo, cruxc never spawned; whole charset accepted). Linux leg (`m` / `cos`)
+  same test, runs in G4. test_compiler `test_link_name_and_link_lib` (accept fn / var / export
+  rename; E0603 x5, E0611 x3, E0802 x2, E0801 x3, E0803; `--link-lib` E0005 x9 names + count cap +
+  check). Manual ch17 section "Symbol names and system libraries", ch13 E0603 / E0611 rows.
+- Security (untrusted manifest -> link line): mutant run (valid_link_library -> always true, count
+  cap off) failed every rejected-name row of both tests; restored.
+- Calls:
+  - D-C242 `@link::name` symbols are ASCII C identifiers (same rule as plain C names, E0603).
+    Alt: any printable linker name (MSVC `?f@@YAXXZ`, `_f@4`, `f$UNIX2003`); left to bind-c /
+    binding config (spec 14 "unusual linker names").
+  - D-C243 the library list keys the CGU slot too (via `sanitize_key`), so a list edit recompiles
+    objects instead of relinking only. Alt: a separate no-op / link-only key (less plumbing in
+    cache_slot callers later).
+- Left: debt rows `R6a.8`.
