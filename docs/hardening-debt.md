@@ -318,6 +318,9 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] std | GE.1a slice 2 (D-C124): `get_two_mut` / `split_at_mut` / pair + chunk iteration blocked on `ref struct` (R4b b6-b7) + compiler-known disjoint view split; std has no message-carrying panic for i == j | stdlib/std/slice.cx | GE.1a slice 2
 - [ ] crux | L3 review nit: module_sources drops tests/ + examples/ by path-prefix match vs package.root/name; source_root spelled differently (same dir) slips through -> compare canonical paths | src/project.cpp:992
 - [ ] checker | L5 review: (should) no test that borrow / move CFG follows labeled jumps (only exit codes, drop order, parse/check) | tests/test_compiler.py:3677, src/borrow_cfg.cpp:187,394; (nit) labeled-jump branch relies on s.fail [[noreturn]] before loop_breaks[target - 1] -> explicit guard | src/checker.cpp:8357
+- [ ] checker | L8 slice 1 FAST: no borrow / move test for `if let PATTERN` (relies on the match narrowing it desugars to); no `if let ok(v) = r` Result test (catch-all `_` hits E0301 rules) | tests/test_compiler.py test_l8_half_open_ranges_and_if_let_patterns, src/parser.cpp if_let_pattern | HX
+- [ ] editors | L8 slice 1 FAST: no LSP test over `if let PATTERN` (hover / semantic tokens on its bindings); desugared match spans unchecked in LSP | tests/test_lsp.py | HX
+- [ ] lang | L8 slice 1: `if let .v { x } = Enum.v { x: 1 } { }` mis-parses (scrutinee is never a named initializer, like `match`): E0913 from the `x:` label path, not a clear "parenthesize" error | src/parser.cpp if_let_pattern | HX
 
 ## Parked
 - (none yet)

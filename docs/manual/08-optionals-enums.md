@@ -130,7 +130,7 @@ reference (`E0902`).
 ## Matching values
 
 `match` also takes an integer or a `char`. A pattern is a literal (`3`, `-1`, `'x'`), an inclusive range
-`low..=high`, or several of those joined by `|`:
+`low..=high`, a half-open range `low..high` (stops before `high`), or several of those joined by `|`:
 
 ```crux run expect-exit=16
 module enums::values;
@@ -152,12 +152,20 @@ fn sign(x: i8): i32 {
     };
 }
 
+fn size(n: u8): i32 {
+    return match n {
+        0..10 => 1,
+        10..100 => 2,
+        100..=255 => 3,
+    };
+}
+
 fn main(): i32 {
-    return class('q') + class('7') * 2 + class(' ') * 3 + sign(-5) + sign(100) + 2;
+    return class('q') + class('7') * 2 + class(' ') * 3 + sign(-5) + sign(100) + size(99) - 2 + 2;
 }
 ```
 
-Ranges are inclusive only (`a..b` is a syntax error). Without `_`, the patterns must cover every value of
+`a..=b` includes `b`, `a..b` does not (`0..10` is `0..=9`, so `a..a` matches nothing: `E0312`). Without `_`, the patterns must cover every value of
 the type, as `sign` does for `i8`; for `char` that is `'\u{0}'..='\u{D7FF}'` and `'\u{E000}'..='\u{10FFFF}'`.
 A gap is `E0310`, naming the first value left out:
 
@@ -210,4 +218,36 @@ fn main(): i32 {
 }
 ```
 
-Not yet: named constants as bounds, `|` between enum variants, guards (`if` on an arm).
+## `if let` with a pattern
+
+`if let PATTERN = value { ... } else { ... }` takes any `match` pattern: the block runs (with the
+pattern's bindings) when `value` matches, the `else` otherwise. It is `match value { PATTERN => { ... }
+_ => { ... } }`, so every `match` rule holds; `else if let` chains:
+
+```crux run expect-exit=13
+module enums::if_let;
+
+enum Event { quit, damage { amount: i32 } }
+
+fn score(e: Event): i32 {
+    if let .damage { amount } = e {
+        return amount;
+    } else if let .quit = e {
+        return 1;
+    }
+    return 0;
+}
+
+fn main(): i32 {
+    var total = score(Event.damage { amount: 12 }) + score(Event.quit);
+    if let 0..10 = total {
+        total = 0;
+    }
+    return total;
+}
+```
+
+The bindings live only inside the block (`E0100` after it). `if let name = optional` keeps its optional
+meaning.
+
+Not yet: named constants as bounds, `|` between enum variants, guards (`if` on an arm), slice patterns.

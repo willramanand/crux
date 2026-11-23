@@ -151,7 +151,7 @@ static const DiagnosticCode diagnostic_codes[] = {
     {"E0305", "wrap of an optional / reference / result, or a wrap chain (one step only)", 40, 1},
     {"E0310", "non-exhaustive `match` (enum variants, integer / char values)", 41, 1},
     {"E0311", "duplicate, overlapping or unreachable `match` arm", 42, 1},
-    {"E0312", "empty range pattern (`5..=3`)", 43, 1},
+    {"E0312", "empty range pattern (`5..=3`, half-open `3..3`)", 43, 1},
     {"E0412", "interface: a declared conformance misses a required method or associated type", 44, 1},
     {"E0413", "interface: a conformance method or type does not match the requirement, or is not a requirement (also: an operator method declaring `fails`)", 45, 1},
     {"E0414", "interface: bound met by a type that does not declare the conformance (with its args: `T: ops::Mul<f32>`)", 46, 1},
