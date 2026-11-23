@@ -283,6 +283,10 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] std | R5.5a: String == StringView uses byte loop slice_equal while String == String uses collection::equal; neither memcmp -> one shared memory compare | stdlib/std/string.cx:112 | HX
 - [ ] tests | R5.5a: self-aliasing `s.push_str(s.view())` correctly E0202 but untested -> add guard row | tests/test_compiler.py test_std_string_guards | HX
 
+- [ ] build | R6a.8: `libs=a,b` rides inside sanitize_key -> request.sanitize; sanitizer_runtime_missing substring-matches `address`, so a library named *address* makes every no-op check miss (rebuild each run, never wrong build) -> own request field or check raw sanitizer set | src/noop.cpp:255, src/main.cpp:725, src/project_main.cpp:1001 | HX
+- [ ] project | R6a.8: `libraries = []` still creates a map entry -> lock digest moves for empty list, manual says only packages naming libraries | src/project.cpp:501 package_at | HX
+- [ ] docs | R6a.8: manual says libraries found on SDK / toolchain paths only; COFF link.exe / lld-link also search linker cwd for name.lib -> verify + reword (or pin cwd) | docs/manual/17-c-interop.md:121 | HX
+
 ## Tooling (lane C)
 - [x] fmt-cx | (done `s1-fmt-2`) S1 slice 1 lexer: `$"` holes skipped by brace depth (text literal nested in a hole not scanned); `.invalid` has no error codes and no negative tests (C++ E0006 / E0007 / E0100); char literals not validated; trivia not emitted; corpus = 34 files, no fuzz | tools/fmt-cx/lex.cx interpolated / next, tests/test_fmt_cx.py | S1 slice 2
 - [x] fmt-cx | (done `s1-fmt-3`, D-C48 fixed cap 32) S1 slice 2: E0002 `$"` nesting limit not ported, Crux hole / interpolated recursion uncapped (stack overflow on hostile depth) (D-C46) | tools/fmt-cx/lex.cx hole / interpolated | HX
@@ -1246,4 +1250,4 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] abi | R6a.8: Linux leg of test_link_libraries_manifest (`-lm`, `cos` via `@link::name`) not run here | tests/test_project.py | G4
 - [ ] perf | R6a.8 (D-C243): a `libraries` edit re-keys the CGU slot (objects recompile), only the link needs it | src/main.cpp sanitize_key | perf phase
 - [ ] abi | R6a.8: `@link::name` symbols limited to C identifiers (D-C242); no decorated / versioned names | src/checker.cpp c_symbol_name | bind-c
-- [ ] tests | R6a.8: test_compiler `test_c_functions_reject` row `fn x(v: u8*?): c_int;` expects E0609 but R6a.7 slice 2 made `T*?` legal at the C boundary (stale since R6a.7 slice 2, untouched by R6a.8) | tests/test_compiler.py test_c_functions_reject | HX
+- [x] tests | R6a.8: test_compiler `test_c_functions_reject` row `fn x(v: u8*?): c_int;` expects E0609 but R6a.7 slice 2 made `T*?` legal at the C boundary (stale since R6a.7 slice 2, untouched by R6a.8) | tests/test_compiler.py test_c_functions_reject | done c28a0e12
