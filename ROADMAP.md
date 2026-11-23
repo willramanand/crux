@@ -36,6 +36,10 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
   one. (2) Lanes B / C now (before Thu 2026-11-26 one-lane drop): H4.1 -> H4.2 `Atomic<T>` -> H4.3 statics (no G1
   dependency). (3) After G1, before G2: rest of R8 (OS threads, scoped jobs, mutex, channels, thread-safe
   stdout), H4.4-H4.6, H5, H7.
+- **Lanes B / C to Thursday (user 2026-11-23, supersedes "after G1" in the bullet above):** pull pre-G2 work
+  forward (~30 steps per lane fit). Lane B: H4 -> R8 -> H7. Lane C: S1 -> H4.3 -> H5 -> H6 / H8. Out of own work ->
+  any lane A step not chained on the step before it (DF slices on other files, HX1 debt rows, H9 rows) to bring
+  G1 closer. Planners keep design docs ahead (R8.0, H5, H6, H7, H8).
 - R4a+ sparse borrow engine (lead D142, right after R4a): sparse def-use propagation + loan interning per place +
   loop-forest liveness; goal: all D106 shapes linear (nloops2 / nloops3 / chain / depth; data `r4-foundations.md`
   Notes `### a4`). Design + steps sp1-sp8: `docs/architecture/borrow-sparse.md` (D171-D180).
