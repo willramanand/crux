@@ -243,6 +243,13 @@ R6a.5 (args / env / path / fs boundary), R6a.11 (bind-c input, link names, spawn
   trees). `Metadata` = kind + size + raw mtime (seconds + nanos since the Unix epoch, no time type).
   Windows symlink = any name-surrogate reparse point (symlinks and junctions, like Rust).
   `create_dir_all`: any failure on a path that is a directory afterwards = success (Rust's rule).
+- D850 (R6a.4e) print shape: `io::print` / `println` / `eprint` / `eprintln` return `fails io::Error`
+  (Rust panics; Crux has no panic for I/O, so `try` it, `discard` it, or `match` it). `$".."` reaches
+  them only as a statement form (expression statement, `try`, `discard`, `return`, statement `match`
+  scrutinee): the checker adds a hidden `std::io::Printer` local (1 KiB stack array, flush when full,
+  newline + flush at the end). One `println` that fits = one OS call; no global stdout lock or buffer.
+  Alt: a language-level temporary handler (works in any expression position), or Rust-style buffered
+  global stdout (needs statics + exit hook).
   `write_atomic` sets the target's permissions on the open temp handle before writing, never by
   name: POSIX `mode & 0777`, Windows hidden / system / archive / not-indexed (not read-only: a
   read-only target cannot be replaced and a read-only temp could not be cleaned up).
@@ -671,3 +678,29 @@ Estimate: 11 steps / 27 slices
   linux-x64 / linux-arm64 / macos-arm64 `check`). Manual ch20 directories section doctested.
   Hello world unchanged (link-size case 1).
 - Left: 4d fault pass; debt rows `R6a.4c`.
+
+### R6a.4e design (IO DX; slice 1 = branch `r6a-4e-io-dx`)
+- API (rule 9 names = Rust): `io::print` / `println` / `eprint` / `eprintln(text)` `fails io::Error`
+  (D850); `Stdout.write_str` / `Stderr.write_str` + generic `io::write_str(&mut w, text)` (whole text,
+  = `write_all(text.bytes())`); slice 2: `main(): .. fails E`, `io::BufWriter<W: Write>`,
+  `Stdin.read_line(&mut String): usize`.
+- Lowering: `$".."` uses the R5.9a handler protocol (`fmt_begin` / `fmt_literal` / `fmt_text` /
+  `fmt_bool` / `fmt_char` / `fmt_unsigned` / `fmt_signed` / `fmt_finish`), now accepted on
+  `std.io.Printer` as well as `std.fmt.Buffer`. A handler needs a place, so `checker.cpp`
+  `print_statement` turns `[try] io::println($"..");` into `{ var $printN = $io.Printer.to(kind);
+  [try] $printN.try_write($".."); }` before checking; `$io` is a hidden import alias of the callee's
+  module (also covers `import std::io::println;`). Callee must resolve to `std.io` print* (a user
+  `println` keeps its own call). Other positions (`let r = io::println($"..")`) keep E0901.
+- Calls: Printer = per-call `GetStdHandle` (+ `GetConsoleMode` on Windows), then one `write_os` /
+  `write_console` loop per 1 KiB (short writes looped, failure kept and returned by `fmt_finish`).
+
+### R6a.4e slice 1 (branch `r6a-4e-io-dx`, implementation notes)
+- `stdlib/std/io.cx`: `Printer` (handle, console, `Utf8ToUtf16` carry across flushes, 1 KiB array),
+  integer / text / bool / char holes formatted straight into it (same rules as `fmt::Buffer`, D602 /
+  D605). `src/checker.cpp`: `print_statement` + the handler target check.
+- Tests: `test_io_print` (holes, alignment, > 1 KiB line, plain view, bare import, discard, return,
+  write_str; O0 + O2), `test_io_print_unhandled` (E0301), `std-os-fault` prints through the 7-byte
+  short-write shim. Hello world + io link-size pins unchanged.
+- Left (slice 2+): main `fails E` (needs an error-printing protocol: no Display interface yet),
+  `BufWriter`, `read_line` (+ `lines()` after DF.3), `Write.write_str` as an interface default (L7),
+  perf println loop vs C printf, SIGPIPE / closed-stdout test, manual ch20 common-tasks rewrite.

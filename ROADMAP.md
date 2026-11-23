@@ -1114,7 +1114,9 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
         `main` may return `fails` (`try io::println(..)` one line); `Write.write_str(StringView)` (no `.bytes()`);
         `io::BufWriter` over any Write (line flush for stdout, flush on drop + exit); `stdin().read_line(&mut String)`
         (+ `lines()` after DF.3). Check: doctested manual ch20 rewritten around print, perf print loop vs C
-        printf, hello world link-size unchanged when print unused, fault shim on print path
+        printf, hello world link-size unchanged when print unused, fault shim on print path.
+        [x] slice 1 print family + write_str (`r6a-4e-io-dx`, D850, checker `print_statement`);
+        [ ] slice 2 main `fails`, BufWriter, read_line, perf vs printf, SIGPIPE test, manual common tasks
   - [ ] R6a.6 `c struct` / `c union` by value: [x] slice 1 Win64 + i128 (`r6a-6-cstruct`, ctest `c-struct-twins`
         73 generated shapes both ways O0 + O2 + IR shape vs clang; other targets E0609); [x] slice 2 SysV x64 +
         Win64 i128 result + linux-gnu twin leg (`r6a-6b-sysv`, 84 shapes + reg exhaustion, run Windows + Linux,
