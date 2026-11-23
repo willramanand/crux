@@ -474,6 +474,11 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      `&I` is the new E0421 (at the call), while `&I` stays formable for the other methods. A `self: &mut Self`
      requirement through `&I` is E0102 (use `&mut I`). `&mut I` -> `&I` is not coerced yet (debt row). Alt:
      Rust-style whole-interface object safety (E0421 at `&I`) — rejected by D946.
+742. D742 (d2 slice 1): `fn(A): R` result binds the rest of the type (`fn(): i32?` returns `i32?`); an optional /
+     array of pointers is parenthesized (`(fn(i32): i32)[2]`). A field holding a pointer is called as
+     `(s.f)(x)` (`s.f(x)` stays a method call); `t[i](x)` and a local `f(x)` call directly. A named fn in
+     value position always has its exact pointer type (no generic instance coerce yet: E0901). Alt: `s.f(x)`
+     falls back to a fn-pointer field when no method matches (ambiguous reading; rejected for now).
 
 ## Steps
 ### R4a borrow engine + M2
@@ -1387,3 +1392,27 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 - Recheck-instances + G9 generics shape on Linux; full G9 D43 rows vs the R4a-end cache (D739). [c8]
 - `docs/hardening-debt.md`: 83 open `generics` / `interfaces` / `operators` rows (+ c7 `tests` / `lsp` /
   `editors` rows :1039-:1041) -> HX1. [debt]
+
+### d2 slice 1 (branch `r4d-d2`; D742)
+
+- Type: `Type::FnPointer`, `params` = parameter types, `element` = result (`void` when unwritten), `name` =
+  `fn(A,B):R` (equality by name, not interned). Copy, no borrow / result / interior / cleanup, never Plain or
+  C-compatible. Parser `type_atom` `fn(..)[: R]`; the `<..>` scan accepts `fn(` and `): R` (`size_of<fn(i32):
+  i32>()`). `resolve_type_shape` resolves the parts; E0901 for generic params and borrow results.
+- Values: a non-local name naming a non-generic fn (`named_function_value`) becomes a Name with `dyn_slot =
+  Expr::fn_pointer_slot`, `link_name` = the fn, type `function_pointer_of(f)`; borrow engine sees a global read.
+- Calls: `fn_pointer_call` (local `f(x)`; parser Call with empty text + args[0] = callee for `(e)(x)` /
+  `a[i](x)`): args checked with `consume_view` against the params, `dyn_slot = fn_pointer_slot`.
+- **IR representation (R6a.7 builds `extern "C" fn` types on it):** a fn pointer = one LLVM `ptr` (opaque, size
+  8 / align 8, layout_step + lowering::ir), the value `ptr @<link_name>` (`Sink::function_address`, both sinks).
+  A call = `call_indirect` (`Backend::pointer_call`) with the signature `Backend::signature` builds from the
+  call's own argument / result types, i.e. the native Crux ABI of a same-typed named fn (sret, Direct leaves,
+  Indirect copies) and the target's default calling convention (no `cc` attribute; Crux fns are C-convention
+  in LLVM today). R6a.7: add a `c_abi` flag (or a separate form) on FnPointer that selects the C signature
+  lowering (abi.cpp C path) for the indirect call; the value / layout stay the same `ptr`.
+- Tests: `test_function_pointers_run` (param, reassigned local, Copy, struct field `(op.f)(..)`, array
+  `t[i](..)`, sret result, `&Big` / `&mut i32` params, void result, generic fn taking a pointer, size 8; O0 + O2
+  + recheck-instances), `test_function_pointer_rules` (E0102 x 5, E0901 x 3). Old code: E0901 "function types
+  are not implemented" / "indirect function calls are not implemented".
+- Left (slice 2): fn literals `fn(..): R { }` / `=> e` + capture reject (d3 pointer), tree-sitter / Zed grammar +
+  re-pin, LSP hover test, manual closures section + ch13 codes; debt rows hardening-debt.md "R4d d2 s1".

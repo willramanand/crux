@@ -232,6 +232,11 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] checker | R4d d1 review nit: `&mut T` -> `&I` accepted but `&mut T` -> `&T` and `&mut I` -> `&I` are E0102; make coercions consistent | src/checker.cpp interface_coercion ~311, coerce ~5361
 - [ ] checker | R4d d1 review nit: reference_interface lookup runs before type resolution + type-param scope -> generic param named like an interface resolves to the interface | src/checker.cpp resolve_type_shape ~2106
 - [ ] tests | R4d d1 review nit: no test for repeated calls through one `&mut I` (grow; grow; area; grow) | tests/test_compiler.py test_interface_reference_dispatch_runs
+- [ ] checker | R4d d2 s1 FAST: fn pointer `==` / `!=` not implemented or tested (spec 11 says copyable only; decide equality) | src/checker.cpp Binary | d2 slice 2 / HX
+- [ ] checker | R4d d2 s1 FAST: `fn(..)` types over generic params E0901; substitute / mentions_parameter ignore Type::params | src/checker.cpp resolve_type_shape, substitute ~4707 | d3 / HX
+- [ ] checker | R4d d2 s1 FAST: generic fn / borrow-result fn / unsafe fn -> fn pointer E0901 (no instance coerce, no result-borrow source through a pointer) | src/checker.cpp function_pointer_of | d3 / HX
+- [ ] tests | R4d d2 s1 FAST: no cross-module named-fn coerce test (`m::f` value, private fn of a bucketed unit), no LSP hover test for `fn(..)` locals, no formatter case for `fn(A): R` types | tests/test_compiler.py, tests/test_lsp.py | d2 slice 2
+- [ ] lowering | R4d d2 s1 FAST: fn pointer debug type is `void*` (no DISubroutineType) | src/lowering/debug_types.cpp | HX
 
 - [ ] runtime | R5.2 review nit: runtime/panic.c got a whole-file clang-format pass (include order, braces, line joins) -> churn unrelated to the rename; leave as is unless it hurts blame | runtime/panic.c
 
