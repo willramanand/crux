@@ -567,10 +567,25 @@ class Collector {
                 add_described(item.name, TypeItem, Items, owner, describe(owner, item));
             }
         }
+        if (&owner != &root) {
+            imported_names(owner, values, true);
+        }
     }
     // `import m::{a, b}` names and `import m as x` modules of the root unit.
     void imports(bool values) {
-        for (const auto& [name, symbol] : root.imported_symbols) {
+        imported_names(root, values, false);
+        for (const auto& [name, index] : root.imports) {
+            const auto& owner = *program.units.at(index);
+            add(entry(name, ModuleItem, Modules, describe_module(owner).detail));
+        }
+    }
+    // The names `from` binds by symbol import; `reexported_only` = its `pub import`s (R5.3d
+    // slice 2: `memory::` lists the facade's re-exports beside its own items).
+    void imported_names(const Unit& from, bool values, bool reexported_only) {
+        for (const auto& [name, symbol] : from.imported_symbols) {
+            if (reexported_only && !symbol.reexported) {
+                continue;
+            }
             const auto& owner = *program.units.at(symbol.unit);
             const auto& module = owner.module;
             using Kind = Unit::ImportedSymbol::Kind;
@@ -615,10 +630,6 @@ class Collector {
                 add(entry(name, InterfaceItem, Items, "interface " + symbol.name));
                 break;
             }
-        }
-        for (const auto& [name, index] : root.imports) {
-            const auto& owner = *program.units.at(index);
-            add(entry(name, ModuleItem, Modules, describe_module(owner).detail));
         }
     }
     void scope(const std::vector<CompletionProbe::Local>& bindings) {
