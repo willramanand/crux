@@ -5115,10 +5115,11 @@ fn main():i32{
         # IS1 C4 slice 2 (debt r4c-c2e): conformances run, so "interfaces" is a feature; only
         # `&Interface` values wait (old output listed "interfaces" under "unsupported").
         # R4d d1: `&I` / `&mut I` run, so "interface_references" is a feature too.
+        # R4-1 slice 1: `T.make(..)` on a type param runs ("static_interface_functions").
         caps = json.loads(self.invoke("capabilities", "--format", "json").stdout)
         for feature in ("interfaces", "conformance_lists", "conformance_statements",
                         "associated_types", "qualified_conformance_members",
-                        "interface_references"):
+                        "interface_references", "static_interface_functions"):
             self.assertIn(feature, caps["features"])
         self.assertNotIn("interfaces", caps["unsupported"])
         self.assertNotIn("dynamic_interfaces", caps["unsupported"])
@@ -5210,6 +5211,120 @@ fn main():i32{
             with self.subTest(name=name):
                 data = self.reject(head + body + "\nfn main(): i32 { return 0; }\n", code)
                 self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
+
+    STATIC_IFACE_HEAD = (
+        "module main;\n"
+        "interface Maker { fn make(v: i32): Self; fn get(self: &Self): i32; }\n"
+        "interface Other { fn make(v: i32): Self; }\n"
+        "struct S impl Maker { x: i32; }\n"
+        "fn S.make(v: i32): S { return S { x: v }; }\n"
+        "fn S.get(self: &S): i32 { return self.x; }\n")
+
+    def test_static_interface_functions_run(self):
+        # R4-1 slice 1 (D946): a receiver-less requirement called on a type parameter
+        # (`T.make(..)`, qualified `T.Maker.make(..)`, a receiver one as `T.get(&t)`), through
+        # a forwarding generic fn and an owner param (`fn H.mk`); struct, enum and `u32 impl`
+        # implementors each reach their own fn (old code: E0110 unknown module alias 'T').
+        source = self.STATIC_IFACE_HEAD + (
+            "struct R impl Maker { y: i32; }\n"
+            "fn R.make(v: i32): R { return R { y: v * 2 }; }\n"
+            "fn R.get(self: &R): i32 { return self.y; }\n"
+            "enum E impl Maker { a, b }\n"
+            "fn E.make(v: i32): E { if (v > 5) { return E.b; } return E.a; }\n"
+            "fn E.get(self: &E): i32 { match (*self) { .a => { return 1; } .b => { return 100; } } }\n"
+            "u32 impl Maker;\n"
+            "fn u32.make(v: i32): u32 { return 1000; }\n"
+            "fn u32.get(self: &u32): i32 { return 7; }\n"
+            "struct H<T: Maker> { n: i32; }\n"
+            "fn H.mk(self: &H<T>): i32 { return T.make(self.n).get(); }\n"
+            "fn build<T: Maker>(): i32 { let t = T.make(7); return T.get(&t) + T.Maker.make(1).get() - 1; }\n"
+            "fn twice<U: Maker>(): i32 { return build<U>() * 2; }\n"
+            "fn main(): i32 { let d = S.make(3); let h = H<R> { n: 5 };\n"
+            "    return twice<S>() + build<R>() + build<E>() + build<u32>() + d.get() + h.mk(); }\n")
+        # 14 + 15 + 100 + 13 + 3 + 10 = 155
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 155, mode=mode)
+        self.accept(source, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+
+    def test_static_interface_backend_shape(self):
+        # R4-1 (rhift-design 4.2): a marker backend whose entry points take `Self.Device` /
+        # return `Self.Buffer fails E`, called as `try B.create_buffer(..)`; a generic struct
+        # implementor (`Box<u8>`) reaches its template's fn. 7 + 103 = 110.
+        source = (
+            "module main;\nenum GpuError { lost }\n"
+            "interface Backend { type Device; type Buffer;\n"
+            "    fn create_buffer(dev: &Self.Device, size: i32): Self.Buffer fails GpuError;\n"
+            "    fn size(buf: &Self.Buffer): i32; }\n"
+            "struct DxDev { base: i32; }\nstruct DxBuf { n: i32; }\n"
+            "struct Dx impl Backend {}\ntype Dx.Device = DxDev;\ntype Dx.Buffer = DxBuf;\n"
+            "fn Dx.create_buffer(dev: &DxDev, size: i32): DxBuf fails GpuError {\n"
+            "    if (size < 0) { return err(.lost); } return ok(DxBuf { n: dev.base + size }); }\n"
+            "fn Dx.size(buf: &DxBuf): i32 { return buf.n; }\n"
+            "struct Box<V> impl Backend { v: i32; }\ntype Box.Device = i32;\ntype Box.Buffer = i32;\n"
+            "fn Box.create_buffer(dev: &i32, size: i32): i32 fails GpuError { return ok(*dev + size + 100); }\n"
+            "fn Box.size(buf: &i32): i32 { return *buf; }\n"
+            "fn make<B: Backend>(dev: &B.Device, size: i32): i32 fails GpuError {\n"
+            "    let buf = try B.create_buffer(dev, size); return ok(B.size(&buf)); }\n"
+            "fn main(): i32 { let d = DxDev { base: 3 }; let e = 1;\n"
+            "    let a = match make<Dx>(&d, 4) { ok(v) => v, err(x) => 50, };\n"
+            "    let c = match make<Box<u8>>(&e, 2) { ok(v) => v, err(x) => 60, };\n"
+            "    return a + c; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 110, mode=mode)
+
+    def test_static_interface_function_is_a_direct_call(self):
+        # R4-1 (D946): `T.make(..)` lowers to a direct call of the instance's fn, no table:
+        # the O0 instance calls `S.make` by name; O2 has no vtable and no indirect call.
+        source = self.fixture(self.STATIC_IFACE_HEAD + (
+            "fn build<T: Maker>(v: i32): i32 { return T.make(v).get(); }\n"
+            "fn main(): i32 { return build<S>(9); }\n"))
+        executable = source.parent / ("static_iface.exe" if os.name == "nt" else "static_iface")
+        def build_ir(*flags):
+            result = self.invoke("build", source, "-o", executable, "--emit-llvm", "--format",
+                                 "json", *flags)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertEqual(subprocess.run([str(executable)]).returncode, 9)
+            slots = [path.parent for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                     if json.loads(path.read_text())["output"] == str(executable)]
+            return "".join(slot_ir(slot) for slot in slots)
+        debug = build_ir()
+        self.assertRegex(debug, r"call [^\n]*@\"?crux_fn_main\$S\.make\"?\(")
+        for ir in (debug, build_ir("--release")):
+            self.assertNotIn("crux_vt$", ir)
+            self.assertNotRegex(ir, r"call [^\n@]*%\w+\(")
+
+    def test_static_interface_type_param_shadows_global_type(self):
+        # R4-1 fix: a type param `T` wins over a global struct `T` with its own `T.make`
+        # (old code: the global fn was called, 99 instead of 1).
+        source = self.STATIC_IFACE_HEAD + (
+            "struct T { z: i32; }\n"
+            "fn T.make(v: i32): T { return T { z: 99 }; }\n"
+            "fn T.get(self: &T): i32 { return self.z; }\n"
+            "fn f<T: Maker>(): i32 { return T.make(1).get(); }\n"
+            "fn main(): i32 { let g = T.make(0); return f<S>() + g.get(); }\n")
+        self.native(source, 100)
+
+    def test_static_interface_function_rules(self):
+        # R4-1 slice 1 (D946): conformance, object safety and the `T.name` resolution rejects.
+        good = self.STATIC_IFACE_HEAD
+        bare = "module main;\ninterface Maker { fn make(v: i32): Self; fn get(self: &Self): i32; }\n"
+        self.accept(good + "fn f<T: Maker + Other>(): T { return T.Other.make(1); }\nfn main() {}\n")
+        cases = {
+            "missing impl": (bare + "struct S impl Maker { x: i32; }\nfn S.get(self: &S): i32 { return self.x; }\n", "E0412", "missing method 'make'"),
+            "wrong signature": (bare + "struct S impl Maker { x: i32; }\nfn S.make(v: u8): S { return S { x: 1 }; }\nfn S.get(self: &S): i32 { return self.x; }\n", "E0413", "'make' does not match"),
+            "through &I": (good + "fn f(x: &Maker): i32 { let s = x.make(1); return 0; }\n", "E0421", "no `self` receiver"),
+            "on a value": (good + "fn f<T: Maker>(t: &T): i32 { return t.make(1).get(); }\n", "E0102", "type-qualified call"),
+            "no bound": (good + "fn f<T>(): i32 { return T.make(7).get(); }\n", "E0102", "has no method 'make'"),
+            "two bounds": (good + "fn f<T: Maker + Other>(): T { return T.make(1); }\n", "E0416", "T.Other.make(..)"),
+            "unknown qualifier": (good + "fn f<T: Maker>(): T { return T.Nope.make(1); }\n", "E0102", "has no bound 'Nope'"),
+            "bad argument": (good + "fn f<T: Maker>(): T { return T.make(true); }\n", "E0102", "expected i32, found bool"),
+        }
+        for name, (text, code, message) in cases.items():
+            with self.subTest(name=name):
+                data = self.reject(text + "fn main() {}\n", code)
+                self.assertTrue(any(message in d["message"] for d in data["diagnostics"]), data)
 
     def test_interface_reference_borrows_like_a_reference(self):
         # R4d d1: `&I` borrows its source exactly like `&T`: mutating the source while the

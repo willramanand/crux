@@ -740,6 +740,25 @@ class Instantiator {
             c->instance_call = call;
             pending.emplace_back(current, Request{call, e.span, current_unit, current_depth + 1});
             callee_units[current].insert(unit_of.at(call->generic));
+        } else if (e.link_name.starts_with("crux_bound$") && e.kind == Expr::Call &&
+                   e.cast_type.form == Type::Parameter) {
+            // R4-1 (D946): `T.name(..)` names its Self type (cast_type) instead of a receiver:
+            // the instance's T picks the concrete fn, a direct call (no table).
+            Expr probe;
+            probe.span = e.span;
+            probe.text = e.text.substr(e.text.rfind('.') + 1);
+            probe.bound_interface = e.bound_interface;
+            probe.bound_arguments = e.bound_arguments;
+            if (auto call = template_method(probe, c->cast_type)) {
+                c->link_name = instance_link_name(call->generic->link_name, call->args);
+                c->instance_call = call;
+                pending.emplace_back(current,
+                                     Request{call, e.span, current_unit, current_depth + 1});
+                callee_units[current].insert(unit_of.at(call->generic));
+            } else {
+                c->link_name = concrete_method(probe, c->cast_type);
+                note_callee(c->link_name);
+            }
         } else if (auto call = e.link_name.starts_with("crux_bound$") && !c->args.empty()
                                    ? template_method(e, c->args[0]->type)
                                    : nullptr) {

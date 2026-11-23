@@ -4514,9 +4514,33 @@ class Checker {
         }
         return function;
     }
+    // R4-1 (D946): `T.name(..)` / `T.I.name(..)` with T a type parameter of the current fn
+    // (owner params included): its bound param, else nullptr (a local `T` wins).
+    const GenericParam* static_bound_param(const std::string& name) const {
+        const auto dot = name.find('.');
+        if (!current_function || dot == std::string::npos || local_root(name)) {
+            return nullptr;
+        }
+        for (const auto& p : current_function->generics) {
+            if (!p.const_type && name.compare(0, dot, p.name) == 0 && p.name.size() == dot) {
+                return &p;
+            }
+        }
+        return nullptr;
+    }
     Function* find_function(const std::string& name, Span span) {
-        if (functions.contains(name)) {
+        // A type param shadows a same-named global type (like a local `T`): checked first.
+        const auto* param = static_bound_param(name);
+        if (!param && functions.contains(name)) {
             return usable(functions.at(name));
+        }
+        if (param) {
+            // R4-1 (D946): a requirement called on the type parameter, static dispatch.
+            const auto member = name.substr(param->name.size() + 1);
+            const auto dot = member.find('.');
+            return bound_method(param->type,
+                                dot == std::string::npos ? member : member.substr(dot + 1), span,
+                                dot == std::string::npos ? nullptr : &member, true);
         }
         if (name.find('.') == std::string::npos) {
             const auto* symbol = imported_symbol(unit, name);
@@ -4605,7 +4629,10 @@ class Checker {
         }
         return (t.element && mentions_self(*t.element)) || (t.error && mentions_self(*t.error));
     }
-    Function* bound_method(const Type& type, const std::string& name, Span span) {
+    // `qualified` = "I.name" for a static `T.I.name(..)` call (R4-1): only bound I counts,
+    // and two bounds giving an unqualified static `T.name` are E0416.
+    Function* bound_method(const Type& type, const std::string& name, Span span,
+                           const std::string* qualified = nullptr, bool static_call = false) {
         const GenericParam* param = nullptr;
         if (current_function) {
             for (const auto& p : current_function->generics) {
@@ -4617,7 +4644,7 @@ class Checker {
         if (!param) {
             s.fail("E0102", "type parameter '" + type.name + "' has no methods here", span);
         }
-        auto& slot = bound_methods[{param, name}];
+        auto& slot = bound_methods[{param, qualified ? *qualified : name}];
         if (slot) {
             return slot.get();
         }
@@ -4625,11 +4652,27 @@ class Checker {
         const Interface* bound = nullptr;
         Unit* owner = nullptr;
         const std::vector<Type>* written = nullptr; // D737: the bound's interface args
+        const std::string interface_name =
+            qualified ? qualified->substr(0, qualified->size() - name.size() - 1) : std::string();
+        bool named = false;
         for (size_t j = 0; j < param->interfaces.size(); ++j) {
             const auto& [unit_of, interface] = param->interfaces[j];
+            if (qualified && interface->name != interface_name) {
+                continue;
+            }
+            named = true;
             for (const auto& r : interface->requirements) {
                 if (r.name != name) {
                     continue;
+                }
+                if (requirement && static_call) {
+                    std::string message = "bounds of '";
+                    message.append(param->name).append("' declare '").append(name);
+                    message.append("' more than once; call '").append(param->name).append(".");
+                    message.append(bound->name).append(".").append(name).append("(..)' or '");
+                    message.append(param->name).append(".").append(interface->name);
+                    message.append(".").append(name).append("(..)'");
+                    s.fail("E0416", message, span);
                 }
                 if (requirement) {
                     // D118's code is unindexed: E0101 until the generics block lands (D568, D455).
@@ -4644,6 +4687,11 @@ class Checker {
                 written = j < param->interface_args.size() ? &param->interface_args[j] : nullptr;
             }
         }
+        if (qualified && !named) {
+            s.fail("E0102",
+                   "type parameter '" + param->name + "' has no bound '" + interface_name + "'",
+                   span);
+        }
         if (!requirement) {
             s.fail("E0102",
                    "type parameter '" + param->name + "' has no method '" + name +
@@ -4651,7 +4699,7 @@ class Checker {
                    span);
         }
         auto f = std::make_unique<Function>();
-        f->name = param->name + '.' + name;
+        f->name = param->name + '.' + (qualified ? *qualified : name);
         f->link_name = "crux_bound$" + module.name + '$' + param->name + '$' + name;
         f->bound_interface = bound;
         if (written && !written->empty()) {
@@ -9515,6 +9563,10 @@ class Checker {
                 }
             } else {
                 function = find_function(e->text, e->span);
+                if (const auto* param = static_bound_param(e->text);
+                    param && function && function->link_name.starts_with("crux_bound$")) {
+                    e->cast_type = param->type; // R4-1: lowering picks T's fn per instance
+                }
             }
             if (!function) {
                 if (instance) {

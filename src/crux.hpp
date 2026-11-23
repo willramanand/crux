@@ -868,6 +868,7 @@ struct Expr {
     // `[v; count]` repeat count: a constant expression kept outside `args` so value walkers
     // (borrowing, liveness, lowering) never evaluate it.
     std::shared_ptr<const Expr> count;
+    // cast_type: a Cast's target; on a `T.name(..)` bound Call (R4-1) the type parameter T.
     Type type, cast_type;
     WideConstant constant;
     std::optional<double> floating_constant;
