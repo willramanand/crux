@@ -5088,14 +5088,9 @@ class Checker {
         }
         exclusive();
         const Function& closure = *found->second->closure;
-        if (found->second->closure_once && sig.fn_interface_once()) {
-            s.fail("E0901",
-                   mismatch + ": a closure that moves a capture out (its fn takes the env by "
-                              "value) as `own FnOnce(..)` is not implemented yet (needs a "
-                              "by-pointer thunk); pass it to a bound `<F: FnOnce(..)>`",
-                   e->span);
-        }
-        if (found->second->closure_once) {
+        // d4 slice 4 (D756): a body-FnOnce env meets `own FnOnce(..)` (lowering's once_thunk
+        // loads the env from the box as slot 0); every other target needs repeat calls.
+        if (found->second->closure_once && !sig.fn_interface_once()) {
             s.fail("E0102",
                    mismatch + ": the closure moves a capture out (FnOnce); call it directly",
                    e->span);
@@ -5122,13 +5117,8 @@ class Checker {
         cast->span = e->span;
         if (!closure.generics.empty()) {
             // d3 slice 7 (D755): a generic closure's vtable names its instance: the Cast stays
-            // open and each instance fills it (Instantiator::fn_vtable).
-            if (target.form == Type::Owner) {
-                s.fail("E0901",
-                       mismatch + ": boxing a closure of a generic fn is not implemented yet; "
-                                  "pass it to a bound `<F: Fn(..)>` or as `&Fn(..)`",
-                       e->span);
-            }
+            // open and each instance fills it (Instantiator::fn_vtable); d4 slice 4 (D756):
+            // `own Fn(..)` too.
             cast->args.push_back(std::move(e));
             e = std::move(cast);
             return;
@@ -6123,12 +6113,35 @@ class Checker {
         // for FnMut) as the callee; each instance turns it into a direct call of the closure
         // type's fn (or a call through a `fn(A): R` argument), see Instantiator::clone.
         if (const auto* bound = fn_bounded(pointer)) {
-            if (e->args[0]->kind != Expr::Name) {
+            if (e->args[0]->kind != Expr::Name && !e->args[0]->is_place) {
                 s.fail("E0901",
                        "calling a closure parameter needs its name (`f(x)`); bind it first",
                        e->args[0]->span);
             }
             const auto& sig = *bound->fn_signature;
+            if (e->args[0]->kind != Expr::Name) {
+                // d4 slice 4 (D756): a captured `f` (`$env.f` / `*$env.f` inside a closure):
+                // wrap the checked place as the Name path's Borrow / Move comes out.
+                auto view = std::make_unique<Expr>();
+                view->span = e->args[0]->span;
+                if (bound->fn_bound_once) {
+                    view->kind = Expr::Move;
+                    view->text = "move";
+                    view->type = pointer;
+                    record_partial_move(*e->args[0]);
+                } else {
+                    view->kind = Expr::Borrow;
+                    view->text = bound->fn_bound_mutable ? "&mut" : "&";
+                    if (bound->fn_bound_mutable && !e->args[0]->mutable_place) {
+                        s.fail("E0104", "an exclusive borrow requires a mutable place", view->span);
+                    }
+                    view->type = Type::compose(bound->fn_bound_mutable ? Type::MutableReference
+                                                                       : Type::SharedReference,
+                                               pointer);
+                }
+                view->args.push_back(std::move(e->args[0]));
+                e->args[0] = std::move(view);
+            }
             if (e->args.size() - 1 != sig.params->size()) {
                 s.fail("E0102",
                        "wrong argument count for closure '" + e->args[0]->text + "': expected " +
@@ -6136,18 +6149,22 @@ class Checker {
                            std::to_string(e->args.size() - 1),
                        e->span);
             }
-            auto name = std::make_unique<Expr>();
-            name->kind = Expr::Name;
-            name->text = e->args[0]->text;
-            name->span = e->args[0]->span;
-            auto borrow = std::make_unique<Expr>();
-            // d4 slice 2 (D752): an FnOnce-bounded `f` is passed by value (`move f`): one call.
-            borrow->kind = bound->fn_bound_once ? Expr::Move : Expr::Borrow;
-            borrow->text = bound->fn_bound_once ? "move" : bound->fn_bound_mutable ? "&mut" : "&";
-            borrow->span = e->args[0]->span;
-            borrow->args.push_back(std::move(name));
-            e->args[0] = std::move(borrow);
-            expression(e->args[0]);
+            if (e->args[0]->kind == Expr::Name) {
+                auto name = std::make_unique<Expr>();
+                name->kind = Expr::Name;
+                name->text = e->args[0]->text;
+                name->span = e->args[0]->span;
+                auto borrow = std::make_unique<Expr>();
+                // d4 slice 2 (D752): an FnOnce-bounded `f` is passed by value (`move f`).
+                borrow->kind = bound->fn_bound_once ? Expr::Move : Expr::Borrow;
+                borrow->text = bound->fn_bound_once      ? "move"
+                               : bound->fn_bound_mutable ? "&mut"
+                                                         : "&";
+                borrow->span = e->args[0]->span;
+                borrow->args.push_back(std::move(name));
+                e->args[0] = std::move(borrow);
+                expression(e->args[0]);
+            }
             for (size_t i = 0; i < sig.params->size(); ++i) {
                 consume_view(e->args[i + 1], (*sig.params)[i]);
             }
@@ -6200,6 +6217,25 @@ class Checker {
                        "closure '" + display(*pointer.element) +
                            "' is FnMut: call it through `&mut " + display(*pointer.element) + "`",
                        e->args[0]->span);
+            }
+            if (pointer.form == Type::MutableReference && e->args[0]->kind != Expr::Name &&
+                e->args[0]->is_place) {
+                // d4 slice 4 (D756): a captured `f: &mut F` (`$env.f`) reborrows as
+                // `&mut *$env.f`, so the env keeps it for the next call.
+                auto dereference = std::make_unique<Expr>();
+                dereference->kind = Expr::Dereference;
+                dereference->span = e->args[0]->span;
+                dereference->type = *pointer.element;
+                dereference->is_place = true;
+                dereference->mutable_place = true;
+                dereference->args.push_back(std::move(e->args[0]));
+                auto borrow = std::make_unique<Expr>();
+                borrow->kind = Expr::Borrow;
+                borrow->text = "&mut";
+                borrow->span = dereference->span;
+                borrow->type = pointer;
+                borrow->args.push_back(std::move(dereference));
+                e->args[0] = std::move(borrow);
             }
             const auto& sig = *bound->fn_signature;
             if (e->args.size() - 1 != sig.params->size()) {
@@ -6822,9 +6858,34 @@ class Checker {
         env.type.traits = std::make_shared<TypeTraits>();
         env.type.traits->borrows = true;
         bool any_borrow = false;
+        // d4 slice 4 (D756): `x(..)` on a captured FnMut value (`own FnMut`, an FnMut closure,
+        // an FnMut-bounded F) needs `&mut x`: the env holds it exclusively (FnMut env).
+        const auto calls_mutably = [&](const Type& held) {
+            const Type& t =
+                held.form == Type::MutableReference && held.element && !held.interface_reference()
+                    ? *held.element
+                    : held;
+            if (t.owned_closure()) {
+                return t.element->fn_interface_mutable();
+            }
+            if (const auto* bound = fn_bounded(t)) {
+                return bound->fn_bound_mutable;
+            }
+            const auto found = program.structures->find(t.name.str());
+            return t.form == Type::Named && found != program.structures->end() &&
+                   found->second->closure && found->second->closure_mutable;
+        };
         for (size_t ci = 0; ci < closure.closure_captures.size(); ++ci) {
             auto& c = closure.closure_captures[ci];
             const auto& b = sources[ci];
+            const bool mutating_call = c.called && calls_mutably(b.type);
+            // An `own FnOnce` capture called in the body is moved out: an owned one makes the
+            // closure FnOnce, a borrowed one is E0205 below.
+            const auto* once_bound = fn_bounded(b.type);
+            if (c.called && ((b.type.owned_closure() && b.type.element->fn_interface_once()) ||
+                             (once_bound && once_bound->fn_bound_once))) {
+                c.consumed = true;
+            }
             if (c.moved) {
                 // d4 (D751): `[move x]`: the env owns x (field type = x's type, initializer
                 // `move x`), the body reads / writes `$env.x`; moving it out makes FnOnce.
@@ -6840,7 +6901,7 @@ class Checker {
                                c.name + "](..)`",
                            e->span);
                 }
-                bool mut = c.assigned || c.written_through || c.receiver;
+                bool mut = c.assigned || c.written_through || c.receiver || mutating_call;
                 for (const auto& m : c.methods) {
                     mut = mut || mutating_method(b.type, m);
                 }
@@ -6878,7 +6939,7 @@ class Checker {
                                c.name + " = ..') or pass it as a parameter",
                            e->span);
                 }
-                bool mut = c.assigned || c.written_through || c.receiver;
+                bool mut = c.assigned || c.written_through || c.receiver || mutating_call;
                 for (const auto& m : c.methods) {
                     mut = mut || mutating_method(pointee, m);
                 }
@@ -6922,7 +6983,8 @@ class Checker {
             }
             // `(*o).n = v` / `*o = v` on an `own T` write through the binding (the place walk
             // clears `assigned` at a Dereference), so they need the same `&mut` env slot.
-            bool mut = c.assigned || c.written_through || (c.receiver && b.mut);
+            bool mut = c.assigned || c.written_through || (c.receiver && b.mut) ||
+                       (mutating_call && b.mut);
             for (const auto& m : c.methods) {
                 mut = mut || (b.mut && mutating_method(b.type, m));
             }

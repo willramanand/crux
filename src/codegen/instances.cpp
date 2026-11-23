@@ -800,7 +800,9 @@ class Instantiator {
         if (e.kind == Expr::Cast && e.dyn_interface) {
             dyn_vtable(*c);
         }
-        if (e.kind == Expr::Cast && e.link_name.empty() && c->type.interface_reference() &&
+        // d4 slice 4 (D756): `own Fn(..)` of a generic fn's closure fills its vtable here too.
+        if (e.kind == Expr::Cast && e.link_name.empty() &&
+            (c->type.interface_reference() || c->type.owned_closure()) &&
             c->type.element->fn_interface()) {
             return fn_vtable(std::move(c));
         }

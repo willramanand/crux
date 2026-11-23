@@ -88,6 +88,13 @@ class Backend {
     // d3 slice 6 (D754): `fn(A): R` -> `&Fn` thunk names, each emitted once per module (queue).
     std::set<std::string> fn_thunks;
     std::vector<std::pair<std::string, Callee>> fn_thunk_queue;
+    // d4 slice 4 (D756): `own FnOnce` slot-0 thunks: name -> (closure fn, env type).
+    struct OnceThunk {
+        std::string name, closure;
+        Type env;
+    };
+    std::set<std::string> once_thunks;
+    std::vector<OnceThunk> once_thunk_queue;
     uint64_t owned_temporary_id = 0, scratch_id = 0; // per function; 64-bit, cannot overflow
     // Scratch slots by IR type that hold nothing live: free for the next scratch().
     std::map<IrType, std::vector<Addr>> spare_scratch;
@@ -349,7 +356,16 @@ class Backend {
     Value interface_reference(const Expr& coercion);
     // R4d d4 slice 3 (D753): frees an `own Fn(..)` {env, vtable}: the vtable drop slot (null =
     // no cleanup) on the env, then crux_deallocate by the size / align slots (D828 layout).
-    void release_owned_closure(const Value& fat);
+    // d4 slice 4 (D756): `drop` false after an `own FnOnce(..)` call (slot 0 consumed the env):
+    // free only.
+    void release_owned_closure(const Value& fat, bool drop = true);
+    // d4 slice 4 (D756): vtable slot 0 of a closure as `own FnOnce(..)`: `(ptr env, A..): R`
+    // that consumes the env behind the pointer. A body-FnOnce closure fn (env by value) gets
+    // the env loaded from the box (an Indirect env is passed as the box itself); an Fn / FnMut
+    // one is called with the pointer, then the env is dropped in place. Either way the caller
+    // only frees the box after the call.
+    std::string once_thunk(const Type& env, const std::string& closure);
+    void emit_once_thunk(const OnceThunk& thunk);
     // d3 slice 6 (D754): the `(ptr env, A..): R` thunk that calls the `fn(A): R` pointer stored
     // at env (vtable slot 0 of `&p` as `&Fn`); named after the IR signature, defined once.
     std::string fn_pointer_thunk(const Type& pointer);

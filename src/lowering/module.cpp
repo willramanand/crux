@@ -85,6 +85,91 @@ void Backend::emit_fn_pointer_thunk(const std::string& name, const Callee& targe
     }
     close_function();
 }
+std::string Backend::once_thunk(const Type& env, const std::string& closure) {
+    std::string name = "crux_oncethunk$" + closure;
+    if (once_thunks.insert(name).second) {
+        // The env leads the closure fn's IR parameters: a pointer (Fn / FnMut), or the env
+        // by value (body-FnOnce: one Scalar / Indirect parameter or its Direct leaves).
+        Callee thunk = module.callee(closure);
+        size_t lead = 1;
+        const auto found = program.structures->find(env.name.str());
+        if (found != program.structures->end() && found->second->closure_once &&
+            passing(env) == Passing::Direct) {
+            lead = types.leaves(ir(env)).size();
+        }
+        thunk.name = name;
+        const auto drop_lead = [&](auto& list) {
+            list.erase(list.begin(), std::next(list.begin(), static_cast<std::ptrdiff_t>(
+                                                                 std::min(lead, list.size()))));
+        };
+        drop_lead(thunk.params);
+        drop_lead(thunk.pointees);
+        drop_lead(thunk.param_attributes);
+        thunk.params.insert(thunk.params.begin(), types.ptr());
+        thunk.pointees.insert(thunk.pointees.begin(), IrType());
+        thunk.param_attributes.insert(thunk.param_attributes.begin(), Attributes{});
+        thunk.foreign = false;
+        module.declare(thunk);
+        if (env.needs_cleanup()) {
+            drop_name(env); // queued before the drop glue loop ends
+        }
+        once_thunk_queue.push_back({name, closure, env});
+    }
+    return name;
+}
+void Backend::emit_once_thunk(const OnceThunk& thunk) {
+    const Callee target = module.callee(thunk.closure);
+    const Callee& own = module.callee(thunk.name);
+    std::vector<Parameter> parameters{{{}, "%env"}};
+    for (size_t i = 1; i < own.params.size(); ++i) {
+        parameters.push_back({{}, "%a" + std::to_string(i)});
+    }
+    fn.define(cgu.whole_program ? "internal" : "linkonce_odr hidden", own, parameters, {});
+    if (debug()) {
+        sink.debug_artificial(thunk.name);
+    }
+    const auto pointer = fn.argument("%env");
+    const auto env = fn.parameter("%env", ir(thunk.env)); // the box holding the env
+    const auto found = program.structures->find(thunk.env.name.str());
+    const bool once = found != program.structures->end() && found->second->closure_once;
+    std::vector<Arg> arguments;
+    if (!once) {
+        arguments.emplace_back(pointer);
+    } else if (const auto how = passing(thunk.env); how == Passing::Direct) {
+        for (auto& leaf : fn.load_leaves(env)) {
+            arguments.emplace_back(leaf.type == types.i1() ? widen_bool(leaf) : leaf);
+        }
+    } else if (how == Passing::Indirect) {
+        // The callee owns its by-value copy: the box itself serves (freed after, not dropped).
+        arguments.emplace_back(env, types);
+    } else {
+        arguments.emplace_back(fn.load(env));
+    }
+    for (size_t i = 1; i < own.params.size(); ++i) {
+        const auto arg_name = "%a" + std::to_string(i);
+        if (own.pointees[i]) {
+            arguments.emplace_back(fn.parameter(arg_name, own.pointees[i]), types);
+        } else {
+            arguments.emplace_back(fn.argument(arg_name));
+        }
+    }
+    std::optional<Value> result;
+    if (target.sret) {
+        const auto dest = fn.parameter("%ret", target.sret);
+        fn.call(target, arguments, &dest);
+    } else {
+        result = fn.call(target, arguments);
+    }
+    if (!once) {
+        drop_at(thunk.env, env);
+    }
+    if (result) {
+        fn.ret(*result);
+    } else {
+        fn.ret();
+    }
+    close_function();
+}
 void Backend::emit_drop(const Type& type) {
     const auto& name = drop_names.at(type.name);
     fn.define(cgu.whole_program ? "internal" : "linkonce_odr hidden", module.callee(name),
@@ -358,6 +443,10 @@ void Backend::run() {
     for (size_t i = 0; i < fn_thunk_queue.size(); ++i) {
         const auto thunk = fn_thunk_queue[i];
         emit_fn_pointer_thunk(thunk.first, thunk.second);
+    }
+    for (size_t i = 0; i < once_thunk_queue.size(); ++i) {
+        const auto thunk = once_thunk_queue[i];
+        emit_once_thunk(thunk);
     }
     // ir-verify goes to the entry CGU only; llvm-fatal to whichever CGU the driver set it for
     // (the entry CGU unless CRUX_INTERNAL_IR_FAULT_CGU names another, P1c 13).

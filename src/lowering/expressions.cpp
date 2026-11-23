@@ -89,6 +89,11 @@ Value Backend::interface_reference(const Expr& coercion) {
         slot_names = {fn_pointer_thunk(*coercion.args[0]->type.element)};
         table_name = "crux_vt$" + slot_names[0];
     }
+    if (coercion.type.owned_closure() && coercion.type.element->fn_interface_once() &&
+        slot_names.size() == 1 && !slot_names[0].empty()) {
+        // d4 slice 4 (D756): an `own FnOnce` call consumes the env through slot 0.
+        slot_names = {once_thunk(*coercion.args[0]->type.element, slot_names[0])};
+    }
     auto found = vtables.find(table_name);
     if (found == vtables.end()) {
         std::vector<Callee> slots;
@@ -111,19 +116,21 @@ Value Backend::interface_reference(const Expr& coercion) {
     auto fat = fn.insert(fn.poison(ir(coercion.type)), data, 0);
     return fn.insert(fat, table, 1);
 }
-void Backend::release_owned_closure(const Value& fat) {
+void Backend::release_owned_closure(const Value& fat, bool drop) {
     const auto data = fn.extract(fat, 0);
     const auto table = fn.extract(fat, 1);
     // A closure vtable: [call, drop, size, align] (one call slot, D748 + D828).
     auto slot = [&](std::size_t i) { return vtable_slot(table, 4, i); };
-    const auto drop = slot(1);
-    auto yes = label(), end = label();
-    fn.br(fn.icmp(Pred::Ne, drop, fn.null_pointer()), yes, end);
-    begin(yes);
-    const Callee glue{"crux_drop", types.void_type(), {types.ptr()}, {IrType{}}, {}};
-    fn.call_indirect(glue, drop, {Arg(data)});
-    jump(end);
-    begin(end);
+    if (drop) {
+        const auto glue_slot = slot(1);
+        auto yes = label(), end = label();
+        fn.br(fn.icmp(Pred::Ne, glue_slot, fn.null_pointer()), yes, end);
+        begin(yes);
+        const Callee glue{"crux_drop", types.void_type(), {types.ptr()}, {IrType{}}, {}};
+        fn.call_indirect(glue, glue_slot, {Arg(data)});
+        jump(end);
+        begin(end);
+    }
     const auto size = fn.cast(CastOp::PtrToInt, slot(2), types.i64());
     const auto align = fn.cast(CastOp::PtrToInt, slot(3), types.i64());
     fn.call(module.callee("crux_deallocate"),

@@ -334,8 +334,9 @@ Value Backend::dynamic_call(const Expr& call, const std::vector<Arg>& operands, 
     arguments[0] = Arg(data);
     auto result = fn.call_indirect(signature, target, arguments, signature.sret ? &dest : nullptr);
     if (call.args[0]->type.owned_closure()) {
-        // d4 slice 3 (D753): an `own FnOnce(..)` call consumed `f`: free its env now.
-        release_owned_closure(fat);
+        // d4 slice 3 (D753): an `own FnOnce(..)` call consumed `f`: free its box now. d4
+        // slice 4 (D756): slot 0 (once_thunk) consumed the env itself, so no drop here.
+        release_owned_closure(fat, false);
     }
     return result ? *result : Value{};
 }

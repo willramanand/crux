@@ -6271,16 +6271,12 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(source, 42, mode=mode)
         self.accept(source, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        # d4 slice 4 (D756): boxing and a captured bound F call run now
+        # (test_closure_calls_captured_closure_run).
         cases = {
-            "boxed": ("fn mk<T>(x: T, k: i32): own Fn(i32): i32 {\n"
-                      "return new fn [move k](v: i32): i32 => v + k; }\nfn main() {}",
-                      "boxing a closure of a generic fn"),
             "non-capturing as pointer": ("fn id<T>(x: T): T { let f = fn(y: T): T => y;\n"
                                          "return f(x); }\nfn main() {}",
                                          "generic function cannot become a function pointer"),
-            "captured bound F called": ("fn c<F: Fn(i32): i32>(f: F): i32 {\n"
-                                        "let g = fn(v: i32): i32 => f(v); return g(1); }\n"
-                                        "fn main() {}", "calling a closure parameter"),
         }
         for name, (body, text) in cases.items():
             with self.subTest(name=name):
@@ -6603,15 +6599,148 @@ fn main():i32{
                 "fn main() { " + res + " let f: own Fn(i32): i32 =\n"
                 "new fn [move r](): i32 => r.id; }", "E0102", "signature differs"),
             "&FnOnce": ("fn ap(f: &FnOnce(): i32) { }", "E0901", "own FnOnce"),
-            "consuming env as own FnOnce": (
+            # d4 slice 4 (D756): a consuming env meets only `own FnOnce`, called once.
+            "consuming env as own Fn": (
+                "fn main() { " + res + " let f: own Fn(): i32 =\n"
+                "new fn [move r](): i32 => consume(move r); }", "E0102", "moves a capture out"),
+            "consuming own FnOnce called twice": (
                 "fn main() { " + res + " let o: own FnOnce(): i32 =\n"
-                "new fn [move r](): i32 => consume(move r); }", "E0901", "by-pointer thunk"),
+                "new fn [move r](): i32 => consume(move r); o(); o(); }", "E0201", "moved"),
+            "captured own FnMut through let": (
+                "fn main() { " + res + " let g: own FnMut(): i32 =\n"
+                "new fn [move r](): i32 { r.id += 1; return r.id; };\n"
+                "var h = fn(): i32 => g(); h(); }", "E0104", "mutable place"),
+            "borrowed own FnOnce called in a closure": (
+                "fn main() { " + res + " let o: own FnOnce(): i32 =\n"
+                "new fn [move r](): i32 => consume(move r);\n"
+                "let h = fn(): i32 => o(); h(); }", "E0205", "capture it by value"),
+            "captured own FnOnce called twice": (
+                "fn main() { " + res + " let o: own FnOnce(): i32 =\n"
+                "new fn [move r](): i32 => consume(move r);\n"
+                "let h = fn [move o](): i32 => o() + o(); h(); }", "E0201", "moved"),
+            "closure calling an FnMut capture through let": (
+                "fn main() { var n = 0; var c = fn(): i32 { n += 1; return n; };\n"
+                "let o = fn [move c](): i32 => c(); o(); }", "E0104", "mutable place"),
         }
         for name, (text, code, needle) in cases.items():
             with self.subTest(name=name):
                 data = self.reject(pre + text + "\n", code,
                                    status="unsupported" if code == "E0901" else "error")
                 self.assertTrue(any(needle in d["message"] for d in data["diagnostics"]), data)
+
+    def test_owned_fn_once_consuming_runs(self):
+        # R4d d4 slice 4 (D756): a closure that moves a capture out (env by value) as `own
+        # FnOnce(..)`: vtable slot 0 is a thunk that loads the env from the box (Direct leaves,
+        # or the box itself for an Indirect env) and the call frees the box without a drop; an
+        # uncalled one drops its env once. A closure calling a captured `own FnMut` is FnMut; a
+        # captured `own FnOnce` called in a body makes that closure FnOnce. Old code: E0901
+        # "needs a by-pointer thunk" / E0104 on the FnMut capture.
+        body = (
+            "struct Res { id: i32; }\n"
+            "drop fn Res(self: &mut Res) { }\n"
+            "struct Big { a: i64; b: i64; c: i64; d: i64; e: i64; }\n"
+            "fn consume(r: Res): i32 { return r.id; }\n"
+            "fn run(f: own FnOnce(i32): i32): i32 { return f(1); }\n"
+            "fn take(f: own FnOnce(): i32): i32 { return f(); }\n"
+            "fn make(r: Res): own FnOnce(i32): i32 {\n"
+            "    return new fn [move r](k: i32): i32 => consume(move r) + k;\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    let r = Res { id: 5 };\n"
+            "    let o: own FnOnce(i32): i32 = new fn [move r](k: i32): i32 => consume(move r) + k;\n"
+            "    if (o(2) != 7) { return 1; }\n"
+            "    if (run(make(Res { id: 9 })) != 10) { return 2; }\n"
+            "    let u = Res { id: 3 };\n"
+            "    let unused: own FnOnce(i32): i32 =\n"
+            "        new fn [move u](k: i32): i32 => consume(move u) + k;\n"
+            "    let big = Big { a: 1, b: 2, c: 3, d: 4, e: 5 };\n"
+            "    let s = Res { id: 6 };\n"
+            "    let g: own FnOnce(): i32 =\n"
+            "        new fn [move big, move s](): i32 => consume(move s) + (big.e as i32);\n"
+            "    if (take(move g) != 11) { return 3; }\n"
+            "    let w = Res { id: 1 };\n"
+            "    var counter: own FnMut(): i32 = new fn [move w](): i32 { w.id += 1; return w.id; };\n"
+            "    var outer = fn(): i32 => counter() + counter();\n"
+            "    if (outer() != 5) { return 4; }\n"
+            "    let x = Res { id: 2 };\n"
+            "    let inner: own FnOnce(): i32 = new fn [move x](): i32 => consume(move x);\n"
+            "    let wrap = fn [move inner](): i32 => inner() * 10;\n"
+            "    if (wrap() != 20) { return 5; }\n"
+            "    return 42;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.resources(body, frees=[1, 2, 4, 6, 5, 3], mode=mode,
+                               drops=["Res", "Res", "Res", "Res", "$closure4$env", "Res",
+                                      "$closure2$env", "Res"])
+        source = self.fixture("module resources; " + body)
+        executable = source.parent / "asan.exe"
+        data = self.envelope(self.invoke("build", source, "-o", executable, "--sanitize=address",
+                                         "--format", "json"))
+        if data["diagnostics"] and data["diagnostics"][0]["code"] == "E0816":
+            self.skipTest("no ASan runtime captured by this build")
+        self.assertEqual(data["diagnostics"], [], data)
+        result = subprocess.run([str(executable)], capture_output=True, text=True,
+                                timeout=30 * SCALE)
+        self.assertEqual(result.returncode, 42, result.stderr)
+
+    def test_closure_calls_captured_closure_run(self):
+        # R4d d4 slice 4 (D756): a closure calls a captured closure value: an FnMut closure
+        # moved in, a captured `f: &mut F` (reborrowed per call), a bounded `f: F` moved in
+        # (Fn / FnMut / FnOnce) or borrowed, and a generic fn's closure boxed as `own Fn`.
+        # Old code: E0901 "calling a closure parameter needs its name" / "boxing a closure of a
+        # generic fn"; E0205 on the `&mut F` capture.
+        source = (
+            "module main;\n"
+            "struct Res { id: i32; }\n"
+            "drop fn Res(self: &mut Res) { }\n"
+            "fn consume(r: Res): i32 { return r.id; }\n"
+            "fn twice<F: FnMut(): i32>(f: &mut F): i32 {\n"
+            "    var g = fn(): i32 => f() + f();\n"
+            "    return g();\n"
+            "}\n"
+            "fn twice_own<F: FnMut(): i32>(f: F): i32 {\n"
+            "    var g = fn [move f](): i32 => f() + f();\n"
+            "    return g();\n"
+            "}\n"
+            "fn shared<F: Fn(i32): i32>(f: F): i32 {\n"
+            "    let g = fn(): i32 => f(1) + f(2);\n"
+            "    return g();\n"
+            "}\n"
+            "fn once<F: FnOnce(): i32>(f: F): i32 {\n"
+            "    let g = fn [move f](): i32 => f() + 1;\n"
+            "    return g();\n"
+            "}\n"
+            "fn boxed<T>(x: T, n: i32): own Fn(): i32 {\n"
+            "    return new fn [move x, move n](): i32 => n;\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    var n = 0;\n"
+            "    var c = fn(): i32 { n += 1; return n; };\n"
+            "    var outer = fn [move c](): i32 => c() * 10;\n"
+            "    if (outer() != 10 || outer() != 20) { return 1; }\n"
+            "    var m = 0;\n"
+            "    var d = fn(): i32 { m += 2; return m; };\n"
+            "    if (twice(&mut d) != 6) { return 2; }\n"
+            "    var k = 0;\n"
+            "    if (twice_own(fn(): i32 { k += 1; return k; }) != 3) { return 3; }\n"
+            "    let base = 10;\n"
+            "    if (shared(fn(v: i32): i32 => v + base) != 23) { return 4; }\n"
+            "    let r = Res { id: 4 };\n"
+            "    if (once(fn [move r](): i32 => consume(move r)) != 5) { return 5; }\n"
+            "    let b = boxed(Res { id: 7 }, 6);\n"
+            "    if (b() != 6) { return 6; }\n"
+            "    let s = boxed(3, 8);\n"
+            "    if (s() != 8) { return 7; }\n"
+            "    return 42;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+        self.accept(source, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        data = self.reject("module main;\nfn c<F: FnMut(): i32>(f: F): i32 {\n"
+                           "var g = fn(): i32 => f(); return g(); }\nfn main() {}\n", "E0104")
+        self.assertTrue(any("mutable place" in d["message"] for d in data["diagnostics"]), data)
 
     def test_move_closure_nested_in_once_runs(self):
         # R4d d4 fix: a closure nested in an FnOnce closure (env by value) reads the outer
@@ -12078,15 +12207,17 @@ fn main():i32{
 
     def test_future_function_expressions_are_explicitly_unsupported(self):
         # R4d d2: plain function expressions (no capture list) compile and run; capture lists
-        # (`[move x]`) run since R4d d4, `own Fn` since d4 slice 3; a consuming closure as
-        # `own FnOnce` stays refused (needs a by-pointer thunk).
+        # (`[move x]`) run since R4d d4, `own Fn` since d4 slice 3, a consuming closure as
+        # `own FnOnce` since d4 slice 4; a closure borrowing another borrowing closure stays
+        # refused (move it in instead).
         for mode in ('debug','release'):
             self.native('module callbacks; fn main():i32{let callback=fn(value:i32):i32{return value*2;};return callback(21);}',42,mode=mode)
-        source=self.fixture('module callbacks; struct Resource{} fn eat(r: own Resource){} fn main(){let resource=new Resource{};let callback: own FnOnce() = new fn [move resource](){ eat(move resource); };}')
+            self.native('module callbacks; struct Resource{} fn eat(r: own Resource){} fn main():i32{let resource=new Resource{};let callback: own FnOnce() = new fn [move resource](){ eat(move resource); };callback();return 42;}',42,mode=mode)
+        source=self.fixture('module callbacks; fn main(){var n=0;var c=fn():i32{n+=1;return n;};let o=fn():i32=>c();}')
         result=self.envelope(self.invoke('check',source,'--format','json'))
         self.assertEqual(result['status'],'unsupported')
         self.assertEqual(result['diagnostics'][0]['code'],'E0901')
-        self.assertIn('own Fn',result['diagnostics'][0]['message'])
+        self.assertIn('noncopyable ref struct',result['diagnostics'][0]['message'])
         self.assertEqual(result['checks']['ownership'],'not_run')
         caps=json.loads(self.invoke('capabilities','--format','json').stdout)
         self.assertIn('anonymous_functions',caps['unsupported'])
