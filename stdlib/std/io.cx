@@ -210,6 +210,12 @@ fn os_error(code: i32): Error {
     return Error { kind: kind_of(code), code: code };
 }
 
+/// The error for OS error number `code` (errno on POSIX, a Win32 error on Windows); its kind
+/// comes from the same per-OS map the streams use.
+pub fn Error.from_os(code: i32): Error {
+    return os_error(code);
+}
+
 // Win32 error code -> kind.
 @target::os("windows")
 fn kind_of(code: i32): ErrorKind {

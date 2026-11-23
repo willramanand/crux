@@ -354,6 +354,27 @@ void goldens() {
                     "define i32 @main() {\nentry:\n  %status = call i32 @user_main()\n"
                     "  ret i32 %status\n}\n",
             "definition header + entry point: " + code);
+    // R6a.3 (D982 / D844): startup hooks make the shim take (argc, argv) and call the runtime
+    // first; none keeps `main()` (above).
+    for (const bool args : {true, false}) {
+        Fixture hooked;
+        const Callee user{"user_main", hooked.types.void_type(), {}, {}, {}};
+        hooked.module.declare(user);
+        hooked.sink.take_code();
+        hooked.module.entry_point(hooked.module.callee("user_main"), {args, true});
+        const auto shim = hooked.sink.take_code();
+        const std::string set_args =
+            args ? "  call void @crux_rt_set_args(i32 %argc, ptr %argv)\n" : "";
+        require(shim == "define i32 @main(i32 %argc, ptr %argv) {\nentry:\n" + set_args +
+                            "  call void @crux_rt_ignore_sigpipe()\n"
+                            "  call void @user_main()\n  ret i32 0\n}\n",
+                "entry point with hooks: " + shim);
+        const auto declared = hooked.sink.declarations_text();
+        require((declared.find("declare void @crux_rt_set_args(i32, ptr)") != std::string::npos) ==
+                        args &&
+                    declared.find("declare void @crux_rt_ignore_sigpipe()") != std::string::npos,
+                "hook declarations: " + declared);
+    }
 }
 
 void mismatches() {

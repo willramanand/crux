@@ -619,17 +619,18 @@ Addr ModuleBuilder::vtable(const std::string& name, bool comdat, const std::vect
 Value ModuleBuilder::function_address(const Callee& callee) {
     return {types.ptr(), sink.function_address(callee)};
 }
-void ModuleBuilder::entry_point(const Callee& main) {
+void ModuleBuilder::entry_point(const Callee& main, const StartupHooks& hooks) {
     const bool returns_status = main.result == types.i32();
     if (!main.params.empty() || main.sret ||
         (!returns_status && main.result != types.void_type())) {
         type_mismatch("entry point @" + main.name, "() -> void or i32",
                       main.result ? main.result.text() : "nothing", "main");
     }
-    // `define i32 @main()`: the call and the `ret`.
+    // `define i32 @main()`: the call and the `ret`, plus one call per startup hook.
     ++counted.functions;
-    counted.instructions += 2;
-    sink.entry_point(main, every_function);
+    counted.instructions +=
+        2 + static_cast<size_t>(hooks.args) + static_cast<size_t>(hooks.ignore_sigpipe);
+    sink.entry_point(main, every_function, hooks);
 }
 void ModuleBuilder::test_entry_point(const std::vector<Callee>& tests, const std::string& list) {
     for (const auto& test : tests) {

@@ -1,0 +1,91 @@
+/// OS strings (r6a-os-interop.md D981): text the OS hands over (arguments, environment, the
+/// current directory) kept lossless. On POSIX the bytes are the OS's own; on Windows they are
+/// WTF-8 (UTF-8 plus the 3-byte form of an unpaired surrogate), so any UTF-16 the OS stores
+/// round-trips. `to_str` gives a `StringView` only when the bytes are well-formed UTF-8.
+module std::ffi;
+
+import std::collection::ArrayList;
+import std::collection;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+import std::string::utf8::Utf8Error;
+
+/// An owned OS string (POSIX bytes / Windows WTF-8).
+pub struct OsString {
+    bytes: ArrayList<u8>;
+}
+
+/// A borrowed OS string.
+pub ref struct OsStr {
+    bytes: Slice<u8>;
+}
+
+/// An empty OS string.
+pub fn OsString.new(): Self {
+    return OsString { bytes: ArrayList<u8>.new() };
+}
+
+/// Takes `bytes` as an OS string without copying or checking.
+pub fn OsString.from_bytes(bytes: ArrayList<u8>): Self {
+    return OsString { bytes: move bytes };
+}
+
+/// The raw bytes (POSIX bytes / Windows WTF-8).
+pub fn OsString.as_bytes(self: &Self): Slice<u8> from self {
+    return collection::as_slice(&self.bytes);
+}
+
+/// A borrowed view.
+pub fn OsString.as_os_str(self: &Self): OsStr from self {
+    return OsStr { bytes: collection::as_slice(&self.bytes) };
+}
+
+/// Length in bytes.
+pub fn OsString.len(self: &Self): usize {
+    return self.bytes.len();
+}
+
+/// True when there are no bytes.
+pub fn OsString.is_empty(self: &Self): bool {
+    return self.bytes.len() == 0;
+}
+
+/// The text, or the first invalid sequence when the bytes are not well-formed UTF-8 (a
+/// Windows unpaired surrogate is one).
+pub fn OsString.to_str(self: &Self): StringView fails Utf8Error {
+    let bytes = collection::as_slice(&self.bytes);
+    if let error = utf8::first_error(bytes) {
+        return err(error);
+    }
+    // SAFETY: just validated; the view borrows `self`.
+    unsafe {
+        return ok(StringView.from_utf8_unchecked(bytes));
+    }
+}
+
+/// An owned UTF-8 copy; each invalid sequence becomes U+FFFD.
+pub fn OsString.to_string_lossy(self: &Self): String {
+    return String.from_utf8_lossy(collection::as_slice(&self.bytes));
+}
+
+/// The raw bytes.
+pub fn OsStr.as_bytes(self: &Self): Slice<u8> from self {
+    return self.bytes;
+}
+
+/// Length in bytes.
+pub fn OsStr.len(self: &Self): usize {
+    return self.bytes.len();
+}
+
+/// The text, or the first invalid sequence (see `OsString.to_str`).
+pub fn OsStr.to_str(self: &Self): StringView fails Utf8Error {
+    if let error = utf8::first_error(self.bytes) {
+        return err(error);
+    }
+    // SAFETY: just validated; the view borrows `self`.
+    unsafe {
+        return ok(StringView.from_utf8_unchecked(self.bytes));
+    }
+}

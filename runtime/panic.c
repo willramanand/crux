@@ -382,3 +382,5 @@ int crux_test_main(int argc, char** argv, uint64_t count, const CruxTest* tests,
     }
     return 0;
 }
+// R6a.3: startup hooks (args, SIGPIPE) in the same precompiled object.
+#include "args.c"

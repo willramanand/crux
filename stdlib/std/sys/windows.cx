@@ -4,6 +4,12 @@
 /// failed call, never a dangling pointer.
 module std::sys::windows;
 
+import std::collection::ArrayList;
+import std::collection;
+import std::ffi::OsString;
+import std::string::utf16;
+import std::sys::cmdline;
+
 extern C fn GetStdHandle(which: u32): c_size;
 extern C fn ReadFile(
     handle: c_size,
@@ -28,7 +34,11 @@ extern C fn WriteConsoleW(
     reserved: c_size
 ): c_int;
 extern C fn GetLastError(): u32;
+extern C fn SetLastError(code: u32);
 extern C fn ExitProcess(code: c_int);
+extern C fn GetCommandLineW(): (const u16*)?;
+extern C fn GetEnvironmentVariableW(name: const u16*, buffer: u16*, size: u32): u32;
+extern C fn GetCurrentDirectoryW(size: u32, buffer: u16*): u32;
 
 // One call moves at most this many bytes (DWORD count); longer requests are short ops.
 const MAX_CHUNK: usize = 1073741824;
@@ -146,6 +156,172 @@ pub fn write_console(handle: usize, units: Slice<u16>): usize fails i32 {
         return err(win32_code(code));
     }
     return ok(done as usize);
+}
+
+// ---- Arguments, environment, current directory (R6a.3) ----
+
+/// Error code std reports for an allocation failure in the calls below (no Win32 code is
+/// negative except ones past 0x7FFFFFFF, which these calls never return).
+pub const NO_MEMORY: i32 = -1;
+// The OS caps a command line at 32767 units (UNICODE_STRING); scanning stops there, so a
+// missing NUL never runs past it.
+const MAX_COMMAND_LINE: usize = 32768;
+const ERROR_ENVVAR_NOT_FOUND: u32 = 203;
+
+/// Appends the process arguments (GetCommandLineW split by `cmdline::split`) to `out`.
+pub fn args(out: &mut ArrayList<OsString>) fails i32 {
+    var line: (const u16*)? = null;
+    // SAFETY: GetCommandLineW returns the process's own string (lives for the process).
+    unsafe {
+        line = GetCommandLineW();
+    }
+    var units = ArrayList<u16>.new();
+    if let p = line {
+        var i: usize = 0;
+        while (i < MAX_COMMAND_LINE) {
+            var unit: u16 = 0;
+            // SAFETY: the string is NUL-terminated; the loop stops at the NUL (or the cap).
+            unsafe {
+                unit = p.add(i).read();
+            }
+            if (unit == 0) {
+                break;
+            }
+            match units.try_push(unit) {
+                ok() => {},
+                err(e) => {
+                    return err(NO_MEMORY);
+                },
+            }
+            i += 1;
+        }
+    }
+    match cmdline::split(collection::as_slice(&units), out) {
+        ok() => {},
+        err(e) => {
+            return err(NO_MEMORY);
+        },
+    }
+    return ok();
+}
+
+// The next buffer size after `size` was too small and the OS asked for `needed`: `needed`,
+// or (a value that changed between calls) a bit more than `size`; never wraps (an OS
+// string is far below 4 Gi units, and the allocation fails long before).
+fn grow_to(size: u32, needed: u32): u32 {
+    if (needed > size) {
+        return needed;
+    }
+    if (size > 2147483647) {
+        return size;
+    }
+    return size * 2;
+}
+
+// `buf` cleared and filled with `n` zero units.
+fn zeroed(buf: &mut ArrayList<u16>, n: usize): bool {
+    buf.clear();
+    match buf.try_reserve(n) {
+        ok() => {},
+        err(e) => {
+            return false;
+        },
+    }
+    for (var i: usize = 0; i < n; i += 1) {
+        buf.push_within_capacity(0);
+    }
+    return true;
+}
+
+// The WTF-8 form of `units` appended to `out`.
+fn put_wtf8(units: Slice<u16>, out: &mut ArrayList<u8>): bool {
+    match utf16::to_wtf8(units, out) {
+        ok() => {
+            return true;
+        },
+        err(e) => {
+            return false;
+        },
+    }
+}
+
+/// Appends the value of environment variable `name` (WTF-8, no NUL inside: the caller checks)
+/// to `out` as WTF-8; false when it is unset. Size-retry loop: a value that grows between two
+/// calls is fetched again.
+pub fn env_var(name: Slice<u8>, out: &mut ArrayList<u8>): bool fails i32 {
+    var wide = ArrayList<u16>.new();
+    var named = match utf16::from_wtf8(name, &mut wide) { ok() => true, err(e) => false, };
+    named = named && match wide.try_push(0) { ok() => true, err(e) => false, };
+    if (!named) {
+        return err(NO_MEMORY);
+    }
+    var buf = ArrayList<u16>.new();
+    var size: u32 = 256;
+    while (true) {
+        if (!zeroed(&mut buf, size as usize)) {
+            return err(NO_MEMORY);
+        }
+        var got: u32 = 0;
+        var code: u32 = 0;
+        let named_units: Slice<u16> = collection::as_slice(&wide);
+        let into: SliceMut<u16> = collection::as_mut_slice(&mut buf);
+        // SAFETY: `wide` is NUL-terminated; `buf` holds `size` writable units.
+        unsafe {
+            SetLastError(0);
+            got = GetEnvironmentVariableW(named_units.as_ptr(), into.as_mut_ptr(), size);
+            if (got == 0) {
+                code = GetLastError();
+            }
+        }
+        if (got == 0) {
+            if (code == ERROR_ENVVAR_NOT_FOUND) {
+                return ok(false);
+            }
+            if (code != 0) {
+                return err(win32_code(code));
+            }
+            return ok(true); // set, empty
+        }
+        if (got < size) {
+            if (!put_wtf8(collection::as_slice(&buf).slice(0, got as usize), out)) {
+                return err(NO_MEMORY);
+            }
+            return ok(true);
+        }
+        // Too small: `got` is the size needed, NUL included.
+        size = grow_to(size, got);
+    }
+}
+
+/// Appends the current directory (WTF-8) to `out`.
+pub fn current_dir(out: &mut ArrayList<u8>) fails i32 {
+    var buf = ArrayList<u16>.new();
+    var size: u32 = 260;
+    while (true) {
+        if (!zeroed(&mut buf, size as usize)) {
+            return err(NO_MEMORY);
+        }
+        var got: u32 = 0;
+        var code: u32 = 0;
+        let into: SliceMut<u16> = collection::as_mut_slice(&mut buf);
+        // SAFETY: `buf` holds `size` writable units.
+        unsafe {
+            got = GetCurrentDirectoryW(size, into.as_mut_ptr());
+            if (got == 0) {
+                code = GetLastError();
+            }
+        }
+        if (got == 0) {
+            return err(win32_code(code));
+        }
+        if (got < size) {
+            if (!put_wtf8(collection::as_slice(&buf).slice(0, got as usize), out)) {
+                return err(NO_MEMORY);
+            }
+            return ok();
+        }
+        size = grow_to(size, got);
+    }
 }
 
 // A Win32 error code as i32 (all fit; anything larger keeps its bits as a negative).

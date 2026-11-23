@@ -25,6 +25,16 @@ struct IrCounts {
     uint64_t functions = 0;
     uint64_t instructions = 0;
 };
+// R6a.3 (D982 / D844): runtime/args.c hooks the entry shim calls before `main`. Set only for
+// POSIX programs importing std::env (args) / std::io (sigpipe); with neither the shim stays
+// `main()` (pay for what you use: hello world unchanged).
+struct StartupHooks {
+    bool args = false;
+    bool ignore_sigpipe = false;
+    bool any() const {
+        return args || ignore_sigpipe;
+    }
+};
 struct IrTypeNode;
 
 // An interned IR type. Two types are equal when their spellings are: `{T}` and `{ T }` differ,
@@ -376,7 +386,7 @@ class ModuleBuilder {
     IrTypes& types;
     // `define i32 @main()` calling `main`, which takes nothing and returns void or i32 (a void
     // main exits with status 0).
-    void entry_point(const Callee& main);
+    void entry_point(const Callee& main, const StartupHooks& hooks = {});
     // H1.5 slice 5d (D83): `LLVMFuzzerTestOneInput` calling `target`, which takes one Slice<u8>
     // view (ptr, i64) and returns void.
     void fuzz_entry_point(const Callee& target);

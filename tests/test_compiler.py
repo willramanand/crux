@@ -15147,6 +15147,241 @@ fn main():i32{
                 result = self.invoke("check", source, "--target", target, "--format", "json")
                 self.assertEqual(result.returncode, 0, self.envelope(result))
 
+    ENV_PROGRAM = """\
+        module main;
+        import std::env;
+        import std::io;
+        import std::ffi::OsString;
+        import std::string::StringView;
+        import std::string::utf8;
+
+        fn put(out: &mut io::Stdout, tag: StringView, bytes: Slice<u8>) {
+            match io::write_all(out, tag.bytes()) { ok() => {}, err(e) => {}, }
+            match io::write_all(out, bytes) { ok() => {}, err(e) => {}, }
+            match io::write_all(out, "\\n".bytes()) { ok() => {}, err(e) => {}, }
+        }
+
+        fn show(out: &mut io::Stdout, tag: StringView, name: StringView): bool {
+            match env::var_os(name) {
+                ok(v) => {
+                    if let s = move v {
+                        put(out, tag, s.as_bytes());
+                    } else {
+                        put(out, tag, "<unset>".bytes());
+                    }
+                    return true;
+                },
+                err(e) => {
+                    return false;
+                },
+            }
+        }
+
+        fn size(text: StringView): usize {
+            return text.byte_len();
+        }
+
+        fn measure(a: &OsString): usize fails utf8::Utf8Error {
+            return ok(size(try a.to_str()));
+        }
+
+        fn main(): i32 {
+            var out = io::stdout();
+            let args = env::args();
+            for (var i: usize = 1; i < args.len(); i += 1) {
+                put(&mut out, "A:", args[i].as_bytes());
+            }
+            if (args.len() == 0 || args[0].is_empty()) {
+                return 1;
+            }
+            if (!show(&mut out, "SET:", "CRUX_T_SET") || !show(&mut out, "EMPTY:", "CRUX_T_EMPTY")
+                || !show(&mut out, "UNSET:", "CRUX_T_UNSET") || !show(&mut out, "UNI:", "CRUX_T_\\u{E9}")
+                || !show(&mut out, "NONAME:", "")) {
+                return 2;
+            }
+            match env::var_os("CRUX_T\\u{0}SET") {
+                ok(v) => { return 3; },
+                err(e) => { match (e.kind) { .invalid_input => {}, _ => { return 4; }, } },
+            }
+            match env::current_dir() {
+                ok(d) => { put(&mut out, "CWD:", d.as_bytes()); },
+                err(e) => { return 5; },
+            }
+            match measure(&args[1]) {
+                ok(n) => { if (n != 3) { return 6; } },
+                err(e) => { return 7; },
+            }
+            return 0;
+        }
+        """
+
+    def test_env_args_var_cwd(self):
+        # R6a.3: args (quotes, empty, backslashes, non-BMP; Windows = own GetCommandLineW split,
+        # subprocess quotes by the same MSVC rules), var_os (set / empty / unset / unicode name /
+        # empty name / NUL refused), current_dir (non-ASCII directory). O0 + O2.
+        source = self.fixture(textwrap.dedent(self.ENV_PROGRAM))
+        home = source.parent / "d\u00efr \U0001F600"
+        home.mkdir(exist_ok=True)
+        argv = ["a b", "", 'x"y', "back\\slash\\", 'q\\"', "\u00e9\U0001F600", "\t"]
+        env = dict(os.environ, CRUX_T_SET="h\u00e9llo \U0001F600", CRUX_T_EMPTY="")
+        env["CRUX_T_\u00e9"] = "uni"
+        env.pop("CRUX_T_UNSET", None)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                executable = source.parent / (f"env-{mode}" + (".exe" if os.name == "nt" else ""))
+                args = ["build", source, "-o", executable, "--format", "json"]
+                if mode == "release":
+                    args.append("--release")
+                result = self.invoke(*args)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                run = subprocess.run([str(executable), "abc", *argv], capture_output=True, env=env,
+                                     cwd=home, timeout=10 * SCALE)
+                self.assertEqual(run.returncode, 0, run)
+                want = "".join(f"A:{a}\n" for a in ["abc", *argv])
+                want += "SET:h\u00e9llo \U0001F600\nEMPTY:\nUNSET:<unset>\nUNI:uni\nNONAME:<unset>\n"
+                want += f"CWD:{home}\n"
+                self.assertEqual(run.stdout.decode("utf-8"), want)
+        for target in ("linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                result = self.invoke("check", source, "--target", target, "--format", "json")
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+
+    CMDLINE_PROGRAM = """\
+        module main;
+        import std::io;
+        import std::collection::ArrayList;
+        import std::collection;
+        import std::ffi::OsString;
+        import std::sys::cmdline;
+
+        // stdin: UTF-16LE command lines, each ended by a 0 unit. stdout per line: each argument
+        // (WTF-8) followed by 0x00, then 0xFF.
+        fn main(): i32 {
+            var input = io::stdin();
+            var data = ArrayList<u8>.new();
+            match io::read_to_end(&mut input, &mut data) { ok(n) => {}, err(e) => { return 1; }, }
+            var out = io::stdout();
+            let marks: u8[2] = [0, 255];
+            var line = ArrayList<u16>.new();
+            let bytes = collection::as_slice(&data);
+            for (var i: usize = 0; i + 1 < bytes.len(); i += 2) {
+                let unit = (bytes[i] as u16) | ((bytes[i + 1] as u16) << 8);
+                if (unit != 0) {
+                    line.push(unit);
+                    continue;
+                }
+                var args = ArrayList<OsString>.new();
+                match cmdline::split(collection::as_slice(&line), &mut args) {
+                    ok() => {},
+                    err(e) => { return 2; },
+                }
+                for (var k: usize = 0; k < args.len(); k += 1) {
+                    match io::write_all(&mut out, args[k].as_bytes()) { ok() => {}, err(e) => { return 3; }, }
+                    match io::write_all(&mut out, (&marks).slice(0, 1)) { ok() => {}, err(e) => { return 3; }, }
+                }
+                match io::write_all(&mut out, (&marks).slice(1, 2)) { ok() => {}, err(e) => { return 3; }, }
+                line.clear();
+            }
+            return 0;
+        }
+        """
+
+    def test_cmdline_split(self):
+        # R6a.3 (D982): std::sys::cmdline vs the MSVC rules. Fixed vectors with expected argv
+        # (any host), plus on Windows every vector and 400 seeded random lines over the special
+        # units (space, tab, quote, backslash, non-BMP) against shell32 CommandLineToArgvW (test-only
+        # oracle). Lone surrogates survive as WTF-8. O0 + O2.
+        vectors = [
+            ("p a b", ["p", "a", "b"]), ('p "a b" c', ["p", "a b", "c"]), ('p ""', ["p", ""]),
+            ('p "" ""', ["p", "", ""]), ("p a\\\\b", ["p", "a\\\\b"]), ('p a\\\\"b"', ["p", "a\\b"]),
+            ('p a\\\\\\"b', ["p", 'a\\"b']), ('p "a""b"', ["p", 'a"b']), ('p """"', ["p", '"']),
+            ('"C:\\Program Files\\x.exe" arg', ["C:\\Program Files\\x.exe", "arg"]),
+            ("p\ta\t\tb", ["p", "a", "b"]), ("p  trailing  ", ["p", "trailing"]),
+            ('p "unterminated', ["p", "unterminated"]), ("p \\", ["p", "\\"]), ('pr"o g"x y', ['pr"o', "gx y"]), ('"a"b c', ["a", "b", "c"]),
+            ("p \U0001F600 \u00e9", ["p", "\U0001F600", "\u00e9"]), ('p "\\\\"', ["p", "\\"]),
+            ('p x"y z"w', ["p", "xy zw"]), ("p", ["p"]), (" p q", ["", "p", "q"]), ('p "', ["p", ""]),
+            ("p \ud800x \udc00", ["p", "\ud800x", "\udc00"]), ("", []),
+        ]
+        lines = [line for line, _ in vectors]
+        expected = [want for _, want in vectors]
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+            shell32, kernel32 = ctypes.windll.shell32, ctypes.windll.kernel32
+            shell32.CommandLineToArgvW.restype = ctypes.POINTER(ctypes.c_wchar_p)
+            shell32.CommandLineToArgvW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
+            kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+
+            def oracle(line):
+                count = ctypes.c_int()
+                argv = shell32.CommandLineToArgvW(line, ctypes.byref(count))
+                try:
+                    return [argv[i] for i in range(count.value)]
+                finally:
+                    kernel32.LocalFree(ctypes.cast(argv, ctypes.c_void_p))
+
+            rng = random.Random(1983)
+            alphabet = ["a", "b", " ", "\t", '"', "\\", "\U0001F600"]
+            for _ in range(400):
+                line = "".join(rng.choice(alphabet) for _ in range(rng.randint(1, 14)))
+                lines.append(line)
+                expected.append(oracle(line))
+            for line, want in vectors:
+                if line and not any(0xD800 <= ord(c) <= 0xDFFF for c in line):
+                    self.assertEqual(oracle(line), want, f"oracle disagrees on {line!r}")
+        payload = b"".join(line.encode("utf-16-le", "surrogatepass") + b"\0\0" for line in lines)
+        want = b"".join(b"".join(a.encode("utf-8", "surrogatepass") + b"\0" for a in args) + b"\xff"
+                        for args in expected)
+        source = self.fixture(textwrap.dedent(self.CMDLINE_PROGRAM))
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                executable = source.parent / (f"cmdline-{mode}" + (".exe" if os.name == "nt" else ""))
+                args = ["build", source, "-o", executable, "--format", "json"]
+                if mode == "release":
+                    args.append("--release")
+                result = self.invoke(*args)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                run = subprocess.run([str(executable)], input=payload, capture_output=True,
+                                     timeout=10 * SCALE)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                got, wanted = run.stdout.split(b"\xff"), want.split(b"\xff")
+                for k, (g, w) in enumerate(zip(got, wanted)):
+                    self.assertEqual(g, w, f"line {(lines + ['<end>'])[k]!r}")
+                self.assertEqual(run.stdout, want)
+
+    def test_startup_hooks_ir(self):
+        # R6a.3 (D982 / D844): POSIX entry shim takes (argc, argv) and calls the runtime hooks
+        # only when std::env (args) / std::io (SIGPIPE) are imported; hello world keeps
+        # `main()`. Windows never needs them (GetCommandLineW, no SIGPIPE).
+        programs = {
+            "hello": ("module hello;\nfn main(): i32 {\n    return 0;\n}\n", set()),
+            "envuse": ("module envuse;\nimport std::env;\nfn main(): i32 {\n"
+                       "    return env::args().len() as i32 - 1;\n}\n",
+                       {"crux_rt_set_args", "crux_rt_ignore_sigpipe"}),
+            "iouse": ("module iouse;\nimport std::io;\nfn main(): i32 {\n    var out = io::stdout();\n"
+                      "    match io::write_all(&mut out, \"\".bytes()) { ok() => { return 0; },"
+                      " err(e) => { return 1; }, }\n}\n", {"crux_rt_ignore_sigpipe"}),
+        }
+        for name, (text, hooks) in programs.items():
+            with self.subTest(program=name):
+                source = WORK / f"{name}.cx"
+                source.write_text(text)
+                executable = WORK / (name + (".exe" if os.name == "nt" else ""))
+                result = self.invoke("build", source, "-o", executable, "--format", "json", "--emit-llvm")
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                self.assertEqual(subprocess.run([str(executable)], timeout=10 * SCALE).returncode, 0)
+                records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                           if json.loads(path.read_text())["output"] == str(executable)]
+                self.assertTrue(records)
+                ir = "".join(slot_ir(path.parent) for path in records)
+                if os.name == "nt":
+                    hooks = set()
+                header = re.search(r"^define [^\n]*@main\(([^)]*)\)", ir, re.M)
+                self.assertTrue(header, ir[:400])
+                self.assertEqual(bool(header.group(1)), bool(hooks), header.group(0))
+                for hook in ("crux_rt_set_args", "crux_rt_ignore_sigpipe"):
+                    self.assertEqual(f"call void @{hook}" in ir, hook in hooks, hook)
+
     UTF16_PROGRAM = """\
         module main;
         import std::string::utf16;

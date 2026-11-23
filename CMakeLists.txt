@@ -106,7 +106,8 @@ file(GLOB CRUX_IDENTITY_INPUTS CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/src/codegen/*.def"
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party/tomlplusplus/*.hpp")
 list(APPEND CRUX_IDENTITY_INPUTS "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
-  "${CMAKE_CURRENT_SOURCE_DIR}/runtime/panic.c" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_runtime.cmake"
+  "${CMAKE_CURRENT_SOURCE_DIR}/runtime/panic.c" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/args.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_runtime.cmake"
   "${CMAKE_CURRENT_SOURCE_DIR}/runtime/debug/crux.natvis" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_text.cmake"
   "${CMAKE_CURRENT_SOURCE_DIR}/scripts/link_command.cmake" "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llvm/MANIFEST")
 list(SORT CRUX_IDENTITY_INPUTS)
@@ -182,7 +183,8 @@ if(CRUX_RUNTIME_TRIPLE)
       COMMAND "${CRUX_CLANG}" -target "${CRUX_RUNTIME_TRIPLE}" "-${level}" -ffunction-sections
               -fdata-sections -c "${CMAKE_CURRENT_SOURCE_DIR}/runtime/panic.c" ${CRUX_RUNTIME_INCLUDES}
               "-DCRUX_TRACE_RESOURCES=${trace}" ${sanitize} -MD -MF "${object}.d" -o "${object}"
-      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/panic.c" "${CRUX_ASAN_OPTIONS_H}"
+      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/panic.c" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/args.c"
+              "${CRUX_ASAN_OPTIONS_H}"
       DEPFILE "${object}.d"
       COMMENT "Precompiling the panic runtime (${variant})"
       VERBATIM)

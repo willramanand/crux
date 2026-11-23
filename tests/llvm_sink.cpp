@@ -544,6 +544,28 @@ void null_pointer_offsets() {
     }
 }
 
+// R6a.3 (D982 / D844): startup hooks make the built `main` take (i32, ptr) and call the runtime
+// shims first. abi.cpp turns hooks off on Windows, so this is the only host-independent check of
+// the real-codegen hook path; the text side is pinned exactly by ir_builder.cpp.
+void startup_hooks() {
+    for (const bool args : {true, false}) {
+        for (const bool status : {false, true}) {
+            equivalent(std::string("startup_hooks") + (args ? " args" : "") + (status ? " i32" : ""),
+                       [&](IrTypes& t, ModuleBuilder& m, FunctionBuilder& fn) {
+                           m.declare({"user_main", status ? t.i32() : t.void_type(), {}, {}, {}});
+                           fn.define("internal", m.callee("user_main"), {}, {});
+                           if (status) {
+                               fn.ret(fn.integer(t.i32(), "0"));
+                           } else {
+                               fn.ret();
+                           }
+                           fn.close();
+                           m.entry_point(m.callee("user_main"), {args, true});
+                       });
+        }
+    }
+}
+
 int main() {
     try {
         normalisation();
@@ -558,6 +580,7 @@ int main() {
         calls();
         globals();
         constant_gep_on_global();
+        startup_hooks();
         null_pointer_offsets();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "llvm-sink: %s\n", error.what());

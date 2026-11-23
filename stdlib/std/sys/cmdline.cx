@@ -1,0 +1,118 @@
+/// Windows command-line splitting (r6a-os-interop.md R6a.3, D982): the MSVC CRT /
+/// `CommandLineToArgvW` rules, applied to the UTF-16 text `GetCommandLineW` returns, without
+/// shell32. Pure Crux (checkable and testable on every host). The input is untrusted: every
+/// index is checked against `units.len()` before use, and an argument never holds more units
+/// than the input, so nothing grows past it. Unpaired surrogates survive as WTF-8 (D981).
+module std::sys::cmdline;
+
+import std::collection::ArrayList;
+import std::collection;
+import std::ffi::OsString;
+import std::memory::AllocError;
+import std::string::utf16;
+
+const QUOTE: u16 = 34;
+const BACKSLASH: u16 = 92;
+const SPACE: u16 = 32;
+const TAB: u16 = 9;
+
+fn push_arg(units: &ArrayList<u16>, out: &mut ArrayList<OsString>) fails AllocError {
+    var bytes = ArrayList<u8>.new();
+    try utf16::to_wtf8(collection::as_slice(units), &mut bytes);
+    try out.try_push(OsString.from_bytes(move bytes));
+    return ok();
+}
+
+fn is_blank(unit: u16): bool {
+    return unit == SPACE || unit == TAB;
+}
+
+// Index of the first unit at or after `at` that is not a space / tab.
+fn skip_blanks(units: Slice<u16>, at: usize): usize {
+    var i = at;
+    while (i < units.len() && is_blank(units[i])) {
+        i += 1;
+    }
+    return i;
+}
+
+/// Appends the arguments of `units` (a command line, no NUL) to `out`; an empty line gives
+/// none. The program name (first argument): from a leading quote to the next quote, else up
+/// to the first space / tab (no escapes either way). After it: space / tab outside quotes
+/// separate arguments (a run counts once); `2n` backslashes before a quote give `n` and the
+/// quote toggles quoting, `2n + 1` give `n` and a literal quote; other backslashes are literal;
+/// inside quotes `""` is one literal quote and ends quoting (shell32, not the 2008+ CRT);
+/// `""` alone is an empty argument.
+pub fn split(units: Slice<u16>, out: &mut ArrayList<OsString>) fails AllocError {
+    let n = units.len();
+    if (n == 0) {
+        return ok();
+    }
+    var cur = ArrayList<u16>.new();
+    var at: usize = 0;
+    if (units[0] == QUOTE) {
+        at = 1;
+        while (at < n && units[at] != QUOTE) {
+            try cur.try_push(units[at]);
+            at += 1;
+        }
+        if (at < n) {
+            at += 1;
+        }
+    } else {
+        while (at < n && !is_blank(units[at])) {
+            try cur.try_push(units[at]);
+            at += 1;
+        }
+    }
+    try push_arg(&cur, out);
+    cur.clear();
+    at = skip_blanks(units, at);
+    var quoted = false;
+    while (at < n) {
+        let w = units[at];
+        at += 1;
+        if (is_blank(w) && !quoted) {
+            try push_arg(&cur, out);
+            cur.clear();
+            at = skip_blanks(units, at);
+        } else if (w == BACKSLASH) {
+            var count: usize = 1;
+            while (at < n && units[at] == BACKSLASH) {
+                count += 1;
+                at += 1;
+            }
+            var keep = count;
+            if (at < n && units[at] == QUOTE) {
+                keep = count / 2;
+            }
+            for (var k: usize = 0; k < keep; k += 1) {
+                try cur.try_push(BACKSLASH);
+            }
+            if (at < n && units[at] == QUOTE && count % 2 == 1) {
+                try cur.try_push(QUOTE);
+                at += 1;
+            }
+        } else if (w == QUOTE && quoted) {
+            if (at < n && units[at] == QUOTE) {
+                // shell32 rule: `""` in quotes is a literal quote and ends quoting.
+                try cur.try_push(QUOTE);
+                at += 1;
+                quoted = false;
+            } else if (at < n) {
+                quoted = false;
+            } else {
+                // A quote closing the line: `cur` is pushed below even when empty.
+                break;
+            }
+        } else if (w == QUOTE) {
+            quoted = true;
+        } else {
+            try cur.try_push(w);
+        }
+    }
+    if (cur.len() != 0 || quoted) {
+        try push_arg(&cur, out);
+    }
+    return ok();
+}

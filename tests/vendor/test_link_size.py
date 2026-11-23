@@ -235,6 +235,26 @@ def main():
                 plain = {re.sub(r"\$g[0-9a-f]+$", "", s) for s in own}
                 expect(f"{label}: Crux functions == stream write path", plain == IO_DEBUG, f"{sorted(plain)}")
 
+    # 6. R6a.3 args-only: a program counting env::args keeps the args path (Windows: own
+    # command-line split; POSIX: the runtime argv hook) and no var / current_dir / stdout code.
+    (work / "args.cx").write_text(
+        "module args_only;\nimport std::env;\n\n"
+        "fn main(): i32 {\n    return env::args().len() as i32;\n}\n", encoding="utf-8")
+    for label, extra in (("args", ["--release"]), ("args-debug", ["--debug=full"])):
+        built, args_exe, args_line, text = build(cruxc, work, label, *extra, source="args.cx")
+        if expect(f"{label}: builds", built.returncode == 0 and args_exe.is_file(), built.stdout + built.stderr):
+            ran = subprocess.run([str(args_exe), "one", "two words", ""])
+            expect(f"{label}: runs", ran.returncode == 4, f"{ran}")
+            symbols = surviving_symbols(text, crux_inputs(args_line, work))
+            own = {s for s in symbols if s.startswith("crux_fn_") or s == "main"}
+            print(f"     {label} Crux functions: {sorted(own)}")
+            banned = [s for s in own if any(p in s for p in (
+                "var_os", "current_dir", "env_var", "stdout", "write", "std.process", "std.fs"))]
+            expect(f"{label}: no var / cwd / stream code", not banned, f"{sorted(banned)}")
+            if label == "args-debug":
+                expect(f"{label}: args path kept", any(s.startswith("crux_fn_std.env$args") for s in own) and
+                       any(s.startswith(SYS + "$args") for s in own), f"{sorted(own)}")
+
     # 3. Unused vendored function out, used one in (release + debug link).
     (work / "fixv.c").write_text(
         'const char* crux_fixture_used(void) { return "CRUX_MARKER_USED_6c"; }\n'

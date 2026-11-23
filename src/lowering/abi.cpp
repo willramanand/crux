@@ -439,9 +439,20 @@ void Backend::emit_entry_point() {
         module.test_entry_point(tests, list);
         return;
     }
+    // R6a.3 (D982 / D844): POSIX startup hooks only for programs importing std::env (argv) /
+    // std::io (SIGPIPE ignored); Windows reads GetCommandLineW and has no SIGPIPE.
+    StartupHooks hooks;
+    if (std::string_view{program.target->os} != "windows") {
+        for (const auto& unit : program.units) {
+            if (unit->shipped_std) {
+                hooks.args = hooks.args || unit->module.name == "std.env";
+                hooks.ignore_sigpipe = hooks.ignore_sigpipe || unit->module.name == "std.io";
+            }
+        }
+    }
     for (const auto& f : program.units[0]->module.functions) {
         if (f.name == "main") {
-            module.entry_point(module.callee(f.link_name));
+            module.entry_point(module.callee(f.link_name), hooks);
         }
     }
 }

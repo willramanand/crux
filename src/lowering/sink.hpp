@@ -77,8 +77,10 @@ class Sink {
     // A function another CGU defines (fast-builds-p1c D34): `declare hidden` with the full
     // signature (sret and parameter attributes), so a call to it binds within the executable.
     virtual void declare_external(const Callee& callee) = 0;
-    // `define i32 @main() <attributes>` calling the checked `main`.
-    virtual void entry_point(const Callee& main, const Attributes& attributes) = 0;
+    // `define i32 @main() <attributes>` calling the checked `main`; with `hooks` it takes
+    // (argc, argv) and calls the runtime hooks first.
+    virtual void entry_point(const Callee& main, const Attributes& attributes,
+                             const StartupHooks& hooks) = 0;
     // H1.5 slice 5d (D83): `define i32 @LLVMFuzzerTestOneInput(ptr, i64)` passing the bytes to
     // `target` (a `(ptr, i64) -> void` Slice<u8> view) and returning 0; `attributes` as for
     // entry_point.
@@ -220,7 +222,8 @@ class TextSink final : public Sink {
     Ref external_global(const std::string& name, IrType type, bool dllimport) override;
     void declare(const Callee& callee) override;
     void declare_external(const Callee& callee) override;
-    void entry_point(const Callee& main, const Attributes& attributes) override;
+    void entry_point(const Callee& main, const Attributes& attributes,
+                     const StartupHooks& hooks) override;
     void fuzz_entry_point(const Callee& target, const Attributes& attributes) override;
     void test_entry_point(const std::vector<Callee>& tests, const std::string& list,
                           const Attributes& attributes) override;

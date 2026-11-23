@@ -719,14 +719,18 @@ void LlvmSink::scope_close() {
         apply_location();
     }
 }
-void LlvmSink::entry_point(const lowering::Callee& main, const lowering::Attributes& attributes) {
+void LlvmSink::entry_point(const lowering::Callee& main, const lowering::Attributes& attributes,
+                           const lowering::StartupHooks& hooks) {
     if (di) {
         di_scopes.clear();
         api.LLVMSetCurrentDebugLocation2(builder, nullptr);
     }
     auto* i32 = api.LLVMIntTypeInContext(context, 32);
-    auto* entry_function =
-        api.LLVMAddFunction(module, "main", api.LLVMFunctionType(i32, nullptr, 0, 0));
+    auto* ptr = api.LLVMPointerTypeInContext(context, 0);
+    LLVMTypeRef main_params[] = {i32, ptr};
+    auto* entry_function = api.LLVMAddFunction(
+        module, "main",
+        api.LLVMFunctionType(i32, hooks.any() ? main_params : nullptr, hooks.any() ? 2 : 0, 0));
     add_attributes(entry_function, nullptr, static_cast<unsigned>(LLVMAttributeFunctionIndex),
                    attributes);
     api.LLVMPositionBuilderAtEnd(
@@ -734,6 +738,31 @@ void LlvmSink::entry_point(const lowering::Callee& main, const lowering::Attribu
     // The shim calls Crux `main` (which has a subprogram): its own artificial one gives the
     // call a location, so the call stays valid when `main` is inlined into it at O2.
     artificial_subprogram(entry_function, "main");
+    // R6a.3 (D982 / D844): runtime/args.c hooks before `main`.
+    const auto hook = [&](const char* name, LLVMValueRef* args, unsigned count) {
+        auto* type =
+            api.LLVMFunctionType(api.LLVMVoidTypeInContext(context), main_params, count, 0);
+        auto* target = api.LLVMGetNamedFunction(module, name);
+        if (!target) {
+            target = api.LLVMAddFunction(module, name, type);
+        }
+        api.LLVMBuildCall2(builder, type, target, args, count, "");
+    };
+    if (hooks.any()) {
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto* spelled = local_name(i == 0 ? "%argc" : "%argv");
+            api.LLVMSetValueName2(api.LLVMGetParam(entry_function, i), spelled,
+                                  std::strlen(spelled));
+        }
+    }
+    if (hooks.args) {
+        LLVMValueRef args[] = {api.LLVMGetParam(entry_function, 0),
+                               api.LLVMGetParam(entry_function, 1)};
+        hook("crux_rt_set_args", args, 2);
+    }
+    if (hooks.ignore_sigpipe) {
+        hook("crux_rt_ignore_sigpipe", nullptr, 0);
+    }
     auto* callee = function(main);
     auto* signature = api.LLVMGlobalGetValueType(callee);
     const bool returns_status = main.result->kind == IrTypeNode::Int && main.result->bits == 32;

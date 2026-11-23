@@ -39,7 +39,8 @@ class LlvmSink final : public lowering::Sink {
                                   bool dllimport) override;
     void declare(const lowering::Callee& callee) override;
     void declare_external(const lowering::Callee& callee) override;
-    void entry_point(const lowering::Callee& main, const lowering::Attributes& attributes) override;
+    void entry_point(const lowering::Callee& main, const lowering::Attributes& attributes,
+                     const lowering::StartupHooks& hooks) override;
     void test_entry_point(const std::vector<lowering::Callee>& tests, const std::string& list,
                           const lowering::Attributes& attributes) override;
     void fuzz_entry_point(const lowering::Callee& target,

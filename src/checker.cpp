@@ -12064,7 +12064,9 @@ class Phases {
                                   name + "' is not one (no methods, `$`, `.` or non-ASCII)",
                               span);
         }
-        if (name == "main" || name.starts_with("crux_")) {
+        // R6a.3: std's own backends read runtime state through `crux_rt_*` (runtime/args.c).
+        const bool runtime_hook = unit.shipped_std && name.starts_with("crux_rt_");
+        if (name == "main" || (name.starts_with("crux_") && !runtime_hook)) {
             unit.source->fail("E0611",
                               "C symbol '" + name +
                                   "' conflicts with the Crux runtime (`main`, `crux_*` reserved)",

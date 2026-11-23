@@ -109,9 +109,19 @@ std::string spaced(const Attributes& attributes) {
     return attributes.empty() ? std::string() : ' ' + attributes_text(attributes);
 }
 } // namespace
-void TextSink::entry_point(const Callee& main, const Attributes& attributes) {
+void TextSink::entry_point(const Callee& main, const Attributes& attributes,
+                           const StartupHooks& hooks) {
     const bool returns_status = main.result == types.i32();
-    code << "define i32 @main()" << spaced(attributes) << " {\nentry:\n";
+    code << (hooks.any() ? "define i32 @main(i32 %argc, ptr %argv)" : "define i32 @main()")
+         << spaced(attributes) << " {\nentry:\n";
+    if (hooks.args) {
+        declarations << "declare void @crux_rt_set_args(i32, ptr)\n";
+        code << "  call void @crux_rt_set_args(i32 %argc, ptr %argv)\n";
+    }
+    if (hooks.ignore_sigpipe) {
+        declarations << "declare void @crux_rt_ignore_sigpipe()\n";
+        code << "  call void @crux_rt_ignore_sigpipe()\n";
+    }
     if (returns_status) {
         code << "  %status = call i32 " << function_name(main.name) << "()\n  ret i32 %status\n";
     } else {
