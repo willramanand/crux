@@ -173,7 +173,8 @@ const Interface* reference_interface(Program& program, Unit& unit, const Type& w
     std::string name = written.name;
     Module* home = &unit.module;
     if (auto dot = name.rfind('.'); dot != std::string::npos) {
-        std::tie(home, name) = exact_member(program, unit, name.substr(0, dot), name.substr(dot + 1));
+        std::tie(home, name) =
+            exact_member(program, unit, name.substr(0, dot), name.substr(dot + 1));
     } else if (Module* imported = imported_interface(program, unit, name)) {
         home = imported;
     }
@@ -13977,8 +13978,7 @@ std::string interface_text(const Module& module) {
     }
     return out.str();
 }
-std::string imported_symbol_identities(const Program& program, size_t unit,
-                                       bool reexported_only) {
+std::string imported_symbol_identities(const Program& program, size_t unit, bool reexported_only) {
     if (unit >= program.units.size()) {
         throw std::logic_error("imported_symbol_identities: unit index out of range");
     }
