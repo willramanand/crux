@@ -85,8 +85,8 @@ Port the algorithm, not the lines. Crux-idiomatic shape:
    corpus (expected bytes embedded, compared in the program; stdout once R6a lands).
 6. [x] slice 6 `s1-fmt-6` (+ slice 5 carries): options (indent, width, tabs, braces, wrapping,
    commas, newline auto D206), signature + fixpoint safety net (E0902); D-C87-D-C89.
-7. after R5: switch tables to `ArrayList`, output to `String`; drop capacity limits (memory
-   `no-arbitrary-limits`).
+7. [x] slice 7 `s1-fmt-7`: tables -> `ArrayList`, output -> `ArrayList<u8>` (D-C249); capacity
+   limits dropped (memory `no-arbitrary-limits`), depth caps kept.
 8. after R6a: real CLI `fmt-cx` exe (files, `--check`, `--stdin`, config lookup); harness reads
    corpus files directly; fuzz differential (C++ `crux-fuzz-formatter` seeds -> both formatters,
    bytes equal or both refuse).
@@ -156,7 +156,7 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   ported: chains are loops in both parsers, Crux accepts what C++ refuses there (debt).
 - D-C81 (slice 4): D560 scan memo = sorted verdict table (`max_verdicts` 4096, binary search) +
   open candidates of one scan (`max_open` 1024, front / back indices = the C++ deque); overflow =
-  `failed` 2 (refuse, never a wrong role); fixed tables until R5 (slice 7).
+  `failed` 2 (refuse, never a wrong role); fixed tables until R5 (slice 7; done D-C249).
 - D-C82 (slice 4): statement ends (match / annotation / initializer ends that force a break) not
   produced yet: C++ computes them from the AST walk, the probe does not dump them, and only the
   Writer (slice 5) reads them -> slice 5 adds probe `e <byte>` lines + the Crux side together.
@@ -168,7 +168,7 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
 - D-C84 (slice 5): Writer tables fixed (`max_items` 16384, `max_output` 128 KiB, render nesting
   512) on the 1 MiB main stack (~400 KiB `Format` + ~260 KiB `Layout`): Crux has no global
   storage yet (E0901 "active global variable storage"); overflow refuses (`failed` 2) -> R5
-  slice 7 drops the caps (`ArrayList` / `String`). R4d d2: `max_output` 192 KiB (`layout.cx`
+  slice 7 drops the caps (done D-C249). R4d d2: `max_output` 192 KiB (`layout.cx`
   itself formats to ~130 KiB under `combo-wide-always`; `cap-output` snippet 200 KB).
 - D-C85 (slice 5; **fixed both `fmt-dc85`**): annotation statement ends follow C++ exactly. Slice
   5 C++ walked only imports / functions / structs / enums / consts / globals / aliases, so
@@ -193,6 +193,13 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   6 = E0902, 7 = E0005 (widths outside indent 1..16 / line 40..240; enum fields cannot be
   invalid). Forced trips test the public `safety_net` on a corrupted output (signature, fixpoint,
   reparse), no test hook inside `format`.
+- D-C249 (slice 7): growable tables = `ArrayList` storage + the old `*_count` / `len` field as
+  live length (`layout::room` grows one slot before a write at `count`; a reset only zeroes
+  counts, so the safety-net reparse reuses storage and every index loop stays as in C++).
+  Output = `ArrayList<u8>`, not `String`: the Writer copies source spans byte by byte and
+  `String` has no byte append (only validated `StringView` / `char`); CLI (slice 8) converts
+  once via `String.from_utf8`. `failed` 2 (table overflow) retired; caps left = depth
+  (`layout::max_depth` 256, `writer::max_groups` 512, `lex::max_nesting` 32 D-C48).
 - D-C47 (slice 2): differential corpus = every `.cx` in the repo (minus `.git`, `.claude`,
   `third_party`, `build*`) + 44 inline snippets; files C++ rejects are negative cases (code + span
   must match), so fixture rejects (`char-rejects.cx`, `editors/.../invalid.cx`) count too.
@@ -329,3 +336,15 @@ next lane C slice uses it in `tools/fmt-cx` at once and logs friction.
   `static-assert-offset-of` failed on old: exit 6 = Crux refused). `offset_of<T>(.s.b)` needed no change (leading-dot
   + member, as C++). Fixtures `static-assert-offset-of`, `generic-impl-bound` byte-equal; annotated static_assert
   differs (debt row).
+
+### slice 7 (`s1-fmt-7`)
+- Layout `marks` / `splits` / `verdicts` / `open` / `ends`, Writer `items` / `out`, safety-net `Check`
+  `out` / `splits` = `ArrayList` (D-C249). `max_marks` / `max_splits` / `max_verdicts` / `max_open` /
+  `max_ends` / `max_items` / `max_output` gone; ~660 KiB fixed `Layout` + `Format` off the main stack.
+- Generic helper `layout::room<T: Copy>(&mut ArrayList<T>, count, blank)` + `collection::as_slice<u8>`
+  for the safety-net views: no friction (ArrayList `[]` read / write / field access through `Index`).
+- Harness: `cap-items` / `cap-output` (refused `failed` 2) -> `load-items` (> 16384 items) /
+  `load-output` (200 KB) formatted == `crux fmt` x 12 option sets; layout `load-tables` (1000 `>>=`
+  splits, 4200 statement ends, 12403 roles, 1200 `<` open in one scan) == C++ roles.
+- ctest: lexer 178 ok, layout 169 ok (20817 roles), render 205 ok (522 KB output, 56 refused);
+  `deep-interpolation.cx` stays a D-C48 depth-cap skip. Render ~29 s (-j 3 with lexer + layout).
