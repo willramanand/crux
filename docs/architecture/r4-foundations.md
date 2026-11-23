@@ -484,6 +484,12 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      `(fn(&mut World))[4]`). One rule for both shapes; slice 1 read `fn(&mut World)[4]` as an array of
      pointers but `fn(): i32[2]` as an array result. Alt: suffix after a result-less `fn(..)` binds the
      pointer (shorter tables, asymmetric).
+828. D828 (d1b builder) vtable release slots are trailing: `[req 0..N-1, drop, size, align]` (N = requirement
+     count). Requirement slot indices stay as d1; `drop` = T's drop glue `crux_drop$T(ptr)` or null when T needs
+     no cleanup; size / align = `ptr inttoptr (i64 w to ptr)` (LLVM alloc size / ABI align). One `[N+3 x ptr]`
+     constant, no header struct. An instance vtable is named by the instance type
+     (`crux_vt$<module>.<Tmpl><Args>$<module>.<I>`, quoted). Alt: header `{drop, size, align}` before the slots
+     (Rust's order; would shift every slot index).
 
 ## Steps
 ### R4a borrow engine + M2
@@ -565,6 +571,10 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 ### R4d closures + dyn + dogfood
 - d1 [x] `&I` / `&mut I`: object safety (spec §11 Object safety), fat ref {data, vtable}, linkonce vtables per (impl, I). Check:
   run tests, escape rejections.
+  - d1b slice 1 [x] `&A` -> `&I` for a type param bounded by I (vtable per instance at mono), `&Generic<Args>` ->
+    `&I` (per-instance vtable, deduped across CGUs), vtable release slots drop / size / align (D828).
+  - d1b slice 2 [ ] call the drop slot through an erased `&I` (via d2 fn pointers or an intrinsic);
+    trace test "drop through vtable runs dtor once".
 - d2 [x] Closure stage 1: non-capturing `fn(..): R { }` / `=> e`, `fn(A): R` pointer type, named fns coerce. Check:
   tests, grammars.
 - d3 [O] Stages 2-3: borrowing closures (anonymous ref struct), Fn / FnMut / FnOnce chosen by the body, static
@@ -1370,6 +1380,28 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   "Interface references" (run doctest), ch 13 E0421. Old code: E0901 "used as a type (dynamic dispatch)".
 - Gaps: arrays of `&I` (E0901 arrays of borrowed elements) so no heterogeneous array test; generic
   requirements are E0901 at the interface, so the "is generic" E0421 rule has no test; see hardening-debt d1.
+
+### d1b (branch `r4d-d1b`; D828)
+
+- Checker (`interface_coercion`): a source mentioning a type parameter (`&T`, `&Box2<T>`) is checked
+  against the bound (`satisfies_interface`) and becomes the Cast with an empty `link_name` and
+  `field_names` "?" (to resolve) / "" (non-callable, D741). A concrete generic instance: each slot =
+  the template's conformance method as an `InstanceCall` with the instance's args
+  (`Expr::dyn_slot_calls`, index-aligned; link = `instance_link_name`), vtable named by the instance type.
+- Instances (`Instantiator::dyn_vtable`, codegen/instances.cpp): a cloned open Cast resolves per
+  substituted type (`template_method`, else `concrete_method`, the bound-call rules); every slot
+  instance is a pending request of the instance (placed with it); `own_roots` roots slot instances of
+  non-generic fns. So instance vtables are linkonce_odr comdat per CGU like d1 (slot fns = the CGU's
+  own instance copies).
+- Vtable layout (D828): `[N + 3 x ptr]` = requirements, drop glue (null = no cleanup), size, align
+  (`inttoptr` words; `Backend::interface_reference`, `TextSink` / `LlvmSink::vtable`). d1 dedupe test now
+  expects `[4 x ptr]` (layout change, not a regression).
+- Tests: `test_interface_reference_from_type_params_and_instances_runs` (bounded T, `&Box2<u8>`,
+  `&Box2<T>` in a generic fn, `&Failing<Heap>` as `&Allocator` failing request 2; O0 + O2 +
+  recheck-instances), `..._vtable_release_slots` (drop / size / align IR text; Heap 0 / 1, null drop),
+  `..._instance_vtable_dedupes_across_modules` (2 CGUs hold `crux_vt$geo.Cell<u8>$geo.Shape`; runs).
+- Slice 2 open: nothing calls the drop slot yet (d2 fn pointers landed on main during this slice), so the
+  "drop through vtable runs dtor once" trace test waits with R5.3b.
 
 #### R4c carry (open items, one line each; source in brackets)
 - Decided D740 [user 2026-11-22], done c7f: a bare operator bound implies `Output = T` (chains on T);

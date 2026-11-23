@@ -272,16 +272,15 @@ Estimate: 13 steps / 30 slices
   trace: value dropped once inside the 2nd Shared drop, its box freed; cycle trace = 2 allocs, 0 frees, no
   Node drop; rejects), `test_std_shared_count_guard` (counts poked to usize::MAX -> clone / downgrade /
   upgrade P0009), sanitize-address Shared + Weak run, manual ch14 `## Shared ownership` doctest.
-- R5.3b (AllocRef) not started: blocked on d1 gaps (see `### R5.3b`).
+- R5.3b (AllocRef) not started: d1 coercions done (d1b slice 1); drop-slot call open (see `### R5.3b`).
 
 ### R5.3b
-- Blocked (lane B builder 2026-11-23): `AllocRef.shared<A: Allocator>(Shared<A>)` coerces `&A` -> `&Allocator`
-  inside a generic fn, and the Failing check needs `&Failing<Heap>` -> `&Allocator`; d1 rejects both
-  (`interface_coercion`, `src/checker.cpp`: E0901 "a type parameter as `&I`" and "a generic type instance as
-  `&I`"). Needs: per-instance vtable symbol + slots at lowering (substituted `concrete`), vtables for generic
-  instance conformance methods. Also no drop slot in the d1 vtable, so the erased `Shared<A>` release needs
-  its own erased fn (fn pointers not implemented) or a release slot (owned `Box<I>` layout would append
-  size / align / drop). Next: d1 follow-up (lane A, d2-adjacent) first, then R5.3b as planned.
+- Unblocked by R4d d1b slice 1 (branch `r4d-d1b`, r4-foundations.md `### d1b`): `&A` -> `&Allocator` for a
+  bounded type param and `&Failing<Heap>` -> `&Allocator` run (test
+  `test_interface_reference_from_type_params_and_instances_runs`: Failing through `&Allocator` fails request
+  2). Vtable now ends `drop, size, align` (D828). Still missing for the erased `Shared<A>` release: a way to
+  call the drop slot (d2 fn pointers, merged after this slice, or a compiler intrinsic). Next: R5.3b slice 2 = d1b slice 2
+  (drop-slot call + trace test) then `AllocRef` as planned.
 
 ### R5.3c
 - `stdlib/std/slice.cx` (D827): `copy_from` (assert equal len -> `memory::copy_nonoverlapping`),
