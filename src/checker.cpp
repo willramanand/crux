@@ -7326,6 +7326,19 @@ class Checker {
         call.text = "index_mut";
         call.operands_first = true;
         call.link_name = write->link_name;
+        if (call.instance_call && write->generics.size() == call.instance_call->args.size()) {
+            // A generic owner (`ArrayList<T>`): index_mut binds the same owner args as index.
+            auto instance = std::make_shared<InstanceCall>(*call.instance_call);
+            instance->generic = write;
+            bool concrete = true;
+            for (const auto& argument : instance->args) {
+                concrete = concrete && !mentions_parameter(argument);
+            }
+            if (concrete) {
+                call.link_name = instance_link_name(write->link_name, instance->args);
+            }
+            call.instance_call = std::move(instance);
+        }
         call.bound_interface = write->bound_interface;
         call.bound_arguments = write->bound_arguments;
         call.borrow_source = write->borrow_source;
@@ -7549,9 +7562,11 @@ class Checker {
             if (base && base->form == Type::Named && user_operand(*base) &&
                 !distinct_structure(program, *base)) {
                 // c7 slice 4: `a[i]` on a user type is its ops::Index Output.
-                if (Function* read = index_method(*base, "Index", "index", e->args[1]);
-                    read && read->result.element) {
-                    return *read->result.element;
+                // A generic owner's index (`ArrayList<T>.index`) binds T from the receiver.
+                if (Function* read = index_method(*base, "Index", "index", e->args[1])) {
+                    if (auto result = method_hint(read, *base); result && result->element) {
+                        return *result->element;
+                    }
                 }
                 return {};
             }
