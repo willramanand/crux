@@ -29,7 +29,7 @@ pub fn swap<T>(a: &mut T, b: &mut T) {
 /// Raw memory rule 8). It is never dropped, so a written value leaks unless `assume_init`
 /// takes it out. Its contents are private: write them with `write` or through
 /// `as_mut_ptr()`, read them only with `assume_init`.
-pub struct Uninit<T> {
+pub struct Uninit<linear T> {
     value: T;
 }
 

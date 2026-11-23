@@ -4882,6 +4882,15 @@ class Checker {
             if (p.plain_bound && !plain_type(program, argument)) {
                 unmet("Plain", "E0832");
             }
+            // D-C216 / D824: a Linear argument needs a `<linear P>` parameter; a plain one may
+            // drop or leak it (`Shared.new(move v)` with a `<linear T>` v).
+            if (std::unordered_set<std::string> seen; !p.linear && holds_linear(argument, seen)) {
+                s.fail("E0102",
+                       "type " + display_type(argument) + " is linear, but '" + p.name + "' in '" +
+                           e->text + "' does not admit linear types (declare `<linear " + p.name +
+                           ">`)",
+                       e->span);
+            }
             for (size_t j = 0; j < p.interfaces.size(); ++j) {
                 const auto* interface = p.interfaces[j].second;
                 const auto& written =
@@ -9792,6 +9801,7 @@ class Phases {
             copy.bounds = p.bounds;
             copy.bound_args = p.bound_args;
             copy.const_type = p.const_type;
+            copy.linear = p.linear; // D824: `struct S<linear T>` methods admit linear T too
             generics.push_back(std::move(copy));
             self->push_back(TypeArgument{Type{p.name}, nullptr, p.span});
         }
