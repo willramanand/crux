@@ -3219,6 +3219,16 @@
             "named": true
           }
         ]
+      },
+      "variadic": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "params",
+            "named": false
+          }
+        ]
       }
     }
   },
@@ -4575,6 +4585,10 @@
   },
   {
     "type": "panics",
+    "named": false
+  },
+  {
+    "type": "params",
     "named": false
   },
   {

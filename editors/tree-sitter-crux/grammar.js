@@ -231,9 +231,11 @@ module.exports = grammar({
 
     parameter_list: $ => seq('(', commaSep($.parameter), ')'),
 
+    // R5.8a (D615): contextual `params` before the name; a lone `params` is a name.
     parameter: $ => seq(
+      optional(field('variadic', 'params')),
       optional('var'),
-      field('name', $.identifier),
+      field('name', choice($.identifier, alias('params', $.identifier))),
       ':',
       field('type', $._type),
     ),

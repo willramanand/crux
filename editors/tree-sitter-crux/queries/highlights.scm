@@ -222,6 +222,7 @@
   "noinline"
   "reflect"
   "ref"
+  "params"
 ] @keyword.modifier
 
 [

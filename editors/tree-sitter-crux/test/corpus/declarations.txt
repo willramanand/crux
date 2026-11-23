@@ -769,3 +769,38 @@ fn next(t: &T): &u8 from t.s;
     (from_clause
       (identifier)
       (identifier))))
+
+================================================================================
+Variadic params parameters
+================================================================================
+
+fn sum(n: i32, params xs: Slice<i64>): i64 { return 0; }
+
+fn h(params: i32) {}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_identifier))
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)))))
+    (type_identifier)
+    (block
+      (return_statement
+        (integer_literal))))
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (block)))
