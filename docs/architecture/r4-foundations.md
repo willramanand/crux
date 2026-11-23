@@ -469,6 +469,11 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      E0420 at the instantiation site (generic call, generic type instance; also a scalar statement
      conformance, `f32 impl Mul<V>` with Output V). No `Output = X` bound syntax (maybe later, spec 11
      note). Alt (not taken): option 1 `T: ops::Add<Output = T>` assoc-type equality bounds.
+741. D741 (d1; applies user D946): object safety is per method. A requirement with no `self` receiver, `self`
+     by value, generic, or naming `Self` in a parameter / the result has a null vtable slot; calling it through
+     `&I` is the new E0421 (at the call), while `&I` stays formable for the other methods. A `self: &mut Self`
+     requirement through `&I` is E0102 (use `&mut I`). `&mut I` -> `&I` is not coerced yet (debt row). Alt:
+     Rust-style whole-interface object safety (E0421 at `&I`) — rejected by D946.
 
 ## Steps
 ### R4a borrow engine + M2
@@ -548,7 +553,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   twin, spec §11 Operators), recheck-instances over the full suite, friction-log review, bump.
 
 ### R4d closures + dyn + dogfood
-- d1 [O] `&I` / `&mut I`: object safety (spec §11 Object safety), fat ref {data, vtable}, linkonce vtables per (impl, I). Check:
+- d1 [x] `&I` / `&mut I`: object safety (spec §11 Object safety), fat ref {data, vtable}, linkonce vtables per (impl, I). Check:
   run tests, escape rejections.
 - d2 [O] Closure stage 1: non-capturing `fn(..): R { }` / `=> e`, `fn(A): R` pointer type, named fns coerce. Check:
   tests, grammars.
@@ -1325,6 +1330,36 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   Manual ch 16 "Chains on `T`" (run + E0420 doctests), ch 13 E0420 row.
 - Left: a `distinct` type never meets ops bounds (D706) so it is no implementor; `T: ops::Add +
   ops::Index` makes a written `T.Output` T (Index's Output shadowed); see hardening-debt.md c7f rows.
+
+### d1 (branch `r4d-d1`; D741, user D946)
+
+- Type: `Type::Interface` leaf (name `module.I`) only behind `&` / `&mut`; `Type::interface_reference()`.
+  `resolve_type_shape` turns `&I` into it (`reference_interface`: non-generic, visible interface; `&I<A>`
+  E0901). Layout {16, 8}; owned `I` stays E0901 (message points at `&I` / bounds).
+- Coercion (`coerce` -> `interface_coercion`): `&T` -> `&I`, `&mut T` -> `&mut I` / `&I` for a named
+  non-instance T that satisfies I. Result = a Cast (`dyn_interface`, `link_name` = vtable symbol,
+  `field_names` = slot link names, "" = null). The borrow engine passes the Cast through, so `&I` borrows
+  like `&T` (E0202 when the source is mutated while it is live).
+- Calls: `any_method` -> `dyn_method` for an `&I` receiver (hint + check share one synthetic Function per
+  (I, slot, receiver)); E0421 / E0102 per D741; `bound_requirements` links hover / go-to to the requirement.
+- **Vtable layout (R5.3b AllocRef relies on it):** `&I` = SSA `{ ptr data, ptr vtable }`, data first. The
+  vtable = constant `[N x ptr]`, N = number of requirements, slot i = requirement i in declaration order
+  (fn pointer to T's method; null for a D741 non-callable slot). No size / align / drop slots yet (an owned
+  `Box<I>` would append them after the requirements). Symbol `crux_vt$<T conformance key>$<module>.<I>`; O0:
+  `linkonce_odr hidden constant` in its own comdat, emitted in each CGU that coerces (the linker keeps one);
+  O2 whole-program: `internal`. Slot fns are `hidden` (Partition.exported adds every conformance method).
+- Dynamic call (`Backend::dynamic_call`): extract data + vtable, load slot `dyn_slot`, `call_indirect` with
+  the signature built from the call's own argument types (receiver -> thin `ptr`; same ABI as T's method
+  since `&T` is one pointer). Sinks: `call_indirect`, `vtable` (TextSink + LlvmSink); debug type
+  `{data, vtable}` (`crux.dyn.ptr`).
+- Tests: `test_interface_reference_dispatch_runs` (4 implementors: list, large struct, i32 statement; one
+  `&Shape` fn + reassigned local; `&mut Shape` mutation; size 16; O0 + O2 + recheck-instances),
+  `test_interface_reference_rules` (E0421 x 3, E0102 x 5), `..._borrows_like_a_reference` (E0202),
+  `..._vtable_dedupes_across_modules` (two modules coerce `&geo::Sq`; 2 CGUs hold the comdat copy; runs O0 +
+  O2), test_lsp `test_hover_shows_interface_references`, capabilities `interface_references`. Manual ch 4
+  "Interface references" (run doctest), ch 13 E0421. Old code: E0901 "used as a type (dynamic dispatch)".
+- Gaps: arrays of `&I` (E0901 arrays of borrowed elements) so no heterogeneous array test; generic
+  requirements are E0901 at the interface, so the "is generic" E0421 rule has no test; see hardening-debt d1.
 
 #### R4c carry (open items, one line each; source in brackets)
 - Decided D740 [user 2026-11-22], done c7f: a bare operator bound implies `Output = T` (chains on T);

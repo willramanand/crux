@@ -620,6 +620,8 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
       - [ ] R4c sign-off (user): `crux run` a generic `Pair<T>` + `fn max<T: ops::Order>` + `impl ops::Add` on a
         user Vec type; confirm E0414 / E0413 read well in the editor (`Output = T` answered: D740, c7f);
         `pwsh -NoProfile -File scripts/gates.ps1 -Gates G1,G8,G2,G7,G3` on main passes
+- [ ] R4d `&Interface` + closures + dogfood (d1-d6, 0.4.0; `r4-foundations.md` `### R4d closures + dyn + dogfood`)
+      - [x] d1 `&I` / `&mut I` fat refs + vtables, per-method object safety (D741 / D946, E0421; Notes `### d1`)
 - [x] Remaining M2: optional matching, partial moves (R4a.6: `if let` on `&o` / `&mut o`, local partial
       moves; D146, D147), result obligations through owners/refs (R4a.7, D148-D150)
 - [ ] `ref struct` borrowed structs (spec §6, user 2026-11-18): one scope, `from self.field`, storage limits;
