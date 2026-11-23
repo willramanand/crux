@@ -312,6 +312,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 
 - [ ] tooling | R5.7 review nit: phase_bench.py same-day suffix loop b..z ends on `<date>z` even when it exists -> silent overwrite of a record; fail loudly when all suffixes taken | scripts/phase_bench.py:38-45 | HX
 
+- [ ] lsp | R5.7b review nit: completion detail renders `interface X` for an unsafe interface (hover + interface summary show `unsafe`) -> render `unsafe interface X` + LSP completion test | src/lsp/features_completion.cpp:630 | HX
+
 ## Tooling (lane C)
 - [x] fmt-cx | (done `s1-fmt-2`) S1 slice 1 lexer: `$"` holes skipped by brace depth (text literal nested in a hole not scanned); `.invalid` has no error codes and no negative tests (C++ E0006 / E0007 / E0100); char literals not validated; trivia not emitted; corpus = 34 files, no fuzz | tools/fmt-cx/lex.cx interpolated / next, tests/test_fmt_cx.py | S1 slice 2
 - [x] fmt-cx | (done `s1-fmt-3`, D-C48 fixed cap 32) S1 slice 2: E0002 `$"` nesting limit not ported, Crux hole / interpolated recursion uncapped (stack overflow on hostile depth) (D-C46) | tools/fmt-cx/lex.cx hole / interpolated | HX
