@@ -906,6 +906,10 @@ Doc saved 2026-11-23 (planner): steps H6.0-H6.6 (H6.3 split a / b); H6.0 = LLVM-
 
 ## H7 SIMD + numeric hardware (after H6; before P2; parallel to R5, user 2026-11-22) — design: `docs/architecture/simd.md`, spec: amendment §5
 
+Doc saved 2026-11-23 (planner): phase H7 = H7.0b (AArch64 object emission), H7.1-H7.6; follow-up phase H7m math =
+H7.7-H7.10 (CR math vendored from LLVM libc, fast tier, glam-style linear algebra). Start now: H7.0b-H7.3, H7.7;
+H7.4 waits H4.2 / H4.3 / H5.2 / H6.3. Both before G2. D-H7.1..13 in doc.
+
 - [ ] H7.0 [O] Design doc: lane semantics, vector ABI per target (`__m128` passing, vectorcall), `std::arch`
       generator inputs (Intel intrinsics data, Arm ACLE data), conformance + perf plan
 - [ ] H7.1 [O] Bit intrinsics + endian / byte methods on integers. Check: exhaustive u8 / u16, random u32-u128 vs
@@ -1177,6 +1181,10 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 
 ## H8 Freestanding + bare metal (after R6, before H9 / G) — design: `docs/architecture/freestanding.md`, spec: amendment §1
 
+Doc saved 2026-11-23 (planner): steps H8.1, H8.2a / b, H8.3-H8.7. Needs H5.1-H5.2, H6.1, H6.3-H6.5, H7.0b; H8.2a
+may start early. aarch64 / riscv64 QEMU legs skip until user installs `qemu-system-arm qemu-system-misc` (WSL).
+D-H8.1..12 in doc.
+
 - [ ] H8.0 [O] Design doc + feasibility audit: triples, lld ELF / PE32+ EFI, QEMU + OVMF on Win + Linux,
       compiler-rt builtins per target (soft float), std layering from the R6 embeddable step
 - [ ] H8.1 [O] Profiles `none-x64`, `none-arm64` + knobs (`red_zone`, `float`, `code_model`, `relocation`;
@@ -1396,7 +1404,7 @@ Decided: native Crux rewrite, C3 code = reference only, use Crux features to imp
 Readiness check at every milestone end -> tell user when met:
 - Rhift: R4 generics + H2 `unsafe`/raw ptrs, R6 C interop + header import (D3D12/Vulkan), H9 COM, H7 SIMD + H4 atomics, H3 `hlsl_cbuffer`/std430 checks, R5 allocators.
 - Ptah (after Rhift usable): + closures/callbacks, traits, R8 concurrency, text/Unicode std, owned String.
-- [ ] Math lib (vec/mat/quat on `Simd<T, N>` from H7), float semantics + fast-math stance per spec
+- [ ] (-> H7m H7.7-H7.10, `docs/architecture/simd.md`) Math lib (vec/mat/quat on `Simd<T, N>` from H7), float semantics + fast-math stance per spec
 Takeover (user 2026-11-19): Crux owns the Rhift repo (`C:/repos/rhift`). Rewrite in Crux there; C3 tree = reference
 only (goals, roadmap, design, test scenarios, sample output, perf baseline), never linked. G step 0: back up C3 state
 (push its unpushed commits / tag `c3-final`), move C3 tree to `reference/c3/`, new Crux project layout + design doc.
