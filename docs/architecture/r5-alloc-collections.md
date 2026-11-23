@@ -1,0 +1,184 @@
+# R5 Allocation + collections + owned text
+
+Status: step 0 plan (planner 2026-11-22). Roadmap `ROADMAP.md` `## R5 Allocation + collections + owned text`.
+Inputs: spec §6 (global allocator, arena loans, Handles, Shared), §10, §16 `:1469` paths, rule 11; string-format.md F1;
+variadics.md V0; r2-text.md (lossy -> R5); raw-memory.md; std-standards.md; rhift-design.md §7 R5-1..R5-4;
+crux-fmt-s1.md slice 7. `memory-model.md` not written yet; H4.1 `InteriorMut<T>` core already on main (GE.1b).
+
+## Problem
+- Only alloc path = `new`: global malloc, 16-byte align cap (E0843 `src/checker.cpp:7266-7279`); runtime
+  `crux_allocate(bytes, type, file, line, col)` `runtime/panic.c:190` takes no align, free `:214` no size / align.
+- No owned text (`String` = E0901 `src/checker.cpp:2162`), no growable array, map, shared owner, arena, handle store.
+- Blocks: S1 fmt slice 7 (tables -> `ArrayList`, output -> `String`, caps D-C81 / D-C84 / D-C88 dropped); R6a std
+  wrappers (files / Path / buffered I/O wait R5) -> S1 slice 8; Rhift G1 (R5-1, R5-3, R5-4); F1 runtime holes.
+- Std today: `stdlib/std/{memory,cell,ops,slice}.cx`, `string/utf8.cx` (validate, decode_next, encode, view).
+  Done: generics c1-c7, `Index` / `IndexMut` (c7d), generic dtors (c5e). Pending: R4d (`&I`, fn ptrs), L1, L7.
+
+## Approach
+- Std written in Crux (dogfood). Compiler only for: raw alloc intrinsics, aligned `new`, F1 lowering, V0 `params`,
+  sealed arena fresh-loan rule. Rule 11: alloc visible at call (`push` / `try_push` / `using(a)`); freestanding-able
+  (H8.2 hooks route to the same runtime symbols); C-writable lowering; sealed lists, no new user syntax beyond V0 / F1.
+- Layers: `std::memory` raw intrinsics (`allocate(size, align): u8*?`, `unsafe deallocate / reallocate`; table
+  `src/memory_ops.hpp:18`) -> `Layout`, `AllocError`, `interface Allocator` (`&Self` receivers), `Heap` (ZST, global)
+  -> `AllocRef` = type-erased owned handle (Heap = null-data direct path, or retained `Shared<A>`; D950) -> containers
+  store `AllocRef` (spec §6: owned / shared / static allocator context only, never a borrowed one).
+- `ArrayList<T>` {ptr, len, cap, alloc}: `new()` (Heap, no alloc until first push), `using(a)`, `reserve` /
+  `try_reserve`, `push` (P0005 on OOM) / `try_push fails AllocError` / `push_within_capacity` (never allocates, D953),
+  `as_slice` / `as_mut_slice` `from self`, `Index` / `IndexMut`. Growth while a view lives = ordinary borrow error.
+- `String` = `ArrayList<u8>` + UTF-8 invariant: `String.from(view)`, `view(): StringView from self`, `push(char)`,
+  `push_str`, `from_utf8(ArrayList<u8>) fails Utf8Error` (no copy), `from_utf8_lossy` (U+FFFD maximal subparts, R2
+  D92). Retype = R2 reviewed unsafe primitive.
+- `Shared<T>` / `Weak<T>` (`std::shared`): one block {strong, weak, value}, counts in `Cell`; count IR only in
+  `clone` / drop / `downgrade` / `upgrade`; `.get(): &T`; mutation = `Shared<Cell<T>>`; linear / `ref struct` T
+  rejected by generic-param rules (D-C216, spec §6 storage).
+- `Arena`: chunked bump over an `AllocRef`; `create<T>(self: &Arena, v: T): &mut T from self` = sealed audited fresh
+  loan (D958): shared loan on arena + exclusive loan on a fresh disjoint place; `reset(&mut self)` / drop / move
+  conflict with live results. Arena-backed containers (`ArenaList<ref T>`, Rhift R4-5) = G2, not R5.
+- R5b: F1 handlers + `std::fmt::Writer`, V0 `params`, `std::hash` + `Map` / `Set`, `Store` / `Handle`, `std::bytes`,
+  page allocator.
+- No arbitrary limits: capacity bound = `isize::MAX` bytes (Layout overflow -> AllocError / P0005); arena chunks
+  grow unbounded. Pay for use: std only when imported; runtime fns in function sections (`CMakeLists.txt:182`);
+  hello-world size gate unchanged.
+- Lanes (Order "Split 2" + split rule): B = allocator core + runtime + F1 / V0; A = generic collections, text,
+  borrow rule; C = tooling / docs follow-ups + hash / Map (lane C any work; A fallback).
+
+## File map
+- Runtime: `runtime/panic.c:190-222` (+ `crux_rt_allocate(size, align)`, `crux_rt_deallocate(p, size, align)`,
+  `crux_rt_reallocate`; trace header padded to align); decls `src/lowering/module.cpp:145-146`,
+  `src/codegen/llvm_sink.cpp:172-173`, `src/lowering/text_sink.cpp:32-33`.
+- `new` / drop: `src/lowering/expressions.cpp:626` (align), `src/lowering/module.cpp:23` (size + align); E0843 lift
+  `src/checker.cpp:7266-7279`.
+- Intrinsics: `src/memory_ops.hpp:18` (15 -> 18 rows), checker `src/checker.cpp:~5990-6045`, lowering
+  `src/lowering/expressions.cpp:907`, LSP `src/lsp/features_completion.cpp:722` (reads table).
+- Fresh loan: `src/borrowing.cpp` (call loans), returned-borrow source `src/checker.cpp:10116-10145`, shared
+  receiver rule `src/checker.cpp:4872`. String E0901 removal `src/checker.cpp:2162`.
+- F1: `src/parser.cpp` `scan_interpolated`, checker `concatenate_text` (E0901 holes), lowering. V0: variadics.md map.
+- Std (new / grown): `stdlib/std/memory.cx` (Layout, AllocError, Allocator, Heap, AllocRef, Arena, Pages),
+  `stdlib/std/memory/testing.cx` (Counting, Failing), `stdlib/std/shared.cx`, `stdlib/std/collection.cx` (ArrayList,
+  Map, Set), `stdlib/std/string.cx` (String), `stdlib/std/{fmt,hash,store,bytes}.cx`.
+- Tests: `tests/test_std_alloc.py` (new; prelude pattern `tests/test_compiler.py:8689`), `tests/vectors/` (+ fmt .NET,
+  SipHash), `tests/test_sanitizers.py`, `tests/vendor/test_link_size.py`, `tests/fuzz/`, `scripts/benchmark_runtime.py`.
+- Docs: spec §6 (audited arena list), §16 `:1469` (`std::collection::Array` -> `ArrayList`), manual chapters,
+  `runtime/debug/crux.natvis` + gdb / lldb scripts (ArrayList / String views), std-standards.md map rows.
+
+## Steps
+[S] = fully written down, [O] = judgement. {S1} = on S1 fmt slice 7 path (slice 8 = R6a, needs the same {S1} set).
+{G1} = Rhift G1 gate. Each slice < 1 h, own branch, check listed. Phase rule 5-8 steps -> split R5a / R5b.
+
+### R5a - allocator core, ArrayList, String, Shared, Arena (7 steps / 15 slices). Split point: after R5.7 (G1 + S1 done)
+- R5.1a [O] B {S1}{G1} runtime aligned trio (align <= 16 -> malloc path, else `_aligned_malloc` / `aligned_alloc`);
+  `new` passes align, drop passes size + align; E0843 gone. Deps: none (start now). Check: `@layout::align(64)` /
+  `(4096)` `new` -> addr % align == 0, O0 / O2, Win + Linux; trace alloc / free pairs equal; ASan; link size same;
+  cached program rebuilds after runtime change; old E0843 test flipped.
+- R5.1b [S] B {S1}{G1} intrinsics `allocate(size, align): u8*?` (safe), `unsafe deallocate(p, size, align)`,
+  `unsafe reallocate(p, old, align, new): u8*?`; bad align = panic (constant -> error). Deps 1a. Check: size 0,
+  huge size -> null, realloc keeps bytes, E0830 outside `unsafe`, LSP completion shows 18 rows.
+- R5.2a [O] B {S1}{G1} `Layout` (`of<T>`, `array<T>(n) fails AllocError`), `AllocError`, `interface Allocator`
+  (allocate / unsafe deallocate / unsafe reallocate; L7 default body for reallocate once L7 lands), `Heap`.
+  Deps 1b. Check: Layout overflow vectors (usize max, align 2^63), Heap round trip ASan, bad impl -> E0411.
+- R5.2b [S] B {G1} `std::memory::testing::{Failing, Counting}` (fail k-th alloc; live blocks / bytes / peak).
+  Deps 2a. Check: sweep k = 0..n over a 5-alloc fn -> each `AllocError`, Counting live == 0 after each.
+- R5.3a [O] B `Shared<T>` / `Weak<T>`. Deps 1b. Check: `scripts/ir_snapshot.py` count ops only in clone / drop /
+  downgrade / upgrade; upgrade after last strong -> null; cycle = safe leak (trace log); ASan; Linear / ref struct T
+  -> errors. H4.1 Share rejection test = debt row, lands with H4.1.
+- R5.3b [O] B {S1}{G1} `AllocRef.heap()` / `AllocRef.shared<A: Allocator>(Shared<A>)`, `impl Allocator`; erasure via
+  R4d d1 `&I` vtable raw parts (H2 bitcast, one documented unsafe invariant). Deps 2a, 3a, R4d d1. Check: Failing
+  through AllocRef fails at k; strong count back to 1 after holder drop; O2 IR Heap path = no indirect call.
+- R5.4a [O] A {S1}{G1} ArrayList core (Approach list) + drop. Deps 3b. Check: ZST no alloc; own-T dtor log once, in
+  order; push while `as_slice` live -> E02xx (guard); Failing sweep on `try_` forms, no leak; `push_within_capacity`
+  full -> panic; Counting 0 allocs in a hot loop after `reserve`; O0 / O2 Win + Linux; ASan.
+- R5.4b [O] A insert / remove / swap_remove / truncate / extend_from_slice (Copy) / shrink_to_fit / `ops::Eq`.
+  Deps 4a. Check: 10^5 seeded op sequences vs C++ `std::vector` model; bench push / index / pop vs C++ vector +
+  Rust Vec (`scripts/benchmark_runtime.py`), parity or named cause.
+- R5.4c [S] C manual collections chapter, conformance cases, LSP hover / completion `ArrayList<T>`, natvis + gdb /
+  lldb view, spec `:1469` path fix. Deps 4a. Check: `tests/test_manual.py`, `tests/test_debugger.py` view case,
+  `scripts/check_doc_links.py`.
+- R5.5a [O] A {S1} String core, `stdlib/std/string.cx` next to built-in `StringView` + `string/utf8.cx`. Deps 4a.
+  Check: `tests/vectors/utf8.json` via `from_utf8` (offset + kind equal); `import std::string::StringView` still
+  resolves; `==` with StringView; live `view()` blocks `push` (guard); O0 / O2.
+- R5.5b [O] A `from_utf8_lossy` + `try_` twins. Deps 5a. Check: Kuhn stress replacement count = Unicode best-practice
+  table; libFuzzer differential lossy vs C++ `src/utf8.h` 10^6 runs, 0 diffs.
+- R5.5c [S] C manual ch 3 String section, r2-text.md note, conformance, natvis String as text. Deps 5a.
+- R5.6a [O] A {G1} sealed fresh-loan rule (spec §6 audited list = `Arena.create` / `try_create`). Deps R4a+ sp6j.
+  Check: two results mutated together OK; reset / drop / move with a live result -> error; escape past arena scope
+  -> error; result inside `ref struct` OK; user fn `&self -> &mut` still E0102 (guard); borrow fuzz seeds.
+- R5.6b [O] B {G1} `Arena` std: chunks double, oversize gets its own chunk, `reset` keeps first chunk, T with dtor /
+  Linear -> error (D959). Deps 6a, 3b. Check: align 1..4096 vectors; 10^6 creates; Counting allocs stable over a
+  reset loop; `try_create` Failing sweep; ASan.
+- R5.7 [O] A (+B, C) R5a phase end: `scripts/phase_end.ps1` gates, security review (below), tick R5 row 1 + Rhift
+  R5-1 / R5-3 / R5-4, bump, hand S1 slice 7 to lane C.
+
+### R5b - formatting, variadics, maps, handles, bytes (6 steps / 15 slices)
+- R5.8a [O] B V0 `params` core (D615-D620). Deps none (only `Slice<T>`). Check: variadics.md Verification list.
+- R5.8b [S] C formatter, grammars (Zed re-pin), LSP signature help + hover, manual, fuzz seeds. Deps 8a.
+- R5.9a [O] B F1 core: `Writer` (D964), `Buffer` (`try_write fails FormatOverflow`), handler lowering, int / bool /
+  char / text holes, `D X x B` + alignment, D614 checks; E0901 lifted for handler targets (D600 stays). Deps 5a.
+  Check: .NET invariant int vectors (`tests/vectors/fmt_int.json`); every hole runs on overflow (D608); Counting 0
+  allocs; hole borrowing receiver -> E0202; `$"{i}"` into Buffer within 10% of hand loop.
+- R5.9b [O] B float shortest round-trip (D965). Deps 9a. Check: Ryu vectors + 10^7 random round trips via strtod
+  oracle; `NaN` / `Infinity` / `-Infinity`.
+- R5.9c [O] B `F E e G` precision forms. Deps 9b. Check: committed .NET vectors, precision up to the .NET cap.
+- R5.9d [O] B `String.format(alloc?, ..)`, `String.append`, `ArrayList<u8>` Writer, lazy `assert` (D609), `{x:?}`
+  built-ins (D625). Deps 9a, 5b. Check: holes not run when the assert holds (counter); Failing -> AllocError.
+- R5.9e [S] C grammars, LSP hover on format specs, manual text chapter, conformance. Deps 9a.
+- R5.10a [O] C `std::hash::{Hash, Hasher, SipHash13}` + built-in conformances. Check: SipHash reference vectors.
+- R5.10b [O] C (A fallback) `Map<K: Hash + Eq, V>` (D962, D963): insert / get / get_mut / remove / reserve / `try_`;
+  iteration per L1 protocol. Deps 10a, 3b, L1. Check: 10^5 ops vs C++ `unordered_map` model; V dtor log; live `get`
+  blocks insert (guard); Failing sweep; ASan.
+- R5.10c [O] C `Set<K>` + bench vs hashbrown / absl flat_hash_map / std::unordered_map + manual. Check: parity
+  or named cause (SIMD group probe -> H7).
+- R5.11a [O] A `Store<T>` / `Handle<T>` (spec §6; id u64, per-slot u32 generation, retire at max). Deps 4a, H4.2 +
+  H4.3 (D961). Check: stale / foreign handle -> null; remove while loan live -> borrow error.
+- R5.11b [S] A exhaustion tests via `Store.with_first_generation(g)`; tick Rhift R5-2. Check: slot retired at max,
+  never resurrected.
+- R5.12a [S] B `std::bytes::{ByteWriter, ByteReader}` (D966). Check: LE / BE round trips at every width;
+  `Truncated` at each cut; fuzzed reader never panics.
+- R5.12b [O] B `std::memory::Pages` (reserve / commit / decommit / release via runtime `crux_rt_pages_*`) + `impl
+  Allocator` (D960). Check: reserve 1 GiB, commit 64 KiB, write / read, release, Win + Linux; link size same.
+- R5.13 [O] A (+B, C) R5b phase end: gates, security review, tick remaining R5 rows, bump.
+
+## Verification
+- Tiers (memory `test-tiers`): targeted per edit, fast per commit, full Debug on tip; std tests O0 + O2, Win + Linux;
+  ASan pass (`tests/test_sanitizers.py`) on every alloc / collection test; guards shown failing on old code.
+- Gates: link size (`tests/vendor/test_link_size.py`), perf parity benches (4b, 10c, 9a), fuzz (5b, 12a, 10b model).
+- Risks: R4d d1 lateness gates R5.3b -> every {S1} / {G1} container; fresh-loan soundness in borrow engine (6a);
+  `std::string` module file next to compiler-known `StringView` (5a check).
+
+## Bump + security
+- Formats: `crux-cache-5` kept (R5.1a proves a runtime change rebuilds, else bump to `crux-cache-6` in that slice);
+  module interface hash unchanged (D958 sealed by path, no new signature attribute); `capabilities` JSON
+  (`src/main.cpp:128-140`) gains `allocators`, `collections`, `owned_text`, `interpolation_handlers`,
+  `params_variadics` (additive, no schema bump). Version: patch bump at R5.7 and R5.13.
+- Security review: R5.7 = std unsafe boundary (AllocRef erasure, Arena bump, ArrayList growth), size / count
+  overflow at `Layout`, `from_utf8` / lossy on untrusted bytes. R5.13 = Map HashDoS seed, ByteReader untrusted input,
+  untrusted text in holes. Each mitigation has one named test.
+
+## Calls (planner defaults; user may overrule; [L] = language-shaping)
+- D950 Containers hold type-erased `AllocRef` (Zig-style, one instance per T, fast builds, Rhift one allocator per
+  device). Alt: Rust generic `ArrayList<T, A>` (needs struct param defaults, D728 E0102 lift; infects Rhift types).
+- D951 `Allocator` methods take `&Self`; stateful allocators use `InteriorMut`; single-thread until H4.
+- D952 `.new()` / `String.from` = `Heap` (documented default, spec §10); `.using(a)` explicit; plain methods panic
+  P0005 on OOM (like `new`), `try_` twins fail `AllocError`.
+- D953 `push_within_capacity` panics when full (hot-path bug signal, Rhift R5-4). Alt: hand the value back.
+- D954 Growth `max(4, 2 * cap)` elements; limit = `isize::MAX` bytes only.
+- D955 Explicit views (`as_slice`, `view`); no `&list` -> `Slice<T>` / `&s` -> `StringView` coercion (friction log).
+- D956 `String.from_utf8` consumes the `ArrayList<u8>`; bytes dropped on error; lossy takes `Slice<u8>`.
+- D957 `Shared` / `Weak` live in `std::shared`, global allocator only (one pointer wide), access `.get()`, no
+  auto-deref.
+- D958 [L] Arena fresh loans = sealed std-only audited list recognized by path (spec §6 "audited APIs"); no user
+  annotation. Alt: `@borrow::fresh` for user arenas.
+- D959 `Arena.create` rejects T with a destructor or Linear T (no drop list). Alt: drop list run at reset.
+- D960 Page allocator moved to R5b (not a G1 gate), via runtime calls until C interop M3.
+- D961 Store identity = process-unique u64 (H4 static + atomic counter), so R5.11 waits for H4.2 / H4.3. Heap-address
+  identity rejected: an address reused after free can bring a stale handle back to life.
+- D962 Map hash = keyed SipHash-1-3; `Map.new()` uses a fixed key until R6a OS random, then a random key per process
+  (debt row + security note); `with_seed(k)` for reproducible builds (compiler).
+- D963 Map = SwissTable-style open addressing with scalar control groups; SIMD probe at H7.
+- D964 `interface Writer { type Error; fn write(self: &mut Self, bytes: Slice<u8>) fails Self.Error; }`; String /
+  `ArrayList<u8>` Error = `AllocError`, Buffer = `FormatOverflow`; handler keeps first error, still runs all holes.
+- D965 Float shortest round-trip = own Ryu-class port in Crux (no vendored C).
+- D966 Binary primitives = `std::bytes::{ByteWriter, ByteReader}`, endian named per call (`write_u32_le`), reader
+  `fails Truncated`.
+- D967 ArrayList / Map / Set share one `std::collection` module (spec `:1469` flat paths).
+
+Estimate: 13 steps / 30 slices
