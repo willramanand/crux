@@ -963,6 +963,9 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [x] R5.4b ArrayList insert / remove / swap_remove / truncate / clear / shrink_to_fit / extend_from_slice /
       `collection::equal` (r5-alloc-collections.md `### R5.4b`; branch r5-4b-arraylist-ops; D835 `equal` free fn
       until conditional conformance; 10^5-sequence differential vs list model; perf bench deferred)
+- [x] R5.5a `std::string::String` core: new / with_capacity / using / from / from_utf8 / push / push_str /
+      view / len / capacity / clear / `==` with String + StringView (r5-alloc-collections.md `### R5.5a`;
+      branch r5-5a-string; D836 `ops::Eq<Rhs = Self>`)
 - [ ] Allocator interface, `ArrayList<T>` growable (name: user 2026-11-20; contiguous + grows; never `Vec`:
   `Vec2` / `Vec3` / `Vec4` stay free for math), owned `String` (`String.from`), checked `from_utf8`
 - [ ] Map/Set, formatting into writers, binary primitives

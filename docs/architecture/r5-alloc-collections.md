@@ -266,6 +266,14 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   swap_remove = `assert` (`P0009` "ArrayList: <op> index out of range"); `shrink_to_fit` keeps the larger
   block when the allocator cannot shrink (no error, no stop); `clear()` added (= `truncate(0)`).
   Alt: `a == b` once conditional conformance lands (then `equal` becomes the `eq` method).
+- D836 (R5.5a builder) [L] `ops::Eq` gains `Rhs = Self` like `Add` (`interface Eq<Rhs = Self>`, `eq(self:
+  &Self, other: &Rhs)`), so `s == "text"` / `s == view` is the conformance `String impl Eq<StringView>`
+  (`fn String.Eq<StringView>.eq`); no compiler change (mixed `Add<Rhs>` dispatch already picks by right
+  operand). `Order` keeps no Rhs. `String.view()` returns a plain `StringView` (StringView carries no loans
+  yet, D557): the call is a transient view, so binding / returning it is E0902 and only passing it straight
+  to a call or `.byte_len()` works -> that is the "live view blocks push" guard until views carry loans.
+  String = `{ bytes: ArrayList<u8> }`; `from_utf8` error = `utf8::Utf8Error` (offset + kind). Alt: no `==`
+  with views (`s.view() == v` is E0902 today), or `String.eq_view(v)` method.
 
 Estimate: 13 steps / 30 slices
 
@@ -427,3 +435,22 @@ Estimate: 13 steps / 30 slices
   sanitize-address `arraylist` extended (insert / remove / swap_remove / truncate / shrink / clear on `own`
   elements). Manual ch 11 "Changing the middle of a list" doctest. Model = Python list (simpler than a C++
   vector harness; same semantics). Perf bench part deferred (debt row), Linux not run (debt row).
+
+### R5.5a
+- `stdlib/std/string.cx` (`module std::string`, next to `std/string/utf8.cx`): `String { bytes:
+  ArrayList<u8> }` impl `Eq`, `Eq<StringView>` (D836). `new` / `using(AllocRef)` / `with_capacity` / `from(view)`
+  / `from_utf8(ArrayList<u8>) fails utf8::Utf8Error` (validates via `utf8::first_error`, moves the list in, no
+  copy; error drops it), `len` (bytes) / `is_empty` / `capacity` / `clear` / `reserve`, `push(char)` (`utf8::encode`
+  into a 4-byte buffer + `extend_from_slice`), `push_str(StringView)`, `view(): StringView`
+  (`from_utf8_unchecked` over `as_slice`), `==` with String and StringView. Drop = the ArrayList's. OOM = D830
+  (`P0009` "ArrayList: allocation failed").
+- `import std::string::StringView` stays compiler-known (`src/modules.cpp` short-circuits that path before
+  loading `std::string`), so `std::string::utf8` importing it does not cycle into `string.cx`.
+- Checker: unknown `String` = E0100 "import it with `import std::string::String;`" (was E0901 "not
+  implemented"). `std/ops.cx` `Eq<Rhs = Self>` (manual ch 16 table).
+- Tests: `test_std_string` (O0 + O2: Counting: new = 0 allocations, push / push_str / scalars of 1..4 bytes,
+  `==` / `!=` with literal, StringView and String, clear keeps capacity, from_utf8 ok = no new allocation,
+  error offset, live 0 after scope; with_capacity; `string::String` qualified), `test_std_string_utf8_vectors`
+  (every `tests/vectors/utf8.json` decode vector via `String.from_utf8`: ok length / err offset + kind, O0 + O2),
+  `test_std_string_guards` (bound / returned view = E0902; no import = E0100; Failing k = 0 on push / push_str
+  = P0009), sanitize-address `string` (growth, clear, from_utf8 error drop, live 0). Link-size gate unchanged.

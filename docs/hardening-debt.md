@@ -1237,3 +1237,5 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] closures | R4d d3 s2: E0414 names the env as `main::$closure0$env`; LSP hover shows bound `F: Fn` without its signature | src/checker.cpp meets_fn_bound, src/lsp/features_navigation.cpp:1131 | HX1
 - [ ] closures | R4d d3 s2: F in a generic body may flow into another generic's unbounded T (locals only, no escape since signatures keep F whole) and raw-memory writes of F are unchecked | src/checker.cpp closure_parameters_stay | HX1
 - [ ] closures | R4d d3 s2: `(*p)(x)` / `a[i](x)` on an F-typed place E0901; Fn bound + other bounds E0901; Fn-shared F not copyable (needs `move f`) | src/checker.cpp fn_pointer_call | HX1
+- [ ] tests | R5.5a FAST: String not run on Linux O0 / O2; Failing no-leak sweep needs `try_` twins (R5.5b), only k = 0 P0009 + Counting live 0 + ASan run now | tests/test_compiler.py test_std_string_guards | R5.5b / G4
+- [ ] std | R5.5a: `String.view()` is a transient StringView (D557): `let v = s.view()` / `s.view().bytes()` = E0902 whose message names `utf8::view`; real `from self` loan when views carry loans | src/checker.cpp E0902 transient_view | HX1
