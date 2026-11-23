@@ -9,6 +9,7 @@
  "Crux_Module_Syntax_Agent_Update.md#§5.6": "§21.1 21. Conformance and validation gates: validation checklist item; old forms 'require explicit migration' in §4",
  "Crux_Module_Syntax_Agent_Update.md#§5.7": "§21.1 21. Conformance and validation gates: validation checklist item; formatter rules in §18",
  "Crux_Ownership_Refinements.md#§0.1": "§6.1 6. Ownership and borrowing: record title",
+ "Crux_Ownership_Refinements.md#§2.2": "superseded by §6.7 Returned borrows and readable dependency contracts: R4-14 D949 `from a, b` lists several inputs (never inferred, never the first parameter silently) instead of rejecting them",
  "Crux_Ownership_Refinements.md#§3.1": "§6.7 Returned borrows and readable dependency contracts: last dependent use + short reborrows are its bullets",
  "Crux_Ownership_Refinements.md#§4.1": "§6.9 Borrowed structs (`ref struct`): superseded, later approved ref struct design replaces 'borrowed aggregates are a later step'",
  "Crux_Editor_Tooling_Requirements.md#§2.4": "§18.6 The canonical formatter remains idempotent: plus §18 'It is deterministic, idempotent and separate from semantic refactoring'",

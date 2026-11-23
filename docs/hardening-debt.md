@@ -1303,3 +1303,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] BUG: checker | R5.6b: `match` on a generic call returning `&T fails E` (`fn get<T>(v: &T): &T fails i32`, `match get(&n) { ok(x) => {}, .. }`) -> E9000 "invalid map<K, T> key"; `try` works | src/checker.cpp | R5.6b
 - [ ] BUG: fmt | R5.6b: tools/fmt-cx layout refuses (exit 6) a generic method call `p.cast<H>()` that `crux fmt` accepts; arena.cx uses transmute instead | tools/fmt-cx/layout.cx | R5.6b
 - [ ] std | R5.6b: Arena keeps only the first chunk on reset -> a steady loop reallocates the doubled chunks each round (4 allocs / round in the test); keep-largest is D839 Alt | stdlib/std/arena.cx | R5.6b
+- [ ] borrow | R4-14 s1: no borrow_model seeds / borrow_diff oracle / borrowdiff fuzz for the `from a, b` union (FAST MODE; roadmap slice 2) | tests/borrow_model/seeds.py tests/borrow_diff.py
+- [ ] borrow | R4-14 s1: field paths inside a multi list (`from self.text, buf`) -> E0204 "requires a single source" | src/parser.cpp from clause
+- [ ] tests | R4-14 s1: no old-code proof run (accept tests hit E0003 on main per notes probe); no G4 Linux run | tests/test_compiler.py test_multi_source_*
+- [ ] fmt | R4-14 s1: `borrow_sources` heuristic (contextual `from` after a type) untested on `from` as a call arg / match binding at top level | src/formatter.cpp borrow_sources

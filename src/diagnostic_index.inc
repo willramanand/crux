@@ -163,7 +163,7 @@ static const DiagnosticCode diagnostic_codes[] = {
     {"E0201", "use of a moved value", 29, 1},
     {"E0202", "access conflicts with a live loan (also through `a[i]` on a user type; a `push` while a view of the list lives; an arena reset / move under a live `create` result)", 30, 4},
     {"E0203", "use of a value moved on some paths", 34, 1},
-    {"E0204", "reference outlives its source, or returned borrow not from the declared input (`&mut` from a `&` input: only the sealed `Arena.create` list)", 35, 1},
+    {"E0204", "reference outlives its source, or returned borrow not from the declared input(s) (`from a, b`: from a listed input; duplicate / non-borrowed name; `&mut` from a `&` input: only the sealed `Arena.create` list)", 35, 1},
     {"E0205", "overlapping move / reassignment", 36, 1},
     {"E0206", "use of a partly moved value, or partial move out of a type with a destructor", 37, 1},
     {"E0207", "`ref struct` stored outside locals, parameters, results and other ref structs, or a ref struct field referencing a ref struct (self-reference)", 38, 1},

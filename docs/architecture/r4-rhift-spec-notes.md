@@ -251,3 +251,35 @@ fn bad(a: &Item, b: &Item, c: &Item): &Item from a, b { return c; }   // E0204: 
   (E0202); impl set differs from requirement (E0413); `&mut` result with only shared sources (E0204).
 - model: borrow_model seeds holding both sources to last use. Old-code proof: accept tests fail on main (E0003).
 
+
+### R4-14 slice 1
+Landed (branch `r4-14-multi-from`): roadmap slices 1 + 2 core (parse, check, call-site union, body verify).
+- Parser: `from a[.f..], b, c` -> `Function::borrow_from` (first) + `borrow_from_more` (rest); a field path with
+  2+ sources -> E0204 "requires a single source" (slice limit).
+- Checker (signature pass): `borrow_sources_more` (shared_ptr index list, also on `Expr` for calls); unknown /
+  non-borrowed -> E0204 "must name a borrowed input"; duplicate -> E0204 "more than once"; `&mut` result needs
+  any listed exclusive input. Conformance: listed index sets compared order-free (E0413). Bound-method /
+  instance / write-call copies carry the list. Display (`resolution.cpp`) prints `from a, b`.
+- Borrow (`borrowing.cpp`): call site merges each further listed argument's loans into the returned input
+  (certainty off when the union has 2+ loans); `verify_return` + the sparse escape summary (`foreign`) accept
+  a root at any listed input (`more_source_root`); message lists `'a', 'b'`.
+- fmt: C++ `formatter.cpp` keeps a signature's `from a, b` commas on the head line (`borrow_sources`, guards
+  `from:` fields / `let from` / calls); fmt-cx `layout.cx` parses `.f` paths + `, b`. tree-sitter
+  `from_clause` takes `.field` + `, source` (parser.c regenerated; Zed pin left to the lead).
+- Tests: test_compiler.py `test_multi_source_returned_borrow_runs` (pick, `Core.map(&mut buf)` `&mut` result
+  from `&` + `&mut`, interface impl set reordered; O0 + O2), `test_multi_source_returned_borrow_rules` (11 rows,
+  E0202 x3 / E0204 x7 / E0413); formatter fixture `borrow_sources`; tree-sitter corpus case.
+- Docs: spec 6 :335 sentence replaced; manual ch6 `from a, b` + run example; ch13 E0204 row.
+
+Calls:
+- **D-C246** Storage = first source unchanged (`borrow_from` / `borrow_source`) + a `*_more` list, not a full
+  index-set rewrite: all one-source paths (b7 field path, fresh loan, LSP hint) untouched. A `&mut` result
+  position takes only exclusive listed loans (existing per-kind rule): a shared-only input listed beside it
+  is not kept loaned by a plain `&mut T` result (sound: a `&` input cannot reach a `&mut` place); ref struct
+  results (Mapping) keep it through their shared fields.
+
+Left (slices 2-3):
+- 2: borrow_model seeds + `borrow_diff` oracle case + short borrowdiff fuzz run for the union; generic `ref T`
+  source + method `from self, buf` with a ref struct result (after b6 Mapping).
+- 3: LSP inlay hint for multi `from` (features_hints.cpp:229 skips explicit `from`, fine) + signature help
+  check; capability name `returned_borrow_from` list form (main.cpp:133); field paths in a multi list.

@@ -164,7 +164,34 @@ fn main(): i32 {
 }
 ```
 
-A `&mut` result needs an exclusive input: `fn A.get(self: &A): &mut i32` is `E0204`. The one exception
+A result that may come from several inputs lists them all: `from a, b`. The caller keeps every listed
+input borrowed while the result lives, and the body may return from any listed input (an unlisted one,
+a duplicate or a non-borrowed name is `E0204`). Nothing is inferred: two borrowed inputs and no `from`
+stay `E0204`.
+
+```crux run expect-exit=4
+module borrowing::two_sources;
+
+struct Item { n: i32; }
+
+fn pick(a: &Item, b: &Item, first: bool): &Item from a, b {
+    if (first) {
+        return a;
+    }
+    return b;
+}
+
+fn main(): i32 {
+    let x = Item { n: 3 };
+    let y = Item { n: 4 };
+    let r = pick(&x, &y, false);
+    return r.n;
+}
+```
+
+Changing `y` while `r` is still used is `E0202`, even when `r` came from `x`: the signature is the contract.
+
+A `&mut` result needs an exclusive input (with `from a, b`, any listed one): `fn A.get(self: &A): &mut i32` is `E0204`. The one exception
 is a sealed list in std (spec section 6 "audited APIs"): `Arena.create` and `Arena.try_create` take the
 arena by `&` and return `&mut T`. Each result is a fresh place of its own, so several can be mutated
 together, and each holds a shared loan on the arena while it is used:

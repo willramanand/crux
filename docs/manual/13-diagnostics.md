@@ -410,7 +410,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0201` | use of a moved value | [5](05-ownership.md) |
 | `E0202` | access conflicts with a live loan (also through `a[i]` on a user type; a `push` while a view of the list lives; an arena reset / move under a live `create` result) | [6](06-borrowing.md), [7](07-cleanup.md), [16](16-operators.md), [19](19-collections.md) |
 | `E0203` | use of a value moved on some paths | [5](05-ownership.md) |
-| `E0204` | reference outlives its source, or returned borrow not from the declared input (`&mut` from a `&` input: only the sealed `Arena.create` list) | [6](06-borrowing.md) |
+| `E0204` | reference outlives its source, or returned borrow not from the declared input(s) (`from a, b`: from a listed input; duplicate / non-borrowed name; `&mut` from a `&` input: only the sealed `Arena.create` list) | [6](06-borrowing.md) |
 | `E0205` | overlapping move / reassignment | [5](05-ownership.md) |
 | `E0206` | use of a partly moved value, or partial move out of a type with a destructor | [5](05-ownership.md) |
 | `E0207` | `ref struct` stored outside locals, parameters, results and other ref structs, or a ref struct field referencing a ref struct (self-reference) | [6](06-borrowing.md) |
