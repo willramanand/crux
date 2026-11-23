@@ -90,7 +90,8 @@ Wrapper rules:
    (d) names follow Rust / Go when the meaning is the same (`push`, `len`, `read_line`, `println`), Crux-only names
    need a reason; (e) explicit allocators stay (pay for what you use), but each allocating API has the obvious
    default reachable in one call; (f) errors print readably (`io::Error` -> "not found: <path>"). Reviewer checks
-   (a)-(f) on every std step.
+   (a)-(g) on every std step. (g) conformance methods use the short form `fn T.m`; the qualified `fn T.I.m` only
+   where two conformances of `T` clash (E0416 otherwise, D701); callers then write plain `x.m(..)`.
 
 ## Standards map (extend as modules arrive)
 

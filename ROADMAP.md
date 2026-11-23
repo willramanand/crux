@@ -1321,6 +1321,8 @@ this pass retrofits what exists. Language-level blockers -> DF / backlog rows, n
       String / StringView / utf16, fmt, io, env, path, fs, process) in Crux + Rust + Go twins; score line count +
       ceremony per task; ranked fix list (doc section in std-standards.md)
 - [ ] SX.1 [O] Text + formatting fixes (String building, `$".."` into String / ArrayList<u8>, StringView ops)
+      + rule 9(g): `Buffer.Writer.write` (fmt.cx:67), `Stdout.Write.write` / `Stderr.Write.write` (io.cx:121/129)
+      -> short `fn T.write`; callers / docs / std-index updated
 - [ ] SX.2 [O] Collections + allocators fixes (default-allocator one-call paths, iteration, common ops)
 - [ ] SX.3 [O] OS fixes (env / path / fs / process beyond R6a.4e: readable errors, one-call read/write text)
 - [ ] SX.4 [O] Re-score corpus; every task <= ~1.2x Rust lines or a logged language reason; perf rule 5 on the
@@ -1336,6 +1338,8 @@ fast (Fn / FnMut / FnOnce, `own Fn`, `&Fn`, fn-ptr thunks, `[move x]`, `params`,
 - [ ] SA.2 Special cases: list every std name / sealed list the checker knows (e.g. `Arena.create` `&mut` from `&`)
       -> general rule or justified exception each
 - [ ] SA.3 Spec rule 11 filter over every feature added since R4; merge / cut / keep with reason (cuts = user calls)
+- [ ] SA.2b Lint (crux check warning or std test): qualified `fn T.I.m` where `T` has one conformance declaring `m`
+      -> "use `fn T.m`" (std-standards rule 9(g)); std clean
 - [ ] SA.4 checker.cpp split plan (modules by concern) -> refactor phase row if worth it
 
 ## G Games + graphics track: Rhift flagship (after R6 C interop + H9; design doc first)
