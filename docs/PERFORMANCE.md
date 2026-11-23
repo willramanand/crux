@@ -170,6 +170,30 @@ shared with other lanes, 2 O2 link-only samples contended). Result JSON
   --tools crux --sizes 100k --opts O0,O2 --scenarios one-body,cold,link-only --samples 5 --wait-idle 30
   --max-wait 120 --work C:\repos\tmp\h14b` (this run spelled `--debug` as the two `--*-crux-arg` flags).
 
+## R4c phase end: generics vs a monomorphic twin (c8, 2026-11-22)
+
+G9 generics shape (D739): `gen_project.py --size S --generics` (per module a generic `Cell{k}<T>` + `pack{k}` /
+`pick{k}` used at u64 and u32 in its own module and from each owning importer, so instances cross CGUs) vs
+`--generics mono` (the same code hand-monomorphized). 0.3.22-prototype Release (worktree tip 355eb14b), Windows,
+host idle (2% CPU), 5 pairs interleaved, every exe exit = `expected_exit`. Ratio = median of per-pair generic /
+mono. JSON `benchmarks/performance/2026-11-22/windows-r4c-generics.json`.
+
+| row | cold CPU g / m | ratio | cold wall g / m | noop CPU ratio | exe bytes g / m |
+| --- | --- | --- | --- | --- | --- |
+| 10k O0 | 558 / 539 ms | 1.008 | 226 / 217 ms | 1.014 | 1027584 / 1027072 |
+| 10k O2 | 1685 / 1695 ms | 0.994 | 1695 / 1707 ms | 0.990 | 390656 / 390656 |
+| 100k O0 | 5410 / 5165 ms | 1.053 | 1362 / 1348 ms | 0.991 | 9072640 / 9070080 |
+
+- Met: every CPU ratio <= 1.10 (D195 limit); code size +0.05% at O0 (instance `$g` names + comdat), equal at
+  O2. 100k O0 cold CPU +5% = instantiation + per-CGU instance lowering (D116), wall +1%.
+- D43 wall budgets on these trees (informational; full rows not run, D739): 10k O0 cold 226 / noop 16 ms met;
+  10k O2 cold 1695 > 700, 100k O0 cold 1362 > 1000, noop 45 > 40 miss on both sides equally (mono too), so not a
+  generics cost; tracked by the full G9 in ROADMAP "Hardening debt (R4c phase end)".
+- A first run under a parallel `ctest -j 6` load gave 100k cold CPU 1.133 (wall ratios 0.5-1.9): CPU ratios
+  hold only under steady load, so the table is the idle rerun.
+- Command: `python -I scripts/bench_generics.py --crux build-release/crux.exe --work C:\repos\tmp\c8\g9b
+  --samples 5`.
+
 ## Reproduce
 
 After building the host compiler with `scripts/build.ps1 -Configuration Release` or `bash scripts/build-linux.sh Release`:

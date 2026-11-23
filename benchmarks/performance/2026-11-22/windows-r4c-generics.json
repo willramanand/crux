@@ -1,0 +1,92 @@
+{
+ "schema": "crux-generics-bench/1",
+ "rows": [
+  {
+   "size": "10k",
+   "opt": "O0",
+   "samples": 5,
+   "exe_bytes": {
+    "generic": 1027584,
+    "mono": 1027072
+   },
+   "cold_wall": {
+    "generic": 226.1,
+    "mono": 216.7,
+    "ratio": 1.043
+   },
+   "cold_cpu": {
+    "generic": 558.1,
+    "mono": 539.2,
+    "ratio": 1.008
+   },
+   "noop_wall": {
+    "generic": 15.6,
+    "mono": 14.2,
+    "ratio": 1.08
+   },
+   "noop_cpu": {
+    "generic": 25.7,
+    "mono": 24.8,
+    "ratio": 1.014
+   }
+  },
+  {
+   "size": "10k",
+   "opt": "O2",
+   "samples": 5,
+   "exe_bytes": {
+    "generic": 390656,
+    "mono": 390656
+   },
+   "cold_wall": {
+    "generic": 1695.3,
+    "mono": 1706.8,
+    "ratio": 0.993
+   },
+   "cold_cpu": {
+    "generic": 1684.6,
+    "mono": 1695.4,
+    "ratio": 0.994
+   },
+   "noop_wall": {
+    "generic": 16.4,
+    "mono": 15.7,
+    "ratio": 1.07
+   },
+   "noop_cpu": {
+    "generic": 23.7,
+    "mono": 24.2,
+    "ratio": 0.99
+   }
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "samples": 5,
+   "exe_bytes": {
+    "generic": 9072640,
+    "mono": 9070080
+   },
+   "cold_wall": {
+    "generic": 1362.2,
+    "mono": 1348.4,
+    "ratio": 1.014
+   },
+   "cold_cpu": {
+    "generic": 5409.6,
+    "mono": 5164.9,
+    "ratio": 1.053
+   },
+   "noop_wall": {
+    "generic": 44.8,
+    "mono": 43.4,
+    "ratio": 1.025
+   },
+   "noop_cpu": {
+    "generic": 106.6,
+    "mono": 105.6,
+    "ratio": 0.991
+   }
+  }
+ ]
+}
