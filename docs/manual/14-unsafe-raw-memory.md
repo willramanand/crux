@@ -527,7 +527,8 @@ use a `c struct` when the bits cross an ABI). In a packed record (`@layout::pack
 `packed(N)`) Linux and macOS never pad before a bitfield, so fields straddle units; Windows
 still opens a unit per declared size, at the packed alignment. The spec's x86-64 page table
 entry and Vulkan's `VkAccelerationStructureInstanceKHR` (24-bit + 8-bit fields) match their C
-twins byte for byte on every target.
+twins: bit places equal clang's record layout on all six target profiles, and the byte image
+equals clang's on the Windows x64 host.
 
 ```crux run expect-exit=42
 module raw::native_bits;

@@ -11379,6 +11379,11 @@ fn main():i32{
          ' @layout::bits(9) c:u16; d:u8;}',
          '#pragma pack(push,2)\nstruct Pb{unsigned char a:4;unsigned int b:30;'
          'unsigned short c:9;unsigned char d;};\n#pragma pack(pop)\n', 'Pb', ['d'], ['a', 'b', 'c']),
+        # D814 'any pack': packed(8) >= every natural alignment still never pads a bitfield.
+        ('@layout::packed(8) c struct Pc{@layout::bits(4) a:u8; @layout::bits(30) b:u32;'
+         ' @layout::bits(9) c:u16; d:u8;}',
+         '#pragma pack(push,8)\nstruct Pc{unsigned char a:4;unsigned int b:30;'
+         'unsigned short c:9;unsigned char d;};\n#pragma pack(pop)\n', 'Pc', ['d'], ['a', 'b', 'c']),
         ('@layout::packed struct Np{@layout::bits(4) a:u8; @layout::bits(4) b:u32; d:u8;}',
          'struct __attribute__((packed)) Np{unsigned char a:4;unsigned int b:4;'
          'unsigned char d;};\n', 'Np', ['d'], ['a', 'b']),
