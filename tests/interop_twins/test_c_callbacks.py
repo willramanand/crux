@@ -54,6 +54,22 @@ void c_register(int (*handler)(void *, int32_t), void *context) {
 }
 int c_dispatch(int32_t message) { return g_handler ? g_handler(g_context, message) : -1; }
 
+/* R6a.7 slice 2: nullable boundary (Crux `T*?` / `(extern C fn ..)?` = NULL-able pointer). */
+static int32_t (*g_opt_handler)(void *, int32_t);
+static void *g_opt_ctx;
+int32_t c_set_opt(int32_t (*h)(void *, int32_t), void *ctx) {
+    g_opt_handler = h;
+    g_opt_ctx = ctx;
+    return (h != NULL) * 10 + (ctx != NULL);
+}
+void *c_get_ctx(void) { return g_opt_ctx; }
+int32_t (*c_get_opt(void))(void *, int32_t) { return g_opt_handler; }
+int32_t c_call_opt(int32_t v) { return g_opt_handler ? g_opt_handler(g_opt_ctx, v) : -1; }
+int32_t c_probe(void *(*f)(void *)) {
+    int32_t x = 5;
+    return (f(NULL) == NULL) + (f(&x) == &x) * 2;
+}
+
 /* WndProc-shaped: (hwnd, msg, wparam, lparam) -> LRESULT. */
 int64_t c_send(int64_t (*proc)(void *, uint32_t, uint64_t, int64_t), void *hwnd, uint32_t msg,
                uint64_t wparam, int64_t lparam) {
@@ -113,6 +129,15 @@ extern C fn c_run_ops(o: const Ops*, x: i32): i32;
 extern C fn c_get_ops(): Ops;
 extern C fn c_call_ops(o: Ops, x: i32): i32;
 export C fn add3(a: i32, b: i32): i32 { return a + b + 3; }
+extern C fn c_set_opt(h: (extern C fn(void*, i32): i32)?, ctx: void*?): i32;
+extern C fn c_get_ctx(): void*?;
+extern C fn c_get_opt(): (extern C fn(void*, i32): i32)?;
+extern C fn c_call_opt(v: i32): i32;
+extern C fn c_probe(f: extern C fn(void*?): void*?): i32;
+export C fn add_ctx(ctx: void*, v: i32): i32 {
+    unsafe { return ctx.cast<i32>().read() + v; }
+}
+export C fn echo(p: void*?): void*? { return p; }
 
 export C fn by_value(a: const void*, b: const void*): c_int {
     var x: i32 = 0;
@@ -196,6 +221,33 @@ fn main(): i32 {
     if (q != 18) { return 15; }
     unsafe { let theirs = c_get_ops(); q = (theirs.f)(7, theirs.n); }
     if (q != 42) { return 16; }
+
+    // Nullable boundary: None crosses as NULL, NULL comes back as None, Some keeps the address.
+    var k: i32 = 0;
+    unsafe { k = c_set_opt(null, null); }
+    if (k != 0) { return 17; }
+    unsafe { k = c_call_opt(1); }
+    if (k != -1) { return 18; }
+    var none_back = false;
+    unsafe { none_back = c_get_ctx() == null && c_get_opt() == null; }
+    if (!none_back) { return 19; }
+    var base: i32 = 40;
+    let ctx: void*? = (&raw mut base).cast<void>();
+    let handler: (extern C fn(void*, i32): i32)? = add_ctx;
+    unsafe { k = c_set_opt(handler, ctx); }
+    if (k != 11) { return 20; }
+    unsafe { k = c_call_opt(2); }
+    if (k != 42) { return 21; }
+    var round = 0;
+    unsafe {
+        if let back = c_get_ctx() { round = back.cast<i32>().read(); }
+        if let h = c_get_opt() {
+            if let raw = ctx { round = round + h(raw, 1); }
+        }
+    }
+    if (round != 81) { return 22; }
+    unsafe { k = c_probe(echo); }
+    if (k != 3) { return 23; }
     return 0;
 }
 """

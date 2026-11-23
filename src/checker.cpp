@@ -412,6 +412,12 @@ const Structure* packed_record(const Program& program, const Type& t) {
 // pointers, sized arrays of those, other `c struct`s. Native bool / char / enums, views, owners,
 // references, results and native structs need a C-facing wrapper (E0609). `T*?` too for now:
 // it is still laid out {flag, pointer} (16 bytes), not the null pointer C expects.
+// R6a.7 slice 2: `T*?` / `(extern C fn ..)?` in a C signature crosses as one C pointer
+// (None = null; lowering/c_abi.cpp c_pass `nullable`).
+bool c_nullable(const Type& t) {
+    return t.form == Type::Optional && t.element &&
+           (t.element->pointer() || t.element->c_fn_pointer());
+}
 bool c_compatible(const Program& program, const Type& t, std::set<std::string>& open_distinct) {
     switch (t.form) {
     case Type::Pointer:
@@ -2064,7 +2070,8 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                     spelled.form == Type::Named && !spelled.args && spelled.name == "bool";
                 const bool scalar = t.form == Type::Named && !t.character() && t.bits() != 0 &&
                                     t.bits() <= 64 && !native_bool;
-                if (scalar || t.pointer() || t.c_fn_pointer() || c_record(program, t) ||
+                if (scalar || t.pointer() || t.c_fn_pointer() || c_nullable(t) ||
+                    c_record(program, t) ||
                     (t.form == Type::Named && t.integer() && t.bits() == 128) ||
                     (is_result && t.form == Type::Named && t.name == "void")) {
                     return;
@@ -9854,6 +9861,7 @@ class Phases {
             const bool scalar = resolved.form == Type::Named && !resolved.character() &&
                                 resolved.bits() != 0 && resolved.bits() <= 64;
             if ((scalar && !native_bool) || resolved.pointer() || resolved.c_fn_pointer() ||
+                c_nullable(resolved) ||
                 (result && resolved.form == Type::Named && resolved.name == "void")) {
                 return;
             }
@@ -9893,8 +9901,8 @@ class Phases {
             }
             std::string why =
                 native_bool ? "; use `c_bool`"
-                : resolved.form == Type::Optional && resolved.element && resolved.element->pointer()
-                    ? "; nullable `T*?` at the C boundary is not implemented yet"
+                : resolved.form == Type::Optional
+                    ? "; only a nullable raw or C fn pointer (`T*?`) crosses the C boundary"
                 : resolved.form == Type::Result
                     ? "; wrap it: status result plus an out pointer"
                     : "; use C scalars (`c_int`, ..), fixed-width numbers or raw "

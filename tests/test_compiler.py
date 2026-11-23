@@ -5567,6 +5567,11 @@ fn main():i32{
             "}\n"
             "fn apply(f: extern C fn(c_int, c_int): c_int, x: c_int): c_int { unsafe { return f(x, 2); } }\n"
             "export C fn even(x: c_int): c_bool { return x % 2 == 0; }\n"
+            "export C fn pick(p: c_int*?, d: c_int): c_int {\n"
+            "    if let q = p { unsafe { return q.read(); } }\n"
+            "    return d;\n"
+            "}\n"
+            "export C fn same(p: void*?): void*? { return p; }\n"
             "fn test_even(p: extern C fn(c_int): c_bool, x: c_int): bool { unsafe { return p(x); } }\n"
             "c struct Ops { f: extern C fn(c_int, c_int): c_int; n: c_int; }\n"
             "fn main(): i32 {\n"
@@ -5586,6 +5591,14 @@ fn main():i32{
             "    if (acc != 42) { return 3; }\n"
             "    let o: (extern C fn(c_int, c_int): c_int)? = add;\n"
             "    if let q = o { if (apply(q, 1) != 3) { return 4; } }\n"
+            # R6a.7 slice 2: `T*?` crosses as a C pointer, None = null, both directions.
+            "    var seven: c_int = 7;\n"
+            "    let pk: extern C fn(c_int*?, c_int): c_int = pick;\n"
+            "    let sm: extern C fn(void*?): void*? = same;\n"
+            "    var got: c_int = 0;\n"
+            "    var nulls = false;\n"
+            "    unsafe { got = pk(null, 5) + pk(&raw mut seven, 0); nulls = sm(null) == null; }\n"
+            "    if (got != 12 || !nulls) { return 7; }\n"
             "    return 42;\n"
             "}\n")
         for mode in ("debug", "release"):
@@ -5603,6 +5616,8 @@ fn main():i32{
             "native fn field": ("c struct S { f: fn(i32): i32; }\nfn main() {}", "E0609", "no C layout"),
             "native pointer param": ("extern C fn reg(cb: fn(i32): i32);\nfn main() {}", "E0609",
                                      "cannot be exposed in a C signature"),
+            "optional scalar": ("extern C fn reg(x: i32?);\nfn main() {}", "E0609",
+                                "only a nullable raw or C fn pointer"),
         }
         for name, (body, code, text) in cases.items():
             with self.subTest(name=name):

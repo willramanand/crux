@@ -1111,6 +1111,11 @@ Value FunctionBuilder::fcmp(FPred pred, const Value& a, const Value& b) {
     expect("fcmp", a.type, b.type);
     return {types.i1(), emit().fcmp(pred, a.type, a.ref, b.ref)};
 }
+Value FunctionBuilder::select(const Value& condition, const Value& a, const Value& b) {
+    expect("select", types.i1(), condition.type);
+    expect("select", a.type, b.type);
+    return {a.type, emit().select(a.type, condition.ref, a.ref, b.ref)};
+}
 Value FunctionBuilder::binary(BinOp op, const Value& a, const Value& b) {
     bool fp = op == BinOp::FAdd || op == BinOp::FSub || op == BinOp::FMul || op == BinOp::FDiv;
     if (fp ? !floating(a.type) : !lowering::integer(a.type)) {

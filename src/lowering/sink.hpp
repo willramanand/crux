@@ -124,6 +124,8 @@ class Sink {
                     bool inbounds) = 0;
     virtual Ref icmp(Pred pred, IrType type, Ref a, Ref b) = 0;
     virtual Ref fcmp(FPred pred, IrType type, Ref a, Ref b) = 0;
+    // `select i1 condition, T a, T b` (R6a.7 slice 2: the C null niche of `T*?`).
+    virtual Ref select(IrType type, Ref condition, Ref a, Ref b) = 0;
     virtual Ref binary(BinOp op, IrType type, Ref a, Ref b) = 0;
     virtual Ref fneg(IrType type, Ref a) = 0;
     virtual Ref cast(CastOp op, IrType from, Ref value, IrType to) = 0;
@@ -240,6 +242,7 @@ class TextSink final : public Sink {
             bool inbounds) override;
     Ref icmp(Pred pred, IrType type, Ref a, Ref b) override;
     Ref fcmp(FPred pred, IrType type, Ref a, Ref b) override;
+    Ref select(IrType type, Ref condition, Ref a, Ref b) override;
     Ref binary(BinOp op, IrType type, Ref a, Ref b) override;
     Ref fneg(IrType type, Ref a) override;
     Ref cast(CastOp op, IrType from, Ref value, IrType to) override;

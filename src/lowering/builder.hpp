@@ -287,6 +287,9 @@ struct CPass {
     uint64_t align = 0;
     IrType coerce_hi = {};
     bool byval = false;
+    // R6a.7 slice 2: a `T*?` / `(extern C fn ..)?` (IR `{i1, ptr}`) crossing as one C
+    // pointer, None = null (Coerce with `coerce` = ptr; the helpers convert both ways).
+    bool nullable = false;
     bool operator==(const CPass& other) const = default;
 };
 
@@ -570,6 +573,7 @@ class FunctionBuilder {
     // Scalar operations.
     Value icmp(Pred pred, const Value& a, const Value& b);
     Value fcmp(FPred pred, const Value& a, const Value& b);
+    Value select(const Value& condition, const Value& a, const Value& b);
     Value binary(BinOp op, const Value& a, const Value& b);
     Value fneg(const Value& a);
     Value cast(CastOp op, const Value& value, IrType to);

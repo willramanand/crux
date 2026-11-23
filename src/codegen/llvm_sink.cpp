@@ -1016,6 +1016,10 @@ Ref LlvmSink::icmp(lowering::Pred pred, IrType, Ref a, Ref b) {
 Ref LlvmSink::fcmp(lowering::FPred pred, IrType, Ref a, Ref b) {
     return make(api.LLVMBuildFCmp(builder, predicate(pred), value(a), value(b), temporary_name()));
 }
+Ref LlvmSink::select(IrType, Ref condition, Ref a, Ref b) {
+    return make(
+        api.LLVMBuildSelect(builder, value(condition), value(a), value(b), temporary_name()));
+}
 Ref LlvmSink::binary(lowering::BinOp op, IrType, Ref a, Ref b) {
     if (op == lowering::BinOp::ExactSDiv) {
         return make(api.LLVMBuildExactSDiv(builder, value(a), value(b), temporary_name()));

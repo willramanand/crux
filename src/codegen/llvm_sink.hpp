@@ -70,6 +70,8 @@ class LlvmSink final : public lowering::Sink {
                        lowering::Ref b) override;
     lowering::Ref fcmp(lowering::FPred pred, lowering::IrType type, lowering::Ref a,
                        lowering::Ref b) override;
+    lowering::Ref select(lowering::IrType type, lowering::Ref condition, lowering::Ref a,
+                         lowering::Ref b) override;
     lowering::Ref binary(lowering::BinOp op, lowering::IrType type, lowering::Ref a,
                          lowering::Ref b) override;
     lowering::Ref fneg(lowering::IrType type, lowering::Ref a) override;

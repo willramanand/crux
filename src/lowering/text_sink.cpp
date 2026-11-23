@@ -250,6 +250,10 @@ Ref TextSink::fcmp(FPred pred, IrType type, Ref a, Ref b) {
     return instruction(std::string("fcmp ") + lowering::text(pred) + " " + type.text() + " " +
                        spelling(a) + ", " + spelling(b));
 }
+Ref TextSink::select(IrType type, Ref condition, Ref a, Ref b) {
+    return instruction("select i1 " + spelling(condition) + ", " + type.text() + " " + spelling(a) +
+                       ", " + type.text() + " " + spelling(b));
+}
 Ref TextSink::binary(BinOp op, IrType type, Ref a, Ref b) {
     return instruction(std::string(lowering::text(op)) + " " + type.text() + " " + spelling(a) +
                        ", " + spelling(b));
