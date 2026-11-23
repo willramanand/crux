@@ -281,3 +281,34 @@ Estimate: 11 steps / 27 slices
   WSL mirror (clang-23), O0 + O2, all green. test_compiler: x86_64 hosts accept a record + i128 by value.
 - Calls: none new (psABI + clang 23 decide every rule).
 - Debt: `docs/hardening-debt.md` rows `abi | R6a.6 slice 2`.
+
+### R6a.7 (branch `r6a-7-callbacks`, implementation notes)
+
+- Slice 1 = 7a without the nullable boundary. Type: `Type::FnPointer` with `name` prefixed `extern C ` (so a C
+  and a native pointer of one signature differ by name, no new Type field); `Type::c_fn_pointer()`,
+  `function_pointer(params, result, c_abi)`. Parser `type_atom`: `extern C fn(..)[: R]` (other words E0608,
+  missing `fn` E0003); same D742 / D743 suffix rules. `resolve_type_shape` checks each part as a C ABI element
+  (scalar <= 64 bits but not `bool`, raw pointer, C fn pointer, `c struct` / `c union`, `i128`; else E0609).
+- Values: `function_pointer_of` gives an `export C` / `extern C` fn the C pointer type (the d2 E0901 refusal is
+  gone; an `extern C fn` address is allowed, its call stays unsafe). The checker's C signature rule accepts a
+  C fn pointer as a parameter / result (`register(cb: extern C fn(..))`, `get(): extern C fn(..)`).
+- Calls: `fn_pointer_call` -> E0830 outside `unsafe` for a C pointer. Lowering: `Backend::c_callee` also
+  answers a `fn_pointer_slot` call whose callee type is C: `c_signature` of a shape Function (Export, params =
+  the pointer's params) with a leading Scalar `c_params` row for args[0], cached per Expr
+  (`c_pointer_callees`); so `operands`, `call_value`, deferred calls and returns reuse the R6a.6 C paths
+  (Coerce / Indirect / byval / sret). `pointer_call` passes that Callee to `call_indirect`.
+- Tests: ctest `c-callback-twins` (tests/interop_twins/test_c_callbacks.py, clang C lib via the vendor
+  fixture): C sort calling a Crux comparator, messenger register + dispatch with a `void*` context the
+  callback writes, WndProc-shaped (ptr, u32, u64, i64): i64, Pair (8 B) / Vec2 (2 x f64) / Big (24 B, sret)
+  through callbacks both ways, C-returned pointers called from Crux (i32, Pair, Big + Vec2, i8 extension),
+  Crux export through a local and an optional; O0 + O2, Windows host. test_compiler
+  `test_c_function_pointers` (run O0 + O2, E0830 / E0609 / E0102 / E0608 / E0609 extern param);
+  `test_function_pointer_rules` "export C fn" case now E0102 (C pointer vs native). Manual ch17 section.
+- Calls:
+  - D-C239 a call through any `extern C fn(..)` pointer needs `unsafe` (E0830), also when it points at a Crux
+    `export C fn`: the type cannot tell where a pointer came from. Alt: safe call (Rust `extern "C" fn`) +
+    an `unsafe extern C fn(..)` type for foreign pointers.
+- Left: slice 2 = `T*?` / `(extern C fn ..)?` at the C boundary (Optional is `{i1, T}` in IR: needs a
+  null-niche conversion row in c_pass, E0609 today), 7b `c opaque` / `c enum` (E0604 / E0605) + alias
+  identity, 7c `extern C let / var` (E0601-E0603) + dllimport data twin via a test DLL. Debt rows
+  `abi | R6a.7`.

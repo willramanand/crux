@@ -60,6 +60,48 @@ fn main(): i32 {
 A C function's name must be a plain ASCII C identifier (`E0603`); `main` and `crux_*` belong to
 the runtime, and one symbol may be declared once in the whole program (`E0611`).
 
+## C function pointers: `extern C fn(T): R`
+
+A C callback is a code pointer with the C calling convention: `extern C fn(T): R`. Naming an
+`export C fn` (or an `extern C fn`) in value position gives that type, so it can be handed to C
+(a sort comparator, a message handler, a window procedure) or kept in a local. C can hand
+pointers back the same way. The parts follow the C signature rules above (`E0609` for a native
+type such as `bool`), and only `extern C` exists as a convention (`E0608`).
+
+A call through a C function pointer needs an `unsafe { }` block (`E0830`): the pointer may come
+from C, and the compiler cannot see what it points at. Records travel by value with the same
+rules as direct C calls. A C pointer never converts to a native `fn(A): R` or back (`E0102`).
+A `void*` parameter carries the caller's context through C back into the callback:
+
+```crux run expect-exit=0
+module interop::callbacks;
+
+export C fn bump(context: void*, by: c_int): c_int {
+    let counter = context.cast<i32>();
+    unsafe { counter.write(counter.read() + by); }
+    return 0;
+}
+
+fn notify(handler: extern C fn(void*, c_int): c_int, context: void*) {
+    unsafe { handler(context, 2); }
+}
+
+fn main(): i32 {
+    var count: i32 = 40;
+    notify(bump, (&raw mut count).cast<void>());
+    if (count != 42) {
+        return 1;
+    }
+    return 0;
+}
+```
+
+A `c struct` or `c union` field may be an `extern C fn(T): R` (an ops table, a window class's
+procedure); call it as `(ops.f)(x)` in `unsafe`. A part may be `c_bool`, never native `bool`.
+
+A nullable `(extern C fn(T): R)?` or `void*?` works inside Crux, but not yet at the C boundary
+(`E0609`): pass a raw pointer for now.
+
 ## C scalar types
 
 | Crux | C | Width |

@@ -1049,6 +1049,9 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
         73 generated shapes both ways O0 + O2 + IR shape vs clang; other targets E0609); [x] slice 2 SysV x64 +
         Win64 i128 result + linux-gnu twin leg (`r6a-6b-sysv`, 84 shapes + reg exhaustion, run Windows + Linux,
         IR vs clang on 3 x86_64 targets); [ ] slice 3 AArch64
+  - [ ] R6a.7 M3b types + callbacks: [x] slice 1 `extern C fn(T): R` + export / extern C fn values + C-conv
+        indirect calls (`r6a-7-callbacks`, D-C239, ctest `c-callback-twins`, manual ch17); [ ] slice 2 nullable
+        `T*?` / `(..)?` at the C boundary, 7b `c opaque` / `c enum`, 7c `extern C let / var` + dllimport
 - [ ] C ABI imports/exports rest (M3; incl. `i128` / `u128` twin call test vs clang `__int128`, int128.md D46), `std::io` errors, `std::fs::file_size_utf8` + conformance + fault injection
 - [ ] Path/PathView, files, buffered I/O, env, args, time
 
