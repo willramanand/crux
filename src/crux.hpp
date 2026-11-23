@@ -1154,10 +1154,6 @@ struct Field {
 };
 struct Module;
 struct Structure {
-    std::string name, module_name;
-    Type type;
-    Span span;
-    bool public_symbol = false;
     Function* destructor = nullptr;
     // R4c c5 slice 5: an instance of a generic struct keeps its destructor on the template.
     bool has_destructor() const {
@@ -1167,23 +1163,35 @@ struct Structure {
     // the module that defines them (for visibility). The checker's signature pass fills it.
     // Allocated on first use: a map member would make Structure's moves throwing.
     std::unique_ptr<std::map<std::string, std::pair<Function*, const Module*>>> interface_methods;
-    std::vector<Field> fields;
-    std::vector<GenericParam> generics; // R4c c5: type params (Type::Parameter fields)
     // R4c c5 (D471): a generic template's unit and its fields as written (instances re-resolve
     // them with the arguments bound); an instance's template and its concrete arguments.
     Unit* generic_unit = nullptr;
-    std::vector<Type> written_fields = {};
     const Structure* instance_of = nullptr;
-    std::vector<Type> instance_args = {};
     size_t instance_depth = 0; // D481: instance nesting through args (`Holder<Holder<u8>>` = 2)
+    // R4d d3 (D746): the anonymous ref struct of a capturing closure literal (fields = the
+    // captures as `&T` / `&mut T`); calling a value of it calls `closure` with `&v` / `&mut v`.
+    Function* closure = nullptr;
+    Span span;
+    Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
+    std::vector<Field> fields;
+    std::vector<GenericParam> generics; // R4c c5: type params (Type::Parameter fields)
+    std::vector<Type> written_fields = {};
+    std::vector<Type> instance_args = {};
+    std::vector<TargetPredicate> target_conditions = {};
+    std::vector<BuiltinAnnotation> annotations = {};
+    struct CEnumMember {
+        std::string name, value; // value = the integer literal as written (sign included)
+        Span span;
+    };
+    std::vector<CEnumMember> c_enum_members = {};
+    std::string name, module_name;
+    Type type;
+    bool public_symbol = false;
     // Made while a check phase visited units[0] (Program::checking_unit), for a use in it, or
     // outside any phase: forget_root_checking then drops every instance (full check).
     bool root_made = false;
-    std::vector<TargetPredicate> target_conditions = {};
-    std::vector<BuiltinAnnotation> annotations = {};
     bool poisoned = false;    // failed to check; uses abort silently (D201)
     bool placeholder = false; // failed to parse; kept by name, poisoned (R3b.2, D227)
-    Span doc = {};            // `///` block directly above (doc::attach_doc_comments); empty = none
     // H3.1b2 (D-C57): `c struct`: target C layout (natural C = native order + natural
     // alignment until packed / bits land), C-compatible fields only, no destructor (E0609).
     bool c_layout = false;
@@ -1192,9 +1200,6 @@ struct Structure {
     bool c_union = false;
     // R4b b6 (D113, spec 6): `ref struct`: borrowed fields allowed, storage limited (E0207).
     bool ref_struct = false;
-    // R4d d3 (D746): the anonymous ref struct of a capturing closure literal (fields = the
-    // captures as `&T` / `&mut T`); calling a value of it calls `closure` with `&v` / `&mut v`.
-    Function* closure = nullptr;
     bool closure_mutable = false;
     // H3.1c (spec section 5, D-C63): `distinct D: T;` = a nominal record of one hidden field
     // `repr: T` that lowers to T itself (size / align / call ABI = T, never a wrapper).
@@ -1203,12 +1208,7 @@ struct Structure {
     // R6a.7 slice 3 (spec 14 C enums): `c enum E[: T] { a = 1, .. }` = a distinct E: T (T =
     // c_int unless spelled, D-C240) that is open: `E.from_raw(t)` / `e.raw()` (from_repr / repr
     // too), `E.a` constants, `== != & | ^` within E, a match needs `_` (E0604).
-    struct CEnumMember {
-        std::string name, value; // value = the integer literal as written (sign included)
-        Span span;
-    };
     bool c_enum = false;
-    std::vector<CEnumMember> c_enum_members = {};
     // R6a.7 slice 3 (spec 14 incomplete types): `c opaque N;` = no size, fields or value; only
     // `N*` / `const N*` (E0607 elsewhere).
     bool c_opaque = false;
