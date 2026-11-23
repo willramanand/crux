@@ -1,9 +1,10 @@
 # C interop
 
 Crux calls C and C calls Crux through plain C functions. This chapter covers what the compiler
-accepts today (R6a.1, capability M3a "partial"): C function declarations and definitions with C
-scalars and raw pointers. `c struct` by value, callbacks, foreign storage, link inputs and the
-`crux bind-c` header importer follow (spec section 14 is the full surface).
+accepts today (R6a.1 + R6a.6 slice 1, capability M3a "partial"): C function declarations and
+definitions with C scalars, raw pointers, 128-bit integers and, on x86_64 Windows, `c struct` /
+`c union` by value. Callbacks, foreign storage, link inputs and the `crux bind-c` header importer
+follow (spec section 14 is the full surface).
 
 ## Calling C: `extern C fn`
 
@@ -75,9 +76,14 @@ Each is the fixed-width type of the target (`c_long` is `i32` on Windows), so ar
 literals work as on that type. Fixed-width numbers (`i8` .. `u64`, `f32`, `f64`) and raw pointers
 (`T*`, `const T*`) are C elements too.
 
+`i128` / `u128` are C's `__int128` / `unsigned __int128` (16-byte aligned). On x86_64 Windows
+a 128-bit parameter passes as a pointer to a caller copy, as clang does; a 128-bit result there
+(XMM0) is refused for now (`E0609`): return it through an out pointer.
+
 Native types with no C meaning are refused in a C signature (`E0609`): `bool` (use `c_bool`),
-`char`, enums, structs, views, references, optionals (`T*?` lands later), 128-bit integers and
-`fails` results. Wrap them: a status result plus an out pointer, a `c_bool`, a raw pointer.
+`char`, enums, native structs (use a `c struct`), views, references, optionals (`T*?` lands
+later), arrays by value and `fails` results. Wrap them: a status result plus an out pointer, a
+`c_bool`, a raw pointer.
 
 ```crux expect-error=E0609
 module interop::native_bool;
@@ -88,3 +94,31 @@ export C fn ready(): bool {
 
 fn main() {}
 ```
+
+## Records by value: `c struct` and `c union`
+
+A `c struct` or `c union` (target C layout, including `@layout::packed`, `@layout::bits` and
+`@layout::align` records) passes and returns by value exactly as the C compiler does it.
+On x86_64 Windows (MSVC x64 convention) a record of 1, 2, 4 or 8 bytes travels in one integer
+register; any other size passes as a pointer to a copy the caller makes, and such a result is
+written through a hidden pointer the caller supplies. Float-only records also use the integer
+registers there. Every shape is checked against clang-compiled C in both directions.
+
+```crux ignore
+module interop::point;
+
+c struct Point {
+    x: i32;
+    y: i32;
+}
+
+extern C fn point_add(a: Point, b: Point): Point;
+
+export C fn point_flip(p: Point): Point {
+    return { x: p.y, y: p.x };
+}
+```
+
+Other targets refuse records by value for now (`E0609`, "pass a pointer"): the x86_64 Linux /
+macOS rule (SysV classification) follows in R6a.6 slice 2, ARM64 after it. The compiler never
+guesses a convention it does not implement.

@@ -176,7 +176,7 @@ static const DiagnosticCode diagnostic_codes[] = {
     {"E0501", "bad constant arithmetic (overflow, constant index)", 55, 2},
     {"E0603", "invalid foreign declaration: an `extern C fn` with a body, a C function name that is no plain ASCII C identifier", 57, 1},
     {"E0608", "unsupported calling convention (`extern Rust fn`: only `C`)", 58, 1},
-    {"E0609", "type has no C layout here: `c struct` field of a non-C type (`bool`, `char`, `T*?`, view, ...), generic `c struct`, `drop fn` on a `c struct`; or a native type in a C function signature", 59, 1},
+    {"E0609", "type has no C layout here: `c struct` field of a non-C type (`bool`, `char`, `T*?`, view, ...), generic `c struct`, `drop fn` on a `c struct`; or a native type in a C function signature; or a `c struct` / `c union` by value on a target without its C rule yet (only x86_64 Windows so far), or a 128-bit result on x86_64 Windows", 59, 1},
     {"E0610", "C binding feature not implemented yet (`extern C let` / `var` storage)", 60, 1},
     {"E0611", "duplicate C symbol across the program, or one reserved by the runtime (`main`, `crux_*`)", 61, 1},
     {"E0612", "`c union` member read / write / borrow outside an `unsafe { }` block (no active member is tracked)", 62, 1},

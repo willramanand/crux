@@ -214,3 +214,30 @@ Estimate: 11 steps / 27 slices
   - D-C235 extern C fn = `unsafe fn` (every call needs `unsafe`), symbols `main` / `crux_*` reserved for the
     runtime (E0611). Alt: `safe extern` marker; reserve only exact runtime names.
 - Debt: `docs/hardening-debt.md` rows `abi | R6a.1`.
+
+### R6a.6 slice 1 (branch `r6a-6-cstruct`, implementation notes)
+- Scope: 6a Win64 + i128 debt + refusals + generated twin matrix (Win64 leg). Slice 2 = 6b SysV x64, slice 3 =
+  6c matrix on linux-gnu (WSL) + AArch64 rules; see Debt.
+- Checker `c_signature`: `c struct` / `c union` (not distinct, not generic) by value accepted when
+  `c_aggregate_rule(target)` (src/target.cpp) is Win64; SysV / Unsupported -> E0609 "cannot pass by value .. on
+  target X yet; pass a pointer". `i128` / `u128` accepted everywhere except a Win64 result (XMM0 `<2 x i64>`, no IR
+  vector type yet) -> E0609. Native structs, arrays by value, `T*?` stay refused (spec allows nullable raw pointers;
+  `T*?` still lowers `{i1, ptr}` -> debt row kept).
+- Lowering: `CPass {Scalar, Coerce(iN, align), Indirect}` per C param + result on `Callee` (`c_abi`, `c_params`,
+  `c_result`; builder.hpp), from `Backend::c_pass` (c_abi.cpp). Sites keyed on `c_callee(call)` / `own.c_abi`:
+  `operands` (copy into scratch, Coerce = `raw_load iN` at record align, Indirect = copy pointer), `call_value`
+  (copies freed with the statement), `into` Expr::Call (Coerce result `raw_store` at min(dest align, record align)),
+  `begin_function` (Coerce arg spilled to the param slot, Indirect = the copy is the slot, sret `%ret`),
+  `finish_return` (Coerce = `raw_load` of `%retslot`), deferred calls (`c_argument` from the defer slots).
+  Byte-wise coercion = layout-agnostic: packed / bits / aligned records follow H3 storage_layout as is.
+- Win64 facts (clang 23 `WinX86_64ABIInfo`, checked by IR shape): size 1 / 2 / 4 / 8 -> `iN` both ways (float-only
+  records too), else param `ptr` to caller copy (no byval) and result `sret`; `__int128` param `ptr` to 16-aligned
+  copy. LLVM's own Win64 `i128` lowering (RCX:RDX) differs from clang's, so it must never reach the backend raw.
+- Tests: ctest `c-struct-twins` (tests/interop_twins/test_c_structs.py, label fast;interop, ~5 s): 73 generated
+  shapes (u8[1..40], int / float mixes, nested + arrays of records, 4 unions + union in struct, 3 packed, 3 bitfield,
+  2 aligned) x c_/x_ sum, make, echo, 5-arg mix (stack slots), i128 / u128 `wide` both ways, O0 + O2, every
+  signature shape (types, sret, byval, ext attrs) == clang `-S -emit-llvm`; E0609 refusals on the other 5 targets.
+  test_compiler `test_c_functions_reject` (native struct, array) + Windows accept row; manual ch17 "Records by
+  value" + ch13 E0609 row.
+- Calls: none new (spec 14 + clang decide every rule).
+- Debt: `docs/hardening-debt.md` rows `abi | R6a.6`.
