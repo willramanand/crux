@@ -195,6 +195,10 @@ def compiler_test_fixtures() -> tuple[list[tuple[str, str]], list[tuple[str, str
                 seen.add(id(child))
             if not CRUX_LOOKING.search(text) or ("{" not in text and ";" not in text):
                 continue
+            if not balanced(text):
+                # A bracket-cut constant (`source.replace("fn main(): i32 {", ...)` arguments)
+                # is a fragment, never a whole source: same rule as the concatenation parts.
+                continue
             index += 1
             label = f"tests/test_compiler.py::{function.name}#{index}"
             (gate if accepted else report).append((label, text))
