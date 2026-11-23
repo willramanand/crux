@@ -884,6 +884,7 @@ module.exports = grammar({
 
     match_arm: $ => seq(
       field('pattern', $._pattern),
+      optional($.match_guard),
       '=>',
       choice(
         // `=> {}` is an empty block arm, not an empty initializer.
@@ -892,9 +893,13 @@ module.exports = grammar({
       ),
     ),
 
+    // L8 (D649): `pattern if cond =>`.
+    match_guard: $ => seq('if', field('condition', $._expression)),
+
     // Tolerate a final expression arm without its comma.
     last_match_arm: $ => seq(
       field('pattern', $._pattern),
+      optional($.match_guard),
       '=>',
       field('value', $._expression),
     ),

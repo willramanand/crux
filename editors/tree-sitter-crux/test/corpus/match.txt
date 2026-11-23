@@ -246,3 +246,49 @@ fn f(n: u8, e: Event) {
                 (integer_literal))
               (identifier))
             (block)))))))
+
+================================================================================
+Match guards
+================================================================================
+
+fn f(e: Event) {
+    match e {
+        .damage { amount } if amount > 10 => {}
+        _ if ready => 1,
+        _ => 0
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (block
+      (expression_statement
+        (match_expression
+          (identifier)
+          (match_block
+            (match_arm
+              (variant_pattern
+                (identifier)
+                (field_pattern_list
+                  (field_pattern
+                    (field_identifier))))
+              (match_guard
+                (binary_expression
+                  (identifier)
+                  (integer_literal)))
+              (block))
+            (match_arm
+              (wildcard_pattern)
+              (match_guard
+                (identifier))
+              (integer_literal))
+            (match_arm
+              (wildcard_pattern)
+              (integer_literal))))))))

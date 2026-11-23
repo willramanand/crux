@@ -1042,6 +1042,9 @@ fn pattern_literal(src: Slice<u8>, p: &mut Layout) {
 // One match arm pattern + `=>` + body; true when the body is a block.
 fn match_arm(src: Slice<u8>, p: &mut Layout): bool {
     match_pattern(src, p);
+    if (eat(src, p, "if".bytes())) { // L8 (D649) guard; C++ `arm->guard = expr(1, false)`
+        expression(src, p, 1, false, false);
+    }
     need(src, p, "=>".bytes());
     if (at(src, p, "{".bytes())) {
         block_stmt(src, p);
