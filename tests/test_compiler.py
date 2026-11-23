@@ -14302,6 +14302,31 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(program, 42, mode=mode)
 
+    def test_std_arena_fresh_loans(self):
+        # R5.6a (D838): `Arena.create` / `try_create` (`&self -> &mut T`) results mutate together,
+        # live inside a ref struct and under a shared `&Arena`; borrow verdicts: borrow_model A1-A9.
+        program = ('module main; import std::arena::Arena; import std::memory::AllocRef;'
+                   ' import std::memory::AllocError;'
+                   ' ref struct Node { value: &mut i32; other: &mut i32; }'
+                   ' fn bump(arena: &Arena): i32 fails AllocError {'
+                   ' let x = arena.create(1); let y = arena.create(2);'
+                   ' var node = Node { value: move x, other: move y };'
+                   ' *node.value += 10; *node.other += 20;'
+                   ' let t = try arena.try_create(3); *t += 1;'
+                   ' return ok(*node.value + *node.other + *t); }'
+                   ' fn main(): i32 { let arena = Arena.new(AllocRef.heap()); let held = &arena;'
+                   ' let z = held.create(1); let w = arena.create(0);'
+                   ' let got = match bump(&arena) { ok(v) => v, err(e) => 0, };'
+                   ' *w += got; *z += *w; return *z; }')
+        for mode in ('debug', 'release'):
+            with self.subTest(mode=mode):
+                self.native(program, 38, mode=mode)
+        # The seal: a user fn of the same shape stays E0204, and so does a non-shipped std::arena.
+        user = ('module std::arena; pub struct Arena { n: i32; }'
+                ' pub fn Arena.create(self: &Arena, v: i32): &mut i32 { return &mut self.n; }'
+                ' fn main() {}')
+        self.assertIn("exclusive input", self.reject(user, "E0204")["diagnostics"][0]["message"])
+
     def test_std_shared_count_guard(self):
         # R5.3a security guard: a count at usize::MAX (reachable by forgetting clones) stops
         # the program on clone / downgrade / upgrade instead of wrapping into a use after free.

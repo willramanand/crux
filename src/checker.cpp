@@ -9689,6 +9689,7 @@ class Checker {
             e->bound_arguments = f.bound_arguments;
             e->borrow_source = f.borrow_source;
             e->borrow_field = f.borrow_field;
+            e->fresh_loan = f.fresh_loan;
             if (e->args.size() != f.parameters.size()) {
                 probe_arguments(e, instance);
                 s.fail("E0102", "wrong argument count for '" + e->text + "'", e->span);
@@ -12407,7 +12408,13 @@ class Phases {
                                 "E0204", "a returned borrow requires a borrowed input", f.span);
                         }
                     }
-                    if (f.result.contains_mutable_borrow() &&
+                    // R5.6a (D838): the sealed audited list (spec 6) is the only exception; its
+                    // results are fresh places under a shared loan on the receiver.
+                    f.fresh_loan = unit->shipped_std && unit->module.name == "std.arena" &&
+                                   f.receiver && f.borrow_from.empty() &&
+                                   (f.name == "Arena.create" || f.name == "Arena.try_create") &&
+                                   f.parameters[0].type.form == Type::SharedReference;
+                    if (f.result.contains_mutable_borrow() && !f.fresh_loan &&
                         !f.parameters[*f.borrow_source].type.contains_mutable_borrow()) {
                         unit->source->fail("E0204",
                                            "a mutable returned borrow requires an exclusive input",

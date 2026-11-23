@@ -937,6 +937,8 @@ struct Expr {
     // first: `a.index_mut(i)` (the index before the `&mut a` receiver borrow, a two-phase
     // borrow in effect) and the operator call of `a[i] op= v` (the right side before the place).
     bool operands_first = false;
+    // R5.6a (D838): a call to a sealed fresh-loan fn (Function::fresh_loan).
+    bool fresh_loan = false;
     // Binary `+` built from `$"..."` (string-format.md F0): folded or refused per D600 / D607.
     bool interpolation = false;
     bool result_constructor = false;
@@ -1068,6 +1070,9 @@ struct Function {
     Span span;
     bool public_symbol = false;
     bool receiver = false;
+    // R5.6a (D838, spec 6 audited APIs): `Arena.create` / `try_create` of the shipped std::arena
+    // only (sealed by path, no user annotation): `&self -> &mut T`, each result a fresh place.
+    bool fresh_loan = false;
     // `unsafe fn` (D556): every call needs an `unsafe` block; the body is not one (spec 15).
     bool unsafe_function = false;
     // R6a.1 (spec 14): `extern C fn` (no body, unsafe to call) / `export C fn`: unmangled

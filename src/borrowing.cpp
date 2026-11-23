@@ -364,12 +364,28 @@ bool returned_origin(size_t field) {
 // R4b b7 (D745): a `&R` parameter's carried loans (the loans its ref struct referent holds) root
 // at {parameter, [carried_loans, field..]}: below 2^62 origins, above every real field index.
 constexpr size_t carried_loans = size_t{1} << 40;
+// R5.6a (D838): a sealed fresh-loan call's result (`Arena.create`) roots at {input place,
+// [fresh_origin + call origin, ..]}: disjoint from the input place itself and from every other
+// fresh origin, so results of different calls never conflict and shared loans on the arena do
+// not reach them. Reset / drop / move still conflict through the input's shared loan, which the
+// result's permits keep live. The range [2^62, 2^63) lies above carried_loans and below the
+// returned origins.
+constexpr size_t fresh_origin = size_t{1} << 62;
+bool fresh_field(size_t field) {
+    return field >= fresh_origin && field < fresh_origin + returned_origin_span;
+}
 
 bool overlaps(const Path& a, const Path& b) {
     if (a.root != b.root) {
         return false;
     }
-    for (size_t i = 0; i < std::min(a.fields.size(), b.fields.size()); ++i) {
+    const size_t common = std::min(a.fields.size(), b.fields.size());
+    // A fresh place lies outside the place it was created from (and every place there).
+    if (a.fields.size() != b.fields.size() &&
+        fresh_field((a.fields.size() > b.fields.size() ? a.fields : b.fields)[common])) {
+        return false;
+    }
+    for (size_t i = 0; i < common; ++i) {
         if (returned_origin(a.fields[i]) || returned_origin(b.fields[i])) {
             if (a.fields[i] != b.fields[i]) {
                 return true;
@@ -2568,7 +2584,9 @@ class BorrowChecker {
         value.results = std::move(kept);
     }
     void verify_return(const Value& value, Span span) {
-        if (!function.borrow_source || !region_checks) {
+        // R5.6a (D838): a sealed fresh-loan body is audited std code; its result is a new
+        // allocation, not a place of its input.
+        if (!function.borrow_source || !region_checks || function.fresh_loan) {
             return;
         }
         // sp6f2: sparse -> the escape summary's `foreign` flag decides; a hit replays the scan.
@@ -4754,7 +4772,13 @@ class BorrowChecker {
                             "loop-carried returned-borrow origin requires a more precise analysis",
                             e.span);
                     }
-                    place.path.fields.push_back(projection);
+                    // R5.6a (D838): a fresh-loan result is an exclusive place of its own below
+                    // the shared input loan (which its permits keep live).
+                    place.path.fields.push_back(e.fresh_loan ? fresh_origin + origin->second
+                                                             : projection);
+                    if (e.fresh_loan) {
+                        place.mut = true;
+                    }
                     // R4b b7: a `from p.field` result borrows what the field carries, not the
                     // argument's own loan, so the output's conflict check ignores that loan (a
                     // `&R` parameter's reborrow `self` overlaps its carried loans' paths); the
@@ -4766,7 +4790,7 @@ class BorrowChecker {
                         }
                     }
                     for (const auto& [at, kind] : paths) {
-                        if (kind == Type::MutableReference && !loan.mut) {
+                        if (kind == Type::MutableReference && !loan.mut && !e.fresh_loan) {
                             continue;
                         }
                         if (!e.borrow_field.empty()) {

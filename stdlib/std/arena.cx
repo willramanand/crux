@@ -1,0 +1,71 @@
+/// Region allocation: values created in an `Arena` live as long as the arena (spec section 6).
+///
+/// `create` takes the arena by shared reference and still returns `&mut T`: it is on the sealed
+/// audited fresh-loan list (spec section 6, D838). Each result is a new place of its own, so
+/// several results can be mutated together, while a shared loan on the arena stays live as long
+/// as any result does: the arena cannot be reset, moved or dropped under a live result, and a
+/// result cannot leave the arena's scope.
+///
+/// R5.6a stub: one allocator block per value, kept until the program ends; chunks, `reset` and
+/// destructor-free `T` (D959) arrive with R5.6b.
+module std::arena;
+
+import std::memory;
+import std::memory::AllocError;
+import std::memory::AllocRef;
+import std::memory::Layout;
+
+type SlotPtr<T> = T*;
+
+/// A region allocator over an owned `AllocRef`.
+pub struct Arena {
+    alloc: AllocRef;
+}
+
+/// An empty arena that allocates from `alloc`.
+pub fn Arena.new(alloc: AllocRef): Arena {
+    return Arena { alloc: move alloc };
+}
+
+/// A block for one `T` from `alloc`.
+fn block<T>(alloc: &AllocRef): u8* fails AllocError {
+    let layout = try Layout.from_size_align(
+        memory::size_of<T>(),
+        memory::align_of<T>()
+    );
+    return alloc.alloc(layout);
+}
+
+/// Moves `value` into the arena; the result lives as long as the arena. Stops the program when
+/// the allocator fails (`try_create` returns the error instead).
+pub fn Arena.create<T: Copy>(self: &Arena, value: T): &mut T {
+    let found: u8*? = match block<T>(&self.alloc) {
+        ok(p) => p,
+        err(e) => null,
+    };
+    assert(found != null, "Arena: allocation failed");
+    unsafe {
+        let slot = memory::transmute<SlotPtr<T>>(
+            found ?? memory::without_provenance<u8>(0)
+        );
+        slot.write(value);
+        var anchor = slot;
+        let view = SliceMut.from_raw_parts_mut(&mut anchor, slot, 1);
+        return &mut view[0];
+    }
+}
+
+/// Moves `value` into the arena, or returns the allocator's error (the value is dropped).
+pub fn Arena.try_create<T: Copy>(self: &Arena, value: T): &mut T fails AllocError {
+    let found = try block<T>(&self.alloc);
+    unsafe {
+        let slot = memory::transmute<SlotPtr<T>>(found);
+        slot.write(value);
+        var anchor = slot;
+        let view = SliceMut.from_raw_parts_mut(&mut anchor, slot, 1);
+        return ok(&mut view[0]);
+    }
+}
+
+/// Clears the arena: every value created so far is gone. R5.6a stub: frees nothing yet.
+pub fn Arena.reset(self: &mut Arena) {}

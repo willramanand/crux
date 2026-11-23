@@ -83,6 +83,34 @@ RAW = {
     "K8": ("module k8;\nfn f(x: &mut &i32, y: &i32) { *x = y; }\nfn main() { }\n", "E0204 (D128)"),
 }
 
+# R5.6a (D838): sealed fresh loans. `Arena.create` (`&self -> &mut T`) results are disjoint places
+# under a shared loan on the arena that every result keeps live. id -> (main body, target).
+ARENA = {
+    "A1": ("let a = Arena.new(AllocRef.heap()); let x = a.create(1); let y = a.create(2); "
+           "*x += *y; *y += *x; let v = *x + *y;", "accept: results are disjoint"),
+    "A2": ("var a = Arena.new(AllocRef.heap()); let x = a.create(1); a.reset(); let v = *x;",
+           "reject: reset under a live result"),
+    "A3": ("let a = Arena.new(AllocRef.heap()); let x = a.create(1); let b = move a; let v = *x;",
+           "reject: move under a live result"),
+    "A4": ("var o = 0; var r = &mut o; { let a = Arena.new(AllocRef.heap()); r = a.create(1); } "
+           "let v = *r;", "reject: result outlives the arena"),
+    "A5": ("let a = Arena.new(AllocRef.heap()); let s = &a; let x = s.create(1); let y = a.create(2); "
+           "*x += *y; let z = s.create(3); *z += *x;", "accept: shared loans on the arena do not reach results"),
+    "A6": ("var a = Arena.new(AllocRef.heap()); let x = a.create(1); *x += 1; a.reset();",
+           "accept: the loan ends at the result's last use"),
+    "A7": ("var a = Arena.new(AllocRef.heap()); let x = a.create(1); let m = &mut a; m.reset(); "
+           "*x += 1;", "reject: exclusive arena loan under a live result"),
+    "A8": ("let a = Arena.new(AllocRef.heap()); let x = a.create(1); let y = &mut *x; *x += 1; "
+           "*y += 1;", "reject: a result is an ordinary exclusive reference"),
+}
+ARENA_PRELUDE = "import std::arena::Arena;\nimport std::memory::AllocRef;\n"
+for _k, (_body, _target) in ARENA.items():
+    RAW[_k] = (f"module {_k.lower()};\n{ARENA_PRELUDE}fn main() {{ {_body} }}\n", _target)
+# The seal (spec 6 audited list): the same shape outside the shipped std is E0204.
+RAW["A9"] = ("module a9;\nstruct Arena { n: i32; }\n"
+             "fn Arena.create(self: &Arena, v: i32): &mut i32 { return &mut self.n; }\n"
+             "fn main() { }\n", "reject: E0204 (sealed list)")
+
 # D110 partial moves (R4a.6): a local `Pair { a: own Item; b: own Item; }` in `f(c: bool)`; each case
 # is a model program (pair / pfield / pwhole / take_field / assign_field) and the same body as Crux
 # text, so the model's verdict and cruxc's sit side by side. id -> (model body, Crux body, accept?).
@@ -181,6 +209,9 @@ RECORDED = {
     "R1": "accept", "R2": "E0301", "R3": "accept", "R4": "E0301", "R5": "E0301", "R6": "accept",
     "R7": "E0301", "R8": "accept", "R9": "E0301", "R10": "accept", "R11": "accept", "R12": "E0301",
     "R13": "E0902", "R14": "E0902", "R15": "E0301",
+    # R5.6a (D838): sealed fresh loans (`Arena.create`).
+    "A1": "accept", "A2": "E0202", "A3": "E0202", "A4": "E0204", "A5": "accept", "A6": "accept",
+    "A7": "E0202", "A8": "E0202", "A9": "E0204",
 }
 
 
