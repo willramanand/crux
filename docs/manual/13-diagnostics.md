@@ -389,7 +389,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0009` | byte literal outside ASCII | [3](03-types.md) |
 | `E0100` | unknown name (or invalid character) | [12](12-targets.md) |
 | `E0101` | duplicate name | [4](04-structs-methods.md) |
-| `E0102` | type mismatch (also: an operator on a type without its `std::ops` conformance; a capturing closure where a `fn(A): R` pointer is expected; an `FnMut` / mismatched closure as `&Fn(A): R`) | [3](03-types.md), [9](09-errors.md), [16](16-operators.md), [18](18-closures.md) |
+| `E0102` | type mismatch (also: an operator on a type without its `std::ops` conformance; a capturing closure where a `fn(A): R` pointer is expected; an `FnMut` / `FnOnce` / mismatched closure as `&Fn(A): R`) | [3](03-types.md), [9](09-errors.md), [16](16-operators.md), [18](18-closures.md) |
 | `E0103` | missing initializer field or enum payload field | [4](04-structs-methods.md) |
 | `E0104` | assignment to an immutable place (`let`, `&`, `Slice<T>`; also `a[i] = v` on a type without `ops::IndexMut`; calling an `FnMut` closure bound with `let`) | [1](01-tour.md), [11](11-arrays-views.md), [16](16-operators.md), [18](18-closures.md) |
 | `E0105` | `break` / `continue` outside a loop | |
@@ -407,11 +407,11 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0121` | invalid `@target` value | [12](12-targets.md) |
 | `E0122` | `@target` on an unsupported place, or a non-literal argument | [12](12-targets.md) |
 | `E0123` | several active definitions for one target | [12](12-targets.md) |
-| `E0201` | use of a moved value | [5](05-ownership.md) |
+| `E0201` | use of a moved value (also: a name moved into a closure by `[move x]`, an `FnOnce` closure called twice) | [5](05-ownership.md), [18](18-closures.md) |
 | `E0202` | access conflicts with a live loan (also through `a[i]` on a user type; a `push` while a view of the list lives; an arena reset / move under a live `create` result) | [6](06-borrowing.md), [7](07-cleanup.md), [16](16-operators.md), [19](19-collections.md) |
 | `E0203` | use of a value moved on some paths | [5](05-ownership.md) |
 | `E0204` | reference outlives its source, or returned borrow not from the declared input(s) (`from a, b`: from a listed input; duplicate / non-borrowed name; `&mut` from a `&` input: only the sealed `Arena.create` list) | [6](06-borrowing.md) |
-| `E0205` | overlapping move / reassignment | [5](05-ownership.md) |
+| `E0205` | overlapping move / reassignment (also: a closure moving out a capture it only borrows; list it as `[move x]`) | [5](05-ownership.md), [18](18-closures.md) |
 | `E0206` | use of a partly moved value, or partial move out of a type with a destructor | [5](05-ownership.md) |
 | `E0207` | `ref struct` stored outside locals, parameters, results and other ref structs, or a ref struct field referencing a ref struct (self-reference) | [6](06-borrowing.md) |
 | `E0210` | invalid destructor result or effect | [7](07-cleanup.md) |
@@ -426,7 +426,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0313` | a `match` guard moves a value | [8](08-optionals-enums.md) |
 | `E0412` | interface: a declared conformance misses a required method or associated type | 13 |
 | `E0413` | interface: a conformance method or type does not match the requirement, or is not a requirement (also: an operator method declaring `fails`) | 13, [16](16-operators.md) |
-| `E0414` | interface: bound met by a type that does not declare the conformance (with its args: `T: ops::Mul<f32>`); a closure type that does not meet `F: Fn(A): R` / `FnMut(A): R` ([18](18-closures.md)) | 13, [16](16-operators.md) |
+| `E0414` | interface: bound met by a type that does not declare the conformance (with its args: `T: ops::Mul<f32>`); a closure type that does not meet `F: Fn(A): R` / `FnMut(A): R`, e.g. an `FnOnce` closure ([18](18-closures.md)) | 13, [16](16-operators.md) |
 | `E0415` | interface: conformance declared in a module owning none of its parts | 13 |
 | `E0416` | interface: same-named requirements disagree, an ambiguous associated type, or a `T.name(..)` two bounds declare ([4](04-structs-methods.md)) | 13 |
 | `E0417` | interface: conformance method of a `pub` interface on a `pub` type is not `pub` | 13 |
@@ -467,7 +467,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0891` | `@build::embed` file missing, not a regular file (directory, device) or unreadable | [11](11-arrays-views.md) |
 | `E0892` | `@build::embed` file over the embed bound (4 GiB - 1 bytes) | [11](11-arrays-views.md) |
 | `E0894` | `@build::embed_text` file is not valid UTF-8 | [11](11-arrays-views.md) |
-| `E0901` | unsupported feature or target route; generics parsed, not checked yet; a closure capture form not landed yet (generic-fn / noncopyable ref struct capture, bounded `&F` as `&Fn`, owned `Fn(..)`, `&FnOnce`, R4d d3-d4) | [12](12-targets.md), [4](04-structs-methods.md), [18](18-closures.md) |
+| `E0901` | unsupported feature or target route; generics parsed, not checked yet; a closure capture form not landed yet (generic-fn / borrowed noncopyable ref struct capture, bounded `&F` as `&Fn`, owned `Fn(..)` / `new` of a closure, `&FnOnce`, `FnOnce` bounds, R4d d3-d4) | [12](12-targets.md), [4](04-structs-methods.md), [18](18-closures.md) |
 | `E0902` | analysis cannot prove a pattern safe (conservative ownership limit) | [6](06-borrowing.md), [14](14-unsafe-raw-memory.md) |
 | `E0910` | `break label` / `continue label` names no enclosing loop | [1](01-tour.md) |
 | `E0911` | loop label shadows the label of an enclosing loop | [1](01-tour.md) |

@@ -262,14 +262,61 @@ fn main(): i32 {
 }
 ```
 
+## Move captures
+
+`fn [move x, move y](..)` moves each listed binding into the closure (a copyable one is copied).
+The closure owns it: the body reads and writes it like any other capture, and it is dropped
+exactly once, when the closure is dropped. Using `x` after the closure took it is `E0201`. A
+closure whose captures are all moved borrows nothing, so it is an ordinary struct rather than a
+ref struct. Unlisted names still borrow. A body that moves an owned capture out (`move x`) makes
+the closure `FnOnce`: the call takes the closure by value, so a second call is `E0201`, and it is
+neither an `Fn` / `FnMut` bound argument (`E0414`) nor a `&Fn` (`E0102`); moving a copyable
+capture out copies it, so only noncopyable ones make `FnOnce`. Moving out a capture that was
+only borrowed is `E0205` (list it with `move`).
+
+```crux run expect-exit=42
+module closures::move_capture;
+
+struct Job { id: i32; }
+
+drop fn Job(self: &mut Job) { }
+
+fn finish(j: Job): i32 { return j.id; }
+
+fn main(): i32 {
+    let a = Job { id: 10 };
+    var tick = fn [move a](): i32 { a.id = a.id + 1; return a.id; };
+    tick();
+    let b = Job { id: 30 };
+    let once = fn [move b](): i32 => finish(move b);
+    return tick() + once();
+}
+```
+
+```crux expect-error=E0201
+module closures::move_once;
+
+struct Job { id: i32; }
+
+drop fn Job(self: &mut Job) { }
+
+fn finish(j: Job): i32 { return j.id; }
+
+fn main(): i32 {
+    let b = Job { id: 20 };
+    let once = fn [move b](): i32 => finish(move b);
+    return once() + once();
+}
+```
+
 ## What does not work yet
 
-A closure bound on a struct or enum parameter, combined with other bounds, `FnOnce`, an owned
-`Fn(..)` type, `&FnOnce` and a bounded `&F` as `&Fn` are `E0901`; a `fn(A): R` pointer does not
-become `&Fn` (`E0102`). A capturing closure in a generic fn, capturing a noncopyable
-ref struct, assigning a captured borrow itself and a body that rebinds a captured name are
-`E0901`. Capture lists
-(`fn [move x]() { .. }`) and `own Fn..` are R4d d4.
+A closure bound on a struct or enum parameter, combined with other bounds, an `FnOnce` bound, an
+owned `Fn(..)` type, `&FnOnce` and a bounded `&F` as `&Fn` are `E0901`; a `fn(A): R` pointer does
+not become `&Fn` (`E0102`). A capturing closure in a generic fn, capturing a noncopyable
+ref struct without `move`, assigning a captured borrow itself, a body that rebinds a captured
+name and a nested closure moving a name its enclosing closure captures are `E0901`. `new` of a
+closure (`own Fn..` stored callbacks) is R4d d4 slice 2 (`E0901`).
 
 A generic function cannot become a pointer yet (wrap one instance in a non-generic fn), nor can a
 function returning a borrow (`E0901`). An `export C fn` uses the C calling convention, so it does

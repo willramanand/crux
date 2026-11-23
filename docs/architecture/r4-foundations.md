@@ -537,6 +537,16 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      outer `$env` (`$env.x` / `&*$env.x` / `&mut *$env.x`). A `&Fn(A): R` meets `F: Fn(A): R`
      and `FnMut`, a `&mut FnMut` meets FnMut; instances call vtable slot 0. Alt: copy the
      outer field into the inner env only (no chained loan); `&Fn` meeting FnMut refused.
+751. D751 (d4 slice 1): `fn [move x, ..](..)` lists only `move` entries (a name the enclosing
+     fn / closure binds, once each; E0003 / E0100 otherwise). A listed capture is an owned env
+     field of x's type, initialized by `move x` (a copy when copyable), read / written in the
+     body as `$env.x`; an env of only owned captures is an ordinary struct (not a ref struct)
+     with drop glue, so each capture drops once with the closure. A body that moves a
+     noncopyable listed capture out (`move x`) makes the closure FnOnce: the closure fn takes
+     the env by value, a call `c(a)` passes `move c` (second call E0201), and it meets no
+     Fn / FnMut bound (E0414) nor `&Fn` (E0102). Moving out a borrowed capture is E0205 (hint
+     `[move x]`); a nested closure moving a name its enclosing closure captures is E0901.
+     Alt: Rust's `move` closure keyword (all captures by value); FnOnce chosen at the bound.
 828. D828 (d1b builder) vtable release slots are trailing: `[req 0..N-1, drop, size, align]` (N = requirement
      count). Requirement slot indices stay as d1; `drop` = T's drop glue `crux_drop$T(ptr)` or null when T needs
      no cleanup; size / align = `ptr inttoptr (i64 w to ptr)` (LLVM alloc size / ABI align). One `[N+3 x ptr]`
@@ -646,6 +656,12 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
     `&Fn` (thunk), model cases for closure loans (notes `### d3 slice 5` Left).
 - d4 [O] Stage 4: `[move x]`, `own Fn..` through `new`, the all-owned rule. Check: trace tests (each capture dropped
   once).
+  - d4 slice 1 [x] `[move x]` capture lists (owned env, dropped once), FnOnce by body (env by value,
+    call consumes), E-codes for misuse (D751, notes `### d4 slice 1`).
+  - d4 slice 2 [ ] `own Fn..` / `own FnMut..` / `own FnOnce..` through `new` (owned fat pointer,
+    vtable drop slot + free, d1b slice 2), the all-owned rule at `new` (borrowing env refused),
+    `F: FnOnce(A): R` bounds (call by value in instances), `&FnOnce` stays refused (notes
+    `### d4 slice 1` Left).
 - d5 [O] Dogfood: a1's paper code as `tests/r4_paper/` run tests (iterators over Slice, sort_by, fixed-capacity Map
   with `Hash + Eq`, linear GPU command buffer, `own FnMut` handlers); each pain point -> a friction-log entry.
   Check: all compile + run O0 / O2.
@@ -1721,3 +1737,31 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   params, instance per instance, recheck-instances leg); bounded `&F` as `&Fn` (per-instance
   vtable, d1b style); fn pointer as `&Fn` (thunk fn whose env is `&fn(A): R`); model /
   differential cases for closure loans (borrow_shapes); LSP hover of Fn bounds.
+
+### d4 slice 1 (branch `r4d-d4-move-closures`; D751)
+
+- Parser (`closure_literal`): `[move a, move b]` after `fn` -> `Function::closure_moves`; a non-`move`
+  entry / duplicate E0003, a name not in `local_names` E0100. `new fn ..` is E0901 (slice 2).
+  fmt-cx `layout.cx` `closure_literal` parses the list too (C++ marks no roles on it).
+- Checker: `scan_closure` adds every listed name as a capture (`moved`, used or not) and flags
+  `consumed` on `move x` / `move x.f` of a capture. `closure_value`: a moved capture -> field of the
+  binding's type (`by_copy` so the body reads `$env.x`), initializer `move x` (plain `x` when
+  copyable); mutation flags make the env FnMut as for borrows; `consumed` on a noncopyable one sets
+  `Structure::closure_once` (env noncopyable, closure fn param `$env: Env` by value, so `move
+  $env.x` is a D110 partial move of the parameter). `ref_struct` / `borrows` only when some field
+  borrows. `fn_pointer_call` passes `move c` for a once env; `meets_fn_bound` and
+  `fn_interface_coercion` refuse it. Consuming a borrowed capture E0205; a nested closure moving a
+  chained (enclosing-closure) capture E0901.
+- Tests: `test_move_capture_closures_run` (Fn / FnMut / copyable / FnOnce / unused / mixed with a
+  borrow / `own T` capture; O0 + O2 `--trace-resources` drops each Res once, env drops traced,
+  heap freed; E0201 x 2, E0205, E0102, E0414, E0100, E0003, E0104, E0901 x 2);
+  `test_closure_literal_rules` capture list case -> `[k]` E0003; unsupported / future tests move to
+  `new fn ..`; fmt-cx layout snippets `closure-capture-list` + reject `[x]`. Manual ch18 `Move
+  captures` (run + E0201 blocks), ch13 E0201 / E0205 / E0414 / E0102 / E0901 rows; capabilities
+  `closures` detail; spec staging paragraph.
+- Left (slice 2): `own Fn..` through `new` (owned fat {data, vtable} type, call via slot 0 with the
+  data pointer, drop via the D828 drop slot then free by size / align; d1b slice 2 drop-through-vtable
+  first), the all-owned rule at `new` (env with a borrow -> precise E-code), `F: FnOnce(A): R` bounds
+  (any closure / fn pointer meets it; `f(a)` consumes f; instances pass env by value or `&f`),
+  `own FnOnce` call consumes, trace tests (own Fn dropped via vtable once); nested `[move x]` of an
+  enclosing-closure capture.
