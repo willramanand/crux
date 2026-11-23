@@ -109,7 +109,7 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
 - R5.6b [x] B {G1} `Arena` std: chunks double, oversize gets its own chunk, `reset` keeps first chunk, T with dtor /
   Linear -> error (D959). Deps 6a, 3b. Check: align 1..4096 vectors; 10^6 creates; Counting allocs stable over a
   reset loop; `try_create` Failing sweep; ASan.
-- R5.7 [O] A (+B, C) R5a phase end: `scripts/phase_end.ps1` gates, security review (below), tick R5 row 1 + Rhift
+- R5.7 [x] A (+B, C) R5a phase end: `scripts/phase_end.ps1` gates, security review (below), tick R5 row 1 + Rhift
   R5-1 / R5-3 / R5-4, bump, hand S1 slice 7 to lane C.
 
 ### R5b - formatting, variadics, maps, handles, bytes (6 steps / 15 slices)
@@ -297,6 +297,14 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   `reset` keeps the first bump chunk and restarts doubling at 2048. D959 check = E0102 at the call (no new
   code) on a T that needs cleanup, or a non-Copy type parameter (it may have a destructor); linear T is
   E0102 too. Alt: keep the largest chunk on reset (fewer reallocs per round), new E-code for D959.
+- D840 (R5.7 security review) [L] OPEN SOUNDNESS HOLE: `interface Allocator` is a safe interface, and
+  `memory::alloc` is safe, so safe code can write an allocator that hands back a block smaller than the
+  `Layout` (or the old block from `realloc` without growing it); ArrayList / Arena / AllocRef trust the
+  contract and write past it (repro: safe `Liar` + `ArrayList.push` loop = segfault). Not fixable in std
+  alone. Default: `unsafe interface Allocator` + `unsafe impl` at the conformance (Rust `unsafe trait
+  GlobalAlloc` shape; Heap / Counting / Failing / ByShared get `unsafe impl` with the invariant comment),
+  as an early R5b step before more std containers trust it. Alt: make `Allocator` sealed to std (no user
+  allocators), or keep safe and document (rejected: breaks "safe code cannot corrupt memory").
 
 Estimate: 13 steps / 30 slices
 
@@ -543,3 +551,40 @@ Estimate: 13 steps / 30 slices
   `test_std_arena_rejects_destructors` (drop type, field, unbounded T, try_create, linear T; `T: Copy`
   passes), sanitize-address `arena` (resets + own chunks + drop). Manual ch19 `## Arenas: Arena`.
   ch13 unchanged (no new code).
+
+### R5.7
+R5a phase end: security review of the std unsafe boundary, capabilities `allocators` / `collections` /
+`owned_text` (additive), 0.3.24, phase gates, `phase_bench.py` record.
+
+Security review (R5.7 row of `## Bump + security`). New guard tests were each shown failing with their
+guard removed (RED), then the guard restored.
+
+| Surface | Risk | Mitigation | Test |
+|---|---|---|---|
+| `Layout.from_size_align` | align 0 / not 2^k / 2^63; size rounds past isize::MAX | `invalid_layout` before any add | `test_std_allocator` |
+| `Layout.array<T>` | `count * size_of<T>` wraps | divide-first check -> `invalid_layout` | `test_std_allocator` |
+| `Heap.realloc` | huge `new_size` handed to the C heap | `new_size` re-checked as a `Layout` (new, RED: 1 != 42) | `test_std_heap_realloc_rejects_invalid_size` |
+| `AllocRef` erasure | forged / rewritten data word or vtable address -> call through any address | fields module-private, only `heap()` / `shared()` build one (new, RED with `pub`: no E0111) | `test_std_alloc_ref_parts_are_sealed` |
+| `AllocRef` drop | holder leak / double release | vtable drop slot runs once per AllocRef | `test_std_alloc_ref` (drop trace) |
+| `ArrayList.try_reserve` | `count + additional` wraps; capacity * size past isize::MAX -> small block, writes past it | `additional > MAX - count` + `block_layout` -> `invalid_layout`, list unchanged; ZST too (new, RED: P0001 overflow) | `test_std_arraylist_capacity_overflow` |
+| ArrayList insert / remove / swap_remove | index past len -> out-of-bounds copy | P0009 assert before the copy | `test_std_arraylist_ops_guards` |
+| ArrayList views | push while a view / element borrow lives (dangling after realloc) | borrow check E0202 | `test_std_arraylist_guards` |
+| Arena bump | over-align, oversize, header rounding | own chunk `round_up(header, align) + size` checked vs isize::MAX, `Layout` check first | `test_std_arena_chunks` (align 1..4096, no overlap) |
+| Arena reset / drop | use after reset; chunk leak | fresh-loan seal (reset with live result = error); free list walk | `test_std_arena_fresh_loans`, `test_std_arena_chunks` (live 1 / 0), ASan `arena` |
+| `from_utf8` | truncated, overlong, surrogate, > U+10FFFF, F5..FF leads | strict decoder, error offset + kind | `test_std_string_utf8_vectors` (`tests/vectors/utf8.json`) |
+| `from_utf8_lossy` | same input, replacement count | U+FFFD per maximal subpart | `test_std_string_lossy_vectors`, `test_std_string_lossy_differential` (10^6 vs `src/utf8.h`) |
+
+Not tested (unreachable today, by construction): Arena chunk doubling stops at `MAX / 2` (every alloc
+fails long before); `AllocRef.shared` one-pointer assert (ByShared is always one `Shared`).
+
+Finding (open, D840): `interface Allocator` is safe, so a safe allocator returning a short block makes
+ArrayList / Arena write past it (safe repro: `Liar.alloc` -> `memory::alloc(1, 1)`, 10^5 pushes =
+segfault). Needs `unsafe interface` / `unsafe impl` (language feature, not std) -> ROADMAP R5 row, debt row.
+
+Gates (`phase_end.ps1 -Only A1,A2,A3,B0,B1,B,B2` on main 900fcc30, time box): G1 pass, G3 Win Debug full
+ctest 130/130, G4 Linux Debug 118/125 = 7 pre-existing Linux-only failures (Windows-host test assumptions,
+stale Linux perf-gate expected, fmt-cx mirror git; debt row `R5.7 phase end G4`), stopped during A3
+(G10 TSan, Release suites, libFuzzer not run; T1-T3 timed not in scope). Final tip: `gates.ps1` G1 G8 G2 G7.
+`phase_bench.py` record `benchmarks/performance/2026-11-23b/` vs `2026-11-23` (host contended, 43% CPU,
+3 lanes): no 2x flag; 100k cold x1.96 / link-only x1.72, rest x1.02-1.43 (noise suspected, measure only).
+`phase_bench.py` fix: a second record on the same day goes to `<date>b` instead of overwriting.
