@@ -550,7 +550,7 @@ c struct StdoutState {
     handle: u64;
     mode: u32;
     spare: u32;
-    bytes: u8[8192];
+    bytes: u8[OUT_CAPACITY];
 }
 
 extern C var crux_rt_stdout: StdoutState;
@@ -558,6 +558,7 @@ extern C var crux_rt_stdout: StdoutState;
 // parses `extern C fn()` types and `void*` type arguments (debt row R6a.4f).
 extern C fn crux_rt_stdout_hook(flush: usize);
 
+// Must equal CRUX_STDOUT_CAPACITY in runtime/stdout.c (a test ties the two).
 const OUT_CAPACITY: usize = 8192;
 const OUT_READY: u32 = 1;
 const OUT_LINE: u32 = 2;
@@ -640,7 +641,7 @@ fn out_write(bytes: Slice<u8>) fails Error {
         // SAFETY: the view covers the runtime's 8 KiB array and nothing else touches it now.
         unsafe {
             let p = &raw mut crux_rt_stdout.bytes[0];
-        var anchor = p;
+            var anchor = p;
             let dest = SliceMut.from_raw_parts_mut(&mut anchor, p, OUT_CAPACITY);
             slice::copy_from(dest.slice(used, used + room), bytes.slice(at, at + room));
             crux_rt_stdout.used = (used + room) as u64;
@@ -799,8 +800,9 @@ pub fn BufWriter.with_capacity(size: usize, inner: W): Self {
     return BufWriter<W> { inner: move inner, held: ArrayList<u8>.new(), size: bytes, line: false };
 }
 
-/// A writer over `inner` that also flushes after every write holding a newline (Rust's
-/// `LineWriter`): output shows up line by line, as an interactive program wants.
+/// A writer over `inner` that writes every complete line through at once: a write holding a
+/// newline sends everything up to its last newline and keeps the tail after it (Rust's
+/// `LineWriter`), so output shows up line by line, as an interactive program wants.
 pub fn BufWriter.line_flushed(inner: W): Self {
     return BufWriter<W> { inner: move inner, held: ArrayList<u8>.new(), size: 8192, line: true };
 }

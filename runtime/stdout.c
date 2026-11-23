@@ -7,6 +7,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+// Must equal OUT_CAPACITY in stdlib/std/io.cx (tests/test_compiler.py
+// test_io_stdout_capacity_matches_runtime).
 #define CRUX_STDOUT_CAPACITY 8192
 
 // Mirrors `c struct StdoutState` in stdlib/std/io.cx (same field order and types).

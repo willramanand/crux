@@ -15574,6 +15574,19 @@ fn main():i32{
         process.wait(timeout=30 * SCALE)
         self.assertEqual((process.returncode, stderr), (1, b"error: broken pipe\n"))
 
+    def test_io_stdout_capacity_matches_runtime(self):
+        # R6a.4f review: runtime/stdout.c `struct CruxStdout` and std::io `StdoutState` share one
+        # layout; the 8 KiB array size is spelled once on each side and must agree.
+        runtime = (ROOT / "runtime" / "stdout.c").read_text(encoding="utf-8")
+        io = (ROOT / "stdlib" / "std" / "io.cx").read_text(encoding="utf-8")
+        c_size = re.search(r"#define CRUX_STDOUT_CAPACITY (\d+)", runtime)
+        cx_size = re.search(r"const OUT_CAPACITY: usize = (\d+);", io)
+        self.assertIsNotNone(c_size)
+        self.assertIsNotNone(cx_size)
+        self.assertEqual(c_size.group(1), cx_size.group(1))
+        self.assertIn("unsigned char bytes[CRUX_STDOUT_CAPACITY];", runtime)
+        self.assertIn("bytes: u8[OUT_CAPACITY];", io)
+
     def test_io_stdout_buffer(self):
         # R6a.4f (D852): print / println share one global stdout buffer, block-buffered on a
         # pipe (a raw OS write overtakes it), flushed before stderr writes (one pipe keeps the
