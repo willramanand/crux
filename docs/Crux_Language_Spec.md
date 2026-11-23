@@ -1334,8 +1334,8 @@ Rules:
    - `p.read()` (bitwise move-out), `p.write(v)` (no destructor runs on the old value), `read_unaligned`,
      `write_unaligned`, `read_volatile`, `write_volatile`.
    - `memory::copy` (memmove), `memory::copy_nonoverlapping` (memcpy), `memory::set_bytes`, `p.drop_in_place()`.
-   - `memory::deallocate(pointer: u8*, size: usize, align: usize)` and
-     `memory::reallocate(pointer: u8*, old_size: usize, align: usize, new_size: usize): u8*?`: the block must come from
+   - `memory::free(pointer: u8*, size: usize, align: usize)` and
+     `memory::realloc(pointer: u8*, old_size: usize, align: usize, new_size: usize): u8*?`: the block must come from
      the matching allocator call with the same size and alignment.
    - `memory::with_exposed_provenance<T>(addr)` and `memory::without_provenance<T>(addr)`: integer-to-pointer is
      unsafe (above).
@@ -1345,7 +1345,7 @@ Rules:
    - `p.addr(): usize` (no expose), `p.with_addr(a)` (keeps `p`'s provenance, lowered as GEP from `p`),
      `p.expose_provenance(): usize` (ptrtoint, exposes the allocation).
    - Pointer `==`, `!=` and `<` compare addresses. `memory::forget(v)` (a leak is allowed by §1.3).
-   - `memory::allocate(size: usize, align: usize): u8*?`: null on failure; a non-power-of-two `align` is E0844 for a
+   - `memory::alloc(size: usize, align: usize): u8*?`: null on failure; a non-power-of-two `align` is E0844 for a
      constant and `P0010` at runtime.
    - Only for `Plain` types: `memory::bitcast<U>(v)`, `bytes_of(&v): Slice<u8>`,
      `bytes_of_mut(&mut v): SliceMut<u8>`, `zeroed<T>()`, and `read_from<T>(bytes: Slice<u8>, offset: usize): T`
@@ -1808,7 +1808,7 @@ New stable codes (range E08xx was unused; envelope schema 1.0 unchanged):
 | E0841 | GPU buffer layout rule violated |
 | E0842 | Invalid bitfield width, type or constant value |
 | E0843 | Retired (R5.1a): heap allocation honours the type's alignment |
-| E0844 | Raw allocation (`std::memory` allocate / deallocate / reallocate) with a constant alignment that is not a power of two |
+| E0844 | Raw allocation (`std::memory` alloc / free / realloc) with a constant alignment that is not a power of two |
 | E0850 | Invalid SIMD element type or lane count |
 | E0851 | Target-feature function used outside a context that enables its features |
 | E0852 | Shuffle index not constant or out of range |

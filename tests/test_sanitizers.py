@@ -84,19 +84,19 @@ fn main():i32{
     if(pa.addr()%64!=0||pb.addr()%4096!=0){return 1;}
     var spare:u8=0;
     let f=&raw mut spare;
-    let r=memory::allocate(100,4096)??f;
+    let r=memory::alloc(100,4096)??f;
     if(r==f){return 2;}
     unsafe{
         r.add(99).write(5);
-        let s=memory::reallocate(r,100,4096,200)??f;
+        let s=memory::realloc(r,100,4096,200)??f;
         if(s==f){return 3;}
         if(s.add(99).read()!=5){return 4;}
-        memory::deallocate(s,200,4096);
+        memory::free(s,200,4096);
     }
     return a.v+(b.v as i32)+(c.x as i32)-6;
 }
 """
-# R5.2a/b: `Heap` through `interface Allocator` (allocate / reallocate / deallocate, every byte
+# R5.2a/b: `Heap` through `interface Allocator` (alloc / realloc / free, every byte
 # written + read back), wrapped in testing::Counting; exit 0 = clean round trip, nothing live.
 HEAP_SOURCE = """module main;
 import std::memory::Layout;
@@ -106,15 +106,15 @@ import std::memory::Heap;
 import std::memory::testing::Counting;
 fn trip<A: Allocator>(a: &A): i32 fails AllocError {
     let l = try Layout.array<u8>(100);
-    let p = try a.allocate(l);
+    let p = try a.alloc(l);
     var i: usize = 0;
     unsafe {
         while (i < 100) { p.add(i).write(i as u8); i = i + 1; }
-        let q = try a.reallocate(p, l, 5000);
+        let q = try a.realloc(p, l, 5000);
         q.add(4999).write(1);
         i = 0;
         while (i < 100) { if (q.add(i).read() != (i as u8)) { return ok(1); } i = i + 1; }
-        a.deallocate(q, try Layout.from_size_align(5000, 1));
+        a.free(q, try Layout.from_size_align(5000, 1));
     }
     return ok(0);
 }

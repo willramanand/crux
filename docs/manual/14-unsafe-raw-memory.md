@@ -256,9 +256,9 @@ fn main() {
 
 ## Raw allocation
 
-`import std::memory;` also adds the raw heap: the safe `memory::allocate(size, align): u8*?`
+`import std::memory;` also adds the raw heap: the safe `memory::alloc(size, align): u8*?`
 (None when the heap is out of memory or `size` passes `isize::MAX`; size 0 still gives a
-unique block), `unsafe memory::deallocate(p, size, align)` and `unsafe memory::reallocate(p,
+unique block), `unsafe memory::free(p, size, align)` and `unsafe memory::realloc(p,
 old_size, align, new_size): u8*?` (bytes up to the smaller size are kept; on None `p` stays
 live). `p` must come from this trio with the same `size` and `align`. `align` is a power of
 two: a constant that is not is `E0844`, a runtime one panics `P0010`. `new` uses the same
@@ -272,19 +272,19 @@ import std::memory;
 fn main(): i32 {
     var spare: u8 = 0;
     let fallback = &raw mut spare;
-    let p = memory::allocate(16, 64) ?? fallback;
+    let p = memory::alloc(16, 64) ?? fallback;
     if (p == fallback || p.addr() % 64 != 0) {
         return 1;
     }
     unsafe {
         p.write(40);
-        let q = memory::reallocate(p, 16, 64, 4096) ?? fallback;
+        let q = memory::realloc(p, 16, 64, 4096) ?? fallback;
         if (q == fallback) {
-            memory::deallocate(p, 16, 64);
+            memory::free(p, 16, 64);
             return 2;
         }
         let kept = q.read();
-        memory::deallocate(q, 4096, 64);
+        memory::free(q, 4096, 64);
         return (kept as i32) + 2;
     }
 }
@@ -292,9 +292,12 @@ fn main(): i32 {
 
 | Function | Safe | Result |
 | --- | --- | --- |
-| `memory::allocate(size, align)` | yes | `u8*?`: a block of `size` bytes aligned to `align`, None on failure |
-| `memory::deallocate(p, size, align)` | `unsafe` | frees a block from `allocate` / `reallocate` |
-| `memory::reallocate(p, old_size, align, new_size)` | `unsafe` | `u8*?`: the moved block, None leaves `p` live |
+| `memory::alloc(size, align)` | yes | `u8*?`: a block of `size` bytes aligned to `align`, None on failure |
+| `memory::free(p, size, align)` | `unsafe` | frees a block from `alloc` / `realloc` |
+| `memory::realloc(p, old_size, align, new_size)` | `unsafe` | `u8*?`: the moved block, None leaves `p` live |
+
+`realloc` follows C: it may move the block, so only the returned pointer is used after success.
+A growing-in-place `resize` (never moves, fails instead) is a separate, future operation.
 
 ## Allocators
 
@@ -307,15 +310,15 @@ the raw trio. `std::memory` defines the pieces:
   of two and a size that, rounded up to `align`, passes `isize::MAX`. A bad request fails
   here (`AllocError.invalid_layout`), never as a wrapped size or a panic.
 - `AllocError` = `out_of_memory` | `invalid_layout`.
-- `interface Allocator` = `allocate(self: &Self, layout): u8* fails AllocError`, `unsafe
-  deallocate(self: &Self, block, layout)`, `unsafe reallocate(self: &Self, block, old,
+- `interface Allocator` = `alloc(self: &Self, layout): u8* fails AllocError`, `unsafe
+  free(self: &Self, block, layout)`, `unsafe realloc(self: &Self, block, old,
   new_size): u8* fails AllocError` (same alignment; on failure `block` stays live). Receivers
   are `&Self`: an allocator with state keeps it in `Cell`. All three are required until
   interface default bodies land (L7).
 - `Heap` = the system heap (zero-sized; the raw trio above).
 
 `std::memory::testing` has two wrappers for tests. `Failing.new(inner, k)` fails request `k`
-(0-based, `allocate` and `reallocate` counted together) and forwards the rest; sweeping `k`
+(0-based, `alloc` and `realloc` counted together) and forwards the rest; sweeping `k`
 reaches every error path. `Counting.new(inner)` tracks `live_blocks()`, `live_bytes()`,
 `peak_bytes()` and `allocations()`, so a test can check nothing leaked.
 
@@ -331,16 +334,16 @@ import std::memory::testing::Failing;
 
 fn release<A: Allocator>(a: &A, block: u8*, layout: Layout) {
     unsafe {
-        a.deallocate(block, layout);
+        a.free(block, layout);
     }
 }
 
 // Two blocks; the first is freed on every exit, including when the second fails.
 fn pair<A: Allocator>(a: &A): u32 fails AllocError {
     let layout = try Layout.array<u32>(8);
-    let first = try a.allocate(layout);
+    let first = try a.alloc(layout);
     defer release(a, first, layout);
-    let second = try a.allocate(layout);
+    let second = try a.alloc(layout);
     defer release(a, second, layout);
     return ok(40);
 }

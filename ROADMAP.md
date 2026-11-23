@@ -934,7 +934,8 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [x] R5.1a aligned `new` / drop (E0843 retired) + R5.1b raw `memory::allocate` / `deallocate` / `reallocate`
       (r5-alloc-collections.md `### R5.1`; branch r5-1-alloc)
 - [x] R5.2a `Layout` / `AllocError` / `interface Allocator` / `Heap` + R5.2b `memory::testing::{Failing, Counting}`
-      (r5-alloc-collections.md `### R5.2`; branch r5-2-allocator)
+      (r5-alloc-collections.md `### R5.2`; branch r5-2-allocator; raw trio + `Allocator` renamed `alloc` / `free` /
+      `realloc`, D823)
 - [ ] Allocator interface, `ArrayList<T>` growable (name: user 2026-11-20; contiguous + grows; never `Vec`:
   `Vec2` / `Vec3` / `Vec4` stay free for math), owned `String` (`String.from`), checked `from_utf8`
 - [ ] Map/Set, formatting into writers, binary primitives

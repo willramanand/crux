@@ -18,7 +18,7 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
 - Std written in Crux (dogfood). Compiler only for: raw alloc intrinsics, aligned `new`, F1 lowering, V0 `params`,
   sealed arena fresh-loan rule. Rule 11: alloc visible at call (`push` / `try_push` / `using(a)`); freestanding-able
   (H8.2 hooks route to the same runtime symbols); C-writable lowering; sealed lists, no new user syntax beyond V0 / F1.
-- Layers: `std::memory` raw intrinsics (`allocate(size, align): u8*?`, `unsafe deallocate / reallocate`; table
+- Layers: `std::memory` raw intrinsics (`alloc(size, align): u8*?`, `unsafe free / realloc`; table
   `src/memory_ops.hpp:18`) -> `Layout`, `AllocError`, `interface Allocator` (`&Self` receivers), `Heap` (ZST, global)
   -> `AllocRef` = type-erased owned handle (Heap = null-data direct path, or retained `Shared<A>`; D950) -> containers
   store `AllocRef` (spec §6: owned / shared / static allocator context only, never a borrowed one).
@@ -70,11 +70,11 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   `new` passes align, drop passes size + align; E0843 gone. Deps: none (start now). Check: `@layout::align(64)` /
   `(4096)` `new` -> addr % align == 0, O0 / O2, Win + Linux; trace alloc / free pairs equal; ASan; link size same;
   cached program rebuilds after runtime change; old E0843 test flipped.
-- R5.1b [S] B {S1}{G1} intrinsics `allocate(size, align): u8*?` (safe), `unsafe deallocate(p, size, align)`,
-  `unsafe reallocate(p, old, align, new): u8*?`; bad align = panic (constant -> error). Deps 1a. Check: size 0,
+- R5.1b [S] B {S1}{G1} intrinsics `alloc(size, align): u8*?` (safe), `unsafe free(p, size, align)`,
+  `unsafe realloc(p, old, align, new): u8*?`; bad align = panic (constant -> error). Deps 1a. Check: size 0,
   huge size -> null, realloc keeps bytes, E0830 outside `unsafe`, LSP completion shows 18 rows.
 - R5.2a [O] B {S1}{G1} `Layout` (`of<T>`, `array<T>(n) fails AllocError`), `AllocError`, `interface Allocator`
-  (allocate / unsafe deallocate / unsafe reallocate; L7 default body for reallocate once L7 lands), `Heap`.
+  (alloc / unsafe free / unsafe realloc; L7 default body for realloc once L7 lands), `Heap`.
   Deps 1b. Check: Layout overflow vectors (usize max, align 2^63), Heap round trip ASan, bad impl -> E0411.
 - R5.2b [S] B {G1} `std::memory::testing::{Failing, Counting}` (fail k-th alloc; live blocks / bytes / peak).
   Deps 2a. Check: sweep k = 0..n over a 5-alloc fn -> each `AllocError`, Counting live == 0 after each.
@@ -181,7 +181,7 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   `fails Truncated`.
 - D967 ArrayList / Map / Set share one `std::collection` module (spec `:1469` flat paths).
 - D816 (R5.1b builder) Constant non-power-of-two align = new code `E0844` (E0843 stays retired, not reused);
-  runtime one = new panic `P0010` (always on: `allocate` is safe, not a `--unsafe-checks` P0008).
+  runtime one = new panic `P0010` (always on: `alloc` is safe, not a `--unsafe-checks` P0008).
 - D817 (R5.1a builder) Windows align > 16 = malloc(size + align) + raw pointer stored below the payload, not
   `_aligned_malloc` (pulls libucrt align.obj: hello world 114688 -> 121856 bytes, link-size gate fails). Linux
   keeps `aligned_alloc`. Over-aligned realloc = allocate + copy + free (no in-place growth above 16).
@@ -190,12 +190,16 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
 - D819 (R5.2a builder) `AllocError` = enum `{ out_of_memory, invalid_layout }` (one error type for `Layout`
   constructors and allocators, so `try Layout.array<T>(n)` works inside `fails AllocError`). Alt: Rust-style
   separate `LayoutError` + ZST `AllocError`.
-- D820 (R5.2a builder) `Allocator.reallocate(block, old: Layout, new_size: usize)` keeps `old.align()` (matches
-  the raw intrinsic; no align change on resize). Alt: a full new `Layout` (align change = allocate + copy).
-- D821 (R5.2b builder) `Failing.new(inner, k)` fails exactly request `k` (0-based; `allocate` + `reallocate`
-  counted together, `deallocate` never), later ones pass. Alt: fail every request from `k` on.
+- D820 (R5.2a builder) `Allocator.realloc(block, old: Layout, new_size: usize)` keeps `old.align()` (matches
+  the raw intrinsic; no align change on resize). Alt: a full new `Layout` (align change = alloc + copy).
+- D821 (R5.2b builder) `Failing.new(inner, k)` fails exactly request `k` (0-based; `alloc` + `realloc`
+  counted together, `free` never), later ones pass. Alt: fail every request from `k` on.
 - D822 (R5.2b builder) `Failing<A: Allocator>` / `Counting<A: Allocator>` wrap their inner allocator by value
   (`inner()` borrows it), so they stack (`Counting.new(Failing.new(Heap {}, k))`). Alt: Heap-only wrappers.
+- D823 (user-decided 2026-11-22) raw trio `memory::allocate / deallocate / reallocate` and the `Allocator`
+  methods renamed `alloc` / `free` / `realloc` (C names; no compat aliases). `realloc` may move the block (C
+  semantics); a future in-place `resize` is a separate method. Runtime C symbols keep `crux_rt_allocate` /
+  `crux_rt_deallocate` / `crux_rt_reallocate` (internal, not user-visible).
 
 Estimate: 13 steps / 30 slices
 
@@ -210,7 +214,7 @@ Estimate: 13 steps / 30 slices
 - Raw trio `crux_rt_allocate(size, align)` / `crux_rt_deallocate(p, size, align)` / `crux_rt_reallocate(p, old,
   align, new)`: NULL on failure (old block stays live). Declared on first use through `module.resolve`
   (`src/lowering/module.cpp`), so programs without them get no extra IR.
-- Checker `raw_allocation` (`src/checker.cpp`, before the copy / provenance branch): `allocate` safe, the others
+- Checker `raw_allocation` (`src/checker.cpp`, before the copy / provenance branch): `alloc` safe, the others
   E0830 outside `unsafe`; constant align -> E0844 (D816). Lowering `pointer_method` emits the P0010 guard
   only for non-constant align; `u8*?` present = result != null.
 - Cache: link identity already hashes the embedded runtime bytes (`src/main.cpp` `crux-runtime-6`), so a
@@ -227,13 +231,16 @@ Estimate: 13 steps / 30 slices
   `size > isize::MAX - (align - 1)` -> `invalid_layout` (checked before any add). `Layout.array<T>(n)`: element 0
   -> size 0; else `n > (isize::MAX - (align - 1)) / element` -> `invalid_layout` before the multiply. So every
   `Layout` reaching `Heap` is valid and the intrinsic's P0010 guard never fires from std.
-- `reallocate` is a required method (L7 default bodies not landed); default body = allocate + copy + deallocate
-  when L7 lands (D820 keeps align). `Heap.reallocate` re-checks `new_size` through `from_size_align`.
-- Bad conformance = E0412 (missing method) / E0413 (wrong signature, e.g. `allocate` without `fails`): the
+- `realloc` is a required method (L7 default bodies not landed); default body = alloc + copy + free
+  when L7 lands (D820 keeps align). `Heap.realloc` re-checks `new_size` through `from_size_align`.
+- Bad conformance = E0412 (missing method) / E0413 (wrong signature, e.g. `alloc` without `fails`): the
   plan's E0411 was retired by D706 (interface-syntax-revert.md).
 - `defer` takes a statement, not `unsafe { }`: tests free through a safe generic `release(a, p, l)` helper.
 - Tests: `test_std_allocator` (O0 + O2: Layout vectors usize max / 2^63 / 0 / 3 / 2^60 * 8 / isize::MAX, Heap
-  round trip + realloc keeps bytes, huge allocate -> out_of_memory, E0412 / E0413), `test_std_testing_allocators`
+  round trip + realloc keeps bytes, huge alloc -> out_of_memory, E0412 / E0413), `test_std_testing_allocators`
   (k = 0..4 sweep over a 5-request fn -> out_of_memory + live 0 + request count; k = 5 peak 112 / 4 allocs),
   sanitize-address Heap + Counting round trip, manual ch14 `## Allocators` doctest. Link size unchanged (std
   not linked by hello world).
+- Rename (D823): intrinsic table `src/memory_ops.hpp`, checker / lowering string compares, std impls, tests,
+  spec, manual ch 13 / 14 + diagnostic index. Kept: `@runtime::allocate` / `deallocate` / `reallocate` hook
+  role names (spec section 16, not implemented yet; rename with the hooks), `crux_rt_*` runtime symbols.

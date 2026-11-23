@@ -12006,40 +12006,40 @@ fn main():i32{
                 self.resources(body, 42, mode=mode)
 
     def test_raw_allocation(self):
-        # R5.1b (r5-alloc-collections.md): memory::allocate / deallocate / reallocate on the
+        # R5.1b (r5-alloc-collections.md): memory::alloc / free / realloc on the
         # runtime crux_rt_* trio. Old compilers: E0100 (no such memory function).
         program = ('module main; import std::memory;'
                    'fn grow(p:u8*,old:usize,align:usize,size:usize,f:u8*):u8*{'
-                   ' unsafe{return memory::reallocate(p,old,align,size)??f;}}'
+                   ' unsafe{return memory::realloc(p,old,align,size)??f;}}'
                    'fn main():i32{ var spare:u8=0; let f=&raw mut spare;'
                    # size 0 still gives a unique, freeable block
-                   ' let z=memory::allocate(0,1)??f; if(z==f){return 1;}'
-                   ' unsafe{memory::deallocate(z,0,1);}'
+                   ' let z=memory::alloc(0,1)??f; if(z==f){return 1;}'
+                   ' unsafe{memory::free(z,0,1);}'
                    # huge size (past isize::MAX) -> None, never a panic; also over-aligned
-                   ' if(memory::allocate(18446744073709551615,8)!=null){return 2;}'
-                   ' if(memory::allocate(9223372036854775807,4096)!=null){return 3;}'
-                   ' let a=memory::allocate(64,4096)??f; if(a==f||a.addr()%4096!=0){return 4;}'
+                   ' if(memory::alloc(18446744073709551615,8)!=null){return 2;}'
+                   ' if(memory::alloc(9223372036854775807,4096)!=null){return 3;}'
+                   ' let a=memory::alloc(64,4096)??f; if(a==f||a.addr()%4096!=0){return 4;}'
                    ' var i:usize=0; while(i<64){unsafe{a.add(i).write(i as u8);} i=i+1;}'
                    # realloc keeps bytes: over-aligned move, then the malloc path
                    ' let b=grow(a,64,4096,8192,f); if(b==f||b.addr()%4096!=0){return 5;}'
-                   ' let c=memory::allocate(8,8)??f; unsafe{c.write(7);}'
+                   ' let c=memory::alloc(8,8)??f; unsafe{c.write(7);}'
                    ' let d=grow(c,8,8,100000,f); if(d==f){return 6;}'
                    ' i=0; while(i<64){unsafe{if(b.add(i).read()!=(i as u8)){return 7;}} i=i+1;}'
-                   ' unsafe{if(d.read()!=7){return 8;} memory::deallocate(b,8192,4096);'
-                   '  memory::deallocate(d,100000,8);}'
+                   ' unsafe{if(d.read()!=7){return 8;} memory::free(b,8192,4096);'
+                   '  memory::free(d,100000,8);}'
                    ' return 42; }')
         for mode in ('debug', 'release'):
             with self.subTest(mode=mode):
                 self.native(program, 42, mode=mode)
-        # A runtime align that is not a power of two panics P0010 (allocate is safe: always on).
+        # A runtime align that is not a power of two panics P0010 (alloc is safe: always on).
         self.native('module main; import std::memory; fn al(n:usize):usize{return n;}'
-                    'fn main():i32{ let p=memory::allocate(8,al(3)); return 0; }',
+                    'fn main():i32{ let p=memory::alloc(8,al(3)); return 0; }',
                     panic='P0010: allocation alignment is not a power of two')
-        rejects = [('let p=memory::allocate(8,3);', 'E0844', 'power of two'),
-                   ('let p=memory::allocate(8,0);', 'E0844', 'power of two'),
-                   ('var x:u8=0; memory::deallocate(&raw mut x,1,1);', 'E0830', 'unsafe'),
-                   ('var x:u8=0; let q=memory::reallocate(&raw mut x,1,1,2);', 'E0830', 'unsafe'),
-                   ('let p=memory::allocate(8);', 'E0102', 'takes 2 arguments')]
+        rejects = [('let p=memory::alloc(8,3);', 'E0844', 'power of two'),
+                   ('let p=memory::alloc(8,0);', 'E0844', 'power of two'),
+                   ('var x:u8=0; memory::free(&raw mut x,1,1);', 'E0830', 'unsafe'),
+                   ('var x:u8=0; let q=memory::realloc(&raw mut x,1,1,2);', 'E0830', 'unsafe'),
+                   ('let p=memory::alloc(8);', 'E0102', 'takes 2 arguments')]
         for body, code, text in rejects:
             with self.subTest(reject=body):
                 data = self.reject('module main; import std::memory; fn main(){ ' + body + ' }',
@@ -12060,10 +12060,10 @@ fn main():i32{
         program = self.ALLOC_PRELUDE + (
             'struct Big { a: u64; b: u64; c: u64; } '
             'fn trip<A: Allocator>(a: &A): i32 fails AllocError {'
-            ' let l = try Layout.array<u64>(16); let p = try a.allocate(l);'
-            ' unsafe { p.write(7); let q = try a.reallocate(p, l, 4096);'
+            ' let l = try Layout.array<u64>(16); let p = try a.alloc(l);'
+            ' unsafe { p.write(7); let q = try a.realloc(p, l, 4096);'
             '  if (q.read() != 7) { return ok(1); }'
-            '  a.deallocate(q, try Layout.from_size_align(4096, 8)); }'
+            '  a.free(q, try Layout.from_size_align(4096, 8)); }'
             ' return ok(0); } '
             'fn main(): i32 {'
             ' let o = Layout.of<Big>(); if (o.size() != 24 || o.align() != 8) { return 1; }'
@@ -12080,7 +12080,7 @@ fn main():i32{
             ' if (r != 0) { return 11 + r; }'
             ' let huge = match Layout.from_size_align(9223372036854775807, 1) {'
             '  ok(l) => l, err(e) => Layout.of<u8>(), };'
-            ' if (match h.allocate(huge) { ok(p) => true, err(e) => false, }) { return 12; }'
+            ' if (match h.alloc(huge) { ok(p) => true, err(e) => false, }) { return 12; }'
             ' return 42; }')
         for mode in ('debug', 'release'):
             with self.subTest(mode=mode):
@@ -12088,12 +12088,12 @@ fn main():i32{
         # A conformance that misses or mistypes a requirement (E0411 retired by D706: E0412 /
         # E0413 now).
         rejects = [('struct Bad impl Allocator {} '
-                    'fn Bad.allocate(self: &Self, l: Layout): u8* fails AllocError {'
+                    'fn Bad.alloc(self: &Self, l: Layout): u8* fails AllocError {'
                     ' return err(AllocError.out_of_memory); }', 'E0412'),
                    ('struct Bad impl Allocator {} '
-                    'fn Bad.allocate(self: &Self, l: Layout): u8* { return null; } '
-                    'unsafe fn Bad.deallocate(self: &Self, b: u8*, l: Layout) {} '
-                    'unsafe fn Bad.reallocate(self: &Self, b: u8*, o: Layout, n: usize): u8* fails'
+                    'fn Bad.alloc(self: &Self, l: Layout): u8* { return null; } '
+                    'unsafe fn Bad.free(self: &Self, b: u8*, l: Layout) {} '
+                    'unsafe fn Bad.realloc(self: &Self, b: u8*, o: Layout, n: usize): u8* fails'
                     ' AllocError { return err(AllocError.out_of_memory); }', 'E0413')]
         for decl, code in rejects:
             with self.subTest(reject=code):
@@ -12104,17 +12104,17 @@ fn main():i32{
         # R5.2b: Failing fails the k-th request; sweep k = 0..4 over a 5-request fn -> each
         # AllocError and Counting live == 0 after each; k = 5 succeeds with peak / count.
         program = self.ALLOC_PRELUDE + (
-            'fn release<A: Allocator>(a: &A, p: u8*, l: Layout) { unsafe { a.deallocate(p, l); } } '
+            'fn release<A: Allocator>(a: &A, p: u8*, l: Layout) { unsafe { a.free(p, l); } } '
             'fn five<A: Allocator>(a: &A): u32 fails AllocError {'
             ' let l = try Layout.array<u32>(4);'
-            ' let p0 = try a.allocate(l); defer release(a, p0, l);'
-            ' let p1 = try a.allocate(l); defer release(a, p1, l);'
-            ' let p2 = try a.allocate(l); defer release(a, p2, l);'
-            ' let p3 = try a.allocate(l);'
-            ' unsafe { p3.write(9); let r = a.reallocate(p3, l, 64);'
-            '  if (match r { ok(q) => false, err(e) => true, }) { a.deallocate(p3, l); }'
+            ' let p0 = try a.alloc(l); defer release(a, p0, l);'
+            ' let p1 = try a.alloc(l); defer release(a, p1, l);'
+            ' let p2 = try a.alloc(l); defer release(a, p2, l);'
+            ' let p3 = try a.alloc(l);'
+            ' unsafe { p3.write(9); let r = a.realloc(p3, l, 64);'
+            '  if (match r { ok(q) => false, err(e) => true, }) { a.free(p3, l); }'
             '  let g = try r; let v = g.read() as u32;'
-            '  a.deallocate(g, try Layout.from_size_align(64, 4)); return ok(v); } } '
+            '  a.free(g, try Layout.from_size_align(64, 4)); return ok(v); } } '
             'fn main(): i32 { var k: usize = 0;'
             ' while (k < 5) { let c = Counting.new(Failing.new(Heap {}, k));'
             '  let failed = match five(&c) { ok(v) => false, err(e) => match e {'

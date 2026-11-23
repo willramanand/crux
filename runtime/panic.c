@@ -1,10 +1,10 @@
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE // dl_iterate_phdr (struct dl_phdr_info) for the panic trace (H1.6)
 #endif
+#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <stdint.h>
-#include <stddef.h>
 #include <string.h>
 // Variant marker for tests/runtime_embed.cpp (clang defines __OPTIMIZE__ at -O1 and up).
 // Unreferenced and in its own section (-fdata-sections): linker GC drops it from programs.
@@ -18,7 +18,8 @@
 #else
 #define CRUX_RUNTIME_TRACE "0"
 #endif
-const char crux_runtime_variant[] = "crux-runtime-variant opt=" CRUX_RUNTIME_OPT " trace=" CRUX_RUNTIME_TRACE;
+const char crux_runtime_variant[] =
+    "crux-runtime-variant opt=" CRUX_RUNTIME_OPT " trace=" CRUX_RUNTIME_TRACE;
 // H1.6 (D86): raw trace after the panic line, symbolized out of process (`crux symbolize`, D85):
 //   crux-trace build-id=<hex>
 //   crux-frame <n> 0x<image-relative return address>
@@ -27,7 +28,9 @@ const char crux_runtime_variant[] = "crux-runtime-variant opt=" CRUX_RUNTIME_OPT
 // + age (PDB linked) else TimeDateStamp + SizeOfImage; ELF NT_GNU_BUILD_ID (`--build-id`).
 #define CRUX_TRACE_FRAMES 64
 static void crux_hex(const unsigned char* bytes, size_t size) {
-    for (size_t i = 0; i < size; ++i) { fprintf(stderr, "%02x", bytes[i]); }
+    for (size_t i = 0; i < size; ++i) {
+        fprintf(stderr, "%02x", bytes[i]);
+    }
 }
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -68,8 +71,7 @@ __attribute__((noinline)) static void crux_trace(void) {
     for (USHORT i = 0; i < count; ++i) {
         const unsigned char* pc = (const unsigned char*)frames[i];
         if (pc >= base && pc < base + image) {
-            fprintf(stderr, "crux-frame %u 0x%llx\n", printed++,
-                    (unsigned long long)(pc - base));
+            fprintf(stderr, "crux-frame %u 0x%llx\n", printed++, (unsigned long long)(pc - base));
         }
     }
 }
@@ -91,8 +93,12 @@ static int crux_image(struct dl_phdr_info* info, size_t size, void* data) {
         if (header->p_type == PT_LOAD) {
             const uintptr_t begin = info->dlpi_addr + header->p_vaddr;
             const uintptr_t end = begin + header->p_memsz;
-            if (!image->begin || begin < image->begin) { image->begin = begin; }
-            if (end > image->end) { image->end = end; }
+            if (!image->begin || begin < image->begin) {
+                image->begin = begin;
+            }
+            if (end > image->end) {
+                image->end = end;
+            }
         } else if (header->p_type == PT_NOTE && !image->id) {
             const unsigned char* note = (const unsigned char*)(info->dlpi_addr + header->p_vaddr);
             const unsigned char* limit = note + header->p_memsz;
@@ -100,7 +106,9 @@ static int crux_image(struct dl_phdr_info* info, size_t size, void* data) {
                 const ElfW(Nhdr)* nh = (const ElfW(Nhdr)*)note;
                 const unsigned char* name = note + sizeof(*nh);
                 const unsigned char* desc = name + ((nh->n_namesz + 3) & ~3u);
-                if (desc + nh->n_descsz > limit) { break; }
+                if (desc + nh->n_descsz > limit) {
+                    break;
+                }
                 if (nh->n_type == NT_GNU_BUILD_ID && nh->n_namesz == 4 && !memcmp(name, "GNU", 4)) {
                     image->id = desc;
                     image->id_size = nh->n_descsz;
@@ -119,8 +127,12 @@ typedef struct {
 static _Unwind_Reason_Code crux_frame(struct _Unwind_Context* context, void* data) {
     CruxWalk* walk = (CruxWalk*)data;
     const uintptr_t pc = _Unwind_GetIP(context);
-    if (walk->seen++ < walk->skip || !pc) { return _URC_NO_REASON; }
-    if (walk->printed >= CRUX_TRACE_FRAMES) { return _URC_END_OF_STACK; }
+    if (walk->seen++ < walk->skip || !pc) {
+        return _URC_NO_REASON;
+    }
+    if (walk->printed >= CRUX_TRACE_FRAMES) {
+        return _URC_END_OF_STACK;
+    }
     if (pc >= walk->image->begin && pc < walk->image->end) {
         fprintf(stderr, "crux-frame %u 0x%llx\n", walk->printed++,
                 (unsigned long long)(pc - walk->image->bias));
@@ -139,7 +151,9 @@ __attribute__((noinline)) static void crux_trace(void) {
 #else
 // H1.6b (D525): other hosts (macOS) print the header only, no frames, until an image walk exists
 // for them (Mach-O LC_UUID + dyld image base).
-static void crux_trace(void) { fputs("crux-trace build-id=\n", stderr); }
+static void crux_trace(void) {
+    fputs("crux-trace build-id=\n", stderr);
+}
 #endif
 _Noreturn void crux_panic(const char* category, const char* file, unsigned line, unsigned column) {
     fprintf(stderr, "%s:%u:%u: %s\n", file, line, column, category);
@@ -288,7 +302,7 @@ void crux_deallocate(void* pointer, size_t bytes, size_t align, const char* type
     crux_block_free(pointer, align);
 #endif
 }
-// R5.1b: the raw `std::memory` trio (allocate / deallocate / reallocate). NULL on failure (the
+// R5.1b: the raw `std::memory` trio (alloc / free / realloc). NULL on failure (the
 // caller's `u8*?`), never a panic; the compiler validates align before the call (P0010). No
 // trace header: these blocks never meet crux_deallocate.
 void* crux_rt_allocate(size_t size, size_t align) {
@@ -338,8 +352,7 @@ void crux_note_drop(const char* type) {
 //   no arguments               runs every test in order (a direct run).
 // Unreferenced (and in its own section) outside test builds: linker GC drops it.
 typedef void (*CruxTest)(void);
-int crux_test_main(int argc, char** argv, uint64_t count, const CruxTest* tests,
-                   const char* list) {
+int crux_test_main(int argc, char** argv, uint64_t count, const CruxTest* tests, const char* list) {
     if (argc == 2 && strcmp(argv[1], "--crux-test-list") == 0) {
         fputs(list, stdout);
         fflush(stdout);

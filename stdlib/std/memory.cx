@@ -156,47 +156,47 @@ pub fn Layout.align(self: &Self): usize {
 }
 
 /// A source of memory blocks (R5.2a, spec section 6). Receivers are `&Self` (D951): an
-/// allocator with state keeps it in `std::cell::Cell`. A block from `allocate` is freed or
+/// allocator with state keeps it in `std::cell::Cell`. A block from `alloc` is freed or
 /// resized only through the same allocator, with the layout it was last given.
 pub interface Allocator {
     /// A new block of `layout.size()` bytes aligned to `layout.align()`; its contents are
     /// uninitialized. Size 0 still gives a unique block that must be deallocated.
-    fn allocate(self: &Self, layout: Layout): u8* fails AllocError;
+    fn alloc(self: &Self, layout: Layout): u8* fails AllocError;
     /// Frees `block`. Unsafe: `block` came from this allocator with exactly `layout` and is
     /// not used afterwards.
-    unsafe fn deallocate(self: &Self, block: u8*, layout: Layout);
+    unsafe fn free(self: &Self, block: u8*, layout: Layout);
     /// Resizes `block` (allocated with `old`) to `new_size` bytes, same alignment, keeping the
     /// first `min(old.size(), new_size)` bytes. On failure `block` stays live and unchanged.
-    /// Unsafe as `deallocate`; after success only the returned block is used. Required for
-    /// now: a default body (allocate + copy + deallocate) waits for L7 default methods.
-    unsafe fn reallocate(self: &Self, block: u8*, old: Layout, new_size: usize): u8*
+    /// Unsafe as `free`; after success only the returned block is used. Required for
+    /// now: a default body (alloc + copy + free) waits for L7 default methods.
+    unsafe fn realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8*
         fails AllocError;
 }
 
 /// The global system heap (the runtime `crux_rt_*` trio; zero-sized, D952 default).
 pub struct Heap impl Allocator {}
 
-/// `memory::allocate` on the system heap; null -> `AllocError.out_of_memory`.
-pub fn Heap.allocate(self: &Self, layout: Layout): u8* fails AllocError {
-    if let block = allocate(layout.bytes, layout.alignment) {
+/// `memory::alloc` on the system heap; null -> `AllocError.out_of_memory`.
+pub fn Heap.alloc(self: &Self, layout: Layout): u8* fails AllocError {
+    if let block = alloc(layout.bytes, layout.alignment) {
         return ok(block);
     }
     return err(AllocError.out_of_memory);
 }
 
-/// `memory::deallocate` on the system heap.
-pub unsafe fn Heap.deallocate(self: &Self, block: u8*, layout: Layout) {
+/// `memory::free` on the system heap.
+pub unsafe fn Heap.free(self: &Self, block: u8*, layout: Layout) {
     unsafe {
-        deallocate(block, layout.bytes, layout.alignment);
+        free(block, layout.bytes, layout.alignment);
     }
 }
 
-/// `memory::reallocate` on the system heap; `new_size` is checked as a `Layout` first.
-pub unsafe fn Heap.reallocate(self: &Self, block: u8*, old: Layout, new_size: usize): u8*
+/// `memory::realloc` on the system heap; `new_size` is checked as a `Layout` first.
+pub unsafe fn Heap.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8*
     fails AllocError {
     let resized = try Layout.from_size_align(new_size, old.alignment);
     unsafe {
-        if let moved = reallocate(block, old.bytes, resized.alignment, resized.bytes) {
+        if let moved = realloc(block, old.bytes, resized.alignment, resized.bytes) {
             return ok(moved);
         }
     }

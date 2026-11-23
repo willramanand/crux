@@ -6331,33 +6331,33 @@ class Checker {
         }
         return selected->second;
     }
-    // R5.1b (r5-alloc-collections.md): the raw allocation trio. `allocate(size, align): u8*?`
-    // is safe (None on failure); `deallocate(p, size, align)` / `reallocate(p, old, align,
+    // R5.1b (r5-alloc-collections.md): the raw allocation trio. `alloc(size, align): u8*?`
+    // is safe (None on failure); `free(p, size, align)` / `realloc(p, old, align,
     // new): u8*?` are unsafe (p must come from this trio with the same size + align). A
     // constant align that is not a power of two is E0844; a runtime one panics P0010.
     void raw_allocation(E& e, const std::string& name) {
         const std::string spelled = "memory::" + name;
-        if (name != "allocate" && unsafe_depth == 0) {
+        if (name != "alloc" && unsafe_depth == 0) {
             s.fail("E0830",
                    "'" + spelled +
                        "' requires an `unsafe { }` block (the pointer must come from "
-                       "memory::allocate / reallocate with the same size and align)",
+                       "memory::alloc / realloc with the same size and align)",
                    e->span);
         }
         if (e->type_args) {
             s.fail("E0102", spelled + " takes no type arguments", e->span);
         }
-        const size_t want = name == "allocate" ? 2 : name == "deallocate" ? 3 : 4;
+        const size_t want = name == "alloc" ? 2 : name == "free" ? 3 : 4;
         if (e->args.size() != want) {
             s.fail("E0102", spelled + " takes " + std::to_string(want) + " arguments", e->span);
         }
         const auto byte_pointer = Type::compose(Type::Pointer, Type{"u8"});
         size_t align_at = 1;
-        if (name != "allocate") {
+        if (name != "alloc") {
             expression(e->args[0], byte_pointer);
             align_at = 2;
         }
-        for (size_t i = name == "allocate" ? 0 : 1; i < want; ++i) {
+        for (size_t i = name == "alloc" ? 0 : 1; i < want; ++i) {
             expression(e->args[i], Type{"usize"});
         }
         if (const auto& align = e->args[align_at]->constant) {
@@ -6369,7 +6369,7 @@ class Checker {
         }
         e->kind = Expr::PointerMethod;
         e->text = name;
-        e->type = name == "deallocate" ? Type{"void"} : Type::compose(Type::Optional, byte_pointer);
+        e->type = name == "free" ? Type{"void"} : Type::compose(Type::Optional, byte_pointer);
         e->is_place = false;
     }
     bool memory_intrinsic(E& e) {
@@ -6402,7 +6402,7 @@ class Checker {
             e->is_place = false;
             return true;
         }
-        if (name == "allocate" || name == "deallocate" || name == "reallocate") {
+        if (name == "alloc" || name == "free" || name == "realloc") {
             raw_allocation(e, name);
             return true;
         }

@@ -453,7 +453,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0841` | a `@layout::gpu` field whose CPU offset, array stride or type breaks the GPU rule (std140 / std430 / scalar): misaligned offset, std140 array stride 4 vs 16, a member inside the padding after a struct / array, `bool`, a pointer or bitfield; the text names the CPU and GPU values and the fix | [14](14-unsafe-raw-memory.md) |
 | `E0842` | `@layout::bits(W)` on a non-integer field, or W is 0 or wider than the field type; a constant written to a bitfield that does not fit W bits | [14](14-unsafe-raw-memory.md) |
 | `E0843` | retired (R5.1a): `new` now allocates at the type's alignment, so `@layout::align(64)` types heap-allocate | 13 |
-| `E0844` | `memory::allocate` / `deallocate` / `reallocate` with a constant alignment that is not a power of two | [14](14-unsafe-raw-memory.md) |
+| `E0844` | `memory::alloc` / `free` / `realloc` with a constant alignment that is not a power of two | [14](14-unsafe-raw-memory.md) |
 | `E0880` | bad `test` declaration: empty name or control characters in it, duplicate name in the module, malformed `panics` code | [2](02-toolchain.md) |
 | `E0890` | `@build::embed` path refused: absolute, `\`, `:`, device name, or it resolves outside the package root (`..`, symlink, junction) | [11](11-arrays-views.md) |
 | `E0891` | `@build::embed` file missing, not a regular file (directory, device) or unreadable | [11](11-arrays-views.md) |
@@ -489,7 +489,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `P0006` | runtime: index out of bounds | [11](11-arrays-views.md) |
 | `P0008` | runtime: unsafe precondition violated (`--unsafe-checks`: alignment, zero address, address overflow, overlap, slice length) | [14](14-unsafe-raw-memory.md) |
 | `P0009` | runtime: assertion failed (`assert`) | [2](02-toolchain.md) |
-| `P0010` | runtime: allocation alignment is not a power of two (`memory::allocate` / `deallocate` / `reallocate` with a runtime align) | [14](14-unsafe-raw-memory.md) |
+| `P0010` | runtime: allocation alignment is not a power of two (`memory::alloc` / `free` / `realloc` with a runtime align) | [14](14-unsafe-raw-memory.md) |
 
 An `E9000` that says "internal compiler error" is a compiler bug: the message names the saved IR file to
 attach to a report. `crux` project commands add their own `PKG` codes (for example `PKG0901` for an

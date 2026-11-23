@@ -897,15 +897,15 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         auto view = fn.insert(fn.poison(ir(e.type)), data, 0);
         return fn.insert(view, length, 1);
     }
-    if (op == "allocate" || op == "deallocate" || op == "reallocate") {
+    if (op == "alloc" || op == "free" || op == "realloc") {
         // R5.1b: runtime crux_rt_* (NULL = None). A non-constant align is checked here (P0010,
-        // always on: allocate is safe); a constant one was checked by the checker (E0844).
+        // always on: alloc is safe); a constant one was checked by the checker (E0844).
         std::vector<Arg> args;
         args.reserve(e.args.size());
         for (const auto& arg : e.args) {
             args.emplace_back(expression(*arg));
         }
-        const size_t align_at = op == "allocate" ? 1 : 2;
+        const size_t align_at = op == "alloc" ? 1 : 2;
         if (!e.args[align_at]->constant) {
             const auto i64 = types.i64();
             const auto align = args[align_at].value;
@@ -916,9 +916,13 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
                 fn.binary(BinOp::Or, fn.icmp(Pred::Eq, align, zero), fn.icmp(Pred::Ne, low, zero)),
                 "P0010", e.span);
         }
-        // reallocate(p, old, align, new) -> crux_rt_reallocate(p, old, align, new): same order.
-        auto result = fn.call(module.callee("crux_rt_" + op), args);
-        if (op == "deallocate") {
+        // realloc(p, old, align, new) -> crux_rt_reallocate(p, old, align, new): same order.
+        // Runtime symbols keep their long names (internal; D823).
+        const char* runtime = op == "alloc"  ? "crux_rt_allocate"
+                              : op == "free" ? "crux_rt_deallocate"
+                                             : "crux_rt_reallocate";
+        auto result = fn.call(module.callee(runtime), args);
+        if (op == "free") {
             return {};
         }
         if (present) {
