@@ -434,6 +434,9 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0421` | interface: a method called through `&I` has no `self` receiver, takes `self` by value, is generic, or mentions `Self` | 13, [4](04-structs-methods.md) |
 | `E0501` | bad constant arithmetic (overflow, constant index) | [3](03-types.md), [11](11-arrays-views.md) |
 | `E0603` | invalid foreign declaration: an `extern C fn` with a body, a C function name that is no plain ASCII C identifier | [17](17-c-interop.md) |
+| `E0604` | a `match` on a `c enum` without a `_` arm (any value of its integer type is valid) | [17](17-c-interop.md) |
+| `E0605` | an `as` conversion into or out of a `c enum` (use `E.from_raw(v)` / `e.raw()`) | [17](17-c-interop.md) |
+| `E0607` | a `c opaque` type used by value: a local, parameter, field, array element, or a pointer read / write / step through it | [17](17-c-interop.md) |
 | `E0608` | unsupported calling convention (`extern Rust fn`: only `C`) | [17](17-c-interop.md) |
 | `E0609` | type has no C layout here: `c struct` field of a non-C type (`bool`, `char`, `T*?`, view, ...), generic `c struct`, `drop fn` on a `c struct`; or a native type in a C function signature; or a `c struct` / `c union` by value on a target without its C rule yet (only x86_64 Windows / Linux / macOS so far) or of size zero | 13, [17](17-c-interop.md) |
 | `E0610` | C binding feature not implemented yet (`extern C let` / `var` storage) | [17](17-c-interop.md) |

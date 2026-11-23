@@ -130,6 +130,67 @@ fn main(): i32 {
 }
 ```
 
+## C enums and opaque types
+
+A C enum is open: C may hand over any value of its integer type, named or not. `c enum`
+declares one: named constants over an integer representation (`c_int` unless written after
+`:`, like the C default). It is a distinct type, so it never mixes with plain integers or
+another enum: build one with `E.from_raw(v)` or a constant `E.name` (`.name` where the type is
+known), read the integer with `e.raw()`. `==`, `!=` and the flag operators `&`, `|`, `^` work
+within one enum; arithmetic goes through `raw()`. An `as` conversion into or out of a c enum is
+refused (`E0605`). It crosses a C signature as its integer, by value both ways.
+
+A `match` on a c enum takes its constants as `.name` arms and always needs `_` (`E0604`): an
+unnamed value is still a valid value.
+
+```crux run expect-exit=0
+module interop::status;
+
+c enum Status: u32 { ok = 0, failed = 1, busy = 7 }
+c enum Access { read = 1, write = 2 }
+
+export C fn retry(s: Status): Status {
+    match s {
+        .busy => { return Status.ok; }
+        _ => { return s; }
+    }
+}
+
+fn main(): i32 {
+    let both = Access.read | Access.write;
+    if (both.raw() != 3 || retry(.busy) != Status.ok) { return 1; }
+    if (retry(Status.from_raw(42)).raw() != 42) { return 2; }
+    return 0;
+}
+```
+
+```crux expect-error=E0604
+module interop::status_match;
+
+c enum Status { ok = 0, failed = 1 }
+
+fn code(s: Status): i32 {
+    match s {
+        .ok => { return 0; }
+        .failed => { return 1; }
+    }
+}
+```
+
+`c opaque Name;` declares a C type whose layout only its library knows (a `FILE`, a vendor
+context). It has no size, fields or value: it appears only behind a pointer (`Name*`,
+`const Name*`, `Name*?`), and the library's functions create, use and free it. A by-value use,
+a field read, or a pointer read / write / step through it is `E0607`. A type alias
+(`type Fd = c_int;`) is the same C type as what it names, in C signatures too.
+
+```crux expect-error=E0607
+module interop::handle;
+
+c opaque Context;
+
+fn copy(p: Context*): Context { unsafe { return p.read(); } }
+```
+
 ## C scalar types
 
 | Crux | C | Width |

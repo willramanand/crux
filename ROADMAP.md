@@ -1063,8 +1063,8 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
         IR vs clang on 3 x86_64 targets); [ ] slice 3 AArch64
   - [ ] R6a.7 M3b types + callbacks: [x] slice 1 `extern C fn(T): R` + export / extern C fn values + C-conv
         indirect calls (`r6a-7-callbacks`, D-C239, ctest `c-callback-twins`, manual ch17); [x] slice 2 nullable
-        `T*?` / `(..)?` at the C boundary (`r6a-7b-ctypes`, null-niche Coerce row); [ ] slice 3 7b `c opaque` /
-        `c enum`; [ ] slice 4 7c `extern C let / var` + dllimport
+        `T*?` / `(..)?` at the C boundary (`r6a-7b-ctypes`, null-niche Coerce row); [x] slice 3 7b `c opaque` /
+        `c enum` (`r6a-7c-opaque-enum`, D-C240, E0604 / E0605 / E0607); [ ] slice 4 7c `extern C let / var` + dllimport
 - [ ] C ABI imports/exports rest (M3; incl. `i128` / `u128` twin call test vs clang `__int128`, int128.md D46), `std::io` errors, `std::fs::file_size_utf8` + conformance + fault injection
 - [ ] Path/PathView, files, buffered I/O, env, args, time
 

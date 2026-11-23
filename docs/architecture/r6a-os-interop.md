@@ -321,6 +321,27 @@ Estimate: 11 steps / 27 slices
   E0609 (layout unchanged). Tests: c-callback-twins NULL handler / context round trip, nullable
   callback stored and called by C, C calling a Crux export taking / returning `void*?`;
   test_c_function_pointers run + `i32?` E0609. Manual ch17 section.
-- Left: slice 3 = 7b `c opaque` / `c enum` (open, `from_raw` / `raw`, E0604 / E0605; `distinct`
-  record is the likely base) + alias identity, slice 4 = 7c `extern C let / var` (E0601-E0603) +
-  dllimport data twin via a test DLL (Linux: plain extern global). Debt rows `abi | R6a.7`.
+- Slice 3 (branch `r6a-7c-opaque-enum`) = 7b. `c enum E[: T] [impl I] { a = 1, .. }` parses to a
+  `distinct` Structure (`c_enum`, `c_enum_members` = name + literal text; T = `c_int` unless
+  written, D-C240), so layout / lowering / C ABI reuse H3.1c (E lowers to T). Checker:
+  `E.from_raw` / `e.raw()` share the `from_repr` / `repr` path (raw spellings c enum only);
+  `E.a` / contextual `.a` (Name or empty Variant, expression_value head) -> "distinct_repr" over
+  the literal, then the usual coerce; `distinct_compare` adds `& | ^` wrapped back to E; a match
+  rewrites the scrutinee to T and `.a` arms to literal ValuePatterns, then `check_value_match`
+  (E0604 without an unguarded `_`); `as` into / out of a c enum E0605; repr must be an integer
+  <= 64 bits (E0609), duplicate constant E0101. C signatures and C fn pointer parts accept it
+  (`c_enum_value`); `c_signature` extension unwraps distincts (u8 repr -> zeroext on SysV).
+  `c opaque N;` = a field-less Structure (`c_opaque`): `resolve_type` refuses it by value
+  (E0607) unless `Program::opaque_pointee` (set by the raw pointer branch for its direct
+  pointee); field lookup and pointer read / write / arithmetic on it E0607. Alias identity: an
+  alias resolves to its target, so `type Fd = c_int` is `c_int` in C signatures (tested).
+  Tests: test_compiler `test_c_enum_and_opaque` (run O0 + O2, 12 rejects), c-callback-twins
+  (C switch on a Crux enum both ways, unnamed value 42 / 5 round trip, u8 enum, enum through
+  a C fn pointer to a Crux export, opaque `Tally*` new / add / get / free in C), manual ch17
+  + ch13 rows E0604 / E0605 / E0607.
+- Calls:
+  - D-C240 a `c enum` without `: T` is over `c_int` (C's own default for an enum whose
+    values fit `int`; MSVC always `int`). Spec 14 said a representation is required; changed
+    to the default. Alt: keep it required (E0003 without `:`).
+- Left: slice 4 = 7c `extern C let / var` (E0601-E0603) + dllimport data twin via a test DLL
+  (Linux: plain extern global). Debt rows `abi | R6a.7`.
