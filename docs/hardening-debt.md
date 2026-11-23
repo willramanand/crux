@@ -1132,3 +1132,4 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] checker | R5.3a D824: linear admission checked only at generic call inference; `S<T>` with linear T in signatures / annotations (`let s: Shared<T>?`) not checked (check_instance_bounds not reached) | src/checker.cpp check_instance_bounds | HX1
 - [ ] std | R5.3a D825: Shared OOM / count overflow = P0009 assert, error location in std/shared.cx not the caller; wants a P0005 trap intrinsic | stdlib/std/shared.cx Shared.new / increment | R5.4
 - [ ] std | R5.3a: Shared / Weak not run on Linux (WSL) or under --unsafe-checks in the step (FAST MODE) | tests/test_compiler.py test_std_shared | phase-end G4
+- [ ] fmt-cx | R5.3a: tools/fmt-cx parser fails (exit 6 = 1 parse failure) on a method call with type arguments (`p.cast<U>()`) and on a pointer type argument (`transmute<u8*>(x)`); std/shared.cx uses `transmute` + type aliases instead | tools/fmt-cx/layout.cx | lane C

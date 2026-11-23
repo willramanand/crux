@@ -29,6 +29,10 @@ struct Block<T> {
     value: T;
 }
 
+/// Pointer spellings for `transmute` type arguments (see `release`).
+type BytePtr = u8*;
+type BlockPtr<T> = Block<T>*;
+
 /// The largest count (`usize::MAX`); reaching it on an increment is the overflow guard.
 const MAX_COUNT: usize = 18446744073709551615;
 
@@ -51,8 +55,12 @@ fn increment(count: &Cell<usize>) {
 
 /// Frees a block whose value is already gone (strong 0, weak 0).
 fn release<T>(block: Block<T>*) {
+    // Pointer retypes use `transmute` (same bits, provenance kept): fmt-cx cannot parse a
+    // method call with type arguments (`p.cast<U>()`) or a pointer type argument
+    // (`transmute<u8*>`) yet, hence the aliases (hardening-debt row).
     unsafe {
-        memory::free(block.cast<u8>(), memory::size_of<Block<T>>(), memory::align_of<Block<T>>());
+        let bytes = memory::transmute<BytePtr>(block);
+        memory::free(bytes, memory::size_of<Block<T>>(), memory::align_of<Block<T>>());
     }
 }
 
@@ -61,7 +69,7 @@ pub fn Shared.new(value: T): Self {
     let found = memory::alloc(memory::size_of<Block<T>>(), memory::align_of<Block<T>>());
     assert(found != null, "allocation failed");
     unsafe {
-        let block = (found ?? memory::without_provenance<u8>(0)).cast<Block<T>>();
+        let block = memory::transmute<BlockPtr<T>>(found ?? memory::without_provenance<u8>(0));
         block.write(Block<T> { strong: Cell.new(1), weak: Cell.new(1), value: move value });
         return Shared<T> { block: block };
     }

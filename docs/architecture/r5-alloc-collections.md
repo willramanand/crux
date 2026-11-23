@@ -251,7 +251,7 @@ Estimate: 13 steps / 30 slices
 
 ### R5.3
 - R5.3a (slice 1): `stdlib/std/shared.cx`: private `Block<T>` {strong, weak: `Cell<usize>`, value} from
-  `memory::alloc`; `weak` = Weak count + 1 for all strongs (Rust scheme). Last strong drop reads the value
+  `memory::alloc` (retyped by `transmute` + aliases: fmt-cx gap); `weak` = Weak count + 1 for all strongs (Rust scheme). Last strong drop reads the value
   out (drops it) then gives up the shared weak unit; last weak frees. Access = private `inner(): &Block<T>
   from self` through a one-element `Slice.from_raw_parts(self, p, 1)` anchored view (`&*self.block` returning
   from self = E0902, D662). Increments go through `increment` (assert != usize::MAX, D825).
