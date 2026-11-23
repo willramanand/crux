@@ -616,6 +616,26 @@ uint32_t scan_char_literal(Source& source, size_t& at) {
         at += decoded.width;
     }
     if (at >= text.size() || text[at] != '\'') {
+        // AX (D-C250): `'a` followed by a non-quote reads as a Rust lifetime: name the Crux form.
+        auto word = [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                   c == '_';
+        };
+        size_t end = at;
+        while (end < text.size() && word(text[end])) {
+            ++end;
+        }
+        if (!byte && !escaped_scalar && value < 0x80 && word(static_cast<char>(value)) &&
+            (end >= text.size() || text[end] != '\'')) {
+            const Span span{start, std::min(at + 1, text.size())};
+            Diagnostic diagnostic{
+                "E0008", "char literal holds exactly one scalar; use a text literal for more", span,
+                source.locate(span)};
+            diagnostic.related.push_back(
+                {source.locate(span), "Crux has no lifetime parameters (`'a`); a returned borrow "
+                                      "names its source with `from param` after the result type"});
+            source.fail(std::move(diagnostic));
+        }
         fail(std::string(what) + " holds exactly one scalar; use a text literal for more");
     }
     ++at;

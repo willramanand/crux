@@ -4253,6 +4253,49 @@ fn main():i32{
         self.assertEqual([r["message"] for r in related],
                          ["earlier pattern (value 2)", "earlier pattern (value 5)"], data)
 
+    def test_foreign_spelling_notes(self):
+        # AX (D-C250): spellings from Rust / C / Zig keep their diagnostic and gain one note that
+        # names the Crux form (docs/agents/crux-for-agents.md).
+        cases = [
+            ("unsafe impl", "module m; interface I { fn m(self: &Self): i32; } struct T {}"
+             " unsafe impl I for T { } fn main() {}", "E0701",
+             "an unsafe conformance is `struct T impl unsafe I { .. }` (or the statement "
+             "`T impl unsafe I;`)"),
+            ("postfix ?", "module m; enum E { bad } fn f(): i32 fails E { return ok(1); }"
+             " fn g(): i32 fails E { let x = f()?; return ok(x); } fn main() {}", "E0003",
+             "Crux propagates an error with a prefix `try`: `let v = try f();` (no postfix `?`)"),
+            ("Vec", "module m; fn f(v: &Vec<i32>) {} fn main() {}", "E0901",
+             "Crux's growable list is `std::collection::ArrayList<T>` (`ArrayList<T>.new()`)"),
+            ("str", "module m; fn f(s: &str) {} fn main() {}", "E0100",
+             "text views are `StringView`; owned text is `std::string::String` (import it)"),
+            ("Box", "module m; fn f(b: Box) {} fn main() {}", "E0100",
+             "an owning heap pointer is `own T`, made with `new T { .. }`"),
+            ("lifetime", "module m; fn f(x: &'a i32): i32 { return *x; } fn main() {}", "E0008",
+             "Crux has no lifetime parameters (`'a`); a returned borrow names its source with "
+             "`from param` after the result type"),
+            ("tail return", "module m; fn f(x: i32): i32 { x + 1 } fn main() {}", "E0003",
+             "a block never yields its last expression: end it with `;`, or write "
+             "`return value;` (Crux has no implicit tail return)"),
+            ("let mut", "module m; fn main() { let mut x = 1; }", "E0003",
+             "a binding that changes is `var x = ..`; `let` never reassigns (no `let mut`)"),
+            ("arrow", "module m; fn f() -> i32 { return 1; } fn main() {}", "E0003",
+             "Crux writes the result type after `:`: `fn f(x: i32): i32 { .. }`"),
+            ("Type::new", "module m; struct S { x: i32; } fn main() { let s = S::new(); }", "E0003",
+             "type members use `.`: `Type.new()`; `::` only qualifies modules"),
+            ("macro", "module m; fn main() { println!(\"hi\"); }", "E0003",
+             "Crux has no macros (`name!(..)`); call a function"),
+            ("closure bars", "module m; fn main() { let f = |x: i32| x + 1; }", "E0003",
+             "a closure is `fn(x: i32): i32 => x + 1` (no `|x|` syntax)"),
+        ]
+        for name, text, code, note in cases:
+            with self.subTest(name):
+                data = self.reject(text, code, "unsupported" if code == "E0901" else "error")
+                self.assertEqual([r["message"] for r in data["diagnostics"][0]["related"]], [note],
+                                 data)
+        # A two-scalar char literal is not a lifetime: no note.
+        data = self.reject("module m; fn main() { let c = 'ab'; }", "E0008")
+        self.assertEqual(data["diagnostics"][0]["related"], [], data)
+
     def test_match_negative_char_rejected(self):
         data = self.reject("module m; fn f(c: char): i32 { return match c { -'a' => 1, _ => 2, }; }"
                            " fn main() {}", "E0003")

@@ -1480,6 +1480,31 @@ Type const_type_argument(Program& program, Unit& unit, const GenericParam& param
     }
     return Type{const_argument_text(value)};
 }
+// AX (D-C250): a type name other languages use -> a note naming the Crux spelling, or null.
+const char* foreign_type_note(std::string_view name) {
+    if (name == "Vec") {
+        return "Crux's growable list is `std::collection::ArrayList<T>` (`ArrayList<T>.new()`)";
+    }
+    if (name == "str" || name == "String") {
+        return "text views are `StringView`; owned text is `std::string::String` (import it)";
+    }
+    if (name == "Box") {
+        return "an owning heap pointer is `own T`, made with `new T { .. }`";
+    }
+    if (name == "Option") {
+        return "an optional is `T?`: `null`, `v ?? fallback`, `if let x = v { .. }`";
+    }
+    return nullptr;
+}
+// Fails `code` at `span`, plus the foreign-spelling note for `name` when there is one.
+[[noreturn]] void fail_unknown_type(Source& source, const char* code, std::string message,
+                                    Span span, std::string_view name) {
+    Diagnostic diagnostic{code, std::move(message), span, source.locate(span)};
+    if (const char* note = foreign_type_note(name)) {
+        diagnostic.related.push_back({source.locate(span), note});
+    }
+    source.fail(std::move(diagnostic));
+}
 Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
                       const LocalNames* locals) {
     const auto& written = *type.args;
@@ -1490,8 +1515,9 @@ Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
                            : find_generic_alias(program, unit, type.name.str(), &target);
     if (!structure && !enumeration && !alias) {
         // R4c c1 (D114): `Name<..>` on a non-generic type stays refused.
-        unit.source->fail("E0901", "generic type arguments are parsed but not checked yet",
-                          written.empty() ? span : written.front().span);
+        fail_unknown_type(*unit.source, "E0901",
+                          "generic type arguments are parsed but not checked yet",
+                          written.empty() ? span : written.front().span, type.name.str());
     }
     const bool is_public = structure     ? structure->public_symbol
                            : enumeration ? enumeration->public_symbol
@@ -2472,7 +2498,8 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                                   span);
             }
         }
-        unit.source->fail("E0100", "unknown type '" + type.name + "'", span);
+        fail_unknown_type(*unit.source, "E0100", "unknown type '" + type.name + "'", span,
+                          type.name.str());
     }
     if (target != &unit.module && !found->second->public_symbol) {
         unit.source->fail("E0111", "type '" + type.name + "' is private to module " + target->name,

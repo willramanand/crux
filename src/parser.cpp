@@ -786,14 +786,50 @@ class Parser {
             }
         }
     }
+    // AX (D-C250): a diagnostic plus a note naming the Crux form of another language's spelling.
+    [[noreturn]] void fail_note(const char* code, std::string message, Span span,
+                                const char* note) {
+        Diagnostic diagnostic{code, std::move(message), span, s.locate(span)};
+        diagnostic.related.push_back({s.locate(span), note});
+        s.fail(std::move(diagnostic));
+    }
+    // AX (D-C250): the note for a token other languages put where Crux expected `x`, or null.
+    const char* foreign_token_note(const std::string& x) const {
+        const auto& found = peek().text;
+        if (found == "?") {
+            return "Crux propagates an error with a prefix `try`: `let v = try f();` (no postfix "
+                   "`?`)";
+        }
+        if (found == "!" && pos > 0 && ts[pos - 1].kind == Token::Word && pos + 1 < ts.size() &&
+            ts[pos + 1].text == "(") {
+            return "Crux has no macros (`name!(..)`); call a function";
+        }
+        if (x == "{" && found == "-" && pos + 1 < ts.size() && ts[pos + 1].text == ">") {
+            return "Crux writes the result type after `:`: `fn f(x: i32): i32 { .. }`";
+        }
+        return nullptr;
+    }
     Token need(const std::string& x) {
         if (!at(x)) {
-            s.fail("E0003", "expected '" + x + "', found '" + peek().text + "'", peek().span);
+            std::string message = "expected '" + x + "', found '" + peek().text + "'";
+            if (const char* note = foreign_token_note(x)) {
+                fail_note("E0003", std::move(message), peek().span, note);
+            }
+            s.fail("E0003", std::move(message), peek().span);
         }
         return take();
     }
     void validate_identifier(const Token& token) {
         if (token.kind != Token::Word || reserved_word(token.text)) {
+            if (token.text == "mut") {
+                fail_note("E0003", "expected identifier", token.span,
+                          "a binding that changes is `var x = ..`; `let` never reassigns (no "
+                          "`let mut`)");
+            }
+            if (token.text == "new" && pos > 0 && &token == &ts[pos] && ts[pos - 1].text == "::") {
+                fail_note("E0003", "expected identifier", token.span,
+                          "type members use `.`: `Type.new()`; `::` only qualifies modules");
+            }
             s.fail("E0003", "expected identifier", token.span);
         }
     }
@@ -1989,6 +2025,9 @@ class Parser {
                 if (type_arguments_follow()) {
                     left->type_args = type_arguments();
                 }
+            } else if (t.text == "|" || t.text == "||") {
+                fail_note("E0003", "expected expression", t.span,
+                          "a closure is `fn(x: i32): i32 => x + 1` (no `|x|` syntax)");
             } else {
                 s.fail("E0003", "expected expression", t.span);
             }
@@ -2190,6 +2229,11 @@ class Parser {
             }
         }
         if (semicolon) {
+            if (st->kind == Stmt::Expression && at("}")) {
+                fail_note("E0003", "expected ';', found '}'", peek().span,
+                          "a block never yields its last expression: end it with `;`, or write "
+                          "`return value;` (Crux has no implicit tail return)");
+            }
             need(";");
         }
         st->span.end = ts[pos - 1].span.end;
@@ -2724,7 +2768,10 @@ class Parser {
                     m.interfaces.back().span.end = need("}").span.end;
                     continue;
                 }
-                if (at("impl")) {
+                // AX (D-C250): Rust's `unsafe impl I for T` gets the same E0701 plus a note.
+                const bool unsafe_block =
+                    at("unsafe") && pos + 1 < ts.size() && ts[pos + 1].text == "impl";
+                if (at("impl") || unsafe_block) {
                     // IS1 A5: the legacy `impl I for T { .. }` block is gone (D706). Skip its
                     // head and balanced body (iterative, any depth) so recovery resumes at the
                     // next item, then report once.
@@ -2744,6 +2791,14 @@ class Parser {
                         }
                     } else if (!eat(";")) {
                         eat("}"); // is1-a5 nit: `impl I for S }` -> one E0701, no stray `}`
+                    }
+                    if (unsafe_block) {
+                        fail_note("E0701",
+                                  "legacy implementation-block syntax; declare `struct T impl I` "
+                                  "and define `fn T.m` at module scope",
+                                  head,
+                                  "an unsafe conformance is `struct T impl unsafe I { .. }` (or "
+                                  "the statement `T impl unsafe I;`)");
                     }
                     s.fail("E0701",
                            "legacy implementation-block syntax; declare `struct T impl I` and "
