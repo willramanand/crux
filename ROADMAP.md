@@ -966,6 +966,9 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [x] R5.5a `std::string::String` core: new / with_capacity / using / from / from_utf8 / push / push_str /
       view / len / capacity / clear / `==` with String + StringView (r5-alloc-collections.md `### R5.5a`;
       branch r5-5a-string; D836 `ops::Eq<Rhs = Self>`)
+- [x] R5.5b String `from_utf8_lossy` / `push_utf8_lossy` (U+FFFD per maximal subpart) + `try_` twins of
+      every growing op (r5-alloc-collections.md `### R5.5b`; branch r5-5b-string-lossy; D837; Kuhn +
+      Unicode 3.9 vectors, 10^6 seeded differential vs `src/utf8.h`, Failing sweep)
 - [ ] Allocator interface, `ArrayList<T>` growable (name: user 2026-11-20; contiguous + grows; never `Vec`:
   `Vec2` / `Vec3` / `Vec4` stay free for math), owned `String` (`String.from`), checked `from_utf8`
 - [ ] Map/Set, formatting into writers, binary primitives

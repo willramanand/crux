@@ -266,6 +266,16 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   swap_remove = `assert` (`P0009` "ArrayList: <op> index out of range"); `shrink_to_fit` keeps the larger
   block when the allocator cannot shrink (no error, no stop); `clear()` added (= `truncate(0)`).
   Alt: `a == b` once conditional conformance lands (then `equal` becomes the `eq` method).
+- D837 (R5.5b builder) Lossy decode = one U+FFFD per maximal ill-formed subpart (Unicode 3.9 best
+  practice, = WHATWG / CPython / Rust): `utf8::maximal_subpart(bytes, at)` exposes the decoder's
+  failing length; C++ twin `crux_utf8_maximal_subpart` in `src/utf8.h` (it had no replacement logic;
+  added as the differential reference). The core is the method `push_utf8_lossy(Slice<u8>)` (any
+  allocator, sizes first, grows once, atomic on failure); `from_utf8_lossy(Slice<u8>): String` always
+  copies onto the global heap (no Cow). `try_` twins: try_push / try_push_str / try_reserve /
+  try_push_utf8_lossy / try_from / try_with_capacity / try_from_utf8_lossy, each `fails AllocError`
+  with the string unchanged; plain forms call them and stop with P0009 "String: allocation failed".
+  Alt: Rust-style `Cow` borrow when input is valid (needs a Cow type), lossy constructor taking an
+  allocator.
 - D836 (R5.5a builder) [L] `ops::Eq` gains `Rhs = Self` like `Add` (`interface Eq<Rhs = Self>`, `eq(self:
   &Self, other: &Rhs)`), so `s == "text"` / `s == view` is the conformance `String impl Eq<StringView>`
   (`fn String.Eq<StringView>.eq`); no compiler change (mixed `Add<Rhs>` dispatch already picks by right
@@ -454,3 +464,22 @@ Estimate: 13 steps / 30 slices
   (every `tests/vectors/utf8.json` decode vector via `String.from_utf8`: ok length / err offset + kind, O0 + O2),
   `test_std_string_guards` (bound / returned view = E0902; no import = E0100; Failing k = 0 on push / push_str
   = P0009), sanitize-address `string` (growth, clear, from_utf8 error drop, live 0). Link-size gate unchanged.
+### R5.5b
+- `std/string/utf8.cx`: decoder `step` failure carries `length` = maximal ill-formed subpart (lead
+  failures 1, in-sequence failures = bytes taken); `pub fn maximal_subpart(bytes, at): usize` (0 = valid
+  or past end). `src/utf8.h` `crux_utf8_maximal_subpart` = independent C twin (range table walk).
+- `std/string.cx` (D837): `try_reserve` / `try_push` / `try_push_str` / `try_push_utf8_lossy` /
+  `try_from` / `try_with_capacity` / `try_from_utf8_lossy`, plain forms on top via `grown(bool)` assert
+  ("String: allocation failed", P0009). Lossy: `lossy_len` sizes (valid runs + 3 per subpart via
+  `first_error` + `maximal_subpart`), one `try_reserve`, then appends that cannot allocate.
+- Tests: `test_std_string_lossy_vectors` (`tests/vectors/utf8_lossy.json`: 72 cases = Markus Kuhn
+  UTF-8-test.txt sections 2.3 / 3 / 4 / 5 + Unicode 3.9 Tables 3-8..3-11, 386 replacements; expected
+  bytes + U+FFFD count, O0 + O2), `test_std_string_lossy_differential` (seeded xorshift64 inputs vs
+  `crux-utf8-tests --lossy-hash N`, C++ `src/utf8.h` reference: 10^6 in full conformance, 5000 in
+  conformance-smoke; O0 + O2, 0 diffs; mutation `maximal_subpart -> 1` fails both lossy tests),
+  `test_std_string_try` (heap happy path of every twin + Failing k = 0..3 sweep over try_push /
+  try_push_str / try_reserve / try_push_utf8_lossy: failed call leaves text unchanged, live 0),
+  guards (+ reserve / push_utf8_lossy P0009 + message), `utf8-core` (Unicode 3.9 example via the C++
+  reference), sanitize-address `string` (+ lossy over truncated tails, try_reserve).
+- libFuzzer leg not run: the repo's libFuzzer harnesses are C++ only (`tests/fuzz`), no harness links
+  Crux-compiled code -> seeded differential instead, debt row.
