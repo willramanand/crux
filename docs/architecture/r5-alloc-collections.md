@@ -219,6 +219,14 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   type yet). The plan's method spelling (`s.copy_from(src)`) needs std methods on built-in view types (slice
   methods are compiler built-ins today). Guards = `assert` (`P0009` + message), not `P0006`. Alt: compiler
   inherent methods on `SliceMut<T>` dispatching to these fns.
+- D829 (R5.3b builder) `AllocRef` lives in `std::memory::alloc_ref` (not `std::memory`: it needs `std::shared`,
+  which imports `std::memory`; no import cycles). Layout = two words {`word`, `table`} as `usize`: `table` 0 =
+  Heap, else the exposed vtable address of a private `ByShared<A> impl Allocator { inner: Shared<A> }`, `word` =
+  that ByShared's bits (the block pointer). One pointer wide, so a copy of `word` is a valid `&ByShared<A>`
+  (asserted at `shared` from the vtable size / align slots). Calls rebuild `{&copy, table}` as `&Allocator`;
+  drop calls the drop slot on a copy. Copies keep `self`'s address from escaping (O2 folds the Heap test).
+  Cost: Shared path = one indirect call per request (into `ByShared<A>`, whose calls into A are direct) and two
+  loads (vtable slot, block). Alt: `&A` data + A's vtable + a release fn (3 words, no ByShared).
 
 Estimate: 13 steps / 30 slices
 
@@ -275,12 +283,24 @@ Estimate: 13 steps / 30 slices
 - R5.3b (AllocRef) not started: d1 coercions done (d1b slice 1); drop-slot call open (see `### R5.3b`).
 
 ### R5.3b
-- Unblocked by R4d d1b slice 1 (branch `r4d-d1b`, r4-foundations.md `### d1b`): `&A` -> `&Allocator` for a
-  bounded type param and `&Failing<Heap>` -> `&Allocator` run (test
-  `test_interface_reference_from_type_params_and_instances_runs`: Failing through `&Allocator` fails request
-  2). Vtable now ends `drop, size, align` (D828). Still missing for the erased `Shared<A>` release: a way to
-  call the drop slot (d2 fn pointers, merged after this slice, or a compiler intrinsic). Next: R5.3b slice 2 = d1b slice 2
-  (drop-slot call + trace test) then `AllocRef` as planned.
+- `stdlib/std/memory/alloc_ref.cx` (D829): `AllocRef.heap()`, `AllocRef.shared<A: Allocator>(Shared<A>)`,
+  `is_heap`, `impl Allocator` (alloc / free / realloc: `table == 0` -> `Heap {}` direct, else
+  `transmute<&Allocator>(RawParts { &copy_of_word, vtable })`), `drop fn` = vtable slot 3 (drop glue of
+  `ByShared<A>`) on a copy of `word` -> the Shared strong reference goes back.
+- Erasure = R4d d1b slice 2 (r4-foundations.md `### d1b`): `transmute<RawParts>(&Allocator)` raw parts, slot
+  reads as `usize`, `transmute<fn(u8*)>(glue)`. No compiler change.
+- Gotchas: a `let` holding a transmuted `&I` is E0902 (no loan to anchor it) -> use the transmute as the call
+  receiver directly; `memory::without_provenance(0)` panics P0008 under unsafe checks -> Heap = integer 0; aliased
+  pointer type has no methods (bind `let bits: u8* = ..`); passing `&raw self.word` made `self` escape so O2
+  re-read `table` after every Heap call (4 indirect calls left) -> copy `word` to a local first.
+- O2 check: `--release --emit-llvm` IR is pre-opt, so the test runs `clang -O2 -S -emit-llvm` on it: Heap-only
+  program -> 0 indirect calls, `crux_rt_allocate` direct (emitted IR has them = control). Shared over Failing
+  devirtualizes too at O2 when the AllocRef is local.
+- Tests: `test_std_alloc_ref` (O0 + O2: heap 4 round trips; Failing k = 0..5 through `AllocRef.shared` fails at
+  round trip k / 2; strong 2 while held, 1 after; `AllocRef.shared(move g)`; trace: AllocRef -> ByShared ->
+  Shared drop order), `test_std_alloc_ref_heap_path_has_no_indirect_call`, sanitize-address `alloc_ref`
+  (shared + heap round trips, Counting live 0, strong 1). Manual ch14 `## Allocator handles: AllocRef`
+  doctest. ch13 unchanged (no new codes). Link size unchanged: std not linked by hello world, no runtime change.
 
 ### R5.3c
 - `stdlib/std/slice.cx` (D827): `copy_from` (assert equal len -> `memory::copy_nonoverlapping`),

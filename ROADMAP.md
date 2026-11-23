@@ -622,6 +622,8 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
         `pwsh -NoProfile -File scripts/gates.ps1 -Gates G1,G8,G2,G7,G3` on main passes
 - [ ] R4d `&Interface` + closures + dogfood (d1-d6, 0.4.0; `r4-foundations.md` `### R4d closures + dyn + dogfood`)
       - [x] d1 `&I` / `&mut I` fat refs + vtables, per-method object safety (D741 / D946, E0421; Notes `### d1`)
+      - [x] d1b `&I` from type params / generic instances, vtable drop / size / align (D828) + slice 2 drop
+        through the vtable slot (Notes `### d1b`; branches r4d-d1b, r5-3b-allocref)
 - [x] Remaining M2: optional matching, partial moves (R4a.6: `if let` on `&o` / `&mut o`, local partial
       moves; D146, D147), result obligations through owners/refs (R4a.7, D148-D150)
 - [ ] `ref struct` borrowed structs (spec §6, user 2026-11-18): one scope, `from self.field`, storage limits;
@@ -939,8 +941,8 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       `realloc`, D823)
 - [x] R5.3a `std::shared::{Shared, Weak}` (r5-alloc-collections.md `### R5.3`; branch r5-3-shared; D824 linear
       admission check)
-- [ ] R5.3b `AllocRef` (erased allocator, d1 vtable) = R5.3 slice 2. Blocked: d1 `&I` coercion of a type
-      parameter / generic instance = E0901 (r5-alloc-collections.md `### R5.3b`)
+- [x] R5.3b `std::memory::alloc_ref::AllocRef` (heap / shared, erased via the d1b vtable; r5-alloc-collections.md
+      `### R5.3b`; branch r5-3b-allocref; D829)
 - [x] R5.3c safe `slice::copy_from` / `fill` / `copy_within` (r5-alloc-collections.md `### R5.3c`; branch
       r5-3b-allocref; D827 free fns)
 - [ ] Allocator interface, `ArrayList<T>` growable (name: user 2026-11-20; contiguous + grows; never `Vec`:
