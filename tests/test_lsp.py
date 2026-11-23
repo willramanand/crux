@@ -3256,6 +3256,26 @@ class LspTests(unittest.TestCase):
         if method=='textDocument/rename': params['newName']=name
         return client.request(method,params)
 
+    def test_navigation_through_pub_import_facade(self):
+        # R5.3d: a re-exported name resolves to the defining declaration for definition, hover
+        # and rename (the facade holds no copy).
+        util=self.write('util.cx','module util;\npub fn value(): i32 { return 1; }\n')
+        self.write('facade.cx','module facade;\npub import util::value;\n')
+        text='module main;\nimport facade::value;\nfn main(): i32 { return value(); }\n'
+        main=self.write('main.cx',text)
+        client=self.client(folders=[self.root])
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        at=position(text,text.index('value()'),False)
+        definition=client.result('textDocument/definition',{'textDocument':{'uri':uri(main)},'position':at})
+        self.assertEqual(uri_key(definition['uri']),uri_key(uri(util)))
+        self.assertEqual(definition['range']['start'],{'line':1,'character':7})
+        hover=client.result('textDocument/hover',{'textDocument':{'uri':uri(main)},'position':at})
+        self.assertIn('fn value',json.dumps(hover))
+        changes=self.edits(self.rename(client,main,text,'value()','amount'))
+        self.assertEqual(set(changes),{uri_key(uri(self.root/name)) for name in ('util.cx','facade.cx','main.cx')},changes)
+        self.assertEqual(client.stop(),0)
+
     def edits(self,response):
         """documentChanges as {file key: (version, {(line, character, end character)}, new texts)}."""
         assert 'error' not in response,response

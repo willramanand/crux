@@ -1142,6 +1142,7 @@ struct Import {
     std::string path, alias;
     Span span;
     std::vector<TargetPredicate> target_conditions = {};
+    bool public_symbol = false; // R5.3d `pub import a::X;`: re-exports X (same identity)
 };
 struct Field {
     std::string name;
@@ -1395,9 +1396,10 @@ struct Unit {
     std::map<std::string, size_t> import_paths;
     struct ImportedSymbol {
         enum Kind { Structure, Enumeration, Function, Constant, Alias, Interface } kind;
-        size_t unit;
+        size_t unit; // the defining unit, also through `pub import` re-exports (R5.3d)
         std::string name;
         Span declaration_span, import_span;
+        bool reexported = false; // bound by `pub import`: importers of this unit may name it
     };
     std::map<std::string, ImportedSymbol> imported_symbols;
     std::map<std::string, ImportedSymbol> symbol_paths;
@@ -1808,7 +1810,7 @@ std::filesystem::path failed_ir_path(const std::filesystem::path& slot);
 void save_failed_ir(const std::filesystem::path& staged, const std::filesystem::path& dump);
 std::string interface_text(const Module& module);
 // The unit's public interface folded with those of everything it imports, transitively (P1c 14a):
-// BLAKE3("crux-deep-7\n" + <interface_text byte count> + "\n" + interface_text + the deep hash
+// BLAKE3("crux-deep-8\n" + <interface_text byte count> + "\n" + interface_text + the deep hash
 // of each distinct direct import, in deep_import_order), 64 hex digits. Equal deep hashes = the
 // unit's own interface and every interface it can observe are unchanged, so dependents need no
 // rebuild. Independent of unit indices (adding an unrelated module shifts them, not the hash).
@@ -1818,6 +1820,10 @@ const std::string& deep_interface_hash(const Program& program, size_t unit);
 // The unit's distinct direct imports (unit indices) in a stable order: module name, then package
 // id, then source path, never unit index. Build-cache keys fold import deep hashes in this order.
 std::vector<size_t> deep_import_order(const Program& program, size_t unit);
+// What the unit's symbol imports resolve to, one line each: alias, kind, defining package id +
+// module + item name (through `pub import` chains, R5.3d). `reexported_only` keeps the `pub
+// import` bindings (the unit's interface); false keeps all (the importer's own cache key).
+std::string imported_symbol_identities(const Program& program, size_t unit, bool reexported_only);
 
 // Editor analysis support. Open documents shadow disk files during module loading.
 struct SourceProvider {

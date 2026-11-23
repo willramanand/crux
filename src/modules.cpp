@@ -505,8 +505,9 @@ class Loader {
                                               "' is private; expose it with pub",
                                           import.span);
                     }
-                    result =
-                        Unit::ImportedSymbol{kind, dependency, name, declaration.span, import.span};
+                    result = Unit::ImportedSymbol{kind,        dependency,
+                                                  name,        declaration.span,
+                                                  import.span, import.public_symbol};
                 }
             }
         };
@@ -516,6 +517,23 @@ class Loader {
         find(target.constants, Unit::ImportedSymbol::Constant);
         find(target.aliases, Unit::ImportedSymbol::Alias);
         find(target.interfaces, Unit::ImportedSymbol::Interface); // D733: `import std::ops::Add;`
+        if (!result) {
+            // R5.3d: a `pub import` of the dependency re-exports the defining declaration itself
+            // (same unit + name, never a copy); follow() visited the dependency first.
+            const auto& bound = program.units[dependency]->imported_symbols;
+            if (auto found = bound.find(name); found != bound.end()) {
+                if (!found->second.reexported) {
+                    unit.source->fail("E0110",
+                                      "module '" + target.name + "' imports '" + name +
+                                          "' without re-exporting it; only 'pub import' "
+                                          "re-exports",
+                                      import.span);
+                }
+                result = found->second;
+                result->import_span = import.span;
+                result->reexported = import.public_symbol;
+            }
+        }
         if (!result) {
             unit.source->fail("E0110",
                               "module '" + target.name + "' declares no symbol '" + name +
@@ -553,7 +571,9 @@ class Loader {
     // Depth-first over the import graph with an explicit stack, not native recursion: an import
     // chain may be as long as the program, so its length is not limited.
     // One import of `unit`: resolve, load and record it, then queue the dependency's visit.
-    void follow(Unit& unit, const Import& import, Introduced& introduced,
+    // Returns true when the import must be retried once the dependency's visit completes (a
+    // symbol the dependency only re-exports through `pub import`, R5.3d).
+    bool follow(Unit& unit, const Import& import, Introduced& introduced,
                 std::vector<Frame>& stack) {
         if (auto previous = introduced.find(import.alias); previous != introduced.end()) {
             Diagnostic diagnostic{"E0101",
@@ -570,7 +590,7 @@ class Loader {
         if (import.path == Type::string_view_name) {
             // Compiler-known until `std` ships as source (R2 step 4): no module to load.
             unit.builtin_types[import.alias] = import.path;
-            return;
+            return false;
         }
         auto selected = request(unit, import, import.path);
         std::string member;
@@ -591,6 +611,23 @@ class Loader {
                                   import_spelling(import.path) + "'",
                               import.span);
         }
+        if (member.empty() && import.public_symbol) {
+            unit.source->fail("E0901",
+                              "re-exporting module '" + import_spelling(import.path) +
+                                  "' is not implemented; re-export its items with "
+                                  "'pub import path::Item;'",
+                              import.span);
+        }
+        if (!member.empty() && !complete.contains(dependency)) {
+            const auto& imports = program.units[dependency]->module.imports;
+            if (std::any_of(imports.begin(), imports.end(),
+                            [&](const Import& candidate) { return candidate.alias == member; })) {
+                // The dependency binds `member` by an import: resolve its imports first.
+                introduced.erase(import.alias);
+                stack.push_back(enter(dependency));
+                return true;
+            }
+        }
         if (member.empty()) {
             unit.imports[import.alias] = dependency;
             if (auto existing = unit.import_paths.find(import.path);
@@ -607,6 +644,7 @@ class Loader {
         if (!complete.contains(dependency)) {
             stack.push_back(enter(dependency));
         }
+        return false;
     }
     // A failed import leaves only its diagnostic (D201): the unit it loaded and the names
     // resolving to it go, so later imports of that module load it afresh.
@@ -642,10 +680,12 @@ class Loader {
             // One recovery per import (D201); `frame` may move when follow() queues a visit.
             const size_t loaded = program.units.size();
             const bool alias_taken = unit.imports.contains(import.alias);
-            bool followed = false;
+            const size_t frame_index = stack.size() - 1;
+            bool followed = false, deferred = false;
             try {
-                followed =
-                    recover(*unit.source, [&] { follow(unit, import, *frame.introduced, stack); });
+                followed = recover(*unit.source, [&] {
+                    deferred = follow(unit, import, *frame.introduced, stack);
+                });
             } catch (const Stop&) {
                 if (!partial) {
                     throw;
@@ -653,6 +693,8 @@ class Loader {
             }
             if (!followed) {
                 forget(unit, import, loaded, alias_taken);
+            } else if (deferred) {
+                --stack[frame_index].next; // retried after the dependency's visit
             }
         }
     }

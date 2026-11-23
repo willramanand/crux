@@ -121,6 +121,21 @@ Module* exact_module(Program& program, Unit& unit, const std::string& prefix) {
     const auto* found = exact_unit(program, unit, prefix);
     return found ? &const_cast<Unit*>(found)->module : nullptr;
 }
+// `prefix::name` through a module import: the module and the member's name in it. A member the
+// module only re-exports (`pub import`, R5.3d) resolves to the defining module and item; the
+// module is null when `prefix` names no imported module.
+std::pair<Module*, std::string> exact_member(Program& program, Unit& unit,
+                                             const std::string& prefix, const std::string& name) {
+    const auto* found = exact_unit(program, unit, prefix);
+    if (!found) {
+        return {nullptr, name};
+    }
+    if (auto re = found->imported_symbols.find(name);
+        found != &unit && re != found->imported_symbols.end() && re->second.reexported) {
+        return {&program.units[re->second.unit]->module, re->second.name};
+    }
+    return {&const_cast<Unit*>(found)->module, name};
+}
 std::optional<std::pair<Module*, std::string>> module_member(Program& program, Unit& unit,
                                                              const std::string& name) {
     if (const auto* symbol = imported_symbol(unit, name)) {
@@ -132,8 +147,18 @@ std::optional<std::pair<Module*, std::string>> module_member(Program& program, U
             return std::pair{&program.units[symbol->unit]->module,
                              symbol->name + name.substr(boundary)};
         }
-        if (auto* target = exact_module(program, unit, name.substr(0, boundary))) {
-            return std::pair{target, name.substr(boundary + 1)};
+        if (const auto* found = exact_unit(program, unit, name.substr(0, boundary))) {
+            auto rest = name.substr(boundary + 1);
+            // R5.3d: `facade::X` names what the facade's `pub import` re-exports: the
+            // defining declaration (same identity), never a copy in the facade.
+            const auto first = rest.find('.');
+            if (auto re = found->imported_symbols.find(rest.substr(0, first));
+                found != &unit && re != found->imported_symbols.end() && re->second.reexported) {
+                return std::pair{&program.units[re->second.unit]->module,
+                                 re->second.name +
+                                     (first == std::string::npos ? "" : rest.substr(first))};
+            }
+            return std::pair{&const_cast<Unit*>(found)->module, std::move(rest)};
         }
         boundary = boundary == 0 ? std::string::npos : name.find_last_of('.', boundary - 1);
     }
@@ -148,8 +173,7 @@ const Interface* reference_interface(Program& program, Unit& unit, const Type& w
     std::string name = written.name;
     Module* home = &unit.module;
     if (auto dot = name.rfind('.'); dot != std::string::npos) {
-        home = exact_module(program, unit, name.substr(0, dot));
-        name = name.substr(dot + 1);
+        std::tie(home, name) = exact_member(program, unit, name.substr(0, dot), name.substr(dot + 1));
     } else if (Module* imported = imported_interface(program, unit, name)) {
         home = imported;
     }
@@ -11654,8 +11678,8 @@ class Phases {
                 Module* home = &unit.module;
                 std::string name = path;
                 if (auto dot = path.rfind('.'); dot != std::string::npos) {
-                    home = exact_module(program, unit, path.substr(0, dot));
-                    name = path.substr(dot + 1);
+                    std::tie(home, name) =
+                        exact_member(program, unit, path.substr(0, dot), path.substr(dot + 1));
                 } else if (Module* imported = imported_interface(program, unit, name)) {
                     home = imported;
                 }
@@ -12015,8 +12039,8 @@ class Phases {
         Module* home = &module;
         std::string name = path;
         if (auto dot = path.rfind('.'); dot != std::string::npos) {
-            home = exact_module(program, unit, path.substr(0, dot));
-            name = path.substr(dot + 1);
+            std::tie(home, name) =
+                exact_member(program, unit, path.substr(0, dot), path.substr(dot + 1));
             if (!home) {
                 source.fail("E0102", "unknown interface '" + path + "'", span);
             }
@@ -12166,8 +12190,8 @@ class Phases {
         Module* home = &unit.module;
         std::string name = path;
         if (auto dot = path.rfind('.'); dot != std::string::npos) {
-            home = exact_module(program, unit, path.substr(0, dot));
-            name = path.substr(dot + 1);
+            std::tie(home, name) =
+                exact_member(program, unit, path.substr(0, dot), path.substr(dot + 1));
         } else if (Module* imported = imported_interface(program, unit, name)) {
             home = imported;
         }
@@ -13953,6 +13977,25 @@ std::string interface_text(const Module& module) {
     }
     return out.str();
 }
+std::string imported_symbol_identities(const Program& program, size_t unit,
+                                       bool reexported_only) {
+    if (unit >= program.units.size()) {
+        throw std::logic_error("imported_symbol_identities: unit index out of range");
+    }
+    std::string text;
+    for (const auto& [alias, symbol] : program.units[unit]->imported_symbols) {
+        if (reexported_only && !symbol.reexported) {
+            continue;
+        }
+        if (symbol.unit >= program.units.size()) {
+            throw std::logic_error("imported_symbol_identities: import index out of range");
+        }
+        const auto& defining = *program.units[symbol.unit];
+        text += alias + '=' + std::to_string(static_cast<int>(symbol.kind)) + ':' +
+                defining.package_id + ':' + defining.module.name + ':' + symbol.name + '\n';
+    }
+    return text;
+}
 const std::string& deep_interface_hash(const Program& program, size_t unit) {
     if (unit >= program.units.size()) {
         throw std::logic_error("deep_interface_hash: unit index out of range");
@@ -13991,9 +14034,12 @@ const std::string& deep_interface_hash(const Program& program, size_t unit) {
             }
             continue;
         }
-        const auto text = interface_text(program.units[at]->module);
+        // R5.3d: what each `pub import` resolves to is part of the facade's interface, so a
+        // rebinding edit rekeys importers that name the item by qualification.
+        const auto text = interface_text(program.units[at]->module) + "reexports\n" +
+                          imported_symbol_identities(program, at, true);
         Hasher hasher;
-        hasher.update("crux-deep-7\n").update(std::to_string(text.size()) + '\n').update(text);
+        hasher.update("crux-deep-8\n").update(std::to_string(text.size()) + '\n').update(text);
         for (auto import : imports) {
             if (memo[import].empty()) {
                 // Unreachable: every import was pushed above this unit, so it is hashed first.
@@ -14016,6 +14062,17 @@ std::vector<size_t> deep_import_order(const Program& program, size_t unit) {
             throw std::logic_error("deep_import_order: import index out of range");
         }
         imports.push_back(index);
+    }
+    // Symbol imports key on their defining unit (also through `pub import` re-exports, R5.3d):
+    // a facade's other items never enter an importer's key.
+    for (const auto& [name, symbol] : program.units[unit]->imported_symbols) {
+        (void)name;
+        if (symbol.unit >= program.units.size()) {
+            throw std::logic_error("deep_import_order: import index out of range");
+        }
+        if (symbol.unit != unit) {
+            imports.push_back(symbol.unit);
+        }
     }
     std::sort(imports.begin(), imports.end());
     imports.erase(std::unique(imports.begin(), imports.end()), imports.end());

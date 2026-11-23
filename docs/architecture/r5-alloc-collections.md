@@ -236,6 +236,18 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   elements"), and a method cannot add a bound on the owner's `T`. `list[i]` / `&mut list[i]` work for any `T`.
   Methods `list.as_slice()` once views of non-Copy elements land (move-out / assign-drop through a view).
   Alt: lift E0901 for views now (checker + lowering work, soundness-sensitive).
+- D832 (R5.3d builder) [L] re-exports are item-only: `pub import a::X [as Y];`. `pub import a::b;` (a whole
+  module) is E0901 and grouped `import a::{X, Y};` is not parsed yet (spec-simple first; neither is needed for
+  the `std::memory` facade). Re-exporting through a non-`pub` import is E0110, a private item E0111.
+  Alt: module re-exports (`facade::b::X`) + grouped imports in the same step.
+- D833 (R5.3d builder) a unit's cache key (`deep_import_order`) now includes the defining unit of every symbol
+  import (before: module imports only, so `import left::Value;` never keyed on `left`'s interface). Through a
+  facade the key names the defining module, not the facade: an importer that never names a re-exported item
+  is not rebuilt by its signature edit. Alt: key on the facade too (barrel fan-out, the cost R5.3d avoids).
+  Fix round 1: the key also folds what every symbol import resolves to (alias, kind, defining package + module
+  + item name, `imported_symbol_identities`), else rebinding `pub import left::one as pick;` to `left::two`
+  left the importer's key unchanged (stale reuse). The facade's own deep hash folds its `pub import` bindings,
+  so qualified `facade::X` importers rekey too. Hash tags `crux-deep-8` / `crux-cgu-unit-3`.
 
 Estimate: 13 steps / 30 slices
 
@@ -334,6 +346,19 @@ Estimate: 13 steps / 30 slices
 - Rename (D823): intrinsic table `src/memory_ops.hpp`, checker / lowering string compares, std impls, tests,
   spec, manual ch 13 / 14 + diagnostic index. Kept: `@runtime::allocate` / `deallocate` / `reallocate` hook
   role names (spec section 16, not implemented yet; rename with the hooks), `crux_rt_*` runtime symbols.
+
+### R5.3d (slice 1: `pub import` re-exports)
+- Parser: `pub import` sets `Import.public_symbol`. Loader (`src/modules.cpp`): `symbol()` falls back to the
+  dependency's bound `imported_symbols` entry when it is `reexported` (copy keeps the defining unit + name +
+  declaration span, so identity, LSP definition / hover / rename reach the real declaration). `follow()` defers
+  a symbol import whose dependency binds that name by an import until the dependency's visit completes (the
+  frame's `next` steps back); cycles are caught first (E0901 as before).
+- Checker `module_member` / `exact_member`: `facade::X` maps to the defining module via the facade unit's
+  re-exported binding (`exact_member` serves interface bounds, impl homes, `&I` referents, statement interfaces).
+- Cache: D833 (`deep_import_order` in `src/checker.cpp`). Tests: `test_pub_import_reexports`,
+  `test_pub_import_cache_keys_follow_defining_module` (test_compiler.py), `test_navigation_through_pub_import_facade`
+  (test_lsp.py); tree-sitter corpus `declarations.txt`, fmt-cx `layout.cx`, manual ch10 "Re-exports".
+- Slice 2 (open): split `std::memory` into `core` <- `shared` <- `alloc_ref` + facade (ROADMAP R5.3d).
 
 ### R5.4a
 - `stdlib/std/collection.cx`: `ArrayList<T>` {ptr, count, room, alloc: AllocRef} (fields are not `len` / `cap`:

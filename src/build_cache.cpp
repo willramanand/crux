@@ -125,7 +125,7 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                 *source_bytes_hashed += text.size();
             }
             Hasher hasher;
-            hasher.update("crux-cgu-unit-2\n"); // 2: H3.1b directives in interface_text
+            hasher.update("crux-cgu-unit-3\n"); // 3: resolved symbol imports (R5.3d)
             field(hasher, unit.source->path);
             field(hasher, unit.package_id);
             field(hasher, unit.runtime_path);
@@ -143,6 +143,9 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                     field(hasher, hash_bytes(file.bytes));
                 }
             }
+            // R5.3d: what each symbol import resolves to (a facade rebinding changes it while
+            // the importer's text and every imported interface stay the same).
+            field(hasher, imported_symbol_identities(program, index, false));
             const auto imports = deep_import_order(program, index);
             field(hasher, std::to_string(imports.size()));
             for (auto import : imports) {

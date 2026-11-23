@@ -91,6 +91,54 @@ fn main(): i32 {
 A private field also means other modules cannot build the struct with `{ ... }` (also `E0111`): they call a
 `pub fn` the owning module provides (`square` here), the way a Rust module hides fields behind a constructor.
 
+## Re-exports
+
+A plain `import` is private to the importing module: its importers never see the name. `pub import` makes a
+module a facade that re-exports another module's `pub` item:
+
+```crux file=shapes/geometry.cx
+module shapes::geometry;
+
+pub struct Size {
+    pub width: i32;
+}
+
+pub fn square(side: i32): Size {
+    return { width: side };
+}
+```
+
+```crux file=shapes.cx
+module shapes;
+
+pub import shapes::geometry::Size;
+pub import shapes::geometry::square;
+```
+
+```crux run expect-exit=5 file=main.cx
+module modules::facade;
+
+import shapes;
+import shapes::square;
+import shapes::geometry;
+
+fn width(size: geometry::Size): i32 {
+    return size.width;
+}
+
+fn main(): i32 {
+    let size: shapes::Size = square(2);
+    return width(size) + shapes::square(3).width;
+}
+```
+
+- A re-export is the original declaration, never a copy: `shapes::Size` and `geometry::Size` are one type,
+  and go-to-definition, hover and rename land on `shapes/geometry.cx`.
+- Only `pub` items re-export (`E0111` otherwise). Importing through a facade a name it imported without
+  `pub` is `E0110`. `pub import` of a whole module is not implemented yet (`E0901`): re-export its items.
+- The build cache keys an importer on the module that defines each item it imports, not on the facade, so
+  editing an item it never uses does not rebuild it.
+
 ## The path must match the file
 
 An imported file that declares a different module than its path says is `E0112`:
@@ -150,6 +198,6 @@ The block above is not run here because it needs the second package: the full ex
 `examples/packages/` (`crux run --manifest-path examples/packages/vortex-packer/crux.toml --offline`). Only
 local `path` dependencies exist today; `crux fetch` writes `crux.lock` and `--locked` refuses to change it.
 
-Not yet: re-exports (an imported name is never visible to the importer's importers), glob imports, import
+Not yet: module re-exports (`pub import a::b;`), grouped imports (`import a::{X, Y};`), glob imports, import
 cycles (`E0901`: two modules cannot import each other). `std::...` paths always resolve to the shipped
 standard library; a local `std/` tree is `E0116` (`examples/imports/` uses a local `kit/` tree).

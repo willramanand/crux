@@ -11783,6 +11783,91 @@ fn main():i32{
         data=self.envelope(self.invoke('check',source,'--format','json'))
         self.assertEqual(data['diagnostics'][0]['code'],'E0202',data)
 
+    def test_pub_import_reexports(self):
+        # R5.3d: `pub import` re-exports the defining declaration (same identity), by symbol
+        # import, qualified through a module import, and chained through a second facade.
+        files={'main.cx':'''module app;
+            import facade::Value; import facade::read as first; import outer::read as again;
+            import facade; import left;
+            fn take(v:left::Value):i32{return v.n;}
+            fn main():i32{let v:Value={n:first()}; let w:facade::Value={n:facade::other()};
+                return take(v)+w.n+again()-24;}''',
+            'facade.cx':'module facade; pub import left::Value; pub import left::read; pub import right::other;',
+            'outer.cx':'module outer; pub import facade::read;',
+            'left.cx':'module left; pub struct Value{pub n:i32;} pub fn read():i32{return 24;}',
+            'right.cx':'module right; pub fn other():i32{return 18;}'}
+        source=self.module_fixture(files)
+        output=source.parent/('reexport.exe' if os.name=='nt' else 'reexport')
+        report=self.envelope(self.invoke('build',source,'-o',output,'--format','json'))
+        self.assertEqual(report['status'],'success',report)
+        self.assertEqual(subprocess.run([str(output)],timeout=10 * SCALE).returncode,42)
+        cases=[('module facade; import left::Value;','import facade::Value;','E0110'),
+               ('module facade; pub import left::hidden;','import facade::hidden;','E0111'),
+               ('module facade; pub import left;','import facade;','E0901'),
+               ('module facade; pub import app::value;','import facade::value as v;','E0901')]
+        for facade,imports,code in cases:
+            source=self.module_fixture({'main.cx':f'module app; {imports} pub const value:i32=1; fn main(){{}}',
+                'facade.cx':facade,
+                'left.cx':'module left; pub struct Value{} fn hidden(){}'})
+            data=self.envelope(self.invoke('check',source,'--format','json'))
+            self.assertEqual(data['diagnostics'][0]['code'],code,data)
+
+    def test_pub_import_cache_keys_follow_defining_module(self):
+        # R5.3d: an importer of a facade keys on the module defining each item it imports, so a
+        # body edit behind the facade rebuilds only that module, and a signature edit of a
+        # re-exported item the importer never names leaves the importer's CGU reused.
+        source=self.module_fixture({'main.cx':'module app; import facade::read; fn main():i32{return read();}',
+            'facade.cx':'module facade; pub import left::read; pub import right::other;',
+            'left.cx':'module left; pub fn read():i32{return 24;}',
+            'right.cx':'module right; pub fn other():i32{return 18;}'})
+        output=source.parent/('keys.exe' if os.name=='nt' else 'keys')
+        timings=source.parent/'timings.json'
+        def build(expected):
+            report=self.envelope(self.invoke('build',source,'-o',output,'--timings',timings,'--format','json'))
+            self.assertEqual(report['status'],'success',report)
+            self.assertEqual(subprocess.run([str(output)],timeout=10 * SCALE).returncode,expected)
+            counters=json.loads(timings.read_text())['counters']
+            return counters['cgus_built'],counters['cgus_reused']
+        self.assertEqual(build(24),(4,0))
+        (source.parent/'left.cx').write_text('module left; pub fn read():i32{return 25;}')
+        self.assertEqual(build(25),(1,3))  # left only
+        (source.parent/'right.cx').write_text('module right; pub fn other(x:i32):i32{return x;}')
+        self.assertEqual(build(25),(2,2))  # right + facade; app and left reused
+        (source.parent/'left.cx').write_text('module left; pub fn read():i32{return 26;} pub fn more(){}')
+        self.assertEqual(build(26),(3,1))  # the defining module's interface: app rebuilds too
+
+    def test_pub_import_rebinding_rekeys_importers(self):
+        # R5.3d fix: rebinding a facade's alias to another item rebuilds the importers, whether
+        # they name it by symbol import (`import facade::pick;`) or by qualification.
+        for main in ('module app; import facade::pick; fn main():i32{return pick();}',
+                     'module app; import facade; fn main():i32{return facade::pick();}'):
+            source=self.module_fixture({'main.cx':main,
+                'facade.cx':'module facade; pub import left::one as pick;',
+                'left.cx':'module left; pub fn one():i32{return 1;} pub fn two():i32{return 2;}'})
+            output=source.parent/('rebind.exe' if os.name=='nt' else 'rebind')
+            timings=source.parent/'timings.json'
+            def build(expected):
+                report=self.envelope(self.invoke('build',source,'-o',output,'--timings',timings,'--format','json'))
+                self.assertEqual(report['status'],'success',report)
+                self.assertEqual(subprocess.run([str(output)],timeout=10 * SCALE).returncode,expected)
+            build(1)
+            (source.parent/'facade.cx').write_text('module facade; pub import left::two as pick;')
+            build(2)
+
+    def test_pub_import_interface_by_qualification(self):
+        # R5.3d fix: a re-exported interface named `facade::Score` in a bound and in an impl.
+        source=self.module_fixture({'main.cx':'''module app; import facade;
+            struct Points impl facade::Score { n: i32; }
+            fn Points.score(self: &Points): i32 { return self.n; }
+            fn best<T: facade::Score>(v: &T): i32 { return v.score(); }
+            fn main(): i32 { let p = Points { n: 7 }; return best(&p) - 7; }''',
+            'facade.cx':'module facade; pub import left::Score;',
+            'left.cx':'module left; pub interface Score { fn score(self: &Self): i32; }'})
+        output=source.parent/('qual.exe' if os.name=='nt' else 'qual')
+        report=self.envelope(self.invoke('build',source,'-o',output,'--format','json'))
+        self.assertEqual(report['status'],'success',report)
+        self.assertEqual(subprocess.run([str(output)],timeout=10 * SCALE).returncode,0)
+
     def test_v23_symbol_import_identity_and_cache(self):
         source=self.module_fixture({'main.cx':'''module app;
             import left::Value; import left::read as first; import right::read as second;

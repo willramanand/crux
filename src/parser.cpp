@@ -2285,6 +2285,11 @@ class Parser {
                 }
                 pending.start = declaration_start;
                 pending.conditions = conditions;
+                const bool public_import =
+                    at("pub") && pos + 1 < ts.size() && ts[pos + 1].text == "import";
+                if (public_import) {
+                    eat("pub");
+                }
                 if (eat("import")) {
                     if (declarations_started) {
                         s.fail("E0003", "imports must precede other declarations",
@@ -2302,8 +2307,11 @@ class Parser {
                         alias = identifier().text;
                     }
                     auto end = need(";").span.end;
-                    m.imports.push_back(
-                        {name, alias, {declaration_start, end}, std::move(conditions)});
+                    m.imports.push_back({name,
+                                         alias,
+                                         {declaration_start, end},
+                                         std::move(conditions),
+                                         public_import});
                     continue;
                 }
                 declarations_started = true;
