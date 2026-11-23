@@ -5777,8 +5777,11 @@ fn main():i32{
                 "E0901", "noncopyable ref struct"),
             "rebind &mut capture": ("fn h(r: &mut i32, q: &mut i32) { var f = fn() { r = q; };\n"
                                     "f(); }\nfn main() {}", "E0901", "assigns captured reference"),
-            "nested": ("fn main() { let k = 1; let o = fn(): i32 { let i = fn(): i32 => k;\n"
-                       "return i(); }; }", "E0901", "outside the enclosing closure"),
+            # d3 slice 5 (D750): a nested capture of an outer name chains through the
+            # enclosing closure's env; writing it makes the enclosing closure FnMut too.
+            "nested write makes outer FnMut": (
+                "fn main() { var k = 1; let o = fn() { var i = fn() { k += 1; }; i(); };\n"
+                "o(); }", "E0104", "mutable place"),
             "rebind": ("fn main() { let k = 1; let f = fn(): i32 { let k = 2; return k; }; }",
                        "E0901", "rebinds captured name 'k'"),
         }
@@ -6019,6 +6022,71 @@ fn main():i32{
             with self.subTest(name=name):
                 data = self.reject("module main;\n" + body + "\nfn main() {}\n", code)
                 self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
+
+    def test_closure_nested_chain_captures_run(self):
+        # R4d d3 slice 5 (D750): a closure nested in a closure captures a name from beyond the
+        # enclosing closure; the enclosing closure captures it too and the inner env borrows
+        # through its `$env` (shared, exclusive, by-copy `&T`, `&mut T` reborrow, three deep).
+        # Old code: E0901 "from outside the enclosing closure".
+        source = (
+            "module main;\n"
+            "struct S { n: i32; }\n"
+            "fn S.inc(self: &mut S) { self.n += 1; }\n"
+            "fn reads(r: &i32, p: &mut i32): i32 {\n"
+            "    let o = fn(): i32 { let i = fn(): i32 => *r + *p; return i(); };\n"
+            "    return o();\n"
+            "}\n"
+            "fn writes(p: &mut i32) {\n"
+            "    var o = fn() { var i = fn() { *p = *p * 3; }; i(); };\n"
+            "    o();\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    let k = 4;\n"
+            "    var t = 0;\n"
+            "    var s = S { n: 1 };\n"
+            "    let a = fn(): i32 { let b = fn(): i32 { let c = fn(): i32 => k; return c(); };\n"
+            "        return b(); };\n"
+            "    if (a() != 4) { return 1; }\n"
+            "    var m = fn(v: i32) { var n = fn() { t = t + v + k; s.inc(); }; n(); n(); };\n"
+            "    m(1);\n"
+            "    if (t != 10) { return 2; }\n"
+            "    if (s.n != 3) { return 3; }\n"
+            "    var x = 5;\n"
+            "    if (reads(&k, &mut x) != 9) { return 4; }\n"
+            "    writes(&mut x);\n"
+            "    if (x != 15) { return 5; }\n"
+            "    return 42;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+        # The chained loan holds the source through the outer closure's last use.
+        data = self.reject(
+            "module main;\nfn main(): i32 { var t = 0;\n"
+            "let o = fn(): i32 { let i = fn(): i32 => t; return i(); };\n"
+            "t = 5; return o(); }\n", "E0202")
+        self.assertTrue(any("access may conflict" in d["message"] for d in data["diagnostics"]),
+                        data)
+
+    def test_closure_nested_shadow_runs(self):
+        # R4d d3 slice 5 fix: an enclosing closure that rebinds an outer name, then a nested
+        # closure using it, resolves the inner use to the enclosing closure's own local. Old
+        # code: E0901 "closure rebinds captured name" (the nested merge made it a capture).
+        source = (
+            "module main;\n"
+            "fn main(): i32 {\n"
+            "    let k = 1;\n"
+            "    let o = fn(): i32 { let k = 2; let i = fn(): i32 => k; return i(); };\n"
+            "    if (o() != 2) { return 1; }\n"
+            "    let m: i32? = 3;\n"
+            "    let p = fn(): i32 { if let k = m { let q = fn(): i32 => k; return q(); }\n"
+            "        return 0; };\n"
+            "    if (p() != 3) { return 2; }\n"
+            "    return 40 + k + 1;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
 
     def test_closure_owner_deref_write_runs(self):
         # R4d d3 slice 4 fix: `(*o).n = v` / `*o = v` in a closure writes through a captured

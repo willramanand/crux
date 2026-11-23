@@ -6079,11 +6079,20 @@ class Checker {
     // R4d d3 (D746): the outer names a closure body uses, scanned once before any rewrite.
     // `assigned` = an assignment / `&mut` place root; `receiver` = a method call receiver
     // (`x.m(..)`); `called` = `x(..)`. Names the body binds itself are recorded in `rebound`.
-    static void scan_closure(Function& f, std::vector<std::string>& rebound) {
+    // d3 slice 5 (D750): `nested` scans a closure literal inside the body (by its `$closure<N>`
+    // name); its captures that are this closure's outer names become this closure's captures
+    // too (same flags), so the inner env chains through this one's `$env`.
+    static void scan_closure(Function& f, std::vector<std::string>& rebound,
+                             const std::function<Function*(const std::string&)>& nested) {
         if (!f.closure || !f.body) {
             return;
         }
-        const auto capture = [&](const std::string& text) -> Function::Capture* {
+        // Captures that come only from a nested literal's merge: when this body rebinds the name,
+        // the inner use may be this closure's own local, so the capture is dropped after the scan
+        // (closure_value::source_of then finds the local, or refuses a real outer use).
+        std::vector<std::string> merged_only;
+        const auto capture = [&](const std::string& text,
+                                 bool via_merge = false) -> Function::Capture* {
             const auto root = text.substr(0, text.find('.'));
             if (std::ranges::find(f.closure_outer, root) == f.closure_outer.end()) {
                 return nullptr;
@@ -6095,8 +6104,14 @@ class Checker {
             }
             for (auto& c : f.closure_captures) {
                 if (c.name == root) {
+                    if (!via_merge) {
+                        std::erase(merged_only, root);
+                    }
                     return &c;
                 }
+            }
+            if (via_merge) {
+                merged_only.push_back(root);
             }
             Function::Capture made;
             made.name = root;
@@ -6129,7 +6144,20 @@ class Checker {
             if (!e) {
                 return;
             }
-            if (e->kind == Expr::Name) {
+            if (e->kind == Expr::Name && e->text.starts_with("$closure")) {
+                if (const auto* g = nested(e->text); g && g != &f) {
+                    for (const auto& gc : g->closure_captures) {
+                        if (auto* c = capture(gc.name, true)) {
+                            c->assigned = c->assigned || gc.assigned;
+                            c->receiver = c->receiver || gc.receiver;
+                            c->called = c->called || gc.called;
+                            c->written_through = c->written_through || gc.written_through;
+                            c->methods.insert(c->methods.end(), gc.methods.begin(),
+                                              gc.methods.end());
+                        }
+                    }
+                }
+            } else if (e->kind == Expr::Name) {
                 capture(e->text);
             } else if (e->kind == Expr::Call && !e->text.empty()) {
                 if (auto* c = capture(e->text)) {
@@ -6180,6 +6208,10 @@ class Checker {
         };
         walk_stmt = [&](const Stmt* st) { stmt(stmt, st); };
         stmt(stmt, f.body.get());
+        std::erase_if(f.closure_captures, [&](const Function::Capture& c) {
+            return std::ranges::find(merged_only, c.name) != merged_only.end() &&
+                   std::ranges::find(rebound, c.name) != rebound.end();
+        });
     }
     // R4d d3: rewrites each captured `x` in a closure body to `*$env.x` (`x.f` / `x.m(..)` to
     // `$env.x.f` / `$env.x.m(..)`, which read through the field's reference; `x(..)` calls
@@ -6313,8 +6345,9 @@ class Checker {
         }
         if (!f->closure_scanned) {
             std::vector<std::string> rebound;
-            scan_closure(*f, rebound);
-            f->closure_scanned = true;
+            f->closure_scanned = true; // before the scan: a nested literal never loops back
+            scan_closure(*f, rebound,
+                         [&](const std::string& inner) { return capturing_closure(inner, span); });
             for (const auto& c : f->closure_captures) {
                 if (std::ranges::find(rebound, c.name) != rebound.end()) {
                     s.fail("E0901",
@@ -6331,23 +6364,68 @@ class Checker {
     // mutates x), so the b6 / b7 engine holds the loans to the value's last use. The closure fn
     // gets the hidden first param `$env: &Env` (Fn) / `&mut Env` (FnMut).
     void closure_value(E& e, Function& closure, const std::optional<Type>& expected) {
-        if (current_function && current_function->closure) {
-            // d3 slice 4 (D749): a closure nested in a closure captures the enclosing closure's
-            // own params / locals like any local; a name from beyond it (the outer closure's
-            // capture, read through its `$env`) is not chained yet.
-            for (const auto& c : closure.closure_captures) {
+        // d3 slice 4 (D749): a closure nested in a closure captures the enclosing closure's own
+        // params / locals like any local. d3 slice 5 (D750): a name from beyond it is the
+        // enclosing closure's own capture (its scan took the inner captures), so the inner env
+        // chains through `$env`: the source place is `$env.x` (a by-copy field) or `*$env.x`.
+        struct Source {
+            Type type;
+            bool mut = false;
+            bool chained = false, outer_copy = false;
+        };
+        const auto source_of = [&](const std::string& name) -> Source {
+            if (current_function && current_function->closure) {
                 bool local = false;
                 for (size_t i = scope_floor; i < scopes.size() && !local; ++i) {
-                    local = scopes[i].contains(c.name);
+                    local = scopes[i].contains(name);
+                }
+                const auto& outer = *current_function;
+                const auto oc = std::ranges::find_if(outer.closure_captures,
+                                                     [&](const auto& c) { return c.name == name; });
+                if (!local && oc != outer.closure_captures.end() && !outer.parameters.empty() &&
+                    outer.parameters[0].name == "$env" && outer.parameters[0].type.element) {
+                    const auto& env =
+                        *program.structures->at(outer.parameters[0].type.element->name.str());
+                    const auto field = std::ranges::find_if(
+                        env.fields, [&](const auto& f) { return f.name == name; });
+                    if (field != env.fields.end()) {
+                        if (oc->by_copy) {
+                            return {field->type, false, true, true};
+                        }
+                        return {*field->type.element, field->type.form == Type::MutableReference,
+                                true, false};
+                    }
                 }
                 if (!local) {
                     s.fail("E0901",
-                           "closure nested in a closure captures '" + c.name +
-                               "' from outside the enclosing closure; not implemented yet, "
-                               "copy or borrow it into a local of the enclosing closure first",
+                           "closure nested in a closure captures '" + name +
+                               "' that the enclosing closure does not capture; copy or borrow "
+                               "it into a local of the enclosing closure first",
                            e->span);
                 }
             }
+            const auto& b = lookup(name, e->span);
+            return {b.type, b.mut, false, false};
+        };
+        const auto source_place = [&](const Source& src, const std::string& name) -> E {
+            auto field = std::make_unique<Expr>();
+            field->kind = Expr::Name;
+            field->text = src.chained ? "$env." + name : name;
+            field->span = e->span;
+            if (!src.chained || src.outer_copy) {
+                return field;
+            }
+            auto deref = std::make_unique<Expr>();
+            deref->kind = Expr::Dereference;
+            deref->text = "*";
+            deref->span = e->span;
+            deref->args.push_back(std::move(field));
+            return deref;
+        };
+        std::vector<Source> sources;
+        sources.reserve(closure.closure_captures.size());
+        for (const auto& c : closure.closure_captures) {
+            sources.push_back(source_of(c.name));
         }
         if (current_function && !current_function->generics.empty()) {
             s.fail("E0901",
@@ -6372,8 +6450,9 @@ class Checker {
         env.type = Type{module.name + "." + env.name};
         env.type.traits = std::make_shared<TypeTraits>();
         env.type.traits->borrows = true;
-        for (auto& c : closure.closure_captures) {
-            const auto& b = lookup(c.name, e->span);
+        for (size_t ci = 0; ci < closure.closure_captures.size(); ++ci) {
+            auto& c = closure.closure_captures[ci];
+            const auto& b = sources[ci];
             if (b.type.form == Type::MutableReference && !b.type.interface_reference()) {
                 // d3 slice 4 (D749): a `&mut T` capture (`self: &mut S`) reborrows into the env:
                 // `&*x` when the body only reads through it, `&mut *x` (an FnMut env holding the
@@ -6477,10 +6556,7 @@ class Checker {
         e->args.clear();
         for (size_t i = 0; i < closure.closure_captures.size(); ++i) {
             const auto& c = closure.closure_captures[i];
-            auto name = std::make_unique<Expr>();
-            name->kind = Expr::Name;
-            name->text = c.name;
-            name->span = e->span;
+            auto name = source_place(sources[i], c.name);
             if (c.by_copy && c.reborrow != 0) {
                 auto deref = std::make_unique<Expr>();
                 deref->kind = Expr::Dereference;
@@ -10966,8 +11042,10 @@ class Checker {
         if (f.closure && !f.closure_rewritten) {
             if (!f.closure_scanned) {
                 std::vector<std::string> rebound;
-                scan_closure(f, rebound);
                 f.closure_scanned = true;
+                scan_closure(f, rebound, [&](const std::string& inner) {
+                    return capturing_closure(inner, f.span);
+                });
             }
             if (!f.closure_captures.empty()) {
                 return;
