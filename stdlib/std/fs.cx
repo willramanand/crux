@@ -234,7 +234,7 @@ fn temp_beside(path: PathView, name: PathView, salt: u64): Path {
     return leaf.to_path();
 }
 
-// Gives the open `file` the permissions `keep` says (when `keep_mode`), writes `bytes` to it,
+// Gives the open `file` the permissions `mode` (when `keep_mode`), writes `bytes` to it,
 // then closes it (drop) before returning.
 fn fill(file: File, bytes: Slice<u8>, keep_mode: bool, mode: u32) fails io::Error {
     var f = move file;
