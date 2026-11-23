@@ -647,6 +647,17 @@ existing E0901 "arrays of noncopyable / borrowed elements" in `Slice<T>` itself,
 slice-of-slice ambiguity cases wait for those arrays. R5.8b: formatter polish, grammars, LSP signature help /
 hover, fuzz seeds.
 
+### R5.8b
+Params tooling (branch r5-8b-params-tooling). C++ formatter already kept `params` (8a); test adds
+`params` after another parameter and `params` as a plain name. fmt-cx `layout.cx signature` takes a
+contextual `params` when the next token is a non-reserved word (C++ `signature` rule), so std may now use
+`params` (not rewritten yet); `test_fmt_cx.py` LAYOUT_SNIPPETS `params` keeps layout + render
+byte-identical. Tree-sitter `parameter`: optional `params` field `variadic`, a lone `params` aliased to
+`identifier`; highlights (tree-sitter + Zed) = `@keyword.modifier`; Zed `rev` re-pinned. LSP:
+`display_function` spells `params ` (hover, symbols, signature label); signature help clamps the active
+parameter to the `params` slot for any later argument. Fuzz seeds `tests/fuzz/regressions/params-*.cx`
+(replayed by every `fuzz-replay-*` stage). Manual ch11 notes the contextual keyword + generic form.
+
 ### R5.9a
 F1 core (branch r5-9a-fmt-core, D842). `stdlib/std/fmt.cx`: `interface Writer { type Error; write }` (D964), `ref struct
 Buffer impl Writer` over caller storage (`over` / `len` / `capacity` / `clear` / `as_bytes`, `write` whole or

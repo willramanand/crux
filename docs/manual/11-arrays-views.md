@@ -143,6 +143,11 @@ fn main(): i32 {
 invisible, so writes would be lost), and closures cannot take one (`E0124`). Passing a bare array
 (`total(rest)`) is `E0102` with the fix "write `&rest`": a borrow is always written.
 
+`params` is a keyword only right before a parameter name, so `fn f(params: i32)` still names a
+parameter `params`. Generic elements work too: `fn first<T: Copy>(fallback: T, params xs: Slice<T>): T`
+binds `T` from the packed arguments. Editors show the whole `params xs: Slice<T>` in hover and
+signature help, and every argument from its position on highlights it.
+
 ## Swapping
 
 Two `&mut` into one array (`&mut a[i]`, `&mut a[j]`) conflict (`E0202`): dynamic indexes may be equal.

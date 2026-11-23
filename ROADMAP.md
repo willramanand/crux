@@ -1005,10 +1005,11 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       (F2 user `Format` / handler interfaces: after spec §11 interfaces)
       (core done R5.9a: Writer, Buffer.try_write, int / bool / char / text holes, D614 E0125; notes
       r5-alloc-collections.md `### R5.9a`; next R5.9b floats)
-- [ ] V0 `params` variadics (`docs/architecture/variadics.md` V0, D615-D621, D624): last param `params x: Slice<T>`,
+- [x] V0 `params` variadics (`docs/architecture/variadics.md` V0, D615-D621, D624): last param `params x: Slice<T>`,
       call site builds stack array, explicit slice pass-through, LSP signature help. Check: variadics.md
       verification (0 / 1 / N, `own T` order, no allocator calls in IR); C variadic calls = V1 with C interop M3
-      (core done R5.8a, notes r5-alloc-collections.md `### R5.8a`; R5.8b = fmt / grammars / LSP)
+      (core done R5.8a, tooling R5.8b: fmt-cx, tree-sitter + Zed pin, LSP hover / signature help, fuzz seeds;
+      notes r5-alloc-collections.md `### R5.8a` / `### R5.8b`; `own T` order = debt R5.8a)
 - [ ] `Store<T>` / `Handle<T>` (spec §6 Handles; Rhift R5-2): checked handle store, generation-exhaustion tests (rhift-design.md §7)
 - [x] Rhift G1 gate needs: R5-1, R5-3, R5-4 (rhift-design.md §7) met at R5.7 (Allocator / AllocRef / Arena,
       ArrayList, String; D840 soundness fix R5.7b)
