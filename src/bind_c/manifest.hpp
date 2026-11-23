@@ -1,0 +1,59 @@
+// `crux bind-c` manifest (R6a.9c): `<stem>.bind-c.toml`, written beside the generated `.cx`.
+// It records what was bound (origin, linkage, convention, size / align / offsets, nullability,
+// ownership unknown), every skipped declaration with its reason, and the cache key inputs. Read
+// back as untrusted input (checked in, copied, tampered): size, counts and strings are bounded,
+// paths are relative and confined, an unknown schema_version is refused.
+#pragma once
+
+#include <cstddef>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace crux::bind_c {
+constexpr long long manifest_schema_version = 1;
+// Bumped whenever the generated text or manifest for the same input can change.
+constexpr long long generator_version = 1;
+constexpr size_t manifest_max_bytes = size_t{16} * 1024 * 1024;
+// Per array ([[input]], [[skipped]]); far above any real SDK closure / skip list.
+constexpr size_t manifest_max_entries = size_t{1} << 20;
+constexpr size_t manifest_max_string = 4096;
+constexpr long long manifest_max_root = 65535;
+
+// One header the parse opened: `path` relative to include root `root` (0 = the header's
+// directory, then each --include in order, then the sysroot), `digest` = BLAKE3 of its bytes.
+struct ManifestInput {
+    size_t root = 0;
+    std::string path;
+    std::string digest;
+};
+struct ManifestSkip {
+    std::string kind;
+    std::string name;
+    std::string reason;
+};
+// The fields a cache check and the skip report replay need; items are not read back.
+struct Manifest {
+    std::string target;
+    std::string module;
+    std::string key;
+    std::string output;
+    std::vector<ManifestInput> inputs;
+    std::vector<ManifestSkip> skipped;
+};
+
+// `dir/stem.bind-c.toml` for output `dir/stem.cx`.
+std::filesystem::path manifest_path(const std::filesystem::path& out);
+// nullopt with `error` naming the first problem (never echoes file bytes).
+std::optional<Manifest> read_manifest(const std::filesystem::path& path, std::string& error);
+std::optional<Manifest> parse_manifest(std::string_view text, std::string& error);
+// TOML basic string literal (quotes, backslash and control escapes).
+std::string toml_quote(std::string_view text);
+// 64 lower-case hex digits (a BLAKE3 digest).
+bool hex_digest(std::string_view text);
+// Non-empty printable ASCII path of `/`-separated components, none empty, `.` or `..`; no
+// leading `/`, no backslash, no drive colon.
+bool safe_relative_path(std::string_view path);
+} // namespace crux::bind_c

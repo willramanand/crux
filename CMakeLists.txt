@@ -329,7 +329,7 @@ add_library(crux_tool STATIC src/project.cpp src/format_main.cpp
 target_link_libraries(crux_tool PUBLIC crux_frontend crux_noop)
 target_include_directories(crux_tool SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(crux_tool PRIVATE -Wall -Wextra -Wconversion -Wshadow)
-add_executable(crux src/project_main.cpp src/project_symbolize.cpp src/bind_c/bind_c.cpp src/bind_c/libclang.cpp)
+add_executable(crux src/project_main.cpp src/project_symbolize.cpp src/bind_c/bind_c.cpp src/bind_c/libclang.cpp src/bind_c/manifest.cpp)
 target_link_libraries(crux PRIVATE crux_tool)
 target_include_directories(crux SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(crux PRIVATE -Wall -Wextra -Wconversion -Wshadow)

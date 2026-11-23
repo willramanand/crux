@@ -76,13 +76,15 @@ int shapes_device_id(ShapesDevice device) { return *(int *)device; }
 ShapesBuffer shapes_buffer(unsigned long long id) { return (ShapesBuffer)id; }
 unsigned long long shapes_buffer_id(ShapesBuffer buffer) { return (unsigned long long)buffer; }
 int shapes_global = 5;
+int shapes_nn(int *a, int *b, int *c) { return *a + (b ? *b : 0) + (c ? *c : 0); }
+int *shapes_nn_result(shapes_nn_ptr p) { return p; }
 """
 
 # Every `c struct` / `c union` in the golden -> its C spelling; size / align / offsets of each are
 # checked against clang (R6a.9b layout parity). The golden's record set must equal these keys.
 C_RECORDS = {"Point": "struct Point", "Size": "Size", "Rect": "Rect", "Node": "struct Node",
              "Number": "union Number", "Flags": "struct Flags", "Polygon": "struct Polygon",
-             "Visitor": "struct Visitor"}
+             "Visitor": "struct Visitor", "Slot": "struct Slot"}
 
 
 def golden_records(golden):
@@ -218,6 +220,18 @@ def bind(crux, header, out, target=HOST, env=None, extra=()):
                           capture_output=True, text=True, timeout=120, env=env)
 
 
+def stable_manifest(text):
+    """The manifest with its host-dependent lines (clang version, key over absolute roots and
+    the libclang identity) masked; everything else is golden."""
+    text = re.sub(r'^clang = ".*"$', 'clang = "<masked>"', text, flags=re.M)
+    return re.sub(r'^key = "[0-9a-f]{64}"$', 'key = "<masked>"', text, flags=re.M)
+
+
+def skip_report(stderr):
+    return "".join(line + "\n" for line in stderr.splitlines()
+                   if line.startswith("warning: bind-c: not bound: "))
+
+
 def golden_cases(crux, work):
     for target in TARGETS:
         golden = GOLDENS[target].read_text(encoding="utf-8")
@@ -226,6 +240,109 @@ def golden_cases(crux, work):
         if expect(f"bind-c {target} exits 0", result.returncode == 0, result.stderr):
             expect(f"bind-c {target} output == golden",
                    out.read_text(encoding="utf-8") == golden, out.read_text(encoding="utf-8"))
+            # R6a.9c: manifest + skip report goldens.
+            manifest = stable_manifest(
+                (work / f"shapes-{target}.bind-c.toml").read_text(encoding="utf-8"))
+            expect(f"bind-c {target} manifest == golden",
+                   manifest == (FIXTURE / f"shapes.{target}.bind-c.toml.golden").read_text(
+                       encoding="utf-8"), manifest)
+            report = skip_report(result.stderr)
+            expect(f"bind-c {target} skip report == golden (E0606 listed)",
+                   report == (FIXTURE / "shapes.skipped.golden").read_text(encoding="utf-8")
+                   and "E0606" in report, result.stderr)
+
+
+def cache_cases(crux, work):
+    # R6a.9c: same inputs -> hit (no libclang load, output untouched, skip report replayed);
+    # header edit / output edit / other libclang -> miss.
+    cache = work / "cache"
+    shutil.copytree(FIXTURE, cache / "src")
+    header, out = cache / "src" / "shapes.h", cache / "shapes.cx"
+    first = bind(crux, header, out)
+    expect("cache: first run generates (miss)",
+           first.returncode == 0 and "up to date" not in first.stdout, first.stdout + first.stderr)
+    stamp = out.stat().st_mtime_ns
+    second = bind(crux, header, out)
+    expect("cache: same inputs -> hit, output untouched, skip report replayed",
+           second.returncode == 0 and "is up to date" in second.stdout
+           and out.stat().st_mtime_ns == stamp
+           and skip_report(second.stderr) == skip_report(first.stderr) != "",
+           second.stdout + second.stderr)
+    env = dict(os.environ)
+    env["CRUX_LIBCLANG"] = str(cache / "no-such-libclang" / ("libclang.dll" if os.name == "nt"
+                                                             else "libclang.so"))
+    other = bind(crux, header, out, env=env)
+    expect("cache: other libclang (toolchain change) -> miss (tries to load it)",
+           other.returncode == 1 and "cannot load libclang" in other.stderr, other.stderr)
+    with (cache / "src" / "shapes_types.h").open("a", encoding="utf-8", newline="\n") as f:
+        f.write("/* edited */\n")
+    edited = bind(crux, header, out)
+    expect("cache: included header edit -> miss",
+           edited.returncode == 0 and "up to date" not in edited.stdout, edited.stdout)
+    again = bind(crux, header, out)
+    expect("cache: hit again after regeneration", "is up to date" in again.stdout, again.stdout)
+    out.write_text(out.read_text(encoding="utf-8") + "// hand edit\n", encoding="utf-8")
+    hand = bind(crux, header, out)
+    expect("cache: edited output -> miss, regenerated",
+           "up to date" not in hand.stdout and "hand edit" not in out.read_text(encoding="utf-8"),
+           hand.stdout)
+    other_define = bind(crux, header, out, extra=("--define", "EXTRA=1"))
+    expect("cache: flag change -> miss", "up to date" not in other_define.stdout,
+           other_define.stdout)
+
+
+def malformed_manifest_cases(crux, work):
+    # R6a.9c trust boundary: the manifest is untrusted input. Each malformed file -> a named
+    # reason, treated as a miss (regenerated, valid manifest written), never read past bounds.
+    case = work / "malformed"
+    case.mkdir()
+    out = case / "shapes.cx"
+    manifest = case / "shapes.bind-c.toml"
+    result = bind(crux, FIXTURE / "shapes.h", out)
+    good = manifest.read_text(encoding="utf-8") if result.returncode == 0 else ""
+    expect("malformed: baseline manifest written", result.returncode == 0 and good, result.stderr)
+    hexa = "a" * 64
+    head = f'schema_version = 1\ntarget = "{HOST}"\nmodule = "shapes"\nkey = "{hexa}"\noutput = "{hexa}"\n'
+    entry = '\n[[input]]\nroot = {root}\npath = {path}\ndigest = "' + hexa + '"\n'
+    cases = {
+        "schema_version 2": (good.replace("schema_version = 1", "schema_version = 2"),
+                             "unsupported schema_version 2"),
+        "schema_version missing": (good.replace("schema_version = 1\n", ""),
+                                   "schema_version missing"),
+        "schema_version string": (good.replace("schema_version = 1", 'schema_version = "1"'),
+                                  "schema_version missing or not an integer"),
+        "invalid TOML": ("schema_version = 1\n[[input\n", "invalid TOML at line"),
+        "parent path": (head + entry.format(root=0, path='"../secret.h"'), "path must be relative"),
+        "absolute path": (head + entry.format(root=0, path='"/etc/passwd"'), "path must be relative"),
+        "drive path": (head + entry.format(root=0, path='"C:/x.h"'), "path must be relative"),
+        "negative root": (head + entry.format(root=-1, path='"a.h"'), "root must be an integer"),
+        "huge root": (head + entry.format(root=10**12, path='"a.h"'), "root must be an integer"),
+        "path not string": (head + entry.format(root=0, path="7"), "path must be a non-empty"),
+        "bad key": (head.replace(f'key = "{hexa}"', 'key = "XYZ"') + entry.format(root=0, path='"a.h"'),
+                    "64 lower-case hex"),
+        "no inputs": (head, "missing [[input]]"),
+        "input not tables": (head + "input = [1, 2]\n", "input must be an array of tables"),
+        "escape in skip reason": (head + entry.format(root=0, path='"a.h"')
+                                  + '\n[[skipped]]\nkind = "x"\nname = "y"\nreason = "\\u001b[31m"\n',
+                                  "printable"),
+        "oversize": (head + "# " + "x" * (16 * 1024 * 1024) + "\n", "exceeds 16 MiB"),
+    }
+    for name, (text, reason) in cases.items():
+        manifest.write_text(text, encoding="utf-8", newline="\n")
+        result = bind(crux, FIXTURE / "shapes.h", out)
+        rewritten = manifest.read_text(encoding="utf-8")
+        expect(f"malformed manifest ({name}) -> named reason, regenerated",
+               result.returncode == 0
+               and "ignoring shapes.bind-c.toml: " in result.stderr and reason in result.stderr
+               and "up to date" not in result.stdout
+               and rewritten.startswith("# Generated by crux bind-c"),
+               result.stdout + result.stderr[:2000])
+    # A well-formed manifest whose input escapes the root through a header-dir file name the
+    # current roots do not hold is a miss, not a read outside the roots.
+    manifest.write_text(head + entry.format(root=5, path='"shapes.h"'), encoding="utf-8")
+    result = bind(crux, FIXTURE / "shapes.h", out)
+    expect("manifest with an unknown root index -> miss", result.returncode == 0
+           and "up to date" not in result.stdout, result.stdout + result.stderr)
 
 
 def run_case(crux, cruxc, work):
@@ -377,6 +494,8 @@ def main():
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     golden_cases(crux, work)
+    cache_cases(crux, work)
+    malformed_manifest_cases(crux, work)
     run_case(crux, cruxc, work)
     refusal_cases(crux, work)
     idiom_cases(crux, work)

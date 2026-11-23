@@ -1,8 +1,10 @@
 #include "bind_c/bind_c.hpp"
 
 #include "bind_c/libclang.hpp"
+#include "bind_c/manifest.hpp"
 #include "config.hpp"
 #include "crux.hpp"
+#include "hash.hpp"
 #include "target.hpp"
 
 #include <charconv>
@@ -210,6 +212,7 @@ class Generator {
         }
         if (claim(crux, "macro", name)) {
             constants_.push_back("pub const " + crux + ": " + mapped + " = " + literal + ";\n");
+            constant_notes_.push_back({crux, name, mapped});
         }
     }
 
@@ -246,6 +249,20 @@ class Generator {
 
     const std::vector<std::string>& collisions() const {
         return collisions_;
+    }
+
+    const std::vector<ManifestSkip>& skips() const {
+        return skips_;
+    }
+
+    std::vector<std::string> manifest_items() const {
+        std::vector<std::string> result = manifest_;
+        for (const ConstantNote& c : constant_notes_) {
+            result.push_back("\n[[item]]\nkind = \"constant\"\nname = " + toml_quote(c.crux) +
+                             "\nc_name = " + toml_quote(c.c_name) +
+                             "\ntype = " + toml_quote(c.type) + "\n");
+        }
+        return result;
     }
 
   private:
@@ -311,6 +328,76 @@ class Generator {
         line += ": ";
         line += reason;
         skipped_.push_back(std::move(line));
+        skips_.push_back({std::string(kind),
+                          name.empty()               ? std::string("<anonymous>")
+                          : ascii_c_identifier(name) ? name
+                                                     : std::string("<non-ASCII name>"),
+                          std::string(reason)});
+    }
+
+    // R6a.9c manifest: the bound file `cursor` comes from, relative to its include root.
+    std::string origin(CXCursor cursor) const {
+        const fs::path path = canonical_or_empty(location(cursor).file);
+        for (const fs::path& root : bound_) {
+            if (!path.empty() && under(path, root)) {
+                const std::string relative = path.lexically_relative(root).generic_string();
+                return safe_relative_path(relative) ? relative : std::string("<non-ASCII path>");
+            }
+        }
+        return "<unknown>";
+    }
+
+    // Strips the sugar a raw `kind` test must not see: an attributed type (`T* _Nonnull`, kept
+    // by CXTranslationUnit_IncludeAttributedTypes so nullability survives) and elaboration.
+    CXType unwrap(CXType type) const {
+        for (;;) {
+            if (type.kind == CXType_Attributed) {
+                type = clang_.clang_Type_getModifiedType(type);
+            } else if (type.kind == CXType_Elaborated) {
+                type = clang_.clang_Type_getNamedType(type);
+            } else {
+                return type;
+            }
+        }
+    }
+
+    // Declared nullability of a C pointer type (`_Nonnull` / `_Nullable`), empty for a
+    // non-pointer. Plain C pointers are "unspecified".
+    std::string nullability(CXType type) const {
+        if (clang_.clang_getCanonicalType(type).kind != CXType_Pointer) {
+            return "";
+        }
+        switch (clang_.clang_Type_getNullability(type)) {
+        case 0:
+            return "nonnull";
+        case 1:
+        case 4: // _Nullable_result
+            return "nullable";
+        default:
+            return "unspecified";
+        }
+    }
+
+    // `{ name = "n", nullability = "x" }` (nullability only for pointers).
+    std::string part(const std::string& name, CXType type) const {
+        std::string result = "{ name = " + toml_quote(name);
+        if (const std::string null = nullability(type); !null.empty()) {
+            result += ", nullability = " + toml_quote(null);
+        }
+        return result + " }";
+    }
+
+    // One `[[item]]` table per emitted item, in output order.
+    void note(std::string_view kind, const std::string& crux, const std::string& c_name,
+              const std::string& from, const std::string& extra = "") {
+        std::string entry = "\n[[item]]\nkind = " + toml_quote(kind);
+        entry += "\nname = " + toml_quote(crux);
+        entry += "\nc_name = " + toml_quote(c_name);
+        if (!from.empty()) {
+            entry += "\norigin = " + toml_quote(from);
+        }
+        entry += "\n" + extra;
+        manifest_.push_back(std::move(entry));
     }
 
     // D985: one Crux namespace for every emitted item; a second C entity mapping to a taken
@@ -478,9 +565,7 @@ class Generator {
     // Crux spelling of `type`, or nullopt with `reason` set. A pointer in a function signature
     // is nullable (`T*?`, D-C251): C may pass or return NULL and a Crux `T*` is never null.
     std::optional<std::string> map_type(CXType type, Use use, std::string& reason) {
-        if (type.kind == CXType_Elaborated) {
-            type = clang_.clang_Type_getNamedType(type);
-        }
+        type = unwrap(type);
         if (const char* name = scalar(type.kind)) {
             return std::string(name);
         }
@@ -529,6 +614,7 @@ class Generator {
                 opaques_[tag] = crux_name(tag);
                 opaque_names_.insert(crux_name(tag));
                 items_.push_back("pub c opaque " + crux_name(tag) + ";\n");
+                note("opaque", crux_name(tag), tag, origin(declaration));
                 return crux_name(tag);
             }
             if ((definition.kind == CXCursor_StructDecl || definition.kind == CXCursor_UnionDecl) &&
@@ -629,6 +715,7 @@ class Generator {
     // `extern C fn(A, B): R` for a C function type (R6a.7); parts map like a signature, so
     // pointers inside are nullable (R6a.7 slice 2).
     std::optional<std::string> fn_pointer(CXType function, std::string& reason) {
+        function = unwrap(function);
         if (clang_.clang_getCanonicalType(function).kind != CXType_FunctionProto) {
             reason = "function pointer without a prototype";
             return std::nullopt;
@@ -693,6 +780,8 @@ class Generator {
             item += i + 1 < members->second.size() ? ",\n" : "\n";
         }
         items_.push_back(item + "}\n");
+        note("enum", crux, crux_source, origin(cursor),
+             "repr = " + toml_quote(members->first) + "\n");
     }
 
     // An anonymous enum's constants as `pub const NAME: T = v;` (C uses them as plain ints).
@@ -720,6 +809,7 @@ class Generator {
                 item += value;
                 item += ";\n";
                 constants_.push_back(std::move(item));
+                constant_notes_.push_back({crux_name(name), name, type});
             }
         }
     }
@@ -810,7 +900,9 @@ class Generator {
             skip("function", name, "symbol reserved by the Crux runtime");
             return;
         }
-        const CXType type = clang_.clang_getCursorType(cursor);
+        // unwrap: a calling-convention attribute (`__cdecl`, `ms_abi`) makes libclang report an
+        // attributed type, not the prototype, once IncludeAttributedTypes is on.
+        const CXType type = unwrap(clang_.clang_getCursorType(cursor));
         if (type.kind != CXType_FunctionProto) {
             skip("function", name, "declared without a prototype");
             return;
@@ -825,6 +917,7 @@ class Generator {
         }
         std::string reason;
         std::ostringstream params;
+        std::string layout; // manifest `params`
         std::set<std::string> param_names;
         const int count = clang_.clang_getNumArgTypes(type);
         for (int i = 0; i < count; ++i) {
@@ -844,6 +937,8 @@ class Generator {
                 param_names.insert(param);
             }
             params << (i ? ", " : "") << param << ": " << *mapped;
+            layout += (i ? ", " : "") +
+                      part(param, clang_.clang_getArgType(type, static_cast<unsigned>(i)));
         }
         std::string result;
         const CXType result_type = clang_.clang_getResultType(type);
@@ -865,6 +960,13 @@ class Generator {
         }
         item << "pub extern C fn " << crux << "(" << params.str() << ")" << result << ";\n";
         items_.push_back(item.str());
+        // Ownership of pointers is not in a C header: always "unknown" (a 9e overlay may say).
+        std::string extra = "linkage = \"external\"\nconv = \"c\"\nownership = \"unknown\"\n";
+        extra += "params = [" + layout + "]\n";
+        if (const std::string null = nullability(result_type); !null.empty()) {
+            extra += "result_nullability = " + toml_quote(null) + "\n";
+        }
+        note("function", crux, name, origin(cursor), extra);
     }
 
     // `c struct` / `c union` for a record definition; `crux` is its Crux name (the typedef name
@@ -887,11 +989,12 @@ class Generator {
         struct Fields {
             Generator* self;
             std::ostringstream body;
+            std::string layout; // manifest `fields`
             std::string reason;
             std::set<std::string> names;
             bool in_union;
             bool ok = true;
-        } fields{this, {}, {}, {}, cursor.kind == CXCursor_UnionDecl};
+        } fields{this, {}, {}, {}, {}, cursor.kind == CXCursor_UnionDecl};
         clang_.clang_visitChildren(
             cursor,
             [](CXCursor child, CXCursor, CXClientData data) {
@@ -952,6 +1055,16 @@ class Generator {
                     return CXChildVisit_Break;
                 }
                 state.body << "    " << bits << "pub " << name << ": " << *mapped << ";\n";
+                std::string entry = "{ name = " + toml_quote(name) + ", offset_bits = " +
+                                    std::to_string(g.clang_.clang_Cursor_getOffsetOfField(child));
+                if (!bits.empty()) {
+                    entry +=
+                        ", bits = " + std::to_string(g.clang_.clang_getFieldDeclBitWidth(child));
+                }
+                if (const std::string null = g.nullability(field_type); !null.empty()) {
+                    entry += ", nullability = " + toml_quote(null);
+                }
+                state.layout += (state.layout.empty() ? "" : ", ") + entry + " }";
                 return CXChildVisit_Continue;
             },
             &fields);
@@ -969,6 +1082,11 @@ class Generator {
             return;
         }
         items_.push_back("pub c " + kind + " " + crux + " {\n" + fields.body.str() + "}\n");
+        const CXType record_type = clang_.clang_getCursorType(cursor);
+        note(kind, crux, c_name.empty() ? crux_source : c_name, origin(cursor),
+             "size = " + std::to_string(clang_.clang_Type_getSizeOf(record_type)) +
+                 "\nalign = " + std::to_string(clang_.clang_Type_getAlignOf(record_type)) +
+                 "\nfields = [" + fields.layout + "]\n");
     }
 
     void typedef_decl(CXCursor cursor, const std::string& name) {
@@ -980,10 +1098,8 @@ class Generator {
             typedefs_[where] = well_known(name);
             return;
         }
-        CXType underlying = clang_.clang_getTypedefDeclUnderlyingType(cursor);
-        if (underlying.kind == CXType_Elaborated) {
-            underlying = clang_.clang_Type_getNamedType(underlying);
-        }
+        const CXType declared = clang_.clang_getTypedefDeclUnderlyingType(cursor);
+        const CXType underlying = unwrap(declared);
         if (underlying.kind == CXType_Record) {
             const CXCursor declaration = clang_.clang_getTypeDeclaration(underlying);
             if (clang_.clang_Cursor_isAnonymous(declaration)) {
@@ -1004,6 +1120,7 @@ class Generator {
                 opaque_names_.insert(crux_name(name));
                 typedefs_[where] = crux_name(name);
                 items_.push_back("pub c opaque " + crux_name(name) + ";\n");
+                note("opaque", crux_name(name), name, origin(cursor));
                 return;
             }
             if (invalid(definition) && opaques_.contains(tag) && opaques_[tag] == name) {
@@ -1051,6 +1168,7 @@ class Generator {
             typedefs_[where] = crux;
             distincts_.insert(crux);
             items_.push_back("pub distinct " + crux + ": u64;\n");
+            note("handle", crux, name, origin(cursor), "repr = \"u64\"\n");
             return;
         }
         std::string reason;
@@ -1075,6 +1193,9 @@ class Generator {
         }
         typedefs_[where] = crux;
         items_.push_back("pub type " + crux + " = " + *mapped + ";\n");
+        const std::string null = nullability(declared);
+        note("typedef", crux, name, origin(cursor),
+             null.empty() ? std::string() : "nullability = " + toml_quote(null) + "\n");
     }
 
     const LibClang& clang_;
@@ -1092,6 +1213,14 @@ class Generator {
     std::set<std::string> opaque_names_;         // Crux names that are opaque (pointer-only)
     std::set<std::string> distincts_;            // Crux handle names bound as `distinct`
     std::vector<std::string> skipped_;
+    std::vector<ManifestSkip> skips_;
+    std::vector<std::string> manifest_; // `[[item]]` tables
+    struct ConstantNote {
+        std::string crux;
+        std::string c_name;
+        std::string type;
+    };
+    std::vector<ConstantNote> constant_notes_; // after the items, like the `.cx`
     std::vector<std::string> collisions_;
     std::map<std::string, std::string> names_;
     std::map<std::string, std::string> enum_constant_values_; // bound anonymous-enum constants
@@ -1222,6 +1351,90 @@ void usage(std::ostream& out) {
            "  directory or the sysroot (no default system include paths).\n";
 }
 
+// Bound on one header read for the cache digests (the parse itself is clang's).
+constexpr size_t header_max_bytes = size_t{256} * 1024 * 1024;
+
+// R6a.9c cache key: generator version, target, module, header name, include roots (absolute:
+// moving the tree is a miss), defines, libclang identity (path, size, mtime: a toolchain
+// change is a miss without loading it) and every opened header's digest. Length-prefixed
+// fields, so no two option lists hash alike.
+std::string cache_key(const Options& options, const std::vector<fs::path>& roots,
+                      const std::vector<ManifestInput>& inputs) {
+    Hasher hasher;
+    const auto field = [&](std::string_view value) {
+        hasher.update(std::to_string(value.size()));
+        hasher.update(":");
+        hasher.update(value);
+    };
+    field("crux-bind-c");
+    field(std::to_string(generator_version));
+    field(options.target);
+    field(options.module);
+    field(options.header.filename().generic_string());
+    field(options.sysroot ? "sysroot" : "no-sysroot");
+    field(std::to_string(roots.size()));
+    for (const fs::path& root : roots) {
+        field(root.generic_string());
+    }
+    field(std::to_string(options.defines.size()));
+    for (const std::string& define : options.defines) {
+        field(define);
+    }
+    std::error_code error;
+    const fs::path library = libclang_path();
+    field(library.generic_string());
+    const auto size = fs::file_size(library, error);
+    field(error ? std::string("?") : std::to_string(size));
+    const auto stamp = fs::last_write_time(library, error);
+    field(error ? std::string("?") : std::to_string(stamp.time_since_epoch().count()));
+    field(std::to_string(inputs.size()));
+    for (const ManifestInput& input : inputs) {
+        field(std::to_string(input.root));
+        field(input.path);
+        field(input.digest);
+    }
+    return hasher.hex_digest();
+}
+
+// Whether `old` (an untrusted manifest) still describes `out`: every input re-read from the
+// current roots (confined to its root), the key recomputed, the output bytes unchanged.
+bool up_to_date(const Manifest& old, const Options& options, const std::vector<fs::path>& roots,
+                const fs::path& out) {
+    if (old.target != options.target || old.module != options.module) {
+        return false;
+    }
+    std::vector<ManifestInput> current;
+    current.reserve(old.inputs.size());
+    for (const ManifestInput& input : old.inputs) {
+        if (input.root >= roots.size()) {
+            return false;
+        }
+        const fs::path file = roots[input.root] / fs::path(input.path);
+        // A link inside the root pointing out of it is not followed into the key.
+        if (!under(canonical_or_empty(file), roots[input.root])) {
+            return false;
+        }
+        const BoundedRead bytes = read_bounded(file, header_max_bytes);
+        if (bytes.status != BoundedRead::Ok) {
+            return false;
+        }
+        current.push_back({input.root, input.path, hash_hex(bytes.text)});
+    }
+    if (cache_key(options, roots, current) != old.key) {
+        return false;
+    }
+    const BoundedRead output = read_bounded(out, header_max_bytes);
+    return output.status == BoundedRead::Ok && hash_hex(output.text) == old.output;
+}
+
+// The skip report: every declaration not bound, with its reason (E0606 for macros).
+void report_skips(const std::vector<ManifestSkip>& skips) {
+    for (const ManifestSkip& skip : skips) {
+        std::cerr << "warning: bind-c: not bound: " << skip.kind << " " << skip.name << ": "
+                  << skip.reason << "\n";
+    }
+}
+
 int generate(const Options& options) {
     const TargetDescription* target = find_target(options.target);
     if (!target) {
@@ -1262,6 +1475,22 @@ int generate(const Options& options) {
     if (error || canonical_or_empty(out) == header || fs::is_directory(out, error)) {
         throw Failure("--out must name a new or existing file other than the header");
     }
+    const fs::path manifest_file = manifest_path(out);
+    // R6a.9c cache: the manifest beside an existing output names every header the last run
+    // opened; same bytes + same options + same libclang -> nothing to do, libclang not loaded.
+    if (fs::exists(out, error) && fs::exists(manifest_file, error)) {
+        std::string why;
+        if (const auto old = read_manifest(manifest_file, why)) {
+            if (up_to_date(*old, options, roots, out)) {
+                report_skips(old->skipped);
+                std::cout << "bind-c: " << out.filename().string() << " is up to date\n";
+                return 0;
+            }
+        } else {
+            std::cerr << "warning: bind-c: ignoring " << manifest_file.filename().string() << ": "
+                      << why << "\n";
+        }
+    }
 
     std::string load_error;
     const LibClang* clang = libclang(load_error);
@@ -1278,7 +1507,8 @@ int generate(const Options& options) {
     CXTranslationUnit unit = nullptr;
     const int code = clang->clang_parseTranslationUnit2(
         index, header_text.c_str(), argv.data(), static_cast<int>(argv.size()), nullptr, 0,
-        CXTranslationUnit_SkipFunctionBodies | CXTranslationUnit_DetailedPreprocessingRecord,
+        CXTranslationUnit_SkipFunctionBodies | CXTranslationUnit_DetailedPreprocessingRecord |
+            CXTranslationUnit_IncludeAttributedTypes,
         &unit);
     struct Cleanup {
         const LibClang* clang;
@@ -1300,15 +1530,18 @@ int generate(const Options& options) {
         const LibClang* clang;
         const std::vector<fs::path>* roots;
         std::vector<std::string> outside;
-    } inclusions{clang, &roots, {}};
+        std::set<std::pair<size_t, std::string>> inside; // (root index, relative path)
+    } inclusions{clang, &roots, {}, {}};
     clang->clang_getInclusions(
         unit,
         [](CXFile file, CXSourceLocation*, unsigned, CXClientData data) {
             auto& state = *static_cast<Inclusions*>(data);
             const std::string name = text(*state.clang, state.clang->clang_getFileName(file));
             const fs::path path = canonical_or_empty(name);
-            for (const fs::path& root : *state.roots) {
+            for (size_t i = 0; i < state.roots->size(); ++i) {
+                const fs::path& root = (*state.roots)[i];
                 if (!path.empty() && under(path, root)) {
+                    state.inside.emplace(i, path.lexically_relative(root).generic_string());
                     return;
                 }
             }
@@ -1347,12 +1580,55 @@ int generate(const Options& options) {
         throw Failure("Crux name collisions; nothing written");
     }
     const std::string output = generator.render(options.module, options.header.filename().string());
+    // The include closure with digests (cache inputs); a path the manifest cannot carry safely
+    // (non-ASCII, `:`) only disables caching for this output.
+    std::vector<ManifestInput> inputs;
+    bool cacheable = true;
+    for (const auto& [root, relative] : inclusions.inside) {
+        const BoundedRead bytes = read_bounded(roots[root] / relative, header_max_bytes);
+        if (bytes.status != BoundedRead::Ok || !safe_relative_path(relative)) {
+            cacheable = false;
+            continue;
+        }
+        inputs.push_back({root, relative, hash_hex(bytes.text)});
+    }
     std::ofstream file(out, std::ios::binary | std::ios::trunc);
     file << output;
     file.close();
     if (!file) {
         throw Failure("cannot write " + out.string());
     }
+    std::ostringstream manifest;
+    manifest << "# Generated by crux bind-c. Do not edit.\n"
+             << "schema_version = " << manifest_schema_version << "\n"
+             << "generator = " << generator_version << "\n"
+             << "target = " << toml_quote(options.target) << "\n"
+             << "triple = " << toml_quote(target->llvm_triple) << "\n"
+             << "module = " << toml_quote(options.module) << "\n"
+             << "clang = " << toml_quote(text(*clang, clang->clang_getClangVersion())) << "\n"
+             << "key = "
+             << toml_quote(cacheable ? cache_key(options, roots, inputs) : std::string(64, '0'))
+             << "\n"
+             << "output = " << toml_quote(hash_hex(output)) << "\n";
+    for (const ManifestInput& input : inputs) {
+        manifest << "\n[[input]]\nroot = " << input.root << "\npath = " << toml_quote(input.path)
+                 << "\ndigest = " << toml_quote(input.digest) << "\n";
+    }
+    for (const std::string& item : generator.manifest_items()) {
+        manifest << item;
+    }
+    for (const ManifestSkip& skip : generator.skips()) {
+        manifest << "\n[[skipped]]\nkind = " << toml_quote(skip.kind)
+                 << "\nname = " << toml_quote(skip.name) << "\nreason = " << toml_quote(skip.reason)
+                 << "\n";
+    }
+    std::ofstream manifest_out(manifest_file, std::ios::binary | std::ios::trunc);
+    manifest_out << manifest.str();
+    manifest_out.close();
+    if (!manifest_out) {
+        throw Failure("cannot write " + manifest_file.string());
+    }
+    report_skips(generator.skips());
     return 0;
 }
 } // namespace

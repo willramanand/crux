@@ -92,11 +92,13 @@ enum : int {
     CXType_FunctionProto = 111,
     CXType_ConstantArray = 112,
     CXType_Elaborated = 119,
+    CXType_Attributed = 163,
 };
 enum : int { CXCallingConv_C = 1, CXCallingConv_Win64 = 10, CXCallingConv_X86_64SysV = 11 };
 enum : unsigned {
     CXTranslationUnit_DetailedPreprocessingRecord = 0x01,
     CXTranslationUnit_SkipFunctionBodies = 0x40,
+    CXTranslationUnit_IncludeAttributedTypes = 0x1000,
 };
 enum : int { CXEval_Int = 1, CXEval_Float = 2 };
 enum : int { CXDiagnostic_Error = 3 };
@@ -113,4 +115,7 @@ struct LibClang {
 // once. Returns null and sets `error` ("cannot load libclang <p>: <os error>", "libclang <p>
 // lacks <sym>", "libclang is not configured ...") on failure.
 const LibClang* libclang(std::string& error);
+// The library path libclang() loads (CRUX_LIBCLANG, else the configured one; may be empty).
+// R6a.9c: its identity is part of the bind-c cache key, checked without loading it.
+std::filesystem::path libclang_path();
 } // namespace crux::bind_c

@@ -1,0 +1,11 @@
+warning: bind-c: not bound: macro VK_DEFINE_NON_DISPATCHABLE_HANDLE: function-like macros are not bound
+warning: bind-c: not bound: macro SHAPES_SQUARE: function-like macros are not bound
+warning: bind-c: not bound: function shapes_other_convention: calling convention is not the target's C convention
+warning: bind-c: not bound: function shapes_private: no external linkage (static / inline)
+warning: bind-c: not bound: function shapes_printf: variadic functions wait for H9.1a (D987)
+warning: bind-c: not bound: struct Big: uses an anonymous struct or union, which is not bound
+warning: bind-c: not bound: struct Padded: an unnamed (padding) bit-field is not bound yet
+warning: bind-c: not bound: function shapes_wide: C type long double has no Crux binding yet
+warning: bind-c: not bound: variable shapes_global: C globals are not bound yet
+warning: bind-c: not bound: macro SHAPES_NAME: E0606 not an integer or floating constant
+warning: bind-c: not bound: macro SHAPES_TYPE: E0606 not an integer or floating constant

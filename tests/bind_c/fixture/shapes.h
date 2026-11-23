@@ -108,6 +108,25 @@ int shapes_device_id(ShapesDevice device);
 ShapesBuffer shapes_buffer(unsigned long long id);
 unsigned long long shapes_buffer_id(ShapesBuffer buffer);
 
+/* R6a.9c fix: _Nonnull / _Nullable annotations reach the manifest (typedef, field, param, result) */
+typedef int* _Nonnull shapes_nn_ptr;
+struct Slot {
+    int* _Nullable maybe;
+    int* _Nonnull always;
+    int* plain;
+};
+int shapes_nn(int* _Nonnull a, int* _Nullable b, int* c);
+int* _Nonnull shapes_nn_result(shapes_nn_ptr p);
+
+/* R6a.9c fix 2: a calling-convention attribute is an attributed type, not a prototype, to libclang */
+int __cdecl shapes_cdecl(int a);
+#if defined(_WIN32)
+int __attribute__((ms_abi)) shapes_ms_abi(int a);
+#else
+int __attribute__((sysv_abi)) shapes_sysv_abi(int a);
+#endif
+int __attribute__((preserve_most)) shapes_other_convention(int a);
+
 /* skipped, listed in the report */
 static int shapes_private(void) {
     return 1;

@@ -104,4 +104,8 @@ const LibClang* libclang(std::string& error) {
     }
     return &s.api;
 }
+
+std::filesystem::path libclang_path() {
+    return configured_path();
+}
 } // namespace crux::bind_c
