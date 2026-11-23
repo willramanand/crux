@@ -424,7 +424,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0313` | a `match` guard moves a value | [8](08-optionals-enums.md) |
 | `E0412` | interface: a declared conformance misses a required method or associated type | 13 |
 | `E0413` | interface: a conformance method or type does not match the requirement, or is not a requirement (also: an operator method declaring `fails`) | 13, [16](16-operators.md) |
-| `E0414` | interface: bound met by a type that does not declare the conformance (with its args: `T: ops::Mul<f32>`) | 13, [16](16-operators.md) |
+| `E0414` | interface: bound met by a type that does not declare the conformance (with its args: `T: ops::Mul<f32>`); a closure type that does not meet `F: Fn(A): R` / `FnMut(A): R` ([18](18-closures.md)) | 13, [16](16-operators.md) |
 | `E0415` | interface: conformance declared in a module owning none of its parts | 13 |
 | `E0416` | interface: same-named requirements disagree, or an ambiguous associated type | 13 |
 | `E0417` | interface: conformance method of a `pub` interface on a `pub` type is not `pub` | 13 |

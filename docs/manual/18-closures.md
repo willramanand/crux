@@ -103,10 +103,60 @@ fn main(): i32 {
 }
 ```
 
+## Closure bounds
+
+A generic fn takes any closure through a bound `F: Fn(A): R` (calls through `&f`) or
+`F: FnMut(A): R` (calls through `&mut f`, so the parameter is `var f: F`). Each closure type gets
+its own instance and the call inside is a direct call of the closure's fn (static dispatch; it can
+inline). A `fn(A): R` pointer, a named fn or a non-capturing literal meets the bound too. The
+bound's signature may name the fn's other type parameters (`F: Fn(T): T`).
+
+```crux run expect-exit=42
+module closures::bounds;
+
+fn apply<F: Fn(i32): i32>(f: F, x: i32): i32 {
+    return f(x);
+}
+
+fn repeat<F: FnMut()>(var f: F, n: i32) {
+    var i = 0;
+    while (i < n) {
+        f();
+        i += 1;
+    }
+}
+
+fn main(): i32 {
+    let base = 30;
+    var count = 0;
+    var tick = fn() { count += 1; };
+    repeat(move tick, 2);
+    return apply(fn(v: i32): i32 => v + base, count) + 10;
+}
+```
+
+The closure keeps its loans for the whole call (`E0202` when a captured variable is mutated
+meanwhile). A closure type parameter may only be a whole parameter type (`F`, `&F`, `&mut F`):
+returning it or putting it inside another type is `E0204`, so it never outlives the call. A
+closure whose signature or Fn-ness does not match is `E0414` (an `FnMut` closure does not meet
+`Fn`).
+
+```crux expect-error=E0204
+module closures::escape;
+
+fn keep<F: Fn(): i32>(f: F): F {
+    return f;
+}
+
+fn main(): i32 {
+    return 0;
+}
+```
+
 ## What does not work yet
 
-Capturing closures can only be called as locals today: `F: Fn(A): R` bounds and `&Fn` /
-`&mut FnMut` references are the next slice. A capture inside a closure literal nested in another
+`&Fn` / `&mut FnMut` references are the next slice. A closure bound on a struct or enum
+parameter, combined with other bounds, or `FnOnce` is `E0901`. A capture inside a closure literal nested in another
 closure, a capturing closure in a generic fn, capturing a binding of borrowed type (`&T`, slices,
 ref structs) and a body that rebinds a captured name are `E0901`. Capture lists
 (`fn [move x]() { .. }`) and `own Fn..` are R4d d4.

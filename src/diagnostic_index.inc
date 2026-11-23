@@ -175,7 +175,7 @@ static const DiagnosticCode diagnostic_codes[] = {
     {"E0313", "a `match` guard moves a value", 47, 1},
     {"E0412", "interface: a declared conformance misses a required method or associated type", 48, 1},
     {"E0413", "interface: a conformance method or type does not match the requirement, or is not a requirement (also: an operator method declaring `fails`)", 49, 1},
-    {"E0414", "interface: bound met by a type that does not declare the conformance (with its args: `T: ops::Mul<f32>`)", 50, 1},
+    {"E0414", "interface: bound met by a type that does not declare the conformance (with its args: `T: ops::Mul<f32>`); a closure type that does not meet `F: Fn(A): R` / `FnMut(A): R` ([18](18-closures.md))", 50, 1},
     {"E0415", "interface: conformance declared in a module owning none of its parts", 51, 1},
     {"E0416", "interface: same-named requirements disagree, or an ambiguous associated type", 52, 1},
     {"E0417", "interface: conformance method of a `pub` interface on a `pub` type is not `pub`", 53, 1},

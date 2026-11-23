@@ -1234,6 +1234,26 @@ class Parser {
             } else if (eat(":")) {
                 do {
                     param.bounds.push_back(path());
+                    const auto& bound = param.bounds.back();
+                    if ((bound == "Fn" || bound == "FnMut" || bound == "FnOnce") && at("(")) {
+                        // R4d d3 slice 2 (spec grammar fn_interface): `Fn(A, B): R`.
+                        mark(take(), SyntaxLayout::List);
+                        std::vector<Type> inputs;
+                        if (!at(")")) {
+                            do {
+                                inputs.push_back(type());
+                            } while (eat(",") && !at(")"));
+                        }
+                        need(")");
+                        Type result{"void"};
+                        if (eat(":")) {
+                            result = type();
+                        }
+                        param.fn_bound =
+                            Type::function_pointer(std::move(inputs), std::move(result), false);
+                        param.bound_args.push_back(nullptr);
+                        continue;
+                    }
                     // c7 slice 5 (D737): `T: ops::Mul<f32>` writes interface args.
                     param.bound_args.push_back(at("<") ? type_arguments() : nullptr);
                 } while (eat("+"));

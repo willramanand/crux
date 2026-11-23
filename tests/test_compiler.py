@@ -5603,6 +5603,91 @@ fn main():i32{
                                    status="unsupported" if code == "E0901" else "error")
                 self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
 
+    def test_closure_bounds_static_dispatch_runs(self):
+        # R4d d3 slice 2 (D747): `F: Fn(A): R` / `FnMut(A): R` bounds; each closure type
+        # instantiates and calls the closure fn directly (no indirect call in the IR); fn
+        # pointers / named fns / literals meet the bound too; a bound may name a type parameter.
+        # Old code: E0102 "unknown interface 'Fn'".
+        source = (
+            "module main;\n"
+            "fn apply<F: Fn(i32): i32>(f: F, x: i32): i32 { return f(x) + f(1); }\n"
+            "fn twice<F: FnMut(i32)>(var f: F) { f(1); f(2); }\n"
+            "fn pass<F: Fn(i32): i32>(f: F): i32 { return apply(move f, 10); }\n"
+            "fn map2<T, F: Fn(T): T>(x: T, f: F): T { return f(f(move x)); }\n"
+            "fn double(x: i32): i32 { return x * 2; }\n"
+            "fn main(): i32 {\n"
+            "    let base = 10;\n"
+            "    let add = fn(v: i32): i32 => base + v;\n"
+            "    if (apply(add, 1) != 22) { return 1; }\n"
+            "    var total = 0;\n"
+            "    var bump = fn(v: i32) { total = total + v; };\n"
+            "    twice(move bump);\n"
+            "    if (total != 3) { return 2; }\n"
+            "    if (pass(add) != 31) { return 3; }\n"
+            "    if (apply(double, 3) != 8) { return 4; }\n"
+            "    if (map2(3, add) != 23) { return 5; }\n"
+            "    if (apply(fn(v: i32): i32 => v + base, 0) != 21) { return 6; }\n"
+            "    return 42;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "main.cx"
+            path.write_text(
+                "module main;\n"
+                "fn apply<F: Fn(i32): i32>(f: F, x: i32): i32 { return f(x); }\n"
+                "fn main(): i32 { let b = 41; let add = fn(v: i32): i32 => b + v;\n"
+                "return apply(add, 1); }\n", encoding="utf-8")
+            cache = Path(directory) / "cache"
+            result = self.invoke("build", str(path), "-o", str(Path(directory) / "m.exe"),
+                                 "--release", "--emit-llvm", "--cache-root", str(cache))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            ir = "".join(p.read_text(encoding="utf-8") for p in cache.rglob("*.ll"))
+            self.assertIn("call i32 @crux_fn_main$$closure0(", ir)
+            self.assertNotRegex(ir, r"call i32 %")
+
+    def test_closure_bound_rules(self):
+        # R4d d3 slice 2 (D747): a closure type argument keeps its loans for the call (E0202),
+        # cannot escape through the generic fn's result or another type (E0204), must match
+        # the signature and Fn-ness (E0414); FnMut needs `var f` (E0104); struct / FnOnce
+        # bounds wait (E0901).
+        cases = {
+            "escape via result": ("fn keep<F: Fn(): i32>(f: F): F { return f; }\nfn main() {}",
+                                  "E0204", "cannot escape through the result"),
+            "store in param type": ("struct H<T> { t: T; }\n"
+                                    "fn put<F: Fn(): i32>(h: &mut H<F>, f: F) { }\nfn main() {}",
+                                    "E0204", "whole parameter type"),
+            "mutate during call": ("fn ap<F: Fn(): i32>(f: F, p: &mut i32): i32 { return f(); }\n"
+                                   "fn main() { var x = 1; let c = fn(): i32 => x; "
+                                   "ap(c, &mut x); }", "E0202", "access may conflict"),
+            "mutate before call": ("fn ap<F: Fn(): i32>(f: F): i32 { return f(); }\n"
+                                   "fn main() { var x = 1; let c = fn(): i32 => x; x = 2; "
+                                   "ap(c); }", "E0202", "access may conflict"),
+            "FnMut closure to Fn": ("fn ap<F: Fn()>(f: F) { f(); }\n"
+                                    "fn main() { var t = 0; var b = fn() { t += 1; }; "
+                                    "ap(move b); }", "E0414", "does not implement Fn()"),
+            "wrong signature": ("fn ap<F: Fn(i32): i32>(f: F): i32 { return f(1); }\n"
+                                "fn main() { let k = 1; let c = fn(): i32 => k; ap(c); }",
+                                "E0414", "does not implement Fn(i32): i32"),
+            "not callable": ("fn ap<F: Fn()>(f: F) { }\nfn main() { ap(3); }", "E0414",
+                             "type i32 does not implement Fn()"),
+            "FnMut through let": ("fn ap<F: FnMut()>(f: F) { f(); }\nfn main() {}", "E0104",
+                                  "mutable place"),
+            "struct bound": ("struct S<F: Fn()> { n: i32; }\nfn main() {}", "E0901",
+                             "closure bound on a type's parameter"),
+            "FnOnce": ("fn ap<F: FnOnce()>(f: F) { }\nfn main() {}", "E0901", "FnOnce"),
+            "call through &F": ("fn ap<F: Fn(): i32>(f: &F): i32 { return f(); }\nfn main() {}",
+                                "E0901", "slice 3"),
+            "call through &mut F": ("fn ap<F: FnMut(): i32>(f: &mut F): i32 { return f(); }\n"
+                                    "fn main() {}", "E0901", "slice 3"),
+        }
+        for name, (body, code, text) in cases.items():
+            with self.subTest(name=name):
+                data = self.reject("module main;\n" + body + "\n", code,
+                                   status="unsupported" if code == "E0901" else "error")
+                self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
+
     def test_ref_struct_runs(self):
         # R4b b6 (spec 6 Borrowed structs): borrowed fields in a `ref struct`, nested ref
         # structs, field assignment adds a loan, a shared-only ref struct copies, by-value

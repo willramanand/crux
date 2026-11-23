@@ -5002,6 +5002,62 @@ class Checker {
         }
         return !pattern.error || (actual.error && unify(f, *pattern.error, *actual.error, bound));
     }
+    // A `fn(A): R` bound signature with the call's inferred args substituted.
+    Type substitute_signature(const Function& f, const Type& sig, const Bindings& bound) {
+        std::vector<Type> params;
+        for (const auto& p : *sig.params) {
+            params.push_back(substitute(f, p, bound));
+        }
+        return Type::function_pointer(std::move(params), substitute(f, *sig.element, bound), false);
+    }
+    // R4d d3 slice 2 (D747): `argument` meets `F: Fn(sig)` / `FnMut(sig)` when it is a closure
+    // type of that signature (an FnMut closure only for FnMut), a plain `fn(sig)` pointer, or an
+    // enclosing generic fn's own Fn-bounded parameter of the same signature.
+    bool meets_fn_bound(const GenericParam& p, const Type& sig, const Type& argument) {
+        const auto same = [&](const std::vector<Type>& params, const Type& result) {
+            if (params.size() != sig.params->size() || result != *sig.element) {
+                return false;
+            }
+            for (size_t i = 0; i < params.size(); ++i) {
+                if (params[i] != (*sig.params)[i]) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        if (argument.fn_pointer()) {
+            return !argument.c_fn_pointer() && same(*argument.params, *argument.element);
+        }
+        if (argument.form == Type::Parameter) {
+            const auto* own = fn_bounded(argument);
+            return own && (p.fn_bound_mutable || !own->fn_bound_mutable) &&
+                   same(*own->fn_signature->params, *own->fn_signature->element);
+        }
+        const auto found = program.structures->find(argument.name.str());
+        if (argument.form != Type::Named || found == program.structures->end() ||
+            !found->second->closure) {
+            return false;
+        }
+        const Function& closure = *found->second->closure;
+        std::vector<Type> params;
+        for (size_t i = 1; i < closure.parameters.size(); ++i) {
+            params.push_back(closure.parameters[i].type);
+        }
+        return (p.fn_bound_mutable || !found->second->closure_mutable) &&
+               same(params, closure.result);
+    }
+    // The enclosing generic fn's Fn-bounded parameter `t` names, else nullptr.
+    const GenericParam* fn_bounded(const Type& t) const {
+        if (t.form != Type::Parameter || !current_function) {
+            return nullptr;
+        }
+        for (const auto& p : current_function->generics) {
+            if (p.name == t.name && p.fn_signature) {
+                return &p;
+            }
+        }
+        return nullptr;
+    }
     Type substitute(const Function& f, const Type& t, const Bindings& bound) {
         if (t.form == Type::Parameter) {
             auto index = parameter_index(f, t);
@@ -5177,6 +5233,12 @@ class Checker {
             }
             if (p.copy_bound && !argument.copyable()) {
                 unmet("Copy", "E0102");
+            }
+            if (p.fn_signature &&
+                !meets_fn_bound(p, substitute_signature(f, *p.fn_signature, bound), argument)) {
+                unmet(std::string(p.fn_bound_mutable ? "FnMut" : "Fn") +
+                          display_type(*p.fn_signature).substr(2),
+                      "E0414");
             }
             if (p.plain_bound && !plain_type(program, argument)) {
                 unmet("Plain", "E0832");
@@ -5655,6 +5717,42 @@ class Checker {
         }
         expression(e->args[0]);
         const Type pointer = e->args[0]->type;
+        // R4d d3 slice 2 (D747): `f(a)` on `f: F` with `F: Fn(A): R` passes `&f` (`&mut f`
+        // for FnMut) as the callee; each instance turns it into a direct call of the closure
+        // type's fn (or a call through a `fn(A): R` argument), see Instantiator::clone.
+        if (const auto* bound = fn_bounded(pointer)) {
+            if (e->args[0]->kind != Expr::Name) {
+                s.fail("E0901",
+                       "calling a closure parameter needs its name (`f(x)`); bind it first",
+                       e->args[0]->span);
+            }
+            const auto& sig = *bound->fn_signature;
+            if (e->args.size() - 1 != sig.params->size()) {
+                s.fail("E0102",
+                       "wrong argument count for closure '" + e->args[0]->text + "': expected " +
+                           std::to_string(sig.params->size()) + ", found " +
+                           std::to_string(e->args.size() - 1),
+                       e->span);
+            }
+            auto name = std::make_unique<Expr>();
+            name->kind = Expr::Name;
+            name->text = e->args[0]->text;
+            name->span = e->args[0]->span;
+            auto borrow = std::make_unique<Expr>();
+            borrow->kind = Expr::Borrow;
+            borrow->text = bound->fn_bound_mutable ? "&mut" : "&";
+            borrow->span = e->args[0]->span;
+            borrow->args.push_back(std::move(name));
+            e->args[0] = std::move(borrow);
+            expression(e->args[0]);
+            for (size_t i = 0; i < sig.params->size(); ++i) {
+                consume_view(e->args[i + 1], (*sig.params)[i]);
+            }
+            e->type = *sig.element;
+            e->link_name = std::string(closure_bound_call);
+            e->dyn_slot = Expr::fn_pointer_slot;
+            return true;
+        }
         // R4d d3: calling a closure value calls its fn with `&v` (Fn) / `&mut v` (FnMut).
         if (auto found = program.structures->find(pointer.name.str());
             !pointer.fn_pointer() && pointer.form == Type::Named &&
@@ -5667,6 +5765,11 @@ class Checker {
             e->args[0] = std::move(borrow);
             e->text = found->second->closure->name;
             return false;
+        }
+        if ((pointer.form == Type::SharedReference || pointer.form == Type::MutableReference) &&
+            pointer.element && fn_bounded(*pointer.element)) {
+            s.fail("E0901", "calling through `&F` / `&mut F` is not implemented (R4d d3 slice 3)",
+                   e->args[0]->span);
         }
         if (!pointer.fn_pointer()) {
             s.fail("E0102",
@@ -8122,6 +8225,10 @@ class Checker {
         if (e->kind == Expr::Name) {
             if (e->dyn_slot == Expr::fn_pointer_slot) {
                 return e->type;
+            }
+            // D747: a capturing literal's type is its env ref struct, made when it is checked.
+            if (capturing_closure(e->text, e->span)) {
+                return std::nullopt;
             }
             if (auto* named = named_function_value(e->text, e->span)) {
                 return function_pointer_of(*named, e->span);
@@ -11733,6 +11840,7 @@ class Phases {
                                            "supported yet",
                                            f.span);
                     }
+                    closure_parameters_stay(*unit, f);
                     if (f.c_abi != Function::CAbi::None) {
                         c_signature(*unit, f, written);
                     }
@@ -12010,7 +12118,69 @@ class Phases {
     // R4c c3 (D115): each bound names an interface (local or `alias::I`, visible) -> the
     // parameter's method source. Bounds are not types: no Self / alias / generic interfaces.
     void resolve_bounds(Unit& unit, Function& f) {
-        resolve_bounds(unit, f.generics);
+        resolve_bounds(unit, f.generics, true);
+    }
+    // Whether `t` names type parameter `name` anywhere (instances via their args).
+    bool names_parameter(const Type& t, const std::string& name) const {
+        if (t.form == Type::Parameter) {
+            return t.name == name;
+        }
+        if (t.params) {
+            for (const auto& p : *t.params) {
+                if (names_parameter(p, name)) {
+                    return true;
+                }
+            }
+        }
+        if (t.form == Type::Named && t.traits && t.traits->parametric) {
+            const std::vector<Type>* args = nullptr;
+            if (auto s = program.structures->find(t.name.str()); s != program.structures->end()) {
+                args = &s->second->instance_args;
+            } else if (auto e = program.enumerations->find(t.name);
+                       e != program.enumerations->end()) {
+                args = &e->second->instance_args;
+            }
+            if (!args) {
+                return true; // unknown parametric shape: assume it does
+            }
+            for (const auto& a : *args) {
+                if (names_parameter(a, name)) {
+                    return true;
+                }
+            }
+        }
+        return (t.element && names_parameter(*t.element, name)) ||
+               (t.error && names_parameter(*t.error, name));
+    }
+    // R4d d3 slice 2 (D747): a closure type argument holds the closure's loans, so a
+    // Fn-bounded parameter F appears in the signature only as a whole parameter `F`, `&F` or
+    // `&mut F`: never in the result or inside another type, so no instance can return or store
+    // the closure past the call (its loans end with the call, like any by-value argument).
+    void closure_parameters_stay(Unit& unit, const Function& f) {
+        for (const auto& g : f.generics) {
+            if (!g.fn_signature) {
+                continue;
+            }
+            if (names_parameter(f.result, g.name)) {
+                unit.source->fail("E0204",
+                                  "closure type parameter '" + g.name +
+                                      "' cannot escape through the result (a closure borrows "
+                                      "its captures for the call only)",
+                                  f.span);
+            }
+            for (const auto& parameter : f.parameters) {
+                const Type& t = parameter.type;
+                const bool whole = t.form == Type::Parameter ||
+                                   (t.reference() && t.element->form == Type::Parameter);
+                if (!whole && names_parameter(t, g.name)) {
+                    unit.source->fail("E0204",
+                                      "closure type parameter '" + g.name +
+                                          "' may only be a whole parameter type (" + g.name +
+                                          ", &" + g.name + " or &mut " + g.name + ")",
+                                      parameter.span);
+                }
+            }
+        }
     }
     // Plain implies copyable (D677), which a Linear bound forbids (either order).
     static void plain_linear(Source& source, const GenericParam& p) {
@@ -12021,11 +12191,14 @@ class Phases {
                         p.span);
         }
     }
-    void resolve_bounds(Unit& unit, std::vector<GenericParam>& generics) {
+    void resolve_bounds(Unit& unit, std::vector<GenericParam>& generics,
+                        bool function_bounds = false) {
         auto& source = *unit.source;
         for (auto& p : generics) {
             p.interfaces.clear();
             p.interface_args.clear();
+            p.fn_signature.reset();
+            p.fn_bound_mutable = false;
             p.copy_bound = p.plain_bound = false;
             p.linear_bound = p.linear; // D-C216: `<linear T>` prefix
             p.type.traits = nullptr;
@@ -12039,6 +12212,50 @@ class Phases {
                 const auto& path = p.bounds[bound_index];
                 const TypeArguments* written_args =
                     bound_index < p.bound_args.size() ? p.bound_args[bound_index].get() : nullptr;
+                // R4d d3 slice 2 (D747): `F: Fn(A): R` / `FnMut(A): R` on a generic fn's own
+                // parameter; static dispatch per closure type (mono).
+                if (path == "Fn" || path == "FnMut" || path == "FnOnce") {
+                    if (!p.fn_bound) {
+                        std::string message = "bound '" + path + "' needs its signature: write `";
+                        message += p.name;
+                        message += ": ";
+                        message += path;
+                        message += "(A): R`";
+                        source.fail("E0102", message, p.span);
+                    }
+                    if (path == "FnOnce") {
+                        source.fail("E0901",
+                                    "an FnOnce bound is not implemented yet (R4d d4, owned "
+                                    "captures); use Fn or FnMut",
+                                    p.span);
+                    }
+                    if (!function_bounds) {
+                        source.fail("E0901",
+                                    "a closure bound on a type's parameter is not implemented "
+                                    "(a borrowing closure cannot be stored; owned closures are "
+                                    "R4d d4); bound a generic fn's parameter",
+                                    p.span);
+                    }
+                    if (p.bounds.size() != 1 || p.linear) {
+                        source.fail("E0901",
+                                    "a closure bound '" + path +
+                                        "' combined with other bounds "
+                                        "is not implemented; give '" +
+                                        p.name + "' only the Fn bound",
+                                    p.span);
+                    }
+                    // Part by part: the signature may name type parameters (`Fn(T): U`),
+                    // which a `fn(..)` pointer type may not (E0901).
+                    std::vector<Type> params;
+                    for (const auto& t : *p.fn_bound->params) {
+                        params.push_back(resolve_type(program, unit, t, p.span));
+                    }
+                    p.fn_signature = Type::function_pointer(
+                        std::move(params),
+                        resolve_type(program, unit, *p.fn_bound->element, p.span), false);
+                    p.fn_bound_mutable = path == "FnMut";
+                    continue;
+                }
                 // D-C130: the old bound spelling is an error whose fix is the prefix.
                 if (path == "Linear") {
                     source.fail("E0102",

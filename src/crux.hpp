@@ -723,6 +723,12 @@ struct GenericParam {
     // (leading written args only; the rest take the interface defaults, `Self` = the type).
     std::vector<std::shared_ptr<const TypeArguments>> bound_args = {};
     std::vector<std::vector<Type>> interface_args = {};
+    // R4d d3 slice 2 (D747): `F: Fn(A): R` / `FnMut(A): R` = the written signature as a
+    // `fn(A): R` type (parser), resolved into `fn_signature` by the checker. A call `f(a)` on
+    // `f: F` checks against it; each instance calls the closure type's fn directly.
+    std::optional<Type> fn_bound = {};
+    std::optional<Type> fn_signature = {};
+    bool fn_bound_mutable = false;
 };
 // Bytes of distinct composite type names this thread has spelled (the interning cache's text).
 size_t interned_type_name_bytes();
@@ -800,6 +806,9 @@ inline bool stores_borrow(const Type& type) {
            (type.element && stores_borrow(*type.element)) ||
            (type.error && stores_borrow(*type.error));
 }
+// R4d d3 slice 2 (D747): the link-name marker of a call `f(a)` on a Fn-bounded `f: F` in a
+// generic body (args[0] = `&f` / `&mut f`); each instance rewrites it to a direct call.
+inline constexpr std::string_view closure_bound_call = "crux_closure_bound$";
 // D116: link name of a generic fn's instance = base + `$g` + 32 hex of BLAKE3(canonical args).
 std::string instance_link_name(const std::string& base, const std::vector<Type>& args);
 struct Expr {

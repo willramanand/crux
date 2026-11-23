@@ -613,6 +613,31 @@ class Instantiator {
         }
         return finish_clone(e, std::move(c));
     }
+    // R4d d3 slice 2 (D747): `f(a)` on a Fn-bounded `f: F` (args[0] = `&f` / `&mut f`) with F
+    // substituted: a closure type -> a direct call of its fn with the env reference (static
+    // dispatch, inlinable); a `fn(A): R` -> a call through the pointer value.
+    void closure_call(Expr& c, Span span) {
+        const Type& target = *c.args[0]->type.element;
+        if (target.fn_pointer()) {
+            auto callee = std::move(c.args[0]->args[0]);
+            c.args[0] = std::move(callee);
+            c.link_name.clear();
+            c.dyn_slot = Expr::fn_pointer_slot;
+            return;
+        }
+        const auto found = program.structures->find(target.name.str());
+        if (target.form != Type::Named || found == program.structures->end() ||
+            !found->second->closure) {
+            fail(current_unit, "E0102",
+                 "internal: a closure-bound call in a generic instance got " + display_type(target),
+                 span);
+        }
+        const Function& closure = *found->second->closure;
+        c.text = closure.name;
+        c.link_name = closure.link_name;
+        c.dyn_slot = -1;
+        note_callee(c.link_name);
+    }
     static E clone_node(const Expr& e) {
         auto c = std::make_unique<Expr>();
         c->kind = e.kind;
@@ -689,6 +714,10 @@ class Instantiator {
         c->dyn_slot_calls = e.dyn_slot_calls;
         if (e.kind == Expr::Cast && e.dyn_interface) {
             dyn_vtable(*c);
+        }
+        if (e.link_name == closure_bound_call) {
+            closure_call(*c, e.span);
+            return c;
         }
         if (e.instance_call) {
             auto call = std::make_shared<InstanceCall>();
