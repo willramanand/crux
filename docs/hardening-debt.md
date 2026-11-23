@@ -287,6 +287,9 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] project | R6a.8: `libraries = []` still creates a map entry -> lock digest moves for empty list, manual says only packages naming libraries | src/project.cpp:501 package_at | HX
 - [ ] docs | R6a.8: manual says libraries found on SDK / toolchain paths only; COFF link.exe / lld-link also search linker cwd for name.lib -> verify + reword (or pin cwd) | docs/manual/17-c-interop.md:121 | HX
 
+- [ ] modules | R5.3d s2: `import std::memory` facade compiles every leaf (alloc_ref, shared...) into the program slot IR even when unused (test_raw_memory_access saw AllocRef.slots inttoptr) -> lazy per-item emission for pub-import re-exports (compile time, pay-for-what-you-use) | src module loading / cgu | HX / perf phase
+- [ ] process | G3-only tests caught 2 stale expectations this round (u8*? reject row, inttoptr count) after merges -> builders whose step changes std layout or C types should run the G3 tests they touch (-k) | tests/test_compiler.py | n/a
+
 ## Tooling (lane C)
 - [x] fmt-cx | (done `s1-fmt-2`) S1 slice 1 lexer: `$"` holes skipped by brace depth (text literal nested in a hole not scanned); `.invalid` has no error codes and no negative tests (C++ E0006 / E0007 / E0100); char literals not validated; trivia not emitted; corpus = 34 files, no fuzz | tools/fmt-cx/lex.cx interpolated / next, tests/test_fmt_cx.py | S1 slice 2
 - [x] fmt-cx | (done `s1-fmt-3`, D-C48 fixed cap 32) S1 slice 2: E0002 `$"` nesting limit not ported, Crux hole / interpolated recursion uncapped (stack overflow on hostile depth) (D-C46) | tools/fmt-cx/lex.cx hole / interpolated | HX

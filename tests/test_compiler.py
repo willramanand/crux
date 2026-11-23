@@ -9229,7 +9229,11 @@ fn main():i32{
                    if json.loads(path.read_text())["output"] == str(executable)]
         ir = slot_ir(records[0].parent)
         self.assertRegex(function_body(ir, "crux_fn_main$we"), r"inttoptr i64 %v\d+ to ptr")
-        self.assertEqual(ir.count("inttoptr"), 1, ir)
+        # Only `we` may lower to inttoptr; std leaves pulled in by the std::memory facade
+        # (R5.3d slice 2) carry their own and are not this test's subject.
+        user_ir = "".join(chunk for chunk in re.split(r"(?m)^(?=define )", ir)
+                          if chunk.startswith("define") and "@crux_fn_main$" in chunk.split("\n", 1)[0])
+        self.assertEqual(user_ir.count("inttoptr"), 1, user_ir)
         wo = function_body(ir, "crux_fn_main$wo")
         self.assertRegex(wo, r"getelementptr i8, ptr null, i64 %v\d+")
         self.assertNotIn("inttoptr", wo)
