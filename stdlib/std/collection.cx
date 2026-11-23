@@ -177,6 +177,162 @@ pub fn ArrayList.pop(self: &mut Self): T? {
     }
 }
 
+/// Inserts `value` at `index`, shifting the elements after it one place right; on failure the
+/// list is unchanged and `value` is dropped. Panics unless `index <= len()`.
+pub fn ArrayList.try_insert(self: &mut Self, index: usize, value: T) fails AllocError {
+    assert(index <= self.count, "ArrayList: insert index out of range");
+    if (self.count == self.room) {
+        try self.try_reserve(1);
+    }
+    self.place(index, move value);
+    return ok();
+}
+
+/// `try_insert`; stops the program when the allocator fails (D830).
+pub fn ArrayList.insert(self: &mut Self, index: usize, value: T) {
+    assert(index <= self.count, "ArrayList: insert index out of range");
+    if (self.count == self.room) {
+        self.reserve(1);
+    }
+    self.place(index, move value);
+}
+
+/// Shifts `index..count` one place right and writes `value` at `index` (room checked by the
+/// caller: `count < room`, `index <= count`).
+fn ArrayList.place(self: &mut Self, index: usize, value: T) {
+    unsafe {
+        let at = self.ptr.add(index);
+        memory::copy(at.cast_const(), at.add(1), self.count - index);
+        at.write(move value);
+    }
+    self.count = self.count + 1;
+}
+
+/// Removes and returns the element at `index`, shifting the elements after it one place left
+/// (order kept, O(len)). Panics unless `index < len()`.
+pub fn ArrayList.remove(self: &mut Self, index: usize): T {
+    assert(index < self.count, "ArrayList: remove index out of range");
+    self.count = self.count - 1;
+    unsafe {
+        let at = self.ptr.add(index);
+        let value = at.read();
+        memory::copy(at.add(1).cast_const(), at, self.count - index);
+        return move value;
+    }
+}
+
+/// Removes and returns the element at `index`, moving the last element into its place (O(1),
+/// order not kept). Panics unless `index < len()`.
+pub fn ArrayList.swap_remove(self: &mut Self, index: usize): T {
+    assert(index < self.count, "ArrayList: swap_remove index out of range");
+    self.count = self.count - 1;
+    unsafe {
+        let at = self.ptr.add(index);
+        let value = at.read();
+        if (index != self.count) {
+            memory::copy_nonoverlapping(self.ptr.add(self.count).cast_const(), at, 1);
+        }
+        return move value;
+    }
+}
+
+/// Keeps the first `n` elements and drops the rest, first to last; the capacity is kept. No
+/// effect when `n >= len()`.
+pub fn ArrayList.truncate(self: &mut Self, n: usize) {
+    if (n >= self.count) {
+        return;
+    }
+    let end = self.count;
+    // Shorten first: the dropped tail is no longer part of the list while its destructors run.
+    self.count = n;
+    var i = n;
+    while (i < end) {
+        unsafe {
+            let element = self.ptr.add(i).read();
+        }
+        i = i + 1;
+    }
+}
+
+/// Drops every element (first to last); the capacity is kept.
+pub fn ArrayList.clear(self: &mut Self) {
+    self.truncate(0);
+}
+
+/// Gives back unused capacity: an empty list frees its block, otherwise the block shrinks to
+/// `len()` elements. When the allocator cannot shrink, the list keeps its larger block (D835).
+pub fn ArrayList.shrink_to_fit(self: &mut Self) {
+    if (memory::size_of<T>() == 0 || self.room == self.count) {
+        return;
+    }
+    // Both layouts are valid (the current one was when the block was made; a smaller one is
+    // too), so the error arm never runs.
+    match self.shrink_block() {
+        ok() => {},
+        err(e) => {},
+    }
+}
+
+/// `shrink_to_fit`'s work: frees the block of an empty list, else resizes it to `count`
+/// elements. On failure the list keeps its block.
+fn ArrayList.shrink_block(self: &mut Self) fails AllocError {
+    let old = try block_layout<T>(self.room);
+    if (self.count == 0) {
+        unsafe {
+            self.alloc.free(memory::transmute<BytePtr>(self.ptr), old);
+        }
+        self.ptr = dangling<T>();
+        self.room = 0;
+        return ok();
+    }
+    let wanted = try block_layout<T>(self.count);
+    unsafe {
+        let block = try self.alloc.realloc(memory::transmute<BytePtr>(self.ptr), old, wanted.size());
+        self.ptr = memory::transmute<ElementPtr<T>>(block);
+    }
+    self.room = self.count;
+    return ok();
+}
+
+/// Appends a copy of every element of `items` (one `memcpy`), growing once; on failure the
+/// list is unchanged. Free function with `T: Copy` (D831); `items` cannot borrow `list`.
+pub fn try_extend_from_slice<T: Copy>(list: &mut ArrayList<T>, items: Slice<T>) fails AllocError {
+    let n = items.len();
+    try list.try_reserve(n);
+    unsafe {
+        memory::copy_nonoverlapping(items.as_ptr(), list.ptr.add(list.count), n);
+    }
+    list.count = list.count + n;
+    return ok();
+}
+
+/// `try_extend_from_slice`; stops the program when the allocator fails (D830).
+pub fn extend_from_slice<T: Copy>(list: &mut ArrayList<T>, items: Slice<T>) {
+    let n = items.len();
+    list.reserve(n);
+    unsafe {
+        memory::copy_nonoverlapping(items.as_ptr(), list.ptr.add(list.count), n);
+    }
+    list.count = list.count + n;
+}
+
+/// True when both lists hold equal elements in the same order (`ops::Eq` per element; the
+/// allocators and capacities are not compared). Free function with `T: ops::Eq` (D835): a
+/// conformance of `ArrayList<T>` to `ops::Eq` waits for conditional conformance.
+pub fn equal<T: ops::Eq>(a: &ArrayList<T>, b: &ArrayList<T>): bool {
+    if (a.count != b.count) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.count) {
+        if (!a[i].eq(&b[i])) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
 /// A view of the elements, borrowing the list. Free function with `T: Copy` for now (D831):
 /// a view of non-Copy elements is E0901 in a signature, so `list.as_slice()` waits for that.
 pub fn as_slice<T: Copy>(list: &ArrayList<T>): Slice<T> from list {

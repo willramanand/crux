@@ -168,6 +168,56 @@ def wide_cast_model(value, source, target):
     return ("ok", number) if low <= number <= high else ("trap", "P0004")
 
 
+def arraylist_model_hash(sequences):
+    """Python-list model of test_std_arraylist_differential: same xorshift64 stream, same ops,
+    same fold; returns the final hash the Crux program must reach."""
+    mask = (1 << 64) - 1
+    state = [88172645463325252, 1469598103934665603]  # PRNG state, hash
+
+    def mix(x):
+        x ^= (x << 13) & mask
+        x ^= x >> 7
+        return x ^ ((x << 17) & mask)
+
+    def rand():
+        state[0] = mix(state[0])
+        return state[0]
+
+    def fold(v):
+        state[1] = mix(state[1] ^ (v & mask))
+
+    for _ in range(sequences):
+        xs = []
+        for _ in range(1 + rand() % 32):
+            r = rand()
+            op, a, n = r % 9, r >> 8, len(xs)
+            v = a % 1000
+            if op <= 1:
+                xs.append(v)
+            elif op == 2:
+                fold(xs.pop() if xs else 7777)
+            elif op == 3:
+                xs.insert(a % (n + 1), v)
+            elif op == 4 and n > 0:
+                fold(xs.pop(a % n))
+            elif op == 5 and n > 0:
+                i = a % n
+                value, last = xs[i], xs.pop()
+                if i < len(xs):
+                    xs[i] = last
+                fold(value)
+            elif op == 6:
+                del xs[a % (n + 2):]
+            elif op == 7:
+                xs.extend((v, v + 1, v + 2))
+            elif op == 8:
+                fold(len(xs))
+        fold(len(xs))
+        for value in xs:
+            fold(value)
+    return state[1]
+
+
 class CompilerTests(unittest.TestCase):
     count = 0
 
@@ -13348,6 +13398,134 @@ fn main():i32{
                 data = self.reject(self.ARRAYLIST_PRELUDE + "fn main() { var xs = ArrayList<i64>.new();"
                                    " xs.push(1); " + body + " }\n", "E0202")
                 self.assertEqual(data["diagnostics"][0]["code"], "E0202", data)
+
+    def test_std_arraylist_ops(self):
+        # R5.4b (D835): insert / remove / swap_remove / truncate / clear / shrink_to_fit,
+        # collection::extend_from_slice (T: Copy) and collection::equal (T: ops::Eq). Removed
+        # owned elements move out (dropped by the caller), truncated ones drop once, first to
+        # last; Failing sweep on try_insert / try_extend_from_slice: list unchanged, the
+        # rejected value drops once, nothing leaks.
+        program = self.ARRAYLIST_PRELUDE + (
+            "fn main(): i32 {\n"
+            "    var xs = ArrayList<i64>.new();\n"
+            "    xs.push(1); xs.push(3); xs.insert(1, 2); xs.insert(0, 0); xs.insert(4, 4);\n"
+            "    if (xs.len() != 5 || xs[0] != 0 || xs[1] != 1 || xs[2] != 2 || xs[3] != 3"
+            " || xs[4] != 4) { return 1; }\n"
+            "    if (xs.remove(1) != 1 || xs.len() != 4 || xs[1] != 2) { return 2; }\n"
+            "    if (xs.swap_remove(0) != 0 || xs[0] != 4 || xs.len() != 3) { return 3; }\n"
+            "    let more: i64[3] = [7, 8, 9]; collection::extend_from_slice(&mut xs, &more);\n"
+            "    if (xs.len() != 6 || xs[5] != 9) { return 4; }\n"
+            "    xs.truncate(9); xs.truncate(2); if (xs.len() != 2 || xs.capacity() < 6) { return 5; }\n"
+            "    xs.shrink_to_fit(); if (xs.capacity() != 2 || xs[1] != 2) { return 6; }\n"
+            "    var ys = ArrayList<i64>.new(); ys.push(4); ys.push(2);\n"
+            "    if (!collection::equal(&xs, &ys)) { return 7; }\n"
+            "    ys[1] = 5; if (collection::equal(&xs, &ys)) { return 8; }\n"
+            "    ys.push(1); if (collection::equal(&xs, &ys)) { return 9; }\n"
+            "    let c = Shared.new(Counting.new(Heap {}));\n"
+            "    { var zs = ArrayList<i64>.using(AllocRef.shared(c.clone())); zs.push(1);\n"
+            "      zs.clear(); zs.shrink_to_fit();\n"
+            "      if (zs.capacity() != 0 || c.get().live_blocks() != 0) { return 10; }\n"
+            "      var units = ArrayList<Unit>.new(); units.push(Unit {}); units.insert(0, Unit {});\n"
+            "      let u = units.swap_remove(0); units.shrink_to_fit();\n"
+            "      if (units.len() != 1) { return 11; } }\n"
+            "    let log = Shared.new(Cell.new(0 as i64));\n"
+            "    { var ts = ArrayList<Tracked>.using(AllocRef.shared(c.clone()));\n"
+            "      ts.push(tracked(1, &log)); ts.push(tracked(2, &log)); ts.push(tracked(3, &log));\n"
+            "      ts.push(tracked(4, &log)); ts.push(tracked(5, &log)); ts.push(tracked(6, &log));\n"
+            "      ts.truncate(3); if (log.get().get() != 456) { return 12; }\n"
+            "      { let r = ts.remove(0); if (r.id != 1 || ts[0].id != 2) { return 13; } }\n"
+            "      { let s = ts.swap_remove(0); if (s.id != 2 || ts[0].id != 3) { return 14; } }\n"
+            "      if (log.get().get() != 45612) { return 15; } ts.shrink_to_fit(); }\n"
+            "    if (log.get().get() != 456123 || c.get().live_blocks() != 0) { return 16; }\n"
+            "    var k: usize = 0;\n"
+            "    while (k < 4) {\n"
+            "        let f = Shared.new(Failing.new(Counting.new(Heap {}), k));\n"
+            "        let seen = Shared.new(Cell.new(0 as i64));\n"
+            "        { var ts = ArrayList<Tracked>.using(AllocRef.shared(f.clone()));\n"
+            "          var n: i64 = 0; var failed = false;\n"
+            "          while (n < 40 && !failed) {\n"
+            "              failed = match ts.try_insert(0, tracked(1, &seen)) {"
+            " ok() => false, err(e) => true, };\n"
+            "              if (!failed) { n = n + 1; } }\n"
+            "          if (!failed || ts.len() as i64 != n) { return 17; }\n"
+            "          if (seen.get().get() != 1) { return 18; } }\n"
+            "        let g = Shared.new(Failing.new(Counting.new(Heap {}), k));\n"
+            "        { var vs = ArrayList<i64>.using(AllocRef.shared(g.clone()));\n"
+            "          let chunk: i64[5] = [1, 2, 3, 4, 5]; var n: usize = 0; var failed = false;\n"
+            "          while (n < 400 && !failed) {\n"
+            "              failed = match collection::try_extend_from_slice(&mut vs, &chunk) {"
+            " ok() => false, err(e) => true, };\n"
+            "              if (!failed) { n = n + 5; } }\n"
+            "          if (!failed || vs.len() != n) { return 19; } }\n"
+            "        if (f.get().inner().live_blocks() != 0 || g.get().inner().live_blocks() != 0) {"
+            " return 20; }\n"
+            "        k = k + 1; }\n"
+            "    return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
+    def test_std_arraylist_ops_guards(self):
+        # R5.4b: an index out of range stops the program (P0009) on insert / remove / swap_remove.
+        for call, message in (("xs.insert(2, 9);", "insert index out of range"),
+                              ("let v = xs.remove(1);", "remove index out of range"),
+                              ("let v = xs.swap_remove(5);", "swap_remove index out of range")):
+            with self.subTest(call=call):
+                source = self.fixture(self.ARRAYLIST_PRELUDE + (
+                    "fn main(): i32 { var xs = ArrayList<i64>.new(); xs.push(1); " + call
+                    + " return 0; }\n"))
+                executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+                result = self.invoke("build", source, "-o", executable, "--format", "json")
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                run = subprocess.run([str(executable)], capture_output=True, text=True,
+                                     timeout=10 * SCALE)
+                self.assertEqual(run.returncode, 3, run.stderr)
+                self.assertIn("P0009", run.stderr)
+                self.assertIn(message, run.stderr)
+
+    def test_std_arraylist_differential(self):
+        # R5.4b: seeded random op sequences on ArrayList<i64> vs a Python list model. The Crux
+        # program and the model share one xorshift64 stream and fold every result (popped /
+        # removed values, lengths, capacities after shrink, final contents) into one hash; the
+        # program returns 42 when its hash matches the model's. CRUX_ARRAYLIST_SEQUENCES sets
+        # the count (10^5 in the full tier; the fast smoke tier runs fewer). O0 + O2.
+        sequences = int(os.environ.get("CRUX_ARRAYLIST_SEQUENCES", "100000"))
+        expected = arraylist_model_hash(sequences)
+        program = self.ARRAYLIST_PRELUDE + (
+            "fn next(s: &mut u64): u64 { var x = *s; x = x ^ (x << 13); x = x ^ (x >> 7);"
+            " x = x ^ (x << 17); *s = x; return x; }\n"
+            "fn fold(h: &mut u64, v: u64) { var x = *h ^ v; x = x ^ (x << 13); x = x ^ (x >> 7);"
+            " x = x ^ (x << 17); *h = x; }\n"
+            "fn main(): i32 {\n"
+            "    var s: u64 = 88172645463325252; var h: u64 = 1469598103934665603;\n"
+            "    var q: u64 = 0;\n"
+            "    while (q < @SEQ@) {\n"
+            "        var xs = ArrayList<i64>.new();\n"
+            "        let steps = 1 + next(&mut s) % 32; var t: u64 = 0;\n"
+            "        while (t < steps) {\n"
+            "            let r = next(&mut s); let op = r % 9; let a = r >> 8;\n"
+            "            let n = xs.len() as u64; let v = (a % 1000) as i64;\n"
+            "            if (op <= 1) { xs.push(v); }\n"
+            "            else if (op == 2) { fold(&mut h, (xs.pop() ?? 7777) as u64); }\n"
+            "            else if (op == 3) { xs.insert((a % (n + 1)) as usize, v); }\n"
+            "            else if (op == 4 && n > 0) { fold(&mut h, xs.remove((a % n) as usize) as u64); }\n"
+            "            else if (op == 5 && n > 0) {"
+            " fold(&mut h, xs.swap_remove((a % n) as usize) as u64); }\n"
+            "            else if (op == 6) { xs.truncate((a % (n + 2)) as usize); }\n"
+            "            else if (op == 7) { let more: i64[3] = [v, v + 1, v + 2];"
+            " collection::extend_from_slice(&mut xs, &more); }\n"
+            "            else if (op == 8) { xs.shrink_to_fit();"
+            " fold(&mut h, xs.capacity() as u64); }\n"
+            "            if (xs.capacity() < xs.len()) { return 2; }\n"
+            "            t = t + 1; }\n"
+            "        fold(&mut h, xs.len() as u64);\n"
+            "        var i: usize = 0; while (i < xs.len()) { fold(&mut h, xs[i] as u64); i = i + 1; }\n"
+            "        q = q + 1; }\n"
+            "    if (h != @HASH@) { return 1; }\n"
+            "    return 42; }\n").replace("@SEQ@", str(sequences)).replace("@HASH@", str(expected))
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode, sequences=sequences):
+                self.native(program, 42, mode=mode)
 
     def test_std_shared_count_guard(self):
         # R5.3a security guard: a count at usize::MAX (reachable by forgetting clones) stops

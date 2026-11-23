@@ -163,6 +163,17 @@ fn main(): i32 {
         while (i < 200) { xs.push(Boxed { inner: new Value { v: i } }); i = i + 1; }
         let last = xs.pop();
         if (xs.len() != 199 || xs[198].inner.v != 198) { return 1; }
+        // R5.4b: shifting ops + truncate / shrink move or drop each owned element once.
+        xs.insert(0, Boxed { inner: new Value { v: -1 } });
+        xs.insert(100, Boxed { inner: new Value { v: -2 } });
+        let front = xs.remove(0);
+        let mid = xs.swap_remove(10);
+        xs.truncate(50);
+        xs.shrink_to_fit();
+        if (front.inner.v != -1 || mid.inner.v != 10 || xs[10].inner.v != 198) { return 3; }
+        if (xs.len() != 50 || xs.capacity() != 50) { return 4; }
+        xs.clear();
+        xs.shrink_to_fit();
     }
     if (c.get().live_blocks() != 0) { return 2; }
     return 0;

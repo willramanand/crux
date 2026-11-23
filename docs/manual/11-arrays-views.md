@@ -229,6 +229,44 @@ fn main(): i32 {
 }
 ```
 
+Changing the middle of a list:
+
+- `insert(i, v)` shifts the elements from `i` on one place right (`i <= len()`); `try_insert`
+  returns the `AllocError` instead of stopping the program.
+- `remove(i)` gives the element at `i` back and shifts the rest left (order kept, O(len));
+  `swap_remove(i)` moves the last element into the hole instead (O(1), order not kept). An index
+  past the end stops the program (`P0009`).
+- `truncate(n)` drops every element from `n` on, first to last; `clear()` drops them all. Both keep
+  the capacity; `shrink_to_fit()` then gives the unused part back (an empty list frees its block).
+- For `Copy` elements, `collection::extend_from_slice(&mut list, view)` appends a copy of a whole
+  view with one copy (`try_extend_from_slice` too). `collection::equal(&a, &b)` compares two lists
+  element by element (`T: ops::Eq`); `a == b` on lists waits for conditional conformance.
+
+```crux run expect-exit=42
+module arrays::edits;
+
+import std::collection;
+import std::collection::ArrayList;
+
+fn main(): i32 {
+    var xs = ArrayList<i32>.new();
+    let start: i32[4] = [1, 2, 4, 5];
+    collection::extend_from_slice(&mut xs, &start);
+    xs.insert(2, 3);
+    let first = xs.remove(0);
+    let moved = xs.swap_remove(0);
+    xs.truncate(2);
+    xs.shrink_to_fit();
+    var want = ArrayList<i32>.new();
+    want.push(5);
+    want.push(3);
+    if (!collection::equal(&xs, &want) || xs.capacity() != 2) {
+        return 1;
+    }
+    return first + moved * 10 + 21;
+}
+```
+
 ## Embedding files
 
 `@build::embed("path")` puts a file's bytes into the program at compile time as a static, read-only
