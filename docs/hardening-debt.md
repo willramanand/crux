@@ -290,6 +290,9 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] modules | R5.3d s2: `import std::memory` facade compiles every leaf (alloc_ref, shared...) into the program slot IR even when unused (test_raw_memory_access saw AllocRef.slots inttoptr) -> lazy per-item emission for pub-import re-exports (compile time, pay-for-what-you-use) | src module loading / cgu | HX / perf phase
 - [ ] process | G3-only tests caught 2 stale expectations this round (u8*? reject row, inttoptr count) after merges -> builders whose step changes std layout or C types should run the G3 tests they touch (-k) | tests/test_compiler.py | n/a
 
+- [ ] borrow | R5.6a: overlaps() fresh-field early return runs before common-prefix loop; sound because arena-side conflict rides the input shared-loan path, but uncommented + unseeded -> comment + seed A10 (create on arena reached via `from`-returning getter, then reset) | src/borrowing.cpp:383 | HX
+- [ ] borrow | R5.6a: no seed for loop `while .. { let x = a.create(i); *x += 1; }` then reset (accept today, exit 6); call site reuses one fresh origin -> seed A11 so scheme change can't silently break it | tests/borrow_model/seeds.py ARENA | HX
+
 ## Tooling (lane C)
 - [x] fmt-cx | (done `s1-fmt-2`) S1 slice 1 lexer: `$"` holes skipped by brace depth (text literal nested in a hole not scanned); `.invalid` has no error codes and no negative tests (C++ E0006 / E0007 / E0100); char literals not validated; trivia not emitted; corpus = 34 files, no fuzz | tools/fmt-cx/lex.cx interpolated / next, tests/test_fmt_cx.py | S1 slice 2
 - [x] fmt-cx | (done `s1-fmt-3`, D-C48 fixed cap 32) S1 slice 2: E0002 `$"` nesting limit not ported, Crux hole / interpolated recursion uncapped (stack overflow on hostile depth) (D-C46) | tools/fmt-cx/lex.cx hole / interpolated | HX
