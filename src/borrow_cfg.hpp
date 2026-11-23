@@ -56,6 +56,7 @@ struct Step {
         Prune,     // a compound `stmt` joined: prune at its After point
         ClearHeld, // a jump or back edge drops the temporaries' loans
         ArmExpr,   // a `match` statement arm without a block: evaluate arm->expr
+        ArmGuard,  // L8 (D649): a `match` statement arm's guard, after its bindings
         Return,    // `stmt` returns: no successor
         End        // the body falls off its end: results must be handled
     } kind;

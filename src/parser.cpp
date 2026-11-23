@@ -1748,6 +1748,9 @@ class Parser {
                 auto arm = std::make_unique<MatchArm>();
                 arm->span.start = peek().span.start;
                 match_pattern(*arm);
+                if (eat("if")) { // L8 (D649) guard
+                    arm->guard = expr(1, false);
+                }
                 need("=>");
                 if (at("{")) {
                     arm->body = block();

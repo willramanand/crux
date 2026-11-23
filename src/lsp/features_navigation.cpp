@@ -244,6 +244,9 @@ const Expr* folded_text(const Module& module, Span span) {
             }
         }
         for (const auto& arm : e->arms) {
+            if (arm && arm->guard) {
+                exprs.push_back(arm->guard.get());
+            }
             if (arm && arm->expr) {
                 exprs.push_back(arm->expr.get());
             }
@@ -309,6 +312,9 @@ void each_expr(const Module& module, const std::function<void(const Expr&)>& vis
             }
         }
         for (const auto& arm : e->arms) {
+            if (arm && arm->guard) {
+                exprs.push_back(arm->guard.get());
+            }
             if (arm && arm->expr) {
                 exprs.push_back(arm->expr.get());
             }

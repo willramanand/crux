@@ -73,6 +73,9 @@ const Expr* match_at(const Expr* e, Span span) {
         }
     }
     for (const auto& arm : e->arms) {
+        if (const auto* found = match_at(arm->guard.get(), span)) {
+            return found;
+        }
         if (const auto* found = match_at(arm->expr.get(), span)) {
             return found;
         }

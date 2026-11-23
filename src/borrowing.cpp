@@ -1266,6 +1266,9 @@ class MayDefs {
                     out.push_back(symbol);
                 }
             }
+            if (arm->guard) {
+                named(*arm->guard, out);
+            }
             if (arm->expr) {
                 named(*arm->expr, out);
             }
@@ -1416,6 +1419,9 @@ class MayDefs {
                 for (int symbol : arm->symbols) {
                     bind(symbol, scrutinee, e.args[0]->type.reference());
                 }
+                if (arm->guard) {
+                    value(*arm->guard);
+                }
                 if (arm->expr) {
                     joined = unify(joined, value(*arm->expr));
                 }
@@ -1534,6 +1540,9 @@ class StaticDefs {
                 case Step::ArmExpr:
                     expression(classes, *step.arm->expr, row, skip_m);
                     break;
+                case Step::ArmGuard:
+                    expression(classes, *step.arm->guard, row, skip_m);
+                    break;
                 case Step::Return:
                     if (step.stmt->expr) {
                         expression(classes, *step.stmt->expr, row, skip_m);
@@ -1633,6 +1642,9 @@ class StaticDefs {
             }
         }
         for (const auto& arm : e.arms) {
+            if (arm->guard) {
+                calls(classes, *arm->guard, row);
+            }
             if (arm->expr) {
                 calls(classes, *arm->expr, row);
             }
@@ -2033,6 +2045,10 @@ class BorrowChecker {
         loans.push_back(std::move(loan));
     }
     std::map<const Expr*, std::map<std::pair<Path, bool>, int>> identities;
+    // L8 (D649): the places a `&mut` scrutinee designates, per guarded arm. A guard may read them
+    // but not write or `&mut`-borrow them: a false guard falls through to later arms that bind
+    // payload fields by the variant the scrutinee held when it was dispatched.
+    std::unordered_map<const MatchArm*, std::vector<Path>> guard_frozen;
     // D410: loans from oracle_loans on were taken by the oracle pass; oracle_indexed marks those
     // the sparse pass has put back in the place index (restored to before the oracle).
     size_t oracle_loans = SIZE_MAX;
@@ -2469,7 +2485,7 @@ class BorrowChecker {
         // Linear in arms + tags (enums have no variant cap, so no arms x tags scan).
         std::unordered_set<size_t> named;
         for (const auto& candidate : e.arms) {
-            if (!candidate->wildcard) {
+            if (!candidate->wildcard && !candidate->guard) { // D649: a false guard falls through
                 named.insert(candidate->variant_index);
             }
         }
@@ -2544,7 +2560,7 @@ class BorrowChecker {
     void narrow(const Expr& e, const MatchArm& arm, const Path& path, State& state) const {
         std::unordered_set<size_t> named; // the catch-all holds none of these
         for (const auto& candidate : e.arms) {
-            if (arm.wildcard && !candidate->wildcard) {
+            if (arm.wildcard && !candidate->wildcard && !candidate->guard) {
                 named.insert(candidate->variant_index);
             }
         }
@@ -3284,7 +3300,10 @@ class BorrowChecker {
         diagnostic.related.push_back({source.locate(loan.span), kind + " loan taken here"});
         source.fail(std::move(diagnostic));
     }
-    Reference borrow(const Expr& point, const Access& place, bool mut, State& state) {
+    // `check` = false takes the loan without the conflict query: a guard's freeze loan (D649)
+    // is made after the arm's payload bindings, whose loans it must not conflict with.
+    Reference borrow(const Expr& point, const Access& place, bool mut, State& state,
+                     bool check = true) {
         if (mut && !place.mut) {
             source.fail("E0202", "exclusive access cannot be obtained from a shared loan",
                         point.span);
@@ -3297,7 +3316,9 @@ class BorrowChecker {
             source.fail("E0902", "loop-carried reborrow identity requires a more precise analysis",
                         point.span);
         }
-        access(place, mut, state, point.span, &point);
+        if (check) {
+            access(place, mut, state, point.span, &point);
+        }
         if (found == by_path.end()) {
             by_path[std::move(key)] = id;
             add_loan({place.path, mut, point.span, place.handle_read});
@@ -3960,6 +3981,41 @@ class BorrowChecker {
         retain(state, result);
         return result;
     }
+    // Records the scrutinee places of each guarded arm of a `&mut` match (see guard_frozen).
+    void freeze_guards(const Expr& e, const Value& scrutinee) {
+        if (e.args[0]->type.form != Type::MutableReference) {
+            return;
+        }
+        for (const auto& arm : e.arms) {
+            if (!arm->guard) {
+                continue;
+            }
+            auto& paths = guard_frozen[arm.get()];
+            for (const auto& reference : scrutinee.references.def()) {
+                const auto& path = loans.at(static_cast<size_t>(reference.loan)).path;
+                if (std::find(paths.begin(), paths.end(), path) == paths.end()) {
+                    paths.push_back(path);
+                }
+            }
+        }
+    }
+    // An arm's guard runs with a shared loan on the scrutinee places held: reads pass, any
+    // mutable use or assignment of them is E0202. The loan ends with the guard.
+    void guard_expression(const MatchArm& arm, State& state) {
+        const size_t held = state.held().size();
+        if (const auto found = guard_frozen.find(&arm); found != guard_frozen.end()) {
+            Value frozen;
+            for (const auto& path : found->second) {
+                frozen.references.add(
+                    borrow(*arm.guard, Access{path, {}, false, true}, false, state, false));
+            }
+            retain(state, frozen);
+        }
+        expression(*arm.guard, state);
+        if (state.held().size() > held) {
+            state.truncate_held(held);
+        }
+    }
     Value match_payload(const Expr& e, const MatchArm& arm, size_t index, const Value& scrutinee,
                         State& state) {
         if (!e.args[0]->type.reference()) {
@@ -4104,6 +4160,7 @@ class BorrowChecker {
                 discharge(scrutinee, state, e.args[0]->span);
             }
             const auto referent = borrowed_referent(e, scrutinee, state);
+            freeze_guards(e, scrutinee);
             state.truncate_held(outer_held);
             auto held = state.held();
             auto held_results = state.held_results();
@@ -4126,6 +4183,9 @@ class BorrowChecker {
                     }
                 }
                 prune(branch, liveness->arm(arm.get()));
+                if (arm->guard) { // D649: reads / borrows only (E0313 refuses moves)
+                    guard_expression(*arm, branch);
+                }
                 auto result = expression(*arm->expr, branch);
                 // sp6f2: under the sparse engine the escape summary decides; a hit replays the
                 // per-reference scan below (raising nothing = E9000).
@@ -4972,6 +5032,9 @@ class BorrowChecker {
             case Step::ArmExpr:
                 expression(*step.arm->expr, state);
                 break;
+            case Step::ArmGuard:
+                guard_expression(*step.arm, state);
+                break;
             case Step::Return: {
                 const auto& st = *step.stmt;
                 if (st.expr) {
@@ -5082,6 +5145,7 @@ class BorrowChecker {
             state.release_held_result();
         }
         state.clear_held();
+        freeze_guards(e, scrutinee);
         for (size_t index = 0; index < e.arms.size(); ++index) {
             const auto& arm = e.arms[index];
             if (!match_arm_possible(e, *arm, scrutinee)) {

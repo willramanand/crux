@@ -76,12 +76,27 @@ class Builder {
         }
     }
     // Each arm starts from `from`, records its entry, defines its bindings, then joins.
+    // L8 (D649): a guard runs after the bindings; its false edge reaches every later arm.
     template <class Arm> void arms(std::vector<std::unique_ptr<MatchArm>>& all, Arm&& arm_code) {
         const uint32_t from = current, join = block();
-        for (auto& arm : all) {
-            current = block();
-            edge(from, current);
+        std::vector<uint32_t> entries;
+        for (size_t i = 0; i < all.size(); ++i) {
+            entries.push_back(block());
+            edge(from, entries.back());
+        }
+        for (size_t i = 0; i < all.size(); ++i) {
+            auto& arm = all[i];
+            current = entries[i];
             emit({Instruction::Arm, -1, nullptr, nullptr, arm.get()});
+            if (arm->guard) {
+                expression(*arm->guard, false);
+                const uint32_t guarded = current;
+                for (size_t j = i + 1; j < all.size(); ++j) {
+                    edge(guarded, entries[j]);
+                }
+                current = block();
+                edge(guarded, current);
+            }
             arm_code(*arm);
             edge(current, join);
         }
@@ -315,6 +330,9 @@ class ForwardBuilder {
             temporaries(*arg);
         }
         for (const auto& arm : e.arms) {
+            if (arm->guard) {
+                temporaries(*arm->guard);
+            }
             if (arm->expr) {
                 temporaries(*arm->expr);
             }
@@ -434,6 +452,12 @@ class ForwardBuilder {
                 open();
                 for (int symbol : arm->symbols) {
                     declare(symbol);
+                }
+                if (arm->guard) {
+                    Step guard{Step::ArmGuard};
+                    guard.arm = arm.get();
+                    emit(guard);
+                    temporaries(*arm->guard);
                 }
                 if (arm->body) {
                     statements(*arm->body);

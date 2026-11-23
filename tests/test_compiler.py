@@ -3982,6 +3982,97 @@ fn main():i32{
             "return 42; }\n")
         self.native(program, exit_code=42)
 
+    def test_l8_match_guards(self):
+        # L8 slice 2 (D649): `pattern if cond =>`; a false guard re-dispatches to the later arms
+        # (enum + value matches, owned payload with cleanup, borrowed scrutinee); guarded arms
+        # never count for exhaustiveness; a guard may not move, and may not write or `&mut`-borrow
+        # a `&mut` scrutinee (it only reads it: the later arms bind by the dispatched variant).
+        program = (
+            "module main;\n"
+            "enum Event { quit, damage { amount: i32 }, named { label: i32 } }\n"
+            "fn score(e: Event): i32 { return match e {\n"
+            " .damage { amount } if amount > 10 => 100,\n"
+            " .damage { amount } if amount > 5 => 50,\n"
+            " .damage { amount } => amount,\n"
+            " _ if true => 7,\n"
+            " _ => 0, }; }\n"
+            "fn label(e: Event): i32 { match e {\n"
+            " .named { label } if label > 3 => { return 2; }\n"
+            " .named { label } => { return label; }\n"
+            " _ => { return 9; } } }\n"
+            "fn peek(e: &Event): i32 { return match e {\n"
+            " .damage { amount } if *amount < 0 => -1, _ => 1, }; }\n"
+            "fn bump(e: &mut Event): i32 { match e {\n"
+            " .damage { amount } if *amount > 10 => { return 100; }\n"
+            " .damage { amount } if *amount > 5 => { return 50; }\n"
+            " .damage { amount } => { *amount = 1; return 1; }\n"
+            " _ => { return 0; } } }\n"
+            "fn bucket(n: u8, small: bool): i32 { return match n {\n"
+            " 0..10 if small => 1, 0..10 => 5, 10..=255 => 3, }; }\n"
+            "fn main(): i32 {\n"
+            "if (score(Event.damage { amount: 12 }) != 100) { return 1; }\n"
+            "if (score(Event.damage { amount: 6 }) != 50) { return 2; }\n"
+            "if (score(Event.damage { amount: 3 }) != 3) { return 3; }\n"
+            "if (score(Event.quit) != 7) { return 4; }\n"
+            "if (label(Event.named { label: 6 }) != 2) { return 5; }\n"
+            "if (label(Event.named { label: 2 }) != 2) { return 6; }\n"
+            "if (label(Event.quit) != 9) { return 7; }\n"
+            "let d = Event.damage { amount: -4 };\n"
+            "if (peek(&d) != -1) { return 8; }\n"
+            "var m = Event.damage { amount: 7 };\n"
+            "if (bump(&mut m) != 50) { return 10; }\n"
+            "if (bump(&mut m) != 50) { return 11; }\n"
+            "var n = Event.damage { amount: 2 };\n"
+            "if (bump(&mut n) != 1 || bump(&mut n) != 1) { return 12; }\n"
+            "if (bucket(5, true) != 1 || bucket(5, false) != 5 || bucket(12, true) != 3) { return 9; }\n"
+            "return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=42, mode=mode)
+        rejects = {
+            # a guarded arm covers nothing: .b is still uncovered.
+            "guard not exhaustive": ("enum E { a, b } fn f(e: E): i32 { return match e {"
+                                     " .a => 1, .b if true => 2, }; }", "E0310"),
+            "value guard not exhaustive": ("fn f(x: u8): i32 { return match x {"
+                                           " 0..=255 if x > 3 => 1, }; }", "E0310"),
+            "guard type": ("enum E { a, b } fn f(e: E): i32 { return match e {"
+                           " .a if 1 => 1, _ => 2, }; }", "E0102"),
+            "guard moves": ("struct S { v: i32; } drop fn S(self: &mut S) {} enum E { a { s: S }, b }"
+                            " fn take(s: S): bool { return true; }"
+                            " fn f(e: E): i32 { return match e {"
+                            " .a { s } if take(move s) => 1, _ => 2, }; }", "E0313"),
+            # a guard that mutates the `&mut` scrutinee would leave a later arm binding the fields of
+            # a variant it no longer holds: the guard holds a shared loan on the scrutinee.
+            "guard assigns scrutinee": (
+                "enum E { a { x: i32 }, b { y: i64, z: i64 } }"
+                " fn flip(r: &mut E): bool { *r = E.b { y: 7, z: 9 }; return false; }"
+                " fn f(r: &mut E): i32 { return match r {"
+                " .a { x } if flip(r) => 1, .a { x } => 100 + *x, _ => 3, }; }", "E0202"),
+            "guard reborrows scrutinee": (
+                "enum E { a { x: i32 }, b { y: i64, z: i64 } }"
+                " fn flip(r: &mut E): bool { *r = E.b { y: 7, z: 9 }; return false; }"
+                " fn f(r: &mut E): i32 { return match r {"
+                " .a { x } if flip(&mut *r) => 1, .a { x } => 100 + *x, _ => 3, }; }", "E0202"),
+            "guard borrows scrutinee parent": (
+                "enum E { a { x: i32 }, b { y: i64, z: i64 } } struct S { e: E; }"
+                " fn flip(s: &mut S): bool { s.e = E.b { y: 7, z: 9 }; return false; }"
+                " fn f(s: &mut S): i32 { return match &mut s.e {"
+                " .a { x } if flip(s) => 1, .a { x } => 100 + *x, _ => 3, }; }", "E0202"),
+            "after unguarded": ("enum E { a, b } fn f(e: E): i32 { return match e {"
+                                " .a => 1, .a if true => 2, _ => 3, }; }", "E0311"),
+        }
+        for label, (body, code) in rejects.items():
+            with self.subTest(case=label):
+                self.reject("module m; " + body + " fn main() {}", code)
+        # A false guard un-owns the owned payload binding: the next arm takes it, one drop.
+        prefix = "struct D{value:i32;} struct Marker{} drop fn D(self:&mut D){new Marker{};} "
+        body = ("enum E { a { d: D }, b } fn f(e: E): i32 { return match move e {"
+                " .a { d } if d.value > 100 => 1, .a { d } => d.value, _ => 0, }; }"
+                " fn main(): i32 { return f(E.a { d: D{value:42} }); }")
+        for mode in ("debug", "release"):
+            with self.subTest(drops=mode):
+                self.resources(prefix + body, frees=[1], drops=["D"], mode=mode)
+
     def test_match_value_overlap_names_every_arm(self):
         # [0,10] covers both later arms: 2..=3 is the diagnostic, 5..=6 (not adjacent to
         # [0,10] after sorting) a related location, not silently dropped.

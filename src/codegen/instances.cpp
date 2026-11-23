@@ -75,6 +75,9 @@ template <class F> void walk_expr(const Expr& e, F& visit) {
                 walk_expr(*v.high, visit);
             }
         }
+        if (arm->guard) {
+            walk_expr(*arm->guard, visit);
+        }
         if (arm->expr) {
             walk_expr(*arm->expr, visit);
         }
@@ -679,6 +682,9 @@ class Instantiator {
         for (const auto& v : arm.values) {
             c->values.push_back({v.low ? clone(*v.low) : nullptr, v.high ? clone(*v.high) : nullptr,
                                  v.span, v.exclusive});
+        }
+        if (arm.guard) {
+            c->guard = clone(*arm.guard);
         }
         if (arm.expr) {
             c->expr = clone(*arm.expr);

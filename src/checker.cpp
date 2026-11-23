@@ -3296,7 +3296,7 @@ class Checker {
                         }
                     }
                 }
-                wildcard = true;
+                wildcard = !arm->guard;
             } else {
                 if (!arm->values.empty()) {
                     s.fail("E0102", "literal and range patterns need an integer or char scrutinee",
@@ -3323,7 +3323,10 @@ class Checker {
                     s.fail("E0102", "result pattern payload count does not match its variant",
                            arm->span);
                 }
-                if (!covered.insert(arm->variant_index).second) {
+                // D649: a guarded arm covers nothing; after an unguarded arm of its variant it
+                // is unreachable.
+                if (arm->guard ? covered.contains(arm->variant_index)
+                               : !covered.insert(arm->variant_index).second) {
                     s.fail("E0311", "duplicate enum match arm", arm->span);
                 }
                 std::set<size_t> fields;
@@ -3359,6 +3362,7 @@ class Checker {
                     }
                 }
             }
+            match_guard(*arm);
             match_arm_body(*arm, common, statement_context, all_return);
             scopes.pop_back();
         }
@@ -3367,6 +3371,34 @@ class Checker {
         }
         e.type = common.value_or(Type{"void"});
         e.terminates = all_return;
+    }
+    // L8 (D649): the guard runs with the arm's bindings in scope and must not move anything
+    // (a failed guard re-dispatches to later arms, which still see the scrutinee whole).
+    static const Expr* guard_move(const Expr& e) {
+        if (e.kind == Expr::Move) {
+            return &e;
+        }
+        for (const auto& arg : e.args) {
+            if (const Expr* found = arg ? guard_move(*arg) : nullptr) {
+                return found;
+            }
+        }
+        return nullptr;
+    }
+    void match_guard(MatchArm& arm) {
+        if (!arm.guard) {
+            return;
+        }
+        expression(arm.guard, Type{"bool"});
+        if (arm.guard->type != Type{"bool"}) {
+            s.fail("E0102",
+                   "a match guard must be 'bool', found '" + display_type(arm.guard->type) + "'",
+                   arm.guard->span);
+        }
+        if (const Expr* moved = guard_move(*arm.guard)) {
+            s.fail("E0313", "a match guard cannot move a value; borrow it or test a copy instead",
+                   moved->span);
+        }
     }
     void match_arm_body(MatchArm& arm, std::optional<Type>& common, bool statement_context,
                         bool& all_return) {
@@ -3431,7 +3463,7 @@ class Checker {
                 s.fail("E0311", "a match arm after the catch-all is unreachable", arm->span);
             }
             if (arm->wildcard) {
-                wildcard = true;
+                wildcard = !arm->guard;
             } else if (arm->values.empty()) {
                 s.fail("E0102",
                        "a " + display_type(type) +
@@ -3469,9 +3501,12 @@ class Checker {
                                wide_decimal(high),
                            pattern.span);
                 }
-                intervals.push_back({low, high, pattern.span, arm_index});
+                if (!arm->guard) { // D649: a guarded arm neither covers nor overlaps
+                    intervals.push_back({low, high, pattern.span, arm_index});
+                }
             }
             scopes.emplace_back();
+            match_guard(*arm);
             match_arm_body(*arm, common, statement_context, all_return);
             scopes.pop_back();
         }
@@ -9448,6 +9483,9 @@ class Phases {
                 if (v.high) {
                     replace_self_in_expr(*v.high, owner, with);
                 }
+            }
+            if (arm->guard) {
+                replace_self_in_expr(*arm->guard, owner, with);
             }
             if (arm->expr) {
                 replace_self_in_expr(*arm->expr, owner, with);

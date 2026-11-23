@@ -942,6 +942,9 @@ struct MatchArm {
         }
     };
     std::vector<ValuePattern> values;
+    // L8 (D649): `pattern if cond =>`; evaluated after the bindings, never counts for
+    // exhaustiveness; a false guard re-dispatches to the later arms. No moves (E0313).
+    E guard;
     E expr;
     S body;
 };

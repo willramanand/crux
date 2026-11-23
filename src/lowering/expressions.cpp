@@ -1118,29 +1118,56 @@ Value Backend::matching_values(const Expr& e, const Addr& dest) {
             fallback = arms.back();
         }
     }
-    std::vector<std::pair<Value, std::string>> cases;
-    std::vector<std::pair<const MatchArm::ValuePattern*, size_t>> ranges;
-    for (size_t i = 0; i < e.arms.size(); ++i) {
-        for (const auto& pattern : e.arms[i]->values) {
-            if (pattern.last() != *pattern.low->constant) {
-                ranges.emplace_back(&pattern, i);
-            } else {
-                cases.emplace_back(fn.integer(width, number(*pattern.low->constant)), arms[i]);
+    const bool guarded =
+        std::any_of(e.arms.begin(), e.arms.end(), [](const auto& arm) { return !!arm->guard; });
+    auto inside = [&](const MatchArm::ValuePattern& pattern) {
+        const Wide low = *pattern.low->constant;
+        if (pattern.last() == low) {
+            return fn.icmp(Pred::Eq, value, fn.integer(width, number(low)));
+        }
+        auto offset = fn.binary(BinOp::Sub, value, fn.integer(width, number(low)));
+        return fn.icmp(Pred::Ule, offset, fn.integer(width, number(pattern.last() - low)));
+    };
+    // L8 (D649): with a guard, arms test in source order from `from` (a false guard of arm i
+    // re-dispatches from i + 1); guard-free matches keep the one switch + range tests.
+    auto ordered = [&](size_t from) {
+        for (size_t j = from; j < e.arms.size(); ++j) {
+            if (e.arms[j]->wildcard) {
+                jump(arms[j]);
+                return;
+            }
+            for (const auto& pattern : e.arms[j]->values) {
+                auto next = label();
+                fn.br(inside(pattern), arms[j], next);
+                begin(next);
             }
         }
+        jump(invalid);
+    };
+    if (guarded) {
+        ordered(0);
+    } else {
+        std::vector<std::pair<Value, std::string>> cases;
+        std::vector<std::pair<const MatchArm::ValuePattern*, size_t>> ranges;
+        for (size_t i = 0; i < e.arms.size(); ++i) {
+            for (const auto& pattern : e.arms[i]->values) {
+                if (pattern.last() != *pattern.low->constant) {
+                    ranges.emplace_back(&pattern, i);
+                } else {
+                    cases.emplace_back(fn.integer(width, number(*pattern.low->constant)), arms[i]);
+                }
+            }
+        }
+        auto otherwise = ranges.empty() ? fallback : label();
+        fn.switch_(value, otherwise, cases);
+        for (size_t r = 0; r < ranges.size(); ++r) {
+            begin(otherwise);
+            const auto& [pattern, arm] = ranges[r];
+            otherwise = r + 1 < ranges.size() ? label() : fallback;
+            fn.br(inside(*pattern), arms[arm], otherwise);
+        }
     }
-    auto otherwise = ranges.empty() ? fallback : label();
-    fn.switch_(value, otherwise, cases);
-    for (size_t r = 0; r < ranges.size(); ++r) {
-        begin(otherwise);
-        const auto& [pattern, arm] = ranges[r];
-        const Wide low = *pattern->low->constant;
-        const Wide span = pattern->last() - low;
-        auto offset = fn.binary(BinOp::Sub, value, fn.integer(width, number(low)));
-        auto inside = fn.icmp(Pred::Ule, offset, fn.integer(width, number(span)));
-        otherwise = r + 1 < ranges.size() ? label() : fallback;
-        fn.br(inside, arms[arm], otherwise);
-    }
+    std::map<size_t, std::string> retries;
     begin(invalid);
     fn.unreachable();
     auto outer_temporaries = pending_temporaries;
@@ -1159,6 +1186,9 @@ Value Backend::matching_values(const Expr& e, const Addr& dest) {
         begin(arms[arm_index]);
         pending_temporaries = outer_temporaries;
         scopes.emplace_back();
+        if (arm.guard) {
+            match_guard(arm, arm_index, outer_temporaries, retries);
+        }
         Value result;
         if (arm.body) {
             statement(*arm.body);
@@ -1180,6 +1210,10 @@ Value Backend::matching_values(const Expr& e, const Addr& dest) {
             jump(end);
         }
         scopes.pop_back();
+    }
+    for (const auto& [from, at] : retries) {
+        begin(at);
+        ordered(from);
     }
     pending_temporaries = std::move(outer_temporaries);
     if (!normal) {
@@ -1221,21 +1255,33 @@ Value Backend::matching(const Expr& e, const Addr& dest) {
     auto tag = fn.load(fn.field(scrutinee, 0));
     auto end = label(), invalid = label();
     std::vector<std::string> arms;
-    auto fallback = invalid;
-    for (const auto& arm : e.arms) {
-        arms.push_back(label());
-        if (arm->wildcard) {
-            fallback = arms.back();
-        }
-    }
-    std::vector<std::pair<Value, std::string>> cases;
     for (size_t i = 0; i < e.arms.size(); ++i) {
-        if (!e.arms[i]->wildcard) {
-            auto variant = std::to_string(e.arms[i]->variant_index);
-            cases.emplace_back(fn.integer(types.i32(), variant), arms[i]);
-        }
+        arms.push_back(label());
     }
-    fn.switch_(tag, fallback, cases);
+    // Each variant goes to the first arm from `from` on that names it or catches all; the guard
+    // of arm i failing re-dispatches from i + 1 (L8, D649). Without guards = one switch.
+    auto dispatch = [&](size_t from) {
+        auto otherwise = invalid;
+        size_t wild = e.arms.size();
+        for (size_t j = from; j < e.arms.size(); ++j) {
+            if (e.arms[j]->wildcard) {
+                otherwise = arms[j];
+                wild = j;
+                break;
+            }
+        }
+        std::vector<std::pair<Value, std::string>> cases;
+        std::set<size_t> seen;
+        for (size_t j = from; j < wild; ++j) {
+            if (seen.insert(e.arms[j]->variant_index).second) {
+                auto variant = std::to_string(e.arms[j]->variant_index);
+                cases.emplace_back(fn.integer(types.i32(), variant), arms[j]);
+            }
+        }
+        fn.switch_(tag, otherwise, cases);
+    };
+    dispatch(0);
+    std::map<size_t, std::string> retries;
     begin(invalid);
     fn.unreachable();
     auto outer_temporaries = pending_temporaries;
@@ -1295,6 +1341,9 @@ Value Backend::matching(const Expr& e, const Addr& dest) {
                 }
             }
         }
+        if (arm.guard) {
+            match_guard(arm, arm_index, outer_temporaries, retries);
+        }
         Value result;
         if (arm.body) {
             statement(*arm.body);
@@ -1317,6 +1366,12 @@ Value Backend::matching(const Expr& e, const Addr& dest) {
         }
         scopes.pop_back();
     }
+    for (const auto& [from, at] : retries) {
+        begin(at);
+        // A guard may have run code that changed the scrutinee: dispatch on the tag it holds now.
+        tag = fn.load(fn.field(scrutinee, 0));
+        dispatch(from);
+    }
     pending_temporaries = std::move(outer_temporaries);
     if (!normal) {
         if (e.statement_match) {
@@ -1335,5 +1390,31 @@ Value Backend::matching(const Expr& e, const Addr& dest) {
         scopes.pop_back();
     }
     return result;
+}
+// L8 (D649): the arm's bindings are set up; a false guard un-owns them (their flags drop to
+// false, the scrutinee slot still holds the bits: the guard cannot move, E0313) and
+// re-dispatches from the next arm.
+void Backend::match_guard(const MatchArm& arm, size_t arm_index,
+                          const std::vector<ResourceSlot>& outer_temporaries,
+                          std::map<size_t, std::string>& retries) {
+    auto passed = expression(*arm.guard);
+    while (pending_temporaries.size() > outer_temporaries.size()) {
+        guarded_drop(pending_temporaries.back());
+        pending_temporaries.pop_back();
+    }
+    auto pass = label(), reject = label();
+    fn.br(passed, pass, reject);
+    begin(reject);
+    for (const auto& action : scopes.back()) {
+        if (!action.deferred) {
+            fn.store(fn.boolean(false), action.resource.flag);
+        }
+    }
+    auto [retry, fresh] = retries.try_emplace(arm_index + 1);
+    if (fresh) {
+        retry->second = label();
+    }
+    jump(retry->second);
+    begin(pass);
 }
 } // namespace crux::lowering

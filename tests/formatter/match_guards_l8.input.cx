@@ -1,0 +1,21 @@
+module main;
+enum Event { quit, damage { amount: i32 } }
+fn score(e: Event): i32 {
+    return match e {
+        .damage { amount } if amount > 10 => 100,
+        .damage { amount } if amount>5&&amount<9 => 50,
+        .damage { amount } => amount,
+        _ if true => 7,
+        _ => 0,
+    };
+}
+fn bucket(n: u8, small: bool): i32 {
+    return match n {
+        0..10 | 20 if small => 1,
+        0..10 => 5,
+        _ => 3,
+    };
+}
+fn main(): i32 {
+    return score(Event.damage { amount: 12 }) - 58 + bucket(1, true) - 1;
+}

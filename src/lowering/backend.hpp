@@ -330,6 +330,9 @@ class Backend {
     // (a phi for `match` and `??`) is returned.
     Value matching(const Expr& e, const Addr& dest = {});
     Value matching_values(const Expr& e, const Addr& dest = {});
+    void match_guard(const MatchArm& arm, size_t arm_index,
+                     const std::vector<ResourceSlot>& outer_temporaries,
+                     std::map<size_t, std::string>& retries);
     Value coalesce(const Expr& e, const Addr& dest = {});
     Value attempt(const Expr& e, const Addr& dest = {});
 
