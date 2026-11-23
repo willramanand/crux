@@ -1098,3 +1098,5 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] operators | c7 slice 5 FAST: unhinted-operand-first check (D738) only for an untyped number literal beside it (not `-1.0`, not a constant); `operator_hint` on an untyped literal left (`2.0 * v`) has no hint | src/checker.cpp Binary / operator_hint | HX
 - [ ] lang | L5: closures (R4d) must start a fresh loop-label stack so `break outer` inside a closure body is E0105 / E0910, not a jump out of the closure | src/checker.cpp Checker::statement Stmt::Break | R4d
 - [ ] editors | L5: LSP has no label semantic token, hover or go-to-definition from `break outer` to its loop | src/lsp | R3 later
+- [ ] docs | doc-links gate dead link on main: r5-alloc-collections.md:6 -> memory-model.md (missing) | docs/architecture/r5-alloc-collections.md:6 | lead
+- [ ] operators | D740 parametric struct arg `Box<Wrap<U>>` (bound E0420) is checked per concrete instance only, not in generic code (check_instance_bounds continue); fn-call args are checked parametric | src/checker.cpp check_instance_bounds | HX
