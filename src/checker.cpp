@@ -4654,7 +4654,8 @@ class Checker {
                 }
             }
             if (!more.empty()) {
-                f.borrow_sources_more = std::make_shared<const std::vector<size_t>>(std::move(more));
+                f.borrow_sources_more =
+                    std::make_shared<const std::vector<size_t>>(std::move(more));
             }
         }
         if (!f.borrow_source) {
