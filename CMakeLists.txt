@@ -529,6 +529,11 @@ if(BUILD_TESTING)
   add_test(NAME ergonomics-corpus COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ergonomics.py"
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-ergonomics-work" "${CRUX_CLANG}")
   set_tests_properties(ergonomics-corpus PROPERTIES LABELS fast)
+  # R4d d5 dogfood (docs/architecture/r4-foundations.md d5): generics-borrowing.md paper code
+  # as programs, each built O0 + O2, run, stdout checked against tests/r4_paper/<name>.expected.
+  add_test(NAME r4-paper COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_r4_paper.py"
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-r4-paper-work")
+  set_tests_properties(r4-paper PROPERTIES LABELS fast)
   # H1.1 debug info (tests/test_debugger.py): code equal none vs lines, remap, lldb in fast;
   # gdb / cdb under label debugger-ext (D292: gates.ps1 G11, excluded from G3 / G4; missing = FAIL).
   get_filename_component(CRUX_DEBUG_LLVM_BIN "${CRUX_CLANG}" DIRECTORY)

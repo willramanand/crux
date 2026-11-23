@@ -1,0 +1,147 @@
+module r4_paper::command_buffer;
+
+// P4 (generics-borrowing.md "Paper code"): a Rhift-style GPU command buffer that must be
+// finished (submitted) exactly once; recording goes through a borrowed pass and a one-shot
+// closure; `submit_both` is generic over any `<linear T: Finish>`.
+// Deviation (friction log R4d d5): `linear struct` is not built (b5), so the must-finish rule is a
+// destructor that stops the program (exit 70) when a buffer is dropped unfinished: a run-time
+// check where the paper has the compile-time E0208.
+
+import std::arena::Arena;
+import std::collection::ArrayList;
+import std::fmt::Buffer;
+import std::fmt::FormatOverflow;
+import std::io;
+import std::memory::AllocRef;
+import std::process;
+
+enum GpuError {
+    lost,
+}
+
+struct Mesh {
+    id: u32;
+}
+
+struct Queue {
+    submitted: ArrayList<u32>;
+    budget: u32;
+}
+
+interface Finish {
+    fn finish(self: Self, queue: &mut Queue) fails GpuError;
+}
+
+struct CommandBuffer impl Finish {
+    id: u32;
+    draws: u32;
+    done: bool;
+}
+
+drop fn CommandBuffer(self: &mut CommandBuffer) {
+    if (!self.done) {
+        process::exit(70);
+    }
+}
+
+ref struct Pass {
+    cb: &mut CommandBuffer;
+}
+
+fn CommandBuffer.begin(id: u32): CommandBuffer fails GpuError {
+    return ok(CommandBuffer { id: id, draws: 0, done: false });
+}
+
+fn CommandBuffer.finish(var self: CommandBuffer, queue: &mut Queue) fails GpuError {
+    self.done = true;
+    if (queue.budget == 0) {
+        return err(.lost);
+    }
+    queue.budget -= 1;
+    queue.submitted.push(self.id * 100 + self.draws);
+    return ok();
+}
+
+fn Pass.draw(self: &mut Pass, mesh: &Mesh) {
+    self.cb.draws += mesh.id;
+}
+
+fn record<F: FnOnce(&mut Pass)>(cb: &mut CommandBuffer, body: F) {
+    var pass: Pass = { cb: &mut *cb };
+    body(&mut pass);
+}
+
+fn submit_both<linear T: Finish>(a: T, b: T, queue: &mut Queue) fails GpuError {
+    try (move a).finish(queue);
+    return (move b).finish(queue);
+}
+
+fn frame(queue: &mut Queue, mesh: &Mesh, id: u32) fails GpuError {
+    var cb = try CommandBuffer.begin(id);
+    record(
+        &mut cb,
+        fn(p: &mut Pass) {
+            p.draw(mesh);
+            p.draw(mesh);
+        }
+    );
+    return (move cb).finish(queue);
+}
+
+fn pair(queue: &mut Queue, mesh: &Mesh) fails GpuError {
+    var shadow = try CommandBuffer.begin(7);
+    var lit = try CommandBuffer.begin(8);
+    record(
+        &mut shadow,
+        fn(p: &mut Pass) {
+            p.draw(mesh);
+        }
+    );
+    record(
+        &mut lit,
+        fn(p: &mut Pass) {
+            p.draw(mesh);
+        }
+    );
+    return submit_both(move shadow, move lit, queue);
+}
+
+fn run(out: &mut Buffer) fails FormatOverflow {
+    var queue = Queue { submitted: ArrayList<u32>.new(), budget: 4 };
+    var arena = Arena.new(AllocRef.heap());
+    let mesh = arena.create(Mesh { id: 3 });
+    var lost: u32 = 0;
+    for (var i: u32 = 1; i <= 3; i += 1) {
+        lost += match frame(&mut queue, &*mesh, i) {
+            ok() => 0,
+            err(e) => 1,
+        };
+    }
+    lost += match pair(&mut queue, &*mesh) {
+        ok() => 0,
+        err(e) => 10,
+    };
+    try out.try_write($"submitted={queue.submitted.len()} lost={lost}");
+    for (var i: usize = 0; i < queue.submitted.len(); i += 1) {
+        try out.try_write($" {queue.submitted[i]}");
+    }
+    try out.try_write("\n");
+    return ok();
+}
+
+fn main(): i32 {
+    var storage: u8[128] = [0; 128];
+    var out = Buffer.over(&mut storage);
+    let r = match run(&mut out) {
+        ok() => 0,
+        err(e) => 1,
+    };
+    if (r != 0) {
+        return r;
+    }
+    var stdout = io::stdout();
+    return match io::write_all(&mut stdout, out.as_bytes()) {
+        ok() => 0,
+        err(e) => 2,
+    };
+}

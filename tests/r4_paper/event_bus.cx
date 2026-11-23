@@ -1,0 +1,87 @@
+module r4_paper::event_bus;
+
+// P5 (generics-borrowing.md "Paper code"): a Ptah-style event bus storing owned `own FnMut`
+// handlers; `wrap` turns any state plus a method into a handler. Each handler keeps its own
+// state and prints what it saw.
+// Deviations (friction log R4d d5): handlers live in an ArrayList, not fixed `?[8]` slots
+// (arrays of noncopyable elements are E0901); `wrap` takes `F: Fn(&mut T, &Event)`, not a
+// `fn(&mut T, &Event)` pointer (fn pointer types over generic parameters are E0901).
+
+import std::collection::ArrayList;
+import std::fmt::Buffer;
+import std::io;
+import std::string::StringView;
+
+struct Event {
+    code: u32;
+}
+
+fn say(label: StringView, a: u32, b: u32) {
+    var storage: u8[64] = [0; 64];
+    var buf = Buffer.over(&mut storage);
+    discard buf.try_write($"{label} {a} {b}\n");
+    var stdout = io::stdout();
+    discard io::write_all(&mut stdout, buf.as_bytes());
+}
+
+struct Counter {
+    hits: u32;
+}
+
+fn Counter.record(self: &mut Counter, e: &Event) {
+    self.hits += 1;
+    say("count", self.hits, e.code);
+}
+
+struct Bus {
+    handlers: ArrayList<own FnMut(&Event)>;
+}
+
+fn Bus.new(): Bus {
+    return { handlers: ArrayList.new() };
+}
+
+fn Bus.on(self: &mut Bus, handler: own FnMut(&Event)) {
+    self.handlers.push(move handler);
+}
+
+fn Bus.emit(self: &mut Bus, e: &Event) {
+    for (var i: usize = 0; i < self.handlers.len(); i += 1) {
+        let h = &mut self.handlers[i];
+        (*h)(e);
+    }
+}
+
+fn wrap<T, F: Fn(&mut T, &Event)>(state: T, apply: F): own FnMut(&Event) {
+    return new fn [move state, move apply](e: &Event) {
+        apply(&mut state, e);
+    };
+}
+
+fn batcher(size: usize): own FnMut(&Event) {
+    var pending = ArrayList<u32>.new();
+    return new fn [move pending, move size](e: &Event) {
+        pending.push(e.code);
+        if (pending.len() == size) {
+            var sum: u32 = 0;
+            for (var i: usize = 0; i < pending.len(); i += 1) {
+                sum += pending[i];
+            }
+            say("batch", pending.len() as u32, sum);
+            pending.clear();
+        }
+    };
+}
+
+fn main(): i32 {
+    var bus = Bus.new();
+    bus.on(wrap(Counter { hits: 0 }, Counter.record));
+    bus.on(batcher(2));
+    let codes: u32[5] = [1, 2, 4, 8, 16];
+    for (var i: usize = 0; i < codes.len(); i += 1) {
+        let e = Event { code: codes[i] };
+        bus.emit(&e);
+    }
+    say("handlers", bus.handlers.len() as u32, 0);
+    return 0;
+}

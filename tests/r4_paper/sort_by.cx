@@ -1,0 +1,97 @@
+module r4_paper::sort_by;
+
+// P3 (generics-borrowing.md "Paper code"): a generic insertion sort taking a comparator, called
+// with a closure that borrows a weight table, over an ArrayList's elements.
+
+import std::collection;
+import std::collection::ArrayList;
+import std::fmt::Buffer;
+import std::fmt::FormatOverflow;
+import std::io;
+import std::ops::Ordering;
+import std::slice;
+import std::string::StringView;
+
+fn sort_by<T: Copy, F: Fn(&T, &T): Ordering>(items: SliceMut<T>, compare: F) {
+    var i: usize = 1;
+    while (i < items.len()) {
+        var j = i;
+        while (j > 0 && compare(&items[j - 1], &items[j]).is_gt()) {
+            slice::swap(items, j - 1, j);
+            j -= 1;
+        }
+        i += 1;
+    }
+}
+
+// u32 has no compare method outside a generic T: Order body (friction log R4d d5).
+fn order(a: u32, b: u32): Ordering {
+    if (a < b) {
+        return Ordering.less;
+    }
+    if (a > b) {
+        return Ordering.greater;
+    }
+    return Ordering.equal;
+}
+
+struct Part {
+    cost: u32;
+    kind: usize;
+}
+
+fn plan(parts: SliceMut<Part>, weight: Slice<u32>) {
+    sort_by(
+        parts,
+        fn(a: &Part, b: &Part): Ordering => order(weight[a.kind], weight[b.kind])
+    );
+}
+
+fn by_cost(parts: SliceMut<Part>) {
+    sort_by(parts, fn(a: &Part, b: &Part): Ordering => order(a.cost, b.cost));
+}
+
+fn show(out: &mut Buffer, label: StringView, parts: Slice<Part>) fails FormatOverflow {
+    try out.try_write($"{label}:");
+    for (var i: usize = 0; i < parts.len(); i += 1) {
+        try out.try_write($" {parts[i].cost}/{parts[i].kind}");
+    }
+    try out.try_write("\n");
+    return ok();
+}
+
+fn run(out: &mut Buffer) fails FormatOverflow {
+    var parts = ArrayList<Part>.new();
+    parts.push(Part { cost: 30, kind: 2 });
+    parts.push(Part { cost: 10, kind: 0 });
+    parts.push(Part { cost: 20, kind: 1 });
+    parts.push(Part { cost: 5, kind: 2 });
+    parts.push(Part { cost: 40, kind: 0 });
+    let weight: u32[3] = [7, 1, 4];
+    plan(collection::as_mut_slice(&mut parts), &weight);
+    try show(out, "weight", collection::as_slice(&parts));
+    by_cost(collection::as_mut_slice(&mut parts));
+    try show(out, "cost", collection::as_slice(&parts));
+    var words: u32[6] = [9, 3, 3, 8, 1, 0];
+    let view: SliceMut<u32> = &mut words; // a generic call does not coerce the array
+    sort_by(view, fn(a: &u32, b: &u32): Ordering => order(*b, *a));
+    try out.try_write($"desc: {words[0]} {words[1]} {words[2]} {words[3]} {words[4]} {words[5]}\n");
+    return ok();
+}
+
+fn main(): i32 {
+    var storage: u8[256] = [0; 256];
+    var out = Buffer.over(&mut storage);
+    let r = match run(&mut out) {
+        ok() => 0,
+        err(e) => 1,
+    };
+    if (r != 0) {
+        return r;
+    }
+    var stdout = io::stdout();
+    return match io::write_all(&mut stdout, out.as_bytes()) {
+        ok() => 0,
+        err(e) => 2,
+    };
+}
