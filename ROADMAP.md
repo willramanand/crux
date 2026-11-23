@@ -1253,6 +1253,18 @@ proposed language/std change); reviewed per phase end -> spec amendments or std 
 - [ ] S5 Perf: self-hosted compiler meets P1 budgets, faster than C++ compiler on the large-project generator
 - [ ] S6 LSP + project CLI in Crux; C++ tree retired to bootstrap-only (or removed per seed policy)
 
+## SA Simplicity audit (user 2026-11-23; after S1 sign-off, before G1 Rhift)
+
+Goal: keep the "C simplicity" half of the north star honest before Rhift locks patterns in. Feature count grew
+fast (Fn / FnMut / FnOnce, `own Fn`, `&Fn`, fn-ptr thunks, `[move x]`, `params`, `unsafe interface`, multi-source
+`from`); checker.cpp > 13k lines. Output = short report `docs/architecture/simplicity-audit.md` + follow-up rows.
+
+- [ ] SA.1 Concept inventory: every concept a user must learn (syntax, rules, E-codes), grouped; count vs Rust / C / Zig
+- [ ] SA.2 Special cases: list every std name / sealed list the checker knows (e.g. `Arena.create` `&mut` from `&`)
+      -> general rule or justified exception each
+- [ ] SA.3 Spec rule 11 filter over every feature added since R4; merge / cut / keep with reason (cuts = user calls)
+- [ ] SA.4 checker.cpp split plan (modules by concern) -> refactor phase row if worth it
+
 ## G Games + graphics track: Rhift flagship (after R6 C interop + H9; design doc first)
 
 Rhift (`C:/repos/rhift`, C3 GPU layer D3D12 + Vulkan, C ABI, hosts Ptah + ProjectVortex): rewritten in Crux (below).
