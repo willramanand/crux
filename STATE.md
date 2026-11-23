@@ -3,7 +3,7 @@
 Roadmap: `ROADMAP.md`. Spec: `docs/Crux_Language_Spec.md` (one file, D3 done; sources in `docs/archive/spec/`). Std bar: `docs/architecture/std-standards.md`.
 
 ## Current
-**IN FLIGHT (2026-11-22 session 837ae89b):** A R4d d1 `r4d-d1` (wf_cba59344-8c9), B R5.1a/b `r5-1-alloc` (wf_df8ceb18-51c), C R6a.1 `r6a-1-extern` (wf_899b4783-b87). Pushed 2e259ab8 (G1 G8 G2 G7 G3 green). Lane order (Rebalance 2, memory autorun-active): B R5.1 -> R5.2 -> R5.3a -> R6a.1 follow-ups; C R6a.1 -> R6a.6 -> R6a.7 -> R6a.8 -> R4-1 -> R4-14 -> R6a.9 -> L8 slice 3. Plans: r5-alloc-collections.md, r6a-os-interop.md, r4-rhift-spec-notes.md (D946-D949 user OK), G slices C:/repos/tmp/plan-g2/g-slices.md. Merge: `fmt_check.sh <wt> && merge_lane.sh <branch> <A|B|C>`; regen diag index on conflict; Zed pin check. D ranges: A D741+, B D816+, C D-C235+, R5 D950-D967, R6a D980-D989.
+**ROUTING (lead 2026-11-23, S1 critical path):** S1 left = slice 8 (fmt-cx CLI + fuzz diff, needs R6a.2-R6a.5 std I/O) + slice 9 (perf A/B vs C++, swap-in) + HX1. Lane B: R5.9a -> R6a.2 io -> R6a.3 args/env -> R6a.4 path/fs -> R6a.5 R6a-I end, then back to R5.9b. Lane C: AX -> S1 slice 8 once R6a.4 lands. Lane A: closures d3/d4/d5/d6. Merge: `fmt_check.sh <wt> && merge_lane.sh <branch> <A|B|C>`; regen diag index on conflict; Zed pin.
 - R1-R1c done (0.3.10), rename pushed (ea4b7ed; `scripts/rename_to_crux.py` on old branches before merge). P1a done
   (0.3.11); follow-ups: `src/project.cpp:992` wrong path; `:892`/`:968` dangling `.cx`.
 - P1b done (0.3.12; `fast-builds-p1b-plan.md`): in-process LLVM C API codegen (`src/codegen/llvm_api.*` append to
@@ -24,7 +24,7 @@ Autorun (memory `autorun-active`): target S1 fmt + G4 full Rhift (user 2026-11-2
   User review: D727, D726, D725, D724, D719, D720, D721-D722, D723 (interface-syntax-revert.md Calls).
   User review: D710, D711-D714, D715-D716, D717-D718 (interface-syntax-revert.md Calls).
   User review: D151-D170, D181-D189, D400-D415, D416, D417, D418, D419, D420, D421-D423, D424-D425, D426, D427, D428, D430, D440, D441, D431-D433, D442, D443, D444, D445-D448, D452-D453, D454-D457, D458-D461, D462-D464, D465-D467, D468-D470, D471-D473, D474-D475, D476-D478, D479, D480, D484-D486 (r4-foundations.md Calls; D476 = spec §11 note).
-**NEXT B:** R5.9 (R5.9a F1 core: r5-alloc-collections.md Steps row R5.9a ~line 118 + string-format.md F1; R5.8b = lane C [S]).
+**NEXT B:** (current R5.9a) then R6a.2 io core + exit (r6a-os-interop.md step 2, line ~70), R6a.3, R6a.4, R6a.5 - S1 critical path; then R5.9b.
   Done `r5-8a-params` R5.8a D841: `params` V0 core (E0124, pack = `&[..]` temp, zero args no array; notes `### R5.8a`; own/borrowed elements blocked by E0901 arrays, debt R5.8a). Lane B next free D842. User review lane B: D841, D840 [L, decided default], D816-D839 (r5-alloc-collections.md Calls).
 **NEXT C:** S1 slice 8 (real fmt-cx CLI + fuzz differential; crux-fmt-s1.md Steps 8; needs R6a CLI bits), then R5.8b [S] params formatter/grammars/LSP, R6a.9 `crux bind-c`, PK.0 planner, L8 slice 3..
   Done `s1-fmt-7` S1 slice 7: fmt-cx tables + output -> `ArrayList`, capacity caps gone (depth caps kept), load cases > old caps == C++ (notes `### slice 7`). Lane C next free D-C250.
