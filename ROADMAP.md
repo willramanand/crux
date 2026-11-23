@@ -1301,6 +1301,11 @@ proposed language/std change); reviewed per phase end -> spec amendments or std 
 - [ ] S1 `crux fmt` in Crux: byte-identical output vs C++ formatter on whole corpus + fuzz differential; perf >= C++
   (`docs/architecture/crux-fmt-s1.md` Steps 1-9: [x] slice 1 doc + lexer skeleton `s1-fmt-doc` (ctest `fmt-cx-lexer`,
   34 files == C++ tokens, D-C42-D-C44); [x] slice 2 lexer complete `s1-fmt-2` (trivia + error codes + spans, 66 repo files + 44 snippets == C++, D-C45-D-C47); [x] slice 3 layout part 1 declarations `s1-fmt-3` (ctest `fmt-cx-layout`, 58 files + 4 snippets == C++ roles outside skips, E0002 cap, D-C48-D-C50); [x] slice 4 layout part 2 statements + expressions `s1-fmt-4` (skips gone, 59 files + 7 snippets == C++ roles (3616) on whole files, D560 scan, `T*` / `const T*`, depth cap + 17 refusal snippets, D-C80-D-C82; statement ends -> slice 5); [x] slice 5 Writer + render `s1-fmt-5` (ctest `fmt-cx-render`: 101 cases byte-equal `crux fmt` default options, 29 refusals equal, caps refuse, slice 4 carries + statement ends, D-C83-D-C86); [x] slice 6 options + safety net `s1-fmt-6` (render 74 files x 12 option sets == `crux fmt`, E0902 `failed` 6 + 3 forced trips, E0005 widths, slice 5 carries, D-C87-D-C89); [x] D-C85 fix `fmt-dc85` (annotation ends on interfaces / method-less impls, C++ + Crux); [x] 7 R5 tables `s1-fmt-7` (layout / writer / safety-net tables -> `ArrayList`, no capacity caps, load cases > old caps == C++, D-C249); [ ] 8 R6a CLI + fuzz differential; [ ] 9 perf A/B + swap-in)
+- [ ] S1.8b [O] fmt-cx parse gaps (lead 2026-11-23, lane C right after S1 slice 8): `extern C fn(..)` types +
+      `void*` / pointer type args (fmt-cx exit 6 today; debt R6a.4f). Then revert the R6a.4f workaround: stdout
+      flush hook takes a typed `extern C fn()` instead of a `usize` via `memory::transmute` (stdlib/std/io.cx +
+      runtime/stdout.c). Rule: a tool limit never shapes std. Check: fmt-cx formats io.cx + bind-c goldens == C++;
+      grep 0 `transmute` in the stdout path; io tests + link-size unchanged
 - [ ] S2 Compiler frontend in Crux (lexer, parser, resolver, checker, borrow): diagnostics JSON identical vs C++
 - [ ] S3 Lowering in Crux via LLVM C API (P1 in-process design carried over): `ir_snapshot` byte-identical vs C++
 - [ ] S4 Bootstrap: stage0 (C++) -> stage1 -> stage2 -> stage3; stage2 == stage3 bytes; Win + Linux
@@ -1463,6 +1468,10 @@ budget = merge gate (user 2026-11-22, doc §4.2).
 - [ ] Threads build on H4 (memory model, `Atomic<T>`, `static`, `Share` / `Transfer`): thread join / exit
       happens-before edges, litmus suite on Crux threads, TSan (`--sanitize=thread`, H1 plumbing)
 - [ ] OS threads, scoped worker jobs (structured join, borrows into scoped jobs), mutex, channels, transfer/share
+- [ ] Thread-safe std stdout / stderr (lead 2026-11-23, from R6a.4f D852): the global 8 KiB stdout buffer has no
+      lock today (single-thread). Lock per print call + `io::stdout().lock()` guard for batches (Rust model); keep
+      the single-thread fast path cost ~0 (uncontended). Check: TSan multi-thread println, no torn lines, perf
+      1M-line println within 1.2x of the R6a.4f number
 - [ ] `AtomicShared<T>` / `AtomicWeak<T>` (atomic refcount on H4 `Atomic<T>`; `Share` only if `T: Share`; counts =
       ownership, not data-race safety, spec §667); differential vs `Shared<T>` single-thread tests + litmus-style
       clone / drop races under TSan

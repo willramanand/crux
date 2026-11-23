@@ -97,7 +97,9 @@ gate. Split: R6a-I = R6a.1-R6a.5 (S1 + compiler files) | R6a-II = R6a.6-R6a.11 (
 5. **R6a.5 [O] R6a-I end** (B security, C manual). Dep: R6a.1-4. Security review: args / env / path / fs (NUL,
    verbatim paths, symlinks in canonical + atomic write, handle inheritance). Perf (std-standards rule 5):
    read_file / write_atomic vs C++ / Rust std, paired, host lease. Manual chapter "OS and files" (doc-tested) + ch. 13
-   rows; manual console check in sign-off; version bump. Check: G1 G8 G2 G7 G3 + Linux green, review PASS.
+   rows; manual console check in sign-off; version bump. Manual also: stdout buffering (D852) - piped output
+   arrives in 8 KiB blocks, C `printf` / `putchar` in the same program keep their own buffer (order not kept
+   across the two; call `io::stdout().flush()` / C `fflush` at hand-off), hard crash loses unflushed bytes. Check: G1 G8 G2 G7 G3 + Linux green, review PASS.
 
 ### R6a-II
 6. **R6a.6 [O] G1 `c struct` / `c union` by value** (B, rebase on A). Dep: R6a.1, H3.1b.
