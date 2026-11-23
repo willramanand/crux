@@ -323,8 +323,7 @@ struct GpuChecker {
                          field.span);
                 }
             }
-            if (size_mismatch.empty() && gpu.aggregate && gpu.stride == 0 &&
-                cpu.size != gpu.size) {
+            if (size_mismatch.empty() && gpu.aggregate && gpu.stride == 0 && cpu.size != gpu.size) {
                 // A nested record: its CPU size must be the GPU size (spec check 2 + struct size
                 // rounding), else the next member or the block end lands elsewhere on the GPU.
                 // Reported after the loop so a later member's padding / alignment finding (the
