@@ -258,6 +258,14 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   (`is_memory_module`, `src/memory_ops.hpp`), so the leaf needs no facade import and the facade keeps
   `memory::transmute` etc. Link names follow the defining module (`std.memory.core.Heap`).
   Alt: `std::memory::shared` (moves `Shared` under the facade; one more re-export).
+- D835 (R5.4b builder) [L] list equality = free fn `collection::equal<T: ops::Eq>(&a, &b)`, not
+  `ArrayList<T> impl ops::Eq`: conditional conformance (`Holder<T: X> impl I;`) is a later addition (spec
+  section 11), and a plain conformance would need `T: Eq` for every `T`. `extend_from_slice` /
+  `try_extend_from_slice` are `T: Copy` free fns like D831. Growing ops get `try_` forms (`try_insert`,
+  `try_extend_from_slice`) beside the stopping ones (D830); index out of range on insert / remove /
+  swap_remove = `assert` (`P0009` "ArrayList: <op> index out of range"); `shrink_to_fit` keeps the larger
+  block when the allocator cannot shrink (no error, no stop); `clear()` added (= `truncate(0)`).
+  Alt: `a == b` once conditional conformance lands (then `equal` becomes the `eq` method).
 
 Estimate: 13 steps / 30 slices
 
@@ -400,3 +408,22 @@ Estimate: 13 steps / 30 slices
   dropped once, live 0), `test_std_arraylist_guards` (push_within_capacity full -> P0009; push while
   `as_slice` / `&xs[0]` live -> E0202), sanitize-address `arraylist` (200 `own` elements, growth + pop + drop).
   Manual ch 11 `## Growable lists: ArrayList` doctest. Linux O0 / O2 not run (debt row).
+
+### R5.4b
+- `stdlib/std/collection.cx`: `insert` / `try_insert` (shift right via `memory::copy` = memmove, private
+  `place`), `remove` (read + shift left), `swap_remove` (read + one `copy_nonoverlapping` of the last),
+  `truncate` (count set first, then the tail dropped first to last) / `clear`, `shrink_to_fit` (empty ->
+  `free` + dangling + room 0; else `realloc` down to `count`; private `shrink_block`), free fns
+  `extend_from_slice` / `try_extend_from_slice` (`T: Copy`, one reserve + one memcpy) and `equal`
+  (`T: ops::Eq`). Calls = D835. No compiler change.
+- Tests: `test_std_arraylist_ops` (O0 + O2: insert / remove / swap_remove order, extend, truncate past len
+  = no-op, shrink to len, empty shrink frees (live 0), equal true / false on value + length, ZST insert /
+  swap_remove, Tracked log 456 after truncate(3), removed values moved out and dropped by the caller,
+  456123 at scope end; Failing k = 0..3 sweeps on `try_insert(0, ..)` (rejected value dropped once) and
+  `try_extend_from_slice` (len unchanged), live 0), `test_std_arraylist_ops_guards` (P0009 per op),
+  `test_std_arraylist_differential` (xorshift64-driven push / pop / insert / remove / swap_remove /
+  truncate / extend / shrink sequences on `ArrayList<i64>` vs a Python list model, one folded hash, O0 + O2;
+  10^5 sequences in conformance (~1.5 s), 2000 in conformance-smoke via `CRUX_ARRAYLIST_SEQUENCES`),
+  sanitize-address `arraylist` extended (insert / remove / swap_remove / truncate / shrink / clear on `own`
+  elements). Manual ch 11 "Changing the middle of a list" doctest. Model = Python list (simpler than a C++
+  vector harness; same semantics). Perf bench part deferred (debt row), Linux not run (debt row).

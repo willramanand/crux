@@ -960,6 +960,9 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       r5-3d2-memory-facade: `std::memory` facade over `core` + `alloc_ref`, D834).
 - [x] R5.4a `std::collection::ArrayList<T>` core + drop (r5-alloc-collections.md `### R5.4a`; branch
       r5-4a-arraylist; D830 P0009 on OOM, D831 views = `T: Copy` free fns)
+- [x] R5.4b ArrayList insert / remove / swap_remove / truncate / clear / shrink_to_fit / extend_from_slice /
+      `collection::equal` (r5-alloc-collections.md `### R5.4b`; branch r5-4b-arraylist-ops; D835 `equal` free fn
+      until conditional conformance; 10^5-sequence differential vs list model; perf bench deferred)
 - [ ] Allocator interface, `ArrayList<T>` growable (name: user 2026-11-20; contiguous + grows; never `Vec`:
   `Vec2` / `Vec3` / `Vec4` stay free for math), owned `String` (`String.from`), checked `from_utf8`
 - [ ] Map/Set, formatting into writers, binary primitives

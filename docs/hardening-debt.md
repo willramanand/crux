@@ -1219,3 +1219,6 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] cache | R5.3d: D833 symbol-import keys not shown failing on old code with a struct layout change (cache test asserts counters only) | tests/test_compiler.py test_pub_import_cache_keys_follow_defining_module | HX1
 - [x] std | R5.3d slice 2: `std::memory` split into `core` <- `shared` <- `alloc_ref` + facade not done (D829 path stays) | stdlib/std/memory.cx | R5.3d slice 2 (done, D834)
 - [ ] std | R5.3d slice 2 FAST: no Linux run of the facade split; facade test is O0 only | tests/test_compiler.py test_std_memory_facade_paths | HX
+- [ ] perf | R5.4b: ArrayList push/index/pop vs C++ vector + Rust Vec parity bench deferred to perf phase | scripts/benchmark_runtime.py | perf phase
+- [ ] tests | R5.4b FAST: ArrayList ops + differential not run on Linux (WSL) O0 / O2; differential covers i64 only (no owned-T model), no O2 IR check that insert / remove lower to one memmove | tests/test_compiler.py test_std_arraylist_differential | phase-end G4
+- [ ] std | R5.4b: list `==` is free fn `collection::equal` (D835, waits for conditional conformance); shrink_to_fit realloc failure silently keeps the block (no test, Failing sweep not run on shrink) | stdlib/std/collection.cx equal / shrink_to_fit | HX1
