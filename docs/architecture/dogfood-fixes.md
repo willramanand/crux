@@ -274,6 +274,9 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
 - D-DF7 const params on fns / types / methods only; interface / alias const params and braced `{expr}` args stay out.
 - D-DF8 array elements: linear -> E0901 (limitation), result -> E0301 (rule), `move a[i]` -> E0206 + `memory::replace`.
 - D-DF9 `&&` split in type position only; `?[..]` parens kept (D743).
+- D758 (DF.2) same-loan store is per field position: the stored value's loans must be the ones that field (same
+  position) already carries, not any loan of the referent. Callers project a field's loans by position, so
+  `self.a = self.b` would hide b's loan behind a's (unsound) -> E0204. Spec bullet says "that field".
 
 ## Implementation notes
 
@@ -319,3 +322,28 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   test_sanitizers.py `owned_array` adds replace + swap through a `SliceMut<D>`. RECHECK_INSTANCES=1 clean.
 - Left: DF.1a closure debt rows (`h = new fn` into `(own FnMut)?` E0100, `if let h = &mut slots[i]` not
   callable) are closure checker paths, not views -> stay DF.6b.
+
+### DF.2
+- Slice 1 done: checker.cpp Stmt::Assign E0902 "storing a borrow through a reference to a ref struct" removed.
+  borrowing.cpp `same_loan_store` (called from Stmt::Assign after the value): the place chain's innermost
+  reference to borrow-carrying storage gives the field path below it; the target's permit whose loan path the
+  target extends by exactly that path is the reference; its carried loans there come from `borrowed_carried`
+  (a `&t` borrow) or `carried_references` (a `&R` parameter). Each stored reference must match a carried one by
+  loan id + position (D758), else E0204 naming the rule. Phase-2 / dense only (`region_checks`).
+- `self.rest = self.rest.slice(1, n)` passes because a shared view field read through `&mut self` yields its
+  carried references and the subslice inherits them. A `SliceMut` field re-sliced without `move` takes a fresh
+  reborrow -> E0204 (correct).
+- Index in the place chain below the reference (`self.arr[i] = v` with an array of views) -> E0204, conservative.
+- `*self = Pair { .. self.inner .. }` with carried values: the whole write still conflicts with the live carried
+  loans (E0202, pre-existing whole-write overlap); field stores work.
+- Model: `ref struct View { v: &i32; }` param `w: &mut View`; ('viewof', w) / ('store_through', w, e), reject
+  kind 'escape'. Seeds S1-S5 (2 accept, 3 E0204) agree. gen.py `add_views` side stream (seed_view) adds `w` +
+  stores to ~28% of seeds (83 / 300 fast). Fast tier unsound 0, imprecise 3 / over-strict 0 (= baseline); slow
+  tier unsound 0, imprecise 34 / over-strict 31 (baseline 51 / 50); no disagreement involves a store_through.
+- Tests: test_compiler.py `test_ref_struct_same_loan_store_runs` (P1 `next`, nested field, generic `Items<T>`;
+  O0 + O2 = 42; RECHECK_INSTANCES=1 accept), `test_ref_struct_same_loan_store_rejects` (other param, local
+  view, SliceMut re-slice without move, other field, maybe-other, generic; all E0204 with RECHECK=1; old E0902);
+  `test_ref_struct_two_level_rules` store / replace cases E0902 -> E0204. borrow_scaling unchanged.
+- Left (slice 2): exclusive view move-out through `&mut self` (`self.rest = (move self.rest).slice(1, n)`):
+  `move` of a field through a reference is E0902 (borrowing.cpp move_field). Needs a restore-in-the-same-statement
+  rule: the moved place unreadable until the store, no destructor fields, model shape + seeds.

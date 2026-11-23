@@ -191,7 +191,8 @@ Entry format:
   -> `E0902: storing a borrow through a reference to a ref struct is not supported yet`.
 - Workaround: keep the whole slice plus a `pos: usize` index.
 - Proposal: D128 same-loan store (the value stored carries only loans the field already had).
-- Outcome:
+- Outcome: DF.2 built (D758, per field position): `self.rest = self.rest.slice(1, self.rest.len())` runs; any
+  other loan stored through the reference -> E0204. `SliceMut` move-out + restore left for DF.2b (still E0902).
 
 ## 2026-11-23 R4d d5 (P1, P5) severity high: views / arrays of non-Copy elements are E0901
 - Hurt: `ref struct Items<T> { rest: Slice<T>; }` -> `E0901: arrays of result-bearing or noncopyable

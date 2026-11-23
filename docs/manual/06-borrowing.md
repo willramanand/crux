@@ -322,9 +322,56 @@ fn main(): i32 {
 }
 ```
 
-A field reached through `&Window` is read-only even when it is `&mut` (`E0104`). Storing a borrow through a
-reference (`self.data = other`, `*self = w`), binding `&window` to a local, returning `&Window` and a field of
-type `&Window` (including a self-referential one, `E0207`) are rejected; pass `&window` straight to a call.
+Through `&mut self` a borrowed field may take only a value carrying the loans that field already holds: re-slicing
+it in place is fine, because the caller's view of the loans never grows. That is the core of a slice iterator:
+
+```crux run expect-exit=6
+module borrowing::items;
+
+ref struct Items {
+    rest: Slice<u32>;
+}
+
+fn Items.next(self: &mut Items): u32? {
+    if (self.rest.len() == 0) {
+        return null;
+    }
+    let first = self.rest[0];
+    self.rest = self.rest.slice(1, self.rest.len()); // same loans
+    return first;
+}
+
+fn main(): i32 {
+    let values: u32[3] = [1, 2, 3];
+    var items = Items { rest: &values };
+    var sum: u32 = 0;
+    while (true) {
+        if let v = items.next() { sum += v; } else { break; }
+    }
+    return sum as i32;
+}
+```
+
+Any other loan stored through the reference is `E0204`: another parameter (`self.rest = other`), a local's view,
+another field's loans (`self.a = self.b`), a fresh reborrow of an exclusive `SliceMut` field
+(`self.rest = self.rest.slice(1, n)`), or a whole new value (`*self = w`). Moving an exclusive view out through
+`&mut self` is not built yet (`E0902`).
+
+```crux expect-error=E0204
+module borrowing::store_other;
+
+ref struct Items {
+    rest: Slice<u32>;
+}
+
+fn Items.reset(self: &mut Items, other: Slice<u32>) {
+    self.rest = other;
+}
+```
+
+A field reached through `&Window` is read-only even when it is `&mut` (`E0104`). Binding `&window` to a local,
+returning `&Window` and a field of type `&Window` (including a self-referential one, `E0207`) are rejected; pass
+`&window` straight to a call.
 
 Not yet: generic type arguments (`E0204`), arrays of ref structs (`E0901`) and `StringView` fields that carry
 loans.

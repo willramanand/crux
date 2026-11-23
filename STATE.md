@@ -17,9 +17,9 @@ Roadmap: `ROADMAP.md`. Spec: `docs/Crux_Language_Spec.md` (one file, D3 done; so
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G4 full Rhift (user 2026-11-21), 3 lanes, order = ROADMAP "Order" block. G0 Rhift design doc = lane C after vendored step 7, in worktree `C:/repos/rhift-wt/g0` branch `g0-crux-layout` (7ecd3d9: C3 tree -> `reference/c3/`; backup pushed: master = tag `c3-final`, h3a/h3j/h3k, `c3-stash-vk15a`). G0 brief: Crux-native design to flex/test language, C3 = goals/scenarios only (memory `rhift-ptah-paused`); on done -> walk user through doc, G1 blocked until user OK.
-**NEXT A:** DF.2 same-loan store (D128) + model store_through (dogfood-fixes.md `### DF.2` + Steps DF.2).
-  Done `df-1b-views-any-t` DF.1b: views of any T (linear -> E0901 in signatures too), std `memory::replace`, `slice::swap` any T, `ArrayList.as_slice` / `as_mut_slice` methods (free fns gone), hints name replace (notes `### DF.1b`, debt DF.1b). Lane A next D758.
-  User review lane A: D-DF1-D-DF9 (dogfood-fixes.md Calls), D740-D757 (r4-foundations.md Calls); older: each doc's Calls + `git log -p -- STATE.md`.
+**NEXT A:** DF.2b slice 2: SliceMut move-out + restore through `&mut self` (dogfood-fixes.md `### DF.2` notes 'Left'); then DF.3a `<ref T>` parse, admission + hint, storage limits, D123 from; deep-9 (dogfood-fixes.md `### DF.3` + Steps DF.3a).
+  Done `df-2-same-loan-store` DF.2 slice 1: same-loan store through `&mut` (E0902 -> E0204 per field, D758), model `store_through` + S1-S5, manual ch06 (notes `### DF.2`, debt DF.2). Lane A next D759.
+  User review lane A: D758 + D-DF1-D-DF9 (dogfood-fixes.md Calls), D740-D757 (r4-foundations.md Calls); older: each doc's Calls + `git log -p -- STATE.md`.
 **NEXT B:** R6a.5 R6a-I end (r6a-os-interop.md step 5 ~line 97: security review args/env/path/fs/io, perf read_file/write_atomic vs C++/Rust, manual 'OS and files', version bump); 4d fault pass may go to lane C.
   Done `r6a-4f-fast-println` R6a.4f D852: global buffered stdout (runtime `stdout.c` + std::io; println 1M lines 26 ms vs C printf 102 ms), flush at exit / process::exit / panic / stderr / read_line / Stdout.write; 4e s2 nits (description &Self, LineWriter tail, exit drops BufWriter docs) (notes `### R6a.4f`, debt `R6a.4f`). Lane B next free D853.
   User review lane B: D852-D843 (r6a-os-interop.md Calls), D842-D840, D816-D839 (r5-alloc-collections.md Calls).
