@@ -6537,6 +6537,31 @@ fn main():i32{
                     self.assertTrue(any(messages[name] in d["message"] for d in data["diagnostics"]),
                                     data)
 
+    def test_requirement_call_keeps_from_loans(self):
+        # R4-14 fix round: a call through an interface requirement (generic bound `t.m(..)` or an
+        # `&I` reference) keeps a loan on each input the requirement's `from` names, not just on
+        # the receiver. Old code: all accepted (the call site took the receiver as its source).
+        head = ("module main;\nstruct Item { n: i32; }\n"
+                "interface Picker { fn one(self: &Self, a: &Item): &Item from a; "
+                "fn two(self: &Self, a: &Item, b: &Item): &Item from a, b; }\n")
+        cases = {
+            "bound from a": "fn g<T: Picker>(t: &T, a: &mut Item): i32 "
+                            "{ let r = t.one(&*a); a.n = 9; return r.n; }",
+            "bound from a, b second": "fn g<T: Picker>(t: &T, a: &mut Item, b: &mut Item): i32 "
+                                      "{ let r = t.two(&*a, &*b); b.n = 9; return r.n; }",
+            "bound from a, b first": "fn g<T: Picker>(t: &T, a: &mut Item, b: &mut Item): i32 "
+                                     "{ let r = t.two(&*a, &*b); a.n = 9; return r.n; }",
+            "interface ref from a, b": "fn g(t: &Picker): i32 { var a = Item { n: 1 }; "
+                                       "var b = Item { n: 2 }; let r = t.two(&a, &b); "
+                                       "b.n = 9; return r.n; }",
+        }
+        for name, body in cases.items():
+            with self.subTest(name=name):
+                self.reject(head + body + "\nfn main() {}\n", "E0202")
+        # A plain shared pass-through still checks.
+        self.accept(head + "fn g<T: Picker>(t: &T, a: &Item): i32 "
+                           "{ let r = t.one(a); return r.n; }\nfn main() {}\n")
+
     def test_c_enum_and_opaque(self):
         # R6a.7 slice 3 (spec 14): an open `c enum` (repr c_int unless spelled, D-C240), its
         # constants / from_raw / raw / flags ops / match with `_`, by value in C signatures; a

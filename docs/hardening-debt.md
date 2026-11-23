@@ -1307,3 +1307,4 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] borrow | R4-14 s1: field paths inside a multi list (`from self.text, buf`) -> E0204 "requires a single source" | src/parser.cpp from clause
 - [ ] tests | R4-14 s1: no old-code proof run (accept tests hit E0003 on main per notes probe); no G4 Linux run | tests/test_compiler.py test_multi_source_*
 - [ ] fmt | R4-14 s1: `borrow_sources` heuristic (contextual `from` after a type) untested on `from` as a call arg / match binding at top level | src/formatter.cpp borrow_sources
+- [ ] borrow | R4-14 fix: a requirement `from p.field` (field path) is not carried through generic-bound / `&I` calls (loans = the whole input argument, conservative); unknown names in a requirement `from` are not validated (fall back to the receiver) | src/checker.cpp requirement_borrow_sources

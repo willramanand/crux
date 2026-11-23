@@ -4629,6 +4629,46 @@ class Checker {
         }
         return (t.element && mentions_self(*t.element)) || (t.error && mentions_self(*t.error));
     }
+    // A call through a requirement (generic bound or `&I`) returns a borrow from the inputs the
+    // requirement's `from a[, b]` names (else the borrowed receiver, else the first borrowed
+    // input), found on the synthesized parameters. Requirements carry only the written names,
+    // never resolved indices, so the call site must resolve them or its loans fall on `self`.
+    static void requirement_borrow_sources(Function& f, const Function& requirement) {
+        if (!f.result.contains_borrow()) {
+            return;
+        }
+        const auto index_of = [&](const std::string& name) -> std::optional<size_t> {
+            for (size_t i = 0; i < f.parameters.size(); ++i) {
+                if (f.parameters[i].name == name) {
+                    return i;
+                }
+            }
+            return std::nullopt;
+        };
+        if (!requirement.borrow_from.empty()) {
+            f.borrow_source = index_of(requirement.borrow_from);
+            std::vector<size_t> more;
+            for (const auto& name : requirement.borrow_from_more) {
+                if (const auto i = index_of(name)) {
+                    more.push_back(*i);
+                }
+            }
+            if (!more.empty()) {
+                f.borrow_sources_more = std::make_shared<const std::vector<size_t>>(std::move(more));
+            }
+        }
+        if (!f.borrow_source) {
+            f.borrow_source = 0;
+            if (!(f.receiver && f.parameters[0].type.contains_borrow())) {
+                for (size_t i = 0; i < f.parameters.size(); ++i) {
+                    if (f.parameters[i].type.contains_borrow()) {
+                        f.borrow_source = i;
+                        break;
+                    }
+                }
+            }
+        }
+    }
     // `qualified` = "I.name" for a static `T.I.name(..)` call (R4-1): only bound I counts,
     // and two bounds giving an unqualified `T.name` / `x.name` are E0416.
     Function* bound_method(const Type& type, const std::string& name, Span span,
@@ -4755,13 +4795,7 @@ class Checker {
         }
         // c7 slice 4: a returned borrow (`index(self: &Self, ..): &Self.Output`) comes from
         // the requirement's `from` or its borrowed receiver, like a module fn's (E0204 rule).
-        if (f->result.contains_borrow()) {
-            f->borrow_source = requirement->borrow_source;
-            f->borrow_sources_more = requirement->borrow_sources_more;
-            if (!f->borrow_source && f->receiver && f->parameters[0].type.contains_borrow()) {
-                f->borrow_source = 0;
-            }
-        }
+        requirement_borrow_sources(*f, *requirement);
         f->replaces_parameters.assign(f->parameters.size(), false);
         bound_requirements[f.get()] = {owner, requirement};
         slot = std::move(f);
@@ -4869,13 +4903,7 @@ class Checker {
             }
             f->result = resolve_type(program, owner, requirement->result, span);
         }
-        if (f->result.contains_borrow()) {
-            f->borrow_source = requirement->borrow_source;
-            f->borrow_sources_more = requirement->borrow_sources_more;
-            if (!f->borrow_source) {
-                f->borrow_source = 0;
-            }
-        }
+        requirement_borrow_sources(*f, *requirement);
         f->replaces_parameters.assign(f->parameters.size(), false);
         // Hover / go-to-definition link the dynamic call to the requirement, like a bound call.
         bound_requirements[f.get()] = {&interface_unit(*interface), requirement};
