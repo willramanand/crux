@@ -1075,6 +1075,10 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       rejected; load / call / close; no current-directory search
 - [ ] H9.3 [O] COM: binding-tool COM mode, `Com<T>`, HRESULT -> `fails`, Crux-implemented interfaces. Check (Win):
       WIC decodes a PNG via `CoCreateInstance`; WIC consumes a Crux `IStream`
+      + (lead proposal 2026-11-22) `Bstr` owner type: length-prefixed UTF-16 from `SysAllocStringLen`, drop ->
+      `SysFreeString`, null = empty, embedded NUL kept, borrows as `Utf16View`; [in] = caller-owned borrow, [out] =
+      callee-allocated, caller frees (binding tool maps both). Check: BSTR round trip through a COM method, leak
+      trace, embedded-NUL and null cases
 - [ ] H9.4 [O] Objective-C runtime, generated sends, `Id<T>`. Check (macOS host): NSString round trip, Crux
       subclass method called by Foundation; stays open (never claimed) until a macOS host runs it
 - [ ] H9.5 [O] Blocks ABI (stack / global / heap from `own Fn`). Check (macOS): `dispatch_sync` + NSArray

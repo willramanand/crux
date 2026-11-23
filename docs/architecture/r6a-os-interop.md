@@ -72,7 +72,9 @@ gate. Split: R6a-I = R6a.1-R6a.5 (S1 + compiler files) | R6a-II = R6a.6-R6a.11 (
      `read_to_end`, `process::exit(code): never`; Win GetStdHandle / ReadFile / WriteFile, POSIX read / write + EINTR.
      Check: `crux test` cases, pipe round trip, `link-size` new case (io-only: no fs / process symbols), case 1 same.
    - 2b Windows console (GetConsoleMode -> WriteConsoleW, split UTF-8 sequence carried across writes);
-     `std::string::utf16` + WTF-8; fault shim `tests/std_os/fault_shim.c`. Check: split-sequence unit tests,
+     `std::string::utf16` (`Utf16View` = borrowed `Slice<u16>`, validated; raw `Slice<u16>` for unpaired
+     surrogates, lossless via `OsStr`; NUL-terminated owned buffer for `*W` calls) + WTF-8; fault shim
+     `tests/std_os/fault_shim.c`. Check: split-sequence unit tests,
      injected short write / EINTR.
 3. **R6a.3 [O] S1 args + env + cwd** (B). Dep: R6a.2.
    - 3a `env::args(): ArrayList<OsString>`; Linux shim `main(argc, argv)` -> `crux_rt_set_args` (new
