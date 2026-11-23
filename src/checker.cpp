@@ -5672,7 +5672,9 @@ class Checker {
                     return &c;
                 }
             }
-            f.closure_captures.push_back({root});
+            Function::Capture made;
+            made.name = root;
+            f.closure_captures.push_back(std::move(made));
             return &f.closure_captures.back();
         };
         const auto place_root = [&](const Expr* place) {
@@ -5923,7 +5925,11 @@ class Checker {
         const Type param_type =
             Type::compose(mutable_env ? Type::MutableReference : Type::SharedReference, env_type);
         if (closure.parameters.empty() || closure.parameters[0].name != "$env") {
-            Parameter p{"$env", param_type, closure.span, false};
+            Parameter p;
+            p.name = "$env";
+            p.type = param_type;
+            p.span = closure.span;
+            p.mutable_binding = false;
             closure.parameters.insert(closure.parameters.begin(), std::move(p));
         } else {
             closure.parameters[0].type = param_type;
