@@ -317,6 +317,12 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 
 - [ ] lsp | R5.7b review nit: completion detail renders `interface X` for an unsafe interface (hover + interface summary show `unsafe`) -> render `unsafe interface X` + LSP completion test | src/lsp/features_completion.cpp:630 | HX
 
+- [ ] closures | R4d d4 s3 review nits: (1) nested `[move x]` guard fires only when enclosing $env is by reference; inner [move x] always sets outer consumed flag -> check by-value outer env that already moved x (src/checker.cpp:6670 closure_value); (2) test_owned_closures_run ASan block returns early + passes silently on E0816 (no ASan runtime) -> skip loudly / fail on CI hosts with runtime; (3) captured `own FnOnce` called inside a closure (by ref or [move o]) -> E0902 partial-move msg, misleading -> precise code or support (fn_pointer_call own-closure branch) | src/checker.cpp, tests/test_compiler.py | HX
+
+- [ ] checker | R4-14 s3 review nits: requirement_from `borrowed` check reads only the written type / requirement_parts resolution; requirement_type skips some types -> a borrowed alias / generic param type may be misjudged (add case); requirement_from was inserted between requirement_type's doc comment and its function -> move the comment back | src/checker.cpp:13020-13022 | HX
+
+- [ ] params | R5.8a review nits: (1) `f(&mut [1, 2])` to a params slot takes the written `&[..]` path and params_pack sets text "&" -> user's `&mut` silently becomes shared -> reject (E0102) or keep SliceMut; (2) `let r = first(1, 2, 3)` returning `&xs[0]` correctly E0204 but message says 'retained reference' -> name the params temp array; (3) untested pass-throughs: field / call-result view (`sum(h.v)`, `sum(get(v))`), SliceMut arg passed to a params slot -> add run rows | src/checker.cpp params_arguments ~8153, tests/test_compiler.py test_params_variadics | HX
+
 ## Tooling (lane C)
 - [x] fmt-cx | (done `s1-fmt-2`) S1 slice 1 lexer: `$"` holes skipped by brace depth (text literal nested in a hole not scanned); `.invalid` has no error codes and no negative tests (C++ E0006 / E0007 / E0100); char literals not validated; trivia not emitted; corpus = 34 files, no fuzz | tools/fmt-cx/lex.cx interpolated / next, tests/test_fmt_cx.py | S1 slice 2
 - [x] fmt-cx | (done `s1-fmt-3`, D-C48 fixed cap 32) S1 slice 2: E0002 `$"` nesting limit not ported, Crux hole / interpolated recursion uncapped (stack overflow on hostile depth) (D-C46) | tools/fmt-cx/lex.cx hole / interpolated | HX
