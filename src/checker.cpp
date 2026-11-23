@@ -7564,8 +7564,8 @@ class Checker {
                 // c7 slice 4: `a[i]` on a user type is its ops::Index Output.
                 // A generic owner's index (`ArrayList<T>.index`) binds T from the receiver.
                 if (Function* read = index_method(*base, "Index", "index", e->args[1])) {
-                    if (auto result = method_hint(read, *base); result && result->element) {
-                        return *result->element;
+                    if (auto output = method_hint(read, *base); output && output->element) {
+                        return *output->element;
                     }
                 }
                 return {};
