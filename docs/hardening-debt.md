@@ -1213,4 +1213,5 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] checker | R5.3d: qualified `facade::X` re-export lookup in `module_member` + `exact_member` (interface sites); `names_type` (statement receivers `fn facade::S.m`) not taught, other `exact_module` sites unaudited | src/checker.cpp names_type | HX1
 - [ ] modules | R5.3d: no test for re-export in partial (LSP) loads with a failing facade import, nor completion listing facade names | src/modules.cpp follow | HX1
 - [ ] cache | R5.3d: D833 symbol-import keys not shown failing on old code with a struct layout change (cache test asserts counters only) | tests/test_compiler.py test_pub_import_cache_keys_follow_defining_module | HX1
-- [ ] std | R5.3d slice 2: `std::memory` split into `core` <- `shared` <- `alloc_ref` + facade not done (D829 path stays) | stdlib/std/memory.cx | R5.3d slice 2
+- [x] std | R5.3d slice 2: `std::memory` split into `core` <- `shared` <- `alloc_ref` + facade not done (D829 path stays) | stdlib/std/memory.cx | R5.3d slice 2 (done, D834)
+- [ ] std | R5.3d slice 2 FAST: no Linux run of the facade split; facade test is O0 only | tests/test_compiler.py test_std_memory_facade_paths | HX

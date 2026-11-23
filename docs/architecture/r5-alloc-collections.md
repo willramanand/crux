@@ -219,8 +219,9 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   type yet). The plan's method spelling (`s.copy_from(src)`) needs std methods on built-in view types (slice
   methods are compiler built-ins today). Guards = `assert` (`P0009` + message), not `P0006`. Alt: compiler
   inherent methods on `SliceMut<T>` dispatching to these fns.
-- D829 (R5.3b builder) `AllocRef` lives in `std::memory::alloc_ref` (not `std::memory`: it needs `std::shared`,
-  which imports `std::memory`; no import cycles). Layout = two words {`word`, `table`} as `usize`: `table` 0 =
+- D829 (R5.3b builder) [superseded by D834: users write `std::memory::AllocRef`; the item still lives in the
+  leaf `std::memory::alloc_ref`] `AllocRef` lives in `std::memory::alloc_ref` (not `std::memory`: it needs
+  `std::shared`, which imports `std::memory`; no import cycles). Layout = two words {`word`, `table`} as `usize`: `table` 0 =
   Heap, else the exposed vtable address of a private `ByShared<A> impl Allocator { inner: Shared<A> }`, `word` =
   that ByShared's bits (the block pointer). One pointer wide, so a copy of `word` is a valid `&ByShared<A>`
   (asserted at `shared` from the vtable size / align slots). Calls rebuild `{&copy, table}` as `&Allocator`;
@@ -248,6 +249,15 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   + item name, `imported_symbol_identities`), else rebinding `pub import left::one as pick;` to `left::two`
   left the importer's key unchanged (stale reuse). The facade's own deep hash folds its `pub import` bindings,
   so qualified `facade::X` importers rekey too. Hash tags `crux-deep-8` / `crux-cgu-unit-3`.
+- D834 (R5.3d slice 2 builder) `std::memory` = facade of `pub import`s over two leaves: `std::memory::core`
+  (swap, Uninit, InteriorMut, AllocError, Layout, Allocator, Heap; imports nothing) and
+  `std::memory::alloc_ref` (AllocRef). `std::shared` stays where it is (not `std::memory::shared`: no user
+  path changes) and imports `std::memory::core as memory`, as do `std::cell` / `std::slice` /
+  `std::memory::testing` (Failing / Counting stay in `testing`). The compiler-provided `memory::` operations
+  and the Uninit / InteriorMut identities answer to both `std.memory` and `std.memory.core`
+  (`is_memory_module`, `src/memory_ops.hpp`), so the leaf needs no facade import and the facade keeps
+  `memory::transmute` etc. Link names follow the defining module (`std.memory.core.Heap`).
+  Alt: `std::memory::shared` (moves `Shared` under the facade; one more re-export).
 
 Estimate: 13 steps / 30 slices
 
@@ -358,7 +368,19 @@ Estimate: 13 steps / 30 slices
 - Cache: D833 (`deep_import_order` in `src/checker.cpp`). Tests: `test_pub_import_reexports`,
   `test_pub_import_cache_keys_follow_defining_module` (test_compiler.py), `test_navigation_through_pub_import_facade`
   (test_lsp.py); tree-sitter corpus `declarations.txt`, fmt-cx `layout.cx`, manual ch10 "Re-exports".
-- Slice 2 (open): split `std::memory` into `core` <- `shared` <- `alloc_ref` + facade (ROADMAP R5.3d).
+- Slice 2 (D834): `stdlib/std/memory.cx` -> `stdlib/std/memory/core.cx` (git mv, module renamed);
+  `stdlib/std/memory.cx` = 8 `pub import`s + the intrinsic doc list. std `cell` / `shared` / `slice` /
+  `memory::testing` / `memory::alloc_ref` import the leaf (`import std::memory::core as memory;`), so
+  `std::memory` -> `alloc_ref` -> `shared` -> `cell` -> `core` has no cycle; `collection` imports the facade.
+  Checker / LSP: `is_memory_module` at the 6 `"std.memory"` compares (intrinsic qualifier, bare intrinsics
+  inside the module, Uninit never_drops, InteriorMut interior_root x2, hover, `memory::` completion).
+- LSP fix: `facade::` completion listed only the unit's own declarations -> `module_items` adds its
+  `pub import` bindings (`imported_names(.., reexported_only)`, `src/lsp/features_completion.cpp`); caught
+  by `test_memory_names_complete` / `test_memory_module_completion` (Uninit missing).
+- Tests: `test_std_memory_facade_paths` (symbol + qualified facade paths, `core::Heap` passes as
+  `memory::Heap`, swap / Uninit / size_of through the facade); `test_std_alloc_ref` drop trace expects
+  `std.memory.core.Heap`; LSP Uninit definition -> `memory/core.cx`. Old paths in tests / manual ch14 moved
+  from `std::memory::alloc_ref::AllocRef` to `std::memory::AllocRef`. Cycle test unchanged (passes).
 
 ### R5.4a
 - `stdlib/std/collection.cx`: `ArrayList<T>` {ptr, count, room, alloc: AllocRef} (fields are not `len` / `cap`:

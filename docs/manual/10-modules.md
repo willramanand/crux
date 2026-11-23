@@ -138,6 +138,8 @@ fn main(): i32 {
   `pub` is `E0110`. `pub import` of a whole module is not implemented yet (`E0901`): re-export its items.
 - The build cache keys an importer on the module that defines each item it imports, not on the facade, so
   editing an item it never uses does not rebuild it.
+- `std::memory` is such a facade: `Heap`, `Layout`, `Allocator` and the rest live in `std::memory::core`,
+  `AllocRef` in `std::memory::alloc_ref`, and `import std::memory::AllocRef;` names them all.
 
 ## The path must match the file
 
