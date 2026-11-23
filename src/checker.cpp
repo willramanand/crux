@@ -4658,15 +4658,19 @@ class Checker {
                     std::make_shared<const std::vector<size_t>>(std::move(more));
             }
         }
-        if (!f.borrow_source) {
+        if (f.borrow_source) {
+            return;
+        }
+        // No borrowed input (`fn mk(): &Item;`): leave the source unset so the call site reports
+        // the result's missing source instead of tying it to a parameter that holds no loan.
+        if (f.receiver && !f.parameters.empty() && f.parameters[0].type.contains_borrow()) {
             f.borrow_source = 0;
-            if (!(f.receiver && f.parameters[0].type.contains_borrow())) {
-                for (size_t i = 0; i < f.parameters.size(); ++i) {
-                    if (f.parameters[i].type.contains_borrow()) {
-                        f.borrow_source = i;
-                        break;
-                    }
-                }
+            return;
+        }
+        for (size_t i = 0; i < f.parameters.size(); ++i) {
+            if (f.parameters[i].type.contains_borrow()) {
+                f.borrow_source = i;
+                return;
             }
         }
     }

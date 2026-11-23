@@ -6763,6 +6763,14 @@ fn main():i32{
             with self.subTest(name=name):
                 self.reject(self.MULTI_FROM_REF_HEAD + body + "\n", code)
 
+    def test_requirement_without_borrowed_input_has_no_source(self):
+        # R4-14 s1 review nit: a static requirement with a borrowed result and no borrowed input
+        # had its source set to parameter 0 (none exists), so the call carried no loans and was
+        # accepted silently. Old code: accepted.
+        self.reject("module main;\nstruct Item { n: i32; }\ninterface P { fn mk(): &Item; }\n"
+                    "fn g<T: P>(): i32 { let r = T.mk(); return r.n; }\nfn main() {}\n", "E0902",
+                    status="unsupported")
+
     def test_requirement_call_keeps_from_loans(self):
         # R4-14 fix round: a call through an interface requirement (generic bound `t.m(..)` or an
         # `&I` reference) keeps a loan on each input the requirement's `from` names, not just on
