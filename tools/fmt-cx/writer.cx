@@ -3,15 +3,14 @@
 /// width, tabs, braces, wrapping, trailing commas, newline auto D206) and its safety net
 /// (`format_checked`: token signature + fixpoint, refusal = C++ E0902). Items = the layout's
 /// logical tokens (lexer tokens cut at `layout.splits`) + comments, in source order, each a span
-/// into the source (no owned text). Output goes into a fixed buffer (`max_output`, overflow
-/// refuses) until R5 `String`.
+/// into the source (no owned text). Items and output bytes grow in `ArrayList`s (S1 slice 7,
+/// D-C249): `item_count` / `len` = live length over storage reused by the next `format`.
 module writer;
 import lex;
 import layout;
+import std::collection;
+import std::collection::ArrayList;
 
-/// Table capacities (fixed until R5; overflow = `failed` 2, never a truncated output).
-pub const max_items: usize = 16384;
-pub const max_output: usize = 196608;
 /// Deepest bracket group nesting `render` recurses into (`failed` 3 past it).
 pub const max_groups: usize = 512;
 
@@ -89,16 +88,15 @@ pub struct Item {
     pub info: u32;
 }
 
-/// Items + Writer state + output. `failed` != 0 = no output: 1 parse error, 2 table / output
-/// overflow, 3 nesting over a cap, 4 delimiter mismatch (C++ logic_error), 5 `$"` nesting over
+/// Items + Writer state + output. `failed` != 0 = no output: 1 parse error, 3 nesting over a cap, 4 delimiter mismatch (C++ logic_error), 5 `$"` nesting over
 /// `lex::max_nesting` (layout `failed` 5), 6 safety net (C++ E0902), 7 invalid options (E0005).
 /// `options` is read by `format` (set it before; `empty` = `defaults`).
 pub struct Format {
     pub failed: u32;
     pub options: Options;
-    pub items: Item[max_items];
+    pub items: ArrayList<Item>;
     pub item_count: usize;
-    pub out: u8[max_output];
+    pub out: ArrayList<u8>;
     pub len: usize;
     /// Output bytes before the formatted text (a kept BOM): "output empty" means `len == base`.
     pub base: usize;
@@ -116,9 +114,9 @@ pub fn empty(): Format {
     return Format {
         failed: 0,
         options: defaults(),
-        items: [Item { start: 0, end: 0, closing: 0, info: 0 }; max_items],
+        items: ArrayList<Item>.new(),
         item_count: 0,
-        out: [0; max_output],
+        out: ArrayList<u8>.new(),
         len: 0,
         base: 0,
         column: 0,
@@ -201,10 +199,7 @@ fn newlines(src: Slice<u8>, left: usize, right: usize, minimum: usize): bool {
 // ---- Writer (C++ `Writer`) ----
 
 fn push(f: &mut Format, c: u8) {
-    if (f.len == max_output) {
-        f.failed = 2;
-        return;
-    }
+    layout::room<u8>(&mut f.out, f.len, 0);
     let at = f.len;
     f.out[at] = c;
     f.len += 1;
@@ -638,10 +633,7 @@ fn statement_end(p: &mut layout::Layout, at: usize): bool {
 }
 
 fn add(f: &mut Format, start: usize, end: usize, info: u32) {
-    if (f.item_count == max_items) {
-        f.failed = 2;
-        return;
-    }
+    layout::room<Item>(&mut f.items, f.item_count, Item { start: 0, end: 0, closing: 0, info: 0 });
     let at = f.item_count;
     f.items[at] = Item { start: start as u32, end: end as u32, closing: none, info: info };
     f.item_count += 1;
@@ -832,19 +824,19 @@ pub fn format(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format) {
 
 // ---- Safety net (C++ `format_source` tail: `signature` + fixpoint, E0902) ----
 
-/// Safety-net scratch (fixed until R5, like the other tables): a copy of the first output (the
+/// Safety-net scratch (growable, reused like the other tables): a copy of the first output (the
 /// reformat input) and of the source parse's splits (the source signature needs them after the
 /// output is reparsed into the same `Layout`).
 pub struct Check {
-    pub out: u8[max_output];
+    pub out: ArrayList<u8>;
     pub len: usize;
-    pub splits: usize[layout::max_splits];
+    pub splits: ArrayList<usize>;
     pub split_count: usize;
 }
 
 /// Empty scratch, ready for `format_checked` / `safety_net`.
 pub fn check_empty(): Check {
-    return Check { out: [0; max_output], len: 0, splits: [0; layout::max_splits], split_count: 0 };
+    return Check { out: ArrayList<u8>.new(), len: 0, splits: ArrayList<usize>.new(), split_count: 0 };
 }
 
 // A signature piece: lexer kind code (tokens 0..6, `trivia` for comments / BOM, 4 end, 7 lex
@@ -955,9 +947,9 @@ fn same_signature(a: Slice<u8>, a_splits: Slice<usize>, b: Slice<u8>, b_splits: 
     }
 }
 
-// A refusal while checking the output: fixed caps keep their code, anything else = E0902.
+// A refusal while checking the output: depth caps keep their code, anything else = E0902.
 fn net_code(failed: u32): u32 {
-    if (failed == 2 || failed == 3 || failed == 5) {
+    if (failed == 3 || failed == 5) {
         return failed;
     }
     return 6;
@@ -966,29 +958,32 @@ fn net_code(failed: u32): u32 {
 /// The C++ safety net on a finished `format(src, p, f)` (`p` = the parse of `src`, `f.out` its
 /// output): the output must reparse, carry the same token / comment signature as `src`, and
 /// format to itself (fixpoint). Pass: `f.out` holds the output again. Else `f.failed` 6 (C++
-/// E0902, source unchanged) or a cap code (2 / 3 / 5) the reformat hit.
+/// E0902, source unchanged) or a depth cap code (3 / 5) the reformat hit.
 pub fn safety_net(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format, c: &mut Check) {
     var i: usize = 0;
     while (i < p.split_count) {
+        layout::room<usize>(&mut c.splits, i, 0);
         c.splits[i] = p.splits[i];
         i += 1;
     }
     c.split_count = p.split_count;
     i = 0;
     while (i < f.len) {
+        layout::room<u8>(&mut c.out, i, 0);
         c.out[i] = f.out[i];
         i += 1;
     }
     c.len = f.len;
-    let out = c.out.slice(0, c.len);
+    let out = collection::as_slice<u8>(&c.out).slice(0, c.len);
     // Newline `auto` again on the output picks the line end the first pass wrote (C++ `resolve`).
     format(out, p, f);
     if (f.failed != 0) {
         f.failed = net_code(f.failed);
         return;
     }
-    if (same_signature(src, c.splits.slice(0, c.split_count), out, p.splits.slice(0, p.split_count)) ==
-        false || f.len != c.len) {
+    let source_splits = collection::as_slice<usize>(&c.splits).slice(0, c.split_count);
+    let output_splits = collection::as_slice<usize>(&p.splits).slice(0, p.split_count);
+    if (same_signature(src, source_splits, out, output_splits) == false || f.len != c.len) {
         f.failed = 6;
         return;
     }

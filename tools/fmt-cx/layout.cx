@@ -10,6 +10,7 @@
 /// raw pointer suffixes (`T*`, `const T*`). Nothing is skipped any more (D-C49 dropped).
 module layout;
 import lex;
+import std::collection::ArrayList;
 
 // Roles as the C++ `SyntaxLayout::Role` numbers.
 pub const prefix: u32 = 1;
@@ -24,16 +25,9 @@ pub const list: u32 = 9;
 pub const control: u32 = 10;
 pub const tight: u32 = 11;
 
-/// Table capacities (fixed until R5 collections; overflow = `failed`, never a wrong table).
-pub const max_marks: usize = 8192;
-pub const max_splits: usize = 512;
-/// `<` verdicts of the D560 scan (memo; verdicts behind the parser are dropped before each scan,
-/// so the cap bounds one scan, not the file) and the candidates one scan holds open at once.
-pub const max_verdicts: usize = 4096;
-pub const max_open: usize = 1024;
-/// Statement ends (C++ `Syntax::statement_ends`: statement `match` ends + `@target` annotation
-/// ends, the bytes after which the Writer forces a line break).
-pub const max_ends: usize = 4096;
+/// Tables are growable (S1 slice 7, D-C249): each `ArrayList` is storage reused across parses and
+/// its `*_count` field the live length (`len() >= count`; a reset only zeroes the count, so the
+/// safety net's reparse allocates nothing new). `room` grows one slot before a write at `count`.
 /// Deepest nesting (every type level, pointer / array suffix, expression, statement and block
 /// passes `enter`, like the C++ `Guard`): hostile input fails with `failed` 3 instead of
 /// overflowing the stack (C++ fails E0002 at its stack-derived limit).
@@ -53,19 +47,19 @@ pub struct Open {
 }
 
 /// Parser state + result tables. `tok` = the current token (`peek`); after a split it starts one
-/// byte later (C++ `type_remainder`). `failed` != 0 = parse error (1), table overflow (2) or
-/// nesting over `max_depth` (3), `$"` nesting over `lex::max_nesting` (5).
+/// byte later (C++ `type_remainder`). `failed` != 0 = parse error (1), nesting over `max_depth`
+/// (3), `$"` nesting over `lex::max_nesting` (5).
 pub struct Layout {
     pub tok: lex::Token;
     pub failed: u32;
-    pub marks: Mark[max_marks];
+    pub marks: ArrayList<Mark>;
     pub mark_count: usize;
-    pub splits: usize[max_splits];
+    pub splits: ArrayList<usize>;
     pub split_count: usize;
-    pub verdicts: Mark[max_verdicts];
+    pub verdicts: ArrayList<Mark>;
     pub verdict_count: usize;
-    pub open: Open[max_open];
-    pub ends: usize[max_ends];
+    pub open: ArrayList<Open>;
+    pub ends: ArrayList<usize>;
     pub end_count: usize;
     /// End byte of the last token `take` consumed.
     pub last_end: usize;
@@ -83,14 +77,14 @@ pub fn empty(): Layout {
     return Layout {
         tok: lex::Token { kind: .end, start: 0, end: 0, error: 0 },
         failed: 0,
-        marks: [Mark { at: 0, role: 0 }; max_marks],
+        marks: ArrayList<Mark>.new(),
         mark_count: 0,
-        splits: [0; max_splits],
+        splits: ArrayList<usize>.new(),
         split_count: 0,
-        verdicts: [Mark { at: 0, role: 0 }; max_verdicts],
+        verdicts: ArrayList<Mark>.new(),
         verdict_count: 0,
-        open: [Open { at: 0, height: 0, parens: 0 }; max_open],
-        ends: [0; max_ends],
+        open: ArrayList<Open>.new(),
+        ends: ArrayList<usize>.new(),
         end_count: 0,
         last_end: 0,
         depth: 0,
@@ -99,6 +93,13 @@ pub fn empty(): Layout {
         params_start: 0,
         params_end: 0,
     };
+}
+
+/// Makes `list[count]` writable: grows `list` by one `blank` slot when `count` is its length.
+pub fn room<T: Copy>(list: &mut ArrayList<T>, count: usize, blank: T) {
+    if (count == list.len()) {
+        list.push(blank);
+    }
 }
 
 fn fail(p: &mut Layout) {
@@ -120,10 +121,7 @@ fn lex_fail(p: &mut Layout) {
 
 // `SyntaxLayout::mark`: append when past the last byte, else replace / insert sorted.
 fn mark(p: &mut Layout, at: usize, role: u32) {
-    if (p.mark_count == max_marks) {
-        p.failed = 2;
-        return;
-    }
+    room<Mark>(&mut p.marks, p.mark_count, Mark { at: 0, role: 0 });
     var i = p.mark_count;
     while (i > 0 && p.marks[i - 1].at > at) {
         i -= 1;
@@ -157,10 +155,7 @@ fn mark_need(src: Slice<u8>, p: &mut Layout, word: Slice<u8>, role: u32) {
 // Records the end of the last taken token as a statement end (appends arrive in byte order:
 // inner `match` statements close before outer ones).
 fn add_end(p: &mut Layout) {
-    if (p.end_count == max_ends) {
-        p.failed = 2;
-        return;
-    }
+    room<usize>(&mut p.ends, p.end_count, 0);
     let at = p.last_end;
     p.ends[p.end_count] = at;
     p.end_count += 1;
@@ -371,10 +366,7 @@ fn statement_start(src: Slice<u8>, p: &mut Layout): bool {
 fn split_first(p: &mut Layout, role: u32) {
     let t = p.tok;
     mark(p, t.start, role);
-    if (p.split_count == max_splits) {
-        p.failed = 2;
-        return;
-    }
+    room<usize>(&mut p.splits, p.split_count, 0);
     p.splits[p.split_count] = t.start + 1;
     p.split_count += 1;
     p.tok.start = t.start + 1;
@@ -1025,7 +1017,7 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
 }
 
 /// Parses a whole module into `p` (C++ `Parser::module`). `p.failed` != 0 on a parse error or a
-/// table overflow; the tables then hold what was parsed so far.
+/// depth cap; the tables then hold what was parsed so far.
 pub fn parse(src: Slice<u8>, p: &mut Layout) {
     p.failed = 0;
     p.mark_count = 0;
@@ -1511,10 +1503,7 @@ fn expression(src: Slice<u8>, p: &mut Layout, lowest: u32, named: bool, statemen
 
 // Sorted insert of a `<` verdict (1 type arguments, 2 less-than).
 fn set_verdict(p: &mut Layout, at: usize, verdict: u32) {
-    if (p.verdict_count == max_verdicts) {
-        p.failed = 2;
-        return;
-    }
+    room<Mark>(&mut p.verdicts, p.verdict_count, Mark { at: 0, role: 0 });
     var i = p.verdict_count;
     while (i > 0 && p.verdicts[i - 1].at > at) {
         p.verdicts[i] = p.verdicts[i - 1];
@@ -1542,8 +1531,8 @@ fn verdict(p: &mut Layout, at: usize): u32 {
     return 0;
 }
 
-// Drops the verdicts before `at` (the parser never looks behind itself), so `max_verdicts`
-// bounds the `<` one scan decides instead of every `<` in the file.
+// Drops the verdicts before `at` (the parser never looks behind itself), so the memo holds the
+// `<` one scan decides instead of every `<` in the file (keeps the sorted inserts short).
 fn drop_verdicts(p: &mut Layout, at: usize) {
     var keep: usize = 0;
     while (keep < p.verdict_count && p.verdicts[keep].at < at) {
@@ -1613,10 +1602,7 @@ fn scan_type_arguments(src: Slice<u8>, p: &mut Layout) {
             return;
         }
         if (is(src, t, "<".bytes())) {
-            if (count == max_open) {
-                p.failed = 2;
-                return;
-            }
+            room<Open>(&mut p.open, count, Open { at: 0, height: 0, parens: 0 });
             p.open[count] = Open { at: t.start, height: height, parens: parens };
             count += 1;
             height += 1;

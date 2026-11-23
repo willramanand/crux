@@ -423,11 +423,20 @@ LAYOUT_SNIPPETS = {
                            b"fn f() { let b = Holder<u8> { v: 1 }; let n = b.show(); }\n"),
 }
 
-# Layout-only load cases (over `writer::max_items`, so not rendered): 5000 D560 `<` scans in one
-# body exceed `layout::max_verdicts` (4096) unless verdicts behind the parser are dropped
-# (`drop_verdicts`, slice 5); roles must still equal C++.
+# Large tables (slice 7: growable, no capacity caps): 1000 `>>=` splits of nested generics,
+# 4200 statement `match` ends (> 8192 role marks in all), 1200 D560 `<` candidates open in one
+# scan. Each exceeded a slice 5-6 fixed table (`max_splits` 512, `max_marks` 8192, `max_ends`
+# 4096, `max_open` 1024); now roles must equal C++ (layout only: the render cost ~18 s, while
+# `load-items` / `load-output` cover the Writer tables).
+LOAD_TABLES = (b"module m;\n" + b"var g: H<H<i32>>= 1;\n" * 1000 + b"fn f() {\n"
+               + b"    match x { _ => {} }\n" * 4200 + b"    g(" + b"a < b, " * 1200 + b"c);\n}\n")
+
+# Layout-only load cases: 5000 D560 `<` scans in one body keep the verdict memo short only
+# when verdicts behind the parser are dropped (`drop_verdicts`, slice 5); roles must still equal
+# C++.
 LOAD_SNIPPETS = {
     "load-verdicts": b"module m;\nfn f() {\n" + b"    x = a < b;\n" * 5000 + b"}\n",
+    "load-tables": LOAD_TABLES,
 }
 
 # Render-only shapes (slice 5): comments, blank lines, wrapping, CRLF, BOM, pattern signs.
@@ -446,10 +455,10 @@ RENDER_SNIPPETS = {
     "render-mixed-lf-first": b"module m;\nfn f() {\r\n    let x = 1; // t\r\n}\n",
     "render-raw-crlf": (b"module m;\r\nfn f() {\r\n    let a = \"\"\"\r\n      x\n      y\r\n      \"\"\";\r\n"
                         b"    let b = $\"\"\"\r\n      {a}\r\n      \"\"\";\r\n}\r\n"),
-    # Fixed tables (until R5): over `writer::max_items` items or `max_output` bytes Crux refuses
-    # (`failed` 2), never truncates; `crux fmt` accepts both.
-    "cap-items": b"module m;\n" + b"const a: i32 = 1;\n" * 3000,
-    "cap-output": b"module m;\n//" + b"x" * 200000 + b"\n",
+    # Slice 7 (no capacity caps): over the old `writer::max_items` (16384) items and
+    # `max_output` (192 KiB) bytes; formatted equal to `crux fmt` (slices 5-6 refused them).
+    "load-items": b"module m;\n" + b"const a: i32 = 1;\n" * 3000,
+    "load-output": b"module m;\n//" + b"x" * 200000 + b"\n",
     # Slice 6 option shapes: multiline commas (enum, list ending in a comment, nested closer,
     # repeat literal), preserve wrapping (broken vs flat call), next-line braces on match / conformance list (IS1 A5: was a legacy `impl I for S` block).
     "render-options": (b"module m;\nenum E { a, b { x: i32 } }\nfn f() {\n"
@@ -723,12 +732,6 @@ def check_render(cruxc, crux, work, index, path):
     folder.mkdir(parents=True)
     data = path.read_bytes()
     src = ", ".join(str(b) for b in data)
-    if path.name.startswith("cap-"):
-        status, detail = build_and_run(cruxc, folder, RENDER_REFUSE_PROGRAM.format(
-            n=len(data), src=src, refused="(f.failed == 2)"))
-        if status != 0:
-            return f"FAIL {path.name}: cap input exit {status} {detail}", False, 0
-        return f"ok {path.name}: refused (cap)", True, 0
     want, why = oracle_run(crux, folder, data, "default", "")
     if want is None:
         # E0902 = the C++ safety net: Crux must trip its own (`failed` 6); else any refusal.
