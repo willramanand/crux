@@ -7256,10 +7256,11 @@ fn main():i32{
                                           "{ return &mut *self.m; }\nfn main() {}", "E0204"),
             "write through shared outer": ("fn M.bump(self: &M) { *self.m += 1; }\nfn main() {}",
                                            "E0104"),
+            # DF.2 (D128): a loan the referent does not hold there (was E0902).
             "store borrow through ref": ("fn P.set(self: &mut P, q: &i32) { self.a = q; }\n"
-                                         "fn main() {}", "E0902"),
+                                         "fn main() {}", "E0204"),
             "replace through ref": ("fn P.set(self: &mut P, q: P) { *self = q; }\nfn main() {}",
-                                    "E0902"),
+                                    "E0204"),
             "result reference": ("fn f(p: &P): &P { return p; }\nfn main() {}", "E0902"),
             "nested param": ("fn f(p: &P?) {}\nfn main() {}", "E0902"),
             "self reference": ("ref struct N { next: &N; }\nfn main() {}", "E0207"),
@@ -7269,6 +7270,76 @@ fn main():i32{
             with self.subTest(name=name):
                 self.reject(head + body + "\n", code,
                             status="unsupported" if code == "E0902" else "error")
+
+    def test_ref_struct_same_loan_store_runs(self):
+        # DF.2 (D128, D758): a view field re-sliced through `&mut self` keeps the loans the
+        # referent already holds there (P1 iterator `next`). Old code: E0902 at each store.
+        source = (
+            "module main;\n"
+            "ref struct It { rest: Slice<u32>; }\n"
+            "fn It.next(self: &mut It): u32? {\n"
+            "    if (self.rest.len() == 0) { return null; }\n"
+            "    let first = self.rest[0];\n"
+            "    self.rest = self.rest.slice(1, self.rest.len());\n"
+            "    return first;\n"
+            "}\n"
+            "ref struct Pair { head: Slice<u32>; inner: It; }\n"
+            "fn Pair.skip(self: &mut Pair) {\n"
+            "    self.inner.rest = self.inner.rest.slice(1, self.inner.rest.len());\n"
+            "    let keep = self.head;\n"
+            "    if (keep.len() > 1) { self.head = keep.slice(0, 1); }\n"
+            "}\n"
+            "ref struct Items<T> { rest: Slice<T>; }\n"
+            "fn Items.skip(self: &mut Items<T>): bool {\n"
+            "    if (self.rest.len() == 0) { return false; }\n"
+            "    self.rest = self.rest.slice(1, self.rest.len());\n"
+            "    return true;\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    var a: u32[3] = [1, 2, 3];\n"
+            "    var sum: u32 = 0;\n"
+            "    {\n"
+            "        var it = It { rest: &a };\n"
+            "        while (true) { if let v = it.next() { sum += v; } else { break; } }\n"
+            "        var p = Pair { head: &a, inner: It { rest: &a } };\n"
+            "        p.skip();\n"
+            "        sum += p.head.len() as u32 + p.inner.rest[0];\n"
+            "        var g = Items<u32> { rest: &a };\n"
+            "        while (g.skip()) { sum += 10; }\n"
+            "    }\n"
+            "    a[0] = 3;\n"
+            "    return (sum + a[0]) as i32;\n"
+            "}\n")
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+        self.accept(source, env=recheck)
+
+    def test_ref_struct_same_loan_store_rejects(self):
+        # DF.2 (D128, D758): any other loan stored through the reference is E0204 (old: E0902).
+        head = ("module main;\nref struct It { rest: Slice<u32>; }\n"
+                "ref struct Two { a: Slice<u32>; b: Slice<u32>; }\n"
+                "ref struct Mut { rest: SliceMut<u32>; }\n"
+                "ref struct Items<T> { rest: Slice<T>; }\n")
+        cases = {
+            "other param": "fn It.set(self: &mut It, other: Slice<u32>) { self.rest = other; }",
+            "local view": ("fn It.set(self: &mut It) { let a: u32[2] = [1, 2]; "
+                           "let v: Slice<u32> = &a; self.rest = v.slice(0, 1); }"),
+            # A reborrow of the exclusive field is a new loan, not the field's own.
+            "mut reslice without move": ("fn Mut.skip(self: &mut Mut) { let n = self.rest.len(); "
+                                         "self.rest = self.rest.slice(1, n); }"),
+            # Callers project a field's loans by position: another field's are not its own.
+            "other field": "fn Two.f(self: &mut Two) { self.a = self.b; }",
+            "maybe other": ("fn It.set(self: &mut It, q: Slice<u32>, c: bool) "
+                            "{ var v = self.rest; if (c) { v = q; } self.rest = v; }"),
+            "generic": ("fn Items.set(self: &mut Items<T>, q: Slice<T>) { self.rest = q; }\n"
+                        "fn use(q: Slice<u8>) { var i = Items<u8> { rest: q }; i.set(q); }"),
+        }
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        for name, body in cases.items():
+            with self.subTest(name=name):
+                self.reject(head + body + "\nfn main() {}\n", "E0204", env=recheck)
 
     MULTI_FROM_HEAD = (
         "module main;\n"

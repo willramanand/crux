@@ -62,6 +62,12 @@ from dataclasses import dataclass, field
 # else each local referent is pending again. ('set_res', p) overwrites: a pending target
 # is an 'unhandled' reject. A pending result leaving scope (any exit) is an 'unhandled' reject.
 #   ('break',)   ('continue',)   ('return', refexpr|None)
+#
+# Same-loan store (DF.2, D128): a ('&mut', 'View') parameter w is `ref struct View { v: &i32; }`;
+# its storage is location ('e', w, 'vs'), the caller-owned i32 its field points at is
+# ('e', w, 'v'). ('viewof', w) reads `w.v` (a shared Ref to ('e', w, 'v')). ('store_through',
+# w, refexpr) writes `w.v = refexpr`: a value pointing anywhere else is an 'escape' reject
+# (the caller's view of w's loans would grow).
 
 
 @dataclass
@@ -316,6 +322,9 @@ class Checker:
             if k == "mover":
                 st.vars[e[1]] = (t, "moved", None)
             return r
+        if k == "viewof":
+            self.access(st, ("deref", e[1]), False)
+            return Ref(frozenset({("e", e[1], "v")}), frozenset(), False, "i32")
         if k in ("first", "g"):
             a = self.arg(st, e[1])
             b = self.arg(st, e[2])
@@ -395,6 +404,13 @@ class Checker:
             r = self.ref_expr(st, s[2])
             t, _, _ = st.vars[s[1]]
             st.vars[s[1]] = (t, "ok", r)
+            out.append(("n", st))
+        elif k == "store_through":
+            r = self.ref_expr(st, s[2])
+            self.use_ref(st, r)
+            self.access(st, ("deref", s[1]), True)
+            if not r.locs <= {("e", s[1], "v")}:
+                raise Reject("escape", f"{s[1]}.v stores a loan its referent does not hold")
             out.append(("n", st))
         elif k == "bump":
             r = self.arg(st, s[1])
@@ -550,7 +566,12 @@ class Checker:
         st = State()
         for name, t in fn.params:
             pointee = t[1]
-            locs = {("e", name, "a"), ("e", name, "b")} if pointee == "Item" else {("e", name, None)}
+            if pointee == "Item":
+                locs = {("e", name, "a"), ("e", name, "b")}
+            elif pointee == "View":
+                locs = {("e", name, "vs")}
+            else:
+                locs = {("e", name, None)}
             st.vars[name] = (t, "ok", Ref(frozenset(locs), frozenset(), t[0] == "&mut", pointee))
         self.block(st, fn.body)
 

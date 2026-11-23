@@ -144,6 +144,26 @@ L = {
                   rd("v1", DEREF("r1")))), False),
 }
 
+VIEW = ("&mut", "View")
+
+
+def fw(params, *body):
+    """`f` with a `w: &mut View` parameter (DF.2) plus `params`."""
+    return Func("f", [("w", VIEW), *params], None, list(body))
+
+
+ST = {
+    # DF.2 (D128): same-loan store through `&mut View`; every reject is the model's 'escape'.
+    "S1": (prog(fw([], ("store_through", "w", ("viewof", "w")))), True),
+    "S2": (prog(fw([], n("n1"), ("store_through", "w", bor(False, V("n1"))))), False),
+    "S3": (prog(fw([], ref("r1", I32S, ("viewof", "w")), n("n1"),
+                   ("store_through", "w", ("copy", "r1")))), True),
+    "S4": (prog(fw([("q", I32S)], ("store_through", "w", ("copy", "q")))), False),
+    "S5": (prog(fw([], n("n1"), ref("r1", I32S, ("viewof", "w")),
+                   ("if", [("assign_ref", "r1", bor(False, V("n1")))], None),
+                   ("store_through", "w", ("copy", "r1")))), False),
+}
+
 RAW = {
     # K7 rust#25860: implied bounds + fn-pointer variance. Needs generics / fn types (none today).
     "K7": ("module k7;\nfn pick<T>(a: T): T { return a; }\nfn main() { }\n",
@@ -287,6 +307,8 @@ RECORDED = {
     # R4d d3 slice 7 (D746, D751): closure capture loans; all agree with the model.
     "L1": "E0202", "L2": "accept", "L3": "E0202", "L4": "E0202", "L5": "E0202", "L6": "E0201",
     "L7": "accept", "L8": "accept", "L9": "E0202",
+    # DF.2 (D128): same-loan store through `&mut View`; all agree with the model.
+    "S1": "accept", "S2": "E0204", "S3": "accept", "S4": "E0204", "S5": "E0204",
 }
 
 
@@ -354,6 +376,7 @@ def model_cases():
     cases += [(k, p, ok) for k, (p, ok) in K.items()]
     cases += [(k, p, ok) for k, (p, ok) in U.items()]
     cases += [(k, p, ok) for k, (p, ok) in L.items()]
+    cases += [(k, p, ok) for k, (p, ok) in ST.items()]
     cases += [(k, prog(f(PAIR, *body)), ok) for k, (body, _, ok) in PM.items()]
     cases += [(k, prog(f(RES, *body)), ok) for k, (body, _, ok) in RESULTS.items()]
     return cases
@@ -363,6 +386,7 @@ def compiler_seeds():
     out = [(k, render(p), "accept" if ok else "E0202 (D129)" if k == "K6" else "reject") for k, (p, ok) in K.items()]
     out += [(k, render(p), "accept" if ok else "reject") for k, (p, ok) in U.items()]
     out += [(k, render(p), "accept" if ok else "reject") for k, (p, ok) in L.items()]
+    out += [(k, render(p), "accept" if ok else "reject") for k, (p, ok) in ST.items()]
     out += [(k, text, target) for k, (text, target) in RAW.items()]
     out += [(k, pm_text(k, text), "accept" if ok else "reject") for k, (_, text, ok) in PM.items()]
     out += [(k, rm_text(k, text), "accept" if ok else "reject") for k, (_, text, ok) in RESULTS.items()]

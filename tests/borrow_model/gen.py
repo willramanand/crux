@@ -14,6 +14,7 @@ from model import Func, Program
 PRELUDE = (
     "module borrow_model;\n"
     "struct Item { a: i32; b: i32; }\n"
+    "ref struct View { v: &i32; }\n"
     "fn read(p: &i32): i32 { return *p; }\n"
     "fn bump(p: &mut i32) { *p += 1; }\n"
     "fn first(p: &i32, q: &i32): &i32 from p { return p; }\n"
@@ -65,6 +66,8 @@ def render_expr(e):
         return ("&mut " if e[1] else "&") + render_place(e[2])
     if k == "copy":
         return e[1]
+    if k == "viewof":
+        return f"{e[1]}.v"
     if k == "mover":
         return f"move {e[1]}"
     if k == "first":
@@ -99,6 +102,8 @@ def render_block(body, indent):
             out.append(f"{pad}{s[1]} = {render_expr(s[2])};")
         elif k == "bump":
             out.append(f"{pad}bump({render_expr(s[1])});")
+        elif k == "store_through":
+            out.append(f"{pad}{s[1]}.v = {render_expr(s[2])};")
         elif k == "take":
             out.append(f"{pad}take(move {s[1]});")
         elif k == "block":
@@ -339,6 +344,7 @@ class Gen:
                 body.append(s)
         if name == "f":
             add_closures(random.Random(seed_closure(self.seed)), body)
+            params = add_views(random.Random(seed_view(self.seed)), body, list(params))
         if ret is not None:
             e = self.ref_expr(scope, ret)
             while e is None or e[0] == "first":
@@ -405,6 +411,33 @@ def add_closures(rng, body):
                 body[j] = (target[0], [call, *target[1]], *target[2:])
             else:
                 body.insert(j, call)
+
+
+def seed_view(seed):
+    """Seed of the same-loan-store stream (DF.2): seeds it skips render as before."""
+    return f"view:{seed}"
+
+
+def add_views(rng, body, params):
+    """DF.2 (D128): give f a `w: &mut View` parameter and one or two top-level `w.v = ..`
+    stores of its own loan (`w.v`, or a local copy of it taken earlier) or of a local's loan
+    (`&n`: a reject). Only this stream's draws decide, so a seed it skips keeps its program."""
+    if rng.random() >= 0.3:
+        return params
+    for k in range(rng.randrange(1, 3)):
+        i = rng.randrange(len(body) + 1)
+        ints = [s[1] for s in body[:i] if s[0] == "decl" and s[2] == "int"]
+        roll = rng.random()
+        if roll < 0.4:
+            body.insert(i, ("store_through", "w", ("viewof", "w")))
+        elif roll < 0.7:
+            v = f"w{k + 1}"
+            body.insert(i, ("decl", v, I32S, ("viewof", "w")))
+            j = rng.randrange(i + 1, len(body) + 1)
+            body.insert(j, ("store_through", "w", ("copy", v)))
+        elif ints:
+            body.insert(i, ("store_through", "w", ("borrow", False, ("var", rng.choice(ints)))))
+    return [*params, ("w", ("&mut", "View"))]
 
 
 def generate(seed):

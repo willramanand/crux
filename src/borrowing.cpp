@@ -2376,6 +2376,88 @@ class BorrowChecker {
     // R4b b7: a `from p.field` call's returned input = the loans that field carries: of a
     // by-value ref struct argument, its references at the field; of a `&R` argument, the
     // referent's carried loans there.
+    // DF.2 (D128, D745): a borrow stored through a reference to a ref struct
+    // (`self.rest = self.rest.slice(1, n)`) may carry only loans the referent already holds at
+    // that field position, so the caller's view of the referent's loans never grows. Any other
+    // loan (another input's, a local's, a fresh reborrow of the field itself) is E0204.
+    void same_loan_store(const Expr& place, const std::vector<Access>& targets, const Value& value,
+                         const State& state, Span span) const {
+        if (!region_checks || !place.type.contains_borrow()) {
+            return;
+        }
+        // The field path below the innermost reference to borrow-carrying storage.
+        Projection extra;
+        bool through = false;
+        bool indexed = false;
+        for (const Expr* at = &place;
+             at->kind == Expr::Member || at->kind == Expr::Index || at->kind == Expr::Dereference;
+             at = at->args[0].get()) {
+            if (at->kind == Expr::Member) {
+                extra.insert(extra.begin(), at->field_indices[0]);
+            } else if (at->kind == Expr::Index) {
+                indexed = true;
+            }
+            const auto& base = at->args[0]->type;
+            if (base.reference() && base.element->contains_borrow()) {
+                through = true;
+                break;
+            }
+        }
+        if (!through) {
+            return;
+        }
+        constexpr const char* rule =
+            "a borrow stored through a reference may carry only the loans that field already "
+            "holds (same-loan store: `self.v = self.v.slice(i, j)`; move an exclusive view out "
+            "first)";
+        if (indexed) {
+            source.fail("E0204", rule, span);
+        }
+        const LoanSet stored = value.references.check();
+        for (const auto& target : targets) {
+            // The reference the place was reached through: the permit whose loan path the
+            // target extends by exactly `extra`.
+            if (target.path.fields.size() < extra.size()) {
+                source.fail("E0204", rule, span);
+            }
+            const Projection base(target.path.fields.begin(),
+                                  target.path.fields.end() -
+                                      static_cast<std::ptrdiff_t>(extra.size()));
+            std::optional<std::vector<Reference>> carried;
+            for (const int id : target.permits) {
+                const auto& loan = loans.at(static_cast<size_t>(id));
+                if (loan.path.root != target.path.root || loan.path.fields != base) {
+                    continue;
+                }
+                if (auto found = borrowed_carried.find(id); found != borrowed_carried.end()) {
+                    carried.emplace();
+                    for (auto inner : found->second) {
+                        if (within(inner.at, extra)) {
+                            inner.at.erase(inner.at.begin(),
+                                           inner.at.begin() +
+                                               static_cast<std::ptrdiff_t>(extra.size()));
+                            carried->push_back(std::move(inner));
+                        }
+                    }
+                } else if (loan.path.root.is_parameter()) {
+                    carried = carried_references(state, loan.path, extra, place.type);
+                }
+                break;
+            }
+            if (!carried) {
+                source.fail("E0204", rule, span);
+            }
+            for (const auto& reference : stored) {
+                const bool held =
+                    std::any_of(carried->begin(), carried->end(), [&](const Reference& inner) {
+                        return inner.loan == reference.loan && inner.at == reference.at;
+                    });
+                if (!held) {
+                    source.fail("E0204", rule, span);
+                }
+            }
+        }
+    }
     LoanSet field_references(const Expr& e, const LoanSet& input, const State& state) const {
         const Type* type = &e.args[*e.borrow_source]->type;
         const bool through = type->reference();
@@ -5102,6 +5184,7 @@ class BorrowChecker {
             if (!state.reachable()) {
                 return;
             }
+            same_loan_store(*st.place, targets, value, state, st.span);
             for (const auto& place : targets) {
                 for (int id : value.moves) {
                     if (place.path.root == local_root(id)) {

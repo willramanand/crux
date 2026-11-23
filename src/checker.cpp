@@ -2359,7 +2359,8 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         }
         // D558: a callee could store a transient view through `&mut StringView` (`*out = t`),
         // past the call D557 bounds it to. Banned until StringView carries loans. A ref struct
-        // referent is safe: storing a borrow through a reference is E0902 (D745).
+        // referent is safe: a borrow stored through the reference must carry the loans the referent
+        // already holds there (DF.2, D128; E0204 in borrowing.cpp).
         if (type.form == Type::MutableReference && stores_borrow(element) &&
             !element.ref_struct()) {
             unit.source->fail("E0901", "mutable references to a borrowed view are not implemented",
@@ -11358,22 +11359,8 @@ class Checker {
                 s.fail("E0104", "cannot assign through an immutable place", st.place->span);
             }
             st.type = st.place->type;
-            // R4b b7 (D745): storing a borrow through a reference to a ref struct would add a
-            // loan the referent's owner does not see; only non-borrowed fields are writable.
-            if (st.type.contains_borrow()) {
-                for (const Expr* at = st.place.get();
-                     at->kind == Expr::Member || at->kind == Expr::Index ||
-                     at->kind == Expr::Dereference;
-                     at = at->args[0].get()) {
-                    const auto& base = at->args[0]->type;
-                    if (base.reference() && base.element->contains_borrow()) {
-                        s.fail("E0902",
-                               "storing a borrow through a reference to a ref struct is not "
-                               "supported yet",
-                               st.place->span);
-                    }
-                }
-            }
+            // DF.2 (D128): a borrow stored through a reference to a ref struct may carry only
+            // the loans the referent already holds there; borrowing.cpp checks it (E0204).
             st.value_first = through_index_mut(st.place.get());
             if (st.op != "=") {
                 auto bin = std::make_unique<Expr>();
