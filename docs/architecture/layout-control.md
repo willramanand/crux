@@ -386,8 +386,9 @@ Each row: case — expected — test (step).
   `c struct`): Itanium never pads before a bitfield under any pack (clang probe: `a:4; b:30` puts b
   at bit 4 for both `__attribute__((packed))` and `pragma pack(2)`), so fields straddle units;
   MSVC keeps its unit rule at the capped alignment. D812's E0901 removed.
-- D815 (H3.4a, lane B) [L] a `@layout::gpu` field whose name starts with `_` (`_pad: u32[3]`) is CPU-only
-  padding: it takes bytes, the GPU check skips it (no shader member, no stride / alignment check), so the
+- D815 (H3.4a, lane B) [L] a `@layout::gpu` field whose name starts with `_` and whose type is an unsigned
+  integer or an array of them (`_pad: u32[3]`, `_a: u32`) is CPU-only (a `_w: f32[4]` is a real member and is
+  checked; fix round 1). Nested c struct fields also need CPU size == GPU size (E0841). Padding: it takes bytes, the GPU check skips it (no shader member, no stride / alignment check), so the
   E0841 fix "insert padding" works in std140 (`u32[3]` would otherwise be a stride-4 array). Oracle tool
   (D-C61 deviation): `glslangValidator -V` (GLSL reference compiler, same SDK) + `spirv-reflect -y`
   instead of `slangc`; same SPIR-V offsets, GLSL is the spec's notation. `@layout::vec` only on fields of

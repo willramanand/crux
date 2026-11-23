@@ -605,8 +605,11 @@ rounds array and struct alignment up to 16), a vector must not straddle a 16-byt
 (std140 / std430), and no field may sit in the padding after a struct or array. A field mapped
 to a GPU vector spells `@layout::vec` on a scalar array `T[2..4]` (`T` = `i16 u16 i32 u32 f32
 i64 u64 f64`); a plain `T[N]` is always a GPU array. A `vec3` aligns to 16 bytes (4 scalars)
-in std140 / std430 and to its scalar in `scalar`. Fields named with a leading `_` are CPU-only
-padding: they take bytes and have no shader member. Any mismatch is E0841, which names the
+in std140 / std430 and to its scalar in `scalar`. Fields named with a leading `_` whose type is an unsigned integer or an array of
+them (`_pad: u32[3]`) are CPU-only padding: they take bytes and have no shader member; other
+`_` names (`_w: f32[4]`) are checked like any field (a shader member of unsigned-integer type
+named `_x` is the sharp edge: it gets no check). A nested `c struct` must have the same size on
+the CPU and the GPU. Any mismatch is E0841, which names the
 field, the CPU value, the rule's value and a fix: `xs: f32[8]` in std140 is "array stride 4 on
 the CPU, std140 needs 16". `bool` (1 byte in Crux, 4 in GLSL / HLSL), pointers and bitfields
 are E0841 too. `hlsl_cbuffer` lands later (E0901). Pin the offsets your shader reflects with

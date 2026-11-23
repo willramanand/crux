@@ -223,6 +223,7 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] bench | c8: scripts/bench_generics.py has no test; D43 full rows vs R4a-end cache (phase_end T2/T3, Win+Linux) not run at R4c end -> HX | scripts/bench_generics.py
 - [ ] layout | H3.4a: no GPU matrix mapping and no arrays of vectors (`@layout::vec` only on a scalar `T[2..4]` field; `f32[4][4]` = array of arrays) | src/layout.cpp GpuChecker::describe | H3.4b / H7
 - [ ] layout | H3.4a: an E0841 inside a nested record uses the inner field's span with the outer record's name (span may sit in another module's source) | src/layout.cpp GpuChecker::walk | HX
+- [ ] layout | H3.4a: top-level record CPU size vs GPU size (spec check 5, `size_of<S>()` vs align_up(end, align)) not compared; only nested record fields are (fix round 1); a real shader member `_x: u32` is skipped as padding by D815 | src/layout.cpp GpuChecker::walk, cpu_padding | HX
 - [ ] layout | H3.4a: `distinct` fields (`distinct H: u32`) refused as not GPU-representable; map to their repr? | src/layout.cpp GpuChecker::describe | H3.4b
 - [ ] layout | H3.4a FAST: checker validity vs oracle only on 13 fixture cases (no f64 std140 arrays, no i16 storage, no packed / `@layout::align` gpu records); fixture script run on Windows host only | tests/fixtures/gpu_layout/cases.json, scripts/gen_gpu_layout_fixtures.py | HX
 
