@@ -420,8 +420,50 @@ A field reached through `&Window` is read-only even when it is `&mut` (`E0104`).
 returning `&Window` and a field of type `&Window` (including a self-referential one, `E0207`) are rejected; pass
 `&window` straight to a call.
 
-Not yet: generic type arguments (`E0204`), arrays of ref structs (`E0901`) and `StringView` fields that carry
-loans.
+Not yet: arrays of ref structs (`E0901`) and `StringView` fields that carry loans.
+
+### Borrowed type arguments: `<ref T>`
+
+A plain type parameter `T` never holds a borrow: `id(&a)` with `fn id<T>(x: T): T` is `E0204`, and the message
+says to declare `<ref T>`. A `ref` parameter admits references, views and ref structs. Its values live where a
+ref struct may (locals, parameters, results, ref struct fields), move rather than copy (a `&mut` may hide
+inside), and a result typed `T` borrows from the `T` inputs like any returned borrow:
+
+```crux run expect-exit=42
+module borrowing::ref_param;
+
+ref struct Wrap<ref T> {
+    t: T;
+}
+
+fn id<ref T>(x: T): T {
+    return move x;
+}
+
+fn main(): i32 {
+    let a: u32 = 40;
+    var m: u32 = 1;
+    let r = id(&a);
+    let q = id(&mut m);
+    *q += 1;
+    let w = Wrap<&u32> { t: r };
+    return (*w.t + m) as i32;
+}
+```
+
+```crux expect-error=E0204
+module borrowing::plain_param;
+
+fn id<T>(x: T): T {
+    return move x;
+}
+
+fn main(): i32 {
+    let a: u32 = 3;
+    let r = id(&a);
+    return (*r) as i32;
+}
+```
 
 An element of an array of noncopyable values is borrowed like a field: `&a[i]` is a loan on `a`, and
 `&mut a[i]` an exclusive one. Moving it out (`move a[i]`) is `E0206` (chapter 11).

@@ -1358,7 +1358,7 @@ Design: docs/architecture/dogfood-fixes.md (calls D-DF1..D-DF9). Reviewer high +
 - [x] DF.1b [O] Views of any `T` + std `memory::replace` / `slice::swap` / ArrayList `as_slice` methods
 - [x] DF.2 [O] Same-loan store (D128, D758) + model `store_through`
 - [x] DF.2b [O] Exclusive view move-out + restore through `&mut self` (`self.rest = (move self.rest).slice(1, n)`)
-- [ ] DF.3a [O] `<ref T>` parse, admission + hint, storage limits, D123 `from`; deep-9
+- [x] DF.3a [O] `<ref T>` parse, admission + hint, storage limits, D123 `from`; deep-9
 - [ ] DF.3b [O] `ref type` + D124 contracts, K15, dropck K20, refs to borrow-carrying values + K8
 - [ ] DF.3c [O] `slice::split_first` / `split_at` (std) + P1 / P1b as written + K16
 - [ ] DF.4a [O] `linear struct` on the E0301 obligation engine + consumer rule + E0208 + spec §9; deep-10

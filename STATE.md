@@ -17,9 +17,9 @@ Roadmap: `ROADMAP.md`. Spec: `docs/Crux_Language_Spec.md` (one file, D3 done; so
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G4 full Rhift (user 2026-11-21), 3 lanes, order = ROADMAP "Order" block. G0 Rhift design doc = lane C after vendored step 7, in worktree `C:/repos/rhift-wt/g0` branch `g0-crux-layout` (7ecd3d9: C3 tree -> `reference/c3/`; backup pushed: master = tag `c3-final`, h3a/h3j/h3k, `c3-stash-vk15a`). G0 brief: Crux-native design to flex/test language, C3 = goals/scenarios only (memory `rhift-ptah-paused`); on done -> walk user through doc, G1 blocked until user OK.
-**NEXT A:** DF.3a `<ref T>` parse, admission + hint, storage limits, D123 from; deep-9 (dogfood-fixes.md `### DF.3` + Steps DF.3a line ~219).
-  Done `df-2b-move-restore` DF.2b: `self.rest = (move self.rest).slice(1, n)` through `&mut` (D759 move-restore: root once, no match/try, deep conflict, no cleanup), model `move_restore` + M1-M4, manual ch06 (notes `### DF.2`, debt DF.2b). Lane A next D760.
-  User review lane A: D759, D758 + D-DF1-D-DF9 (dogfood-fixes.md Calls), D740-D757 (r4-foundations.md Calls); older: each doc's Calls + `git log -p -- STATE.md`.
+**NEXT A:** DF.3b `ref type` + D124 contracts, K15, dropck K20, refs to borrow-carrying values + K8 (dogfood-fixes.md `### DF.3` + Steps DF.3b ~line 221).
+  Done `df-3a-ref-param` DF.3a: `<ref T>` / `<linear ref T>` parse (+ fmt-cx), plain T + borrowed arg E0204 + hint, ref T = ref-struct storage + one opaque loan (D760), D123 defaults, deep-9 (notes `### DF.3`, debt DF.3a). Lane A next D761.
+  User review lane A: D760, D759, D758 + D-DF1-D-DF9 (dogfood-fixes.md Calls), D740-D757 (r4-foundations.md Calls); older: each doc's Calls + `git log -p -- STATE.md`.
 **NEXT B:** H4.1 Share / Transfer inference + impl unsafe (E0863) (docs/architecture/memory-model.md section E + Steps H4.1).
   Done `r6a-5-phase-end` R6a.5 R6a-I end (0.4.1): 4d nits; security review (D854: Win non-WTF-8 paths refused, `=` env names unset; test_os_boundary_security); perf read_file / write_atomic vs C++ / Rust; manual ch21 "OS and files" (notes `### R6a.5`, debt `R6a.5`). Lane B next free D855. Sign-off: ROADMAP R6a.5 console check.
   User review lane B: D854-D843 (r6a-os-interop.md Calls), D842-D840, D816-D839 (r5-alloc-collections.md Calls).

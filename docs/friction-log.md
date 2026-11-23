@@ -182,7 +182,7 @@ Entry format:
   `fn count<ref I: Iterator>(var it: I): usize { return 0; }` -> `E0003: expected '>', found 'I'`.
 - Workaround: items are copies (`Item = T`, `T: Copy`); a borrowing iterator is not possible.
 - Proposal: build D122 / D124 (`<ref T>`, `ref type Item;`) before std iterators (R5); spec Q3 spelling.
-- Outcome:
+- Outcome: DF.3a built `<ref T>` (paper `count<ref I: Iterator, ..>` runs); `ref type` = DF.3b.
 
 ## 2026-11-23 R4d d5 (P1) severity high: re-slicing a view field through `&mut self` is E0902
 - Hurt: the core of a slice iterator:

@@ -281,6 +281,10 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   only inside its one `move place`, and holds no `match` / `try` (E0201), even for reads of other fields
   (`self.n`) or reads evaluated before the move. Precise evaluation-order tracking deferred (debt row).
   Codes: no restore / other place E0902 (limitation), shared ref + cleanup field E0206 (rule).
+- D760 (DF.3a) a `ref T` value = one opaque loan at its own path, exclusive unless `T: Copy` / `Plain` (a `&mut`
+  may hide inside; conservative). It counts as a ref struct for storage (`Type::ref_struct()`), so an aggregate
+  with a `T` field is the existing E0207 (not E0204), `T[N]` E0901. Admission uses `stores_borrow`: a
+  `StringView` arg (D555) also needs `<ref T>`. `Fn..` bounded params stay admitted (D122 implication, DF.3b).
 
 ## Implementation notes
 
@@ -369,3 +373,19 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   loop, generic `Items<T>`; O0 + O2 = 42; RECHECK + SPARSE_CROSSCHECK accept), `..._rejects` (no restore,
   other place E0902; moved place read, root read, moved twice, match E0201; cleanup field, shared ref E0206;
   reborrow live E0202; foreign loan E0204; RECHECK + SPARSE_CROSSCHECK). Manual 06 `items_mut` doctests.
+
+### DF.3
+- DF.3a: parser `<ref T>` / `<linear ref T>` beside `linear` (lone `ref` = a name); `GenericParam::ref`, copied to
+  methods of `struct S<ref T>`. `resolve_bounds` gives the Parameter type traits `borrows` (+ `mutable_borrows`
+  without Copy / Plain, copyable = Copy) -> `ref_struct()` / `contains_borrow()` / `stores_borrow()` see it, so the
+  ref-struct storage rules and D123 returned-borrow defaults apply unchanged (D760). Borrow engine: a
+  `borrow_parameter()` value carries one loan at its own path (`borrow_paths`, `available`, `reference_type`).
+- Admission: generic fn calls, written type args and struct-literal inference reject a borrowed arg for a plain
+  param (E0204 "... declare `<ref T>`"); old compiler accepted `id(&a)` and failed later with E0902.
+- deep-9: interface text spells `linear` / `ref` prefixes in struct / enum / alias params and now lists a pub fn's
+  generic params (`fn id<ref T>(..)`); old cache slots miss.
+- Closes the DF.2 debt probe `set<T>(p: &mut T, v: T)` with a ref struct: plain T -> E0204; `ref T` -> same-loan
+  store E0204 in the body.
+- Tests: test_compiler.py `test_ref_generic_param_runs` (nested ref call, `from x, y`, generic ref struct,
+  `&mut` through `ref T`; O0 + O2 = 42; RECHECK accept), `..._rejects`; test_fmt_cx.py `ref-params`; manual 06
+  `ref_param` doctests.
