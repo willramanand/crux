@@ -662,9 +662,27 @@ class Instantiator {
                                   : Type::compose(Type::SharedReference, target);
         }
         c.text = closure.name;
-        c.link_name = closure.link_name;
+        c.link_name = closure_link(*found->second, span, &c);
         c.dyn_slot = -1;
-        note_callee(c.link_name);
+    }
+    // d3 slice 7 (D755): the closure fn of a (substituted) env: a closure of a generic fn is
+    // generic over its parameters, so its env instance's args name the fn instance (queued).
+    std::string closure_link(const Structure& env, Span span, Expr* call_site = nullptr) {
+        const Function& closure = *env.closure;
+        if (closure.generics.empty() || !env.instance_of) {
+            note_callee(closure.link_name);
+            return closure.link_name;
+        }
+        auto call = std::make_shared<InstanceCall>();
+        call->generic = &closure;
+        call->args = env.instance_args;
+        auto link = instance_link_name(closure.link_name, call->args);
+        if (call_site) {
+            call_site->instance_call = call;
+        }
+        pending.emplace_back(current, Request{call, span, current_unit, current_depth + 1});
+        callee_units[current].insert(unit_of.at(&closure));
+        return link;
     }
     // d3 slice 6 (D754): a bounded `&F` -> `&Fn(A): R` Cast the checker left open, with F
     // substituted: a closure env -> its one-slot vtable (as the checker builds it); a `fn(A): R`
@@ -699,11 +717,9 @@ class Instantiator {
                      display_type(concrete),
                  c->span);
         }
-        const Function& closure = *found->second->closure;
         c->link_name = "crux_vt$" + concrete.name.str() + '$' +
                        sig.name.str().substr(0, sig.name.str().find('('));
-        c->field_names = {closure.link_name};
-        note_callee(closure.link_name);
+        c->field_names = {closure_link(*found->second, c->span)};
         return c;
     }
     static E clone_node(const Expr& e) {

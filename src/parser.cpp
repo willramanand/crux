@@ -408,6 +408,9 @@ class Parser {
     // R4c c5 slice 2 (D475): the type parameters of the fn being parsed (signature + body), so
     // `T.Name` parses as an associated type path (any other `X.Y` type stays E0003).
     std::vector<std::string> type_parameter_names;
+    // R4d d3 slice 7 (D755): the generics of the fn whose body is being parsed; a closure
+    // literal whose tokens name one inherits them all (it is generic over them).
+    std::vector<GenericParam> enclosing_generics;
     // R4d d2: closure literals lifted to module fns (appended after the module's own fns), and
     // the parameter / `let` names of the enclosing bodies (a closure naming one is a capture).
     std::vector<Function> closures;
@@ -3095,6 +3098,8 @@ class Parser {
         f.closure_outer = local_names;
         auto saved_types = type_parameter_names;
         const auto saved_locals = local_names;
+        auto outer_generics = enclosing_generics;
+        const size_t first_token = pos;
         signature(f);
         if (!f.generics.empty()) {
             s.fail("E0003", "a closure cannot declare type parameters; use a named fn", t.span);
@@ -3104,6 +3109,7 @@ class Parser {
                    f.parameters.back().span);
         }
         type_parameter_names = std::move(saved_types);
+        enclosing_generics = outer_generics;
         for (const auto& p : f.parameters) {
             // A capture the parameter shadows would be silently dropped by the checker scan.
             if (std::ranges::find(f.closure_moves, p.name) != f.closure_moves.end()) {
@@ -3120,6 +3126,15 @@ class Parser {
             s.fail("E0003", "expected a closure body: '{ .. }' or '=> expression'", peek().span);
         }
         local_names = saved_locals;
+        // d3 slice 7 (D755): a literal naming an enclosing type parameter (`fn(y: T): T`) is
+        // generic over all of them; the checker makes a capturing one generic too.
+        for (size_t i = first_token; i < pos && f.generics.empty(); ++i) {
+            if (ts[i].kind == Token::Word &&
+                std::ranges::any_of(outer_generics,
+                                    [&](const GenericParam& g) { return g.name == ts[i].text; })) {
+                f.generics = outer_generics;
+            }
+        }
         f.span.end = f.body->span.end;
         auto name = std::make_unique<Expr>();
         name->kind = Expr::Name;
@@ -3152,6 +3167,7 @@ class Parser {
     }
     void signature(Function& f) {
         f.generics = generic_params();
+        enclosing_generics = f.generics;
         type_parameter_names.clear();
         for (const auto& g : f.generics) {
             type_parameter_names.push_back(g.name);

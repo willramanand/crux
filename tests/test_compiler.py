@@ -5881,8 +5881,6 @@ fn main():i32{
                                   "E0104", "mutable place"),
             "to fn pointer": ("fn main() { let k = 1; let f: fn(): i32 = fn(): i32 => k; }",
                               "E0102", "capturing closure cannot become"),
-            "generic fn": ("fn g<T>(x: T): i32 { let k = 1; let f = fn(): i32 => k; return f(); }\n"
-                           "fn main() {}", "E0901", "generic fn"),
             # d3 slice 4 (D749): a written-through `&mut` capture makes an FnMut (was E0901).
             "mut borrow capture": ("fn h(r: &mut i32) { let f = fn() { *r = 1; }; f(); }\n"
                                    "fn main() {}", "E0104", "mutable place"),
@@ -6193,6 +6191,73 @@ fn main():i32{
             with self.subTest(name=name):
                 data = self.reject("module main;\n" + body + "\n", code,
                                    status="unsupported" if code == "E0901" else "error")
+                self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
+
+    def test_generic_fn_closure_captures_run(self):
+        # R4d d3 slice 7 (D755): a capturing closure in a generic fn is generic over the fn's
+        # parameters (env template + parametric instance); each instance substitutes the env
+        # and instantiates the closure fn: direct call, Fn / FnMut bound, `&Fn`, a captured T,
+        # `[move x]` FnOnce, nested chains. Old code: E0901 "in a generic fn".
+        source = (
+            "module main;\n"
+            "struct Box2<T> { a: T; b: T; }\n"
+            "fn apply<F: Fn(i32): i32>(f: F, x: i32): i32 { return f(x); }\n"
+            "fn bump<F: FnMut(i32): void>(f: F) { var g = move f; g(1); g(2); }\n"
+            "fn via_ref(f: &Fn(i32): i32, x: i32): i32 { return f(x); }\n"
+            "fn pick<T: Copy>(x: T, y: T, first: bool): T {\n"
+            "    let f = fn(): T { if (first) { return x; } return y; };\n"
+            "    return f();\n"
+            "}\n"
+            "fn scaled<T>(tag: T, k: i32): i32 {\n"
+            "    let f = fn(v: i32): i32 => v * k;\n"
+            "    return apply(f, 7);\n"
+            "}\n"
+            "fn count<T>(items: T, n: i32): i32 {\n"
+            "    var total = 0;\n"
+            "    var add = fn(v: i32) { total = total + v * n; };\n"
+            "    bump(move add);\n"
+            "    return total;\n"
+            "}\n"
+            "fn erased<T>(seed: T, k: i32): i32 {\n"
+            "    let f = fn(v: i32): i32 => v + k;\n"
+            "    return via_ref(&f, 10);\n"
+            "}\n"
+            "fn first_of<T: Copy>(b: Box2<T>): T { let f = fn(): T => b.a; return f(); }\n"
+            "fn twice<T: Copy>(x: T): T {\n"
+            "    let get = fn(): T => x;\n"
+            "    let again = fn(): T => get();\n"
+            "    return again();\n"
+            "}\n"
+            "fn moved<T>(x: T): T { let f = fn [move x](): T => move x; return f(); }\n"
+            "fn main(): i32 {\n"
+            "    if (pick(3, 4, false) != 4) { return 1; }\n"
+            "    if (pick(true, false, true) != true) { return 2; }\n"
+            "    if (scaled(true, 6) != 42) { return 3; }\n"
+            "    if (count(false, 3) != 9) { return 4; }\n"
+            "    if (erased(false, 5) != 15) { return 5; }\n"
+            "    if (first_of(Box2 { a: 11, b: 12 }) != 11) { return 6; }\n"
+            "    if (twice(5) != 5) { return 7; }\n"
+            "    if (moved(9) != 9) { return 8; }\n"
+            "    return 42;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+        self.accept(source, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        cases = {
+            "boxed": ("fn mk<T>(x: T, k: i32): own Fn(i32): i32 {\n"
+                      "return new fn [move k](v: i32): i32 => v + k; }\nfn main() {}",
+                      "boxing a closure of a generic fn"),
+            "non-capturing as pointer": ("fn id<T>(x: T): T { let f = fn(y: T): T => y;\n"
+                                         "return f(x); }\nfn main() {}",
+                                         "generic function cannot become a function pointer"),
+            "captured bound F called": ("fn c<F: Fn(i32): i32>(f: F): i32 {\n"
+                                        "let g = fn(v: i32): i32 => f(v); return g(1); }\n"
+                                        "fn main() {}", "calling a closure parameter"),
+        }
+        for name, (body, text) in cases.items():
+            with self.subTest(name=name):
+                data = self.reject("module main;\n" + body + "\n", "E0901", status="unsupported")
                 self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
 
     def test_closure_mut_reference_captures_run(self):

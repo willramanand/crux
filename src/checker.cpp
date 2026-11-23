@@ -2036,6 +2036,9 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         instance.type.traits->destructor = structure->destructor != nullptr;
         instance.type.traits->borrows = structure->ref_struct;
         instance.ref_struct = structure->ref_struct;
+        instance.closure = structure->closure;
+        instance.closure_mutable = structure->closure_mutable;
+        instance.closure_once = structure->closure_once;
         instance.instance_of = structure;
         instance.instance_args = std::move(args);
         instance.instance_depth = depth;
@@ -2045,6 +2048,41 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         build(
             instance.poisoned,
             [&] {
+                if (structure->closure) {
+                    // d3 slice 7 (D755): a generic closure env has resolved field types (no
+                    // written syntax): substitute the template's parameters.
+                    const auto& bound_args = instance.instance_args;
+                    std::function<Type(const Type&)> map = [&](const Type& t) -> Type {
+                        if (t.form == Type::Parameter) {
+                            for (size_t i = 0; i < generics.size(); ++i) {
+                                if (generics[i].name == t.name.str()) {
+                                    return bound_args[i];
+                                }
+                            }
+                            return t;
+                        }
+                        if (!type_mentions_parameter(t)) {
+                            return t;
+                        }
+                        if (t.form == Type::Named) {
+                            return substitute_instance_type(program, t, map);
+                        }
+                        auto element = map(*t.element);
+                        if (t.form == Type::Result) {
+                            return Type::result(std::move(element), map(*t.error));
+                        }
+                        if (t.form == Type::Array) {
+                            return Type::array(std::move(element), t.length, t.length_text);
+                        }
+                        return Type::compose(t.form, std::move(element));
+                    };
+                    for (const auto& field : structure->fields) {
+                        instance.fields.push_back({field.name, map(field.type), field.span,
+                                                   field.public_symbol, field.doc,
+                                                   field.annotations});
+                    }
+                    return;
+                }
                 for (size_t i = 0; i < structure->fields.size(); ++i) {
                     const auto& field = structure->fields[i];
                     auto resolved = resolve_type(program, *structure->generic_unit,
@@ -2059,6 +2097,9 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
                         visit(f.type);
                     }
                 });
+                if (structure->closure_once) {
+                    instance.type.traits->copyable = false;
+                }
             });
         return instance.type;
     }
@@ -5076,6 +5117,19 @@ class Checker {
         cast->type = target;
         cast->cast_type = target;
         cast->span = e->span;
+        if (!closure.generics.empty()) {
+            // d3 slice 7 (D755): a generic closure's vtable names its instance: the Cast stays
+            // open and each instance fills it (Instantiator::fn_vtable).
+            if (target.form == Type::Owner) {
+                s.fail("E0901",
+                       mismatch + ": boxing a closure of a generic fn is not implemented yet; "
+                                  "pass it to a bound `<F: Fn(..)>` or as `&Fn(..)`",
+                       e->span);
+            }
+            cast->args.push_back(std::move(e));
+            e = std::move(cast);
+            return;
+        }
         cast->link_name = "crux_vt$" + concrete.name.str() + '$' +
                           sig.name.str().substr(0, sig.name.str().find('('));
         cast->field_names = {closure.link_name};
@@ -6113,6 +6167,17 @@ class Checker {
             borrow->args.push_back(std::move(e->args[0]));
             e->args[0] = std::move(borrow);
             e->text = found->second->closure->name;
+            // d3 slice 7 (D755): a generic closure fn takes the env instance's args explicitly
+            // (a parameter used by no capture or param could not be inferred).
+            if (found->second->instance_of && !found->second->closure->generics.empty()) {
+                auto args = std::make_shared<TypeArguments>();
+                for (const auto& a : found->second->instance_args) {
+                    args->push_back(
+                        {a.form == Type::Parameter ? Type{a.name.str()} : a, nullptr, e->span});
+                }
+                e->type_args = std::move(args);
+                e->type_args_on_type = false;
+            }
             return false;
         }
         // R4d d3 slice 3 (D748): `f(a)` on `f: &F` / `&mut F` (F Fn-bounded) passes `f` itself
@@ -6729,11 +6794,12 @@ class Checker {
         for (const auto& c : closure.closure_captures) {
             sources.push_back(source_of(c.name));
         }
-        if (current_function && !current_function->generics.empty()) {
-            s.fail("E0901",
-                   "a capturing closure in a generic fn is not implemented yet (R4d d3 slice 7); "
-                   "pass the captures as parameters",
-                   e->span);
+        // d3 slice 7 (D755): in a generic fn the closure fn and its env are generic over the
+        // enclosing fn's parameters: the env is a template whose parametric instance (`Env<T>`)
+        // types the literal, and each generic instance substitutes both (Instantiator).
+        const bool generic_env = current_function && !current_function->generics.empty();
+        if (generic_env && closure.generics.empty()) {
+            closure.generics = current_function->generics;
         }
         if (expected && expected->fn_pointer()) {
             s.fail("E0102",
@@ -6877,12 +6943,21 @@ class Checker {
         if (env.closure_once) {
             env.type.traits->copyable = false;
         }
-        const Type env_type = env.type;
         const bool mutable_env = env.closure_mutable;
         const bool once_env = env.closure_once;
         (*program.structures)[env.type.name.str()] = &env;
         program.closure_environments.push_back(std::move(made));
-        {
+        Type env_type = env.type;
+        if (generic_env) {
+            env.generics = closure.generics;
+            env.generic_unit = &unit;
+            std::vector<Type> identity;
+            identity.reserve(closure.generics.size());
+            for (const auto& g : closure.generics) {
+                identity.push_back(g.type);
+            }
+            env_type = make_instance(program, &env, nullptr, std::move(identity), &unit, e->span);
+        } else {
             std::set<std::string> active;
             measure_layout(program, active, env_type, s, e->span);
         }
