@@ -1,0 +1,187 @@
+# R6a OS layer + C interop (minimum for S1 fmt + compiler + Rhift G1)
+
+Status: step 0 design (planner, 2026-11-22). Roadmap: `ROADMAP.md` `## R6` + Order block (R6a / R6b split, Rebalance
+lane B item 3, lane C R6a tooling). Spec: §14 (M3a-c, E0601-E0612), §16 (std layers, fs read rules). Done part:
+`r6a-tooling.md` (lock entries D-C1, bool C round trip D-C2). Neighbours, no duplicate: `native-interop.md` (H9:
+varargs H9.1 = V1, dylib, COM, overlays on bind-c), `raw-memory.md` (H2 ptrs, foreign provenance D572, `Uninit`),
+`layout-control.md` (H3 `c struct` / `c union` / bits / `distinct`). Consumers: `crux-fmt-s1.md` slice 8 (CLI),
+S2 compiler port, `C:/repos/rhift-wt/g0/docs/architecture/rhift-design.md` §7 R6a-1..R6a-4.
+
+## Problem
+Crux programs reach no OS. No `extern C` (decl E0901 `src/parser.cpp:2511`, fn types E0901 `:1354`; capability JSON
+`src/main.cpp:154` M3a-c "unsupported"); entry shim `main()` has no argc / argv (`src/codegen/llvm_sink.cpp:705`,
+`src/lowering/builder.cpp:585`); output = exit code only. `stdlib/std/` = cell / memory / ops / slice / string. S1
+fmt-cx embeds its corpus as array literals (D-C42). Compiler port needs files, dirs, args, env, spawn (linker). G1
+needs bind-c Vulkan / Win32, C callbacks with context, waitable OS handle.
+
+## Approach
+- **C interop = spec M3 subset.** `extern C fn` / `export C fn` + C scalars (`c_char`..`c_bool`, widths from
+  `src/target.cpp`) + H2 raw ptrs first; calls need `unsafe` (H2 E0830 path). New C ABI classifier
+  `src/lowering/c_abi.cpp` only for C-convention fns; Crux native ABI (`abi.cpp:30 signature()`) untouched. LLVM is
+  no C ABI frontend -> every shape twinned vs clang (IR shape + run, O0 + O2, Win + Linux).
+- **std OS layer in Crux** (dogfood; spec §16 layer 3): public `std::io` `fs` `path` `env` `process` `time` `os`;
+  private backends `std::sys::windows` / `std::sys::posix` via `@target::os` alternates (D-C51). Backends = narrow
+  `extern C` lists; shared policy above (short-op loops, EINTR retry, error map, bounds). D980. Spec mapping
+  (std-standards rule 1): POSIX.1-2024 + Win32 path rules, named per module header.
+- **Pay for what you use.** std compiled only when imported; linker GC per function already (`link-size` ctest).
+  Shim passes argc / argv only when `std::env` is in the program (D982). Gate: hello world bytes + symbols unchanged.
+- **OS strings lossless** (D981): `OsString` / `OsStr` (Windows WTF-8, UTF-16 at the call; POSIX bytes);
+  `.to_str()` fails on non-UTF-8. Interior NUL refused at every OS call (truncation attack).
+- **No arbitrary limits.** Windows long paths via `\\?\` on absolute paths; file size / dir entries / env length
+  unbounded (size queries = hints, read to EOF, retry on growth races); only OS / representation limits.
+- **Errors:** `io::Error { kind: ErrorKind, code: i32 }` (native code kept). Partial ops documented (`write_all`
+  reports written count; `read_file` never returns truncated data).
+- **Handles:** every fd `O_CLOEXEC`, every Windows handle non-inheritable; spawn passes explicit pipe handles only
+  (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`). Owned handles close in `drop`.
+- **bind-c** (M3c, R6a-1): `crux bind-c` C++ subcommand, libclang loaded at run time (D984; LLVM 23 install ships
+  `libclang.dll` + `clang-c/`); out = `.cx` + versioned manifest + skip report (spec §14). Header = untrusted (D985).
+  H9 modes (COM, SAL, vk.xml) plug in later.
+- **Fault injection, zero prod cost:** tests link a C shim defining `ReadFile` / `WriteFile` / `read` / `write` / ..
+  (object beats import lib / libc.so), forwarding via GetProcAddress / `dlsym(RTLD_NEXT)` with short ops, EINTR,
+  mid-op failure. Release std has no test hooks.
+
+## R6b (rest; one line each, own doc later)
+- V1 C variadics -> H9.1a (`native-interop.md` D-C65; D987).
+- Generated C headers + ABI manifest + static / shared lib output for `export C` (M3a tail, D989) -> with embeddable.
+- Embeddable libraries (`crux_rt_*` hooks, hidden std symbols) + Rhift R6a-5 `--deny-panic-from` gate.
+- No-libc runtime option (backends here are the swap point).
+- P0007 stack-overflow handler; error-return traces (spec §8); ASan C twin (H1 D84) on real `extern C`.
+- Buffered I/O (`BufReader` / `BufWriter`, lines), child stdin piping, `set_var` (unsafe), mmap files.
+- `time::Instant` + wall clock + calendar (R6a has `Duration` only).
+- SHA-256 / BLAKE3 wrappers over vendored AWS-LC / blake3 (Rhift R6a-4 hash part, compiler cache).
+- Durable write (fsync), file locks, permissions / ACLs, symlink / hard-link create, temp dirs.
+- `std::dylib` = H9.2, COM = H9.3, ObjC = H9.4; arm64 / macOS C ABI (no targets yet); TLS imports (E0610 stays).
+- `_Atomic` -> `Atomic<T>` (after H4), inline / macro C shims + bind-c `.c` output, user library search paths.
+
+## Steps
+Slices < 1 h. [S] written down / [O] judgement. Lanes: A core, B frontend / runtime, C tooling / docs (lead
+rebalances; lane A keeps its serial chain, Rebalance -> B owns M3). **S1** = unblocks fmt-cx slice 8; **G1** = Rhift
+gate. Split: R6a-I = R6a.1-R6a.5 (S1 + compiler files) | R6a-II = R6a.6-R6a.11 (G1 + spawn). "R5 core" = Allocator +
+`ArrayList` + `String` landed.
+
+### R6a-I
+1. **R6a.1 [O] S1 extern / export C fns + C scalars** (B, rebase on A). Dep: H2 (done).
+   - 1a parse + check: `extern C fn` (no body), `export C [unsafe] fn`, `c_*` types per target, ABI-element check
+     (native bool / enum / slice / `fails` in C sig -> E0609), call outside `unsafe` -> E0830, dup C name E0611.
+     Check: rejection test per code; capability M3a "partial".
+   - 1b lowering: unmangled symbol, C-conv scalar / ptr sig (`signext` / `zeroext` per target), `c_bool` 0 / 1;
+     port `test_bool_c_round_trip` to real decls (D-C2); scalar twin matrix both directions. Check: twins O0 + O2
+     both triples + IR grep vs `clang -S -emit-llvm`.
+2. **R6a.2 [O] S1 io core + exit** (B or C). Dep: R6a.1, R5 core.
+   - 2a `io::Error` / `ErrorKind`, `Read` / `Write` interfaces, `stdin()` / `stdout()` / `stderr()`, `write_all`,
+     `read_to_end`, `process::exit(code): never`; Win GetStdHandle / ReadFile / WriteFile, POSIX read / write + EINTR.
+     Check: `crux test` cases, pipe round trip, `link-size` new case (io-only: no fs / process symbols), case 1 same.
+   - 2b Windows console (GetConsoleMode -> WriteConsoleW, split UTF-8 sequence carried across writes);
+     `std::string::utf16` + WTF-8; fault shim `tests/std_os/fault_shim.c`. Check: split-sequence unit tests,
+     injected short write / EINTR.
+3. **R6a.3 [O] S1 args + env + cwd** (B). Dep: R6a.2.
+   - 3a `env::args(): ArrayList<OsString>`; Linux shim `main(argc, argv)` -> `crux_rt_set_args` (new
+     `runtime/args.c`) only if `std::env` imported (D982); Windows GetCommandLineW + own MSVC-rules parser (no shell32).
+     Check: vectors vs test-only `CommandLineToArgvW` oracle (quotes, backslashes, empty, non-BMP, lone surrogate);
+     fuzz seeds `tests/fuzz/cmdline/`; hello world IR has no args store.
+   - 3b `env::var(name): OsString? fails`, `current_dir()`; Win size-retry loop, POSIX getenv copied at once.
+     Check: unicode name / value, empty vs unset, NUL in name refused.
+4. **R6a.4 [O] S1 path + fs** (B; C may take 4d). Dep: R6a.3.
+   - 4a `PathView` / `Path`: components, parent, join, extension, `is_absolute`, lexical normalize; Win drive / UNC /
+     verbatim; `\\?\` at the OS call. Check: vector table (Rust `std::path` cases ported), fuzz seeds, 300-char path.
+   - 4b `File` open / read / write / close-on-drop, `fs::read_file` / `write_file` / `write_atomic` (unique temp beside
+     target, CREATE_NEW / O_EXCL, MoveFileExW REPLACE_EXISTING / rename(2), no fsync D986), `remove_file`. Check: §16
+     read rules (empty, binary, shim-capped short reads), injected failure leaves old file intact.
+   - 4c `metadata` (kind, size, raw mtime), `exists`, `canonical` (GetFinalPathNameByHandleW / realpath), `absolute`,
+     `create_dir_all`, `read_dir` (owned entries, `.` / `..` skipped), `remove_dir`. Check: symlink / junction kinds,
+     create_dir_all race, 10k-entry dir.
+   - 4d fault pass over 4b-4c (mid-read fail, ENOSPC, sharing violation, deleted-while-open) -> conformance rows.
+     Check: each fault -> named error, ASan no leak.
+5. **R6a.5 [O] R6a-I end** (B security, C manual). Dep: R6a.1-4. Security review: args / env / path / fs (NUL,
+   verbatim paths, symlinks in canonical + atomic write, handle inheritance). Perf (std-standards rule 5):
+   read_file / write_atomic vs C++ / Rust std, paired, host lease. Manual chapter "OS and files" (doc-tested) + ch. 13
+   rows; manual console check in sign-off; version bump. Check: G1 G8 G2 G7 G3 + Linux green, review PASS.
+
+### R6a-II
+6. **R6a.6 [O] G1 `c struct` / `c union` by value** (B, rebase on A). Dep: R6a.1, H3.1b.
+   - 6a Win64: 1 / 2 / 4 / 8 bytes in GPR, else ptr to caller copy; results > 8 -> sret; other conventions E0608.
+   - 6b SysV x64: INTEGER / SSE / MEMORY per eightbyte, packed / bits / aligned via H3 layout.
+   - 6c twin matrix: sizes 1-40, int / float mixes, nested arrays, unions, packed / bits, `i128` / `u128` vs clang
+     `__int128` (int128.md D46), both directions. Check: all twins O0 + O2 both triples.
+7. **R6a.7 [O] G1 M3b types + callbacks** (B). Dep: R6a.6.
+   - 7a fn ptr types `extern C fn(T): R` + `(..)?`, `export C fn` as value, `void*?` context round trip (R6a-2:
+     messenger-shaped + `WndProc`-shaped twins, C re-enters Crux). Check: twins run; `:1354` E0901 gone.
+   - 7b `c opaque`, `c enum` (open, `from_raw` / `raw`, E0604 / E0605), transparent alias identity. Check: E-code tests.
+   - 7c `extern C let / var` (E0601-E0603), Windows DLL data import (dllimport). Check: data twin via test DLL.
+8. **R6a.8 [S] G1 link inputs** (B or C). Dep: R6a.1. `crux.toml` `[target.<alias>] libraries = [..]` -> link line
+   (`src/codegen/link.cpp:134`); names `[A-Za-z0-9_.+-]+`, no separator / leading `-` `/` (flag injection, D988);
+   `@link::name` on `extern C` items (E0611); build-cache key covers both. Check: `user32` `MessageBeep` project,
+   rejected-name table, cache miss on change.
+9. **R6a.9 [O] G1 `crux bind-c`** (C). Dep: R6a.7, R6a.8, H3 bits / `distinct`.
+   - 9a `crux bind-c --header --module --target --include --define --out`, libclang dynamic load, explicit triple /
+     sysroot; functions, scalars, structs, typedefs, pointers. Check: fixture header -> golden `.cx`, compiles.
+   - 9b enums, unions, opaque, fn-ptr typedefs, numeric object macros via clang eval (else E0606 in report), record
+     arrays, bitfields, Vulkan non-dispatchable handles as `distinct`. Check: fixture goldens per kind.
+   - 9c manifest (`schema_version = 1`: origin, linkage, conv, size / align / offsets, nullability, ownership unknown),
+     skip report, cache key (transitive header hashes, toolchain, flags, generator version). Check: header edit -> miss.
+   - 9d real SDKs: `vulkan_core.h` + `vulkan_win32.h` / `vulkan_xcb.h` / `vulkan_wayland.h`, xcb, Win32 window subset;
+     `.cx` compiles; generated C TU `_Static_assert(sizeof / offsetof)` per record via clang. Check: both triples, 0 diff.
+   - 9e trust boundary (D985): inclusion-root check, identifier validation + keyword escape, output confined to `--out`,
+     hostile seeds `tests/fuzz/bind_c/`, libclang crash -> named error. Check: each seed -> named error, no write outside.
+10. **R6a.10 [O] G1 WaitHandle + spawn** (B). Dep: R6a.4.
+   - 10a `time::Duration`, `os::WaitHandle` (owned HANDLE / fd, `unsafe from_raw`, `wait(timeout?)` -> `Signaled` |
+     `TimedOut`; WaitForSingleObject / poll) (R6a-3). Check: event / eventfd signal + timeout tests.
+   - 10b `process::Command` (path, args, env set / remove / clear, cwd, stdio inherit / null) -> `Child` (`wait`,
+     `wait_handle()`), `ExitStatus { code?, signal? }`; Win CreateProcessW + quoting (inverse of 3a), `.bat` / `.cmd`
+     refused, explicit `find_program` (D983); POSIX posix_spawn (+ `addchdir_np`). Check: echo-child round trip on 3a
+     vectors, exit codes, cwd, env.
+   - 10c pipes + `output()` both streams, no threads (Win overlapped named pipes + WaitForMultipleObjects, POSIX poll).
+     Check: 64 MiB on both streams no deadlock, killed child status, child sees only 3 handles.
+11. **R6a.11 [O] R6a-II end** (lead + B, C manual). Security review (header import, link names, spawn quoting / PATH /
+   inheritance), reviewer high + verifier; manual "C interop" + E06xx rows; `docs/c_interop_cases.json` seeds advertised;
+   version bump. Check: G1 G8 G2 G7 G3 + G4 Linux green -> R6a-1..R6a-3 G1 rows ticked.
+
+## File map
+- `src/parser.cpp` (:2511 decls, :1354 fn types, :2341 `c enum` / `c opaque`), `src/checker.cpp` (types, E06xx,
+  E0830 path), `src/target.cpp` (C scalar widths, `char` sign), `src/annotations.cpp` (`@link::name` row).
+- `src/lowering/c_abi.cpp` (new), `abi.cpp`, `builder.cpp:585`, `src/codegen/llvm_sink.cpp:705` (shim args).
+- `src/codegen/link.cpp`, `src/project.cpp` (manifest key), `src/build_cache.cpp` (key), `src/main.cpp:154`.
+- `src/bind_c/*.cpp` (new; libclang loader modeled on `src/codegen/llvm_api.*`), `src/project_main.cpp` (subcommand).
+- `runtime/args.c` (new); `stdlib/std/{io,fs,path,env,process,time,os}.cx`, `stdlib/std/sys/{windows,posix}.cx`,
+  `stdlib/std/string/utf16.cx`.
+- Tests: `tests/test_compiler.py` (E-codes, IR rows), `tests/interop_twins/` (shared with H9), `tests/std_os/`
+  (+ `fault_shim.c`), `tests/bind_c/` fixtures, `tests/fuzz/{cmdline,path,bind_c}/`, `tests/vendor/test_link_size.py`.
+- Docs: `docs/manual/` 2 chapters + ch. 13, `docs/c_interop_cases.json`, `ROADMAP.md` R6 rows.
+
+## Verification
+- Per slice: check above; targeted tests per edit, fast tier per commit, full Debug on tip (test tiers).
+- C ABI: each shape both directions vs clang, IR shape + run, O0 + O2, x86_64 windows-msvc + linux-gnu (WSL ext4).
+- std OS: `crux test` suites per module, Win + Linux; fault-shim matrix; conformance rows; fuzz seeds (HX depth).
+- Pay-for-use: `link-size` case 1 bytes + symbols unchanged; io-only case pinned.
+- Phase ends: G1 G8 G2 G7 G3 + Linux (R6a-II + G4 Linux), manual-doctest. Live: S1 slice 8 runs fmt-cx on corpus;
+  G1 consumes bind-c Vulkan module.
+
+## Format bump plan
+- Version patch bump at R6a.5 + R6a.11 (`CMakeLists.txt:2` 0.3.22 convention).
+- Capability JSON `src/main.cpp:154`: M3a "partial" after R6a.1, M3b after R6a.7, M3c after R6a.9; seed list filled.
+- `crux.toml`: additive optional `libraries` key (R6a.8), schema unchanged; lock digest moves only for users of it.
+- bind-c manifest: new format `schema_version = 1`, reader refuses unknown versions, bounded by `metadata_size_limit()`.
+- Build cache key + link inputs / bound headers. Native Crux ABI, IR, object formats unchanged.
+
+## Security review points
+R6a.5 (args / env / path / fs boundary), R6a.11 (bind-c input, link names, spawn). Each mitigation = named test above.
+
+## Calls (default taken; user may overrule)
+- D980 backends = Win32 W-APIs / libc syscall wrappers, never CRT stdio (UTF-8 paths, no hidden buffers, no-libc
+  swap). Alt: CRT `fopen` / stdio.
+- D981 OS strings lossless (`OsString`: Win WTF-8, POSIX bytes), `.to_str()` fails. Alt: strict UTF-8, refuse rest.
+- D982 args: Linux shim passes argc / argv only if `std::env` imported; Win GetCommandLineW + own parser. Alt: always
+  pass (+1 symbol in hello world) / `.init_array` hook (global ctor, breaks embeddable rule).
+- D983 spawn: no implicit PATH search (`find_program` explicit; Win no cwd, `.exe` / `.com` only); `.bat` / `.cmd` ->
+  InvalidInput (CVE-2024-24576 class). Alt: Rust-style search + cmd.exe escaping.
+- D984 bind-c in C++ inside `crux`, libclang loaded only by bind-c; Crux port in S. Alt: Crux now (delays G1).
+- D985 bind-c trust: every opened file under declared include roots / sysroot else refuse; names = ASCII C idents,
+  keyword clash -> trailing `_`, collisions E0611; no decl / file caps; nesting = compiler representation limit.
+  Alt: trust SDK headers.
+- D986 `write_atomic` atomic, not durable (no fsync; C++ fmt skips too, S1 perf). Alt: fsync file + dir each write.
+- D987 V1 variadics stay H9.1a. Alt: pull into R6a.1.
+- D988 system libs via `crux.toml [target.<alias>] libraries`, charset rule, SDK / toolchain paths only. Alt: source
+  annotation / free linker flags (refused: injection).
+- D989 C headers + ABI manifest + lib outputs -> R6b; capability says M3a "partial". Alt: finish M3a here (+3 slices).
+
+Estimate: 11 steps / 27 slices
