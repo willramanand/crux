@@ -283,3 +283,33 @@ Left (slices 2-3):
   source + method `from self, buf` with a ref struct result (after b6 Mapping).
 - 3: LSP inlay hint for multi `from` (features_hints.cpp:229 skips explicit `from`, fine) + signature help
   check; capability name `returned_borrow_from` list form (main.cpp:133); field paths in a multi list.
+
+### R4-14 slice 2
+Landed (branch `r4-14b-multi-from`): model / oracle / fuzz coverage for the union, ref struct + generic results,
+s1 review nit. No surface change (spec / manual untouched).
+- Borrow model (`tests/borrow_model`): `Func.ret_from` may be a tuple; a `g` call with `from p, q` returns the
+  union of both arguments' locations + loans (a `&mut` result skips a shared argument, D-C246); `check_return`
+  allows a root at any listed parameter. Seeds U1-U8 (`seeds.py`, recorded in `RECORDED`): either source written
+  / read under the live result (E0202), last use (accept), shared beside `&mut` (accept), local escape (E0204),
+  if-join (E0202). Generator: half of callee programs get `from p, q` (D-C247).
+- Results: fast tier unchanged (3 imprecise, 0 over-strict), 57/300 union programs; slow tier unsound 0,
+  imprecise 51, over_strict 48 -> 50 (seeds 3348 / 18625: `g` now valid exposes existing `f`-body
+  over-strictness, same verdict with `g` deleted; per-seed union-vs-single delta script found no union-caused
+  change). `borrow_diff --oracle --only seeds,model`: 352 programs, 2166 bodies, hard 0 / soft 0. borrowdiff
+  libFuzzer 200000 runs (16 jobs, WSL ext4 copy, U seeds added) clean.
+- Ref struct / generic (b6 landed): `Core.map(self: &Core, buf: &mut Buf): Mapping from self, buf` returning
+  `ref struct Mapping { core: &Core; buf: &mut Buf; }`, generic `pick<T>(..): &T from a, b`, generic
+  `Both<T>` ref struct result all work with no compiler change. test_compiler.py
+  `test_multi_source_ref_struct_result_runs` (O0 + O2), `test_multi_source_ref_struct_result_rules` (6 rows,
+  E0202 x4 / E0204 x2).
+- Fix: `requirement_borrow_sources` falls back only to a borrowed receiver / first borrowed input; a requirement
+  with none (`fn mk(): &Item;`) leaves the source unset -> E0902 at the call (was a silent accept).
+  `test_requirement_without_borrowed_input_has_no_source` (accepted on the pre-fix build).
+
+Calls:
+- **D-C247** Generator union choice comes from a side stream (`random.Random("side:<seed>")`), not the main
+  rng: every non-union seed's program stays byte-identical, so baseline drift is attributable to the union only.
+
+Left (slice 3): LSP inlay hint / signature help for multi `from`; capability `returned_borrow_from` list form
+(main.cpp:133); field paths in a multi list (`from self.text, buf`, today E0204); requirement `from` name
+validation (debt row).
