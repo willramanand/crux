@@ -2091,9 +2091,13 @@ class Parser {
         } else if (eat("if")) {
             st->kind = Stmt::If;
             if (eat("let")) {
-                const bool name_form = peek().kind == Token::Word && peek().text != "_" &&
-                                       peek().text != "ok" && peek().text != "err" &&
-                                       pos + 1 < ts.size() && ts[pos + 1].text == "=";
+                // Literal words (`true` / `false` / `null`) are never a binding name: they take
+                // the pattern path, which rejects them as patterns (E0003).
+                const auto& word = peek().text;
+                const bool name_form = peek().kind == Token::Word && word != "_" && word != "ok" &&
+                                       word != "err" && word != "true" && word != "false" &&
+                                       word != "null" && pos + 1 < ts.size() &&
+                                       ts[pos + 1].text == "=";
                 if (!name_form) {
                     return if_let_pattern(std::move(st));
                 }

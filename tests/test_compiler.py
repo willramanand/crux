@@ -3960,6 +3960,28 @@ fn main():i32{
         self.accept("module m; fn f(x: u8): i32 { return match x { 0..128 => 1, 128..=255 => 2, };"
                     " } fn main() {}")
 
+    def test_l8_if_let_literal_word_is_not_a_binding(self):
+        # Review carry (slice 1): `true` / `false` / `null` before `=` took the optional-unwrap
+        # name form, binding a variable named `true`; they are pattern words, rejected as patterns.
+        for word in ("true", "false", "null"):
+            with self.subTest(word=word):
+                data = self.reject("module m; fn f(b: bool) { if let " + word + " = b { } }"
+                                   " fn main() {}", "E0003")
+                self.assertIn("expected a pattern", data["diagnostics"][0]["message"], data)
+
+    def test_l8_half_open_range_in_generic_instances(self):
+        # Review carry (slice 1): the half-open fold no longer writes `b - 1` into the AST, so every
+        # monomorphized instance re-checks and lowers the written bound exactly once.
+        program = (
+            "module main;\n"
+            "fn bucket<T>(x: T, n: u8): i32 { return match n { 0..10 => 1, 10..=255 => 2, }; }\n"
+            "fn main(): i32 {\n"
+            "if (bucket(1, 9) != 1 || bucket(1, 10) != 2) { return 1; }\n"
+            "if (bucket(true, 9) != 1 || bucket(true, 10) != 2) { return 2; }\n"
+            "if (bucket('c', 0) != 1 || bucket('c', 255) != 2) { return 3; }\n"
+            "return 42; }\n")
+        self.native(program, exit_code=42)
+
     def test_match_value_overlap_names_every_arm(self):
         # [0,10] covers both later arms: 2..=3 is the diagnostic, 5..=6 (not adjacent to
         # [0,10] after sorting) a related location, not silently dropped.

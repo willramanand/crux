@@ -1622,6 +1622,9 @@ fn statement_body(src: Slice<u8>, p: &mut Layout) {
             let name_form = lex::code(p.tok.kind) == 0 && at(src, p, "_".bytes()) == false &&
                             at(src, p, "ok".bytes()) == false &&
                             at(src, p, "err".bytes()) == false &&
+                            at(src, p, "true".bytes()) == false &&
+                            at(src, p, "false".bytes()) == false &&
+                            at(src, p, "null".bytes()) == false &&
                             is(src, following(src, p), "=".bytes());
             if (name_form) {
                 identifier(src, p);
