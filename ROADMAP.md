@@ -694,7 +694,7 @@ Plan: `docs/architecture/r4-foundations.md` (D102-D119): R4a borrow engine + M2 
 - [ ] Rhift need R4-11: associated constants in interfaces (`const LAYOUT: LayoutDesc;`) (rhift-design.md §7)
 - [ ] Rhift need R4-12: compile-time field iteration (`fields_of<T>()` in `const fn`; proposal only, Rhift default needs none) (rhift-design.md §7)
 - [ ] Rhift need R4-13: `ref enum` (payloads borrow or hold a `ref struct`; linear if any payload is linear) (rhift-design.md §7) **G1 gate** — user-approved D948 (`r4-rhift-spec-notes.md`), ~4 slices after R4b b5-b7
-- [ ] Rhift need R4-14: multi-source returned borrows `from a, b` (`core.map(&mut buf)`, U9) (rhift-design.md §7) **G1 gate** — user-approved D949 (`r4-rhift-spec-notes.md`), ~3 slices, buildable now
+- [x] Rhift need R4-14: multi-source returned borrows `from a, b` (`core.map(&mut buf)`, U9) (rhift-design.md §7) **G1 gate** — user-approved D949 (`r4-rhift-spec-notes.md`), ~3 slices, buildable now (done: s1 `r4-14-multi-from`, s2 `r4-14b-multi-from`, s3 `r4-14c-multi-from` LSP / capability / requirement `from` validation, D-C246-D-C248; notes `### R4-14 slice 1..3`)
 - [ ] StringView to std source (lead proposal 2026-11-22): `ref struct StringView { bytes: Slice<u8> }` + methods in `stdlib/std/string.cx`; compiler keeps only a lang-item hook (literal type + UTF-8 invariant constructor). Drops the D555-D558 special cases (~55 compiler sites) in favour of general ref struct loan rules; LSP go-to-definition reaches real source. Deps: R4b b5-b7 ref struct + R4-13 (D948). Check: string literal / `utf8::view` tests unchanged, D555-D558 rejection tests pass via generic rules, no new compiler mention of the name outside the hook
 - Rhift G1 gate needs (P, already planned): R4-7 (rhift-design.md §7)
 

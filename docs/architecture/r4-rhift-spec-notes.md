@@ -313,3 +313,24 @@ Calls:
 Left (slice 3): LSP inlay hint / signature help for multi `from`; capability `returned_borrow_from` list form
 (main.cpp:133); field paths in a multi list (`from self.text, buf`, today E0204); requirement `from` name
 validation (debt row).
+
+### R4-14 slice 3
+Landed (branch `r4-14c-multi-from`): closes R4-14.
+- LSP: hover + signature help already print `from a, b` (`display_function`, resolution.cpp); an explicit list gets
+  no borrow-source inlay hint (features_hints.cpp skips explicit `from`, as for one source). test_lsp.py
+  `test_multi_source_from_hover_signature_and_hints`.
+- Capability: `returned_borrow_from_list` added beside `returned_borrow_from` (main.cpp, additive).
+- Requirement `from` validation: `requirement_from` (checker.cpp, beside `requirement_type`) checks each name of
+  an interface requirement's `from a[, b]` is a distinct borrowed parameter (E0204, module-fn messages).
+  `test_requirement_from_names_are_validated` (fails on the slice 2 build: unknown name accepted).
+- Field paths in a list stay E0204 "a 'from' field path requires a single source" (D-C248); spec 6 + manual
+  ch6 / ch13 state the rule.
+
+Calls:
+- **D-C248** `from p.f, q` stays an error (language rule, not a slice limit): per-source field paths need a
+  path per listed index through parser, checker, call-site loans (borrowing.cpp b7 path), `verify_return`,
+  conformance, instance copies, fmt + tree-sitter; no Rhift use (Mapping takes whole inputs). Revisit on a
+  real need.
+
+Left: none for R4-14. Debt: requirement `from p.field` through generic-bound / `&I` calls still conservative
+(hardening-debt.md `R4-14 fix` row).
