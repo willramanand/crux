@@ -1254,9 +1254,9 @@ Value Backend::matching(const Expr& e, const Addr& dest) {
     }
     auto tag = fn.load(fn.field(scrutinee, 0));
     auto end = label(), invalid = label();
-    std::vector<std::string> arms;
-    for (size_t i = 0; i < e.arms.size(); ++i) {
-        arms.push_back(label());
+    std::vector<std::string> arms(e.arms.size());
+    for (auto& arm_label : arms) {
+        arm_label = label();
     }
     // Each variant goes to the first arm from `from` on that names it or catches all; the guard
     // of arm i failing re-dispatches from i + 1 (L8, D649). Without guards = one switch.
