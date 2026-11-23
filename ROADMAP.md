@@ -1093,9 +1093,10 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
   - [x] R6a.1 `extern C fn` / `export C fn` + `c_*` scalars (`r6a-1-extern`, D-C234-D-C235): E0603 / E0608 /
         E0609 / E0610 / E0611 / E0830, C-conv sigs `src/lowering/c_abi.cpp`, ctest `c-scalar-twins` (D-C2 port),
         manual ch17, M3a "partial". Linux twin leg = debt (G4)
-  - [ ] R6a.2 io core + exit: [x] 2a `std::io` Error / Read / Write / std streams / write_all / read_to_end +
+  - [x] R6a.2 io core + exit: [x] 2a `std::io` Error / Read / Write / std streams / write_all / read_to_end +
         `process::exit` (`r6a-2a-io-core`, D843, Win32 + POSIX backends, pipe round trip, link-size io-only
-        case, manual ch20); [ ] 2b Windows console WriteConsoleW + utf16 / WTF-8 + fault shim
+        case, manual ch20); [x] 2b Windows console WriteConsoleW + utf16 / WTF-8 + fault shim
+        (`r6a-2b-console-utf16`, D845, `std::string::utf16`, ctest `std-os-fault`)
   - [ ] R6a.6 `c struct` / `c union` by value: [x] slice 1 Win64 + i128 (`r6a-6-cstruct`, ctest `c-struct-twins`
         73 generated shapes both ways O0 + O2 + IR shape vs clang; other targets E0609); [x] slice 2 SysV x64 +
         Win64 i128 result + linux-gnu twin leg (`r6a-6b-sysv`, 84 shapes + reg exhaustion, run Windows + Linux,

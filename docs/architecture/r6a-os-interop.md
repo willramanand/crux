@@ -203,8 +203,13 @@ R6a.5 (args / env / path / fs boundary), R6a.11 (bind-c input, link names, spawn
   pipe, as in C); `ErrorKind.broken_pipe` / EPIPE reaches callers on Windows, and on POSIX once the program
   ignores SIGPIPE itself. Documented in manual ch20 + `ErrorKind.broken_pipe`. Setting SIG_IGN at startup
   (Rust's rule) needs the startup shim, which stays pay-for-what-you-use (D982: only when `std::io` writes
-  are linked) -> R6a.2b with the fault shim (debt row). Alt: SIG_IGN lazily in the first `write_handle`
+  are linked) -> R6a.3 with the Linux startup shim (argc / argv, same D982 gate; debt row). R6a.2b ships only
+  the EINTR / short-write fault shim. Alt: SIG_IGN lazily in the first `write_handle`
   (hidden process-wide side effect from a library call).
+- D845 (R6a.2b) console text: invalid UTF-8 written to a Windows console shows as U+FFFD (one per maximal
+  subpart); an incomplete trailing sequence (<= 3 bytes) is held in the `Stdout` / `Stderr` value and
+  counted as written, finished by that value's next write. Carry is per stream value (not process-wide).
+  Alt: Rust's rule (non-UTF-8 to a console = `invalid_input` error); process-global carry (needs a lock).
 
 Estimate: 11 steps / 27 slices
 
@@ -435,3 +440,29 @@ Estimate: 11 steps / 27 slices
   = exact write path (no read / stdin / process / fs / collection); case 1 unchanged. Manual ch20.
 - Left (2b+): console WriteConsoleW + utf16 / WTF-8, fault shim (short write / EINTR injection), Linux run
   (G4), fs kinds; debt rows `R6a.2a`.
+
+### R6a.2b (branch `r6a-2b-console-utf16`, implementation notes)
+- `stdlib/std/string/utf16.cx` (all Crux, no compiler change): `Utf16View` (ref struct over a validated
+  `Slice<u16>`, `view` / `validate` / `first_error` = unit offset of the unpaired surrogate), `decode_next`
+  (WTF-16: a pair, or a lone surrogate as itself), `encode`; WTF-8 `to_wtf8` (exact `wtf8_len` reserve,
+  then `push_within_capacity`), `wtf8_first_error` / `wtf8_validate` (utf8 rules + 3-byte surrogate forms,
+  a high form followed by a low form = `surrogate` error: must be the 4-byte form), `from_wtf8` (lossy for
+  invalid stretches: one U+FFFD per maximal subpart, so any input is safe; validate first to refuse),
+  `to_wide_nul(bytes, AllocRef)` (exact reserve + NUL). `Utf8ToUtf16` streaming converter: <= 3 held bytes,
+  joined with the next piece in a 4-byte stack array; a held prefix is well-formed so the next sequence or
+  ill-formed subpart always covers it; needs `out.len() >= 2` for progress. Bounds: every index checked
+  against `bytes.len()` / `out.len()` before use, outputs sized from exact counts.
+- `std::io`: `Stdout` / `Stderr` gain `console: bool` (`console_of` = Win `GetConsoleMode` at `stdout()` /
+  `stderr()`, POSIX false) + `text: Utf8ToUtf16`. Console write = one 4096-unit stack chunk converted,
+  `WriteConsoleW` looped until the chunk is out, returns bytes read (D845). `std/sys/windows.cx`:
+  `is_console`, `write_console`.
+- Fault shim: C file in `tests/std_os/`, ctest `std-os-fault` (fast). Linked via the vendor fixture
+  (module `app`). Windows: `fault_install()` patches the `__imp_WriteFile` IAT slot (a second `WriteFile`
+  definition = duplicate symbol with kernel32.lib, the CRT imports it); Linux: static `write` interposition,
+  real call = `syscall(SYS_write)`, every other call EINTR. Program checks shim counters (bypass = fail).
+- Tests: conformance `test_utf16_wtf8` (every split point of 2 / 3 / 4-byte sequences + byte-by-byte, invalid
+  -> U+FFFD, held prefix + invalid byte, tiny out, view, WTF-8 round trip / rejects, wide NUL; O0 + O2),
+  `test_io_split_write_pipe` (pipe keeps bytes); `std-os-fault` O0 + O2; link-size io-debug pin grows by the
+  Windows console branch (release / hello world unchanged, banned list unchanged).
+- Real console not testable in ctest (no console attached): converter + carry tested directly; console
+  smoke = manual. Left: SIGPIPE startup shim (D844 row, retargeted R6a.3), Linux shim run (G4), debt rows `R6a.2b`.
