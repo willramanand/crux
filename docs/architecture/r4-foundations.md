@@ -573,6 +573,15 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      signature matches; each instance fills the vtable (closure env -> its vtable, fn pointer ->
      thunk, F = the same `&Fn` -> `*f`, other `&Fn` kinds E0901). Alt: refuse fn pointers (users
      wrap them in a closure); Rust-style blanket `impl Fn for fn`.
+755. D755 (d3 slice 7): a closure in a generic fn is generic over all of the enclosing fn's
+     parameters (Rust: closures inherit the parent's generics): the parser gives a literal that
+     names one of them those generics, the checker gives every capturing one them, and its env
+     is a generic struct template typed by its identity parametric instance (`Env<T>`). Each fn
+     instance substitutes the env (`make_instance` maps the resolved field types) and
+     instantiates the closure fn with the env instance's args, so calls stay direct. A
+     non-capturing one naming T is a generic fn (E0901 as a fn pointer); boxing one as
+     `own Fn` E0901 (next slice). Alt: only the parameters the closure uses (smaller instance
+     sets; needs a use scan of types).
 828. D828 (d1b builder) vtable release slots are trailing: `[req 0..N-1, drop, size, align]` (N = requirement
      count). Requirement slot indices stay as d1; `drop` = T's drop glue `crux_drop$T(ptr)` or null when T needs
      no cleanup; size / align = `ptr inttoptr (i64 w to ptr)` (LLVM alloc size / ABI align). One `[N+3 x ptr]`
@@ -680,8 +689,8 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
     meeting an Fn / FnMut bound (D750, notes `### d3 slice 5`).
   - d3 slice 6 [x] bounded `&F` as `&Fn` (per-instance vtable), fn ptr as `&Fn` (thunk), recheck
     leg (D754, notes `### d3 slice 6`).
-  - d3 slice 7 [ ] generic-fn captures (+ recheck-instances leg), model / differential cases for
-    closure loans (notes `### d3 slice 6` Left).
+  - d3 slice 7 [x] generic-fn captures (+ recheck-instances leg), model / differential cases for
+    closure loans (D755, notes `### d3 slice 7`). d3 closed.
 - d4 [O] Stage 4: `[move x]`, `own Fn..` through `new`, the all-owned rule. Check: trace tests (each capture dropped
   once).
   - d4 slice 1 [x] `[move x]` capture lists (owned env, dropped once), FnOnce by body (env by value,
@@ -1791,6 +1800,37 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   fn's type params, instance per instance, recheck-instances leg; E0901 today); model /
   differential cases for closure loans (borrow_model has no closure shape; s2-s5 model debt rows
   stay open); `&r` of an `&Fn` local through `&F` (E0902); LSP hover of Fn bounds.
+
+### d3 slice 7 (branch `r4d-d3g-closures`; D755)
+
+- Parser (`closure_literal`): `enclosing_generics` (set by `signature`) is saved around the
+  literal; a literal whose tokens name one of them gets them all as `generics`.
+- Checker (`closure_value`): in a generic fn the closure takes the fn's generics (if not yet),
+  the env gets `generics` + `generic_unit`, and the literal's type is
+  `make_instance(env, identity args)` (no layout of the template). `make_instance`: a closure
+  env template maps its resolved field types (Parameter -> arg, nested instances through
+  `substitute_instance_type`) and copies `closure` / `closure_mutable` / `closure_once`.
+  A direct call (`fn_pointer_call`) writes the env instance's args as `type_args`, so
+  `generic_call` binds every parameter. `fn_interface_coercion` leaves the `&Fn` Cast open for
+  a generic closure; `own Fn` E0901.
+- Instances: `Instantiator::closure_link(env)`: generic closure -> queue the closure fn instance
+  for the env instance's args (Fn-bound call + `fn_vtable` slot).
+- Model (`tests/borrow_model`): closure shape `('closure', mut, place)` (a loan like `borrow`),
+  type `('&' | '&mut', 'fn')`, `mclo` = `[move x]` (a move), `('callc', c, kind)` = use + read /
+  write. `gen.add_closures` draws from its own stream (`closure:<seed>`), so seeds it skips
+  render byte-identical; up to two closures over top-level `int` / `own` locals of f, calls at
+  top level or first in a later `if` / `while`. Seeds L1-L9 (model + cruxc agree).
+- Results: fast 300 agree 89 / 208, imprecise 3, over-strict 0, unsound 0 (baseline unchanged);
+  fuzz seeds 300..3299 unsound 0 invalid 0 (over-strict 2 / imprecise 4 none from closures);
+  `borrow_diff --oracle` fast: hard 0 soft 0.
+- Tests: `test_generic_fn_closure_captures_run` (direct, Fn / FnMut bound, `&Fn`, captured T,
+  `[move x]`, nested chain, generic struct field; O0 + release + recheck-instances; E0901 cases:
+  boxed, non-capturing as pointer, captured F called). Manual ch18 `Closures in generic fns`,
+  ch13 E0901 row; capabilities `closures` detail.
+- Left (debt): closure capturing an Fn-bounded `F` and calling it (E0901 "needs its name"); a
+  non-capturing closure naming T as `fn(..)`; generic closure as `own Fn`; closures inside
+  methods of generic structs naming the owner's T in their signature (owner generics are added
+  after parsing); fn-pointer field types in a generic env lose their params on substitution.
 
 ### d4 slice 1 (branch `r4d-d4-move-closures`; D751)
 

@@ -17,9 +17,9 @@ Roadmap: `ROADMAP.md`. Spec: `docs/Crux_Language_Spec.md` (one file, D3 done; so
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G4 full Rhift (user 2026-11-21), 3 lanes, order = ROADMAP "Order" block. G0 Rhift design doc = lane C after vendored step 7, in worktree `C:/repos/rhift-wt/g0` branch `g0-crux-layout` (7ecd3d9: C3 tree -> `reference/c3/`; backup pushed: master = tag `c3-final`, h3a/h3j/h3k, `c3-stash-vk15a`). G0 brief: Crux-native design to flex/test language, C3 = goals/scenarios only (memory `rhift-ptah-paused`); on done -> walk user through doc, G1 blocked until user OK.
-**NEXT A:** R4d d3 slice 7 (generic-fn captures + recheck leg, closure-loan model cases; r4-foundations.md `### d3 slice 6` Left), then d4 slice 4 (consuming closure as `own FnOnce` thunk; `### d4 slice 3` Left), then d5, d6.
-  Done `r4d-d3f-closures` d3 slice 6: fn ptr as `&Fn` (lowering thunk), bounded `&F` as `&Fn` (per-instance vtable), recheck leg (D754; debt `R4d d3 s6`). Lane A next D755.
-  User review: D754, D753, D752, D751, D750, D749, D748, D747, D746, D745, D744, D742-D743, D741, D740 [user, decided], D739, D737-D738, D736 [L], D735 [L], D732-D734 (D734 [L]), D728-D731 (all r4-foundations.md Calls).
+**NEXT A:** R4d d4 slice 4 (consuming closure as `own FnOnce` thunk; r4-foundations.md `### d4 slice 3` Left), then d5, d6..
+  Done `r4d-d3g-closures` d3 slice 7 (d3 closed): generic-fn captures (env template + instance per fn instance, recheck leg), borrow_model closure shape L1-L9 (D755; debt `R4d d3 s7`). Lane A next D756.
+  User review: D755, D754, D753, D752, D751, D750, D749, D748, D747, D746, D745, D744, D742-D743, D741, D740 [user, decided], D739, D737-D738, D736 [L], D735 [L], D732-D734 (D734 [L]), D728-D731 (all r4-foundations.md Calls).
   User review: D727, D726, D725, D724, D719, D720, D721-D722, D723 (interface-syntax-revert.md Calls).
   User review: D710, D711-D714, D715-D716, D717-D718 (interface-syntax-revert.md Calls).
   User review: D151-D170, D181-D189, D400-D415, D416, D417, D418, D419, D420, D421-D423, D424-D425, D426, D427, D428, D430, D440, D441, D431-D433, D442, D443, D444, D445-D448, D452-D453, D454-D457, D458-D461, D462-D464, D465-D467, D468-D470, D471-D473, D474-D475, D476-D478, D479, D480, D484-D486 (r4-foundations.md Calls; D476 = spec §11 note).

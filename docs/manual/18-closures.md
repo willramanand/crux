@@ -184,6 +184,46 @@ fn main(): i32 {
 }
 ```
 
+## Closures in generic fns
+
+A closure written inside a generic fn may capture its parameters and locals, also values of a
+type parameter, and may name the type parameters in its signature (`fn(): T => x`). It is
+generic over the enclosing fn's parameters: each instance of the fn gets its own closure fn and
+env, so a call is direct and a bound `F: Fn(A): R` or an `&Fn(A): R` takes it as usual. Capture
+rules are those of any closure: an unbounded `T` is move-only, so read a captured `T` through a
+`T: Copy` bound or move it in with `[move x]`.
+
+```crux run expect-exit=42
+module closures::generic;
+
+fn apply<F: Fn(i32): i32>(f: F, x: i32): i32 {
+    return f(x);
+}
+
+fn pick<T: Copy>(x: T, y: T, first: bool): T {
+    let f = fn(): T {
+        if (first) {
+            return x;
+        }
+        return y;
+    };
+    return f();
+}
+
+fn scaled<T>(tag: T, k: i32): i32 {
+    let f = fn(v: i32): i32 => v * k;
+    return apply(f, 6);
+}
+
+fn main(): i32 {
+    return pick(scaled(true, 5), 0, true) + pick(1, 12, false);
+}
+```
+
+A non-capturing closure that names a type parameter is a generic fn, which cannot become a `fn(..)`
+pointer yet (`E0901`), and boxing a generic fn's closure as `own Fn(..)` is `E0901`. Calling a
+captured `F`-bounded parameter inside the closure is `E0901` too (pass it on as a parameter).
+
 ## Closure references
 
 `&Fn(A): R` and `&mut FnMut(A): R` erase the closure type: one function takes any closure of that
@@ -420,7 +460,7 @@ fn main(): i32 {
 A closure bound on a struct or enum parameter, combined with other bounds and `&FnOnce` are
 `E0901`. A
 closure that moves a capture out (`FnOnce` by body) as `own FnOnce(..)` is `E0901` (pass it to
-an `F: FnOnce(..)` bound). A capturing closure in a generic fn, capturing a noncopyable ref
+an `F: FnOnce(..)` bound). Boxing a generic fn's closure, capturing a noncopyable ref
 struct without `move`, assigning a captured borrow itself and a body that rebinds a captured
 name are `E0901`.
 
