@@ -960,6 +960,9 @@ struct Expr {
     bool fresh_loan = false;
     // Binary `+` built from `$"..."` (string-format.md F0): folded or refused per D600 / D607.
     bool interpolation = false;
+    // R5.9a: a hole the handler lowering already checked before placing it in a step call;
+    // the step's own check takes it as is.
+    bool prechecked = false;
     bool result_constructor = false;
     // R4b b3 (spec 8): a `try` whose error becomes this variant (`cause`) of the enclosing
     // function's error enum; -1 = the error passes through unchanged.

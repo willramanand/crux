@@ -9359,6 +9359,12 @@ class Checker {
     // `+` refuses it for good (D601); interpolation waits for R5 handlers (D600, D562).
     void concatenate_text(E& e) {
         const Type view = canonical_type(Type::string_view_name);
+        if (e->interpolation && !e->link_name.empty()) {
+            s.fail("E0901",
+                   "interpolation alignment and format need a handler target such as "
+                   "`buf.try_write($\"...\")` (D600)",
+                   {e->field_indices[0], e->field_indices[1]});
+        }
         for (auto& operand : e->args) {
             if (e->interpolation) {
                 expression(operand);
@@ -9370,8 +9376,9 @@ class Checker {
             }
             if (e->interpolation) {
                 s.fail("E0901",
-                       "runtime interpolation needs R5 String: $\"...\" folds only when every "
-                       "hole is constant text (D600, D607)",
+                       "runtime interpolation needs a handler target such as "
+                       "`buf.try_write($\"...\")`; $\"...\" folds only when every hole is "
+                       "constant text (D600, D607)",
                        operand->span);
             }
             s.fail("E0102",
@@ -9398,6 +9405,289 @@ class Checker {
         e->interpolation = false;
         e->type = view;
     }
+    // A syntactic copy of a receiver path (`buf`, `self.buf`, `*p`), else nullptr: the handler
+    // lowering names the receiver once per step, so only side-effect-free paths qualify.
+    static E receiver_path(const Expr& e) {
+        if (e.kind != Expr::Name && e.kind != Expr::Member && e.kind != Expr::Dereference) {
+            return nullptr;
+        }
+        auto copy = std::make_unique<Expr>();
+        copy->kind = e.kind;
+        copy->text = e.text;
+        copy->span = e.span;
+        copy->parenthesized = e.parenthesized;
+        copy->module_segments = e.module_segments;
+        for (const auto& arg : e.args) {
+            auto part = receiver_path(*arg);
+            if (!part) {
+                return nullptr;
+            }
+            copy->args.push_back(std::move(part));
+        }
+        return copy;
+    }
+    static E handler_number(uint64_t value, Span span) {
+        auto e = std::make_unique<Expr>();
+        e->kind = Expr::Integer;
+        e->text = std::to_string(value);
+        e->span = span;
+        return e;
+    }
+    static E handler_cast(E value, const char* type) {
+        auto cast = std::make_unique<Expr>();
+        cast->kind = Expr::Cast;
+        cast->span = value->span;
+        cast->cast_type = Type{type};
+        cast->args.push_back(std::move(value));
+        return cast;
+    }
+    // `,alignment:format` of one hole (D605 / D611 / D614): alignment = a signed integer
+    // literal, format = one of `D X x B` + optional minimum digits (<= the .NET cap).
+    struct HoleFormat {
+        int64_t align = 0;
+        char spec = 0;
+        uint64_t digits = 0;
+    };
+    HoleFormat hole_format(const Expr& join) {
+        HoleFormat out;
+        if (join.link_name.empty()) {
+            return out;
+        }
+        const Span span = {join.field_indices[0], join.field_indices[1]};
+        std::string_view text = join.link_name;
+        const auto colon = text.find(':');
+        auto align = text.substr(0, colon);
+        if (!align.empty()) {
+            align.remove_prefix(1); // the ','
+            while (!align.empty() && (align.front() == ' ' || align.front() == '\t')) {
+                align.remove_prefix(1);
+            }
+            while (!align.empty() && (align.back() == ' ' || align.back() == '\t')) {
+                align.remove_suffix(1);
+            }
+            bool negative = false;
+            if (!align.empty() && (align.front() == '-' || align.front() == '+')) {
+                negative = align.front() == '-';
+                align.remove_prefix(1);
+            }
+            uint64_t magnitude = 0;
+            const auto [end, error] =
+                std::from_chars(align.data(), align.data() + align.size(), magnitude);
+            if (align.empty() || error != std::errc{} || end != align.data() + align.size() ||
+                magnitude > 999999999) {
+                s.fail("E0125",
+                       "interpolation alignment must be an integer literal within +-999999999 "
+                       "(D605)",
+                       span);
+            }
+            out.align =
+                negative ? -static_cast<int64_t>(magnitude) : static_cast<int64_t>(magnitude);
+        }
+        if (colon == std::string_view::npos) {
+            return out;
+        }
+        const auto format = text.substr(colon + 1);
+        if (format.empty() || std::string_view("DXxB").find(format[0]) == std::string_view::npos) {
+            if (!format.empty() &&
+                std::string_view("FEeG").find(format[0]) != std::string_view::npos) {
+                s.fail("E0901", "float format specifiers `F E e G` land with float holes (R5.9b)",
+                       span);
+            }
+            s.fail("E0125", "unknown format specifier; integers take `D`, `X`, `x` or `B` (D611)",
+                   span);
+        }
+        out.spec = format[0];
+        const auto digits = format.substr(1);
+        if (!digits.empty()) {
+            const auto [end, error] =
+                std::from_chars(digits.data(), digits.data() + digits.size(), out.digits);
+            if (error != std::errc{} || end != digits.data() + digits.size() ||
+                out.digits > 999999999) {
+                s.fail("E0125",
+                       "format precision must be a decimal number from 0 to 999999999 (D614)",
+                       span);
+            }
+        }
+        return out;
+    }
+    // R5.9a (string-format.md Handlers, D608 / D610 / D842): `buf.try_write($"a{x,4:X}b")` on a
+    // `std::fmt::Buffer` becomes
+    // `buf.fmt_finish(buf.fmt_begin(), buf.fmt_literal("a"), buf.fmt_unsigned(..), ..)`, a
+    // call whose `Slice<bool>` of steps all run left to right before the receiver borrow
+    // (operands_first): every hole runs once even after an overflow.
+    bool interpolation_handler(E& e) {
+        // `buf.try_write(..)` on a local parses as a dotted Call (args = the arguments);
+        // `self.buf.try_write(..)` / `(*p).try_write(..)` as a MethodCall (args[0] = receiver).
+        // The receiver probe runs on a copy; `e` is rewritten only once the target is known to be
+        // a Buffer, so every other `x.try_write(..)` keeps its original AST shape.
+        const auto dot = e->text.find_last_of('.');
+        const bool dotted = e->kind == Expr::Call;
+        const auto dotted_receiver = [&] {
+            auto receiver = std::make_unique<Expr>();
+            receiver->kind = Expr::Name;
+            receiver->text = e->text.substr(0, dot);
+            receiver->span = e->span;
+            return receiver;
+        };
+        E probe;
+        if (dotted) {
+            if (dot == std::string::npos ||
+                e->text.compare(dot + 1, std::string::npos, "try_write") != 0 ||
+                e->args.size() != 1 || !text_operand(*e->args[0]) || !local_root(e->text)) {
+                return false;
+            }
+            probe = dotted_receiver();
+        } else {
+            if (e->text != "try_write" || e->args.size() != 2 || !text_operand(*e->args[1])) {
+                return false;
+            }
+            probe = receiver_path(*e->args[0]);
+        }
+        if (!probe) {
+            return false;
+        }
+        expression(probe);
+        const Type* target = &probe->type;
+        while (target->reference() || target->form == Type::Owner) {
+            target = target->element.get();
+        }
+        if (target->form != Type::Named || target->name != "std.fmt.Buffer") {
+            return false;
+        }
+        if (dotted) {
+            e->args.insert(e->args.begin(), dotted_receiver());
+            e->kind = Expr::MethodCall;
+            e->text = "try_write";
+        }
+        // The left spine of the `+` chain, last piece first: each join's right operand with
+        // the join's `,alignment:format`, then the leading text segment.
+        E chain = std::move(e->args[1]);
+        std::vector<std::pair<E, HoleFormat>> pieces;
+        E* node = &chain;
+        while ((*node)->kind == Expr::Binary && (*node)->interpolation) {
+            pieces.emplace_back(std::move((*node)->args[1]), hole_format(**node));
+            node = &(*node)->args[0];
+        }
+        pieces.emplace_back(std::move(*node), HoleFormat{});
+        std::reverse(pieces.begin(), pieces.end());
+        const Span span = e->span;
+        const auto step = [&](const char* method) {
+            auto call = std::make_unique<Expr>();
+            call->kind = Expr::MethodCall;
+            call->text = method;
+            call->span = span;
+            call->args.push_back(receiver_path(*e->args[0]));
+            return call;
+        };
+        auto finish = step("fmt_finish");
+        finish->operands_first = true;
+        finish->args.push_back(step("fmt_begin"));
+        for (auto& [value, format] : pieces) {
+            const bool literal = value->kind == Expr::Integer &&
+                                 value->literal == Expr::Literal::Text && format.align == 0 &&
+                                 format.spec == 0;
+            if (literal) {
+                if (!value->text.empty()) {
+                    auto call = step("fmt_literal");
+                    call->args.push_back(std::move(value));
+                    finish->args.push_back(std::move(call));
+                }
+                continue;
+            }
+            const Span at = value->span;
+            expression(value);
+            value->prechecked = true;
+            const Type type = value->type;
+            const auto align = [&](Expr& call) {
+                auto number = handler_number(
+                    static_cast<uint64_t>(format.align < 0 ? -format.align : format.align), at);
+                if (format.align < 0) {
+                    auto negate = std::make_unique<Expr>();
+                    negate->kind = Expr::Unary;
+                    negate->text = "-";
+                    negate->span = at;
+                    negate->args.push_back(std::move(number));
+                    number = std::move(negate);
+                }
+                call.args.push_back(std::move(number));
+            };
+            if (type.form == Type::Named && type.integer()) {
+                if (type.bits() > 64) {
+                    s.fail("E0901", "128-bit interpolation holes are not implemented yet (R5.9a)",
+                           at);
+                }
+                const char spec = format.spec ? format.spec : 'D';
+                // Signed: std prints `X` / `x` / `B` as the two's-complement bits of the
+                // hole's own width (.NET), so the width travels along.
+                const bool signed_hole = type.signed_int();
+                auto call = step(signed_hole ? "fmt_signed" : "fmt_unsigned");
+                call->args.push_back(handler_cast(std::move(value), signed_hole ? "i64" : "u64"));
+                if (signed_hole) {
+                    call->args.push_back(handler_number(static_cast<uint64_t>(type.bits()), at));
+                }
+                align(*call);
+                call->args.push_back(handler_number(static_cast<unsigned char>(spec), at));
+                call->args.push_back(handler_number(format.digits, at));
+                finish->args.push_back(std::move(call));
+                continue;
+            }
+            const bool text = type.string_view() ||
+                              (type.form == Type::Named && type.name == "std.string.String");
+            if (format.spec != 0 && (text || type == Type{"bool"} || type.character())) {
+                s.fail("E0125",
+                       "format specifiers apply to integer holes only; bool, char and text "
+                       "holes take an alignment alone (D614)",
+                       at);
+            }
+            if (text) {
+                if (!type.string_view()) {
+                    auto view = std::make_unique<Expr>();
+                    view->kind = Expr::MethodCall;
+                    view->text = "view";
+                    view->span = at;
+                    view->args.push_back(std::move(value));
+                    value = std::move(view);
+                }
+                auto call = step("fmt_text");
+                call->args.push_back(std::move(value));
+                align(*call);
+                finish->args.push_back(std::move(call));
+                continue;
+            }
+            if (type == Type{"bool"} || type.character()) {
+                auto call = step(type.character() ? "fmt_char" : "fmt_bool");
+                call->args.push_back(std::move(value));
+                align(*call);
+                finish->args.push_back(std::move(call));
+                continue;
+            }
+            if (type.floating()) {
+                s.fail("E0901", "float interpolation holes land in R5.9b (D965)", at);
+            }
+            s.fail("E0102",
+                   "this hole type cannot be formatted: holes take integers, bool, char, "
+                   "StringView or String (D603)",
+                   at);
+        }
+        // The steps travel as one `Slice<bool>` view of a caller temp array (the R5.8a pack
+        // form; std spells no `params`, which tools/fmt-cx does not parse yet).
+        auto literal = std::make_unique<Expr>();
+        literal->kind = Expr::ArrayLiteral;
+        literal->span = span;
+        for (size_t i = 1; i < finish->args.size(); ++i) {
+            literal->args.push_back(std::move(finish->args[i]));
+        }
+        finish->args.resize(1);
+        auto pack = std::make_unique<Expr>();
+        pack->kind = Expr::Borrow;
+        pack->text = "&";
+        pack->span = span;
+        pack->params_pack = true;
+        pack->args.push_back(std::move(literal));
+        finish->args.push_back(std::move(pack));
+        e = std::move(finish);
+        return true;
+    }
     // Every value borrow analysis and lowering track spends its result positions here.
     void expression(E& e, std::optional<Type> expected = {}) {
         const bool transient_allowed = std::exchange(view_consumer, false);
@@ -9421,6 +9711,15 @@ class Checker {
                (type.error && holds_view(*type.error));
     }
     void expression_value(E& e, std::optional<Type> expected) {
+        if (e->prechecked) {
+            allow_unsized = false;
+            return;
+        }
+        if ((e->kind == Expr::MethodCall || e->kind == Expr::Call) && !e->args.empty() &&
+            interpolation_handler(e)) {
+            expression_value(e, std::move(expected));
+            return;
+        }
         const bool unsized_allowed = allow_unsized;
         allow_unsized = false;
         validate_qualification(e);

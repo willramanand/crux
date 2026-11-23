@@ -14703,6 +14703,128 @@ fn main():i32{
             "    return 42; }\n")
         self.native(program, 42)
 
+    FMT_PRELUDE = (
+        "module main; import std::fmt::Buffer; import std::fmt::FormatOverflow;"
+        " import std::fmt::Writer; import std::string::StringView; import std::string::String;"
+        " import std::memory::Heap; import std::memory::AllocRef; import std::shared::Shared;"
+        " import std::memory::testing::Counting;\n"
+        "fn same(a: Slice<u8>, b: StringView): bool {\n"
+        "    let c = b.bytes(); if (a.len() != c.len()) { return false; }\n"
+        "    var i: usize = 0;\n"
+        "    while (i < a.len()) { if (a[i] != c[i]) { return false; } i += 1; }\n"
+        "    return true; }\n"
+        "fn wrote(r: Result<void, FormatOverflow>): bool {"
+        " return match r { ok() => true, err(e) => false, }; }\n"
+        "fn tick(c: &mut i32, v: i32): i32 { *c += 1; return v; }\n")
+
+    def test_fmt_buffer_interpolation(self):
+        # R5.9a (string-format.md F1, D608 / D610 / D842): `buf.try_write($"...")` lowers to one
+        # Buffer step per segment / hole. Holes: int (D / X / x / B + digits), bool, char,
+        # StringView, String; alignment pads (+ right, - left, never truncates). A write that
+        # does not fit fails FormatOverflow, leaves the buffer as before, and still ran every
+        # hole once. Buffer formatting allocates nothing (Counting); Writer.write is whole-or-
+        # nothing. O0 + O2.
+        program = self.FMT_PRELUDE + (
+            "fn into(b: &mut Buffer, n: i64): bool { return wrote(b.try_write($\"<{n}>\")); }\n"
+            "ref struct Sink { b: Buffer; }\n"
+            "fn via_field(w: &mut Sink, n: i32): bool {"
+            " return wrote(w.b.try_write($\"[{n,4:x}]\")); }\n"
+            "fn via_deref(p: &mut Buffer, n: i32): bool {"
+            " return wrote((*p).try_write($\"[{n,3:X}]\")); }\n"
+            "fn main(): i32 {\n"
+            "    var storage: u8[64] = [0; 64];\n"
+            "    var buf = Buffer.over(&mut storage);\n"
+            "    let x: i32 = -42; let b: u8 = 255; let name = String.from(\"bob\");\n"
+            "    let c = Shared.new(Counting.new(Heap {}));\n"
+            "    let before = c.get().allocations();\n"
+            "    if (!wrote(buf.try_write($\"a{x,5}|{x:X}|{true,-6}|{'\\u{E9}',+2}|{name}|{b:x4}"
+            "|{b:B}|{x,-4:D3}|\"))) { return 1; }\n"
+            "    if (!same(buf.as_bytes(),"
+            " \"a  -42|FFFFFFD6|true  | \\u{E9}|bob|00ff|11111111|-042|\")) { return 2; }\n"
+            "    if (c.get().allocations() != before) { return 3; }\n"
+            "    let used = buf.len();\n"
+            "    var calls: i32 = 0;\n"
+            "    let r = buf.try_write($\"{tick(&mut calls, 1)}{\"x\",100}{tick(&mut calls, 2)}\");\n"
+            "    if (wrote(r) || calls != 2 || buf.len() != used) { return 4; }\n"
+            "    if (!wrote(buf.try_write($\"{false}\")) || buf.len() != used + 5) { return 5; }\n"
+            "    buf.clear();\n"
+            "    if (!into(&mut buf, -7) || !same(buf.as_bytes(), \"<-7>\")) { return 6; }\n"
+            "    if (!wrote(buf.try_write(\"plain\")) || !same(buf.as_bytes(), \"<-7>plain\")) {"
+            " return 7; }\n"
+            "    var tiny: u8[3] = [0; 3];\n"
+            "    var small = Buffer.over(&mut tiny);\n"
+            "    match small.write(\"abcd\".bytes()) { ok() => { return 8; }, err(e) => {}, }\n"
+            "    match small.write(\"abc\".bytes()) { ok() => {}, err(e) => { return 9; }, }\n"
+            "    if (!same(small.as_bytes(), \"abc\")) { return 10; }\n"
+            "    let big: i64 = -9223372036854775807 - 1;\n"
+            "    buf.clear();\n"
+            "    if (!wrote(buf.try_write($\"{big}{big:X}\"))"
+            " || !same(buf.as_bytes(), \"-92233720368547758088000000000000000\")) { return 11; }\n"
+            "    var store2: u8[32] = [0; 32];\n"
+            "    var sink = Sink { b: Buffer.over(&mut store2) };\n"
+            "    if (!via_field(&mut sink, 255) || !same(sink.b.as_bytes(), \"[  ff]\")) {"
+            " return 12; }\n"
+            "    buf.clear();\n"
+            "    if (!via_deref(&mut buf, 171) || !same(buf.as_bytes(), \"[ AB]\")) {"
+            " return 13; }\n"
+            "    return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
+    def test_fmt_int_vectors(self):
+        # R5.9a: every tests/vectors/fmt_int.json case (.NET invariant culture output,
+        # scripts/gen_fmt_int_vectors.ps1) through `buf.try_write($"{v<hole>}")`. main returns
+        # the 1-based index of the first mismatch, 0 when all match. O0 + O2.
+        vectors = json.loads((ROOT / "tests/vectors/fmt_int.json").read_text(encoding="utf-8"))
+        # One function per integer type keeps each O2 body small.
+        groups = {}
+        for index, case in enumerate(vectors["cases"], 1):
+            value = case["value"]
+            if value.startswith("-"):
+                # i64::MIN has no positive literal: build every negative as -(|v| - 1) - 1.
+                value = f"(0 - {int(value[1:]) - 1} - 1)"
+            expected = case["expected"]
+            groups.setdefault(case["type"], []).append(
+                f"{{ let v: {case['type']} = {value}; buf.clear();"
+                f" if (!wrote(buf.try_write($\"{{v{case['hole']}}}\"))"
+                f" || !same(buf.as_bytes(), \"{expected}\")) {{ return {index}; }} }}")
+        functions = "".join(
+            f"fn check_{name}(): i32 {{ var storage: u8[96] = [0; 96];"
+            f" var buf = Buffer.over(&mut storage);\n" + "\n".join(checks) + "\n return 0; }\n"
+            for name, checks in groups.items())
+        calls = " ".join(f"let {name} = check_{name}(); if ({name} != 0) {{ return {name}; }}"
+                         for name in groups)
+        program = self.FMT_PRELUDE + functions + "fn main(): i32 { " + calls + " return 0; }\n"
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+
+    def test_fmt_rejects(self):
+        # R5.9a D614: format text checked at compile time; holes that borrow the buffer conflict
+        # with the write (E0202); unsupported hole types name D603.
+        cases = [
+            ('let x = 1; let r = buf.try_write($"{x:Q}");', "E0125", "unknown format specifier"),
+            ('let x = 1; let r = buf.try_write($"{x:D1000000000}");', "E0125", "precision"),
+            ('let x = 1; let r = buf.try_write($"{x:Dz}");', "E0125", "precision"),
+            ('let x = 1; let r = buf.try_write($"{x,abc}");', "E0125", "alignment"),
+            ('let r = buf.try_write($"{true:X}");', "E0125", "integer holes only"),
+            ('let r = buf.try_write($"{\'c\':D}");', "E0125", "integer holes only"),
+            ('let r = buf.try_write($"{"t":x}");', "E0125", "integer holes only"),
+            ('let f = 1.5; let r = buf.try_write($"{f}");', "E0901", "R5.9b"),
+            ('let x = 1; let r = buf.try_write($"{x:F2}");', "E0901", "R5.9b"),
+            ('let r = buf.try_write($"{storage}");', "E0102", "D603"),
+            ('let r = buf.try_write($"{buf.len()}");', "E0202", "exclusive loan"),
+            ('let x = 1; let s = $"{x:X}";', "E0901", "handler target"),
+        ]
+        for body, code, text in cases:
+            with self.subTest(body=body):
+                data = self.reject(
+                    self.FMT_PRELUDE + "fn main() { var storage: u8[8] = [0; 8];"
+                    " var buf = Buffer.over(&mut storage); " + body + " }\n", code,
+                    "unsupported" if code == "E0901" else "error")
+                self.assertIn(text, data["diagnostics"][0]["message"], data)
+
     STRING_PRELUDE = (
         "module main; import std::memory::Heap; import std::memory::AllocRef;"
         " import std::memory::testing::Counting; import std::memory::testing::Failing;"

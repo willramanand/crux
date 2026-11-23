@@ -1,0 +1,284 @@
+/// Text formatting (string-format.md F1, R5.9a): the `Writer` byte sink (D964) and `Buffer`, a
+/// fixed byte buffer that `$"..."` formats into without allocating.
+///
+/// `buf.try_write($"x = {x,6:X4}")` is an interpolation handler call: the compiler lowers it to
+/// one append per literal segment and per hole, left to right, then `fmt_finish` (D608: every
+/// hole always runs, even after the buffer is full). A write that does not fit leaves the buffer
+/// as it was before the call and fails `FormatOverflow` (D842). Holes format invariantly (D602):
+/// integers `D` (default) / `X` / `x` / `B` with optional minimum digits, `bool` as `true` /
+/// `false`, `char` as the scalar, `StringView` / `String` as is; `,n` pads with spaces to `n`
+/// scalars (right-aligned, `-n` left-aligned), never truncating (D605).
+module std::fmt;
+
+import std::string::StringView;
+import std::string::utf8;
+import std::slice;
+
+/// A byte sink (D964). `String` / `ArrayList<u8>` fail `AllocError` (R5.9d); `Buffer` fails
+/// `FormatOverflow`.
+pub interface Writer {
+    type Error;
+    fn write(self: &mut Self, bytes: Slice<u8>) fails Self.Error;
+}
+
+/// A write did not fit in a `Buffer`.
+pub enum FormatOverflow {
+    full,
+}
+
+/// Formats into caller storage: `var storage: u8[64] = [0; 64]; var buf = Buffer.over(&mut
+/// storage);`. The buffer never allocates and never grows.
+pub ref struct Buffer impl Writer {
+    bytes: SliceMut<u8>;
+    used: usize;
+    // Handler state: where the current `try_write` started, and whether it ran out of room.
+    start: usize;
+    full: bool;
+}
+
+type Buffer.Error = FormatOverflow;
+
+/// An empty buffer over `bytes`.
+pub fn Buffer.over(bytes: SliceMut<u8>): Self from bytes {
+    return Buffer { bytes: move bytes, used: 0, start: 0, full: false };
+}
+
+/// Bytes written so far.
+pub fn Buffer.len(self: &Self): usize {
+    return self.used;
+}
+
+/// Total room in bytes.
+pub fn Buffer.capacity(self: &Self): usize {
+    return self.bytes.len();
+}
+
+/// Forgets everything written.
+pub fn Buffer.clear(self: &mut Self) {
+    self.used = 0;
+}
+
+/// The bytes written so far.
+pub fn Buffer.as_bytes(self: &Self): Slice<u8> from self {
+    return self.bytes.slice(0, self.used);
+}
+
+/// Appends `bytes` whole, or fails and writes nothing.
+pub fn Buffer.Writer.write(self: &mut Self, bytes: Slice<u8>) fails FormatOverflow {
+    if (bytes.len() > self.bytes.len() - self.used) {
+        return err(FormatOverflow.full);
+    }
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        self.bytes[self.used + i] = bytes[i];
+        i += 1;
+    }
+    self.used += bytes.len();
+    return ok();
+}
+
+// ---- Interpolation handler protocol (compiler-known, D610). ----
+
+/// Starts one `try_write`.
+pub fn Buffer.fmt_begin(self: &mut Self): bool {
+    self.start = self.used;
+    self.full = false;
+    return true;
+}
+
+/// Ends one `try_write` after its `steps` (one per segment / hole, all already run): on
+/// overflow the buffer goes back to where the call started.
+pub fn Buffer.fmt_finish(self: &mut Self, steps: Slice<bool>) fails FormatOverflow {
+    if (self.full) {
+        self.used = self.start;
+        self.full = false;
+        return err(FormatOverflow.full);
+    }
+    return ok();
+}
+
+fn Buffer.put(self: &mut Self, b: u8) {
+    if (self.full || self.used == self.bytes.len()) {
+        self.full = true;
+        return;
+    }
+    self.bytes[self.used] = b;
+    self.used += 1;
+}
+
+fn Buffer.pad(self: &mut Self, count: u64) {
+    var left = count;
+    while (left > 0 && !self.full) {
+        self.put(0x20);
+        left -= 1;
+    }
+}
+
+// Spaces before a value of `width` scalars for alignment `align` (+n right, -n left).
+fn lead(align: i64, width: u64): u64 {
+    if (align > 0 && (align as u64) > width) {
+        return (align as u64) - width;
+    }
+    return 0;
+}
+
+fn trail(align: i64, width: u64): u64 {
+    if (align < 0) {
+        let n = (0 - (align + 1)) as u64 + 1;
+        if (n > width) {
+            return n - width;
+        }
+    }
+    return 0;
+}
+
+// Appends `b` whole, or marks the write full.
+fn Buffer.append(self: &mut Self, b: Slice<u8>) {
+    if (self.full || b.len() > self.bytes.len() - self.used) {
+        self.full = true;
+        return;
+    }
+    slice::copy_from(self.bytes.slice(self.used, self.used + b.len()), b);
+    self.used += b.len();
+}
+
+/// A literal segment (no alignment).
+pub fn Buffer.fmt_literal(self: &mut Self, text: StringView): bool {
+    self.append(text.bytes());
+    return true;
+}
+
+/// A text hole.
+pub fn Buffer.fmt_text(self: &mut Self, text: StringView, align: i64): bool {
+    var width: u64 = 0;
+    if (align != 0) {
+        if let n = utf8::scalar_count(text.bytes()) {
+            width = n as u64;
+        }
+    }
+    self.pad(lead(align, width));
+    self.append(text.bytes());
+    self.pad(trail(align, width));
+    return true;
+}
+
+/// A `bool` hole: `true` / `false` (D612).
+pub fn Buffer.fmt_bool(self: &mut Self, value: bool, align: i64): bool {
+    if (value) {
+        return self.fmt_text("true", align);
+    }
+    return self.fmt_text("false", align);
+}
+
+/// A `char` hole: the scalar's UTF-8.
+pub fn Buffer.fmt_char(self: &mut Self, value: char, align: i64): bool {
+    var encoded: u8[4] = [0; 4];
+    let n = utf8::encode(value, &mut encoded);
+    self.pad(lead(align, 1));
+    var i: usize = 0;
+    while (i < n) {
+        self.put(encoded[i]);
+        i += 1;
+    }
+    self.pad(trail(align, 1));
+    return true;
+}
+
+// Writes `magnitude` in `radix` with at least `digits` digits, after `sign` (0 = none).
+fn Buffer.digits(
+    self: &mut Self,
+    magnitude: u64,
+    sign: u8,
+    radix: u64,
+    upper: bool,
+    digits: u64,
+    align: i64
+) {
+    // Digits backwards into a stack scratch (64 = u64 in binary).
+    var scratch: u8[64] = [0; 64];
+    var at: usize = 64;
+    var rest = magnitude;
+    while (true) {
+        let d = (rest % radix) as u8;
+        if (d < 10) {
+            scratch[at - 1] = 0x30 + d;
+        } else if (upper) {
+            scratch[at - 1] = 0x37 + d;
+        } else {
+            scratch[at - 1] = 0x57 + d;
+        }
+        at -= 1;
+        rest = rest / radix;
+        if (rest == 0) {
+            break;
+        }
+    }
+    let count = (64 - at) as u64;
+    var zeros: u64 = 0;
+    if (digits > count) {
+        zeros = digits - count;
+    }
+    var width = count + zeros;
+    if (sign != 0) {
+        width += 1;
+    }
+    self.pad(lead(align, width));
+    if (sign != 0) {
+        self.put(sign);
+    }
+    while (zeros > 0 && !self.full) {
+        self.put(0x30);
+        zeros -= 1;
+    }
+    while (at < 64) {
+        self.put(scratch[at]);
+        at += 1;
+    }
+    self.pad(trail(align, width));
+}
+
+/// An unsigned integer hole. `spec` = `D` / `X` / `x` / `B` (checked by the compiler, D614);
+/// signed `X` / `x` / `B` holes arrive here as their two's-complement bits.
+pub fn Buffer.fmt_unsigned(
+    self: &mut Self,
+    value: u64,
+    align: i64,
+    spec: u8,
+    digits: u64
+): bool {
+    if (spec == 0x58) {
+        self.digits(value, 0, 16, true, digits, align);
+    } else if (spec == 0x78) {
+        self.digits(value, 0, 16, false, digits, align);
+    } else if (spec == 0x42) {
+        self.digits(value, 0, 2, true, digits, align);
+    } else {
+        self.digits(value, 0, 10, true, digits, align);
+    }
+    return true;
+}
+
+/// A signed integer hole in decimal (`D`).
+pub fn Buffer.fmt_signed(
+    self: &mut Self,
+    value: i64,
+    bits: u64,
+    align: i64,
+    spec: u8,
+    digits: u64
+): bool {
+    if (value >= 0) {
+        return self.fmt_unsigned(value as u64, align, spec, digits);
+    }
+    // |value| without overflow (|i64::MIN| = 2^63 fits in u64).
+    let magnitude = ((0 - (value + 1)) as u64) + 1;
+    if (spec == 0x44) {
+        self.digits(magnitude, 0x2D, 10, true, digits, align);
+        return true;
+    }
+    // `X` / `x` / `B`: the two's-complement bits of the hole's own width (.NET).
+    if (bits == 64) {
+        return self.fmt_unsigned((18446744073709551615 - magnitude) + 1, align, spec, digits);
+    }
+    return self.fmt_unsigned(((1 as u64) << bits) - magnitude, align, spec, digits);
+}

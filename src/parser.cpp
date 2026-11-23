@@ -1805,12 +1805,6 @@ class Parser {
         E result = text(std::move(segments[0]));
         for (size_t i = 0; i < holes.size(); ++i) {
             const auto& hole = holes[i];
-            if (hole.split != hole.close) {
-                s.fail("E0901",
-                       "interpolation alignment and format need runtime formatting (R5 String, "
-                       "D600)",
-                       {hole.split, hole.close});
-            }
             const auto tokens = lex_range(s, hole.open + 1, hole.split, nullptr, scans.get());
             if (tokens.size() == 1) {
                 s.fail("E0007", "an interpolation hole needs an expression",
@@ -1825,6 +1819,12 @@ class Parser {
                        inner.peek().span);
             }
             result = join(std::move(result), std::move(value));
+            if (hole.split != hole.close) {
+                // R5.9a: the raw `,alignment:format` text and its source range; a handler
+                // target reads it (D614), any other use refuses it (D600).
+                result->link_name = s.text.substr(hole.split, hole.close - hole.split);
+                result->field_indices = {hole.split, hole.close};
+            }
             if (!segments[i + 1].empty()) {
                 result = join(std::move(result), text(std::move(segments[i + 1])));
             }

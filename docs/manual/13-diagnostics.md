@@ -431,6 +431,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0122` | `@target` on an unsupported place, or a non-literal argument | [12](12-targets.md) |
 | `E0123` | several active definitions for one target | [12](12-targets.md) |
 | `E0124` | invalid `params` parameter: not the last parameter (or a second one), type not `Slice<T>` (`SliceMut<T>` included), or on a closure | [11](11-arrays-views.md) |
+| `E0125` | invalid interpolation hole format: unknown specifier (integers take `D X x B`), minimum digits not 0 to 999999999, alignment not an integer literal, or a specifier on a `bool` / `char` / text hole | [3](03-types.md) |
 | `E0201` | use of a moved value (also: a name moved into a closure by `[move x]`, an `FnOnce` closure or `FnOnce`-bounded `f` called twice) | [5](05-ownership.md), [18](18-closures.md) |
 | `E0202` | access conflicts with a live loan (also through `a[i]` on a user type; a `push` while a view of the list lives; an arena reset / move under a live `create` result) | [6](06-borrowing.md), [7](07-cleanup.md), [16](16-operators.md), [19](19-collections.md) |
 | `E0203` | use of a value moved on some paths | [5](05-ownership.md) |
