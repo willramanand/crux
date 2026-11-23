@@ -274,6 +274,10 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] checker | R5.4a: index_mut instance binding only runs when write->generics.size() == instance_call->args.size(); arity mismatch (index_mut with own generics) silently skips -> handle or diagnose + test | src/checker.cpp:7329-7341 mutable_index | HX
 - [ ] process | R5.4a: commit b760866b alone fails fmt-cx (fixed in 872e7b23) -> each-commit-green rule; builders should autosquash fixups before report | git history | n/a
 
+- [ ] diagnostics | R5.3d s2: items moved to std::memory::core leaf -> canonical names (Heap, Layout, Uninit...) now print as std.memory.core.X in diagnostics / hover / drop trace; consider printing facade path for re-exported items | stdlib/std/memory/core.cx, tests/test_compiler.py:13208 | HX
+- [ ] tests | R5.3d s2: LSP facade:: completion fix (reexported_only) guarded only by the Uninit check; add direct test listing a pub-import item via facade:: | src/lsp/features_completion.cpp:570 | HX
+- [ ] process | lane merges ran only G1+G2 on merged tip -> Structure padding (d3 + c enum fields) only showed in G8; run G8 too when both lanes touch src/crux.hpp | merge flow | n/a
+
 ## Tooling (lane C)
 - [x] fmt-cx | (done `s1-fmt-2`) S1 slice 1 lexer: `$"` holes skipped by brace depth (text literal nested in a hole not scanned); `.invalid` has no error codes and no negative tests (C++ E0006 / E0007 / E0100); char literals not validated; trivia not emitted; corpus = 34 files, no fuzz | tools/fmt-cx/lex.cx interpolated / next, tests/test_fmt_cx.py | S1 slice 2
 - [x] fmt-cx | (done `s1-fmt-3`, D-C48 fixed cap 32) S1 slice 2: E0002 `$"` nesting limit not ported, Crux hole / interpolated recursion uncapped (stack overflow on hostile depth) (D-C46) | tools/fmt-cx/lex.cx hole / interpolated | HX
