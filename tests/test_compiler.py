@@ -13949,6 +13949,25 @@ fn main():i32{
                 data = self.reject(self.ALLOC_PRELUDE + decl + ' fn main() {}', code)
                 self.assertEqual(data['diagnostics'][0]['code'], code, data)
 
+    def test_std_heap_realloc_rejects_invalid_size(self):
+        # R5.7 security review: Heap.realloc checks new_size as a Layout before the runtime call:
+        # a size past isize::MAX is invalid_layout (never handed to the C heap) and the old block
+        # stays live with its bytes.
+        program = self.ALLOC_PRELUDE + (
+            'fn grow(h: &Heap, p: u8*, l: Layout, n: usize): bool {'
+            ' unsafe { return match h.realloc(p, l, n) { ok(q) => false, err(e) => match e {'
+            '  .invalid_layout => true, .out_of_memory => false, }, }; } } '
+            'fn run(): i32 fails AllocError { let h = Heap {};'
+            ' let l = try Layout.array<u64>(4); let p = try h.alloc(l); unsafe { p.write(5); }'
+            ' if (!grow(&h, p, l, 9223372036854775808)) { return ok(1); }'  # isize::MAX + 1
+            ' if (!grow(&h, p, l, 18446744073709551615)) { return ok(2); }'  # usize max
+            ' unsafe { if (p.read() != 5) { return ok(3); } h.free(p, l); }'
+            ' return ok(42); } '
+            'fn main(): i32 { return match run() { ok(v) => v, err(e) => 9, }; }')
+        for mode in ('debug', 'release'):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
     def test_std_testing_allocators(self):
         # R5.2b: Failing fails the k-th request; sweep k = 0..4 over a 5-request fn -> each
         # AllocError and Counting live == 0 after each; k = 5 succeeds with peak / count.
@@ -14098,6 +14117,20 @@ fn main():i32{
                                          "std.memory.alloc_ref.AllocRef",
                                          "std.memory.alloc_ref.ByShared<" + held + ">",
                                          "std.shared.Shared<" + held + ">"], run.stderr)
+
+    def test_std_alloc_ref_parts_are_sealed(self):
+        # R5.7 security review: AllocRef's erased words (data bits + vtable address) are private,
+        # so user code can neither forge an AllocRef (a call through an arbitrary "vtable") nor
+        # read / rewrite the parts of a real one; only heap() / shared() build one.
+        for body in ("let r = AllocRef { word: 1, table: 8 };",
+                     "let r = AllocRef.heap(); let t = r.table;",
+                     "var r = AllocRef.heap(); r.word = 8;"):
+            with self.subTest(body=body):
+                data = self.reject("module main; import std::memory::AllocRef;\n"
+                                   "fn main() { " + body + " }\n", "E0111")
+                self.assertEqual(data["diagnostics"][0]["code"], "E0111", data)
+                self.assertIn("private to module std::memory::alloc_ref",
+                              data["diagnostics"][0]["message"])
 
     def test_std_alloc_ref_heap_path_has_no_indirect_call(self):
         # R5.3b: a Heap-only AllocRef program at O2 holds no indirect call (the `table == 0`
@@ -14538,6 +14571,28 @@ fn main():i32{
                 self.assertEqual(run.returncode, 3, run.stderr)
                 self.assertIn("P0009", run.stderr)
                 self.assertIn(message, run.stderr)
+
+    def test_std_arraylist_capacity_overflow(self):
+        # R5.7 security review: a reserve whose count + additional wraps usize, or whose
+        # capacity * size_of<T> passes isize::MAX, is AllocError.invalid_layout and leaves the
+        # list unchanged (never a wrapped, too-small block). ZST lists hit the count wrap too.
+        program = self.ARRAYLIST_PRELUDE + (
+            "fn invalid<T>(xs: &mut ArrayList<T>, n: usize): bool {"
+            " return match xs.try_reserve(n) { ok() => false, err(e) => match e {"
+            "  .out_of_memory => false, .invalid_layout => true, }, }; }\n"
+            "fn main(): i32 { var xs = ArrayList<u64>.new(); xs.push(7);"
+            " let cap = xs.capacity();"
+            " if (!invalid(&mut xs, 18446744073709551615)) { return 1; }"  # count + usize max
+            " if (!invalid(&mut xs, 18446744073709551614)) { return 2; }"  # count + add = max
+            " if (!invalid(&mut xs, 1152921504606846976)) { return 3; }"  # 2^60 * 8 = 2^63
+            " if (xs.len() != 1 || xs.capacity() != cap || xs[0] != 7) { return 4; }"
+            " var us = ArrayList<Unit>.new(); us.push(Unit {});"
+            " if (!invalid(&mut us, 18446744073709551615)) { return 5; }"
+            " if (us.len() != 1) { return 6; }"
+            " return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
 
     def test_std_arraylist_differential(self):
         # R5.4b: seeded random op sequences on ArrayList<i64> vs a Python list model. The Crux
