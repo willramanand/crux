@@ -217,6 +217,10 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] layout | H3.3b review nits: manual ch14:527 says PageEntry / VkAsi twins match C "byte for byte on every target" but only bit places vs clang dumps on 6 profiles (bytes on Windows x64 only) -> fix wording; D814 'any pack' rule tested with packed(1)/(2) only -> add packed(N) >= natural align twin | docs/manual/14-unsafe-raw-memory.md:527, tests/test_compiler.py C_BITS_TWINS
 - [ ] test | borrow-scaling flaky under host load: G3 on ae39790d (3 builders busy) partialmoves pass ratio 9.65 > 6 (cpu 0.47 -> 5.09 s, 4x units); passes alone. Check: CPU-time ratio still load-sensitive (cache / memory bw?) -> min-of-N or counter-based | tests/test_compiler.py test_borrow_scaling_slow
 
+- [ ] bench | c8 review nit: gen_project.py:1428 generate() validates `generics` only after build_model() + pick_edit() (API path does the whole model build before failing; CLI choices= guard ok) | scripts/gen_project.py
+- [ ] bench | c8 review nit: bench_generics.py:55-62 `expected` overwritten by mono tree's expected_exit -> both sides checked vs mono value only (equal by construction today) | scripts/bench_generics.py
+- [ ] bench | c8: scripts/bench_generics.py has no test; D43 full rows vs R4a-end cache (phase_end T2/T3, Win+Linux) not run at R4c end -> HX | scripts/bench_generics.py
+
 ## Tooling (lane C)
 - [x] fmt-cx | (done `s1-fmt-2`) S1 slice 1 lexer: `$"` holes skipped by brace depth (text literal nested in a hole not scanned); `.invalid` has no error codes and no negative tests (C++ E0006 / E0007 / E0100); char literals not validated; trivia not emitted; corpus = 34 files, no fuzz | tools/fmt-cx/lex.cx interpolated / next, tests/test_fmt_cx.py | S1 slice 2
 - [x] fmt-cx | (done `s1-fmt-3`, D-C48 fixed cap 32) S1 slice 2: E0002 `$"` nesting limit not ported, Crux hole / interpolated recursion uncapped (stack overflow on hostile depth) (D-C46) | tools/fmt-cx/lex.cx hole / interpolated | HX
