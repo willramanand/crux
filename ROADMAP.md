@@ -870,6 +870,9 @@ Lane C (tooling):
 
 ## H5 Conditions + build configuration (after H4) — design: `docs/architecture/build-config.md`, spec: amendment §8.1 + §1 rule 2
 
+Doc saved 2026-11-23 (planner): steps H5.0-H5.5 + new H5.4b gated variants / arms (Rhift H5-2); H5.0 left = spec §16
+edits + TARGETS.md table. Needs only H4.3 statics. D-H5.1..12 in doc.
+
 - [ ] H5.0 [O] Design doc: grammar, evaluation in `select_target` (`src/target.cpp:103-115`), predicate values
       (`src/target.cpp:90-101`), project-tool feature resolution, lock + cache bumps, LSP inactive spans
 - [ ] H5.1 [O] `@target::any/all/not` + `abi` / `env` / `endian` / `pointer_width` + new `os` / `arch` / `family`
@@ -883,6 +886,9 @@ Lane C (tooling):
 - [ ] Rhift need H5-2: gated enum variants (conditions on closed-enum variants, gated arms, exhaustiveness per configuration; U9) (rhift-design.md §7)
 
 ## H6 Codegen control (after H5, before R6 C interop) — design: `docs/architecture/codegen-control.md`, spec: amendment §2
+
+Doc saved 2026-11-23 (planner): steps H6.0-H6.6 (H6.3 split a / b); H6.0 = LLVM-C feasibility audit. Pull H6.1
+(extern ABI fn bodies) ahead of H9.3d COM thunks. D-H6.1..10 in doc.
 
 - [ ] H6.0 [O] Design doc + feasibility audit: LLVM-C calls (call conv, section, linkage, visibility, inline asm
       dialect, naked attr, `!srcloc` + diagnostic handler), lld options per object format
