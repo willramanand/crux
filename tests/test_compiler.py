@@ -1631,6 +1631,12 @@ class CompilerTests(unittest.TestCase):
     # Seeds whose feature landed after the advertised list was written: they run against their
     # expected outcome (the capabilities list is not part of this pin).
     LANDED_SEED_CASES = {"c_scalar_export"}  # R6a.1 `export C fn` + C scalars
+    # Reject seeds whose feature landed with an interim code: id -> (imports the seed predates, code,
+    # status).
+    # R5.5a String: escaping `view()` is refused by the transient-view guard E0902 until views carry
+    # loans (D557); the seed expects E0204 (debt row `R5.5a view loan`).
+    LANDED_SEED_REJECTS = {"utf8_view_return_forbidden": (
+        "import std::string::String;\nimport std::string::StringView;\n", "E0902", "unsupported")}
 
     def test_supplied_seed_cases(self):
         capabilities = json.loads(self.invoke("capabilities", "--format", "json").stdout)
@@ -1648,6 +1654,14 @@ class CompilerTests(unittest.TestCase):
                     self.accept(text)
                     for mode in ("debug", "release"):
                         self.native(text + "fn main(): i32 { return 0; }\n", 0, mode=mode)
+                    passed.append({"id": case["id"], "status": "passed"})
+                    continue
+                if case["id"] in self.LANDED_SEED_REJECTS:
+                    self.assertNotIn(case["id"], supported)
+                    self.assertEqual(case["expected"]["status"], "compile_error")
+                    imports, code, status = self.LANDED_SEED_REJECTS[case["id"]]
+                    header, rest = text.split("\n", 1)
+                    self.reject(header + "\n" + imports + rest, code, status)
                     passed.append({"id": case["id"], "status": "passed"})
                     continue
                 if case["id"] not in supported:

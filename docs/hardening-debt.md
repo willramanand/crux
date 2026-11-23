@@ -293,6 +293,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] borrow | R5.6a: overlaps() fresh-field early return runs before common-prefix loop; sound because arena-side conflict rides the input shared-loan path, but uncommented + unseeded -> comment + seed A10 (create on arena reached via `from`-returning getter, then reset) | src/borrowing.cpp:383 | HX
 - [ ] borrow | R5.6a: no seed for loop `while .. { let x = a.create(i); *x += 1; }` then reset (accept today, exit 6); call site reuses one fresh origin -> seed A11 so scheme change can't silently break it | tests/borrow_model/seeds.py ARENA | HX
 
+- [ ] view | R5.5a view loan: seed `utf8_view_return_forbidden` (docs/conformance_cases.json) expects E0204 for returning `source.view()`; today E0902 transient-view guard (D557) -> when StringView carries loans, drop the LANDED_SEED_REJECTS entry and run it as a normal E0204 seed | tests/test_compiler.py LANDED_SEED_REJECTS | with view loans
+
 ## Tooling (lane C)
 - [x] fmt-cx | (done `s1-fmt-2`) S1 slice 1 lexer: `$"` holes skipped by brace depth (text literal nested in a hole not scanned); `.invalid` has no error codes and no negative tests (C++ E0006 / E0007 / E0100); char literals not validated; trivia not emitted; corpus = 34 files, no fuzz | tools/fmt-cx/lex.cx interpolated / next, tests/test_fmt_cx.py | S1 slice 2
 - [x] fmt-cx | (done `s1-fmt-3`, D-C48 fixed cap 32) S1 slice 2: E0002 `$"` nesting limit not ported, Crux hole / interpolated recursion uncapped (stack overflow on hostile depth) (D-C46) | tools/fmt-cx/lex.cx hole / interpolated | HX
