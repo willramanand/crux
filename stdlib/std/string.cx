@@ -4,10 +4,12 @@
 /// compiler-known; `import std::string::StringView;` names it as before.
 ///
 /// Allocation follows `ArrayList` (D952, D830): `new` / `from` use the global heap, `using(a)`
-/// takes an explicit allocator, and the plain growing methods stop the program with `P0009` when
-/// the allocator fails.
+/// takes an explicit allocator. Every growing operation has a `try_` twin that returns
+/// `AllocError` and leaves the string unchanged; the plain form is built on it and stops the
+/// program with `P0009` ("String: allocation failed") when the allocator fails.
 module std::string;
 
+import std::memory::AllocError;
 import std::memory::AllocRef;
 import std::collection;
 import std::collection::ArrayList;
@@ -31,17 +33,64 @@ pub fn String.using(allocator: AllocRef): Self {
     return String { bytes: ArrayList<u8>.using(move allocator) };
 }
 
-/// An empty string on the global heap with room for at least `bytes` bytes.
+/// An empty string on the global heap with room for at least `bytes` bytes, or the allocator's
+/// error.
+pub fn String.try_with_capacity(bytes: usize): Self fails AllocError {
+    var made = String.new();
+    try made.try_reserve(bytes);
+    return ok(move made);
+}
+
+/// `try_with_capacity`; stops the program when the allocator fails.
 pub fn String.with_capacity(bytes: usize): Self {
     var made = String.new();
-    made.bytes.reserve(bytes);
+    made.reserve(bytes);
     return move made;
 }
 
-/// An owned copy of `text` on the global heap.
+/// An owned copy of `text` on the global heap, or the allocator's error.
+pub fn String.try_from(text: StringView): Self fails AllocError {
+    var made = String.new();
+    try made.try_push_str(text);
+    return ok(move made);
+}
+
+/// `try_from`; stops the program when the allocator fails.
 pub fn String.from(text: StringView): Self {
     var made = String.new();
     made.push_str(text);
+    return move made;
+}
+
+/// `bytes` as text on the global heap, each maximal ill-formed subpart replaced with U+FFFD
+/// (Unicode section 3.9 best practice, `utf8::maximal_subpart`), or the allocator's error.
+/// Always copies; well-formed input comes out byte for byte.
+pub fn String.try_from_utf8_lossy(bytes: Slice<u8>): Self fails AllocError {
+    var made = String.new();
+    try made.try_push_utf8_lossy(bytes);
+    return ok(move made);
+}
+
+/// `try_from_utf8_lossy`; stops the program when the allocator fails.
+///
+/// @example run expect-exit=0
+/// ```crux
+/// module demo;
+///
+/// import std::string::String;
+///
+/// fn main(): i32 {
+///     let raw: u8[5] = [0x61, 0xF1, 0x80, 0x80, 0x62];
+///     let text = String.from_utf8_lossy(raw.slice(0, 5));
+///     if (text == "a\u{FFFD}b") {
+///         return 0;
+///     }
+///     return 1;
+/// }
+/// ```
+pub fn String.from_utf8_lossy(bytes: Slice<u8>): Self {
+    var made = String.new();
+    made.push_utf8_lossy(bytes);
     return move made;
 }
 
@@ -74,21 +123,64 @@ pub fn String.clear(self: &mut Self) {
     self.bytes.clear();
 }
 
-/// Makes room for at least `additional` more bytes; stops the program when the allocator fails.
-pub fn String.reserve(self: &mut Self, additional: usize) {
-    self.bytes.reserve(additional);
+/// Makes room for at least `additional` more bytes. On failure nothing changes.
+pub fn String.try_reserve(self: &mut Self, additional: usize) fails AllocError {
+    return self.bytes.try_reserve(additional);
 }
 
-/// Appends the UTF-8 encoding of `c`; stops the program when the allocator fails.
-pub fn String.push(self: &mut Self, c: char) {
+/// `try_reserve`; stops the program when the allocator fails.
+pub fn String.reserve(self: &mut Self, additional: usize) {
+    grown(match self.try_reserve(additional) { ok() => true, err(e) => false, });
+}
+
+/// Appends the UTF-8 encoding of `c`. On failure the string is unchanged.
+pub fn String.try_push(self: &mut Self, c: char) fails AllocError {
     var encoded: u8[4] = [0; 4];
     let n = utf8::encode(c, &mut encoded);
-    collection::extend_from_slice(&mut self.bytes, (&encoded).slice(0, n));
+    return collection::try_extend_from_slice(&mut self.bytes, (&encoded).slice(0, n));
 }
 
-/// Appends `text`; stops the program when the allocator fails.
+/// `try_push`; stops the program when the allocator fails.
+pub fn String.push(self: &mut Self, c: char) {
+    grown(match self.try_push(c) { ok() => true, err(e) => false, });
+}
+
+/// Appends `text`. On failure the string is unchanged.
+pub fn String.try_push_str(self: &mut Self, text: StringView) fails AllocError {
+    return collection::try_extend_from_slice(&mut self.bytes, text.bytes());
+}
+
+/// `try_push_str`; stops the program when the allocator fails.
 pub fn String.push_str(self: &mut Self, text: StringView) {
-    collection::extend_from_slice(&mut self.bytes, text.bytes());
+    grown(match self.try_push_str(text) { ok() => true, err(e) => false, });
+}
+
+/// Appends `bytes` as text, each maximal ill-formed subpart replaced with U+FFFD (Unicode
+/// section 3.9 best practice). Sizes the result first and grows at most once; on failure the
+/// string is unchanged.
+pub fn String.try_push_utf8_lossy(self: &mut Self, bytes: Slice<u8>) fails AllocError {
+    try self.bytes.try_reserve(lossy_len(bytes));
+    // U+FFFD REPLACEMENT CHARACTER in UTF-8.
+    let replacement: u8[3] = [0xEF, 0xBF, 0xBD];
+    // Room for every byte below is reserved: the appends cannot allocate.
+    var at: usize = 0;
+    while (at < bytes.len()) {
+        let rest = bytes.slice(at, bytes.len());
+        if let error = utf8::first_error(rest) {
+            collection::extend_from_slice(&mut self.bytes, rest.slice(0, error.offset));
+            collection::extend_from_slice(&mut self.bytes, (&replacement).slice(0, 3));
+            at = at + error.offset + utf8::maximal_subpart(bytes, at + error.offset);
+        } else {
+            collection::extend_from_slice(&mut self.bytes, rest);
+            at = bytes.len();
+        }
+    }
+    return ok();
+}
+
+/// `try_push_utf8_lossy`; stops the program when the allocator fails.
+pub fn String.push_utf8_lossy(self: &mut Self, bytes: Slice<u8>) {
+    grown(match self.try_push_utf8_lossy(bytes) { ok() => true, err(e) => false, });
 }
 
 /// The text as a read-only view, borrowing the string (no copy).
@@ -107,6 +199,28 @@ pub fn String.Eq<String>.eq(self: &Self, other: &Self): bool {
 /// `s == view`: byte equality with a view or literal (`s == "text"`).
 pub fn String.Eq<StringView>.eq(self: &Self, other: &StringView): bool {
     return slice_equal(collection::as_slice(&self.bytes), other.bytes());
+}
+
+// Stops the program when a growing operation's `try_` twin failed (D830).
+fn grown(done: bool) {
+    assert(done, "String: allocation failed");
+}
+
+// Bytes `push_utf8_lossy` appends for `bytes`: well-formed runs as is, 3 per U+FFFD.
+fn lossy_len(bytes: Slice<u8>): usize {
+    var total: usize = 0;
+    var at: usize = 0;
+    while (at < bytes.len()) {
+        let rest = bytes.slice(at, bytes.len());
+        if let error = utf8::first_error(rest) {
+            total = total + error.offset + 3;
+            at = at + error.offset + utf8::maximal_subpart(bytes, at + error.offset);
+        } else {
+            total = total + rest.len();
+            at = bytes.len();
+        }
+    }
+    return total;
 }
 
 fn slice_equal(a: Slice<u8>, b: Slice<u8>): bool {

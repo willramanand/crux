@@ -948,9 +948,11 @@ if(BUILD_TESTING)
     CompilerTests.test_aggregate_copy_semantics CompilerTests.test_aggregate_branch_values
     CompilerTests.test_aggregate_ir_gate CompilerTests.test_aggregate_scratch_reuse
     CompilerTests.test_borrow_work_counter CompilerTests.test_std_sources_check_as_root
-    CompilerTests.test_std_arraylist_differential)
-  # R5.4b: the ArrayList differential runs 10^5 sequences in the full conformance run, fewer here.
-  set_tests_properties(conformance-smoke PROPERTIES ENVIRONMENT CRUX_ARRAYLIST_SEQUENCES=2000)
+    CompilerTests.test_std_arraylist_differential CompilerTests.test_std_string_lossy_differential)
+  # R5.4b / R5.5b: the ArrayList (10^5 sequences) and String lossy (10^6 inputs) differentials
+  # run in full in the conformance run, fewer here.
+  set_tests_properties(conformance-smoke PROPERTIES ENVIRONMENT
+    "CRUX_ARRAYLIST_SEQUENCES=2000;CRUX_LOSSY_INPUTS=5000")
   # D115 / D466: the generic instance tests again with every instance rechecked (substitution
   # complete + borrow check of the substituted body).
   add_test(NAME generic-recheck COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-generic-recheck-work"

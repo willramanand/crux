@@ -13664,7 +13664,8 @@ fn main():i32{
                     " return s.view(); }\nfn main() {}\n", "E0902", "unsupported")
         data = self.reject("module main; fn main() { let s: String = String.new(); }\n", "E0100")
         self.assertIn("import std::string::String", data["diagnostics"][0]["message"], data)
-        for grow in ("s.push('a');", "s.push_str(\"abc\");"):
+        for grow in ("s.push('a');", "s.push_str(\"abc\");", "s.reserve(8);",
+                     "s.push_utf8_lossy(\"ab\".bytes());"):
             with self.subTest(grow=grow):
                 source = self.fixture(self.STRING_PRELUDE + (
                     "fn main(): i32 { let f = Shared.new(Failing.new(Heap {}, 0));"
@@ -13677,6 +13678,122 @@ fn main():i32{
                                      timeout=10 * SCALE)
                 self.assertEqual(run.returncode, 3, run.stderr)
                 self.assertIn("P0009", run.stderr)
+                self.assertIn("String: allocation failed", run.stderr)
+
+    def test_std_string_lossy_vectors(self):
+        # R5.5b: String.from_utf8_lossy over tests/vectors/utf8_lossy.json (Markus Kuhn's
+        # UTF-8 stress test sections 2.3-5 + Unicode 3.9 Tables 3-8..3-11): exact output bytes
+        # and the U+FFFD count of each case = one replacement per maximal ill-formed subpart.
+        # main returns the 1-based index of the first failing case, 0 when all pass. O0 + O2.
+        cases = json.loads((ROOT / "tests/vectors/utf8_lossy.json").read_text(
+            encoding="utf-8"))["cases"]
+        self.assertGreaterEqual(len(cases), 70)
+        checks = []
+        for index, case in enumerate(cases, 1):
+            raw = [int(x, 16) for x in case["hex"].split()]
+            out = [int(x, 16) for x in case["out"].split()]
+            checks.append(
+                f"{{ let raw: u8[{len(raw)}] = [{', '.join(map(str, raw))}];"
+                f" let out: u8[{len(out)}] = [{', '.join(map(str, out))}];"
+                f" let s = String.from_utf8_lossy(raw.slice(0, {len(raw)}));"
+                f" if (!slice_same(s.view(), out.slice(0, {len(out)}))"
+                f" || replacements(s.view()) != {case['replacements']}) {{"
+                f" return {index}; }} }}")
+        program = self.STRING_PRELUDE + (
+            "fn slice_same(v: StringView, b: Slice<u8>): bool { let a = v.bytes();"
+            " if (a.len() != b.len()) {"
+            " return false; } var i: usize = 0; while (i < a.len()) { if (a[i] != b[i]) {"
+            " return false; } i = i + 1; } return true; }\n"
+            "fn replacements(v: StringView): usize { let a = v.bytes(); var n: usize = 0;"
+            " var i: usize = 0;"
+            " while (i + 2 < a.len()) { if (a[i] == 0xEF && a[i + 1] == 0xBF && a[i + 2] == 0xBD)"
+            " { n = n + 1; i = i + 3; } else { i = i + 1; } } return n; }\n"
+            "fn main(): i32 {\n" + "\n".join(checks) + "\n return 0; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+
+    def test_std_string_lossy_differential(self):
+        # R5.5b: seeded random differential of String.from_utf8_lossy vs the C++ reference
+        # (src/utf8.h crux_utf8_decode + crux_utf8_maximal_subpart, run by `crux-utf8-tests
+        # --lossy-hash N`). Both sides share one xorshift64 input stream and fold every output
+        # byte + length into one hash; the program returns 42 when its hash matches.
+        # CRUX_LOSSY_INPUTS sets N (10^6 in the full tier; the fast smoke tier runs fewer).
+        inputs = int(os.environ.get("CRUX_LOSSY_INPUTS", "1000000"))
+        reference = COMPILER.parent / ("crux-utf8-tests.exe" if os.name == "nt"
+                                       else "crux-utf8-tests")
+        self.assertTrue(reference.exists(), reference)
+        run = subprocess.run([str(reference), "--lossy-hash", str(inputs)], capture_output=True,
+                             text=True, timeout=120 * SCALE)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        expected = int(run.stdout.strip())
+        program = self.STRING_PRELUDE + (
+            "fn mix(x0: u64): u64 { var x = x0; x = x ^ (x << 13); x = x ^ (x >> 7);"
+            " x = x ^ (x << 17); return x; }\n"
+            "fn fold(h0: u64, v: StringView): u64 { let out = v.bytes(); var h = h0;"
+            " var j: usize = 0; while (j < out.len()) { h = mix(h ^ (out[j] as u64));"
+            " j = j + 1; } return mix(h ^ (out.len() as u64)); }\n"
+            "fn main(): i32 {\n"
+            "    var state: u64 = 88172645463325252; var h: u64 = 1469598103934665603;\n"
+            "    var buffer: u8[24] = [0; 24]; var q: u64 = 0;\n"
+            "    while (q < @N@) {\n"
+            "        state = mix(state); let n = (state % 24) as usize; var i: usize = 0;\n"
+            "        while (i < n) { state = mix(state); let r = state;\n"
+            "            if (r % 3 == 0) { buffer[i] = ((r >> 8) % 0x80) as u8; }\n"
+            "            else { buffer[i] = (0x80 + (r >> 8) % 0x80) as u8; }\n"
+            "            i = i + 1; }\n"
+            "        let s = String.from_utf8_lossy((&buffer).slice(0, n));\n"
+            "        h = fold(h, s.view());\n"
+            "        q = q + 1; }\n"
+            "    if (h != @HASH@) { return 1; }\n"
+            "    return 42; }\n").replace("@N@", str(inputs)).replace("@HASH@", str(expected))
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode, inputs=inputs):
+                self.native(program, 42, mode=mode)
+
+    def test_std_string_try(self):
+        # R5.5b: try_ twins of every growing String op. Happy path on the heap; then a Failing
+        # sweep (fail the k-th request, k = 0..3) over try_push / try_push_str / try_reserve /
+        # try_push_utf8_lossy: each op repeats until the allocator fails, the failed call leaves
+        # the text unchanged, and nothing leaks (live 0 after the scope). O0 + O2.
+        ops = ("s.try_push('\\u{1F600}')", "s.try_push_str(\"abcdefg\")",
+               "s.try_reserve(cap + 1)", "s.try_push_utf8_lossy(raw.slice(0, 5))")
+        sweeps = []
+        for index, op in enumerate(ops, 1):
+            sweeps.append(
+                "    k = 0; while (k < 4) {\n"
+                "        let f = Shared.new(Failing.new(Counting.new(Heap {}), k));\n"
+                "        { var s = String.using(AllocRef.shared(f.clone())); var failed = false;"
+                " var rounds = 0;\n"
+                "          while (!failed && rounds < 200) { let before = s.len(); let cap = s.capacity();\n"
+                f"              failed = match {op} {{ ok() => false, err(e) => true, }};\n"
+                "              if (failed && s.len() != before) {"
+                f" return {10 * index}; }}\n"
+                "              rounds = rounds + 1; }\n"
+                f"          if (!failed) {{ return {10 * index + 1}; }} }}\n"
+                "        if (f.get().inner().live_blocks() != 0) {"
+                f" return {10 * index + 2}; }}\n"
+                "        k = k + 1; }\n")
+        program = self.STRING_PRELUDE + (
+            "fn main(): i32 {\n"
+            "    let raw: u8[5] = [0x61, 0xF1, 0x80, 0x80, 0x62];\n"
+            "    var t = match String.try_from(\"hi\") { ok(s) => move s, err(e) => String.new(), };\n"
+            "    let pushed = match t.try_push('\\u{E9}') { ok() => true, err(e) => false, };\n"
+            "    let str_ok = match t.try_push_str(\"!\") { ok() => true, err(e) => false, };\n"
+            "    let lossy_ok = match t.try_push_utf8_lossy(raw.slice(0, 5))"
+            " { ok() => true, err(e) => false, };\n"
+            "    if (!pushed || !str_ok || !lossy_ok || t != \"hi\\u{E9}!a\\u{FFFD}b\") { return 1; }\n"
+            "    let w = match String.try_with_capacity(33) { ok(s) => move s,"
+            " err(e) => String.new(), };\n"
+            "    if (w.capacity() < 33) { return 2; }\n"
+            "    let l = match String.try_from_utf8_lossy(raw.slice(0, 5)) { ok(s) => move s,"
+            " err(e) => String.new(), };\n"
+            "    if (l != \"a\\u{FFFD}b\" || String.from_utf8_lossy(raw.slice(0, 0)) != \"\") {"
+            " return 3; }\n"
+            "    var k: usize = 0;\n" + "".join(sweeps) + "    return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
 
     def test_std_arraylist(self):
         # R5.4a (D830, D831): ArrayList<T> over AllocRef. Heap list grows from 0 (no alloc until

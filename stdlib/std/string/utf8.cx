@@ -42,7 +42,8 @@ pub struct Decoded {
     pub length: usize;
 }
 
-// One step of the decoder: a scalar + length, or (ok false) the error kind at `at`.
+// One step of the decoder: a scalar + length, or (ok false) the error kind at `at` with
+// `length` = bytes of the maximal ill-formed subpart there (Unicode section 3.9, >= 1).
 struct Step {
     ok: bool;
     value: u32;
@@ -50,8 +51,8 @@ struct Step {
     kind: Utf8ErrorKind;
 }
 
-fn fail(kind: Utf8ErrorKind): Step {
-    return Step { ok: false, value: 0, length: 0, kind: kind };
+fn fail(kind: Utf8ErrorKind, length: usize): Step {
+    return Step { ok: false, value: 0, length: length, kind: kind };
 }
 
 fn continuation(byte: u8): bool {
@@ -66,13 +67,13 @@ fn step(bytes: Slice<u8>, at: usize): Step {
         return Step { ok: true, value: lead as u32, length: 1, kind: .truncated };
     }
     if (lead <= 0xBF) {
-        return fail(.stray_continuation);
+        return fail(.stray_continuation, 1);
     }
     if (lead <= 0xC1) {
-        return fail(.overlong);
+        return fail(.overlong, 1);
     }
     if (lead >= 0xF5) {
-        return fail(.invalid_lead);
+        return fail(.invalid_lead, 1);
     }
     var length: usize = 4;
     var low: u8 = 0x80;
@@ -101,20 +102,20 @@ fn step(bytes: Slice<u8>, at: usize): Step {
     var i: usize = 1;
     while (i < length) {
         if (at + i >= bytes.len()) {
-            return fail(.truncated);
+            return fail(.truncated, i);
         }
         let byte = bytes[at + i];
         if (!continuation(byte)) {
-            return fail(.bad_continuation);
+            return fail(.bad_continuation, i);
         }
         if (i == 1 && byte < low) {
-            return fail(.overlong);
+            return fail(.overlong, i);
         }
         if (i == 1 && byte > high) {
             if (lead == 0xED) {
-                return fail(.surrogate);
+                return fail(.surrogate, i);
             }
-            return fail(.too_large);
+            return fail(.too_large, i);
         }
         value = (value << 6) | ((byte & 0x3F) as u32);
         i += 1;
@@ -187,6 +188,22 @@ pub fn decode_next(bytes: Slice<u8>, at: usize): Decoded? {
         return Decoded { scalar: scalar, length: next.length };
     }
     return null;
+}
+
+/// Length in bytes of the maximal ill-formed subpart starting at byte offset `at` (Unicode
+/// section 3.9, "U+FFFD Substitution of Maximal Subparts"): the longest prefix there that
+/// starts a well-formed sequence but cannot finish it, or 1 when even the first byte cannot
+/// start one. 0 when `at` is at or past the end or a well-formed sequence starts there. Lossy
+/// decoders replace each such subpart with one U+FFFD (`String.from_utf8_lossy`).
+pub fn maximal_subpart(bytes: Slice<u8>, at: usize): usize {
+    if (at >= bytes.len()) {
+        return 0;
+    }
+    let next = step(bytes, at);
+    if (next.ok) {
+        return 0;
+    }
+    return next.length;
 }
 
 /// Number of bytes (1..=4) that encode `c`.

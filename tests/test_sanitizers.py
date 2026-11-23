@@ -227,6 +227,14 @@ fn main(): i32 {
         bytes.push(0xC3); bytes.push(0x28);
         let bad = match String.from_utf8(move bytes) { ok(t) => false, err(e) => true, };
         if (!bad) { return 2; }
+        let raw: u8[9] = [0x61, 0xF1, 0x80, 0x80, 0xE1, 0x80, 0xC2, 0x62, 0xF4];
+        var j = 0;
+        while (j < 100) {
+            s.push_utf8_lossy(raw.slice(0, 9 - (j % 9) as usize));
+            let grown = match s.try_reserve(64) { ok() => true, err(e) => false, };
+            if (!grown) { return 4; }
+            j = j + 1;
+        }
     }
     if (c.get().live_blocks() != 0) { return 3; }
     return 0;
@@ -424,7 +432,8 @@ def main() -> int:
     f.check(result.returncode == 0, f"arraylist build: {result.stdout}{result.stderr}")
     clean = run(program=program)
     f.check(clean.returncode == 0, f"arraylist: exit {clean.returncode}: {clean.stderr[-2000:]}")
-    # R5.5a: String growth, clear, from_utf8's error path (bytes dropped) run clean.
+    # R5.5a: String growth, clear, from_utf8's error path (bytes dropped) run clean. R5.5b:
+    # push_utf8_lossy over truncated ill-formed tails + try_reserve run clean.
     string_source = work / "string.cx"
     string_source.write_text(STRING_SOURCE, encoding="utf-8")
     program = out / f"string{suffix}"

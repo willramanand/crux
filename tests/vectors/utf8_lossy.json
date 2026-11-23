@@ -1,0 +1,441 @@
+{
+ "source": [
+  "Markus Kuhn, UTF-8 decoder capability and stress test, https://www.cl.cam.ac.uk/~mgk25/ucs/examples/UTF-8-test.txt (sections 2.3, 3, 4, 5)",
+  "The Unicode Standard 15.0, section 3.9 'U+FFFD Substitution of Maximal Subparts', Tables 3-8..3-11 (https://www.unicode.org/versions/Unicode15.0.0/ch03.pdf)"
+ ],
+ "policy": "one U+FFFD per maximal ill-formed subpart (Unicode 3.9 best practice, W3C/WHATWG Encoding decode); expected output generated with CPython bytes.decode('utf-8', 'replace'), which follows the same practice; Unicode table rows checked against the standard's printed results",
+ "cases": [
+  {
+   "name": "3.9 example",
+   "hex": "61 F1 80 80 E1 80 C2 62 80 63 80 BF 64",
+   "replacements": 6,
+   "out": "61 EF BF BD EF BF BD EF BF BD 62 EF BF BD 63 EF BF BD EF BF BD 64"
+  },
+  {
+   "name": "Table 3-8 non-shortest forms",
+   "hex": "C0 AF E0 80 BF F0 81 82 41",
+   "replacements": 8,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD 41"
+  },
+  {
+   "name": "Table 3-9 ill-formed sequences for surrogates",
+   "hex": "ED A0 80 ED BF BF ED AF 41",
+   "replacements": 8,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD 41"
+  },
+  {
+   "name": "Table 3-10 other ill-formed sequences",
+   "hex": "F4 91 92 93 FF 41 80 BF 42",
+   "replacements": 7,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD 41 EF BF BD EF BF BD 42"
+  },
+  {
+   "name": "Table 3-11 truncated sequences",
+   "hex": "E1 80 E2 F0 91 92 F1 BF 41",
+   "replacements": 4,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD 41"
+  },
+  {
+   "name": "Kuhn 2.3.1 U+D7FF",
+   "hex": "ED 9F BF",
+   "replacements": 0,
+   "out": "ED 9F BF"
+  },
+  {
+   "name": "Kuhn 2.3.2 U+E000",
+   "hex": "EE 80 80",
+   "replacements": 0,
+   "out": "EE 80 80"
+  },
+  {
+   "name": "Kuhn 2.3.3 U+FFFD",
+   "hex": "EF BF BD",
+   "replacements": 1,
+   "out": "EF BF BD"
+  },
+  {
+   "name": "Kuhn 2.3.4 U+10FFFF",
+   "hex": "F4 8F BF BF",
+   "replacements": 0,
+   "out": "F4 8F BF BF"
+  },
+  {
+   "name": "Kuhn 2.3.5 U+110000",
+   "hex": "F4 90 80 80",
+   "replacements": 4,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.1.1 first continuation byte",
+   "hex": "80",
+   "replacements": 1,
+   "out": "EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.1.2 last continuation byte",
+   "hex": "BF",
+   "replacements": 1,
+   "out": "EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.1.3 2 continuation bytes",
+   "hex": "80 BF",
+   "replacements": 2,
+   "out": "EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.1.4 3 continuation bytes",
+   "hex": "80 BF 80",
+   "replacements": 3,
+   "out": "EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.1.5 4 continuation bytes",
+   "hex": "80 BF 80 BF",
+   "replacements": 4,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.1.6 5 continuation bytes",
+   "hex": "80 BF 80 BF 80",
+   "replacements": 5,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.1.7 6 continuation bytes",
+   "hex": "80 BF 80 BF 80 BF",
+   "replacements": 6,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.1.8 7 continuation bytes",
+   "hex": "80 BF 80 BF 80 BF 80",
+   "replacements": 7,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.1.9 all 64 continuation bytes",
+   "hex": "80 81 82 83 84 85 86 87 88 89 8A 8B 8C 8D 8E 8F 90 91 92 93 94 95 96 97 98 99 9A 9B 9C 9D 9E 9F A0 A1 A2 A3 A4 A5 A6 A7 A8 A9 AA AB AC AD AE AF B0 B1 B2 B3 B4 B5 B6 B7 B8 B9 BA BB BC BD BE BF",
+   "replacements": 64,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.2.1 32 lonely 2-byte starts + space",
+   "hex": "C0 20 C1 20 C2 20 C3 20 C4 20 C5 20 C6 20 C7 20 C8 20 C9 20 CA 20 CB 20 CC 20 CD 20 CE 20 CF 20 D0 20 D1 20 D2 20 D3 20 D4 20 D5 20 D6 20 D7 20 D8 20 D9 20 DA 20 DB 20 DC 20 DD 20 DE 20 DF 20",
+   "replacements": 32,
+   "out": "EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20"
+  },
+  {
+   "name": "Kuhn 3.2.2 16 lonely 3-byte starts + space",
+   "hex": "E0 20 E1 20 E2 20 E3 20 E4 20 E5 20 E6 20 E7 20 E8 20 E9 20 EA 20 EB 20 EC 20 ED 20 EE 20 EF 20",
+   "replacements": 16,
+   "out": "EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20"
+  },
+  {
+   "name": "Kuhn 3.2.3 8 lonely 4-byte starts + space",
+   "hex": "F0 20 F1 20 F2 20 F3 20 F4 20 F5 20 F6 20 F7 20",
+   "replacements": 8,
+   "out": "EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20"
+  },
+  {
+   "name": "Kuhn 3.2.4 4 lonely 5-byte starts + space",
+   "hex": "F8 20 F9 20 FA 20 FB 20",
+   "replacements": 4,
+   "out": "EF BF BD 20 EF BF BD 20 EF BF BD 20 EF BF BD 20"
+  },
+  {
+   "name": "Kuhn 3.2.5 2 lonely 6-byte starts + space",
+   "hex": "FC 20 FD 20",
+   "replacements": 2,
+   "out": "EF BF BD 20 EF BF BD 20"
+  },
+  {
+   "name": "Kuhn 3.3.1 last continuation missing",
+   "hex": "C0",
+   "replacements": 1,
+   "out": "EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.3.2 last continuation missing",
+   "hex": "E0 80",
+   "replacements": 2,
+   "out": "EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.3.3 last continuation missing",
+   "hex": "F0 80 80",
+   "replacements": 3,
+   "out": "EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.3.4 last continuation missing",
+   "hex": "F8 80 80 80",
+   "replacements": 4,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.3.5 last continuation missing",
+   "hex": "FC 80 80 80 80",
+   "replacements": 5,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.3.6 last continuation missing",
+   "hex": "DF",
+   "replacements": 1,
+   "out": "EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.3.7 last continuation missing",
+   "hex": "EF BF",
+   "replacements": 1,
+   "out": "EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.3.8 last continuation missing",
+   "hex": "F7 BF BF",
+   "replacements": 3,
+   "out": "EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.3.9 last continuation missing",
+   "hex": "FB BF BF BF",
+   "replacements": 4,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.3.10 last continuation missing",
+   "hex": "FD BF BF BF BF",
+   "replacements": 5,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.4 concatenation of 3.3",
+   "hex": "C0 E0 80 F0 80 80 F8 80 80 80 FC 80 80 80 80 DF EF BF F7 BF BF FB BF BF BF FD BF BF BF BF",
+   "replacements": 29,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.5.1 fe",
+   "hex": "FE",
+   "replacements": 1,
+   "out": "EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.5.2 ff",
+   "hex": "FF",
+   "replacements": 1,
+   "out": "EF BF BD"
+  },
+  {
+   "name": "Kuhn 3.5.3 fe fe ff ff",
+   "hex": "FE FE FF FF",
+   "replacements": 4,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 4.1.1 overlong /",
+   "hex": "C0 AF",
+   "replacements": 2,
+   "out": "EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 4.1.2 overlong /",
+   "hex": "E0 80 AF",
+   "replacements": 3,
+   "out": "EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 4.1.3 overlong /",
+   "hex": "F0 80 80 AF",
+   "replacements": 4,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 4.1.4 overlong /",
+   "hex": "F8 80 80 80 AF",
+   "replacements": 5,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 4.1.5 overlong /",
+   "hex": "FC 80 80 80 80 AF",
+   "replacements": 6,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 4.2.1 maximum overlong",
+   "hex": "C1 BF",
+   "replacements": 2,
+   "out": "EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 4.2.2 maximum overlong",
+   "hex": "E0 9F BF",
+   "replacements": 3,
+   "out": "EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 4.2.3 maximum overlong",
+   "hex": "F0 8F BF BF",
+   "replacements": 4,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 4.2.4 maximum overlong",
+   "hex": "F8 87 BF BF BF",
+   "replacements": 5,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 4.2.5 maximum overlong",
+   "hex": "FC 83 BF BF BF BF",
+   "replacements": 6,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 4.3.1 overlong NUL",
+   "hex": "C0 80",
+   "replacements": 2,
+   "out": "EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 4.3.2 overlong NUL",
+   "hex": "E0 80 80",
+   "replacements": 3,
+   "out": "EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 4.3.3 overlong NUL",
+   "hex": "F0 80 80 80",
+   "replacements": 4,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 4.3.4 overlong NUL",
+   "hex": "F8 80 80 80 80",
+   "replacements": 5,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 4.3.5 overlong NUL",
+   "hex": "FC 80 80 80 80 80",
+   "replacements": 6,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 5.1.1 single surrogate",
+   "hex": "ED A0 80",
+   "replacements": 3,
+   "out": "EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 5.1.2 single surrogate",
+   "hex": "ED AD BF",
+   "replacements": 3,
+   "out": "EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 5.1.3 single surrogate",
+   "hex": "ED AE 80",
+   "replacements": 3,
+   "out": "EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 5.1.4 single surrogate",
+   "hex": "ED AF BF",
+   "replacements": 3,
+   "out": "EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 5.1.5 single surrogate",
+   "hex": "ED B0 80",
+   "replacements": 3,
+   "out": "EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 5.1.6 single surrogate",
+   "hex": "ED BE 80",
+   "replacements": 3,
+   "out": "EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 5.1.7 single surrogate",
+   "hex": "ED BF BF",
+   "replacements": 3,
+   "out": "EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 5.2.1 paired surrogates",
+   "hex": "ED A0 80 ED B0 80",
+   "replacements": 6,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 5.2.2 paired surrogates",
+   "hex": "ED A0 80 ED BF BF",
+   "replacements": 6,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 5.2.3 paired surrogates",
+   "hex": "ED AD BF ED B0 80",
+   "replacements": 6,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 5.2.4 paired surrogates",
+   "hex": "ED AD BF ED BF BF",
+   "replacements": 6,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 5.2.5 paired surrogates",
+   "hex": "ED AE 80 ED B0 80",
+   "replacements": 6,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 5.2.6 paired surrogates",
+   "hex": "ED AE 80 ED BF BF",
+   "replacements": 6,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 5.2.7 paired surrogates",
+   "hex": "ED AF BF ED B0 80",
+   "replacements": 6,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 5.2.8 paired surrogates",
+   "hex": "ED AF BF ED BF BF",
+   "replacements": 6,
+   "out": "EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD EF BF BD"
+  },
+  {
+   "name": "Kuhn 5.3.1 U+FFFE",
+   "hex": "EF BF BE",
+   "replacements": 0,
+   "out": "EF BF BE"
+  },
+  {
+   "name": "Kuhn 5.3.2 U+FFFF",
+   "hex": "EF BF BF",
+   "replacements": 0,
+   "out": "EF BF BF"
+  },
+  {
+   "name": "Kuhn 5.3.3 U+FDD0",
+   "hex": "EF B7 90",
+   "replacements": 0,
+   "out": "EF B7 90"
+  },
+  {
+   "name": "Kuhn 5.3.4 U+10FFFE",
+   "hex": "F4 8F BF BE",
+   "replacements": 0,
+   "out": "F4 8F BF BE"
+  }
+ ]
+}

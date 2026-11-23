@@ -46,6 +46,42 @@ static inline CruxUtf8Scalar crux_utf8_decode(const unsigned char* bytes, size_t
     return result;
 }
 
+/* Bytes of the maximal ill-formed subpart at bytes (Unicode 3.9 "U+FFFD Substitution of
+   Maximal Subparts"): the longest prefix that starts a well-formed sequence but cannot finish
+   it, or 1 when bytes[0] starts none. 0 when length is 0 or a well-formed sequence starts there.
+   A lossy decoder emits one U+FFFD per subpart (reference for std String.from_utf8_lossy). */
+static inline size_t crux_utf8_maximal_subpart(const unsigned char* bytes, size_t length) {
+    if (length == 0 || crux_utf8_decode(bytes, length).width != 0) {
+        return 0;
+    }
+    const unsigned first = bytes[0];
+    unsigned low = 0x80, high = 0xbf;
+    size_t width = 0;
+    if (first >= 0xc2 && first <= 0xdf) {
+        width = 2;
+    } else if (first >= 0xe0 && first <= 0xef) {
+        width = 3;
+        low = first == 0xe0 ? 0xa0 : 0x80;
+        high = first == 0xed ? 0x9f : 0xbf;
+    } else if (first >= 0xf0 && first <= 0xf4) {
+        width = 4;
+        low = first == 0xf0 ? 0x90 : 0x80;
+        high = first == 0xf4 ? 0x8f : 0xbf;
+    } else {
+        return 1;
+    }
+    size_t taken = 1;
+    while (taken < width && taken < length) {
+        const unsigned next = bytes[taken];
+        const unsigned min = taken == 1 ? low : 0x80u, max = taken == 1 ? high : 0xbfu;
+        if (next < min || next > max) {
+            break;
+        }
+        ++taken;
+    }
+    return taken;
+}
+
 typedef struct CruxUtf8Validation {
     int valid;
     size_t error_offset;
