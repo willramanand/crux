@@ -3462,8 +3462,7 @@ class Checker {
                                    wide_decimal(high) + " matches no value",
                                pattern.span);
                     }
-                    high -= 1;
-                    pattern.high->constant = high;
+                    high -= 1; // == pattern.last(); the AST bound stays as written
                 } else if (high < low) {
                     s.fail("E0312",
                            "empty range pattern: " + wide_decimal(low) + " is above " +

@@ -1122,7 +1122,7 @@ Value Backend::matching_values(const Expr& e, const Addr& dest) {
     std::vector<std::pair<const MatchArm::ValuePattern*, size_t>> ranges;
     for (size_t i = 0; i < e.arms.size(); ++i) {
         for (const auto& pattern : e.arms[i]->values) {
-            if (pattern.high && *pattern.high->constant != *pattern.low->constant) {
+            if (pattern.last() != *pattern.low->constant) {
                 ranges.emplace_back(&pattern, i);
             } else {
                 cases.emplace_back(fn.integer(width, number(*pattern.low->constant)), arms[i]);
@@ -1135,7 +1135,7 @@ Value Backend::matching_values(const Expr& e, const Addr& dest) {
         begin(otherwise);
         const auto& [pattern, arm] = ranges[r];
         const Wide low = *pattern->low->constant;
-        const Wide span = *pattern->high->constant - low;
+        const Wide span = pattern->last() - low;
         auto offset = fn.binary(BinOp::Sub, value, fn.integer(width, number(low)));
         auto inside = fn.icmp(Pred::Ule, offset, fn.integer(width, number(span)));
         otherwise = r + 1 < ranges.size() ? label() : fallback;

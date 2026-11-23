@@ -930,12 +930,16 @@ struct MatchArm {
     bool positional = false;
     // Integer / char arm (R2.2): `low` alone = literal, `low..=high` = inclusive range; several
     // = an or-pattern. The checker folds both bounds into `constant`. No bindings.
-    // L8 (D-C220): `low..high` is half-open (`exclusive`); the checker folds `high` to the last
-    // matched value, so exhaustiveness, overlap and lowering see an inclusive interval.
+    // L8 (D-C220): `low..high` is half-open (`exclusive`); `last()` is the inclusive last matched
+    // value, so exhaustiveness, overlap and lowering see an inclusive interval. The AST keeps the
+    // written bound (no fold into `high->constant`), so a re-check of a cloned instance is exact.
     struct ValuePattern {
         E low, high;
         Span span;
         bool exclusive = false;
+        Wide last() const {
+            return high ? Wide(*high->constant) - (exclusive ? 1 : 0) : Wide(*low->constant);
+        }
     };
     std::vector<ValuePattern> values;
     E expr;
