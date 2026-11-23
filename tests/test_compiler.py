@@ -6878,6 +6878,13 @@ fn main():i32{
         self.assertIn("generic_const_parameters", caps["unsupported"])
         self.assertIn("const parameters", caps["unsupported_details"]["generic_const_parameters"])
 
+    def test_capabilities_list_r5a_std(self):
+        # R5.7: the R5a std surface (Allocator / AllocRef / Arena, ArrayList, String) is
+        # advertised additively; no schema bump.
+        caps = json.loads(self.invoke("capabilities", "--format", "json").stdout)
+        for feature in ("allocators", "collections", "owned_text"):
+            self.assertIn(feature, caps["features"])
+
     def test_interface_is1_list_conformance_rules(self):
         # IS1 A2: one reject per rule (E0412-E0418) for the list form.
         head = ("module tests::is1;\n"
