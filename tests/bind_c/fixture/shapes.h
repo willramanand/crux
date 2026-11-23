@@ -108,7 +108,7 @@ int shapes_device_id(ShapesDevice device);
 ShapesBuffer shapes_buffer(unsigned long long id);
 unsigned long long shapes_buffer_id(ShapesBuffer buffer);
 
-/* R6a.9c fix: _Nonnull / _Nullable annotations reach the manifest (typedef, field, param, result) */
+/* R6a.9c fix: _Nonnull / _Nullable reach the manifest (typedef, field, param, result) */
 typedef int* _Nonnull shapes_nn_ptr;
 struct Slot {
     int* _Nullable maybe;
@@ -118,7 +118,7 @@ struct Slot {
 int shapes_nn(int* _Nonnull a, int* _Nullable b, int* c);
 int* _Nonnull shapes_nn_result(shapes_nn_ptr p);
 
-/* R6a.9c fix 2: a calling-convention attribute is an attributed type, not a prototype, to libclang */
+/* R6a.9c fix 2: a calling-convention attribute is an attributed type to libclang */
 int __cdecl shapes_cdecl(int a);
 #if defined(_WIN32)
 int __attribute__((ms_abi)) shapes_ms_abi(int a);
