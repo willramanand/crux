@@ -1495,6 +1495,17 @@ std::string conformance_key(const Program& program, const Type& type) {
     }
     return type.name.str();
 }
+// c7f (D740, user 2026-11-22): a bound on a std::ops operator interface with an associated
+// `Output` (Add Sub Mul Div Rem Neg, bit ops, shifts; not Index / IndexMut) implies
+// `Output = T` in the generic body, so `a + b + c` chains on T; an instance whose conformance
+// has another Output is E0420 at the instantiation site.
+bool output_is_self(const Interface* interface) {
+    if (!interface || interface->module_name != "std.ops" || interface->name == "Index" ||
+        interface->name == "IndexMut") {
+        return false;
+    }
+    return std::ranges::any_of(interface->types, [](const auto& a) { return a.name == "Output"; });
+}
 // R4c c7 slice 3 (spec 11 Operators, D735): the std::ops interfaces a builtin scalar meets
 // through its built-in operators. Integers: Eq, Order, arithmetic, bit ops (Neg signed only);
 // floats: Eq + `+ - * /` + Neg, never Order (NaN, spec 11) or Rem (no float `%`); bool: Eq.
@@ -1613,6 +1624,35 @@ std::string bound_display(const Interface* interface, const std::vector<Type>& w
     }
     return written.empty() ? out : out + '>';
 }
+// D740: E0420 when a concrete `argument` meets bound j of `p` (an operator interface with
+// `Output`) through a conformance whose Output is not the argument itself.
+void check_output_is_self(const Program& program, const GenericParam& p, size_t j,
+                          const Type& argument, const std::string& where, Source& source,
+                          Span span) {
+    const auto* interface = p.interfaces[j].second;
+    if (!output_is_self(interface) || argument.form == Type::Parameter) {
+        return;
+    }
+    GenericParam one = p;
+    one.interfaces = {p.interfaces[j]};
+    one.interface_args.clear();
+    if (j < p.interface_args.size()) {
+        one.interface_args.push_back(p.interface_args[j]);
+    }
+    const auto written = one.interface_args.empty() ? std::vector<Type>{} : one.interface_args[0];
+    const auto output =
+        project_associated(program, one, argument, projection_type(p.type, "Output"));
+    if (output.form == Type::Parameter || output == argument) {
+        return;
+    }
+    source.fail("E0420",
+                "type " + display_type(argument) + " cannot stand for '" + p.name + "' in " +
+                    where + ": its " + bound_display(interface, written) + ".Output is " +
+                    display_type(output) + ", but the bound `" + p.name +
+                    ": ops::" + bound_display(interface, written) + "` means Output = " + p.name +
+                    " in the generic body; use a type whose Output is itself",
+                span);
+}
 // R4c c5 slice 3 (D478): an instance's args meet its template's bounds. A parameter arg
 // (`S<T>` in generic code) needs the same bound on its own declaration; a concrete one needs
 // Copy / a conformance (checked once every impl is known: Program::instance_bound_checks).
@@ -1658,6 +1698,8 @@ void check_instance_bounds(Program& program, const std::vector<GenericParam>& ge
             if (!satisfies_bound(program, argument, interface, written)) {
                 unmet(bound_display(interface, written), "E0414");
             }
+            check_output_is_self(program, p, j, argument, display_type(Type{name}), *use.source,
+                                 span);
         }
     }
 }
@@ -2075,6 +2117,11 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                 message += name;
                 message += ";`";
                 unit.source->fail("E0100", message, span);
+            }
+            if (name == "Output" && std::ranges::any_of(parameter.interfaces, [](const auto& i) {
+                    return output_is_self(i.second);
+                })) {
+                return parameter.type; // D740: `T.Output` of an operator bound is T
             }
             return projection_type(parameter.type, name);
         }
@@ -4115,22 +4162,27 @@ class Checker {
     // Each synthesized bound method's interface requirement + its unit, for the editor index
     // (c-static-assert-ed4: `x.m()` on a `T: I` goes to I's `fn m`).
     std::map<const Function*, std::pair<const Unit*, const Function*>> bound_requirements;
-    Type bound_signature_type(const Type& want, const Type& self, Unit& owner, Span span) {
+    Type bound_signature_type(const Type& want, const Type& self, Unit& owner, Span span,
+                              const Interface* bound = nullptr) {
         if (want.form == Type::Named && want.name == "Self") {
             return self;
         }
         if (want.form == Type::Named && want.name.starts_with("Self.")) {
             // D475: `Self.Name` on a parameter `T` is the projection `T.Name` (the interface
             // check already proved Name is one of its associated types).
-            return projection_type(self, want.name.str().substr(5));
+            const auto name = want.name.str().substr(5);
+            if (name == "Output" && output_is_self(bound)) {
+                return self; // D740: an operator bound's Output is T
+            }
+            return projection_type(self, name);
         }
         if (want.form == Type::Named || !(want.element && mentions_self(want))) {
             return resolve_type(program, owner, want, span);
         }
-        auto element = bound_signature_type(*want.element, self, owner, span);
+        auto element = bound_signature_type(*want.element, self, owner, span, bound);
         if (want.form == Type::Result) {
             return Type::result(std::move(element),
-                                bound_signature_type(*want.error, self, owner, span));
+                                bound_signature_type(*want.error, self, owner, span, bound));
         }
         if (want.form == Type::Array) {
             s.fail("E0901", "arrays of Self in interfaces are not implemented", span);
@@ -4223,13 +4275,14 @@ class Checker {
                             return (*written)[i];
                         }
                         if (g.default_type) {
-                            return bound_signature_type(*g.default_type, param->type, *owner, span);
+                            return bound_signature_type(*g.default_type, param->type, *owner, span,
+                                                        bound);
                         }
                     }
-                    return bound_signature_type(t, param->type, *owner, span);
+                    return bound_signature_type(t, param->type, *owner, span, bound);
                 }
                 if (!t.element) {
-                    return bound_signature_type(t, param->type, *owner, span);
+                    return bound_signature_type(t, param->type, *owner, span, bound);
                 }
                 auto element = defaults(*t.element);
                 if (t.form == Type::Result) {
@@ -4245,7 +4298,7 @@ class Checker {
                 copy.type = defaults(p.type);
                 f->parameters.push_back(std::move(copy));
             }
-            f->result = bound_signature_type(requirement->result, param->type, *owner, span);
+            f->result = bound_signature_type(requirement->result, param->type, *owner, span, bound);
         }
         // c7 slice 4: a returned borrow (`index(self: &Self, ..): &Self.Output`) comes from
         // the requirement's `from` or its borrowed receiver, like a module fn's (E0204 rule).
@@ -4532,6 +4585,7 @@ class Checker {
                 if (!satisfies_bound(program, argument, interface, written)) {
                     unmet(bound_display(interface, written), "E0414");
                 }
+                check_output_is_self(program, p, j, argument, "'" + e->text + "'", s, e->span);
             }
         }
         for (size_t i = 0; i < e->args.size(); ++i) {
@@ -5111,7 +5165,19 @@ class Checker {
             return false;
         }
         const auto* f = find_function(base->text, base->span);
-        return f && !f->generics.empty() && projection_parts(f->result).has_value();
+        if (!f || f->generics.empty()) {
+            return false;
+        }
+        if (projection_parts(f->result)) {
+            return true;
+        }
+        // D740: `T.Output` of an operator bound resolves to T; keep its D738 behavior.
+        return f->result.form == Type::Parameter &&
+               std::ranges::any_of(f->generics, [&](const GenericParam& p) {
+                   return p.name == f->result.name &&
+                          std::ranges::any_of(
+                              p.interfaces, [](const auto& i) { return output_is_self(i.second); });
+               });
     }
     bool floating_literal(const E& e) {
         return e->kind == Expr::Float || (e->kind == Expr::Unary && floating_literal(e->args[0]));

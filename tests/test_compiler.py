@@ -5273,15 +5273,16 @@ fn main():i32{
 
     def test_operator_bound_args_run(self):
         # R4c c7 slice 5 (D737): a bound writes interface args (`T: ops::Mul<f32>`) and is met
-        # by the conformance with exactly those args, whose `T.Output` it projects; `T: ops::Mul`
-        # = `Mul<T>`. D738: an operator's hint is its method's result (`v * 3.0` is W), and an
-        # unhinted generic call beside a float literal types the literal (`sum(f, f) != 4.0`).
+        # by the conformance with exactly those args; `T: ops::Mul` = `Mul<T>`. D740: the bound
+        # implies Output = T (a W Output is E0420, test_operator_chains_on_t_rejected). D738: an
+        # operator's hint is its method's result (`-v` is W), and an unhinted generic call
+        # beside a float literal types the literal (`sum(f, f) != 4.0`).
         source = (
             "module main; import std::ops;\n"
             "struct V impl ops::Mul<f32>, ops::Mul<V>, ops::Neg, ops::Eq { x: f32; }\n"
             "struct W impl ops::Eq { x: f32; }\n"
-            "type V.ops::Mul<f32>.Output = W; type V.ops::Mul<V>.Output = V; type V.ops::Neg.Output = W;\n"
-            "fn V.ops::Mul<f32>.mul(self: V, rhs: f32): W { return W { x: self.x * rhs }; }\n"
+            "type V.ops::Mul<f32>.Output = V; type V.ops::Mul<V>.Output = V; type V.ops::Neg.Output = W;\n"
+            "fn V.ops::Mul<f32>.mul(self: V, rhs: f32): V { return V { x: self.x * rhs }; }\n"
             "fn V.ops::Mul<V>.mul(self: V, rhs: V): V { return V { x: self.x * rhs.x }; }\n"
             "fn V.neg(self: V): W { return W { x: -self.x }; }\n"
             "fn V.eq(self: &V, other: &V): bool { return self.x == other.x; }\n"
@@ -5295,7 +5296,7 @@ fn main():i32{
             "if (square(v).x != 4.0) { return 2; }\n"
             "let f: f32 = 2.0;\n"
             "if (scale(f, 4.0) != 8.0 || square(f) != 4.0) { return 3; }\n"
-            "if (v * 3.0 != W { x: 6.0 } || v * v != V { x: 4.0 }) { return 4; }\n"
+            "if (v * 3.0 != V { x: 6.0 } || v * v != V { x: 4.0 }) { return 4; }\n"
             "if (-v != W { x: -2.0 }) { return 5; }\n"
             "if (sum(f, f) != 4.0 || 4.0 != sum(f, f) || sum(2, 3) != 5) { return 6; }\n"
             # review: an operand whose literals only default later keeps the literal fallback.
@@ -5355,15 +5356,111 @@ fn main():i32{
             "module main; import std::ops;\n"
             "struct V { x: f32; }\n"
             "f32 impl ops::Mul<V>;\n"
-            "type f32.ops::Mul<V>.Output = V;\n"
-            "pub fn f32.ops::Mul<V>.mul(self: f32, rhs: V): V { return V { x: self * rhs.x }; }\n"
-            "fn scale<T: ops::Mul<V> + Copy>(k: T, v: V): T.Output { return k * v; }\n"
-            "fn main(): i32 { let k: f32 = 2.0; let r = scale(k, V { x: 3.0 });\n"
-            "if (r.x != 6.0) { return 1; }\n"
+            "type f32.ops::Mul<V>.Output = f32;\n"
+            "pub fn f32.ops::Mul<V>.mul(self: f32, rhs: V): f32 { return self * rhs.x; }\n"
+            # D740: `T: ops::Mul<V>` implies Output = T, so the statement's Output is f32.
+            "fn scale<T: ops::Mul<V> + Copy>(k: T, v: V): T.Output { return k * v * v; }\n"
+            "fn main(): i32 { let k: f32 = 2.0; let r: f32 = scale(k, V { x: 3.0 });\n"
+            "if (r != 18.0) { return 1; }\n"
             "return 42; }\n")
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(source, 42, mode=mode)
+
+    def test_operator_chains_on_t_run(self):
+        # c7f (D740, user 2026-11-22): a bare std::ops bound implies Output = T in the generic
+        # body, so chains `a + b + c`, `-a * b`, `v * 2.0 * 3.0` (bound args) type-check on T;
+        # implementors: two structs, i32, f32, u32 (a `distinct` type never meets an ops bound,
+        # D706). Fails on old: E0102 "expected T, found T.Output".
+        source = (
+            "module main; import std::ops;\n"
+            "struct V impl ops::Add, ops::Mul, ops::Neg, ops::Mul<f32>, ops::Eq { x: f32; }\n"
+            "type V.ops::Add.Output = V; type V.ops::Mul<V>.Output = V; type V.ops::Neg.Output = V;\n"
+            "type V.ops::Mul<f32>.Output = V;\n"
+            "fn V.add(self: V, rhs: V): V { return V { x: self.x + rhs.x }; }\n"
+            "fn V.ops::Mul<V>.mul(self: V, rhs: V): V { return V { x: self.x * rhs.x }; }\n"
+            "fn V.ops::Mul<f32>.mul(self: V, rhs: f32): V { return V { x: self.x * rhs }; }\n"
+            "fn V.neg(self: V): V { return V { x: -self.x }; }\n"
+            "fn V.eq(self: &V, other: &V): bool { return self.x == other.x; }\n"
+            "struct N impl ops::Add, ops::BitXor, ops::Shl { n: u32; }\n"
+            "type N.ops::Add.Output = N; type N.ops::BitXor.Output = N; type N.ops::Shl.Output = N;\n"
+            "fn N.add(self: N, rhs: N): N { return N { n: self.n + rhs.n }; }\n"
+            "fn N.bitxor(self: N, rhs: N): N { return N { n: self.n ^ rhs.n }; }\n"
+            "fn N.shl(self: N, rhs: N): N { return N { n: self.n << rhs.n }; }\n"
+            "fn sum3<T: ops::Add + Copy>(a: T, b: T, c: T): T { return a + b + c; }\n"
+            "fn sum4<T: ops::Add + Copy>(a: T, b: T): T.Output { let s: T = a + b; return s + a + b; }\n"
+            "fn negmul<T: ops::Neg + ops::Mul + Copy>(a: T, b: T): T { return -a * b; }\n"
+            "fn scale<T: ops::Mul<f32> + Copy>(v: T): T { return v * 2.0 * 3.0; }\n"
+            "fn bits<T: ops::BitXor + ops::Shl + ops::Add + Copy>(a: T, b: T): T { return ((a ^ b) << b) + a; }\n"
+            "fn main(): i32 {\n"
+            "let v = V { x: 1.5 };\n"
+            "let s3: V = sum3(v, v, v); let s4: V = sum4(v, v);\n"
+            "if (s3 != V { x: 4.5 } || s4 != V { x: 6.0 }) { return 1; }\n"
+            "let nm: V = negmul(v, V { x: 2.0 }); let sc: V = scale(v);\n"
+            "if (nm != V { x: -3.0 } || sc != V { x: 9.0 }) { return 2; }\n"
+            "if (sum3(1, 2, 3) != 6 || sum4(2, 3) != 10 || negmul(3, 4) != -12) { return 3; }\n"
+            "let f: f32 = 0.5;\n"
+            "if (sum3(f, f, f) != 1.5 || negmul(f, f) != -0.25 || scale(f) != 3.0) { return 4; }\n"
+            "let a = N { n: 1 }; let b = N { n: 2 };\n"
+            "if (bits(a, b).n != 13 || sum3(a, b, a).n != 4 || bits(1 as u32, 2 as u32) != 13 as u32) { return 5; }\n"
+            "return 42; }\n")
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+        with self.subTest(mode="recheck"):
+            fixture = self.fixture(source)
+            executable = fixture.parent / "recheck.exe"
+            result = self.invoke("build", fixture, "-o", executable, "--format", "json", env=recheck)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
+
+    def test_operator_chains_on_t_rejected(self):
+        # D740: a conformance whose Output is not Self still conforms, but standing for T under
+        # a bare operator bound is E0420 at the instantiation site (fn call, generic struct,
+        # scalar statement conformance).
+        prelude = ("module main; import std::ops;\n"
+                   "struct W { x: f32; }\n"
+                   "struct V impl ops::Mul<f32>, ops::Neg { x: f32; }\n"
+                   "type V.ops::Mul<f32>.Output = W; type V.ops::Neg.Output = W;\n"
+                   "fn V.ops::Mul<f32>.mul(self: V, rhs: f32): W { return W { x: self.x * rhs }; }\n"
+                   "fn V.neg(self: V): W { return W { x: -self.x }; }\n")
+        cases = {
+            "call": ("fn scale<T: ops::Mul<f32> + Copy>(v: T): T { return v * 2.0; }\n"
+                     "fn main() { let r = scale(V { x: 1.0 }); }",
+                     "its Mul<f32>.Output is main::W, but the bound `T: ops::Mul<f32>` means Output = T"),
+            "struct": ("struct Box<T: ops::Neg> { v: T; }\n"
+                       "fn main() { let b = Box<V> { v: V { x: 1.0 } }; }", "its Neg.Output is main::W"),
+            "statement": ("f32 impl ops::Mul<W>; type f32.ops::Mul<W>.Output = W;\n"
+                          "pub fn f32.ops::Mul<W>.mul(self: f32, rhs: W): W { return W { x: self * rhs.x }; }\n"
+                          "fn s<T: ops::Mul<W> + Copy>(k: T, w: W): T { return k * w; }\n"
+                          "fn main() { let k: f32 = 2.0; let r = s(k, W { x: 1.0 }); }",
+                          "type f32 cannot stand for 'T' in 's'"),
+            # A parametric argument (`Wrap<U>` in generic `g`) is checked too: the generic body
+            # of `scale` is checked once, so no per-instance E0420 would ever fire.
+            "parametric": ("struct Wrap<U> impl ops::Mul<f32> { x: f32; }\n"
+                           "type Wrap.ops::Mul<f32>.Output = W;\n"
+                           "fn Wrap.ops::Mul<f32>.mul(self: Wrap<U>, rhs: f32): W { return W { x: rhs }; }\n"
+                           "fn scale<T: ops::Mul<f32> + Copy>(v: T): T { return v * 2.0; }\n"
+                           "fn g<U: Copy>(w: Wrap<U>): Wrap<U> { return scale(w); }\n"
+                           "fn main() { let r = g<i32>(Wrap<i32> { x: 1.0 }); }",
+                           "cannot stand for 'T' in 'scale'"),
+        }
+        for label, (body, message) in cases.items():
+            with self.subTest(case=label):
+                data = self.reject(prelude + body + "\n", "E0420", "error")
+                self.assertIn(message, data["diagnostics"][0]["message"])
+        # A generic struct whose Output is itself passes through a generic fn.
+        self.native("module main; import std::ops;\n"
+                    "struct Wrap<U> impl ops::Mul<f32> { x: f32; }\n"
+                    "type Wrap.ops::Mul<f32>.Output = Wrap<U>;\n"
+                    "fn Wrap.ops::Mul<f32>.mul(self: Wrap<U>, rhs: f32): Wrap<U> { return Wrap<U> { x: self.x * rhs }; }\n"
+                    "fn scale<T: ops::Mul<f32> + Copy>(v: T): T { return v * 2.0; }\n"
+                    "fn g<U: Copy>(w: Wrap<U>): Wrap<U> { return scale(w); }\n"
+                    "fn main(): i32 { let r = g<i32>(Wrap<i32> { x: 1.0 }); if (r.x != 2.0) { return 1; } return 42; }\n",
+                    42)
+        # Without a generic use the W Output conformance is fine (non-generic `v * 2.0` is W).
+        self.accept(prelude + "fn main() { let w: W = V { x: 1.0 } * 2.0; let n: W = -V { x: 1.0 }; }\n")
 
     def test_operator_scalar_left_private_method(self):
         # D735 review: a private `fn f32.ops::Mul<V>.mul` of an imported module is E0111 for
