@@ -2,7 +2,7 @@
 // Sorted by code; chapters of an entry are chapters[first .. first + count).
 static const DiagnosticChapter diagnostic_chapters[] = {
     {"13-diagnostics.md", "Reading diagnostics", "How many errors you see", "how-many-errors-you-see"},
-    {"18-closures.md", "Functions as values: `fn(A): R` and closures", "Function pointer types", "function-pointer-types"},
+    {"13-diagnostics.md", "Reading diagnostics", "", ""},
     {"03-types.md", "Types and numeric checks", "`bool` and comparisons", "bool-and-comparisons"},
     {"02-toolchain.md", "The toolchain", "", ""},
     {"03-types.md", "Types and numeric checks", "`char`", "char"},
@@ -121,7 +121,7 @@ static const DiagnosticChapter diagnostic_chapters[] = {
 static const DiagnosticCode diagnostic_codes[] = {
     {"E0001", "source is not valid UTF-8", 0, 0},
     {"E0002", "implementation limit hit (error cutoff, borrow-check work budget, value over 1 MiB, ...)", 0, 1},
-    {"E0003", "syntax error (also: a suffix on an unparenthesized `fn(..)` type)", 1, 1},
+    {"E0003", "syntax error", 1, 1},
     {"E0004", "chained comparison (`a < b < c`)", 2, 1},
     {"E0005", "invalid command-line arguments or formatter configuration", 3, 1},
     {"E0006", "unterminated block comment", 4, 0},

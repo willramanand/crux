@@ -378,7 +378,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 |---|---|---|
 | `E0001` | source is not valid UTF-8 | |
 | `E0002` | implementation limit hit (error cutoff, borrow-check work budget, value over 1 MiB, ...) | 13 |
-| `E0003` | syntax error (also: a suffix on an unparenthesized `fn(..)` type) | 13, [18](18-closures.md) |
+| `E0003` | syntax error | 13 |
 | `E0004` | chained comparison (`a < b < c`) | [3](03-types.md) |
 | `E0005` | invalid command-line arguments or formatter configuration | [2](02-toolchain.md) |
 | `E0006` | unterminated block comment | |

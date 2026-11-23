@@ -306,7 +306,7 @@ class FormatterTests(unittest.TestCase):
     def test_invalid_or_unsupported_input_never_edits(self):
         cases=[b'',b'// comment only',b'module test;fn f(',b'module test;fn f(){let x=;}',
                b'module test;/* unterminated',b'module test;fn f(){let x=await g();}',
-               b'module test;@json::object struct A{}',b'module test;fn f(){let x=fn(){};}',
+               b'module test;@json::object struct A{}',b'module test;fn f(){let x=fn[move y](){};}',
                b'module test;\xff',b'module test;\x00',
                # IS1 A5: a legacy impl block (E0701) refuses like any syntax error, no crash.
                b'module test;interface I{fn a(self:&Self):i32;}struct S{}impl I for S{fn a(self:&S):i32{return 1;}}']
