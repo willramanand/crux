@@ -5383,6 +5383,15 @@ class Checker {
             if (p.plain_bound && !plain_type(program, argument)) {
                 unmet("Plain", "E0832");
             }
+            // R5.6b (D959): the arena runs no destructors, so the sealed `Arena.create` /
+            // `try_create` take only a T without one (a non-Copy parameter may have one).
+            if (f.fresh_loan && (argument.needs_cleanup() ||
+                                 (!argument.copyable() && type_mentions_parameter(argument)))) {
+                s.fail("E0102",
+                       "type " + display_type(argument) + " may have a destructor, but '" +
+                           e->text + "' runs none (D959): an arena holds only types without one",
+                       e->span);
+            }
             // D-C216 / D824: a Linear argument needs a `<linear P>` parameter; a plain one may
             // drop or leak it (`Shared.new(move v)` with a `<linear T>` v).
             if (std::unordered_set<std::string> seen; !p.linear && holds_linear(argument, seen)) {

@@ -14486,6 +14486,133 @@ fn main():i32{
                 ' fn main() {}')
         self.assertIn("exclusive input", self.reject(user, "E0204")["diagnostics"][0]["message"])
 
+    ARENA_PRELUDE = (
+        "module main; import std::arena::Arena; import std::memory; import std::memory::AllocRef;"
+        " import std::memory::AllocError; import std::memory::Heap;"
+        " import std::memory::testing::Counting; import std::memory::testing::Failing;"
+        " import std::shared::Shared;\n"
+        + "".join("@layout::align(%d) struct A%d { v: u8; }\n" % (1 << n, n) for n in range(13))
+        + "fn probe<T: Copy>(arena: &Arena, a: T, b: T): i32 {\n"
+        "    let x = arena.create(a); let y = arena.create(b);\n"
+        "    let px = (&raw *x).addr(); let py = (&raw *y).addr();\n"
+        "    let align = memory::align_of<T>(); let size = memory::size_of<T>();\n"
+        "    if (px % align != 0 || py % align != 0) { return 1; }\n"
+        "    if ((px < py && px + size > py) || (py <= px && py + size > px)) { return 2; }\n"
+        "    return 0; }\n"
+        "fn aligned(arena: &Arena): i32 {\n"
+        "    var round = 0;\n"
+        "    while (round < 3) { var bad = probe(arena, 7 as u8, 8 as u8);\n"
+        + "".join("        bad = bad + probe(arena, A%d { v: 1 }, A%d { v: 2 });\n" % (n, n)
+                  for n in range(13))
+        + "        if (bad != 0) { return bad; } round = round + 1; }\n"
+        "    return 0; }\n")
+
+    def test_std_arena_chunks(self):
+        # R5.6b (D959, D839): Arena bumps chunks from its AllocRef. Alignments 1..4096 (each result
+        # aligned, two results never overlap), the first chunk is 1024 bytes, an over-aligned or
+        # oversize request gets a chunk of its own, bump chunks double, `reset` keeps the first
+        # chunk only (allocations per round stable), 10^6 creates run, drop frees every chunk.
+        program = self.ARENA_PRELUDE + (
+            "fn main(): i32 {\n"
+            "    let c = Shared.new(Counting.new(Heap {}));\n"
+            "    { var arena = Arena.new(AllocRef.shared(c.clone()));\n"
+            "      if (aligned(&arena) != 0) { return 1; }\n"
+            "      arena.reset();\n"
+            "      if (c.get().live_blocks() != 1 || arena.chunk_bytes() != 1024) { return 2; }\n"
+            "      let a = arena.create(1 as i32); let big = arena.create(A12 { v: 9 });\n"
+            "      if (arena.chunk_bytes() != 1024 + 8192) { return 3; }\n"
+            "      let b = arena.create(2 as i32);\n"
+            "      if (arena.chunk_bytes() != 1024 + 8192 || *a + *b != 3 || big.v != 9) { return 4; }\n"
+            "      var i = 0; while (i < 300) { let x = arena.create(i as i64); i = i + 1; }\n"
+            "      if (arena.chunk_bytes() != 1024 + 8192 + 2048) { return 5; }\n"
+            "      arena.reset(); var round = 0; var per: usize = 0;\n"
+            "      while (round < 5) {\n"
+            "          let before = c.get().allocations();\n"
+            "          var j = 0; while (j < 2000) { let x = arena.create(j as i64); j = j + 1; }\n"
+            "          let solo = arena.create(A12 { v: 1 });\n"
+            "          arena.reset();\n"
+            "          let made = c.get().allocations() - before;\n"
+            "          if (round == 0) { per = made; } else if (made != per) { return 6; }\n"
+            "          if (c.get().live_blocks() != 1) { return 7; }\n"
+            "          round = round + 1; }\n"
+            "      if (per != 4) { return 8; }\n"
+            "      var sum: i64 = 0; var n: i64 = 0;\n"
+            "      while (n < 1000000) { let x = arena.create(n); *x += 1; sum = sum + *x; n = n + 1; }\n"
+            "      if (sum != 500000500000) { return 9; } }\n"
+            "    if (c.get().live_blocks() != 0) { return 10; }\n"
+            "    return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
+    def test_std_arena_try_create_failing_sweep(self):
+        # R5.6b: Failing at request k (k = 0..5) through try_create: exactly one error while k is
+        # inside the 4 chunk requests (1024, 2048, 4096 bump + one own chunk), none after; every
+        # chunk goes back on drop. `create` on a failing allocator stops the program (P0009).
+        program = self.ARENA_PRELUDE + (
+            # `try` inside helpers: a `match` on a generic call's `&T fails E` result is E9000
+            # (docs/hardening-debt.md, pre-existing).
+            "fn small(arena: &Arena, v: i64): i32 fails AllocError {"
+            " let x = try arena.try_create(v); *x += 1; return ok(0); }\n"
+            "fn large(arena: &Arena): i32 fails AllocError {"
+            " let x = try arena.try_create(A12 { v: 3 }); return ok(x.v as i32 - 3); }\n"
+            "fn fill(arena: &Arena): i32 {\n"
+            "    var errors = 0; var i = 0;\n"
+            "    while (i < 600) { errors = errors + match small(arena, i as i64) { ok(z) => z, err(e) => 1, };\n"
+            "      i = i + 1; }\n"
+            "    errors = errors + match large(arena) { ok(z) => z, err(e) => 1, };\n"
+            "    return errors; }\n"
+            "fn main(): i32 {\n"
+            "    var k: usize = 0;\n"
+            "    while (k < 6) {\n"
+            "        let c = Shared.new(Counting.new(Failing.new(Heap {}, k)));\n"
+            "        { let arena = Arena.new(AllocRef.shared(c.clone()));\n"
+            "          let errors = fill(&arena);\n"
+            "          var want = 0; if (k < 4) { want = 1; }\n"
+            "          if (errors != want) { return 1 + k as i32; } }\n"
+            "        if (c.get().live_blocks() != 0) { return 20; }\n"
+            "        k = k + 1; }\n"
+            "    return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        oom = self.ARENA_PRELUDE + (
+            "fn main(): i32 { let arena = Arena.new(AllocRef.shared(Shared.new(Failing.new(Heap {}, 0))));"
+            " let x = arena.create(1); return *x; }\n")
+        source = self.fixture(oom)
+        executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+        result = self.invoke("build", source, "-o", executable, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("P0009", run.stderr)
+        self.assertIn("Arena: allocation failed", run.stderr)
+
+    def test_std_arena_rejects_destructors(self):
+        # R5.6b (D959): the arena runs no destructors, so create / try_create reject a T with one
+        # (direct, inside a field, or an unbounded generic T) and linear T; Copy-bounded T passes.
+        base = ("module main; import std::arena::Arena; import std::memory::AllocRef;"
+                " import std::memory::AllocError;"
+                " struct D { v: i32; } drop fn D(self: &mut D) {}"
+                " struct Holder { d: D; }\n")
+        for body, needle in (
+                ("fn main() { let a = Arena.new(AllocRef.heap()); let x = a.create(D { v: 1 }); }",
+                 "runs none"),
+                ("fn main() { let a = Arena.new(AllocRef.heap());"
+                 " let x = a.create(Holder { d: D { v: 1 } }); }", "runs none"),
+                ("fn put<T>(a: &Arena, v: T) { let x = a.create(move v); } fn main() {}",
+                 "runs none"),
+                ("fn f(a: &Arena): i32 fails AllocError { let x = try a.try_create(D { v: 1 });"
+                 " return ok(0); } fn main() {}", "runs none"),
+                ("fn put<linear T>(a: &Arena, v: T) { let x = a.create(move v); } fn main() {}",
+                 "runs none")):
+            with self.subTest(body=body):
+                messages = [d["message"] for d in self.reject(base + body, "E0102")["diagnostics"]]
+                self.assertTrue(any(needle in m for m in messages), messages)
+        self.native(base + "fn put<T: Copy>(a: &Arena, v: T): T { let x = a.create(v); return *x; }"
+                    " fn main(): i32 { let a = Arena.new(AllocRef.heap()); return put(&a, 42); }",
+                    42)
+
     def test_std_shared_count_guard(self):
         # R5.3a security guard: a count at usize::MAX (reachable by forgetting clones) stops
         # the program on clone / downgrade / upgrade instead of wrapping into a use after free.

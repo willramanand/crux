@@ -207,6 +207,37 @@ fn main(): i32 {
     return 0;
 }
 """
+ARENA_SOURCE = """module main;
+import std::arena::Arena;
+import std::memory::Heap;
+import std::memory::testing::Counting;
+import std::memory::AllocRef;
+import std::shared::Shared;
+@layout::align(4096) struct Page { v: u8; }
+struct Pair { a: i64; b: i32; }
+fn main(): i32 {
+    let c = Shared.new(Counting.new(Heap {}));
+    {
+        var arena = Arena.new(AllocRef.shared(c.clone()));
+        var round = 0;
+        while (round < 3) {
+            var i: i64 = 0;
+            while (i < 5000) {
+                let p = arena.create(Pair { a: i, b: 1 });
+                p.a = p.a + 1;
+                if (i % 1000 == 0) { let q = arena.create(Page { v: 7 }); q.v = 8; }
+                i = i + 1;
+            }
+            arena.reset();
+            round = round + 1;
+        }
+        let last = arena.create(Pair { a: 1, b: 2 });
+        if (last.a + last.b as i64 != 3) { return 1; }
+    }
+    if (c.get().live_blocks() != 0) { return 2; }
+    return 0;
+}
+"""
 STRING_SOURCE = """module main;
 import std::memory::Heap;
 import std::memory::testing::Counting;
@@ -442,6 +473,15 @@ def main() -> int:
     f.check(result.returncode == 0, f"string build: {result.stdout}{result.stderr}")
     clean = run(program=program)
     f.check(clean.returncode == 0, f"string: exit {clean.returncode}: {clean.stderr[-2000:]}")
+    # R5.6b: Arena chunks (doubling, an over-aligned own chunk, resets, drop) run clean.
+    arena_source = work / "arena.cx"
+    arena_source.write_text(ARENA_SOURCE, encoding="utf-8")
+    program = out / f"arena{suffix}"
+    result = cruxc_run(cruxc, "build", str(arena_source), "-o", str(program), "--cache-root",
+                       str(cache), "--format", "json", *asan)
+    f.check(result.returncode == 0, f"arena build: {result.stdout}{result.stderr}")
+    clean = run(program=program)
+    f.check(clean.returncode == 0, f"arena: exit {clean.returncode}: {clean.stderr[-2000:]}")
     # D508: sets that do not build here, and check.
     # Fuzzer sets without --fuzz-target are E0005 (slice 5d; tests/test_fuzzer.py builds them).
     for flag, code in (("--sanitize=thread", "E0816"), ("--sanitize=fuzzer", "E0005"),

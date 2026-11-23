@@ -6,40 +6,190 @@
 /// as any result does: the arena cannot be reset, moved or dropped under a live result, and a
 /// result cannot leave the arena's scope.
 ///
-/// R5.6a stub: one allocator block per value, kept until the program ends; chunks, `reset` and
-/// destructor-free `T` (D959) arrive with R5.6b.
+/// Storage (R5.6b): chunks from the arena's `AllocRef`, bumped front to back. Each new chunk is
+/// twice the size of the one before; a request too big for the next chunk gets a chunk of its
+/// own. `reset` keeps the first chunk and frees the rest; dropping the arena frees them all.
+/// The arena runs no destructors, so `create` takes only types without one (D959: E0102).
 module std::arena;
 
 import std::memory;
 import std::memory::AllocError;
 import std::memory::AllocRef;
 import std::memory::Layout;
+import std::cell::Cell;
 
 type SlotPtr<T> = T*;
+// `block.cast<ChunkHeader>()` trips tools/fmt-cx (debt row), so headers go through transmute.
+type HeaderPtr = ChunkHeader*;
+
+/// Bytes in the first chunk; each later bump chunk doubles.
+const FIRST_CHUNK: usize = 1024;
+/// Alignment of a bump chunk block (bigger alignments are padded inside it).
+const CHUNK_ALIGN: usize = 16;
+/// Largest object size (`isize::MAX`, as `Layout`).
+const MAX_BYTES: usize = 9223372036854775807;
+
+/// Written at the start of every chunk block: the chunk list link and the block's layout.
+struct ChunkHeader {
+    prev: u8*?;
+    size: usize;
+    align: usize;
+}
 
 /// A region allocator over an owned `AllocRef`.
 pub struct Arena {
     alloc: AllocRef;
+    /// Newest chunk of the list of every chunk (linked through `ChunkHeader.prev`).
+    head: Cell<u8*?>;
+    /// The first bump chunk: the one `reset` keeps (the oldest bump chunk in the list).
+    first: Cell<u8*?>;
+    /// The chunk being bumped, its used bytes and its size.
+    current: Cell<u8*?>;
+    used: Cell<usize>;
+    room: Cell<usize>;
+    /// Size of the next bump chunk.
+    next_size: Cell<usize>;
 }
 
-/// An empty arena that allocates from `alloc`.
+/// An empty arena that allocates from `alloc` (no chunk until the first `create`).
 pub fn Arena.new(alloc: AllocRef): Arena {
-    return Arena { alloc: move alloc };
+    return Arena {
+        alloc: move alloc,
+        head: Cell.new(null),
+        first: Cell.new(null),
+        current: Cell.new(null),
+        used: Cell.new(0),
+        room: Cell.new(0),
+        next_size: Cell.new(FIRST_CHUNK),
+    };
 }
 
-/// A block for one `T` from `alloc`.
-fn block<T>(alloc: &AllocRef): u8* fails AllocError {
-    let layout = try Layout.from_size_align(
-        memory::size_of<T>(),
-        memory::align_of<T>()
-    );
-    return alloc.alloc(layout);
+/// `n` rounded up to `align` (a power of two); null when that passes `isize::MAX`.
+fn round_up(n: usize, align: usize): usize? {
+    if (n > MAX_BYTES - (align - 1)) {
+        return null;
+    }
+    return (n + align - 1) & ~(align - 1);
 }
 
-/// Moves `value` into the arena; the result lives as long as the arena. Stops the program when
-/// the allocator fails (`try_create` returns the error instead).
-pub fn Arena.create<T: Copy>(self: &Arena, value: T): &mut T {
-    let found: u8*? = match block<T>(&self.alloc) {
+/// A new chunk block of `size` bytes aligned to `align`, pushed on the chunk list.
+fn Arena.chunk(self: &Arena, size: usize, align: usize): u8* fails AllocError {
+    let layout = try Layout.from_size_align(size, align);
+    let block = try self.alloc.alloc(layout);
+    unsafe {
+        let header: ChunkHeader* = memory::transmute<HeaderPtr>(block);
+        header.write(ChunkHeader { prev: self.head.get(), size: size, align: align });
+    }
+    self.head.set(block);
+    return ok(block);
+}
+
+/// Bytes before a chunk's data (the header, rounded to the chunk alignment).
+fn header_bytes(): usize {
+    return (memory::size_of<ChunkHeader>() + CHUNK_ALIGN - 1) & ~(CHUNK_ALIGN - 1);
+}
+
+/// Bumps `size` bytes aligned to `align` (a power of two) inside `block`, whose used bytes
+/// and size are given; null when they do not fit.
+fn bump_in(block: u8*, used: usize, room: usize, size: usize, align: usize): usize? {
+    if (align > room) {
+        return null;
+    }
+    let base = block.addr();
+    // base + used + align - 1 stays below base + 2 * room: no wrap for a live block.
+    let start = ((base + used + align - 1) & ~(align - 1)) - base;
+    if (start > room || size > room - start) {
+        return null;
+    }
+    return start;
+}
+
+/// `size` bytes aligned to `align` from the arena: the current chunk, a new doubled chunk, or
+/// a chunk of its own for a request too big for the next chunk.
+fn Arena.bump(self: &Arena, size: usize, align: usize): u8* fails AllocError {
+    let layout = try Layout.from_size_align(size, align);
+    if let block = self.current.get() {
+        if let start = bump_in(
+            block,
+            self.used.get(),
+            self.room.get(),
+            size,
+            align
+        ) {
+            self.used.set(start + size);
+            unsafe {
+                return ok(block.add(start));
+            }
+        }
+    }
+    let hdr = header_bytes();
+    let next = self.next_size.get();
+    // Worst case need in a fresh bump chunk: header, padding up to `align`, then `size`.
+    let fits = align <= CHUNK_ALIGN && size <= next - hdr;
+    if (!fits) {
+        // Its own chunk, aligned to the request: data right after the rounded header.
+        var chunk_align = CHUNK_ALIGN;
+        if (align > CHUNK_ALIGN) {
+            chunk_align = align;
+        }
+        let offset = round_up(hdr, chunk_align) ?? MAX_BYTES;
+        if (offset == MAX_BYTES || size > MAX_BYTES - offset) {
+            return err(AllocError.invalid_layout);
+        }
+        let solo = try self.chunk(offset + size, chunk_align);
+        unsafe {
+            return ok(solo.add(offset));
+        }
+    }
+    let block = try self.chunk(next, CHUNK_ALIGN);
+    if (address(self.first.get()) == 0) {
+        self.first.set(block);
+    }
+    if (next <= MAX_BYTES / 2) {
+        self.next_size.set(next * 2);
+    }
+    self.current.set(block);
+    self.room.set(next);
+    self.used.set(hdr + size);
+    unsafe {
+        return ok(block.add(hdr));
+    }
+}
+
+/// The address of `p`, 0 for none.
+fn address(p: u8*?): usize {
+    if let block = p {
+        return block.addr();
+    }
+    return 0;
+}
+
+/// Frees the chunks from `from` down the list to (not including) `keep`.
+fn Arena.free_until(self: &Arena, from: u8*?, keep: u8*?) {
+    let stop = address(keep);
+    var at = from;
+    while (address(at) != stop) {
+        if let block = at {
+            unsafe {
+                let at_header: ChunkHeader* = memory::transmute<HeaderPtr>(block);
+                let header = at_header.read();
+                at = header.prev;
+                match Layout.from_size_align(header.size, header.align) {
+                    ok(layout) => self.alloc.free(block, layout),
+                    err(e) => {},
+                }
+            }
+        } else {
+            return;
+        }
+    }
+}
+
+/// Moves `value` into the arena; the result lives as long as the arena. Stops the program
+/// (P0009) when the allocator fails (`try_create` returns the error instead). `T` must have no
+/// destructor (D959): the arena never runs one.
+pub fn Arena.create<T>(self: &Arena, value: T): &mut T {
+    let found: u8*? = match self.bump(memory::size_of<T>(), memory::align_of<T>()) {
         ok(p) => p,
         err(e) => null,
     };
@@ -48,7 +198,7 @@ pub fn Arena.create<T: Copy>(self: &Arena, value: T): &mut T {
         let slot = memory::transmute<SlotPtr<T>>(
             found ?? memory::without_provenance<u8>(0)
         );
-        slot.write(value);
+        slot.write(move value);
         var anchor = slot;
         let view = SliceMut.from_raw_parts_mut(&mut anchor, slot, 1);
         return &mut view[0];
@@ -56,16 +206,61 @@ pub fn Arena.create<T: Copy>(self: &Arena, value: T): &mut T {
 }
 
 /// Moves `value` into the arena, or returns the allocator's error (the value is dropped).
-pub fn Arena.try_create<T: Copy>(self: &Arena, value: T): &mut T fails AllocError {
-    let found = try block<T>(&self.alloc);
+pub fn Arena.try_create<T>(self: &Arena, value: T): &mut T fails AllocError {
+    let found = try self.bump(memory::size_of<T>(), memory::align_of<T>());
     unsafe {
         let slot = memory::transmute<SlotPtr<T>>(found);
-        slot.write(value);
+        slot.write(move value);
         var anchor = slot;
         let view = SliceMut.from_raw_parts_mut(&mut anchor, slot, 1);
         return ok(&mut view[0]);
     }
 }
 
-/// Clears the arena: every value created so far is gone. R5.6a stub: frees nothing yet.
-pub fn Arena.reset(self: &mut Arena) {}
+/// Clears the arena: every value created so far is gone. The first chunk stays for reuse; the
+/// others go back to the allocator.
+pub fn Arena.reset(self: &mut Arena) {
+    let keep = self.first.get();
+    self.free_until(self.head.get(), keep);
+    // Own chunks made before the first bump chunk sit behind it: free them too.
+    if let block = keep {
+        unsafe {
+            let header: ChunkHeader* = memory::transmute<HeaderPtr>(block);
+            let older = header.read();
+            self.free_until(older.prev, null);
+            header.write(ChunkHeader { prev: null, size: older.size, align: older.align });
+        }
+    }
+    self.head.set(keep);
+    self.current.set(keep);
+    self.used.set(header_bytes());
+    if (address(keep) == 0) {
+        self.room.set(0);
+        self.next_size.set(FIRST_CHUNK);
+    } else {
+        self.room.set(FIRST_CHUNK);
+        self.next_size.set(FIRST_CHUNK * 2);
+    }
+}
+
+/// Bytes held in chunks (bump chunks and own chunks), for tests and tuning.
+pub fn Arena.chunk_bytes(self: &Arena): usize {
+    var total: usize = 0;
+    var at = self.head.get();
+    while (address(at) != 0) {
+        if let block = at {
+            unsafe {
+                let at_header: ChunkHeader* = memory::transmute<HeaderPtr>(block);
+                let header = at_header.read();
+                total = total + header.size;
+                at = header.prev;
+            }
+        }
+    }
+    return total;
+}
+
+/// Frees every chunk (no destructors run: `create` takes only types without one).
+drop fn Arena(self: &mut Arena) {
+    self.free_until(self.head.get(), null);
+}
