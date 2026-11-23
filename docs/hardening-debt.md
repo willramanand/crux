@@ -295,6 +295,9 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 
 - [ ] view | R5.5a view loan: seed `utf8_view_return_forbidden` (docs/conformance_cases.json) expects E0204 for returning `source.view()`; today E0902 transient-view guard (D557) -> when StringView carries loans, drop the LANDED_SEED_REJECTS entry and run it as a normal E0204 seed | tests/test_compiler.py LANDED_SEED_REJECTS | with view loans
 
+- [ ] checker | R4-1 s2-3: D947 alias check runs on struct params adopted by methods -> E0101 at struct param span once per method (dupes), struct with no methods unchecked; check struct / enum / interface params once at declaration, skip adopted owner params | src/checker.cpp:11249 declare_generics, adopt sites 11883/11910/11935 | HX
+- [ ] lsp | R4-1 s2-3: index_call bound branch links bound fn as value (`T.make` not called, site 9328) untested -> LSP row | src/checker.cpp:10531 | HX
+
 ## Tooling (lane C)
 - [x] fmt-cx | (done `s1-fmt-2`) S1 slice 1 lexer: `$"` holes skipped by brace depth (text literal nested in a hole not scanned); `.invalid` has no error codes and no negative tests (C++ E0006 / E0007 / E0100); char literals not validated; trivia not emitted; corpus = 34 files, no fuzz | tools/fmt-cx/lex.cx interpolated / next, tests/test_fmt_cx.py | S1 slice 2
 - [x] fmt-cx | (done `s1-fmt-3`, D-C48 fixed cap 32) S1 slice 2: E0002 `$"` nesting limit not ported, Crux hole / interpolated recursion uncapped (stack overflow on hostile depth) (D-C46) | tools/fmt-cx/lex.cx hole / interpolated | HX
