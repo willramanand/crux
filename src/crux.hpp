@@ -1612,13 +1612,13 @@ struct Program {
     std::map<std::tuple<const Interface*, std::string, std::string>, const Module*>
         conformance_homes;
     bool executable_build = false;
+    // R6a.7 slice 3: the next resolve_type is the direct pointee of a raw pointer, where a
+    // `c opaque` type is allowed (resolve_type consumes it).
+    bool opaque_pointee = false;
     // Bounds for untrusted source (see resolve_type): resolve_type frames in progress, and the
     // deepest alias chain referenced by the alias being resolved.
     size_t type_nesting = 0;
     size_t alias_level = 0;
-    // R6a.7 slice 3: the next resolve_type is the direct pointee of a raw pointer, where a
-    // `c opaque` type is allowed (resolve_type consumes it).
-    bool opaque_pointee = false;
     // Distinct type names spell their whole tree, so doubling aliases (`type B = Result<A, A>`)
     // make short source name exponentially long types. Uses are free (interned, shared); the
     // text of distinct names this check creates (interned_type_name_bytes past
