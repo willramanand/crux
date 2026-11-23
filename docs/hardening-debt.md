@@ -232,11 +232,16 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] checker | R4d d1 review nit: `&mut T` -> `&I` accepted but `&mut T` -> `&T` and `&mut I` -> `&I` are E0102; make coercions consistent | src/checker.cpp interface_coercion ~311, coerce ~5361
 - [ ] checker | R4d d1 review nit: reference_interface lookup runs before type resolution + type-param scope -> generic param named like an interface resolves to the interface | src/checker.cpp resolve_type_shape ~2106
 - [ ] tests | R4d d1 review nit: no test for repeated calls through one `&mut I` (grow; grow; area; grow) | tests/test_compiler.py test_interface_reference_dispatch_runs
-- [ ] checker | R4d d2 s1 FAST: fn pointer `==` / `!=` not implemented or tested (spec 11 says copyable only; decide equality) | src/checker.cpp Binary | d2 slice 2 / HX
+- [ ] checker | R4d d2 s1 FAST: fn pointer `==` / `!=` not implemented or tested (spec 11 says copyable only; decide equality; s2: still open, not cheap with linkonce / merged fns) | src/checker.cpp Binary | HX
 - [ ] checker | R4d d2 s1 FAST: `fn(..)` types over generic params E0901; substitute / mentions_parameter ignore Type::params | src/checker.cpp resolve_type_shape, substitute ~4707 | d3 / HX
 - [ ] checker | R4d d2 s1 FAST: generic fn / borrow-result fn / unsafe fn -> fn pointer E0901 (no instance coerce, no result-borrow source through a pointer) | src/checker.cpp function_pointer_of | d3 / HX
-- [ ] tests | R4d d2 s1 FAST: no cross-module named-fn coerce test (`m::f` value, private fn of a bucketed unit), no LSP hover test for `fn(..)` locals, no formatter case for `fn(A): R` types | tests/test_compiler.py, tests/test_lsp.py | d2 slice 2
+- [ ] tests | R4d d2 s1 FAST: no cross-module named-fn coerce test (`m::f` value, private fn of a bucketed unit), (s2: LSP hover + fmt-cx cases added) | tests/test_compiler.py, tests/test_lsp.py | d2 slice 2
 - [ ] lowering | R4d d2 s1 FAST: fn pointer debug type is `void*` (no DISubroutineType) | src/lowering/debug_types.cpp | HX
+- [ ] parser | R4d d2 s2 FAST: capture detection = enclosing params / let / var / if-let names only; a `for` / `match` / pattern binding captured by a closure gives plain E0100, not the d3 E0901 | src/parser.cpp closure_literal, local_names | d3
+- [ ] parser | R4d d2 s2 FAST: closure inside a generic fn naming `T` fails (lifted fn has no generics) | src/parser.cpp closure_literal | d3
+- [ ] tooling | R4d d2 s2 FAST: lifted `$closure<N>` fns may show in LSP document symbols / outline / doc output; not filtered or tested | src/lsp*, src/doc* | HX
+- [ ] tooling | R4d d2 s2 FAST: VS Code TextMate grammar not updated for `fn(A): R` types / `=>` closures; no Zed highlight query specific to closures | editors/vscode | HX
+- [ ] tests | R4d d2 s2 FAST: no cross-module closure test, no closure-with-`fails` result test, no closure in a const / static initializer test | tests/test_compiler.py | HX
 
 - [ ] runtime | R5.2 review nit: runtime/panic.c got a whole-file clang-format pass (include order, braces, line joins) -> churn unrelated to the rename; leave as is unless it hurts blame | runtime/panic.c
 

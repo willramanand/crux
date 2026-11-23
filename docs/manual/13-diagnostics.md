@@ -378,7 +378,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 |---|---|---|
 | `E0001` | source is not valid UTF-8 | |
 | `E0002` | implementation limit hit (error cutoff, borrow-check work budget, value over 1 MiB, ...) | 13 |
-| `E0003` | syntax error | 13 |
+| `E0003` | syntax error (also: a suffix on an unparenthesized `fn(..)` type) | 13, [18](18-closures.md) |
 | `E0004` | chained comparison (`a < b < c`) | [3](03-types.md) |
 | `E0005` | invalid command-line arguments or formatter configuration | [2](02-toolchain.md) |
 | `E0006` | unterminated block comment | |
@@ -459,7 +459,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0891` | `@build::embed` file missing, not a regular file (directory, device) or unreadable | [11](11-arrays-views.md) |
 | `E0892` | `@build::embed` file over the embed bound (4 GiB - 1 bytes) | [11](11-arrays-views.md) |
 | `E0894` | `@build::embed_text` file is not valid UTF-8 | [11](11-arrays-views.md) |
-| `E0901` | unsupported feature or target route; generics parsed, not checked yet | [12](12-targets.md), [4](04-structs-methods.md) |
+| `E0901` | unsupported feature or target route; generics parsed, not checked yet; a closure capture (R4d d3) | [12](12-targets.md), [4](04-structs-methods.md), [18](18-closures.md) |
 | `E0902` | analysis cannot prove a pattern safe (conservative ownership limit) | [6](06-borrowing.md), [14](14-unsafe-raw-memory.md) |
 | `E0910` | `break label` / `continue label` names no enclosing loop | [1](01-tour.md) |
 | `E0911` | loop label shadows the label of an enclosing loop | [1](01-tour.md) |

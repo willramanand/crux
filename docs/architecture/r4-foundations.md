@@ -565,7 +565,7 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 ### R4d closures + dyn + dogfood
 - d1 [x] `&I` / `&mut I`: object safety (spec §11 Object safety), fat ref {data, vtable}, linkonce vtables per (impl, I). Check:
   run tests, escape rejections.
-- d2 [O] Closure stage 1: non-capturing `fn(..): R { }` / `=> e`, `fn(A): R` pointer type, named fns coerce. Check:
+- d2 [x] Closure stage 1: non-capturing `fn(..): R { }` / `=> e`, `fn(A): R` pointer type, named fns coerce. Check:
   tests, grammars.
 - d3 [O] Stages 2-3: borrowing closures (anonymous ref struct), Fn / FnMut / FnOnce chosen by the body, static
   dispatch through bounds, `&Fn` through d1. Check: ownership rejections per stage (spec §13 Closure implementation staging), model cases.
@@ -1421,3 +1421,23 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   are not implemented" / "indirect function calls are not implemented".
 - Left (slice 2): fn literals `fn(..): R { }` / `=> e` + capture reject (d3 pointer), tree-sitter / Zed grammar +
   re-pin, LSP hover test, manual closures section + ch13 codes; debt rows hardening-debt.md "R4d d2 s1".
+
+### d2 slice 2 (branch `r4d-d2`; D743)
+
+- Review fixes first: `function_pointer_of` refuses a `c_abi` fn (E0901 -> R6a.7 `extern C fn(T): R`): the
+  indirect call lowers with the native signature, so an `export C fn` behind a `fn(A): R` was an ABI mismatch.
+  D743 suffix rule: parser `type_atom` `fn(..)` with no `:` result + `[` / `?` / `*` -> E0003 (layout.cx mirrors).
+- Literals: parser `closure_literal` (from `expr` on `fn`) parses `signature` (generics -> E0003), body = `block`
+  or `expression_body(f, closure = true)` (no `;`), and lifts a private module `Function` `$closure<N>`
+  (`closure = true`, per-parser counter; appended to `m.functions` after the module's own fns). The expression is
+  a Name of it, so the slice-1 named-fn value path gives it its `fn(A): R` type: no new checker / lowering code.
+  A literal ends the expression (`fn() {..}(x)` -> E0003). `type_parameter_names` saved / restored around it.
+- Capture reject: the parser records enclosing param / `let` / `var` / `if let` names (`local_names`, reset per
+  top-level fn; a literal's own params are added for nested literals) into `closure_outer`; the checker's unknown
+  binding / unknown function paths call `refuse_capture` -> E0901 naming R4d d3 when the name is in that list.
+- Tooling: tree-sitter `function_type` linkage optional, `closure_expression` body `block | '=>' value`; corpus
+  case in types.txt; Zed queries unchanged (tokens already captured), `rev` re-pinned. fmt-cx `closure_literal`.
+- Tests: `test_closure_literals_run` (arg, block body, struct field, array, local, `&mut` param, nested, generic
+  callee; O0 + O2 + recheck-instances), `test_closure_literal_rules` (E0901 x 4, E0003 x 2, E0102), fmt-cx layout
+  snippets (5), LSP `test_hover_shows_function_pointers_and_closures`, manual ch18 (3 blocks). fn pointer `==` /
+  `!=` not added (debt row stays).

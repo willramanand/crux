@@ -27,6 +27,7 @@ Static site: `python scripts/build_manual.py` (output `build/manual-site/`, offl
 | 15 | [Interior mutability: `InteriorMut`, `Cell`](15-interior-mutability.md) | written |
 | 16 | [Operators on your own types (`std::ops`)](16-operators.md) | written |
 | 17 | [C interop: `extern C` / `export C`](17-c-interop.md) | started (R6a.1) |
+| 18 | [Functions as values: `fn(A): R` and closures](18-closures.md) | started (R4d d2) |
 
 ## "Which one" tables (simplicity-review.md D-C222)
 
