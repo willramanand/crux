@@ -256,6 +256,9 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [ ] threads | R5.3b: AllocRef stores non-atomic Shared<A> as two plain usize words; once threads / a Send-style marker land it will look thread-safe -> mark !Send or gate on Arc-style Shared | stdlib/std/memory/alloc_ref.cx:69 | R8
 - [ ] tests | R5.3b: O2 'no indirect call' guard skips when clang missing -> fail instead on CI hosts (LLVM required) | tests/test_compiler.py test_std_alloc_ref_heap_path_has_no_indirect_call | HX
 
+- [ ] tests | R6a.7: callback twin covers only 16-byte {fn ptr, i32} record; add 8-byte single-fn-ptr-field record (Win64 by value in reg, SysV INTEGER) | tests/interop_twins/test_c_callbacks.py Ops | HX
+- [ ] abi | R6a.7: native-bool refusal in C fn ptr parts compares the spelled name to "bool"; an alias / qualified spelling slips through as c_bool -> check the resolved type (same for export C fn check) | src/checker.cpp:2059 c_part | HX
+
 ## Tooling (lane C)
 - [x] fmt-cx | (done `s1-fmt-2`) S1 slice 1 lexer: `$"` holes skipped by brace depth (text literal nested in a hole not scanned); `.invalid` has no error codes and no negative tests (C++ E0006 / E0007 / E0100); char literals not validated; trivia not emitted; corpus = 34 files, no fuzz | tools/fmt-cx/lex.cx interpolated / next, tests/test_fmt_cx.py | S1 slice 2
 - [x] fmt-cx | (done `s1-fmt-3`, D-C48 fixed cap 32) S1 slice 2: E0002 `$"` nesting limit not ported, Crux hole / interpolated recursion uncapped (stack overflow on hostile depth) (D-C46) | tools/fmt-cx/lex.cx hole / interpolated | HX

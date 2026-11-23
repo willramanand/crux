@@ -305,9 +305,12 @@ Estimate: 11 steps / 27 slices
   `test_c_function_pointers` (run O0 + O2, E0830 / E0609 / E0102 / E0608 / E0609 extern param);
   `test_function_pointer_rules` "export C fn" case now E0102 (C pointer vs native). Manual ch17 section.
 - Calls:
-  - D-C239 a call through any `extern C fn(..)` pointer needs `unsafe` (E0830), also when it points at a Crux
-    `export C fn`: the type cannot tell where a pointer came from. Alt: safe call (Rust `extern "C" fn`) +
-    an `unsafe extern C fn(..)` type for foreign pointers.
+  - D-C239 [user, approved 2026-11-23] a call through any `extern C fn(..)` pointer needs `unsafe` (E0830),
+    also when it points at a Crux `export C fn`: the type cannot tell where a pointer came from (most come
+    from C: PFN_vk*, WNDPROC, COM vtables), and direct extern C calls are already unsafe. Safety lives in the
+    bind-c safe wrappers (D-C238); Crux-to-Crux callbacks use native `fn(A): R`. Rejected: Rust split (safe
+    `extern "C" fn` + `unsafe extern C fn`). Later, only on real friction: overlay marks a function safe
+    (like Rust 2024 `safe fn` in `unsafe extern`), no new pointer type.
 - Left: slice 2 = `T*?` / `(extern C fn ..)?` at the C boundary (Optional is `{i1, T}` in IR: needs a
   null-niche conversion row in c_pass, E0609 today), 7b `c opaque` / `c enum` (E0604 / E0605) + alias
   identity, 7c `extern C let / var` (E0601-E0603) + dllimport data twin via a test DLL. Debt rows
