@@ -956,6 +956,7 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       them (`std::memory::AllocRef` replaces D829 path). Spec §imports + manual modules chapter. Check: facade
       import works qualified + symbol, private re-export rejected, cache test: edit body behind facade -> only
       that module rebuilds, cycle still an error
+      Slice 1 done (branch r5-3d-reexports: `pub import` re-exports, D832-D833); slice 2 = std::memory split.
 - [x] R5.4a `std::collection::ArrayList<T>` core + drop (r5-alloc-collections.md `### R5.4a`; branch
       r5-4a-arraylist; D830 P0009 on OOM, D831 views = `T: Copy` free fns)
 - [ ] Allocator interface, `ArrayList<T>` growable (name: user 2026-11-20; contiguous + grows; never `Vec`:
