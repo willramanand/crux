@@ -58,6 +58,21 @@ if(NOT CRUX_LLVM_LIBRARY)
   message(STATUS "No LLVM shared library found; in-process LLVM is unavailable")
 endif()
 set(CRUX_LLVM_LIBRARY_FOR_CLANG "${CRUX_CLANG}" CACHE INTERNAL "clang the CRUX_LLVM_LIBRARY search ran for")
+# R6a.9 (D984): libclang, loaded at run time by `crux bind-c` only; never linked. Not found: ""
+# and bind-c reports "cannot load libclang".
+if(DEFINED CRUX_LIBCLANG_LIBRARY_FOR_CLANG AND NOT "${CRUX_CLANG}" STREQUAL "${CRUX_LIBCLANG_LIBRARY_FOR_CLANG}")
+  unset(CRUX_LIBCLANG_LIBRARY CACHE)
+endif()
+if(WIN32)
+  find_file(CRUX_LIBCLANG_LIBRARY NAMES libclang.dll HINTS "${CRUX_LLVM_CLANG_DIR}" NO_DEFAULT_PATH)
+else()
+  find_library(CRUX_LIBCLANG_LIBRARY NAMES clang-23 clang HINTS /usr/lib/llvm-23/lib "${CRUX_LLVM_CLANG_DIR}/../lib" NO_DEFAULT_PATH)
+endif()
+if(NOT CRUX_LIBCLANG_LIBRARY)
+  set(CRUX_LIBCLANG_LIBRARY "")
+  message(STATUS "No libclang found; crux bind-c is unavailable")
+endif()
+set(CRUX_LIBCLANG_LIBRARY_FOR_CLANG "${CRUX_CLANG}" CACHE INTERNAL "clang the CRUX_LIBCLANG_LIBRARY search ran for")
 include(scripts/link_command.cmake)
 option(CRUX_SANITIZE "Instrument everything with ASan + UBSan (Linux Clang)" OFF)
 option(CRUX_FUZZ "Build libFuzzer frontend harnesses (Linux Clang; implies CRUX_SANITIZE)" OFF)
@@ -314,7 +329,7 @@ add_library(crux_tool STATIC src/project.cpp src/format_main.cpp
 target_link_libraries(crux_tool PUBLIC crux_frontend crux_noop)
 target_include_directories(crux_tool SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(crux_tool PRIVATE -Wall -Wextra -Wconversion -Wshadow)
-add_executable(crux src/project_main.cpp src/project_symbolize.cpp)
+add_executable(crux src/project_main.cpp src/project_symbolize.cpp src/bind_c/bind_c.cpp src/bind_c/libclang.cpp)
 target_link_libraries(crux PRIVATE crux_tool)
 target_include_directories(crux SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(crux PRIVATE -Wall -Wextra -Wconversion -Wshadow)
@@ -694,6 +709,14 @@ if(BUILD_TESTING)
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-c-data-twins")
   set_tests_properties(c-data-twins PROPERTIES LABELS "fast;interop" TIMEOUT 300
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
+  # R6a.9a: `crux bind-c` fixture -> golden, golden runs against C, D985 refusals, libclang
+  # absent. Only where configure found libclang.
+  if(CRUX_LIBCLANG_LIBRARY)
+    add_test(NAME bind-c COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/bind_c/test_bind_c.py"
+      "$<TARGET_FILE:crux>" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-bind-c")
+    set_tests_properties(bind-c PROPERTIES LABELS "fast;interop" TIMEOUT 300
+      ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
+  endif()
   # R6a.1 fix: the C ABI extension attributes of all six targets vs clang's IR (no linking, so
   # the targets this host cannot build are covered too).
   add_executable(crux-c-abi-probe tests/c_abi_probe.cpp)

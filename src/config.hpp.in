@@ -6,6 +6,8 @@
 #define CRUX_LLVM_VERSION "@CRUX_LLVM_VERSION@"
 // In-process LLVM (P1b D19): absolute path of the library cruxc loads at run time; "" if none.
 #define CRUX_LLVM_LIBRARY R"(@CRUX_LLVM_LIBRARY@)"
+// R6a.9 (D984): absolute path of the libclang `crux bind-c` loads at run time; "" if none.
+#define CRUX_LIBCLANG_LIBRARY R"(@CRUX_LIBCLANG_LIBRARY@)"
 // Native link (scripts/link_command.cmake): the linker the clang driver would run and its
 // arguments, captured at configure time with placeholder input and output names.
 #define CRUX_LINKER_PATH R"(@CRUX_LINKER@)"

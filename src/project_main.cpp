@@ -1,3 +1,4 @@
+#include "bind_c/bind_c.hpp"
 #include "config.hpp"
 #include "diagnostic_index.hpp"
 #include "formatter.hpp"
@@ -496,6 +497,8 @@ void help() {
            "sanitize, else none; crux capabilities lists the sets)\n"
            "  crux fuzz MODULE::FN [--sanitize=fuzzer|address,fuzzer] [-- LIBFUZZER-ARGS]  "
            "(default address,fuzzer; corpus target/fuzz/MODULE.FN/corpus)\n"
+           "  crux bind-c --header H --module M --target T --out F  (C header -> Crux "
+           "bindings; crux bind-c --help)\n"
            "  crux symbolize EXE [LOG]  (panic trace -> function at file:line; LOG default "
            "stdin)\n"
            "  crux doc [--out DIR] [--open]  (API doc site, default build/doc)\n"
@@ -591,6 +594,10 @@ int run_project(int argc, char** argv) {
     }
     if (argc > 1 && std::string_view(argv[1]) == "lsp") {
         return crux::lsp::run_language_server(argc - 1, argv + 1);
+    }
+    if (argc > 1 && std::string_view(argv[1]) == "bind-c") {
+        // R6a.9 (D984): the only path that loads libclang.
+        return crux::bind_c::run_bind_c(argc - 1, argv + 1);
     }
     if (argc > 1 && std::string_view(argv[1]) == "symbolize") {
         // H1.6 (D85): `crux symbolize <exe> [<log>]` (log default stdin) -> symbolized log.
@@ -751,7 +758,7 @@ int run_project(int argc, char** argv) {
                    "\"" CRUX_COMPILER_VERSION
                    "\",\"compiler\":\"cruxc\",\"commands\":[\"new\",\"add\",\"fetch\",\"check\","
                    "\"build\",\"run\",\"test\",\"fuzz\",\"plan\",\"doc\",\"migrate\",\"fmt\","
-                   "\"lsp\",\"symbolize\","
+                   "\"lsp\",\"symbolize\",\"bind-c\","
                    "\"capabilities\"],"
                    "\"sources\":{\"path\":\"supported\",\"git\":\"unsupported\",\"registry\":"
                    "\"unsupported\"},"
