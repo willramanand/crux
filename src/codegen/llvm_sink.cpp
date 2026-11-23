@@ -1101,12 +1101,17 @@ Ref LlvmSink::function_address(const lowering::Callee& callee) {
     return make(function(callee));
 }
 Ref LlvmSink::vtable(const std::string& name, bool comdat,
-                     const std::vector<lowering::Callee>& slots) {
+                     const std::vector<lowering::Callee>& slots,
+                     const std::vector<uint64_t>& words) {
     auto* ptr = api.LLVMPointerTypeInContext(context, 0);
     std::vector<LLVMValueRef> entries;
-    entries.reserve(slots.size());
+    entries.reserve(slots.size() + words.size());
     for (const auto& slot : slots) {
         entries.push_back(slot.name.empty() ? api.LLVMConstNull(ptr) : function(slot));
+    }
+    auto* i64 = api.LLVMIntTypeInContext(context, 64);
+    for (const auto word : words) {
+        entries.push_back(api.LLVMConstIntToPtr(api.LLVMConstInt(i64, word, 0), ptr));
     }
     auto* table_type = api.LLVMArrayType2(ptr, entries.size());
     auto* variable = api.LLVMAddGlobal(module, table_type, name.c_str());

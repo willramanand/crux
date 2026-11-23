@@ -85,13 +85,19 @@ Value Backend::interface_reference(const Expr& coercion) {
     auto found = vtables.find(coercion.link_name);
     if (found == vtables.end()) {
         std::vector<Callee> slots;
-        slots.reserve(coercion.field_names.size());
+        slots.reserve(coercion.field_names.size() + 1);
         for (const auto& slot : coercion.field_names) {
             slots.push_back(slot.empty() ? Callee{} : module.callee(slot));
         }
+        // d1b (D828): trailing release slots after the requirements: T's drop glue (null when
+        // T needs no cleanup), then T's size and align, so an erased owner can release T.
+        const Type& concrete = *coercion.args[0]->type.element;
+        slots.push_back(concrete.needs_cleanup() ? module.callee(drop_name(concrete)) : Callee{});
+        const auto held = ir(concrete);
+        const std::vector<uint64_t> words{types.alloc_size(held), types.alignment(held)};
         found = vtables
                     .emplace(coercion.link_name,
-                             module.vtable(coercion.link_name, !cgu.whole_program, slots))
+                             module.vtable(coercion.link_name, !cgu.whole_program, slots, words))
                     .first;
     }
     const auto table = found->second.value(types);

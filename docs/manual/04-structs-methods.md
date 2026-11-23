@@ -481,8 +481,12 @@ takes `self` by value, is generic, or mentions `Self` in a parameter or the resu
 called through `&I` (`E0421` at the call); `&I` stays usable for the other methods. A
 `self: &mut Self` method needs `&mut I`.
 
+Inside a generic function, `&T` converts to `&I` when `T` is bounded by `I` (`fn f<T: Shape>(t: &T)
+{ let s: &Shape = t; }`): each instance gets the table of its own `T`. A generic type instance
+converts too (`&Holder<u8>` to `&Shape`, `&Failing<Heap>` to `&Allocator`); each instance has its own table.
+
 Not yet: owned interface values (`Box<I>`), arrays of `&I` (arrays of borrowed elements are
-`E0901`), `&I` for a generic interface (`&I<A>`) or a generic type instance, interfaces whose
+`E0901`), `&I` for a generic interface (`&I<A>`), interfaces whose
 methods come from default bodies or built-in operators, and conditional conformances
 (`Holder<T: X> impl I;` for some instances only).
 

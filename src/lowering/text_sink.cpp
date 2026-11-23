@@ -284,21 +284,27 @@ Ref TextSink::phi(IrType type, const std::vector<std::pair<Ref, std::string>>& i
 Ref TextSink::call(const Callee& callee, const std::vector<Ref>& arguments, Ref sret) {
     return call_text(callee, function_name(callee.name), arguments, sret);
 }
-Ref TextSink::vtable(const std::string& name, bool comdat, const std::vector<Callee>& slots) {
+Ref TextSink::vtable(const std::string& name, bool comdat, const std::vector<Callee>& slots,
+                     const std::vector<uint64_t>& words) {
     const auto spelled = function_name(name);
     if (comdat) {
         declarations << '$' << spelled.substr(1) << " = comdat any\n";
     }
+    const size_t count = slots.size() + words.size();
     globals << spelled << " = " << (comdat ? "linkonce_odr hidden" : "internal") << " constant ["
-            << slots.size() << " x ptr] ";
-    if (slots.empty()) {
+            << count << " x ptr] ";
+    if (count == 0) {
         globals << "zeroinitializer";
     }
     for (size_t i = 0; i < slots.size(); ++i) {
         globals << (i ? ", " : "[") << "ptr "
                 << (slots[i].name.empty() ? std::string("null") : function_name(slots[i].name));
     }
-    globals << (slots.empty() ? "" : "]") << (comdat ? ", comdat\n" : "\n");
+    for (size_t i = 0; i < words.size(); ++i) {
+        globals << (i || !slots.empty() ? ", " : "[") << "ptr inttoptr (i64 " << words[i]
+                << " to ptr)";
+    }
+    globals << (count == 0 ? "" : "]") << (comdat ? ", comdat\n" : "\n");
     return named(spelled);
 }
 Ref TextSink::function_address(const Callee& callee) {

@@ -874,6 +874,10 @@ struct Expr {
     // field_names = the slot functions' link names ("" = a slot not callable through `&I`).
     // (dyn_slot sits beside `symbol` so Expr carries no padding hole.)
     const Interface* dyn_interface = nullptr;
+    // R4d d1b: on such a Cast from a generic instance, the instance each slot links to
+    // (index-aligned with field_names; nullptr = a plain fn). A Cast whose link_name is empty
+    // coerces a type parameter: the instance clone resolves the vtable (codegen/instances.cpp).
+    std::shared_ptr<const std::vector<std::shared_ptr<const InstanceCall>>> dyn_slot_calls;
     // c7 slice 5 (D737): the bound's written interface args (Function::bound_arguments).
     std::shared_ptr<const std::vector<Type>> bound_arguments;
     std::optional<size_t> borrow_source;

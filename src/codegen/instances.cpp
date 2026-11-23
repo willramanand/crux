@@ -410,6 +410,50 @@ class Instantiator {
         }
         return link;
     }
+    // R4d d1b: a `&T` -> `&I` Cast in an instance. One the checker left open (T mentioned a
+    // type parameter: empty link_name, "?" slots) takes the substituted type's vtable: its
+    // conformance methods, or a generic instance's template methods instantiated with the
+    // instance's args. Every slot instance is requested (placed with this instance).
+    void dyn_vtable(Expr& c) {
+        if (c.link_name.empty()) {
+            const Interface& interface = *c.dyn_interface;
+            const Type type = *c.args[0]->type.element;
+            auto calls = std::make_shared<std::vector<std::shared_ptr<const InstanceCall>>>();
+            bool any = false;
+            for (size_t i = 0; i < c.field_names.size(); ++i) {
+                calls->emplace_back();
+                if (c.field_names[i].empty()) {
+                    continue;
+                }
+                Expr probe;
+                probe.span = c.span;
+                probe.text = interface.requirements[i].name;
+                probe.bound_interface = &interface;
+                if (auto call = template_method(probe, type)) {
+                    c.field_names[i] = instance_link_name(call->generic->link_name, call->args);
+                    calls->back() = std::move(call);
+                    any = true;
+                } else {
+                    c.field_names[i] = concrete_method(probe, type);
+                    note_callee(c.field_names[i]);
+                }
+            }
+            c.link_name =
+                "crux_vt$" + type.name.str() + '$' + interface.module_name + '.' + interface.name;
+            if (any) {
+                c.dyn_slot_calls = std::move(calls);
+            }
+        }
+        if (c.dyn_slot_calls) {
+            for (const auto& call : *c.dyn_slot_calls) {
+                if (call) {
+                    pending.emplace_back(current,
+                                         Request{call, c.span, current_unit, current_depth + 1});
+                    callee_units[current].insert(unit_of.at(call->generic));
+                }
+            }
+        }
+    }
     // c4 slice 2 (D467): an enum's or a primitive's methods all come from impls (D570), written
     // in the type's or the interface's module (coherence) and linked `crux_fn_<module>$<T>.<m>`.
     // The one whose receiver is this type is the method (D118: one name per receiver type).
@@ -639,6 +683,10 @@ class Instantiator {
         c->layout_query = e.layout_query;
         c->field_names = e.field_names;
         c->field_indices = e.field_indices;
+        c->dyn_slot_calls = e.dyn_slot_calls;
+        if (e.kind == Expr::Cast && e.dyn_interface) {
+            dyn_vtable(*c);
+        }
         if (e.instance_call) {
             auto call = std::make_shared<InstanceCall>();
             call->generic = e.instance_call->generic;
@@ -767,6 +815,13 @@ void place_instances(const Program& program, Partition& result) {
             auto visit = [&](const Expr& e) {
                 if (e.instance_call) {
                     roots.push_back(instantiator.instance(e.instance_call, e.span, unit));
+                }
+                if (e.dyn_slot_calls) { // d1b: a generic instance's vtable slots
+                    for (const auto& call : *e.dyn_slot_calls) {
+                        if (call) {
+                            roots.push_back(instantiator.instance(call, e.span, unit));
+                        }
+                    }
                 }
             };
             if (function->body) {

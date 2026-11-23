@@ -374,7 +374,9 @@ class ModuleBuilder {
     Addr global(const std::string& name, const std::string& linkage, IrType type, const Init& init);
     // R4d d1: the constant `[N x ptr]` vtable `name` over `slots` (an empty name = a null slot):
     // linkonce_odr hidden in its own comdat when `comdat`, else internal. Its address.
-    Addr vtable(const std::string& name, bool comdat, const std::vector<Callee>& slots);
+    // d1b (D828): `words` (size, align) follow the slots as inttoptr constants.
+    Addr vtable(const std::string& name, bool comdat, const std::vector<Callee>& slots,
+                const std::vector<uint64_t>& words);
     // R4d d2: the address of `callee` as a `ptr` value (a `fn(..)` pointer).
     Value function_address(const Callee& callee);
     // Registers `body` (a literal struct) as the body of `named` and declares

@@ -4618,31 +4618,47 @@ class Checker {
                        ": a shared reference cannot give exclusive access",
                    e->span);
         }
-        if (concrete.form == Type::Parameter) {
-            s.fail("E0901",
-                   "a type parameter as `&" + shown +
-                       "` is not implemented yet; pass a concrete "
-                       "type",
-                   e->span);
-        }
-        if (concrete.form != Type::Named || !satisfies(concrete, interface)) {
+        if ((concrete.form != Type::Named && concrete.form != Type::Parameter) ||
+            !satisfies(concrete, interface)) {
             s.fail("E0102",
                    "expected " + display(target) + ", found " + display(e->type) + ": " +
                        display(concrete) + " does not implement " + shown,
                    e->span);
         }
-        const auto structure = program.structures->find(concrete.name);
-        const auto enumeration = program.enumerations->find(concrete.name);
-        if ((structure != program.structures->end() && structure->second->instance_of) ||
-            (enumeration != program.enumerations->end() && enumeration->second->instance_of)) {
-            s.fail("E0901", "a generic type instance as `&" + shown + "` is not implemented yet",
-                   e->span);
+        auto cast = std::make_unique<Expr>();
+        cast->kind = Expr::Cast;
+        cast->type = target;
+        cast->cast_type = target;
+        cast->span = e->span;
+        cast->dyn_interface = interface;
+        // d1b: `&T` with T a type parameter (or an instance naming one) inside a generic body:
+        // the instance clone picks the vtable of the substituted type (empty link_name here).
+        // field_names marks each slot: "" = not callable through `&I`, "?" = to resolve.
+        if (mentions_parameter(concrete)) {
+            for (const auto& r : interface->requirements) {
+                cast->field_names.emplace_back(dyn_refusal(r).empty() ? "?" : "");
+            }
+            cast->args.push_back(std::move(e));
+            e = std::move(cast);
+            return;
         }
+        // d1b: a generic instance's slots are its template's methods instantiated with the
+        // instance's args (dyn_slot_calls); the vtable symbol names the instance type.
+        const std::vector<Type>* instance_args = nullptr;
+        if (const auto structure = program.structures->find(concrete.name);
+            structure != program.structures->end() && structure->second->instance_of) {
+            instance_args = &structure->second->instance_args;
+        } else if (const auto enumeration = program.enumerations->find(concrete.name);
+                   enumeration != program.enumerations->end() && enumeration->second->instance_of) {
+            instance_args = &enumeration->second->instance_args;
+        }
+        std::vector<std::shared_ptr<const InstanceCall>> slot_calls;
         const std::string key = conformance_key(program, concrete);
         std::vector<std::string> slots;
         for (const auto& r : interface->requirements) {
             if (!dyn_refusal(r).empty()) {
                 slots.emplace_back();
+                slot_calls.emplace_back();
                 continue;
             }
             const Function* method = nullptr;
@@ -4653,22 +4669,34 @@ class Checker {
             if (!method) {
                 method = find_method(concrete, r.name, e->span);
             }
-            if (!method || method->link_name.empty() || !method->generics.empty()) {
+            const size_t owner_params = instance_args ? instance_args->size() : 0;
+            if (!method || method->link_name.empty() || method->generics.size() != owner_params ||
+                (instance_args && !method->generics.empty() &&
+                 method->owner_generics != owner_params)) {
                 s.fail("E0901",
                        "method '" + r.name + "' of " + display(concrete) + " for `&" + shown +
                            "` is not implemented yet (a default body or a built-in operator)",
                        e->span);
             }
-            slots.push_back(method->link_name);
+            if (method->generics.empty()) {
+                slots.push_back(method->link_name);
+                slot_calls.emplace_back();
+                continue;
+            }
+            auto call = std::make_shared<InstanceCall>();
+            call->generic = method;
+            call->args = *instance_args;
+            slots.push_back(instance_link_name(method->link_name, call->args));
+            slot_calls.push_back(std::move(call));
         }
-        auto cast = std::make_unique<Expr>();
-        cast->kind = Expr::Cast;
-        cast->type = target;
-        cast->cast_type = target;
-        cast->span = e->span;
-        cast->link_name = "crux_vt$" + key + '$' + interface->module_name + '.' + interface->name;
+        cast->link_name = "crux_vt$" + (instance_args ? concrete.name.str() : key) + '$' +
+                          interface->module_name + '.' + interface->name;
         cast->field_names = std::move(slots);
-        cast->dyn_interface = interface;
+        if (std::ranges::any_of(slot_calls, [](const auto& c) { return c != nullptr; })) {
+            cast->dyn_slot_calls =
+                std::make_shared<const std::vector<std::shared_ptr<const InstanceCall>>>(
+                    std::move(slot_calls));
+        }
         cast->args.push_back(std::move(e));
         e = std::move(cast);
     }

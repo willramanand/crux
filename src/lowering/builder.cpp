@@ -586,9 +586,10 @@ Addr ModuleBuilder::global(const std::string& name, const std::string& linkage, 
     const auto ref = sink.global(name, linkage, type, init);
     return {ref, type, ref};
 }
-Addr ModuleBuilder::vtable(const std::string& name, bool comdat, const std::vector<Callee>& slots) {
-    const auto type = types.array(slots.size(), types.ptr());
-    const auto ref = sink.vtable(name, comdat, slots);
+Addr ModuleBuilder::vtable(const std::string& name, bool comdat, const std::vector<Callee>& slots,
+                           const std::vector<uint64_t>& words) {
+    const auto type = types.array(slots.size() + words.size(), types.ptr());
+    const auto ref = sink.vtable(name, comdat, slots, words);
     return {ref, type, ref};
 }
 Value ModuleBuilder::function_address(const Callee& callee) {

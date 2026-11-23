@@ -5192,7 +5192,103 @@ fn main():i32{
                                          "--emit-llvm", "--cache-root", cache))
         self.assertEqual(data["status"], "success", data)
         holders = [ll for ll in cache.rglob("*.ll")
-                   if "@crux_vt$geo.Sq$geo.Shape = linkonce_odr hidden constant [1 x ptr]"
+                   if "@crux_vt$geo.Sq$geo.Shape = linkonce_odr hidden constant [4 x ptr]"
+                   in ll.read_text(encoding="utf-8")]
+        self.assertEqual(len(holders), 2, [str(p) for p in cache.rglob("*.ll")])
+
+    D1B_SOURCE = (
+        "module main;\n"
+        "import std::memory::Allocator; import std::memory::Heap; import std::memory::Layout;\n"
+        "import std::memory::AllocError; import std::memory::testing::Failing;\n"
+        "interface Shape { fn area(self: &Self): i32; fn unit(): i32; }\n"
+        "struct Sq impl Shape { s: i32; }\n"
+        "fn Sq.area(self: &Sq): i32 { return self.s * self.s; }\n"
+        "fn Sq.unit(): i32 { return 1; }\n"
+        "struct Box2<T> impl Shape { v: T; k: i32; }\n"
+        "fn Box2.area(self: &Self): i32 { return self.k + 1; }\n"
+        "fn Box2.unit(): i32 { return 2; }\n"
+        "fn measure(s: &Shape): i32 { return s.area(); }\n"
+        "fn generic<T: Shape>(t: &T): i32 { let s: &Shape = t; return measure(s) + measure(t); }\n"
+        "fn wrapped<T>(v: T): i32 { let b = Box2<T> { v: move v, k: 6 }; return measure(&b); }\n"
+        "fn one(a: &Allocator): i32 fails AllocError {\n"
+        "    let layout = try Layout.from_size_align(8, 8); let p = try a.alloc(layout);\n"
+        "    unsafe { a.free(p, layout); } return ok(0); }\n"
+        "fn tries(a: &Allocator): i32 { var n: i32 = 0; var i: i32 = 0;\n"
+        "    while (i < 4) { let r = one(a);\n"
+        "        if (match r { ok(v) => false, err(e) => true, }) { n = n + 1; } i = i + 1; }\n"
+        "    return n; }\n"
+        "fn main(): i32 {\n"
+        "    let sq = Sq { s: 3 };\n"
+        "    if (generic(&sq) != 18) { return 1; }\n"
+        "    let b = Box2<u8> { v: 1, k: 4 };\n"
+        "    if (measure(&b) != 5) { return 2; }\n"
+        "    if (generic(&b) != 10) { return 3; }\n"
+        "    if (wrapped(7 as i64) != 7) { return 4; }\n"
+        "    let f = Failing.new(Heap {}, 2);\n"
+        "    if (tries(&f) != 1) { return 5; }\n"
+        "    let h = Heap {}; if (tries(&h) != 0) { return 6; }\n"
+        "    return 42;\n"
+        "}\n")
+
+    def test_interface_reference_from_type_params_and_instances_runs(self):
+        # R4d d1b: `&T` -> `&I` with T a bounded type parameter (vtable picked per instance),
+        # `&Box2<u8>` / `&Failing<Heap>` -> `&I` (slots = the template's methods instantiated
+        # with the instance's args), and `&Box2<T>` inside a generic fn. Failing fails request 2
+        # through `&Allocator`. Old code: E0901 "a type parameter as `&Shape`" / "a generic
+        # type instance as `&Shape`".
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(self.D1B_SOURCE, 42, mode=mode)
+        self.accept(self.D1B_SOURCE, env=recheck)
+
+    def test_interface_reference_vtable_release_slots(self):
+        # R4d d1b (D828): after the requirement slots come T's drop glue (null when T needs no
+        # cleanup), size and align; an instance's vtable names the instance type.
+        source = self.D1B_SOURCE.replace(
+            "fn main(): i32 {\n",
+            "struct Res impl Shape { v: i64; }\n"
+            "fn Res.area(self: &Self): i32 { return 1; }\nfn Res.unit(): i32 { return 0; }\n"
+            "drop fn Res(self: &mut Res) { }\n"
+            "fn main(): i32 {\n    let res = Res { v: 1 }; if (measure(&res) != 1) { return 9; }\n")
+        path = self.fixture(source)
+        cache = path.parent / "slots-cache"
+        output = path.parent / ("slots.exe" if os.name == "nt" else "slots")
+        data = self.envelope(self.invoke("build", path, "-o", output, "--format", "json",
+                                         "--emit-llvm", "--cache-root", cache))
+        self.assertEqual(data["status"], "success", data)
+        text = "".join(ll.read_text(encoding="utf-8") for ll in cache.rglob("*.ll"))
+        self.assertIn("@crux_vt$main.Res$main.Shape = linkonce_odr hidden constant [5 x ptr] "
+                      "[ptr @crux_fn_main$Res.area, ptr null, ptr @crux_drop$main.Res, "
+                      "ptr inttoptr (i64 8 to ptr), ptr inttoptr (i64 8 to ptr)], comdat", text)
+        self.assertIn('@"crux_vt$main.Box2<u8>$main.Shape" = linkonce_odr hidden constant '
+                      '[5 x ptr] [ptr @crux_fn_main$Box2.area$g', text)
+        self.assertIn("ptr null, ptr inttoptr (i64 0 to ptr), ptr inttoptr (i64 1 to ptr)], "
+                      "comdat", text)  # Heap: zero-sized, no drop
+
+    def test_interface_reference_instance_vtable_dedupes_across_modules(self):
+        # R4d d1b: two modules coerce `&geo::Cell<u8>` to `&geo::Shape`: each CGU holds the
+        # instance vtable's comdat copy (and the slot instance), the program links and runs.
+        files = {
+            "main.cx": "module app; import geo; import user;\n"
+                       "fn main(): i32 { let c = geo::Cell<u8> { v: 3 }; let a: &geo::Shape = &c;\n"
+                       "    return a.area() + user::twice(&c) - 3; }\n",
+            "geo.cx": "module geo;\n"
+                      "pub interface Shape { fn area(self: &Self): i32; }\n"
+                      "pub struct Cell<T> impl Shape { pub v: T; }\n"
+                      "pub fn Cell.area(self: &Self): i32 { return 14; }\n",
+            "user.cx": "module user; import geo;\n"
+                       "fn area_of(x: &geo::Shape): i32 { return x.area(); }\n"
+                       "pub fn twice(c: &geo::Cell<u8>): i32 { return area_of(c) * 2; }\n",
+        }
+        source = self.import_program(files, exit_code=39)  # 14 + 28 - 3
+        cache = source.parent / "cache"
+        output = source.parent / ("dedupe.exe" if os.name == "nt" else "dedupe")
+        data = self.envelope(self.invoke("build", source, "-o", output, "--format", "json",
+                                         "--emit-llvm", "--cache-root", cache))
+        self.assertEqual(data["status"], "success", data)
+        holders = [ll for ll in cache.rglob("*.ll")
+                   if '@"crux_vt$geo.Cell<u8>$geo.Shape" = linkonce_odr hidden constant'
                    in ll.read_text(encoding="utf-8")]
         self.assertEqual(len(holders), 2, [str(p) for p in cache.rglob("*.ll")])
 
