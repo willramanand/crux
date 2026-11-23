@@ -1241,6 +1241,11 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 - [x] closures | R4d d3 s1: `cruxc capabilities` keeps `closures` unsupported (stage partial); add an unsupported_details line | src/main.cpp:180 | done d3 slice 2
 - [ ] closures | R4d d3 s2: no recheck-instances leg for Fn-bound calls (cloned call = direct closure call; recheck path untested) | src/codegen/instances.cpp closure_call | HX1
 - [ ] closures | R4d d3 s2: no model / differential (borrow_shapes) cases for closure type args; loans rely on the by-value ref struct argument rule | tests/borrow_shapes.py | HX1
+- [ ] closures | R4d d3 s3: no model / differential (borrow_shapes) cases for `&Fn` loans or by-copy borrow captures; FAST MODE example tests only | tests/borrow_shapes.py | HX1
+- [ ] closures | R4d d3 s3: `&Fn` coercion / by-copy captures not exercised in generic instances or recheck-instances (closures in generic fns still E0901) | src/checker.cpp fn_interface_coercion | HX1
+- [ ] closures | R4d d3 s3: BUG: `fn S.run(self: &mut S) { let f = fn() => self.n; }` (read-only capture of a `&mut` self) gives E0901; reborrow as shared = first d3 slice 4 item | src/checker.cpp:6255-6296 closure capture | d3 slice 4
+- [ ] closures | R4d d3 s3: assigning a captured `&T` (`r = q` in the body) reports the slice-4 `&mut` capture E0901 instead of an E0104-style message | src/checker.cpp closure_value | HX1
+- [ ] closures | R4d d3 s3: no LSP hover / grammar test for `&Fn(A): R` types (tree-sitter parses `Fn(` as a call-like type path? untested) | editors/, src/lsp | HX1
 - [ ] closures | R4d d3 s2: E0414 names the env as `main::$closure0$env`; LSP hover shows bound `F: Fn` without its signature | src/checker.cpp meets_fn_bound, src/lsp/features_navigation.cpp:1131 | HX1
 - [ ] closures | R4d d3 s2: F in a generic body may flow into another generic's unbounded T (locals only, no escape since signatures keep F whole) and raw-memory writes of F are unchecked | src/checker.cpp closure_parameters_stay | HX1
 - [ ] closures | R4d d3 s2: `(*p)(x)` / `a[i](x)` on an F-typed place E0901; Fn bound + other bounds E0901; Fn-shared F not copyable (needs `move f`) | src/checker.cpp fn_pointer_call | HX1

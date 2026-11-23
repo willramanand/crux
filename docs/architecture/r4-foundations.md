@@ -517,6 +517,13 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      its loans are the by-value argument's. Instances call the closure fn directly. A `fn(A): R`
      pointer meets the bound. F is noncopyable in the body (`move f`). Alt: Rust-style copyable
      F when every capture is shared, or letting F flow into results with the loans carried.
+748. D748 (d3 slice 3): `&Fn(A): R` / `&mut FnMut(A): R` = a d1 fat ref whose vtable is
+     `[call, drop, size, align]` (slot 0 = the closure fn, which takes the env pointer first);
+     only `&c` / `&mut c` of a capturing closure coerces (a fn pointer keeps `fn(A): R`; a bounded
+     `&F` waits, E0901). `&FnMut` must be `&mut` to call. A capture whose binding is a shared
+     borrow (`&T`, `self: &S`, slices, StringView, `&I`) is copied into the env as-is (field type =
+     the borrow, loans carried by the ref struct) instead of `&&T`; `&mut T` / ref struct captures
+     stay E0901. Alt: a thunk so fn pointers coerce to `&Fn`; reborrowing `&mut T` captures.
 828. D828 (d1b builder) vtable release slots are trailing: `[req 0..N-1, drop, size, align]` (N = requirement
      count). Requirement slot indices stay as d1; `drop` = T's drop glue `crux_drop$T(ptr)` or null when T needs
      no cleanup; size / align = `ptr inttoptr (i64 w to ptr)` (LLVM alloc size / ABI align). One `[N+3 x ptr]`
@@ -616,7 +623,11 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
     use, E0102 to `fn(A): R` (D746, notes `### d3 slice 1`).
   - d3 slice 2 [x] `F: Fn(A): R` / `FnMut(A): R` bounds on generic fns, static dispatch per closure type
     (D747, notes `### d3 slice 2`).
-  - d3 slice 3 [ ] `&Fn` / `&mut FnMut` through d1 fat refs, borrow-typed / nested / generic-fn captures.
+  - d3 slice 3 [x] `&Fn` / `&mut FnMut` through d1 fat refs, `f: &F` / `&mut F` bound calls, shared-borrow
+    captures (`self`, slices, `&T`) (D748, notes `### d3 slice 3`).
+  - d3 slice 4 [ ] FIRST: a `self: &mut S` / `&mut T` capture the body only reads reborrows as shared (method
+    `fn S.run(self: &mut S) { let f = fn() => self.n; }` gives E0901 today); then nested-closure captures, captures in generic fns (+ recheck-instances leg), `&mut T` /
+    ref struct captures, bounded `&F` as `&Fn`, `&Fn` meeting an Fn bound (notes `### d3 slice 3` Left).
 - d4 [O] Stage 4: `[move x]`, `own Fn..` through `new`, the all-owned rule. Check: trace tests (each capture dropped
   once).
 - d5 [O] Dogfood: a1's paper code as `tests/r4_paper/` run tests (iterators over Slice, sort_by, fixed-capacity Map
@@ -1609,3 +1620,33 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
 - Left (slice 3+): `&Fn` / `&mut FnMut` through d1 fat refs (vtable call slot), capturing
   borrow-typed bindings (`self`, slices), nested / generic-fn captures, recheck-instances leg for
   bound calls, LSP hover of the Fn bound signature, model / differential cases.
+
+### d3 slice 3 (branch `r4d-d3c-closures`; D748)
+
+- Type: parser `type_atom` reads `Fn(A): R` / `FnMut(..)` / `FnOnce(..)` as `Type::fn_interface_type`
+  = an `Interface` leaf carrying `params` / `element` like a FnPointer (`Type::fn_interface()`,
+  `fn_interface_mutable()`); `resolve_type` resolves it behind `&` / `&mut` via the `fn(..)` pointer
+  rules (generic / borrow-returning refusals shared), owned `Fn(..)` / `&FnOnce` E0901. Display
+  `Fn(i32): i32`.
+- Coercion (`fn_interface_coercion`): `&c` / `&mut c` of a capturing closure env -> a d1 Cast,
+  `link_name` `crux_vt$<env>$Fn|FnMut`, one slot = the closure fn (its `$env` param is the data
+  pointer), so lowering (`Backend::interface_reference`) + loans (Cast passes the source's) are
+  d1's. E0102: FnMut closure as `&Fn`, shared as `&mut`, signature, non-closure. Bounded `&F`
+  -> `&Fn` E0901 (needs per-instance vtable like d1b).
+- Calls (`fn_pointer_call`): `&Fn` -> Call with `dyn_slot` 0, no `dyn_interface`
+  (`Backend::dynamic_call` sizes the table as 1); `&FnMut` needs `&mut` (E0102). `f: &F` / `&mut F`
+  (F Fn-bounded) -> `closure_bound_call` with `f` itself as env ref; `Instantiator::closure_call`
+  derefs it when F = a fn pointer. `dyn_method` on `&Fn` -> E0102.
+- Captures: `Capture::by_copy` for a shared-borrow binding (`&T`, `self: &S`, slices, StringView,
+  `&I` / `&Fn`), not assigned: env field = the borrow itself, initializer copies it, the body reads
+  `$env.x` (no deref; `x.m()` stays a dotted call). `&mut T` / ref struct captures E0901 slice 4.
+- Tests: `test_closure_references_run` (&Fn, &mut FnMut, `&F` / `&mut F`, fn pointer via `&F`,
+  `self` / slice / `&T` / `&Fn` captures; O0 + O2), `test_closure_reference_rules` (E0202 x 2,
+  E0102 x 6, E0901 x 3); `test_borrowing_closure_rules` borrow case -> `&mut` capture,
+  `test_closure_bound_rules` `&F` cases -> FnMut-through-`&F` E0102. Manual ch18 `Closure
+  references`, ch13 E0102 / E0901 rows; capabilities `closures` detail. No seed case touches it.
+- Left (slice 4): FIRST a read-only capture of `self: &mut S` / `&mut T` reborrows as shared (E0901 today), then
+  captures in nested closures, captures in generic fns (generic env structs +
+  recheck-instances leg), `&mut T` / ref struct captures (reborrow), bounded `&F` as `&Fn`, `&Fn`
+  meeting an `F: Fn` bound, fn pointers as `&Fn` (thunk), LSP hover of Fn bounds, model /
+  differential cases for closure loans.
