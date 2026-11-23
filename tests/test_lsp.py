@@ -807,6 +807,26 @@ class LspTests(unittest.TestCase):
         self.assertIn('fn area(self: &Self): i32',hover('area()'))  # the requirement
         self.assertEqual(client.stop(),0)
 
+    def test_hover_shows_unsafe_interface(self):
+        # R5.7b (D840): the conformance's interface path hovers `unsafe interface Raw`.
+        text=('module main;\n\nunsafe interface Raw {\n    fn get(self: &Self): i32;\n}\n\n'
+              'interface Safe {\n    fn put(self: &Self): i32;\n}\n\n'
+              'struct A impl unsafe Raw, Safe {}\n\nfn A.get(self: &Self): i32 {\n    return 1;\n}\n\n'
+              'fn A.put(self: &Self): i32 {\n    return 2;\n}\n\nfn main() {}\n')
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        self.assertEqual(errors(client.diagnostics(path)),[])
+        def hover(needle):
+            at=text.index(needle)+1
+            got=client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                                                    'position':position(text,at,False)})
+            return (got or {}).get('contents',{}).get('value','')
+        self.assertIn('unsafe interface Raw',hover('Raw, Safe'))
+        self.assertIn('interface Safe',hover('Safe {}'))
+        self.assertNotIn('unsafe',hover('Safe {}'))
+        self.assertEqual(client.stop(),0)
+
     def test_hover_shows_function_pointers_and_closures(self):
         # R4d d2: a `fn(A): R` local bound to a closure literal / a named fn hovers with the
         # pointer type; a closure parameter hovers like any parameter.

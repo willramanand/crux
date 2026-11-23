@@ -391,6 +391,8 @@ module.exports = grammar({
     interface_declaration: $ => seq(
       optional($.annotations),
       optional($.visibility_modifier),
+      // R5.7b (D840): `unsafe interface I` (implementing it is the unsafe act).
+      optional(field('unsafe', 'unsafe')),
       'interface',
       field('name', $._type_identifier),
       optional(field('type_parameters', $.type_parameters)),

@@ -957,6 +957,11 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
         struct_declaration(src, p);
         return;
     }
+    // R5.7b (C++ parser `unsafe_interface`, D840): `unsafe interface I { .. }`.
+    if (spells(src, p.tok, "unsafe".bytes()) &&
+        spells(src, lex::next(src, p.tok.end), "interface".bytes())) {
+        eat(src, p, "unsafe".bytes());
+    }
     if (eat(src, p, "interface".bytes())) {
         interface_declaration(src, p);
         return;

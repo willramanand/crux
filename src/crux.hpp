@@ -1339,6 +1339,9 @@ struct Interface {
     std::vector<TargetPredicate> target_conditions = {};
     bool poisoned = false;
     bool placeholder = false;
+    // R5.7b (D840): `unsafe interface I` = implementing it is the unsafe act; every
+    // conformance writes `impl unsafe I` (E0422 without), calls stay safe.
+    bool unsafe_interface = false;
     Span doc = {};
 };
 // A module-level `static_assert(cond, "msg");` item: expr = the Call; span = annotations through
@@ -1360,6 +1363,7 @@ struct StatementRecord {
     std::vector<TargetPredicate> target_conditions = {};
     std::optional<Type> resolved_target; // set by the checker's signature pass
     bool poisoned = false;
+    bool unsafe_marker = false; // the statement's `impl unsafe I` (R5.7b, D840)
 };
 // IS1 A1 (spec 11 / 20 `conf_list`, `conformance_stmt`): one `impl [unsafe] I<..>` item of a
 // struct / enum head (`struct T impl I, J { .. }`) or of a module-scope statement

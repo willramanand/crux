@@ -943,7 +943,9 @@ struct ConformanceSite {
     bool requirement = false; // targets = the requirement, then every method meeting it
 };
 std::string interface_summary(const Interface& interface) {
-    std::string text = "```crux\ninterface " + interface.name + "\n```";
+    // R5.7b (D840): an `unsafe interface` says so (implementing it is the unsafe act).
+    std::string text = std::string("```crux\n") + (interface.unsafe_interface ? "unsafe " : "") +
+                       "interface " + interface.name + "\n```";
     std::string needs;
     for (const auto& type : interface.types) {
         needs += (needs.empty() ? "" : ", ") + std::string("`type ") + type.name + "`";

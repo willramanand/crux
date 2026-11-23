@@ -13251,6 +13251,34 @@ class Phases {
         bool local_argument = false;
     };
     // `self_type` yields the implementing type for a defaulted `Rhs = Self` argument (c7).
+    // R5.7b (D840): a conformance's `impl unsafe I` must match I's safety. Implementing an
+    // `unsafe interface` is the unsafe act (its callers trust the contract), so a plain
+    // `impl I` is E0422; `unsafe` on a safe interface is E0102 (D703; Share / Transfer are
+    // E0901 before this, at the written name). Both report and continue: the conformance still
+    // registers, so its uses stay quiet (one diagnostic per mistake).
+    static void check_conformance_safety(Source& source, bool unsafe_marker,
+                                         const Interface& interface, Span span) {
+        if (interface.unsafe_interface == unsafe_marker) {
+            return;
+        }
+        std::string message;
+        if (interface.unsafe_interface) {
+            message = "interface ";
+            message += interface.name;
+            message += " is an unsafe interface; write `impl unsafe ";
+            message += interface.name;
+            message += "` and keep its documented contract";
+        } else {
+            message = "'unsafe' marks only a conformance to an unsafe interface or ";
+            message += "Share / Transfer (D703); interface ";
+            message += interface.name;
+            message += " is safe";
+        }
+        try {
+            source.fail(interface.unsafe_interface ? "E0422" : "E0102", message, span);
+        } catch (const Stop&) { // NOLINT(bugprone-empty-catch): reported; checking goes on
+        }
+    }
     ResolvedInterface resolve_interface(Unit& unit, const Type& written, Span span,
                                         const std::function<Type()>& self_type = {}) {
         auto& module = unit.module;
@@ -13561,9 +13589,6 @@ class Phases {
                                     "'unsafe " + path + "' lands with atomics (not implemented)",
                                     decl.span);
                     }
-                    source.fail("E0102",
-                                "'unsafe' marks only a Share / Transfer conformance (D703)",
-                                decl.span);
                 }
                 if (path == "Plain" && !written_interface(unit, decl.interface_type)) {
                     // D575: the same refusal as the list form, before placement rules.
@@ -13655,6 +13680,7 @@ class Phases {
                 impl.interface_span = decl.interface_span;
                 impl.target_span = decl.target_span;
                 impl.target_conditions = decl.target_conditions;
+                impl.unsafe_marker = decl.unsafe_marker;
                 decl.statement_record = module.statement_records.size();
                 module.statement_records.push_back(std::move(impl));
                 made.emplace_back(target, *decl.statement_record);
@@ -13807,6 +13833,7 @@ class Phases {
                 auto resolved = resolve_interface(unit, impl.interface_type, impl.interface_span,
                                                   [&] { return *impl.resolved_target; });
                 Interface* interface = resolved.interface;
+                check_conformance_safety(source, impl.unsafe_marker, *interface, impl.span);
                 Module* home = resolved.home;
                 Unit* owner = resolved.owner;
                 const std::string& instance = resolved.instance;
@@ -14077,9 +14104,6 @@ class Phases {
                                     "'unsafe " + path + "' lands with atomics (not implemented)",
                                     decl.span);
                     }
-                    source.fail("E0102",
-                                "'unsafe' marks only a Share / Transfer conformance (D703)",
-                                decl.span);
                 }
                 resolving = true;
                 // is1-c3b: `struct Wrap<T> impl Tag<T>` / `enum E<T> impl I<T>` -> the
@@ -14104,6 +14128,8 @@ class Phases {
                     });
                 }();
                 resolving = false;
+                check_conformance_safety(source, decl.unsafe_marker, *resolved.interface,
+                                         decl.span);
                 decl.resolved_target = conformance_target(unit, decl.target, decl.target_span);
                 const auto& target = *decl.resolved_target;
                 auto& lists = declared[{resolved.instance, target.name.str()}];
@@ -15150,7 +15176,7 @@ std::string interface_text(const Module& module) {
         if (!interface.public_symbol) {
             continue;
         }
-        out << "interface " << interface.name;
+        out << (interface.unsafe_interface ? "unsafe " : "") << "interface " << interface.name;
         for (const auto& g : interface.generics) {
             out << (&g == &interface.generics.front() ? '<' : ',') << g.name;
         }

@@ -307,6 +307,29 @@ fn main(): i32 {
 }
 ```
 
+**`E0422`, unsafe interface without `unsafe`.** Callers of an `unsafe interface` trust its
+contract (an `Allocator` block really has `layout.size()` bytes), so a conformance must write
+`impl unsafe I` and keep that contract ([chapter 14](14-unsafe-raw-memory.md#unsafe-blocks-and-functions),
+D840). `impl unsafe` on a safe interface is `E0102`.
+
+```crux expect-error=E0422
+module diagnostics::unsafe_conformance;
+
+unsafe interface Narrow {
+    fn width(self: &Self): usize;
+}
+
+struct Wide impl Narrow {}
+
+fn Wide.width(self: &Self): usize {
+    return 9;
+}
+
+fn main(): i32 {
+    return 0;
+}
+```
+
 **`E0421`, not callable through `&I`.** A requirement without a `self` receiver, with `self` by
 value, generic, or mentioning `Self` in a parameter or the result has no slot an interface
 reference can call (spec §11 Object safety, checked per method). Call it on the concrete type
@@ -434,6 +457,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0419` | interface: a member definition repeats its generic owner's parameters (`fn Holder<T>.I<A>.m`) | [4](04-structs-methods.md) |
 | `E0420` | interface: a type stands for `T` under an operator bound (`T: ops::Add`, which means `Output = T`) but its conformance's `Output` is another type | [16](16-operators.md) |
 | `E0421` | interface: a method called through `&I` has no `self` receiver, takes `self` by value, is generic, or mentions `Self` | 13, [4](04-structs-methods.md) |
+| `E0422` | interface: a conformance to an `unsafe interface` misses `impl unsafe` | 13, [14](14-unsafe-raw-memory.md) |
 | `E0501` | bad constant arithmetic (overflow, constant index) | [3](03-types.md), [11](11-arrays-views.md) |
 | `E0601` | C storage (`extern C let` / `var`) read or written outside `unsafe { }`, or a safe reference `&g` / `&mut g` to it (use `&raw`) | [17](17-c-interop.md) |
 | `E0602` | write to read-only C storage: assignment to an `extern C let` or `&raw mut` of it | [17](17-c-interop.md) |

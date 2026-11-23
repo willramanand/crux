@@ -1,4 +1,47 @@
 ================================================================================
+Unsafe interface and unsafe conformances
+================================================================================
+
+pub unsafe interface Allocator {
+    unsafe fn free(self: &Self, block: u8*);
+}
+
+struct Heap impl unsafe Allocator {}
+
+u8 impl unsafe Allocator;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (interface_declaration
+    (visibility_modifier)
+    (type_identifier)
+    (declaration_list
+      (function_declaration
+        (function_modifiers)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (reference_type
+              (type_identifier)))
+          (parameter
+            (identifier)
+            (pointer_type
+              (type_identifier)))))))
+  (struct_declaration
+    (type_identifier)
+    (conformance_list
+      (conformance_item
+        (type_identifier)))
+    (field_declaration_list))
+  (conformance_statement
+    (type_identifier)
+    (conformance_list
+      (conformance_item
+        (type_identifier)))))
+
+================================================================================
 Interface with associated type and Self paths
 ================================================================================
 

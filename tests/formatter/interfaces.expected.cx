@@ -41,6 +41,14 @@ struct Sprite impl Score, Debug {
 struct Cell impl unsafe Share, Mul<f32> {
     p: u8*;
 }
+// R5.7b (D840): an unsafe interface; each conformance writes `impl unsafe`.
+pub unsafe interface Raw {
+    fn get(self: &Self): i32;
+}
+struct Grid impl unsafe Raw {
+    n: i32;
+}
+u8 impl unsafe Raw;
 enum Kind impl Score {
     circle,
     square

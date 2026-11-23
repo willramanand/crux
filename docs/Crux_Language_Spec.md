@@ -604,6 +604,8 @@ For an externally exposed public type implementing a public interface, required 
 
 If interfaces implemented by one type require the same method name with incompatible signatures, conformance is rejected; Crux does not choose an implementation by declaration order or add overload resolution. Use distinct methods/interfaces or adapter types. Implementing the same interface (with the same type arguments) twice is an error.
 
+Unsafe interfaces (D840, staged R5.7b): `unsafe interface I { .. }` declares an interface whose callers rely on a contract the compiler cannot check in the implementations (`std::memory::Allocator`: a returned block has the requested size and alignment). Implementing it is the unsafe act: every conformance writes `impl unsafe I` (list item or statement; E0422 without), documented with the invariant it keeps; `impl unsafe` on a safe interface is E0102 (the `Share` / `Transfer` markers stay E0901 until atomics). Calls of its methods, bounds `T: I` and interface references are ordinary safe code. By contrast, `unsafe fn` requirements in a safe interface already mark caller obligations per method (section 15); the interface-level mark is the implementer's obligation.
+
 Conformance is not inheritance of fields or method bodies. Interface default method bodies: L7 (core-ergonomics.md D648, D-C224: two defaults for one method with no `fn T.m` -> E0416). There is no class inheritance.
 
 At a typed borrowing boundary, a reference to a verified conforming concrete type may form the corresponding interface reference. This is a compiler-defined borrow-preserving conversion, not implicit allocation or a user-defined conversion. Exclusive access cannot be created from a read-only reference. Interface references retain the original loan and obey the same no-escape restrictions as other references. An interface cannot bypass the returned-borrow dependency contracts or borrowed-field (`ref struct`) rules of section 6. Object-safety restrictions below still apply.
@@ -623,6 +625,7 @@ Interface diagnostics:
 | A public conformance has an insufficiently visible method | E0417 |
 | A conformance is declared more than once | E0418 |
 | A member definition repeats its generic owner's parameters (`fn Holder<T>.I<A>.m`, `type Holder<T>.I<A>.Name`; one spelling, params implicit, D727) | E0419 |
+| A conformance to an `unsafe interface` is not written `impl unsafe I` (D840) | E0422 |
 
 Related spans should point to the conformance declaration, the interface requirement, and the conflicting/missing method as appropriate. Existing schema-versioned JSON output remains applicable; no schema change is required by these codes. `syntax_adjustment_cases.json` supplements the core and C-interop seed cases with interface fixtures for this table (`&I` cases wait for R4d).
 
@@ -1233,7 +1236,7 @@ unsafe fn write_value(pointer: u32*, value: u32) {
 
 An unsafe function declares caller obligations; its body is not an implicit unsafe block. Unsafe blocks permit specific operations, not arbitrary violation of unrelated ownership invariants.
 
-Raw pointers are not automatically lifetime-tracked or valid. Constructing references from raw memory requires proof of non-nullness, alignment, initialization, lifetime, and correct exclusivity. Integer-to-pointer operations, unchecked indexing, allocator implementations, volatile memory operations, and foreign synchronization need documented unsafe contracts.
+Raw pointers are not automatically lifetime-tracked or valid. Constructing references from raw memory requires proof of non-nullness, alignment, initialization, lifetime, and correct exclusivity. Integer-to-pointer operations, unchecked indexing, allocator implementations, volatile memory operations, and foreign synchronization need documented unsafe contracts. Allocator implementations are `impl unsafe Allocator` conformances of the `unsafe interface Allocator` (section 11 Unsafe interfaces, E0422).
 
 LLVM attributes such as nonnull, alignment, noalias, and arithmetic overflow flags MUST reflect proved source semantics. Never attach them merely because they improve a benchmark. Runtime checks are lowered before optimization; failing checked operations cannot become optimizer-licensed undefined behavior.
 

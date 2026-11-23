@@ -413,9 +413,11 @@ fn main(): i32 {
 
 When the interface and the type are both `pub`, the methods that meet it must be `pub` too
 (`E0417`); `pub` on a `T impl I;` statement is a syntax error, since exposure follows the
-interface and the type. `unsafe` before an interface in a list (`struct Foo impl unsafe Share`)
-is reserved for the `Share` / `Transfer` markers, which land with atomics (`E0901` today); on any
-other interface it is `E0102`. The old `impl I for T { .. }` block is removed: it reports `E0701`
+interface and the type. `unsafe` before an interface in a list (`struct Foo impl unsafe Alloc`)
+or a statement (`u8 impl unsafe Alloc;`) is required exactly when the interface is an
+`unsafe interface` ([chapter 14](14-unsafe-raw-memory.md#unsafe-blocks-and-functions); missing:
+`E0422`, on a safe interface: `E0102`); the `Share` / `Transfer` markers land with atomics
+(`E0901` today). The old `impl I for T { .. }` block is removed: it reports `E0701`
 and the parser skips it. The interface errors `E0412`-`E0418` and `E0701` have examples in
 [Diagnostics](13-diagnostics.md#interface-and-conformance-errors).
 

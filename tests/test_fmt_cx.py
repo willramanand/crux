@@ -298,6 +298,9 @@ LAYOUT_SNIPPETS = {
                         b" { fn f(); }\nstruct S { }\n@target::family(\"posix\") S impl I;\n"
                         b"@target::os(\"windows\") pub interface K { }\n"
                         b"@target::os(\"linux\") S impl K;\n@target::os(\"linux\") type S.T = i32;\n"),
+    # R5.7b (D840): `unsafe interface I` and `impl unsafe I` conformances.
+    "unsafe-interface": (b"module m;\npub unsafe interface Raw { unsafe fn f(self: &Self); }\n"
+                         b"struct S impl unsafe Raw { }\nu8 impl unsafe Raw;\n"),
     # Slice 5 statement ends: annotations (interfaces / conformance statements too, D-C85), nested
     # statement matches; `(a)` keeps the Name shape; method calls on members.
     "statement-ends": (b"module m;\n@target::os(\"windows\") import a;\n"

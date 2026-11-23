@@ -2666,8 +2666,15 @@ class Parser {
                     m.structures.push_back(std::move(structure));
                     continue;
                 }
+                // R5.7b (D840): `unsafe interface I` (implementing it is the unsafe act).
+                const bool unsafe_interface =
+                    at("unsafe") && pos + 1 < ts.size() && ts[pos + 1].text == "interface";
+                if (unsafe_interface) {
+                    take();
+                }
                 if (eat("interface")) {
                     Interface interface;
+                    interface.unsafe_interface = unsafe_interface;
                     interface.span.start = f.span.start;
                     interface.name = identifier().text;
                     interface.module_name = m.name;
