@@ -344,6 +344,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 
 - [ ] params | R5.8b review nits: (1) unrelated churn `"render-bom":b".."` lost its space -> restore | tests/test_fmt_cx.py:458; (2) tree-sitter accepts `params var xs: Slice<T>` (C++ + fmt-cx reject) -> make `var` and `params` exclusive or comment lenient | editors/tree-sitter-crux/grammar.js:236; (3) fmt-cx params `Slice<..>` check is on spelled bytes -> add layout snippets `Slice<Slice<i32>>` (`>>` token) + qualified spelling | tools/fmt-cx/layout.cx:698 | HX
 
+- [ ] checker | R4d d4 s4 review nits: (1) bounded-F place callee wrapped in Borrow/Move view before arity check -> E0102 'wrong argument count for closure' names 'move' / '&' instead of the capture -> save callee text first or check arity before wrap | src/checker.cpp:6122-6150; (2) guard widened Name -> any place: `(*p)()` with p: &F, F: FnOnce now gets E0902 'partial moves' not E0901 'bind it first' -> limit new path to closure `$env` places + reject test | src/checker.cpp:6116 | HX
+
 ## Tooling (lane C)
 - [x] fmt-cx | (done `s1-fmt-2`) S1 slice 1 lexer: `$"` holes skipped by brace depth (text literal nested in a hole not scanned); `.invalid` has no error codes and no negative tests (C++ E0006 / E0007 / E0100); char literals not validated; trivia not emitted; corpus = 34 files, no fuzz | tools/fmt-cx/lex.cx interpolated / next, tests/test_fmt_cx.py | S1 slice 2
 - [x] fmt-cx | (done `s1-fmt-3`, D-C48 fixed cap 32) S1 slice 2: E0002 `$"` nesting limit not ported, Crux hole / interpolated recursion uncapped (stack overflow on hostile depth) (D-C46) | tools/fmt-cx/lex.cx hole / interpolated | HX
