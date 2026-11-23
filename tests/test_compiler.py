@@ -7466,6 +7466,22 @@ fn main():i32{
                 data = self.reject(head + body + "\n", code)
                 self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
 
+    def test_c_distinct_value(self):
+        # R6a.9b (bind-c handles): a `distinct D: T` over an integer <= 64 bits crosses a C
+        # signature / fn pointer as that integer; a distinct over a float / bool / distinct
+        # does not.
+        self.accept(
+            "module main;\ndistinct H: u64;\ndistinct S: i32;\n"
+            "export C fn echo(h: H, s: S): H { return h; }\n"
+            "extern C fn reg(cb: extern C fn(H): S);\n"
+            "c struct Holder { cb: extern C fn(S): H; }\nfn main() {}\n")
+        for repr in ("f64", "bool", "H"):
+            with self.subTest(repr=repr):
+                self.reject(f"module main;\ndistinct H: u64;\ndistinct D: {repr};\n"
+                            "extern C fn take(d: D);\nfn main() {}\n", "E0609")
+                self.reject(f"module main;\ndistinct H: u64;\ndistinct D: {repr};\n"
+                            "extern C fn reg(cb: extern C fn(D));\nfn main() {}\n", "E0609")
+
     def test_c_foreign_storage(self):
         # R6a.7 slice 4 (spec 14 Foreign storage): `extern C let / var` C globals, accessed only
         # in unsafe code, `let` read-only, C-compatible types, no initializer, no safe

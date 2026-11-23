@@ -202,9 +202,10 @@ class Generator {
         }
         const std::string crux = crux_name(name);
         // `enum { P_ONE = 1 }; #define P_ONE P_ONE` (glibc idiom): the macro re-states the enum
-        // constant already bound, so it is dropped, not an E0611 collision.
-        if (const auto taken = names_.find(crux);
-            taken != names_.end() && taken->second.starts_with("enum constant ")) {
+        // constant already bound, so it is dropped, not an E0611 collision. Only the same value:
+        // `enum { A = 1 }; #define A 2` stays a collision.
+        if (const auto taken = enum_constant_values_.find(crux);
+            taken != enum_constant_values_.end() && taken->second == literal) {
             return;
         }
         if (claim(crux, "macro", name)) {
@@ -711,6 +712,7 @@ class Generator {
                                   : value.size() < 10 || std::stoull(value) <= INT32_MAX;
             const std::string type = fits ? "c_int" : members->first;
             if (claim(crux_name(name), "enum constant", name)) {
+                enum_constant_values_[crux_name(name)] = value;
                 std::string item = "pub const " + crux_name(name);
                 item += ": ";
                 item += type;
@@ -1092,6 +1094,7 @@ class Generator {
     std::vector<std::string> skipped_;
     std::vector<std::string> collisions_;
     std::map<std::string, std::string> names_;
+    std::map<std::string, std::string> enum_constant_values_; // bound anonymous-enum constants
     std::map<Location, std::string> records_;
     std::map<Location, std::string> typedefs_;
     std::set<std::string> seen_functions_;

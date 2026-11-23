@@ -317,6 +317,13 @@ def idiom_cases(crux, work):
     expect("enum constant restated by `#define P_ONE P_ONE` -> bound once, no E0611",
            result.returncode == 0 and text.count("P_ONE") == 1 and "pub const P_TWO" in text,
            result.stderr + text)
+    # A macro reusing an enum constant's name with another value is a real collision.
+    (idiom / "restate2.h").write_text(
+        "enum { Q_ONE = 1 };\n#define Q_ONE 2\n", encoding="utf-8")
+    result = bind(crux, idiom / "restate2.h", idiom / "restate2.cx")
+    expect("`enum { Q_ONE = 1 }; #define Q_ONE 2` -> E0611, nothing written",
+           result.returncode == 1 and "E0611" in result.stderr
+           and not (idiom / "restate2.cx").exists(), result.stderr)
     # A bit-field of enum type binds as the enum's integer type (E0842 otherwise); in a union
     # it is refused with a reason (E0801 otherwise).
     (idiom / "bits.h").write_text(
