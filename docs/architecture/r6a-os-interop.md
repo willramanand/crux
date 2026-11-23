@@ -243,6 +243,16 @@ R6a.5 (args / env / path / fs boundary), R6a.11 (bind-c input, link names, spawn
   trees). `Metadata` = kind + size + raw mtime (seconds + nanos since the Unix epoch, no time type).
   Windows symlink = any name-surrogate reparse point (symlinks and junctions, like Rust).
   `create_dir_all`: any failure on a path that is a directory afterwards = success (Rust's rule).
+- D851 (R6a.4e slice 2) main `fails E` + `description`: `fn main(): void|i32 fails E` -> on `err(e)`
+  std prints `error: {e}` to stderr, exit 1 (Rust prints `Error: {e:?}`; Crux has no Debug). E prints
+  through the existing `$"{e}"` hole rules, extended by one: a named type (struct / enum) with
+  `description(self: &Self): StringView` formats as that text (Rust's `Error::description` name);
+  else E0107. `io::Error.description` = kind text ("not found"), no path (Error stores none; path
+  context = SX.3). `BufWriter`: 8 KiB default (Rust), buffer allocated on first write, drop flushes
+  and loses a failure (Rust), a failed flush drops the held bytes (Rust keeps them: never repeats
+  output), `line_flushed` = Rust `LineWriter`. No global buffered stdout: `print*` stay unbuffered
+  (D850). `read_line`: invalid UTF-8 -> U+FFFD (Rust fails InvalidData), one byte per OS call
+  (never reads past the line; no global stdin buffer).
 - D850 (R6a.4e) print shape: `io::print` / `println` / `eprint` / `eprintln` return `fails io::Error`
   (Rust panics; Crux has no panic for I/O, so `try` it, `discard` it, or `match` it). `$".."` reaches
   them only as a statement form (expression statement, `try`, `discard`, `return`, statement `match`
@@ -743,3 +753,27 @@ Estimate: 11 steps / 27 slices
 - Left (slice 2+): main `fails E` (needs an error-printing protocol: no Display interface yet),
   `BufWriter`, `read_line` (+ `lines()` after DF.3), `Write.write_str` as an interface default (L7),
   perf println loop vs C printf, SIGPIPE / closed-stdout test, manual ch20 common-tasks rewrite.
+
+### R6a.4e slice 2 (branch `r6a-4e2-io-dx`, implementation notes)
+- main `fails E` (D851): `parser.cpp` `failing_main` renames the user fn to `$main`, adds a hidden
+  `import std::io as $io` and a synthesized `fn main(): i32` (`match $main() { ok => 0 / v,
+  err($e) => { discard $io.eprintln($"error: {$e}"); return 1; } }`, every node on main's span), so
+  the checker's `print_statement` + hole code do the rest. `checker.cpp` hole: `description()` rule
+  + E0107 when the `$e` hole cannot print. Codegen / entry point unchanged.
+- `stdlib/std/io.cx`: `BufWriter<W: Write>` (`new` / `with_capacity` / `line_flushed` / `flush` /
+  `write_str` / `buffered` / `capacity` / `get_ref`, drop flush), `Stdin.read_line`,
+  `Error.description`.
+- Tests: `test_io_main_fails` (io::Error, user enum + BufWriter drop on the error path, i32 status,
+  E0107), `test_io_read_line_bufwriter` (multibyte, CRLF, last line without newline, empty input,
+  bad UTF-8, line_flushed stderr), `test_io_closed_stdout` (reader closes -> `error: broken pipe`,
+  exit 1), `std-os-fault` BufWriter flush + drop over 7-byte writes; link-size unchanged.
+- Perf (1M `line {i}` lines to a file, Release, Windows, 5 interleaved runs, min; host not leased):
+  C `printf` (MSVC /O2) 96 ms; Crux `io::println` 1842 ms (one WriteFile per line, unbuffered by
+  design D850 / D980); Crux `BufWriter` + `fmt::Buffer` 24 ms (0.25x C); Rust `BufWriter` +
+  `writeln!` 32 ms. Printer zero-fill / by-value copy: invisible next to the per-line syscall, not
+  changed.
+- Line counts (common tasks, body lines): hello Crux 4 / Rust 1 / Go 1 (+ `return ok();`, `try`);
+  read a line Crux 2 / Rust 2 / Go 3; error from main Crux 1 (`try`) / Rust 1 (`?`) / Go 4.
+- Left: BufWriter as a `$".."` target (`out.println($"..")`), Windows console `read_line` via
+  ReadConsoleW (now ReadFile bytes in the console code page), `lines()` after DF.3, global buffered
+  stdout, path in `io::Error` text (SX.3).

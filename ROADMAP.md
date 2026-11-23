@@ -1120,14 +1120,15 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
         io::ErrorKind, Win long paths verbatim, fault-shim fs leg, link-size fs case); [x] 4c metadata / exists /
         canonical / absolute / create_dir_all / read_dir / remove_dir, write_atomic keeps mode, relative long
         paths (`r6a-4c-fs-dirs`, D849, test_fs_dirs); [ ] 4d fault pass
-  - [ ] R6a.4e IO DX (user 2026-11-23, lane B after 4c, before R6a.5 / S1 slice 8): `io::print` / `println` /
+  - [x] R6a.4e IO DX (user 2026-11-23, lane B after 4c, before R6a.5 / S1 slice 8): `io::print` / `println` /
         `eprint` / `eprintln` taking `$".."` (handler -> stack buffer -> stream, no heap, `fails io::Error`);
         `main` may return `fails` (`try io::println(..)` one line); `Write.write_str(StringView)` (no `.bytes()`);
         `io::BufWriter` over any Write (line flush for stdout, flush on drop + exit); `stdin().read_line(&mut String)`
         (+ `lines()` after DF.3). Check: doctested manual ch20 rewritten around print, perf print loop vs C
         printf, hello world link-size unchanged when print unused, fault shim on print path.
         [x] slice 1 print family + write_str (`r6a-4e-io-dx`, D850, checker `print_statement`);
-        [ ] slice 2 main `fails`, BufWriter, read_line, perf vs printf, SIGPIPE test, manual common tasks
+        [x] slice 2 main `fails` (D851), BufWriter, read_line, perf vs printf, closed-stdout test, manual
+        common tasks (`r6a-4e2-io-dx`; rest in debt `R6a.4e s2`)
   - [ ] R6a.6 `c struct` / `c union` by value: [x] slice 1 Win64 + i128 (`r6a-6-cstruct`, ctest `c-struct-twins`
         73 generated shapes both ways O0 + O2 + IR shape vs clang; other targets E0609); [x] slice 2 SysV x64 +
         Win64 i128 result + linux-gnu twin leg (`r6a-6b-sysv`, 84 shapes + reg exhaustion, run Windows + Linux,
