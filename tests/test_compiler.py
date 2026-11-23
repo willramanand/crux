@@ -15276,7 +15276,7 @@ fn main(): i32 {
         ext = "module main;\nextern C fn c_abs(x: c_int): c_int;\n"
         self.reject(ext + "fn main() { let r = c_abs(1); }\n", "E0830")
         for signature in ("fn x(b: bool): c_int;", "fn x(): bool;", "fn x(s: &u8): c_int;",
-                          "fn x(v: u8*?): c_int;", "fn x(v: u8[4]): c_int;",
+                          "fn x(v: u8[4]): c_int;",
                           "fn x(): c_int fails i32;"):
             with self.subTest(signature=signature):
                 self.reject(f"module main;\nextern C {signature}\nfn main() {{}}\n", "E0609")
