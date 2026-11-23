@@ -432,7 +432,11 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0420` | interface: a type stands for `T` under an operator bound (`T: ops::Add`, which means `Output = T`) but its conformance's `Output` is another type | [16](16-operators.md) |
 | `E0421` | interface: a method called through `&I` has no `self` receiver, takes `self` by value, is generic, or mentions `Self` | 13, [4](04-structs-methods.md) |
 | `E0501` | bad constant arithmetic (overflow, constant index) | [3](03-types.md), [11](11-arrays-views.md) |
-| `E0609` | type has no C layout here: `c struct` field of a non-C type (`bool`, `char`, `T*?`, view, ...), generic `c struct`, or `drop fn` on a `c struct` | 13 |
+| `E0603` | invalid foreign declaration: an `extern C fn` with a body, a C function name that is no plain ASCII C identifier | [17](17-c-interop.md) |
+| `E0608` | unsupported calling convention (`extern Rust fn`: only `C`) | [17](17-c-interop.md) |
+| `E0609` | type has no C layout here: `c struct` field of a non-C type (`bool`, `char`, `T*?`, view, ...), generic `c struct`, `drop fn` on a `c struct`; or a native type in a C function signature | 13, [17](17-c-interop.md) |
+| `E0610` | C binding feature not implemented yet (`extern C let` / `var` storage) | [17](17-c-interop.md) |
+| `E0611` | duplicate C symbol across the program, or one reserved by the runtime (`main`, `crux_*`) | [17](17-c-interop.md) |
 | `E0612` | `c union` member read / write / borrow outside an `unsafe { }` block (no active member is tracked) | 13 |
 | `E0801` | unknown built-in annotation (`@layout::...`), or one on a declaration it does not attach to | 13 |
 | `E0802` | bad built-in annotation argument (`@layout::align(3)`: not a power of two) | 13 |
