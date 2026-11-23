@@ -178,6 +178,57 @@ fn main(): i32 {
 }
 ```
 
+## Growable lists: `ArrayList`
+
+`std::collection::ArrayList<T>` is a contiguous list that grows. It owns its elements and keeps its
+allocator as an `AllocRef` (chapter 14): `ArrayList.new()` uses the system heap,
+`ArrayList.using(a)` any allocator. Nothing is allocated until the first push.
+
+- `push(v)` grows the block when full; allocation failure stops the program (`P0009`).
+  `try_push(v)` returns the `AllocError` instead (the list is unchanged, `v` is dropped).
+  `push_within_capacity(v)` never allocates: on a full list it stops the program.
+- `reserve(n)` / `try_reserve(n)` make room for `n` more, so a loop of pushes after it allocates
+  nothing. `pop()` gives the last element back, or `null`.
+- `list[i]` / `list[i] = v` / `&mut list[i]` are bounds-checked (`P0006`). For `Copy` elements,
+  `collection::as_slice(&list)` / `as_mut_slice(&mut list)` give a view of all of them.
+- A view or element borrow borrows the list, so a push while one lives is `E0202` (the push may
+  move the block).
+- Dropping the list drops each element once, first to last, then frees the block. A zero-sized
+  `T` never allocates.
+
+```crux run expect-exit=42
+module arrays::lists;
+
+import std::collection;
+import std::collection::ArrayList;
+
+fn total(s: Slice<i32>): i32 {
+    var t: i32 = 0;
+    var i: usize = 0;
+    while (i < s.len()) {
+        t = t + s[i];
+        i = i + 1;
+    }
+    return t;
+}
+
+fn main(): i32 {
+    var xs = ArrayList<i32>.new();
+    xs.reserve(8);
+    var i: i32 = 1;
+    while (i <= 8) {
+        xs.push(i);
+        i = i + 1;
+    }
+    xs[0] = 10;
+    let last = xs.pop() ?? 0;
+    if (xs.len() != 7 || last != 8) {
+        return 1;
+    }
+    return total(collection::as_slice(&xs)) + 5;
+}
+```
+
 ## Embedding files
 
 `@build::embed("path")` puts a file's bytes into the program at compile time as a static, read-only

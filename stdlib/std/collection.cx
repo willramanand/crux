@@ -1,0 +1,221 @@
+/// Growable collections (R5.4a). `ArrayList<T>` = contiguous, growable list of `T` that owns its
+/// elements and keeps its allocator as an `AllocRef` (spec section 6: owned allocator context).
+///
+/// - `ArrayList.new()` uses the global heap and allocates nothing until the first push;
+///   `ArrayList.using(a)` takes any `AllocRef`.
+/// - Growth is visible at the call (rule 11): `push` / `reserve` may allocate and stop the
+///   program when the allocator fails (D830); `try_push` / `try_reserve` return the
+///   `AllocError` instead; `push_within_capacity` never allocates.
+/// - `as_slice` / `as_mut_slice` / `list[i]` borrow the list, so a push while a view lives is an
+///   ordinary borrow error.
+/// - A zero-sized `T` never allocates (capacity `usize::MAX`).
+/// - Dropping the list drops every element once, first to last, then frees the block.
+module std::collection;
+
+import std::memory;
+import std::memory::Layout;
+import std::memory::AllocError;
+import std::memory::Allocator;
+import std::memory::alloc_ref::AllocRef;
+import std::ops;
+
+/// Pointer spellings for `transmute` type arguments (fmt-cx cannot parse a pointer type
+/// argument yet; see std/shared.cx).
+type ElementPtr<T> = T*;
+type BytePtr = u8*;
+
+/// The capacity of a zero-sized `T` (`usize::MAX`): nothing is ever allocated for it.
+const UNBOUNDED: usize = 18446744073709551615;
+
+/// The smallest non-zero capacity (avoids reallocating for each of the first few pushes).
+const MIN_CAPACITY: usize = 4;
+
+/// A contiguous growable list. Invariant: `ptr` points to a block of `room` elements from
+/// `alloc` (laid out as `Layout.array<T>(room)`) whose first `count` are initialized; when no
+/// block is held (`room == 0`, or a zero-sized `T`), `ptr` is a dangling pointer aligned for `T`.
+pub struct ArrayList<T> impl ops::Index, ops::IndexMut {
+    ptr: T*;
+    count: usize;
+    room: usize;
+    alloc: AllocRef;
+}
+
+type ArrayList.Output = T;
+
+/// A dangling pointer aligned for `T` (no block; never read or written for a non-zero `T`).
+fn dangling<T>(): T* {
+    unsafe {
+        return memory::without_provenance<T>(memory::align_of<T>());
+    }
+}
+
+/// An empty list on the global heap; nothing is allocated until the first push.
+pub fn ArrayList.new(): Self {
+    return ArrayList.using(AllocRef.heap());
+}
+
+/// An empty list whose blocks come from `allocator` (moved in); nothing is allocated yet.
+pub fn ArrayList.using(allocator: AllocRef): Self {
+    var room: usize = 0;
+    if (memory::size_of<T>() == 0) {
+        room = UNBOUNDED;
+    }
+    return ArrayList<T> { ptr: dangling<T>(), count: 0, room: room, alloc: move allocator };
+}
+
+/// The number of elements.
+pub fn ArrayList.len(self: &Self): usize {
+    return self.count;
+}
+
+/// The number of elements the current block holds without growing.
+pub fn ArrayList.capacity(self: &Self): usize {
+    return self.room;
+}
+
+/// True when the list holds no element.
+pub fn ArrayList.is_empty(self: &Self): bool {
+    return self.count == 0;
+}
+
+/// The allocator the list uses.
+pub fn ArrayList.allocator(self: &Self): &AllocRef from self {
+    return &self.alloc;
+}
+
+/// A block for `layout`: a fresh one, or the current block resized (its elements kept). On
+/// failure the current block stays live and unchanged.
+fn ArrayList.grown(self: &Self, layout: Layout): u8* fails AllocError {
+    if (self.room == 0) {
+        return self.alloc.alloc(layout);
+    }
+    let old = try Layout.array<T>(self.room);
+    unsafe {
+        return self.alloc.realloc(memory::transmute<BytePtr>(self.ptr), old, layout.size());
+    }
+}
+
+/// Makes room for at least `additional` more elements (capacity grows to at least double).
+/// On failure nothing changes: the list keeps its block and elements.
+pub fn ArrayList.try_reserve(self: &mut Self, additional: usize) fails AllocError {
+    if (self.room - self.count >= additional) {
+        return ok();
+    }
+    // count <= room, and room - count < additional, so a zero-sized T never gets here.
+    if (additional > UNBOUNDED - self.count) {
+        return err(AllocError.invalid_layout);
+    }
+    var wanted = self.count + additional;
+    if (self.room <= UNBOUNDED / 2 && wanted < self.room * 2) {
+        wanted = self.room * 2;
+    }
+    if (wanted < MIN_CAPACITY) {
+        wanted = MIN_CAPACITY;
+    }
+    let layout = try Layout.array<T>(wanted);
+    let block = try self.grown(layout);
+    unsafe {
+        self.ptr = memory::transmute<ElementPtr<T>>(block);
+    }
+    self.room = wanted;
+    return ok();
+}
+
+/// `try_reserve`; stops the program when the allocator fails (D830).
+pub fn ArrayList.reserve(self: &mut Self, additional: usize) {
+    let grown = match self.try_reserve(additional) { ok() => true, err(e) => false, };
+    assert(grown, "ArrayList: allocation failed");
+}
+
+/// Appends `value` without allocating. Stops the program when the list is full (check
+/// `len() < capacity()` first, or `reserve`).
+pub fn ArrayList.push_within_capacity(self: &mut Self, value: T) {
+    assert(self.count < self.room, "ArrayList: push_within_capacity on a full list");
+    unsafe {
+        self.ptr.add(self.count).write(move value);
+    }
+    self.count = self.count + 1;
+}
+
+/// Appends `value`, growing the block when full. On failure the list is unchanged and `value`
+/// is dropped.
+pub fn ArrayList.try_push(self: &mut Self, value: T) fails AllocError {
+    if (self.count == self.room) {
+        try self.try_reserve(1);
+    }
+    self.push_within_capacity(move value);
+    return ok();
+}
+
+/// Appends `value`, growing the block when full; stops the program when the allocator fails.
+pub fn ArrayList.push(self: &mut Self, value: T) {
+    if (self.count == self.room) {
+        self.reserve(1);
+    }
+    self.push_within_capacity(move value);
+}
+
+/// Removes and returns the last element, or `null` when empty.
+pub fn ArrayList.pop(self: &mut Self): T? {
+    if (self.count == 0) {
+        return null;
+    }
+    self.count = self.count - 1;
+    unsafe {
+        return self.ptr.add(self.count).read();
+    }
+}
+
+/// A view of the elements, borrowing the list. Free function with `T: Copy` for now (D831):
+/// a view of non-Copy elements is E0901 in a signature, so `list.as_slice()` waits for that.
+pub fn as_slice<T: Copy>(list: &ArrayList<T>): Slice<T> from list {
+    unsafe {
+        return Slice.from_raw_parts(list, list.ptr.cast_const(), list.count);
+    }
+}
+
+/// A writable view of the elements, borrowing the list exclusively (`T: Copy`, D831).
+pub fn as_mut_slice<T: Copy>(list: &mut ArrayList<T>): SliceMut<T> from list {
+    let p = list.ptr;
+    let n = list.count;
+    unsafe {
+        return SliceMut.from_raw_parts_mut(list, p, n);
+    }
+}
+
+/// `list[i]`: panics (index out of bounds) unless `i < len()`.
+pub fn ArrayList.index(self: &Self, i: usize): &T from self {
+    unsafe {
+        let view = Slice.from_raw_parts(self, self.ptr.cast_const(), self.count);
+        return &view[i];
+    }
+}
+
+/// `list[i] = v`, `&mut list[i]`: panics (index out of bounds) unless `i < len()`.
+pub fn ArrayList.index_mut(self: &mut Self, i: usize): &mut T from self {
+    let p = self.ptr;
+    let n = self.count;
+    unsafe {
+        let view = SliceMut.from_raw_parts_mut(self, p, n);
+        return &mut view[i];
+    }
+}
+
+/// Drops the elements first to last, then frees the block (none for `room == 0` or a
+/// zero-sized `T`).
+drop fn ArrayList(self: &mut Self) {
+    var i: usize = 0;
+    while (i < self.count) {
+        unsafe {
+            let element = self.ptr.add(i).read();
+        }
+        i = i + 1;
+    }
+    if (self.room == 0 || memory::size_of<T>() == 0) {
+        return;
+    }
+    let layout = match Layout.array<T>(self.room) { ok(v) => v, err(e) => Layout.of<u8>(), };
+    unsafe {
+        self.alloc.free(memory::transmute<BytePtr>(self.ptr), layout);
+    }
+}

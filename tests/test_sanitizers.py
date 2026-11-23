@@ -147,6 +147,28 @@ fn main(): i32 {
 """
 # R5.3b: AllocRef over a Shared<Counting<Heap>>: alloc / realloc / free through the vtable, the
 # holder's strong reference released through the drop slot; exit 0 = clean under ASan.
+ARRAYLIST_SOURCE = """module main;
+import std::memory::Heap;
+import std::memory::testing::Counting;
+import std::memory::alloc_ref::AllocRef;
+import std::shared::Shared;
+import std::collection::ArrayList;
+struct Value { v: i64; }
+struct Boxed { inner: own Value; }
+fn main(): i32 {
+    let c = Shared.new(Counting.new(Heap {}));
+    {
+        var xs = ArrayList<Boxed>.using(AllocRef.shared(c.clone()));
+        var i: i64 = 0;
+        while (i < 200) { xs.push(Boxed { inner: new Value { v: i } }); i = i + 1; }
+        let last = xs.pop();
+        if (xs.len() != 199 || xs[198].inner.v != 198) { return 1; }
+    }
+    if (c.get().live_blocks() != 0) { return 2; }
+    return 0;
+}
+"""
+
 ALLOCREF_SOURCE = """module main;
 import std::memory::Heap;
 import std::memory::Layout;
@@ -357,6 +379,15 @@ def main() -> int:
     f.check(result.returncode == 0, f"alloc_ref build: {result.stdout}{result.stderr}")
     clean = run(program=program)
     f.check(clean.returncode == 0, f"alloc_ref: exit {clean.returncode}: {clean.stderr[-2000:]}")
+    # R5.4a: ArrayList growth (realloc), pops, element drops and the block free run clean.
+    arraylist_source = work / "arraylist.cx"
+    arraylist_source.write_text(ARRAYLIST_SOURCE, encoding="utf-8")
+    program = out / f"arraylist{suffix}"
+    result = cruxc_run(cruxc, "build", str(arraylist_source), "-o", str(program), "--cache-root",
+                       str(cache), "--format", "json", *asan)
+    f.check(result.returncode == 0, f"arraylist build: {result.stdout}{result.stderr}")
+    clean = run(program=program)
+    f.check(clean.returncode == 0, f"arraylist: exit {clean.returncode}: {clean.stderr[-2000:]}")
     # D508: sets that do not build here, and check.
     # Fuzzer sets without --fuzz-target are E0005 (slice 5d; tests/test_fuzzer.py builds them).
     for flag, code in (("--sanitize=thread", "E0816"), ("--sanitize=fuzzer", "E0005"),

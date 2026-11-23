@@ -12823,6 +12823,91 @@ fn main():i32{
         self.assertIn("@crux_rt_allocate(", text)
         self.assertEqual(indirect.findall(text), [])
 
+    ARRAYLIST_PRELUDE = (
+        "module main; import std::memory::Heap; import std::memory::AllocError;"
+        " import std::memory::alloc_ref::AllocRef; import std::memory::testing::Counting;"
+        " import std::memory::testing::Failing; import std::shared::Shared; import std::cell::Cell;"
+        " import std::collection; import std::collection::ArrayList;\n"
+        "struct Unit {}\n"
+        "struct Tracked { id: i64; log: Shared<Cell<i64>>; }\n"
+        "drop fn Tracked(self: &mut Tracked) { let c = self.log.get(); c.set(c.get() * 10 + self.id); }\n"
+        "fn tracked(id: i64, log: &Shared<Cell<i64>>): Tracked {"
+        " return Tracked { id: id, log: log.clone() }; }\n")
+
+    def test_std_arraylist(self):
+        # R5.4a (D830, D831): ArrayList<T> over AllocRef. Heap list grows from 0 (no alloc until
+        # the first push); index / index_mut (generic owner Index); pop; views; ZST never
+        # allocates; Counting: reserve then a hot push loop = 0 more allocations; own-T drops run
+        # once each, first to last, then the block is freed (live 0); Failing sweep on try_push:
+        # the list keeps its elements, the rejected value drops, nothing leaks.
+        program = self.ARRAYLIST_PRELUDE + (
+            "fn sum(s: Slice<i64>): i64 { var t: i64 = 0; var i: usize = 0;"
+            " while (i < s.len()) { t = t + s[i]; i = i + 1; } return t; }\n"
+            "fn main(): i32 {\n"
+            "    var xs = ArrayList<i64>.new();\n"
+            "    if (xs.capacity() != 0 || !xs.is_empty() || !xs.allocator().is_heap()) { return 1; }\n"
+            "    var i: i64 = 0; while (i < 100) { xs.push(i); i = i + 1; }\n"
+            "    if (xs.len() != 100 || sum(collection::as_slice(&xs)) != 4950) { return 2; }\n"
+            "    xs[3] = 1000; xs[4] += 1; let m = collection::as_mut_slice(&mut xs); m[5] = 7;\n"
+            "    if (xs[3] != 1000 || xs[4] != 5 || xs[5] != 7) { return 3; }\n"
+            "    if ((xs.pop() ?? -1) != 99 || xs.len() != 99) { return 4; }\n"
+            "    var empty = ArrayList<i64>.new(); if (empty.pop() != null) { return 5; }\n"
+            "    let c = Shared.new(Counting.new(Heap {}));\n"
+            "    { var units = ArrayList<Unit>.using(AllocRef.shared(c.clone()));\n"
+            "      var u = 0; while (u < 1000) { units.push(Unit {}); u = u + 1; }\n"
+            "      if (units.len() != 1000 || c.get().allocations() != 0) { return 6; } }\n"
+            "    { var ys = ArrayList<i64>.using(AllocRef.shared(c.clone())); ys.reserve(64);\n"
+            "      if (c.get().allocations() != 1 || ys.capacity() < 64) { return 7; }\n"
+            "      var k: i64 = 0; while (k < 64) { ys.push(k); k = k + 1; }\n"
+            "      if (c.get().allocations() != 1) { return 8; } }\n"
+            "    if (c.get().live_blocks() != 0) { return 9; }\n"
+            "    let log = Shared.new(Cell.new(0 as i64));\n"
+            "    { var ts = ArrayList<Tracked>.using(AllocRef.shared(c.clone()));\n"
+            "      ts.push(tracked(1, &log)); ts.push(tracked(2, &log)); ts.push(tracked(3, &log));\n"
+            "      ts.push(tracked(4, &log)); ts.push(tracked(5, &log));\n"
+            "      if (ts[1].id != 2 || log.get().get() != 0) { return 10; } }\n"
+            "    if (log.get().get() != 12345 || c.get().live_blocks() != 0) { return 11; }\n"
+            "    var k: usize = 0;\n"
+            "    while (k < 4) {\n"
+            "        let f = Shared.new(Failing.new(Counting.new(Heap {}), k));\n"
+            "        let seen = Shared.new(Cell.new(0 as i64));\n"
+            "        { var ts = ArrayList<Tracked>.using(AllocRef.shared(f.clone()));\n"
+            "          var n: i64 = 0; var failed = false;\n"
+            "          while (n < 40 && !failed) {\n"
+            "              failed = match ts.try_push(tracked(1, &seen)) { ok() => false, err(e) => true, };\n"
+            "              if (!failed) { n = n + 1; } }\n"
+            "          if (!failed || ts.len() as i64 != n || n > 0 && ts[0].id != 1) { return 12; }\n"
+            "          if (seen.get().get() != 1) { return 13; } }\n"
+            "        if (f.get().inner().live_blocks() != 0) { return 14; }\n"
+            "        k = k + 1; }\n"
+            "    return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
+    def test_std_arraylist_guards(self):
+        # R5.4a: push_within_capacity on a full list stops the program (P0009); a push while a
+        # view or an element borrow lives is a borrow error.
+        source = self.fixture(self.ARRAYLIST_PRELUDE + (
+            "fn main(): i32 { var xs = ArrayList<i64>.new(); xs.reserve(4);"
+            " var i: i64 = 0; while (i < 5) { xs.push_within_capacity(i); i = i + 1; }"
+            " return 0; }\n"))
+        executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+        result = self.invoke("build", source, "-o", executable, "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        run = subprocess.run([str(executable)], capture_output=True, text=True,
+                             timeout=10 * SCALE)
+        self.assertEqual(run.returncode, 3, run.stderr)
+        self.assertIn("P0009", run.stderr)
+        self.assertIn("push_within_capacity on a full list", run.stderr)
+        for body in (
+                "let s = collection::as_slice(&xs); xs.push(2); let n = s.len();",
+                "let r = &xs[0]; xs.push(2); let v = *r;"):
+            with self.subTest(body=body):
+                data = self.reject(self.ARRAYLIST_PRELUDE + "fn main() { var xs = ArrayList<i64>.new();"
+                                   " xs.push(1); " + body + " }\n", "E0202")
+                self.assertEqual(data["diagnostics"][0]["code"], "E0202", data)
+
     def test_std_shared_count_guard(self):
         # R5.3a security guard: a count at usize::MAX (reachable by forgetting clones) stops
         # the program on clone / downgrade / upgrade instead of wrapping into a use after free.
