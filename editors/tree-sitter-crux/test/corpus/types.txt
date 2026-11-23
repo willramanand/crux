@@ -188,3 +188,74 @@ fn inspect(x: Result<i32, Result<i32, i32>>): i32 {
         (identifier))
       (return_statement
         (integer_literal)))))
+
+================================================================================
+Function pointer types and closure literals (R4d d2)
+================================================================================
+
+struct S { a: (fn(&mut S))[4]; b: fn(i32, u8): i32?; }
+fn f(g: fn(i32): i32) {
+    let a = fn(x: i32): i32 => x + 1;
+    let b = apply(fn(x: i32): i32 { return x; }, 2);
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    (type_identifier)
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (array_type
+          (parenthesized_type
+            (function_type
+              (function_type_parameters
+                (reference_type
+                  (mutable_specifier)
+                  (type_identifier)))))
+          (integer_literal)))
+      (field_declaration
+        (field_identifier)
+        (function_type
+          (function_type_parameters
+            (type_identifier)
+            (type_identifier))
+          (optional_type
+            (type_identifier))))))
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (function_type
+          (function_type_parameters
+            (type_identifier))
+          (type_identifier))))
+    (block
+      (let_declaration
+        (identifier)
+        (closure_expression
+          (parameter_list
+            (parameter
+              (identifier)
+              (type_identifier)))
+          (type_identifier)
+          (binary_expression
+            (identifier)
+            (integer_literal))))
+      (let_declaration
+        (identifier)
+        (call_expression
+          (identifier)
+          (arguments
+            (closure_expression
+              (parameter_list
+                (parameter
+                  (identifier)
+                  (type_identifier)))
+              (type_identifier)
+              (block
+                (return_statement
+                  (identifier))))
+            (integer_literal)))))))

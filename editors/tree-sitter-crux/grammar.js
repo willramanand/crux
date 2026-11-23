@@ -496,9 +496,10 @@ module.exports = grammar({
 
     parenthesized_type: $ => seq('(', $._type, ')'),
 
-    // C function pointer: `extern C fn(Type, Type): Result`.
+    // Function pointer `fn(Type, Type): Result` (R4d d2); C function pointer
+    // `extern C fn(..): R` (R6a.7). The result takes the suffixes (D743: `fn(): i32[2]`).
     function_type: $ => prec.right(seq(
-      $.linkage,
+      optional($.linkage),
       'fn',
       field('parameters', $.function_type_parameters),
       optional(seq(':', field('return_type', $._type))),
@@ -904,14 +905,18 @@ module.exports = grammar({
       field('value', $._expression),
     ),
 
-    // Function expression / closure (planned): `fn [move r](x: i32): i32 { ... }`.
-    closure_expression: $ => prec(PREC.closure, seq(
+    // Function expression / closure: `fn(x: i32): i32 { ... }`, `fn(x: i32): i32 => x * 2`
+    // (R4d d2: non-capturing); `fn [move r]() { ... }` capture lists are R4d d4.
+    closure_expression: $ => prec.right(PREC.closure, seq(
       'fn',
       optional(field('captures', $.capture_list)),
       field('parameters', $.parameter_list),
       optional(seq(':', field('return_type', $._type))),
       optional(field('fails', $.fails_clause)),
-      field('body', $.block),
+      choice(
+        field('body', $.block),
+        seq('=>', field('value', $._expression)),
+      ),
     )),
 
     capture_list: $ => seq('[', commaSep($.capture), ']'),
