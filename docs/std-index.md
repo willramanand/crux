@@ -14,7 +14,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::ffi` (13 items, `stdlib/std/ffi.cx`)
 - `std::fmt` (17 items, `stdlib/std/fmt.cx`)
 - `std::fs` (27 items, `stdlib/std/fs.cx`)
-- `std::io` (16 items, `stdlib/std/io.cx`)
+- `std::io` (33 items, `stdlib/std/io.cx`)
 - `std::memory` (8 items, `stdlib/std/memory.cx`)
 - `std::memory::alloc_ref` (7 items, `stdlib/std/memory/alloc_ref.cx`)
 - `std::memory::core` (23 items, `stdlib/std/memory/core.cx`)
@@ -185,6 +185,23 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Stderr.Write.write` | fn | `pub fn Stderr.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | One OS write to standard error (may be short). |
 | `write_all` | fn | `pub fn write_all<W: Write>(w: &mut W, bytes: Slice<u8>) fails Error` | Writes all of `bytes`, looping over short writes. |
 | `read_to_end` | fn | `pub fn read_to_end<R: Read>(r: &mut R, out: &mut ArrayList<u8>): usize fails Error` | Reads until end of input, appending to `out`, and returns how many bytes were added. |
+| `print` | fn | `pub fn print(text: StringView) fails Error` | Writes `text` to standard output. |
+| `println` | fn | `pub fn println(text: StringView) fails Error` | Writes `text` and a newline to standard output; takes `$".."` like `print`. |
+| `eprint` | fn | `pub fn eprint(text: StringView) fails Error` | Writes `text` to standard error; takes `$".."` like `print`. |
+| `eprintln` | fn | `pub fn eprintln(text: StringView) fails Error` | Writes `text` and a newline to standard error; takes `$".."` like `print`. |
+| `Printer` | struct | `pub struct Printer` | The `$".."` handler behind `print` and friends (compiler-known, D850): the statement `try io::println($"a{x}")` formats into a `Printer` local. |
+| `Printer.to` | fn | `pub fn Printer.to(kind: u8): Printer` | A printer for `kind`: 0 `print`, 1 `println`, 2 `eprint`, 3 `eprintln`. |
+| `Printer.fmt_begin` | fn | `pub fn Printer.fmt_begin(self: &mut Self): bool` | Starts the one write (handler protocol). |
+| `Printer.fmt_finish` | fn | `pub fn Printer.fmt_finish(self: &mut Self, steps: Slice<bool>) fails Error` | Ends the write: the newline for `println` / `eprintln`, then everything left goes out. |
+| `Printer.fmt_literal` | fn | `pub fn Printer.fmt_literal(self: &mut Self, text: StringView): bool` | A literal segment. |
+| `Printer.fmt_text` | fn | `pub fn Printer.fmt_text(self: &mut Self, text: StringView, align: i64): bool` | A text hole. |
+| `Printer.fmt_bool` | fn | `pub fn Printer.fmt_bool(self: &mut Self, value: bool, align: i64): bool` | A `bool` hole. |
+| `Printer.fmt_char` | fn | `pub fn Printer.fmt_char(self: &mut Self, value: char, align: i64): bool` | A `char` hole. |
+| `Printer.fmt_unsigned` | fn | `pub fn Printer.fmt_unsigned(self: &mut Self, value: u64, align: i64, spec: u8, digits: u64 ): bool` | An unsigned integer hole (`spec` as in `std::fmt::Buffer.fmt_unsigned`). |
+| `Printer.fmt_signed` | fn | `pub fn Printer.fmt_signed(self: &mut Self, value: i64, bits: u64, align: i64, spec: u8, digits: u64 ): bool` | A signed integer hole. |
+| `Stdout.write_str` | fn | `pub fn Stdout.write_str(self: &mut Self, text: StringView) fails Error` | Writes all of `text` (`out.write_str("..")` without `.bytes()`); see `write_all`. |
+| `Stderr.write_str` | fn | `pub fn Stderr.write_str(self: &mut Self, text: StringView) fails Error` | Writes all of `text`; see `write_all`. |
+| `write_str` | fn | `pub fn write_str<W: Write>(w: &mut W, text: StringView) fails Error` | Writes all of `text` to any `Write` (the generic form of `Stdout.write_str`). |
 | `Error.from_os` | fn | `pub fn Error.from_os(code: i32): Error` | The error for OS error number `code` (errno on POSIX, a Win32 error on Windows); its kind comes from the same per-OS map the streams use. |
 
 ## `std::memory`

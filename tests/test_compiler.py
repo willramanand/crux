@@ -15162,6 +15162,80 @@ fn main():i32{
                 result = self.invoke("check", source, "--target", target, "--format", "json")
                 self.assertEqual(result.returncode, 0, self.envelope(result))
 
+    PRINT_PROGRAM = """\
+        module main;
+        import std::io;
+        import std::io::eprintln;
+        import std::string::StringView;
+
+        fn run(): i32 fails io::Error {
+            let x: i32 = -42;
+            let name: StringView = "wörld";
+            try io::println($"x = {x}, {255:X4}, [{name,7}] [{name,-7}] {true} {'é'}");
+            try io::print("no newline;");
+            try io::println("");
+            try eprintln($"err {x}");
+            discard io::eprint($"e2 {x}\\n");
+            let v: StringView = "view";
+            try io::println(v);
+            var out = io::stdout();
+            try out.write_str("write_str\\n");
+            var i: usize = 0;
+            while (i < 400) {
+                try io::print($"{i:D4}");
+                i += 1;
+            }
+            try io::println($"{-1:X}");
+            try last(x);
+            return ok(7);
+        }
+
+        fn last(x: i32) fails io::Error {
+            return io::println($"last {x}");
+        }
+
+        fn main(): i32 {
+            match run() {
+                ok(n) => {
+                    return n;
+                },
+                err(e) => {
+                    return 1;
+                },
+            }
+        }
+        """
+
+    def test_io_print(self):
+        # R6a.4e (D850): print / println / eprint / eprintln take `$".."` through the
+        # std::io::Printer handler (hidden local, 1 KiB stack buffer, flush when full): holes,
+        # alignment, plain StringView args, bare `import std::io::eprintln`, `discard`, and
+        # Stdout.write_str. A long line (> 1 KiB) crosses the buffer. O0 + O2.
+        source = self.fixture(textwrap.dedent(self.PRINT_PROGRAM))
+        digits = "".join(f"{i:04d}" for i in range(400))
+        expected = ("x = -42, 00FF, [  wörld] [wörld  ] true é\n"
+                    "no newline;\nview\nwrite_str\n" + digits + "FFFFFFFF\nlast -42\n").encode()
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                executable = source.parent / (f"print-{mode}" + (".exe" if os.name == "nt" else ""))
+                args = ["build", source, "-o", executable, "--format", "json"]
+                if mode == "release":
+                    args.append("--release")
+                data = self.envelope(self.invoke(*args))
+                self.assertEqual(data["status"], "success", data)
+                run = subprocess.run([str(executable)], capture_output=True, timeout=10 * SCALE)
+                self.assertEqual(run.returncode, 7, run.stderr)
+                self.assertEqual(run.stdout, expected)
+                self.assertEqual(run.stderr, b"err -42\ne2 -42\n")
+
+    def test_io_print_unhandled(self):
+        # R6a.4e: println fails io::Error, so a bare statement call must be handled (E0301).
+        result = self.invoke("check", self.fixture(
+            "module main;\nimport std::io;\nfn main() {\n    let x: i32 = 1;\n"
+            "    io::println($\"x = {x}\");\n}\n"), "--format", "json")
+        data = self.envelope(result)
+        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0301"])
+
     ENV_PROGRAM = """\
         module main;
         import std::env;

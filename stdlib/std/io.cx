@@ -10,7 +10,10 @@ module std::io;
 
 import std::collection::ArrayList;
 import std::collection;
+import std::slice;
+import std::string::StringView;
 import std::string::utf16::Utf8ToUtf16;
+import std::string::utf8;
 @target::os("windows")
 import std::sys::windows as sys;
 @target::family("posix")
@@ -220,6 +223,317 @@ pub fn read_to_end<R: Read>(r: &mut R, out: &mut ArrayList<u8>): usize fails Err
         }
         total += n;
     }
+}
+
+// ---- print / println / eprint / eprintln (R6a.4e, D850). ----
+
+/// Writes `text` to standard output. `print($"x = {x}")` formats through a 1 KiB stack
+/// buffer (no heap) and writes it with as few OS calls as it can: one for any line that fits.
+pub fn print(text: StringView) fails Error {
+    var p = Printer.to(0);
+    p.append(text.bytes());
+    return p.finish();
+}
+
+/// Writes `text` and a newline to standard output; takes `$".."` like `print`.
+pub fn println(text: StringView) fails Error {
+    var p = Printer.to(1);
+    p.append(text.bytes());
+    return p.finish();
+}
+
+/// Writes `text` to standard error; takes `$".."` like `print`.
+pub fn eprint(text: StringView) fails Error {
+    var p = Printer.to(2);
+    p.append(text.bytes());
+    return p.finish();
+}
+
+/// Writes `text` and a newline to standard error; takes `$".."` like `print`.
+pub fn eprintln(text: StringView) fails Error {
+    var p = Printer.to(3);
+    p.append(text.bytes());
+    return p.finish();
+}
+
+/// The `$".."` handler behind `print` and friends (compiler-known, D850): the statement
+/// `try io::println($"a{x}")` formats into a `Printer` local. Not meant to be named directly.
+pub struct Printer {
+    handle: usize;
+    console: bool;
+    text: Utf8ToUtf16;
+    newline: bool;
+    failed: bool;
+    error: Error;
+    used: usize;
+    bytes: u8[1024];
+}
+
+/// A printer for `kind`: 0 `print`, 1 `println`, 2 `eprint`, 3 `eprintln`.
+pub fn Printer.to(kind: u8): Printer {
+    var stream: u32 = 1;
+    if (kind >= 2) {
+        stream = 2;
+    }
+    let handle = sys::std_handle(stream);
+    return Printer {
+        handle: handle,
+        console: console_of(handle),
+        text: Utf8ToUtf16.new(),
+        newline: kind == 1 || kind == 3,
+        failed: false,
+        error: Error { kind: ErrorKind.other, code: 0 },
+        used: 0,
+        bytes: [0; 1024],
+    };
+}
+
+// Writes the buffered bytes out; after a failure nothing more is written.
+fn Printer.flush(self: &mut Self) {
+    var done: usize = 0;
+    while (done < self.used && !self.failed) {
+        match write_stream(self.handle, self.console, &mut self.text,
+                           self.bytes.slice(done, self.used)) {
+            ok(n) => {
+                if (n == 0) {
+                    self.failed = true;
+                    self.error = Error { kind: ErrorKind.write_zero, code: 0 };
+                }
+                done += n;
+            },
+            err(e) => {
+                self.failed = true;
+                self.error = e;
+            },
+        }
+    }
+    self.used = 0;
+}
+
+fn write_stream(
+    handle: usize,
+    console: bool,
+    text: &mut Utf8ToUtf16,
+    bytes: Slice<u8>
+): usize fails Error {
+    if (console) {
+        return write_console(handle, text, bytes);
+    }
+    return write_os(handle, bytes);
+}
+
+fn Printer.append(self: &mut Self, b: Slice<u8>) {
+    var at: usize = 0;
+    while (at < b.len()) {
+        if (self.used == 1024) {
+            self.flush();
+        }
+        var room = 1024 - self.used;
+        if (room > b.len() - at) {
+            room = b.len() - at;
+        }
+        let dest: SliceMut<u8> = &mut self.bytes;
+        slice::copy_from(dest.slice(self.used, self.used + room), b.slice(at, at + room));
+        self.used += room;
+        at += room;
+    }
+}
+
+fn Printer.put(self: &mut Self, b: u8) {
+    if (self.used == 1024) {
+        self.flush();
+    }
+    self.bytes[self.used] = b;
+    self.used += 1;
+}
+
+fn Printer.pad(self: &mut Self, count: u64) {
+    var left = count;
+    while (left > 0) {
+        self.put(0x20);
+        left -= 1;
+    }
+}
+
+fn Printer.finish(self: &mut Self) fails Error {
+    if (self.newline) {
+        self.put(0x0A);
+    }
+    self.flush();
+    if (self.failed) {
+        return err(self.error);
+    }
+    return ok();
+}
+
+/// Starts the one write (handler protocol).
+pub fn Printer.fmt_begin(self: &mut Self): bool {
+    return true;
+}
+
+/// Ends the write: the newline for `println` / `eprintln`, then everything left goes out.
+pub fn Printer.fmt_finish(self: &mut Self, steps: Slice<bool>) fails Error {
+    return self.finish();
+}
+
+/// A literal segment.
+pub fn Printer.fmt_literal(self: &mut Self, text: StringView): bool {
+    self.append(text.bytes());
+    return true;
+}
+
+/// A text hole.
+pub fn Printer.fmt_text(self: &mut Self, text: StringView, align: i64): bool {
+    var width: u64 = 0;
+    if (align != 0) {
+        if let n = utf8::scalar_count(text.bytes()) {
+            width = n as u64;
+        }
+    }
+    self.pad(lead(align, width));
+    self.append(text.bytes());
+    self.pad(trail(align, width));
+    return true;
+}
+
+/// A `bool` hole.
+pub fn Printer.fmt_bool(self: &mut Self, value: bool, align: i64): bool {
+    if (value) {
+        return self.fmt_text("true", align);
+    }
+    return self.fmt_text("false", align);
+}
+
+/// A `char` hole.
+pub fn Printer.fmt_char(self: &mut Self, value: char, align: i64): bool {
+    var encoded: u8[4] = [0; 4];
+    let n = utf8::encode(value, &mut encoded);
+    self.pad(lead(align, 1));
+    self.append(encoded.slice(0, n));
+    self.pad(trail(align, 1));
+    return true;
+}
+
+/// An unsigned integer hole (`spec` as in `std::fmt::Buffer.fmt_unsigned`).
+pub fn Printer.fmt_unsigned(
+    self: &mut Self,
+    value: u64,
+    align: i64,
+    spec: u8,
+    digits: u64
+): bool {
+    var radix: u64 = 10;
+    if (spec == 0x58 || spec == 0x78) {
+        radix = 16;
+    } else if (spec == 0x42) {
+        radix = 2;
+    }
+    self.number(value, 0, radix, spec != 0x78, digits, align);
+    return true;
+}
+
+/// A signed integer hole.
+pub fn Printer.fmt_signed(
+    self: &mut Self,
+    value: i64,
+    bits: u64,
+    align: i64,
+    spec: u8,
+    digits: u64
+): bool {
+    if (value >= 0) {
+        return self.fmt_unsigned(value as u64, align, spec, digits);
+    }
+    let magnitude = ((0 - (value + 1)) as u64) + 1;
+    if (spec == 0x44) {
+        self.number(magnitude, 0x2D, 10, true, digits, align);
+        return true;
+    }
+    if (bits == 64) {
+        return self.fmt_unsigned((18446744073709551615 - magnitude) + 1, align, spec, digits);
+    }
+    return self.fmt_unsigned(((1 as u64) << bits) - magnitude, align, spec, digits);
+}
+
+fn Printer.number(
+    self: &mut Self,
+    magnitude: u64,
+    sign: u8,
+    radix: u64,
+    upper: bool,
+    digits: u64,
+    align: i64
+) {
+    var scratch: u8[64] = [0; 64];
+    var at: usize = 64;
+    var rest = magnitude;
+    while (true) {
+        let d = (rest % radix) as u8;
+        if (d < 10) {
+            scratch[at - 1] = 0x30 + d;
+        } else if (upper) {
+            scratch[at - 1] = 0x37 + d;
+        } else {
+            scratch[at - 1] = 0x57 + d;
+        }
+        at -= 1;
+        rest = rest / radix;
+        if (rest == 0) {
+            break;
+        }
+    }
+    let count = (64 - at) as u64;
+    var zeros: u64 = 0;
+    if (digits > count) {
+        zeros = digits - count;
+    }
+    var width = count + zeros;
+    if (sign != 0) {
+        width += 1;
+    }
+    self.pad(lead(align, width));
+    if (sign != 0) {
+        self.put(sign);
+    }
+    while (zeros > 0) {
+        self.put(0x30);
+        zeros -= 1;
+    }
+    self.append(scratch.slice(at, 64));
+    self.pad(trail(align, width));
+}
+
+// Spaces before / after a value of `width` scalars for alignment `align` (+n right, -n left).
+fn lead(align: i64, width: u64): u64 {
+    if (align > 0 && (align as u64) > width) {
+        return (align as u64) - width;
+    }
+    return 0;
+}
+
+fn trail(align: i64, width: u64): u64 {
+    if (align < 0) {
+        let n = (0 - (align + 1)) as u64 + 1;
+        if (n > width) {
+            return n - width;
+        }
+    }
+    return 0;
+}
+
+/// Writes all of `text` (`out.write_str("..")` without `.bytes()`); see `write_all`.
+pub fn Stdout.write_str(self: &mut Self, text: StringView) fails Error {
+    return write_all(self, text.bytes());
+}
+
+/// Writes all of `text`; see `write_all`.
+pub fn Stderr.write_str(self: &mut Self, text: StringView) fails Error {
+    return write_all(self, text.bytes());
+}
+
+/// Writes all of `text` to any `Write` (the generic form of `Stdout.write_str`).
+pub fn write_str<W: Write>(w: &mut W, text: StringView) fails Error {
+    return write_all(w, text.bytes());
 }
 
 fn os_error(code: i32): Error {

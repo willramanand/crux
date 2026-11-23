@@ -9719,7 +9719,8 @@ class Checker {
         while (target->reference() || target->form == Type::Owner) {
             target = target->element.get();
         }
-        if (target->form != Type::Named || target->name != "std.fmt.Buffer") {
+        if (target->form != Type::Named ||
+            (target->name != "std.fmt.Buffer" && target->name != "std.io.Printer")) {
             return false;
         }
         if (dotted) {
@@ -11064,7 +11065,82 @@ class Checker {
             coerce(e, *expected);
         }
     }
+    // R6a.4e (D850): the statement `[try] io::println($"..");` (also print / eprint /
+    // eprintln; `discard`, `return` and a statement `match` scrutinee) becomes `{ var $printN =
+    // $io.Printer.to(kind); [try] $printN.try_write($".."); }`: a hidden `std::io::Printer` local
+    // takes the text through the handler protocol (stack buffer, no heap). `$io` is a hidden alias
+    // of the callee's module, so a bare `import std::io::println;` works too.
+    size_t print_handlers = 0;
+    bool print_statement(Stmt& st) {
+        if ((st.kind != Stmt::Expression && st.kind != Stmt::Discard && st.kind != Stmt::Return &&
+             st.kind != Stmt::Match) ||
+            !st.expr) {
+            return false;
+        }
+        E* slot = &st.expr;
+        if (st.kind == Stmt::Match) {
+            if (st.expr->kind != Expr::Match || st.expr->args.empty()) {
+                return false;
+            }
+            slot = &st.expr->args[0];
+        }
+        if ((*slot)->kind == Expr::Try && (*slot)->args.size() == 1) {
+            slot = &(*slot)->args[0];
+        }
+        Expr& call = **slot;
+        if (call.kind != Expr::Call || call.args.size() != 1 || !text_operand(*call.args[0]) ||
+            local_root(call.text)) {
+            return false;
+        }
+        static constexpr std::array<std::string_view, 4> names{"print", "println", "eprint",
+                                                               "eprintln"};
+        const auto dot = call.text.find_last_of('.');
+        const auto leaf = dot == std::string::npos ? call.text : call.text.substr(dot + 1);
+        const auto kind = std::ranges::find(names, leaf) - names.begin();
+        if (kind == static_cast<std::ptrdiff_t>(names.size())) {
+            return false;
+        }
+        const auto member = module_member(program, unit, call.text);
+        if (!member || member->first->name != "std.io" || member->second != leaf) {
+            return false;
+        }
+        for (size_t i = 0; i < program.units.size(); ++i) {
+            if (&program.units[i]->module == member->first) {
+                unit.imports.try_emplace("$io", i);
+            }
+        }
+        const Span span = call.span;
+        const auto name = "$print" + std::to_string(print_handlers++);
+        auto init = std::make_unique<Expr>();
+        init->kind = Expr::Call;
+        init->text = "$io.Printer.to";
+        init->module_segments = 1;
+        init->span = span;
+        init->args.push_back(handler_number(static_cast<uint64_t>(kind), span));
+        auto binding = std::make_unique<Stmt>();
+        binding->kind = Stmt::Binding;
+        binding->span = span;
+        binding->name = name;
+        binding->mutable_binding = true;
+        binding->expr = std::move(init);
+        auto write = std::make_unique<Expr>();
+        write->kind = Expr::Call;
+        write->text = name + ".try_write";
+        write->span = span;
+        write->args.push_back(std::move(call.args[0]));
+        *slot = std::move(write);
+        Stmt block;
+        block.kind = Stmt::Block;
+        block.span = st.span;
+        block.statements.push_back(std::move(binding));
+        block.statements.push_back(std::make_unique<Stmt>(std::move(st)));
+        st = std::move(block);
+        return true;
+    }
     bool statement(Stmt& st, bool own_scope = true) {
+        if (print_statement(st)) {
+            return statement(st, own_scope);
+        }
         switch (st.kind) {
         case Stmt::Block: {
             if (own_scope) {

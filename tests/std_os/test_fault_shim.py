@@ -47,6 +47,14 @@ fn main(): i32 {
             return 1;
         },
     }
+    // R6a.4e: the println handler's flush loops over the same short writes.
+    let n: i32 = -12345;
+    match io::println($"{n} printed tail") {
+        ok() => {},
+        err(e) => {
+            return 4;
+        },
+    }
     var calls: c_int = 0;
     var eintr: c_int = 0;
     unsafe {
@@ -200,7 +208,7 @@ def main():
     env = dict(os.environ)
     env["CRUX_INTERNAL_VENDOR_ROOT"] = str(work / "vendor")
     env["CRUX_INTERNAL_VENDOR_LINKS"] = "app=faultshim"
-    want = bytes(ord("a") + i % 26 for i in range(SIZE))
+    want = bytes(ord("a") + i % 26 for i in range(SIZE)) + b"-12345 printed tail\n"
     for level, flags in (("O0", []), ("O2", ["--release"])):
         exe = work / f"fault-{level}{EXE}"
         built = subprocess.run([str(cruxc), "build", str(work / "main.cx"), "-o", str(exe),
