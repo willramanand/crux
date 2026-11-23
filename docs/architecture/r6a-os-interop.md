@@ -343,5 +343,28 @@ Estimate: 11 steps / 27 slices
   - D-C240 a `c enum` without `: T` is over `c_int` (C's own default for an enum whose
     values fit `int`; MSVC always `int`). Spec 14 said a representation is required; changed
     to the default. Alt: keep it required (E0003 without `:`).
-- Left: slice 4 = 7c `extern C let / var` (E0601-E0603) + dllimport data twin via a test DLL
-  (Linux: plain extern global). Debt rows `abi | R6a.7`.
+- Slice 4 (branch `r6a-7d-extern-data`) = 7c. Parser: `extern C let|var name: T;` is a
+  GlobalDeclaration with `c_extern` (no initializer -> E0603 on `=` / missing type; E0610 now only
+  `export C let / var`); `directive_attachable` lets `@link::dllimport` precede it (annotation row,
+  Static target, D-C241). target.cpp E0901 "global variable storage" skips `c_extern`. Checker:
+  `c_symbol_name` shared with C fns (E0603 identifier, E0611 runtime / duplicate across fns + data);
+  `c_storage` resolves T, `c_storage_fits` (C scalars <= 128 bits but not `bool`, raw / C fn /
+  nullable pointers, c enum, c struct / union of nonzero size, arrays of those; else E0609), then
+  `bind_foreign` puts a Binding (`foreign`, `link_name` = C name) in scope 0. Name use outside
+  `unsafe` E0601; assign / `&raw mut` to a `let` E0602; `&g` / `&mut g` (root walk through fields /
+  elements) E0601. Borrow checker: assignment to a `link_name` Name skips local bookkeeping. Lowering:
+  `Backend::constant` falls back to `Partition::foreign_globals` -> `ModuleBuilder::external_global`
+  (`@x = external [dllimport] global T`; LLVM sink `LLVMAddGlobal` + `LLVMSetDLLStorageClass`), so
+  loads / stores / GEPs reuse the global address path. dllimport only when the target OS is Windows.
+  Tests: ctest `c-data-twins` (tests/interop_twins/test_c_data.py, O0 + O2): static-object globals
+  (scalar, const via `let`, c struct field, array element, pointer, c_bool, `&raw mut` writes) read
+  and written both ways; Windows DLL leg (clang `-shared -nostdlib /NOENTRY`, import lib through the
+  vendor fixture) reads / writes `dll_value` via `@link::dllimport` (without it the link fails:
+  checked by hand). test_compiler `test_c_foreign_storage` (E0601 x4, E0602 x2, E0603 x2, E0609 x3,
+  E0610, E0611 x2, E0901). fmt-cx layout + corpus snippet. Manual ch17 section + ch13 E0601 / E0602.
+- Calls:
+  - D-C241 Windows DLL data needs an explicit `@link::dllimport` on its `extern C let / var` (load
+    through `__imp_name`); unmarked = static object / lib, direct access; other OSes ignore it. Alt:
+    guess from the link inputs (R6a.8 `libraries`) or always go through `__imp_` + auto-import thunks
+    like MinGW; rejected: never guessed, and lld-link has no data auto-import.
+- Left: debt rows `abi | R6a.7 slice 4`; Linux twin leg runs in G4.
