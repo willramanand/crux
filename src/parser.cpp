@@ -2518,11 +2518,15 @@ class Parser {
                         conformance_list(m, Type{structure.name}, declared.span, false,
                                          structure.target_conditions, m.structures.size());
                     }
-                    mark(need("{"), SyntaxLayout::Members);
+                    mark(need("{"), SyntaxLayout::Enum);
                     while (!at("}") && peek().kind != Token::End) {
                         const auto member = identifier();
                         need("=");
-                        std::string value = eat("-") ? "-" : "";
+                        std::string value;
+                        if (at("-")) {
+                            mark(take(), SyntaxLayout::Prefix);
+                            value = "-";
+                        }
                         const auto number = take();
                         if (number.kind != Token::Number) {
                             s.fail("E0003", "a c enum constant takes an integer literal",

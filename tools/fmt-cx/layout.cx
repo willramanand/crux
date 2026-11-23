@@ -810,6 +810,32 @@ fn enum_declaration(src: Slice<u8>, p: &mut Layout) {
     need(src, p, "}".bytes());
 }
 
+// R6a.7 (C++ module loop): `E[: T] [impl I] { a = [-]1, .. }` after `c enum`; the `-` is a
+// Prefix.
+fn c_enum_declaration(src: Slice<u8>, p: &mut Layout) {
+    identifier(src, p);
+    if (eat(src, p, ":".bytes())) {
+        parse_type(src, p);
+    }
+    if (eat(src, p, "impl".bytes())) {
+        conformance_list(src, p);
+    }
+    mark_need(src, p, "{".bytes(), enumeration);
+    while (p.failed == 0 && at(src, p, "}".bytes()) == false) {
+        identifier(src, p);
+        need(src, p, "=".bytes());
+        if (at(src, p, "-".bytes())) {
+            mark_here(p, prefix);
+            take(src, p);
+        }
+        take(src, p);
+        if (eat(src, p, ",".bytes()) == false) {
+            break;
+        }
+    }
+    need(src, p, "}".bytes());
+}
+
 fn struct_declaration(src: Slice<u8>, p: &mut Layout) {
     identifier(src, p);
     generic_params(src, p);
@@ -888,6 +914,33 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
         enum_declaration(src, p);
         return;
     }
+    if (spells(src, p.tok, "c".bytes())) {
+        // C++ module loop (H3.1b2, R6a.7): `c struct`, `c union`, `c enum E[: T] {..}`,
+        // `c opaque N;`; `c` is a plain word elsewhere.
+        let next = lex::next(src, p.tok.end);
+        if (spells(src, next, "opaque".bytes())) {
+            take(src, p);
+            take(src, p);
+            identifier(src, p);
+            need(src, p, ";".bytes());
+            return;
+        }
+        if (spells(src, next, "enum".bytes())) {
+            take(src, p);
+            take(src, p);
+            c_enum_declaration(src, p);
+            return;
+        }
+        if (spells(src, next, "union".bytes())) {
+            take(src, p);
+            take(src, p);
+            struct_declaration(src, p);
+            return;
+        }
+        if (spells(src, next, "struct".bytes())) {
+            take(src, p);
+        }
+    }
     // R4b b6 (C++ parser `ref_struct`): `ref struct`; `ref` is a plain word elsewhere.
     if (spells(src, p.tok, "ref".bytes()) &&
         spells(src, lex::next(src, p.tok.end), "struct".bytes())) {
@@ -919,6 +972,14 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
         need(src, p, ";".bytes());
         return;
     }
+    // R6a.1 (C++ module loop): `extern C fn f(..): R;`, `export C [unsafe] fn f(..) {..}`.
+    var imported = false;
+    if ((at(src, p, "extern".bytes()) || at(src, p, "export".bytes())) &&
+        lex::code(lex::next(src, p.tok.end).kind) == 0) {
+        imported = at(src, p, "extern".bytes());
+        take(src, p);
+        take(src, p);
+    }
     eat(src, p, "drop".bytes());
     eat(src, p, "unsafe".bytes());
     need(src, p, "fn".bytes());
@@ -927,7 +988,9 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
         receiver_tail(src, p);
     }
     signature(src, p);
-    if (eat(src, p, "=>".bytes())) {
+    if (imported) {
+        need(src, p, ";".bytes());
+    } else if (eat(src, p, "=>".bytes())) {
         // R4b b2 (C++ `Parser::expression_body`): `=> e;`; `=> {` is E0003.
         if (at(src, p, "{".bytes())) {
             fail(p);

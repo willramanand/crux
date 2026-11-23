@@ -255,6 +255,11 @@ fn main(): i32 {{
 LAYOUT_SNIPPETS = {
     "nested-generics": b"module m;\ntype A = Holder<Holder<i32>>;\ntype B = Result<Slice<u8>, Map<K, Holder<V>>>;\n",
     "split-ge": b"module m;\nconst a: Holder<Holder<i32>>= 1;\nvar g: Holder<i32>= 2;\n",
+    # R6a.7: C declarations (`c enum` `-` is a Prefix, `{` an Enum body; `c` a plain word else).
+    "c-declarations": (b"module m;\nc struct H { size: u32; }\nc union U { a: u8; b: u16; }\n"
+                       b"c enum S: u8 impl Eq { a = 0, b = -1, }\nc enum D { x = 7 }\nc opaque T;\n"
+                       b"extern C fn f(p: T*, s: S): c_int;\nexport C unsafe fn g(): S { return S.a; }\n"
+                       b"fn c(c: i32): i32 { return c; }\n"),
     # D-C216: `<linear T>` prefix (a lone `linear` stays a parameter name).
     "linear-params": (b"module m;\nstruct Box<linear T> { v: T; }\nfn f<linear T, U: A, linear V>(a: T) { }\n"
                       b"fn g<linear>(a: linear) { }\n"),
