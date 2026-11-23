@@ -816,6 +816,7 @@ fn interface_declaration(src: Slice<u8>, p: &mut Layout) {
         if (eat(src, p, "type".bytes())) {
             identifier(src, p);
         } else {
+            eat(src, p, "unsafe".bytes()); // R5.2: `unsafe fn free(...)` requirement
             need(src, p, "fn".bytes());
             identifier(src, p);
             signature(src, p);
