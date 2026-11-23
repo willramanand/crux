@@ -227,6 +227,15 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   drop calls the drop slot on a copy. Copies keep `self`'s address from escaping (O2 folds the Heap test).
   Cost: Shared path = one indirect call per request (into `ByShared<A>`, whose calls into A are direct) and two
   loads (vtable slot, block). Alt: `&A` data + A's vtable + a release fn (3 words, no ByShared).
+- D830 (R5.4a builder) `push` / `reserve` failure = `assert` (`P0009` "ArrayList: allocation failed"), not
+  `P0005`: std has no way to raise the runtime's `P0005` (only `new` does). `try_push` drops the rejected
+  value (AllocError carries no payload). Growth = max(len + n, 2 * cap, 4). Alt: a `memory::alloc_failed()`
+  intrinsic -> `P0005`; `try_push` returning the value back (`fails PushError<T>`).
+- D831 (R5.4a builder) [L] views are free fns `collection::as_slice(&list)` / `as_mut_slice(&mut list)` with
+  `T: Copy`, not methods: `Slice<T>` of a non-Copy `T` in a signature is E0901 ("arrays of .. noncopyable
+  elements"), and a method cannot add a bound on the owner's `T`. `list[i]` / `&mut list[i]` work for any `T`.
+  Methods `list.as_slice()` once views of non-Copy elements land (move-out / assign-drop through a view).
+  Alt: lift E0901 for views now (checker + lowering work, soundness-sensitive).
 
 Estimate: 13 steps / 30 slices
 
@@ -325,3 +334,22 @@ Estimate: 13 steps / 30 slices
 - Rename (D823): intrinsic table `src/memory_ops.hpp`, checker / lowering string compares, std impls, tests,
   spec, manual ch 13 / 14 + diagnostic index. Kept: `@runtime::allocate` / `deallocate` / `reallocate` hook
   role names (spec section 16, not implemented yet; rename with the hooks), `crux_rt_*` runtime symbols.
+
+### R5.4a
+- `stdlib/std/collection.cx`: `ArrayList<T>` {ptr, count, room, alloc: AllocRef} (fields are not `len` / `cap`:
+  a field named like its accessor is E0101). `new()` (heap) / `using(AllocRef)`, `len` / `capacity` /
+  `is_empty` / `allocator`, `try_reserve` / `reserve`, `try_push` / `push` / `push_within_capacity`, `pop(): T?`,
+  `Index` / `IndexMut` (`type ArrayList.Output = T;`), free fns `as_slice` / `as_mut_slice` (`T: Copy`, D831),
+  `drop fn` (elements first to last, then `free` with `Layout.array<T>(room)`). Empty / ZST `ptr` =
+  `without_provenance(align_of<T>())`; ZST `room` = usize::MAX, so it never allocates. Failure = D830.
+- Checker (2 fixes, first generic owner with `ops::Index`): the `a[i]` type hint read the template's `&T`
+  (so `xs[3] != 1000` was E0102 "needs T to implement ops::Eq") -> `method_hint` binds the owner args from the
+  receiver; `mutable_index` switched to the template `index_mut` link name (E9000 "call to undeclared
+  ..ArrayList.index_mut") -> clones the `index` InstanceCall for `index_mut` and links the instance.
+  `src/checker.cpp` hint `Expr::Index` + `mutable_index`.
+- Tests: `test_std_arraylist` (O0 + O2: heap 100 pushes, index / index_mut / `+=` / mut view, pop, empty pop
+  null, ZST x1000 = 0 allocations through Counting, reserve(64) then 64 pushes = 1 allocation, Tracked drop log
+  12345 after scope + live 0, Failing k = 0..3 sweep on `try_push`: list keeps n elements, rejected value
+  dropped once, live 0), `test_std_arraylist_guards` (push_within_capacity full -> P0009; push while
+  `as_slice` / `&xs[0]` live -> E0202), sanitize-address `arraylist` (200 `own` elements, growth + pop + drop).
+  Manual ch 11 `## Growable lists: ArrayList` doctest. Linux O0 / O2 not run (debt row).

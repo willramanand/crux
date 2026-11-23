@@ -156,3 +156,11 @@ Entry format:
 - Proposal: implicit move of a local reference in `return` (lane A); keep E0101 (one namespace is
   deliberate) unless the user wants Rust-style field/method overlap.
 - Outcome:
+
+## 2026-11-23 R5.4a (std ArrayList) no view of non-Copy elements in a signature
+- Hurt: `fn ArrayList.as_slice(self: &Self): Slice<T> from self` is E0901 "arrays of result-bearing or
+  noncopyable elements are not implemented" for an unbounded `T`; a method cannot bound the owner's `T`.
+- Workaround: free fns `collection::as_slice<T: Copy>(&list)` / `as_mut_slice` (D831); `list[i]` for any T.
+- Proposal: views (`Slice<T>` / `SliceMut<T>`) of non-Copy elements: reject move-out of `view[i]`, drop the
+  old value on `view[i] = v`; then `list.as_slice()` methods. Also: std cannot raise `P0005` (D830).
+- Outcome:
