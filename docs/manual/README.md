@@ -30,6 +30,7 @@ Static site: `python scripts/build_manual.py` (output `build/manual-site/`, offl
 | 18 | [Functions as values: `fn(A): R` and closures](18-closures.md) | started (R4d d2) |
 | 19 | [Collections: `ArrayList`](19-collections.md) | started (R5.4c) |
 | 20 | [Input, output and exit: `std::io`, `std::process`](20-io.md) | started (R6a.2a) |
+| 21 | [OS and files: `std::env`, `std::path`, `std::fs`](21-os-files.md) | written (R6a.5) |
 
 ## "Which one" tables (simplicity-review.md D-C222)
 
