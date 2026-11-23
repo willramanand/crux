@@ -6454,7 +6454,8 @@ class Checker {
                                                      [&](const auto& c) { return c.name == name; });
                 if (!local && oc != outer.closure_captures.end() && !outer.parameters.empty() &&
                     outer.parameters[0].name == "$env") {
-                    // An FnOnce closure takes `$env` by value (no element); Fn / FnMut by reference.
+                    // An FnOnce closure takes `$env` by value (no element); Fn / FnMut by
+                    // reference.
                     const auto& env_type = outer.parameters[0].type;
                     const auto& env = *program.structures->at(
                         (env_type.element ? env_type.element->name : env_type.name).str());
