@@ -227,7 +227,7 @@ fn temp_beside(path: PathView, name: PathView, salt: u64): Path {
         file.push(hex_digit((value >> (60 - 4 * i)) & 15));
     }
     collection::extend_from_slice(&mut file, ".tmp".bytes());
-    let leaf = PathView.with_style(collection::as_slice(&file), path.style());
+    let leaf = PathView.with_style(file.as_slice(), path.style());
     if let parent = path.parent() {
         return parent.join(leaf);
     }
@@ -472,7 +472,7 @@ pub fn canonical(path: PathView): Path fails io::Error {
             return err(fail_of(code));
         },
     }
-    let plain = simplify_verbatim(collection::as_slice(&out));
+    let plain = simplify_verbatim(out.as_slice());
     return ok(Path.from_os(OsString.from_bytes(move plain)));
 }
 

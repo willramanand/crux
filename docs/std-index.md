@@ -15,9 +15,9 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::fmt` (17 items, `stdlib/std/fmt.cx`)
 - `std::fs` (27 items, `stdlib/std/fs.cx`)
 - `std::io` (45 items, `stdlib/std/io.cx`)
-- `std::memory` (8 items, `stdlib/std/memory.cx`)
+- `std::memory` (9 items, `stdlib/std/memory.cx`)
 - `std::memory::alloc_ref` (7 items, `stdlib/std/memory/alloc_ref.cx`)
-- `std::memory::core` (23 items, `stdlib/std/memory/core.cx`)
+- `std::memory::core` (24 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
 - `std::ops` (23 items, `stdlib/std/ops.cx`)
 - `std::path` (40 items, `stdlib/std/path.cx`)
@@ -81,8 +81,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `try_extend_from_slice` | fn | `pub fn try_extend_from_slice<T: Copy>(list: &mut ArrayList<T>, items: Slice<T>) fails AllocError` | Appends a copy of every element of `items` (one `memcpy`), growing once; on failure the list is unchanged. |
 | `extend_from_slice` | fn | `pub fn extend_from_slice<T: Copy>(list: &mut ArrayList<T>, items: Slice<T>)` | `try_extend_from_slice`; stops the program when the allocator fails (D830). |
 | `equal` | fn | `pub fn equal<T: ops::Eq>(a: &ArrayList<T>, b: &ArrayList<T>): bool` | True when both lists hold equal elements in the same order (`ops::Eq` per element; the allocators and capacities are not compared). |
-| `as_slice` | fn | `pub fn as_slice<T: Copy>(list: &ArrayList<T>): Slice<T> from list` | A view of the elements, borrowing the list. |
-| `as_mut_slice` | fn | `pub fn as_mut_slice<T: Copy>(list: &mut ArrayList<T>): SliceMut<T> from list` | A writable view of the elements, borrowing the list exclusively (`T: Copy`, D831). |
+| `ArrayList.as_slice` | fn | `pub fn ArrayList.as_slice(self: &Self): Slice<T> from self` | A view of the elements, borrowing the list (any `T`): `list.as_slice()`. |
+| `ArrayList.as_mut_slice` | fn | `pub fn ArrayList.as_mut_slice(self: &mut Self): SliceMut<T> from self` | A writable view of the elements, borrowing the list exclusively (any `T`). |
 | `ArrayList.index` | fn | `pub fn ArrayList.index(self: &Self, i: usize): &T from self` | `list[i]`: panics (index out of bounds) unless `i < len()`. |
 | `ArrayList.index_mut` | fn | `pub fn ArrayList.index_mut(self: &mut Self, i: usize): &mut T from self` | `list[i] = v`, `&mut list[i]`: panics (index out of bounds) unless `i < len()`. |
 
@@ -221,6 +221,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `swap` | re-export | `pub import std::memory::core::swap` |  |
+| `replace` | re-export | `pub import std::memory::core::replace` |  |
 | `Uninit` | re-export | `pub import std::memory::core::Uninit` |  |
 | `InteriorMut` | re-export | `pub import std::memory::core::InteriorMut` |  |
 | `AllocError` | re-export | `pub import std::memory::core::AllocError` |  |
@@ -246,6 +247,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `swap` | fn | `pub fn swap<T>(a: &mut T, b: &mut T)` | Exchanges the values of two places (any `T`, moved bitwise; nothing is dropped). |
+| `replace` | fn | `pub fn replace<T>(dest: &mut T, value: T): T` | Stores `value` in `dest` and returns the value that was there (any `T`, moved bitwise; nothing is dropped). |
 | `Uninit` | struct | `pub struct Uninit<linear T>` | A slot with the size and alignment of `T` that may hold no value yet (spec section 15 Raw memory rule 8). |
 | `Uninit.new` | fn | `pub fn Uninit.new(): Self` | A fresh slot; nothing is stored. |
 | `Uninit.as_ptr` | fn | `pub fn Uninit.as_ptr(self: &Self): const T*` | A pointer to the (possibly uninitialized) contents; reading through it needs a write first. |
@@ -391,7 +393,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `swap` | fn | `pub fn swap<T: Copy>(view: SliceMut<T>, i: usize, j: usize)` | Exchanges elements `i` and `j` of `view` (an array passes as `&mut array`); panics (index out of bounds) unless both are below `view.len()`. |
+| `swap` | fn | `pub fn swap<T>(view: SliceMut<T>, i: usize, j: usize)` | Exchanges elements `i` and `j` of `view` (an array passes as `&mut array`); panics (index out of bounds) unless both are below `view.len()`. |
 | `copy_from` | fn | `pub fn copy_from<T: Copy>(dest: SliceMut<T>, source: Slice<T>)` | Copies every element of `source` into `dest` (one `memcpy`). |
 | `fill` | fn | `pub fn fill<T: Copy>(dest: SliceMut<T>, value: T)` | Stores `value` in every element of `dest`. |
 | `copy_within` | fn | `pub fn copy_within<T: Copy>(view: SliceMut<T>, start: usize, end: usize, dest: usize)` | Copies elements `start..end` of `view` to the elements starting at `dest` in the same view (one `memmove`; the ranges may overlap). |

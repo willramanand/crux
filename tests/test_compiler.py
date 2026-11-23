@@ -641,7 +641,7 @@ class CompilerTests(unittest.TestCase):
         # Rejections (old compiler: E0901 for every one; the linear one now names linear).
         dtor = "module m; struct D{v:i32;} drop fn D(self:&mut D){} "
         data = self.reject(dtor + "fn main():i32{var a:D[2]=[D{v:1},D{v:2}];let x=move a[0];return 0;}", "E0206")
-        self.assertIn("memory::swap", data["diagnostics"][0]["message"])
+        self.assertIn("memory::replace", data["diagnostics"][0]["message"])
         self.reject(dtor + "fn main():i32{var a:D[2]=[D{v:1},D{v:2}];let x=a[0];return 0;}", "E0205")
         data = self.reject("module m; fn keep<linear T>(x:T):T{let a:T[1]=[move x];return x;} fn main():i32{return 0;}", "E0901", status="unsupported")
         self.assertIn("linear", data["diagnostics"][0]["message"])
@@ -652,6 +652,40 @@ class CompilerTests(unittest.TestCase):
         self.accept("module m; struct Bx<T>{v:T[1];} fn main():i32{return 0;}")
         self.reject("module m; enum E{bad} fn main():i32{let a:Result<i32,E>[2]=[ok(1),ok(2)];return 0;}", "E0301")
         self.reject(dtor + "fn main():i32{let a:D[2]=[D{v:1};2];return 0;}", "E0102")
+
+    def test_views_of_noncopy_elements(self):
+        # DF.1b: Slice<T> / SliceMut<T> of destructor elements; a generic iterator walks an
+        # ArrayList<D> view, memory::replace takes element 0 out, slice::swap exchanges 1 / 2,
+        # a store through a SliceMut drops the old element once. Frees = M ids; no double drop.
+        prefix = ("import std::collection::ArrayList; import std::memory; import std::slice; "
+                  "struct M{id:i32;} struct D{m:own M;} drop fn D(self:&mut D){} "
+                  "fn make(id:i32):D{return {m:new M{id:id}};} "
+                  "ref struct Walk<T>{view:Slice<T>;at:usize;} "
+                  "fn Walk.next(self:&mut Self):(&T)?{if(self.at>=self.view.len()){return null;}"
+                  "let i=self.at;self.at+=1;return &self.view[i];} "
+                  "fn put<T>(v:SliceMut<T>,i:usize,x:T){v[i]=move x;} ")
+        body = ("fn main():i32{var list=ArrayList<D>.new();list.push(make(1));list.push(make(2));"
+                "list.push(make(3));var w=Walk<D>{view:list.as_slice(),at:0};var sum=0;"
+                "while(true){if let d=w.next(){sum+=d.m.id;}else{break;}}"
+                "let old=memory::replace(&mut list.as_mut_slice()[0],make(4));"
+                "slice::swap(list.as_mut_slice(),1,2);slice::swap(list.as_mut_slice(),0,0);"
+                "put(list.as_mut_slice(),1,make(5));let v=list.as_slice();"
+                "return sum+old.m.id+v[0].m.id+v[1].m.id+v[2].m.id+5;}")
+        # sum 6 + old 1 + elements [4, 5, 2] + 5 = 23.
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                # Store drops old 3 first; at scope end `old` (1) then the list in index order.
+                _, _, run = self.resources(prefix + body, exit_code=23, frees=[3, 1, 4, 5, 2],
+                                           mode=mode)
+                self.assertEqual(run.stderr.splitlines().count("crux.drop resources.D"), 5,
+                                 run.stderr)
+        # Rejections: moving out of a view element; copying one out; views of linear elements.
+        dtor = "module m; struct D{v:i32;} drop fn D(self:&mut D){} "
+        data = self.reject(dtor + "fn take(v:SliceMut<D>):D{return move v[0];} fn main(){}", "E0206")
+        self.assertIn("memory::replace", data["diagnostics"][0]["message"])
+        self.reject(dtor + "fn take(v:Slice<D>):i32{let x=v[0];return x.v;} fn main(){}", "E0205")
+        self.reject("module m; fn keep<linear T>(v:Slice<T>):usize{return v.len();} fn main(){}", "E0901", status="unsupported")
+        self.reject("module m; struct Bx<linear T>{v:T;} fn keep<linear T>(v:SliceMut<Bx<T>>){} fn main(){}", "E0901", status="unsupported")
 
     def test_destructor_rejections(self):
         prefix="module destructor_errors; struct D{value:i32;} "
@@ -15178,7 +15212,7 @@ fn main():i32{
         "    match io::read_to_end(&mut input, &mut data) {"
         " ok(n) => { if (n != data.len()) { return 3; } }, err(e) => { return 2; }, }\n"
         "    var out = io::stdout();\n"
-        "    match io::write_all(&mut out, collection::as_slice(&data)) {"
+        "    match io::write_all(&mut out, data.as_slice()) {"
         " ok() => {}, err(e) => { return 4; }, }\n"
         "    var errs = io::stderr();\n"
         "    match io::write_all(&mut errs, \"done\".bytes()) { ok() => {}, err(e) => { return 5; }, }\n"
@@ -15643,7 +15677,7 @@ fn main():i32{
             var data = ArrayList<u8>.new();
             match io::read_to_end(&mut input, &mut data) { ok(n) => {}, err(e) => { return 1; }, }
             var out = ArrayList<u8>.new();
-            let bytes = collection::as_slice(&data);
+            let bytes = data.as_slice();
             var i: usize = 0;
             while (i < bytes.len()) {
                 let style = bytes[i];
@@ -15661,7 +15695,7 @@ fn main():i32{
                 i = d + 1;
             }
             var o = io::stdout();
-            match io::write_all(&mut o, collection::as_slice(&out)) { ok() => {}, err(e) => { return 2; }, }
+            match io::write_all(&mut o, out.as_slice()) { ok() => {}, err(e) => { return 2; }, }
             return 0;
         }
         """
@@ -15788,7 +15822,7 @@ fn main():i32{
 
         // Run in an empty directory. Exit 0 = every check passed; else the failing check's number.
         fn same(list: &ArrayList<u8>, want: Slice<u8>): bool {
-            let got = collection::as_slice(list);
+            let got = list.as_slice();
             if (got.len() != want.len()) {
                 return false;
             }
@@ -15823,9 +15857,9 @@ fn main():i32{
             for (var i: usize = 0; i < 71680; i += 1) {
                 data.push((i * 7 % 256) as u8);
             }
-            try fs::write_file(PathView.new("bin.dat".bytes()), collection::as_slice(&data));
+            try fs::write_file(PathView.new("bin.dat".bytes()), data.as_slice());
             let back = try read(PathView.new("bin.dat".bytes()));
-            if (!same(&back, collection::as_slice(&data))) { return ok(2); }
+            if (!same(&back, data.as_slice())) { return ok(2); }
             // Missing file.
             match read(PathView.new("missing.txt".bytes())) {
                 ok(x) => { return ok(3); },
@@ -15887,7 +15921,7 @@ fn main():i32{
                 for (var i: usize = 0; i < 120; i += 1) {
                     name.push(letters[k]);
                 }
-                long.push(PathView.new(collection::as_slice(&name)));
+                long.push(PathView.new(name.as_slice()));
             }
             if (long.len() <= 300) { return ok(16); }
             try fs::write_file(long.view(), "long".bytes());
@@ -16018,7 +16052,7 @@ fn main():i32{
             for (var i: u64 = 0; i < 200; i += 1) {
                 var path = Path.from("race");
                 let n = digits(i);
-                path.push(PathView.new(collection::as_slice(&n)));
+                path.push(PathView.new(n.as_slice()));
                 path.push(p("x/y/z".bytes()));
                 try fs::create_dir_all(path.view());
                 if (!(try fs::metadata(path.view())).is_dir()) { return ok(1); }
@@ -16036,7 +16070,7 @@ fn main():i32{
             let f = try fs::metadata(p("tree/f.txt".bytes()));
             if (!f.is_file() || f.size != 5) { return ok(1); }
             let sec = digits(f.modified_sec as u64);
-            try say(&mut out, "mtime", collection::as_slice(&sec));
+            try say(&mut out, "mtime", sec.as_slice());
             if (!(try fs::metadata(p("tree/d".bytes()))).is_dir()) { return ok(2); }
             if (!(try fs::symlink_metadata(p("junc".bytes()))).is_symlink()) { return ok(3); }
             if (!(try fs::metadata(p("junc".bytes()))).is_dir()) { return ok(4); }
@@ -16077,7 +16111,7 @@ fn main():i32{
                     } else {
                         collection::extend_from_slice(&mut raw, "\\dot.".bytes());
                     }
-                    let c = try fs::canonical(PathView.new(collection::as_slice(&raw)));
+                    let c = try fs::canonical(PathView.new(raw.as_slice()));
                     try say(&mut out, "canon_odd", c.as_bytes());
                 }
             }
@@ -16123,9 +16157,9 @@ fn main():i32{
                 match (many[i].kind) { .file => {}, _ => { return ok(24); }, }
             }
             let count = digits(many.len() as u64);
-            try say(&mut out, "many", collection::as_slice(&count));
+            try say(&mut out, "many", count.as_slice());
             let sum = digits(total);
-            try say(&mut out, "many_bytes", collection::as_slice(&sum));
+            try say(&mut out, "many_bytes", sum.as_slice());
             match fs::read_dir(p("tree/f.txt".bytes())) {
                 ok(x) => { return ok(25); },
                 err(e) => {},
@@ -16156,7 +16190,7 @@ fn main():i32{
                 for (var i: usize = 0; i < 130; i += 1) {
                     name.push(letters[k]);
                 }
-                long.push(PathView.new(collection::as_slice(&name)));
+                long.push(PathView.new(name.as_slice()));
             }
             try fs::create_dir_all(long.view());
             if (!(try fs::metadata(long.view())).is_dir()) { return ok(33); }
@@ -16276,7 +16310,7 @@ fn main():i32{
             var out = io::stdout();
             let marks: u8[2] = [0, 255];
             var line = ArrayList<u16>.new();
-            let bytes = collection::as_slice(&data);
+            let bytes = data.as_slice();
             for (var i: usize = 0; i + 1 < bytes.len(); i += 2) {
                 let unit = (bytes[i] as u16) | ((bytes[i + 1] as u16) << 8);
                 if (unit != 0) {
@@ -16284,7 +16318,7 @@ fn main():i32{
                     continue;
                 }
                 var args = ArrayList<OsString>.new();
-                match cmdline::split(collection::as_slice(&line), &mut args) {
+                match cmdline::split(line.as_slice(), &mut args) {
                     ok() => {},
                     err(e) => { return 2; },
                 }
@@ -16494,9 +16528,9 @@ fn main():i32{
             match utf16::to_wtf8(&lone, &mut w8) { ok() => {}, err(e) => { return 13; }, }
             // a, ED B8 80, ED A0 BD
             if (w8.len() != 7 || w8[1] != 0xED || w8[2] != 0xB8 || w8[4] != 0xED || w8[5] != 0xA0) { return 14; }
-            if (!utf16::wtf8_validate(collection::as_slice(&w8))) { return 15; }
+            if (!utf16::wtf8_validate(w8.as_slice())) { return 15; }
             var back = ArrayList<u16>.new();
-            match utf16::from_wtf8(collection::as_slice(&w8), &mut back) { ok() => {}, err(e) => { return 16; }, }
+            match utf16::from_wtf8(w8.as_slice(), &mut back) { ok() => {}, err(e) => { return 16; }, }
             if (back.len() != 3 || back[0] != 0x61 || back[1] != 0xDE00 || back[2] != 0xD83D) { return 17; }
             // WTF-8 rejects: encoded pair as two 3-byte forms; overlong; > U+10FFFF.
             let split_pair: u8[6] = [0xED, 0xA0, 0xBD, 0xED, 0xB8, 0x80];
@@ -16805,8 +16839,8 @@ fn main():i32{
             "    var xs = ArrayList<i64>.new();\n"
             "    if (xs.capacity() != 0 || !xs.is_empty() || !xs.allocator().is_heap()) { return 1; }\n"
             "    var i: i64 = 0; while (i < 100) { xs.push(i); i = i + 1; }\n"
-            "    if (xs.len() != 100 || sum(collection::as_slice(&xs)) != 4950) { return 2; }\n"
-            "    xs[3] = 1000; xs[4] += 1; let m = collection::as_mut_slice(&mut xs); m[5] = 7;\n"
+            "    if (xs.len() != 100 || sum(xs.as_slice()) != 4950) { return 2; }\n"
+            "    xs[3] = 1000; xs[4] += 1; let m = xs.as_mut_slice(); m[5] = 7;\n"
             "    if (xs[3] != 1000 || xs[4] != 5 || xs[5] != 7) { return 3; }\n"
             "    if ((xs.pop() ?? -1) != 99 || xs.len() != 99) { return 4; }\n"
             "    var empty = ArrayList<i64>.new(); if (empty.pop() != null) { return 5; }\n"
@@ -16859,7 +16893,7 @@ fn main():i32{
         self.assertIn("P0009", run.stderr)
         self.assertIn("push_within_capacity on a full list", run.stderr)
         for body in (
-                "let s = collection::as_slice(&xs); xs.push(2); let n = s.len();",
+                "let s = xs.as_slice(); xs.push(2); let n = s.len();",
                 "let r = &xs[0]; xs.push(2); let v = *r;"):
             with self.subTest(body=body):
                 data = self.reject(self.ARRAYLIST_PRELUDE + "fn main() { var xs = ArrayList<i64>.new();"

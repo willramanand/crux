@@ -6,7 +6,6 @@
 module std::sys::cmdline;
 
 import std::collection::ArrayList;
-import std::collection;
 import std::ffi::OsString;
 import std::memory::AllocError;
 import std::string::utf16;
@@ -18,7 +17,7 @@ const TAB: u16 = 9;
 
 fn push_arg(units: &ArrayList<u16>, out: &mut ArrayList<OsString>) fails AllocError {
     var bytes = ArrayList<u8>.new();
-    try utf16::to_wtf8(collection::as_slice(units), &mut bytes);
+    try utf16::to_wtf8(units.as_slice(), &mut bytes);
     try out.try_push(OsString.from_bytes(move bytes));
     return ok();
 }

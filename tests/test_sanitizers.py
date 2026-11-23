@@ -273,6 +273,8 @@ fn main(): i32 {
 """
 # DF.1a: an array of owned elements: built, overwritten (old dropped once), dropped in reverse.
 OWNED_ARRAY_SOURCE = """module main;
+import std::memory;
+import std::slice;
 struct M { id: i32; }
 struct D { m: own M; }
 drop fn D(self: &mut D) {}
@@ -281,6 +283,12 @@ fn main(): i32 {
     var a: D[3] = [make(1), make(2), make(3)];
     var i = 0;
     while (i < 50) { a[(i % 3) as usize] = make(i); i = i + 1; }
+    // DF.1b: owned elements moved out / exchanged through a view (no leak, no double free).
+    let v: SliceMut<D> = &mut a;
+    let old = memory::replace(&mut v[0], make(60));
+    slice::swap(v, 0, 1);
+    slice::swap(v, 1, 0);
+    if (old.m.id != 48) { return 2; }
     var hs: ((own M)?)[4] = [null; 4];
     hs[1] = new M{id: 7};
     hs[1] = new M{id: 8};

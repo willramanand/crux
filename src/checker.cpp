@@ -3329,6 +3329,11 @@ void validate_array_storage(const Program& program, Source& source, const Type& 
     if (type.form == Type::Array && holds_linear_parameter(program, *type.element)) {
         source.fail("E0901", "arrays of linear elements are not implemented yet", span);
     }
+    // DF.1b: a view of any other element type is allowed; the per-name memo below would skip
+    // the referent array (`Slice<T>` names every `T`), so check it here.
+    if (type.slice() && holds_linear_parameter(program, *type.element->element)) {
+        source.fail("E0901", "views of linear elements are not implemented yet", span);
+    }
     auto& facts = type_facts(program, type);
     if (facts.storage_valid) {
         return;
@@ -15687,6 +15692,8 @@ class Phases {
             }
             for (auto& function : unit.module.functions) {
                 each(*unit.source, function, [&] {
+                    // DF.1b: the fn's own `<linear T>` names a linear element in a view.
+                    const TypeParameters scope(program, function);
                     validate_array_storage(program, *unit.source, function.result, function.span);
                     for (const auto& parameter : function.parameters) {
                         validate_array_storage(program, *unit.source, parameter.type,

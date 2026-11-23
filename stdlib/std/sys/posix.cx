@@ -213,7 +213,7 @@ pub fn env_var(name: Slice<u8>, out: &mut ArrayList<u8>): bool fails i32 {
         return err(NO_MEMORY);
     }
     var value: (const u8*)? = null;
-    let c_name: Slice<u8> = collection::as_slice(&cname);
+    let c_name: Slice<u8> = cname.as_slice();
     // SAFETY: `cname` is NUL-terminated and outlives the call.
     unsafe {
         value = getenv(c_name.as_ptr());
@@ -242,7 +242,7 @@ pub fn current_dir(out: &mut ArrayList<u8>) fails i32 {
             buf.push_within_capacity(0);
         }
         var got: u8*? = null;
-        let into: SliceMut<u8> = collection::as_mut_slice(&mut buf);
+        let into: SliceMut<u8> = buf.as_mut_slice();
         // SAFETY: `buf` holds `size` writable bytes.
         unsafe {
             got = getcwd(into.as_mut_ptr(), size as c_size);
@@ -329,7 +329,7 @@ pub fn open_file(
             flags = flags | f.trunc;
         }
     }
-    let c_name: Slice<u8> = collection::as_slice(&name);
+    let c_name: Slice<u8> = name.as_slice();
     while (true) {
         var fd: c_int = 0;
         // SAFETY: `name` is NUL-terminated and outlives the call.
@@ -362,7 +362,7 @@ pub fn remove_file(path: Slice<u8>) fails i32 {
         return err(NO_MEMORY);
     }
     var status: c_int = 0;
-    let c_name: Slice<u8> = collection::as_slice(&name);
+    let c_name: Slice<u8> = name.as_slice();
     // SAFETY: `name` is NUL-terminated and outlives the call.
     unsafe {
         status = unlink(c_name.as_ptr());
@@ -381,8 +381,8 @@ pub fn rename_replace(from: Slice<u8>, to: Slice<u8>) fails i32 {
         return err(NO_MEMORY);
     }
     var status: c_int = 0;
-    let c_a: Slice<u8> = collection::as_slice(&a);
-    let c_b: Slice<u8> = collection::as_slice(&b);
+    let c_a: Slice<u8> = a.as_slice();
+    let c_b: Slice<u8> = b.as_slice();
     // SAFETY: both names are NUL-terminated and outlive the call.
     unsafe {
         status = rename(c_a.as_ptr(), c_b.as_ptr());
@@ -535,8 +535,8 @@ pub fn stat_path(path: Slice<u8>, follow: bool): FileStat fails i32 {
     }
     var status: c_int = 0;
     {
-        let c_name: Slice<u8> = collection::as_slice(&name);
-        let into: SliceMut<u8> = collection::as_mut_slice(&mut buf);
+        let c_name: Slice<u8> = name.as_slice();
+        let into: SliceMut<u8> = buf.as_mut_slice();
         // SAFETY: `name` is NUL-terminated; `buf` holds STAT_BYTES, more than `struct stat`.
         unsafe {
             if (follow) {
@@ -550,7 +550,7 @@ pub fn stat_path(path: Slice<u8>, follow: bool): FileStat fails i32 {
         return err(errno());
     }
     let l = stat_layout();
-    let v = collection::as_slice(&buf);
+    let v = buf.as_slice();
     var mode = (v[l.mode] as u32) | ((v[l.mode + 1] as u32) << 8);
     if (!l.mode16) {
         mode = mode | ((v[l.mode + 2] as u32) << 16) | ((v[l.mode + 3] as u32) << 24);
@@ -573,7 +573,7 @@ pub fn final_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32 {
         return err(NO_MEMORY);
     }
     var got: u8*? = null;
-    let c_name: Slice<u8> = collection::as_slice(&name);
+    let c_name: Slice<u8> = name.as_slice();
     // SAFETY: `name` is NUL-terminated; a null buffer makes realpath allocate the result.
     unsafe {
         got = realpath(c_name.as_ptr(), 0);
@@ -599,7 +599,7 @@ pub fn create_dir(path: Slice<u8>) fails i32 {
         return err(NO_MEMORY);
     }
     var status: c_int = 0;
-    let c_name: Slice<u8> = collection::as_slice(&name);
+    let c_name: Slice<u8> = name.as_slice();
     // SAFETY: `name` is NUL-terminated and outlives the call.
     unsafe {
         status = mkdir(c_name.as_ptr(), 511);
@@ -617,7 +617,7 @@ pub fn remove_dir(path: Slice<u8>) fails i32 {
         return err(NO_MEMORY);
     }
     var status: c_int = 0;
-    let c_name: Slice<u8> = collection::as_slice(&name);
+    let c_name: Slice<u8> = name.as_slice();
     // SAFETY: `name` is NUL-terminated and outlives the call.
     unsafe {
         status = rmdir(c_name.as_ptr());
@@ -640,7 +640,7 @@ pub fn read_dir(
         return err(NO_MEMORY);
     }
     var dir: c_size = 0;
-    let c_name: Slice<u8> = collection::as_slice(&name);
+    let c_name: Slice<u8> = name.as_slice();
     // SAFETY: `name` is NUL-terminated and outlives the call.
     unsafe {
         dir = opendir(c_name.as_ptr());

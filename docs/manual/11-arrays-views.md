@@ -69,9 +69,8 @@ fn main(): i32 {
   `try` midway drops the elements already built, in reverse.
 - `jobs[i] = v` builds `v` first, then drops the old element, then stores.
 - A noncopyable element is borrowed (`&jobs[i]`, `jobs[i].method()`) or replaced, never copied out
-  (`let j = jobs[0];` is `E0205`) or moved out (`move jobs[0]` is `E0206`; swap a value in with
-  `memory::swap(&mut jobs[0], &mut v)` instead; `memory::replace` and a noncopyable `slice::swap` arrive with
-  DF.1b).
+  (`let j = jobs[0];` is `E0205`) or moved out (`move jobs[0]` is `E0206`; take it with
+  `let old = memory::replace(&mut jobs[0], fresh);` instead, or exchange two with `slice::swap<Job>(&mut jobs, i, j)`).
 - `[value; N]` needs a copyable `value`, or `null` for an optional element type.
 - An element holding a result (`Result<i32, E>[2]`) is `E0301`: handle each result where it is made. Arrays of
   linear elements are not implemented yet (`E0901`).
@@ -144,6 +143,34 @@ fn main(): i32 {
 - Views are borrows: the loan rules of chapter 6 apply. While a `SliceMut<T>` of `row` is live, `row` cannot be
   read or written another way (`E0202`), and a view cannot outlive its array (`E0204`).
 - `type Name = Type;` is a transparent alias (both names are the same type); `pub type` exports it.
+- The element type is any `T`, including noncopyable and destructor types (`Slice<Job>`, an `ArrayList<Job>`'s
+  `list.as_slice()`). Such an element follows the array rules above: borrowed (`&view[i]`, `view[i].m()`),
+  stored (`view[i] = v` drops the old one after `v`), or taken with `memory::replace`; never moved out. Views of
+  linear elements are not implemented yet (`E0901`).
+
+```crux run expect-exit=12
+module arrays::owned_views;
+
+import std::memory;
+
+struct Job { id: i32; }
+drop fn Job(self: &mut Job) {}
+
+fn total(view: Slice<Job>): i32 {
+    var sum = 0;
+    for (var i: usize = 0; i < view.len(); i += 1) {
+        sum += view[i].id;
+    }
+    return sum;
+}
+
+fn main(): i32 {
+    var jobs: Job[2] = [Job { id: 1 }, Job { id: 2 }];
+    let edit: SliceMut<Job> = &mut jobs;
+    let old = memory::replace(&mut edit[0], Job { id: 7 });
+    return total(&jobs) + old.id + 2;
+}
+```
 
 Reading the array while a mutable view of it is still used later:
 
@@ -200,9 +227,11 @@ The std swaps split the borrow for you:
 
 - `memory::swap(&mut a, &mut b)` exchanges two whole places of any type (like Rust `mem::swap`), so
   double-buffered state is two variables and a swap.
-- `slice::swap<T>(view, i, j)` exchanges two elements of an array (`&mut array`) or view; an index past
-  the end traps (`P0006`), `i == j` changes nothing. Elements must be `Copy`. Write the element type
-  (`slice::swap<i32>(..)`) until generic calls infer it from an array.
+- `memory::replace(&mut place, value)` stores `value` and returns the old value (like Rust `mem::replace`):
+  the way to take a noncopyable element out of an array or view.
+- `slice::swap<T>(view, i, j)` exchanges two elements of an array (`&mut array`) or view, any element type
+  (moved bitwise, nothing dropped); an index past the end traps (`P0006`), `i == j` changes nothing. Write the
+  element type (`slice::swap<i32>(..)`) when passing an array until generic calls infer it from one.
 
 ```crux run expect-exit=42
 module arrays::swaps;

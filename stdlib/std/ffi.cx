@@ -5,7 +5,6 @@
 module std::ffi;
 
 import std::collection::ArrayList;
-import std::collection;
 import std::string::String;
 import std::string::StringView;
 import std::string::utf8;
@@ -33,12 +32,12 @@ pub fn OsString.from_bytes(bytes: ArrayList<u8>): Self {
 
 /// The raw bytes (POSIX bytes / Windows WTF-8).
 pub fn OsString.as_bytes(self: &Self): Slice<u8> from self {
-    return collection::as_slice(&self.bytes);
+    return self.bytes.as_slice();
 }
 
 /// A borrowed view.
 pub fn OsString.as_os_str(self: &Self): OsStr from self {
-    return OsStr { bytes: collection::as_slice(&self.bytes) };
+    return OsStr { bytes: self.bytes.as_slice() };
 }
 
 /// Length in bytes.
@@ -54,7 +53,7 @@ pub fn OsString.is_empty(self: &Self): bool {
 /// The text, or the first invalid sequence when the bytes are not well-formed UTF-8 (a
 /// Windows unpaired surrogate is one).
 pub fn OsString.to_str(self: &Self): StringView fails Utf8Error {
-    let bytes = collection::as_slice(&self.bytes);
+    let bytes = self.bytes.as_slice();
     if let error = utf8::first_error(bytes) {
         return err(error);
     }
@@ -66,7 +65,7 @@ pub fn OsString.to_str(self: &Self): StringView fails Utf8Error {
 
 /// An owned UTF-8 copy; each invalid sequence becomes U+FFFD.
 pub fn OsString.to_string_lossy(self: &Self): String {
-    return String.from_utf8_lossy(collection::as_slice(&self.bytes));
+    return String.from_utf8_lossy(self.bytes.as_slice());
 }
 
 /// The raw bytes.

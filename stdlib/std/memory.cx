@@ -18,6 +18,7 @@
 module std::memory;
 
 pub import std::memory::core::swap;
+pub import std::memory::core::replace;
 pub import std::memory::core::Uninit;
 pub import std::memory::core::InteriorMut;
 pub import std::memory::core::AllocError;

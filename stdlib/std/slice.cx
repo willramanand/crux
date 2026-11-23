@@ -12,10 +12,20 @@ type ConstBytePtr = const u8*;
 
 /// Exchanges elements `i` and `j` of `view` (an array passes as `&mut array`); panics (index
 /// out of bounds) unless both are below `view.len()`. `i == j` leaves the view unchanged.
-pub fn swap<T: Copy>(view: SliceMut<T>, i: usize, j: usize) {
-    let t = view[i];
-    view[i] = view[j];
-    view[j] = t;
+/// Any `T`: the elements move bitwise, nothing is dropped (like `memory::swap`).
+pub fn swap<T>(view: SliceMut<T>, i: usize, j: usize) {
+    let pi = &raw mut view[i];
+    let pj = &raw mut view[j];
+    if (i == j) {
+        return;
+    }
+    unsafe {
+        // Sound: both indexes were bounds-checked above and differ, so the two slots are
+        // distinct live elements of one exclusive view.
+        let t = pi.read();
+        pi.write(pj.read());
+        pj.write(move t);
+    }
 }
 
 /// Copies every element of `source` into `dest` (one `memcpy`). Panics unless both have the

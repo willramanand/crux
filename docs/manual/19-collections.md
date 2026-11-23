@@ -15,7 +15,7 @@ its block without checking what the allocator returned, which is why your own al
 | make room | `reserve(n)`, `try_reserve(n)`, `shrink_to_fit()` |
 | take out | `pop(): T?`, `remove(i): T`, `swap_remove(i): T`, `truncate(n)`, `clear()` |
 | read / write | `list[i]`, `list[i] = v`, `&mut list[i]` (bounds-checked, `P0006`) |
-| views, bulk | `collection::as_slice(&list)`, `as_mut_slice(&mut list)`, `extend_from_slice(&mut list, view)` (`T: Copy`) |
+| views, bulk | `list.as_slice()`, `list.as_mut_slice()` (any `T`), `extend_from_slice(&mut list, view)` (`T: Copy`) |
 | compare | `collection::equal(&a, &b)` (`T: ops::Eq`) |
 
 The operations that grow the block come in pairs: the plain form stops the program when the allocator
@@ -34,8 +34,8 @@ allocator as an `AllocRef` (chapter 14): `ArrayList.new()` uses the system heap,
   `push_within_capacity(v)` never allocates: on a full list it stops the program.
 - `reserve(n)` / `try_reserve(n)` make room for `n` more, so a loop of pushes after it allocates
   nothing. `pop()` gives the last element back, or `null`.
-- `list[i]` / `list[i] = v` / `&mut list[i]` are bounds-checked (`P0006`). For `Copy` elements,
-  `collection::as_slice(&list)` / `as_mut_slice(&mut list)` give a view of all of them.
+- `list[i]` / `list[i] = v` / `&mut list[i]` are bounds-checked (`P0006`). `list.as_slice()` /
+  `list.as_mut_slice()` give a view of all of them, for any element type.
 - A view or element borrow borrows the list, so a push while one lives is `E0202` (the push may
   move the block).
 - Dropping the list drops each element once, first to last, then frees the block. A zero-sized
@@ -70,7 +70,7 @@ fn main(): i32 {
     if (xs.len() != 7 || last != 8) {
         return 1;
     }
-    return total(collection::as_slice(&xs)) + 5;
+    return total(xs.as_slice()) + 5;
 }
 ```
 
@@ -220,27 +220,28 @@ fn main(): i32 {
 
 ## Views, equality and the free functions
 
-`as_slice` / `as_mut_slice`, `extend_from_slice` and `equal` are functions in `std::collection`, not
-methods, because each needs more of `T` than the list itself does: the views and the bulk copy need
-`T: Copy` (a view of bits you may copy), `equal` needs `T: ops::Eq`. A method would put the same bound on every
+`list.as_slice()` / `list.as_mut_slice()` are methods for any `T`. `extend_from_slice` and `equal` are
+functions in `std::collection`, not methods, because each needs more of `T` than the list itself does:
+the bulk copy needs `T: Copy`, `equal` needs `T: ops::Eq`. A method would put the same bound on every
 list. `import std::collection;` and call `collection::equal(&a, &b)`.
 
 A view borrows the list (see the `E0202` rule above), so it must be gone before the next push or
-insert. Slicing a list of owners is not possible: the `Copy` bound is the rule (`E0102`), because a
-`Slice<String>` would let a copy of the view's bytes be an owner twice. Index the elements instead.
+insert. A view of owners (`Slice<String>`) follows the array element rules of chapter 11: an element is
+borrowed, stored through a `SliceMut` (`view[i] = v` drops the old one) or taken with
+`memory::replace(&mut view[i], v)`, never moved out:
 
-```crux expect-error=E0102
-module collections::no_slice;
+```crux expect-error=E0206
+module collections::no_move_out;
 
-import std::collection;
 import std::collection::ArrayList;
 import std::string::String;
 
 fn main(): i32 {
     var names = ArrayList<String>.new();
     names.push(String.from("a"));
-    let all = collection::as_slice(&names);   // E0102: String is not Copy
-    return all.len() as i32;
+    let all = names.as_mut_slice();
+    let first = move all[0];   // E0206: use memory::replace(&mut all[0], v)
+    return first.len() as i32;
 }
 ```
 

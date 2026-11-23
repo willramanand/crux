@@ -542,7 +542,7 @@ An array length is a compile-time integer constant expression of type `usize`: i
 
 - `Slice<T>`: shared view of contiguous `T` (pointer + length). Created from a shared borrow of an array or an existing view where `Slice<T>` is expected.
 - `SliceMut<T>`: exclusive mutable view of contiguous `T`. Created from `&mut` of a mutable array place or an existing `SliceMut<T>` where `SliceMut<T>` is expected. Follows exclusive-loan rules; a `SliceMut<T>` coerces to `Slice<T>` as a shared reborrow.
-- Element access: a noncopyable `x[i]` is borrowed (`&x[i]`, a method call) or replaced, never copied (E0205) or moved out (`move x[i]` is E0206: swap a value in with `memory::swap(&mut x[i], &mut v)`; `memory::replace` lands with DF.1b). `x[i] = v` drops the old element after `v` is evaluated (section 6). Staged: arrays now (DF.1a); views of noncopyable elements land with DF.1b.
+- Element access: a noncopyable `x[i]` is borrowed (`&x[i]`, a method call) or replaced, never copied (E0205) or moved out (`move x[i]` is E0206: take it with `memory::replace(&mut x[i], v)`, exchange two with `slice::swap(view, i, j)`). `x[i] = v` drops the old element after `v` is evaluated (section 6). Arrays and views (`Slice<T>` / `SliceMut<T>`) take any element type except linear ones.
 - Compiler-known operations on arrays and views: `x[i]` (bounds checked), `x.len()`, and `x.slice(start, end)`. `slice` checks `start <= end <= len` at run time (panic: index out of bounds), returns a view of the same mutability as its operand (a shared view from shared access), and carries the operand's loan. Slicing `xs[a..b]`: L1, D632, D-C205 (the range form replaces the `slice` method at L1).
 - Both are compiler-known names available without import, like primitive types.
 

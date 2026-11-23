@@ -228,7 +228,7 @@ pub fn args(out: &mut ArrayList<OsString>) fails i32 {
             i += 1;
         }
     }
-    match cmdline::split(collection::as_slice(&units), out) {
+    match cmdline::split(units.as_slice(), out) {
         ok() => {},
         err(e) => {
             return err(NO_MEMORY);
@@ -295,8 +295,8 @@ pub fn env_var(name: Slice<u8>, out: &mut ArrayList<u8>): bool fails i32 {
         }
         var got: u32 = 0;
         var code: u32 = 0;
-        let named_units: Slice<u16> = collection::as_slice(&wide);
-        let into: SliceMut<u16> = collection::as_mut_slice(&mut buf);
+        let named_units: Slice<u16> = wide.as_slice();
+        let into: SliceMut<u16> = buf.as_mut_slice();
         // SAFETY: `wide` is NUL-terminated; `buf` holds `size` writable units.
         unsafe {
             SetLastError(0);
@@ -315,7 +315,7 @@ pub fn env_var(name: Slice<u8>, out: &mut ArrayList<u8>): bool fails i32 {
             return ok(true); // set, empty
         }
         if (got < size) {
-            if (!put_wtf8(collection::as_slice(&buf).slice(0, got as usize), out)) {
+            if (!put_wtf8(buf.as_slice().slice(0, got as usize), out)) {
                 return err(NO_MEMORY);
             }
             return ok(true);
@@ -335,7 +335,7 @@ pub fn current_dir(out: &mut ArrayList<u8>) fails i32 {
         }
         var got: u32 = 0;
         var code: u32 = 0;
-        let into: SliceMut<u16> = collection::as_mut_slice(&mut buf);
+        let into: SliceMut<u16> = buf.as_mut_slice();
         // SAFETY: `buf` holds `size` writable units.
         unsafe {
             got = GetCurrentDirectoryW(size, into.as_mut_ptr());
@@ -347,7 +347,7 @@ pub fn current_dir(out: &mut ArrayList<u8>) fails i32 {
             return err(win32_code(code));
         }
         if (got < size) {
-            if (!put_wtf8(collection::as_slice(&buf).slice(0, got as usize), out)) {
+            if (!put_wtf8(buf.as_slice().slice(0, got as usize), out)) {
                 return err(NO_MEMORY);
             }
             return ok();
@@ -456,7 +456,7 @@ pub fn open_file(
     }
     var handle: c_size = 0;
     var code: u32 = 0;
-    let name: Slice<u16> = collection::as_slice(&wide);
+    let name: Slice<u16> = wide.as_slice();
     // SAFETY: `wide` is NUL-terminated and outlives the call; no security attributes (the
     // handle is not inheritable), no template.
     unsafe {
@@ -487,7 +487,7 @@ pub fn remove_file(path: Slice<u8>) fails i32 {
     }
     var status: c_int = 0;
     var code: u32 = 0;
-    let name: Slice<u16> = collection::as_slice(&wide);
+    let name: Slice<u16> = wide.as_slice();
     // SAFETY: `wide` is NUL-terminated and outlives the call.
     unsafe {
         status = DeleteFileW(name.as_ptr());
@@ -511,8 +511,8 @@ pub fn rename_replace(from: Slice<u8>, to: Slice<u8>) fails i32 {
     }
     var status: c_int = 0;
     var code: u32 = 0;
-    let a: Slice<u16> = collection::as_slice(&wide_from);
-    let b: Slice<u16> = collection::as_slice(&wide_to);
+    let a: Slice<u16> = wide_from.as_slice();
+    let b: Slice<u16> = wide_to.as_slice();
     // SAFETY: both names are NUL-terminated and outlive the call.
     unsafe {
         status = MoveFileExW(a.as_ptr(), b.as_ptr(), 1);
@@ -606,7 +606,7 @@ fn open_meta(path: Slice<u8>, follow: bool): usize fails i32 {
     }
     var handle: c_size = 0;
     var code: u32 = 0;
-    let name: Slice<u16> = collection::as_slice(&wide);
+    let name: Slice<u16> = wide.as_slice();
     // SAFETY: `wide` is NUL-terminated and outlives the call; FILE_READ_ATTRIBUTES access, all
     // sharing, no security attributes (not inheritable).
     unsafe {
@@ -704,8 +704,8 @@ fn full_units(path: Slice<u8>, buf: &mut ArrayList<u16>): usize fails i32 {
         }
         var got: u32 = 0;
         var code: u32 = 0;
-        let named: Slice<u16> = collection::as_slice(&name);
-        let into: SliceMut<u16> = collection::as_mut_slice(buf);
+        let named: Slice<u16> = name.as_slice();
+        let into: SliceMut<u16> = buf.as_mut_slice();
         // SAFETY: `name` is NUL-terminated; `buf` holds `size` writable units; no file-part out.
         unsafe {
             got = GetFullPathNameW(named.as_ptr(), size, into.as_mut_ptr(), 0);
@@ -738,7 +738,7 @@ fn verbatim_of_full(path: Slice<u8>, out: &mut ArrayList<u16>): bool {
             return put_wide(path, out);
         },
     }
-    let units = collection::as_slice(&full).slice(0, n);
+    let units = full.as_slice().slice(0, n);
     if (n >= 2 && units[0] == 92 && units[1] == 92) {
         return put_wide("\\\\?\\UNC".bytes(), out) && put_units(units.slice(1, n), out);
     }
@@ -760,7 +760,7 @@ fn put_units(units: Slice<u16>, out: &mut ArrayList<u16>): bool {
 pub fn full_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32 {
     var full = ArrayList<u16>.new();
     let n = try full_units(path, &mut full);
-    if (!put_wtf8(collection::as_slice(&full).slice(0, n), out)) {
+    if (!put_wtf8(full.as_slice().slice(0, n), out)) {
         return err(NO_MEMORY);
     }
     return ok();
@@ -783,7 +783,7 @@ pub fn final_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32 {
         }
         var got: u32 = 0;
         var last: u32 = 0;
-        let into: SliceMut<u16> = collection::as_mut_slice(&mut buf);
+        let into: SliceMut<u16> = buf.as_mut_slice();
         // SAFETY: `buf` holds `size` writable units; the handle is open. Flags 0 = normalized
         // name, DOS volume (`C:`).
         unsafe {
@@ -807,7 +807,7 @@ pub fn final_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32 {
     if (failed) {
         return err(code);
     }
-    if (!put_wtf8(collection::as_slice(&buf).slice(0, n), out)) {
+    if (!put_wtf8(buf.as_slice().slice(0, n), out)) {
         return err(NO_MEMORY);
     }
     return ok();
@@ -821,7 +821,7 @@ pub fn create_dir(path: Slice<u8>) fails i32 {
     }
     var status: c_int = 0;
     var code: u32 = 0;
-    let name: Slice<u16> = collection::as_slice(&wide);
+    let name: Slice<u16> = wide.as_slice();
     // SAFETY: `wide` is NUL-terminated and outlives the call; default security.
     unsafe {
         status = CreateDirectoryW(name.as_ptr(), 0);
@@ -843,7 +843,7 @@ pub fn remove_dir(path: Slice<u8>) fails i32 {
     }
     var status: c_int = 0;
     var code: u32 = 0;
-    let name: Slice<u16> = collection::as_slice(&wide);
+    let name: Slice<u16> = wide.as_slice();
     // SAFETY: `wide` is NUL-terminated and outlives the call.
     unsafe {
         status = RemoveDirectoryW(name.as_ptr());
@@ -879,7 +879,7 @@ pub fn read_dir(
     }
     pattern.push(42); // `*`
     var wide = ArrayList<u16>.new();
-    if (!wide_path_nul(collection::as_slice(&pattern), &mut wide)) {
+    if (!wide_path_nul(pattern.as_slice(), &mut wide)) {
         return err(NO_MEMORY);
     }
     // WIN32_FIND_DATAW: attributes @0, reparse tag (dwReserved0) @36, cFileName[260] @44.
@@ -887,7 +887,7 @@ pub fn read_dir(
     var handle: c_size = 0;
     var code: u32 = 0;
     {
-        let name: Slice<u16> = collection::as_slice(&wide);
+        let name: Slice<u16> = wide.as_slice();
         let into: SliceMut<u8> = &mut data;
         // SAFETY: `wide` is NUL-terminated; `data` holds a 592-byte WIN32_FIND_DATAW.
         unsafe {
@@ -917,7 +917,7 @@ pub fn read_dir(
         let dots = units.len() == 1 && units[0] == 46 || units.len() == 2 && units[0] == 46 && units[1] == 46;
         if (!dots) {
             var bytes = ArrayList<u8>.new();
-            if (!put_wtf8(collection::as_slice(&units), &mut bytes)) {
+            if (!put_wtf8(units.as_slice(), &mut bytes)) {
                 failed = NO_MEMORY;
                 break;
             }

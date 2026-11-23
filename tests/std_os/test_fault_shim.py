@@ -112,7 +112,7 @@ extern C fn fault_read_calls(): c_int;
 extern C fn fault_failed(): c_int;
 
 fn same(list: &ArrayList<u8>, want: Slice<u8>): bool {
-    let got = collection::as_slice(list);
+    let got = list.as_slice();
     if (got.len() != want.len()) {
         return false;
     }

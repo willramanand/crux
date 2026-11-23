@@ -8,7 +8,6 @@
 module writer;
 import lex;
 import layout;
-import std::collection;
 import std::collection::ArrayList;
 
 /// Deepest bracket group nesting `render` recurses into (`failed` 3 past it).
@@ -974,15 +973,15 @@ pub fn safety_net(src: Slice<u8>, p: &mut layout::Layout, f: &mut Format, c: &mu
         i += 1;
     }
     c.len = f.len;
-    let out = collection::as_slice<u8>(&c.out).slice(0, c.len);
+    let out = c.out.as_slice().slice(0, c.len);
     // Newline `auto` again on the output picks the line end the first pass wrote (C++ `resolve`).
     format(out, p, f);
     if (f.failed != 0) {
         f.failed = net_code(f.failed);
         return;
     }
-    let source_splits = collection::as_slice<usize>(&c.splits).slice(0, c.split_count);
-    let output_splits = collection::as_slice<usize>(&p.splits).slice(0, p.split_count);
+    let source_splits = c.splits.as_slice().slice(0, c.split_count);
+    let output_splits = p.splits.as_slice().slice(0, p.split_count);
     if (same_signature(src, source_splits, out, output_splits) == false || f.len != c.len) {
         f.failed = 6;
         return;

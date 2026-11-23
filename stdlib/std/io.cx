@@ -592,7 +592,7 @@ pub fn BufWriter.flush(self: &mut Self) fails Error {
     if (self.held.len() == 0) {
         return ok();
     }
-    let held = collection::as_slice(&self.held);
+    let held = self.held.as_slice();
     let result = write_all(&mut self.inner, held);
     self.held.clear();
     return result;
@@ -669,7 +669,7 @@ pub fn Stdin.read_line(self: &mut Self, out: &mut String): usize fails Error {
         }
     }
     let before = out.len();
-    match out.try_push_utf8_lossy(collection::as_slice(&line)) {
+    match out.try_push_utf8_lossy(line.as_slice()) {
         ok() => {},
         err(e) => {
             return err(Error { kind: ErrorKind.out_of_memory, code: 0 });

@@ -333,20 +333,20 @@ pub fn equal<T: ops::Eq>(a: &ArrayList<T>, b: &ArrayList<T>): bool {
     return true;
 }
 
-/// A view of the elements, borrowing the list. Free function with `T: Copy` for now (D831):
-/// a view of non-Copy elements is E0901 in a signature, so `list.as_slice()` waits for that.
-pub fn as_slice<T: Copy>(list: &ArrayList<T>): Slice<T> from list {
+/// A view of the elements, borrowing the list (any `T`): `list.as_slice()`.
+pub fn ArrayList.as_slice(self: &Self): Slice<T> from self {
     unsafe {
-        return Slice.from_raw_parts(list, list.ptr.cast_const(), list.count);
+        return Slice.from_raw_parts(self, self.ptr.cast_const(), self.count);
     }
 }
 
-/// A writable view of the elements, borrowing the list exclusively (`T: Copy`, D831).
-pub fn as_mut_slice<T: Copy>(list: &mut ArrayList<T>): SliceMut<T> from list {
-    let p = list.ptr;
-    let n = list.count;
+/// A writable view of the elements, borrowing the list exclusively (any `T`). Storing
+/// `view[i] = v` drops the old element after `v` is built.
+pub fn ArrayList.as_mut_slice(self: &mut Self): SliceMut<T> from self {
+    let p = self.ptr;
+    let n = self.count;
     unsafe {
-        return SliceMut.from_raw_parts_mut(list, p, n);
+        return SliceMut.from_raw_parts_mut(self, p, n);
     }
 }
 

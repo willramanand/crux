@@ -4497,8 +4497,9 @@ class BorrowChecker {
                 if (e.args[0]->kind == Expr::Index) {
                     // DF.1a (D-DF8): an element is borrowed or replaced, never moved out.
                     source.fail("E0206",
-                                "cannot move out of an array element; borrow it (`&a[i]`) or "
-                                "swap a value in (`memory::swap(&mut a[i], &mut v)`)",
+                                "cannot move out of an array or view element; borrow it "
+                                "(`&a[i]`) or take it with `memory::replace(&mut a[i], v)` "
+                                "(`slice::swap(view, i, j)` exchanges two elements)",
                                 e.span);
                 }
                 if (e.args[0]->kind != Expr::Name || !e.args[0]->link_name.empty()) {
@@ -4604,8 +4605,8 @@ class BorrowChecker {
         case Expr::Length:
             if (e.kind == Expr::Index && !inspect && !e.type.copyable()) {
                 source.fail("E0205",
-                            "a noncopyable array element cannot be copied out; borrow it "
-                            "(`&a[i]`) or swap a value in (`memory::swap(&mut a[i], &mut v)`)",
+                            "a noncopyable array or view element cannot be copied out; borrow "
+                            "it (`&a[i]`) or take it with `memory::replace(&mut a[i], v)`",
                             e.span);
             }
             for (const auto& place : places(e.kind == Expr::Index ? e : *e.args[0], state)) {

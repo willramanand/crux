@@ -3,7 +3,6 @@ module r4_paper::sort_by;
 // P3 (generics-borrowing.md "Paper code"): a generic insertion sort taking a comparator, called
 // with a closure that borrows a weight table, over an ArrayList's elements.
 
-import std::collection;
 import std::collection::ArrayList;
 import std::fmt::Buffer;
 import std::fmt::FormatOverflow;
@@ -68,10 +67,10 @@ fn run(out: &mut Buffer) fails FormatOverflow {
     parts.push(Part { cost: 5, kind: 2 });
     parts.push(Part { cost: 40, kind: 0 });
     let weight: u32[3] = [7, 1, 4];
-    plan(collection::as_mut_slice(&mut parts), &weight);
-    try show(out, "weight", collection::as_slice(&parts));
-    by_cost(collection::as_mut_slice(&mut parts));
-    try show(out, "cost", collection::as_slice(&parts));
+    plan(parts.as_mut_slice(), &weight);
+    try show(out, "weight", parts.as_slice());
+    by_cost(parts.as_mut_slice());
+    try show(out, "cost", parts.as_slice());
     var words: u32[6] = [9, 3, 3, 8, 1, 0];
     let view: SliceMut<u32> = &mut words; // a generic call does not coerce the array
     sort_by(view, fn(a: &u32, b: &u32): Ordering => order(*b, *a));
