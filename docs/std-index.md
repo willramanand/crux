@@ -14,7 +14,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::ffi` (13 items, `stdlib/std/ffi.cx`)
 - `std::fmt` (17 items, `stdlib/std/fmt.cx`)
 - `std::fs` (27 items, `stdlib/std/fs.cx`)
-- `std::io` (33 items, `stdlib/std/io.cx`)
+- `std::io` (45 items, `stdlib/std/io.cx`)
 - `std::memory` (8 items, `stdlib/std/memory.cx`)
 - `std::memory::alloc_ref` (7 items, `stdlib/std/memory/alloc_ref.cx`)
 - `std::memory::core` (23 items, `stdlib/std/memory/core.cx`)
@@ -202,6 +202,18 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Stdout.write_str` | fn | `pub fn Stdout.write_str(self: &mut Self, text: StringView) fails Error` | Writes all of `text` (`out.write_str("..")` without `.bytes()`); see `write_all`. |
 | `Stderr.write_str` | fn | `pub fn Stderr.write_str(self: &mut Self, text: StringView) fails Error` | Writes all of `text`; see `write_all`. |
 | `write_str` | fn | `pub fn write_str<W: Write>(w: &mut W, text: StringView) fails Error` | Writes all of `text` to any `Write` (the generic form of `Stdout.write_str`). |
+| `BufWriter` | struct | `pub struct BufWriter<W: Write> impl Write` | Collects small writes into one buffer and hands them to `W` in large pieces: a loop of short `write_str` calls costs one OS call per buffer instead of one per call. |
+| `BufWriter.new` | fn | `pub fn BufWriter.new(inner: W): Self` | A writer over `inner` with the default 8 KiB buffer. |
+| `BufWriter.with_capacity` | fn | `pub fn BufWriter.with_capacity(size: usize, inner: W): Self` | A writer over `inner` holding up to `size` bytes (at least 1). |
+| `BufWriter.line_flushed` | fn | `pub fn BufWriter.line_flushed(inner: W): Self` | A writer over `inner` that also flushes after every write holding a newline (Rust's `LineWriter`): output shows up line by line, as an interactive program wants. |
+| `BufWriter.capacity` | fn | `pub fn BufWriter.capacity(self: &Self): usize` | The buffer size in bytes. |
+| `BufWriter.buffered` | fn | `pub fn BufWriter.buffered(self: &Self): usize` | How many bytes wait in the buffer. |
+| `BufWriter.get_ref` | fn | `pub fn BufWriter.get_ref(self: &Self): &W from self` | The wrapped writer. |
+| `BufWriter.flush` | fn | `pub fn BufWriter.flush(self: &mut Self) fails Error` | Writes everything held to `W`. |
+| `BufWriter.Write.write` | fn | `pub fn BufWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | Takes all of `bytes` (buffered or written through); a failure comes from flushing. |
+| `BufWriter.write_str` | fn | `pub fn BufWriter.write_str(self: &mut Self, text: StringView) fails Error` | Writes all of `text` (into the buffer while it fits). |
+| `Stdin.read_line` | fn | `pub fn Stdin.read_line(self: &mut Self, out: &mut String): usize fails Error` | Reads one line from standard input and appends it to `out`, the `\n` (or `\r\n`) kept, as in Rust. |
+| `Error.description` | fn | `pub fn Error.description(self: &Self): StringView` | The kind as readable text ("not found", "permission denied", ..): what `$"{e}"` prints and what `main(): .. |
 | `Error.from_os` | fn | `pub fn Error.from_os(code: i32): Error` | The error for OS error number `code` (errno on POSIX, a Win32 error on Windows); its kind comes from the same per-OS map the streams use. |
 
 ## `std::memory`

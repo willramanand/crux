@@ -55,6 +55,26 @@ fn main(): i32 {
             return 4;
         },
     }
+    // R6a.4e slice 2: a BufWriter flush (explicit, then on drop) loops the same way.
+    var buffered = io::BufWriter.new(io::stdout());
+    match io::write_str(&mut buffered, "buffered ") {
+        ok() => {},
+        err(e) => {
+            return 5;
+        },
+    }
+    match buffered.flush() {
+        ok() => {},
+        err(e) => {
+            return 6;
+        },
+    }
+    match buffered.write_str("dropped tail\\n") {
+        ok() => {},
+        err(e) => {
+            return 7;
+        },
+    }
     var calls: c_int = 0;
     var eintr: c_int = 0;
     unsafe {
@@ -208,7 +228,7 @@ def main():
     env = dict(os.environ)
     env["CRUX_INTERNAL_VENDOR_ROOT"] = str(work / "vendor")
     env["CRUX_INTERNAL_VENDOR_LINKS"] = "app=faultshim"
-    want = bytes(ord("a") + i % 26 for i in range(SIZE)) + b"-12345 printed tail\n"
+    want = bytes(ord("a") + i % 26 for i in range(SIZE)) + b"-12345 printed tail\nbuffered dropped tail\n"
     for level, flags in (("O0", []), ("O2", ["--release"])):
         exe = work / f"fault-{level}{EXE}"
         built = subprocess.run([str(cruxc), "build", str(work / "main.cx"), "-o", str(exe),

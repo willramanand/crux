@@ -11,6 +11,7 @@ module std::io;
 import std::collection::ArrayList;
 import std::collection;
 import std::slice;
+import std::string::String;
 import std::string::StringView;
 import std::string::utf16::Utf8ToUtf16;
 import std::string::utf8;
@@ -534,6 +535,171 @@ pub fn Stderr.write_str(self: &mut Self, text: StringView) fails Error {
 /// Writes all of `text` to any `Write` (the generic form of `Stdout.write_str`).
 pub fn write_str<W: Write>(w: &mut W, text: StringView) fails Error {
     return write_all(w, text.bytes());
+}
+
+// ---- BufWriter / read_line (R6a.4e slice 2, D851). ----
+
+/// Collects small writes into one buffer and hands them to `W` in large pieces: a loop of
+/// short `write_str` calls costs one OS call per buffer instead of one per call. The buffer is
+/// allocated on the first write; a write at least as large as the buffer goes straight to `W`.
+/// `flush` writes everything held; dropping the writer flushes too, and a failure there is
+/// lost (call `flush` to see it, as in Rust).
+pub struct BufWriter<W: Write> impl Write {
+    inner: W;
+    held: ArrayList<u8>;
+    size: usize;
+    line: bool;
+}
+
+/// A writer over `inner` with the default 8 KiB buffer.
+pub fn BufWriter.new(inner: W): Self {
+    return BufWriter<W> { inner: move inner, held: ArrayList<u8>.new(), size: 8192, line: false };
+}
+
+/// A writer over `inner` holding up to `size` bytes (at least 1).
+pub fn BufWriter.with_capacity(size: usize, inner: W): Self {
+    var bytes = size;
+    if (bytes == 0) {
+        bytes = 1;
+    }
+    return BufWriter<W> { inner: move inner, held: ArrayList<u8>.new(), size: bytes, line: false };
+}
+
+/// A writer over `inner` that also flushes after every write holding a newline (Rust's
+/// `LineWriter`): output shows up line by line, as an interactive program wants.
+pub fn BufWriter.line_flushed(inner: W): Self {
+    return BufWriter<W> { inner: move inner, held: ArrayList<u8>.new(), size: 8192, line: true };
+}
+
+/// The buffer size in bytes.
+pub fn BufWriter.capacity(self: &Self): usize {
+    return self.size;
+}
+
+/// How many bytes wait in the buffer.
+pub fn BufWriter.buffered(self: &Self): usize {
+    return self.held.len();
+}
+
+/// The wrapped writer.
+pub fn BufWriter.get_ref(self: &Self): &W from self {
+    return &self.inner;
+}
+
+/// Writes everything held to `W`. On failure the held bytes are dropped (an unknown prefix
+/// may have gone out), so a retry never repeats output.
+pub fn BufWriter.flush(self: &mut Self) fails Error {
+    if (self.held.len() == 0) {
+        return ok();
+    }
+    let held = collection::as_slice(&self.held);
+    let result = write_all(&mut self.inner, held);
+    self.held.clear();
+    return result;
+}
+
+/// Takes all of `bytes` (buffered or written through); a failure comes from flushing.
+pub fn BufWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error {
+    if (self.held.len() + bytes.len() > self.size) {
+        try self.flush();
+    }
+    if (bytes.len() >= self.size) {
+        try write_all(&mut self.inner, bytes);
+        return ok(bytes.len());
+    }
+    if (self.held.capacity() < self.size) {
+        let room = self.size - self.held.len();
+        match self.held.try_reserve(room) {
+            ok() => {},
+            err(e) => {
+                return err(Error { kind: ErrorKind.out_of_memory, code: 0 });
+            },
+        }
+    }
+    collection::extend_from_slice(&mut self.held, bytes);
+    if (self.line && has_newline(bytes)) {
+        try self.flush();
+    }
+    return ok(bytes.len());
+}
+
+fn has_newline(bytes: Slice<u8>): bool {
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        if (bytes[i] == 0x0A) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Writes all of `text` (into the buffer while it fits).
+pub fn BufWriter.write_str(self: &mut Self, text: StringView) fails Error {
+    return write_all(self, text.bytes());
+}
+
+drop fn BufWriter(self: &mut Self) {
+    match self.flush() {
+        ok() => {},
+        err(e) => {},
+    }
+}
+
+/// Reads one line from standard input and appends it to `out`, the `\n` (or `\r\n`) kept, as
+/// in Rust. Returns how many bytes were appended: 0 only at end of input; the last line may
+/// lack its newline. Bytes that are not UTF-8 arrive as U+FFFD (D851). Reads one byte per OS
+/// call, so nothing past the line is taken from the stream (other readers see the rest).
+pub fn Stdin.read_line(self: &mut Self, out: &mut String): usize fails Error {
+    var line = ArrayList<u8>.new();
+    var one: u8[1] = [0; 1];
+    while (true) {
+        let n = try self.read(&mut one);
+        if (n == 0) {
+            break;
+        }
+        match line.try_push(one[0]) {
+            ok() => {},
+            err(e) => {
+                return err(Error { kind: ErrorKind.out_of_memory, code: 0 });
+            },
+        }
+        if (one[0] == 0x0A) {
+            break;
+        }
+    }
+    let before = out.len();
+    match out.try_push_utf8_lossy(collection::as_slice(&line)) {
+        ok() => {},
+        err(e) => {
+            return err(Error { kind: ErrorKind.out_of_memory, code: 0 });
+        },
+    }
+    return ok(out.len() - before);
+}
+
+/// The kind as readable text ("not found", "permission denied", ..): what `$"{e}"` prints and
+/// what `main(): .. fails io::Error` shows after `error: ` (D851).
+pub fn Error.description(self: &Self): StringView {
+    return match self.kind {
+        .other => "other error",
+        .not_found => "not found",
+        .permission_denied => "permission denied",
+        .broken_pipe => "broken pipe",
+        .interrupted => "interrupted",
+        .invalid_input => "invalid input",
+        .unexpected_eof => "unexpected end of input",
+        .out_of_memory => "out of memory",
+        .write_zero => "write accepted no bytes",
+        .already_exists => "already exists",
+        .is_a_directory => "is a directory",
+        .not_a_directory => "not a directory",
+        .directory_not_empty => "directory not empty",
+        .storage_full => "no space left on device",
+        .read_only_filesystem => "read-only file system",
+        .invalid_filename => "invalid file name",
+        .busy => "resource busy",
+    };
 }
 
 fn os_error(code: i32): Error {
