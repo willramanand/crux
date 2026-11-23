@@ -6109,6 +6109,47 @@ fn main():i32{
                 self.reject("module main;\n" + text + "\nfn main() {}\n", code,
                             "unsupported" if code == "E0901" else "error")
 
+    def test_link_name_and_link_lib(self):
+        # R6a.8 (spec 15 Link directives, D-C242, D988): `@link::name("sym")` sets the C symbol
+        # of an `extern` / `export C fn` or `extern C let / var` (ASCII C identifier, E0603;
+        # collisions / runtime names E0611); cruxc `--link-lib=` takes bare library names only.
+        # Runs vs user32 / libm: test_project.py test_link_libraries_manifest.
+        self.accept("module main;\n@link::name(\"abs\") extern C fn absolute(x: c_int): c_int;\n"
+                    "@link::name(\"c_value\") extern C var value: c_int;\n"
+                    "@link::name(\"shim_x\") export C fn exported(): c_int { return 1; }\n"
+                    "fn main(): i32 { var k: c_int = 0; unsafe { k = absolute(-3) + value; }"
+                    " return 0; }\n")
+        for text, code in (
+                ("@link::name(\"a b\") extern C fn f();", "E0603"),
+                ("@link::name(\"1x\") extern C fn f();", "E0603"),
+                ("@link::name(\"\") extern C fn f();", "E0603"),
+                ("@link::name(\"-lfoo\") extern C fn f();", "E0603"),
+                ("@link::name(\"a.b\") extern C var v: c_int;", "E0603"),
+                ("@link::name(\"main\") extern C fn f();", "E0611"),
+                ("@link::name(\"crux_panic\") extern C fn f();", "E0611"),
+                ("extern C fn abs(x: c_int): c_int;\n@link::name(\"abs\") extern C fn a2(x: c_int): c_int;",
+                 "E0611"),
+                ("@link::name(abs) extern C fn f();", "E0802"),
+                ("@link::name extern C fn f();", "E0802"),
+                ("@link::name(\"x\") fn f() {}", "E0801"),
+                ("@link::name(\"x\") let v: i32 = 1;", "E0801"),
+                ("@link::name(\"x\") struct S { a: i32; }", "E0801"),
+                ("@link::name(\"x\") @link::name(\"y\") extern C fn f();", "E0803")):
+            with self.subTest(text=text):
+                self.reject("module main;\n" + text + "\nfn main() {}\n", code)
+        source = self.fixture("module main;\nfn main(): i32 { return 0; }\n")
+        for flag in ("--link-lib=-lfoo", "--link-lib=/DEFAULTLIB:x", "--link-lib=../x",
+                     "--link-lib=a/b", "--link-lib=a\\b", "--link-lib=", "--link-lib=.x",
+                     "--link-lib=@rsp", "--link-lib=" + "a" * 129):
+            with self.subTest(flag=flag[:30]):
+                data = self.envelope(self.invoke("build", source, flag, "--format", "json"))
+                self.assertEqual(data["diagnostics"][0]["code"], "E0005", data)
+        data = self.envelope(self.invoke("build", source, *("--link-lib=l%d" % i for i in range(257)),
+                                         "--format", "json"))
+        self.assertEqual(data["diagnostics"][0]["code"], "E0005", data)
+        data = self.envelope(self.invoke("check", source, "--link-lib=user32", "--format", "json"))
+        self.assertEqual(data["diagnostics"][0]["code"], "E0005", data)
+
     def test_c_enum_compound_flags_and_constant_raw(self):
         # R6a.7 slice 3 review: `flags |= X` / `&=` / `^=` on a c enum (the compound desugar hung
         # the borrow checker on the wrapped Binary), `E.a.raw()` on a constant (was E0110), and a
@@ -12547,13 +12588,13 @@ fn main():i32{
         self.assertEqual(set(rows),{'target::os','target::arch','target::family','layout::align','layout::packed',
                                     'layout::bits','layout::gpu','layout::vec','layout::cb_element',
                                     'build::embed','build::embed_text',  # L4: expression directives
-                                    'link::dllimport'})  # R6a.7 slice 4 (D-C241)
+                                    'link::dllimport','link::name'})  # R6a.7 slice 4 (D-C241), R6a.8
         self.assertEqual(rows['layout::gpu']['choices'],['std140','std430','scalar','hlsl_cbuffer'])
         self.assertEqual({name for name,row in rows.items() if row['effective']},
                          {'target::os','target::arch','target::family','layout::align',
                           'layout::packed','layout::bits','layout::gpu','layout::vec',
                           'build::embed','build::embed_text',
-                          'link::dllimport'})  # bits: c struct since H3.3a; gpu + vec H3.4a
+                          'link::dllimport','link::name'})  # bits: c struct since H3.3a; gpu + vec H3.4a
 
     def test_layout_align_records(self):
         # H3.1b (layout-control.md L5, L6, L30): the size / offset bytes are pinned against

@@ -941,6 +941,72 @@ class ProjectTests(unittest.TestCase):
             self.assertFalse(hit); self.assertEqual(built,0) # objects reused, relinked
             self.assertTrue(pdb.is_file())
 
+    def test_link_libraries_manifest(self):
+        """R6a.8 (D988): `[target.<alias>] libraries` links system libraries by bare name; the
+        list keys the build (edit -> miss, revert -> hit) and the lock digest only of users; bad
+        names / shapes are PKG0001 before cruxc starts, the value never echoed."""
+        app=self.new('link-libs')
+        manifest=app/'crux.toml'
+        base=manifest.read_text()
+        windows=os.name=='nt'
+        alias='windows-x64' if windows else 'linux-x64'
+        library='user32' if windows else 'm'
+        # The twin: user32 `MessageBeep` (Windows) / libm `cos` (Linux, G4 leg), called through a
+        # `@link::name` rename so the source spelling differs from the symbol.
+        (app/'src/main.cx').write_text(
+            'module main;\n@link::name("MessageBeep") extern C fn beep(kind: c_uint): c_int;\n'
+            'fn main(): i32 { var a: c_int = 0; unsafe { a = beep(0xFFFFFFFF); }'
+            ' if (a != 0) { return 7; } return 1; }\n' if windows else
+            'module main;\n@link::name("cos") extern C fn cosine(x: f64): f64;\n'
+            'fn main(): i32 { var a: f64 = 0.5; unsafe { a = cosine(a); }'
+            ' if (a > 0.87 && a < 0.88) { return 7; } return 1; }\n')
+        exe=app/'.crux/build/dev'/('link-libs'+('.exe' if windows else ''))
+        def build(expected=0):
+            return self.invoke('build','--manifest-path',manifest,'--offline',expected=expected)
+        hit=lambda report:any(p['name']=='input_manifest' and p.get('cache_hit') for p in report['phases'])
+        self.invoke('check','--manifest-path',manifest,'--offline') # writes the lock, links nothing
+        plain_lock=(app/'crux.lock').read_bytes()
+        with_key=base+'\n[target.'+alias+']\nlibraries = ["'+library+'"]\n'
+        manifest.write_text(with_key)
+        self.assertFalse(hit(build()))
+        self.assertEqual(subprocess.run([str(exe)]).returncode,7)
+        self.assertNotEqual((app/'crux.lock').read_bytes(),plain_lock) # a user's lock moves
+        self.assertTrue(hit(build()))
+        # Another target's list never reaches this link and keeps the key.
+        manifest.write_text(with_key+'\n[target.macos-arm64]\nlibraries = ["c++"]\n')
+        self.assertTrue(hit(build()))
+        if windows: # user32 is no default library: without the key the link fails (a miss)
+            manifest.write_text(base)
+            failed=build(expected=1)
+            self.assertIn('E9002',json.dumps(failed))
+            self.assertEqual((app/'crux.lock').read_bytes(),plain_lock) # non-users keep theirs
+        manifest.write_text(with_key)
+        self.assertTrue(hit(build())) # reverted: the earlier build's key again
+        # Rejected names (flag injection, paths, `..`, caps, repeats) and shapes, D988.
+        table=[('["-lfoo"]','-lfoo'),('["/DEFAULTLIB:x"]','DEFAULTLIB'),('["../x"]','../x'),
+               ('["a/b"]','a/b'),('["a\\\\b"]','a\\b'),('["..x"]','..x'),('[".hidden"]','.hidden'),
+               ('[""]',None),('["x y"]','x y'),('["a\\u0000b"]','\0'),('["x;y"]','x;y'),
+               ('["user32","user32"]',None),('["'+'a'*129+'"]','a'*129),('[3]',None),('"user32"',None),
+               ('['+','.join('"l%d"'%i for i in range(257))+']',None),('["ok", "@rsp"]','@rsp')]
+        for value,raw in table:
+            with self.subTest(value=value[:40]):
+                manifest.write_text(base+'\n[target.'+alias+']\nlibraries = '+value+'\n')
+                failed=build(expected=1)
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+                self.assertNotIn('compiler_report_json',failed)
+                if raw:
+                    self.assertNotIn(raw,failed['diagnostics'][0]['message'])
+        for text in ('[target.nowhere]\nlibraries = []\n','[target.'+alias+']\nflags = ["x"]\n',
+                     'target = 5\n','[target]\n'+alias+' = 1\n'):
+            with self.subTest(text=text):
+                manifest.write_text(text+base if text.startswith('target =') else base+'\n'+text)
+                failed=build(expected=1)
+                self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+        # Accepted spellings: the whole charset (no file needed: check links nothing).
+        manifest.write_text(base+'\n[target.'+alias+']\nlibraries = ["stdc++", "a.b-c_D9", "'+'z'*128+'"]\n')
+        self.invoke('fetch','--manifest-path',manifest,'--offline') # check never rewrites a lock
+        self.invoke('check','--manifest-path',manifest,'--offline')
+
     def test_debug_manifest_profile(self):
         """H1.3a: `[profile.dev|release] debug` picks the level, the flag wins; bad profile
         shapes and values are PKG0001 before cruxc starts (bounded enum parse, value not echoed)."""

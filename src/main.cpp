@@ -427,6 +427,8 @@ static int run_compiler(int argc, char** argv) {
     auto debug_level = LoweringOptions::Debug::None;
     // H1.5: `--sanitize=` set (empty = off); slice 5d: `--fuzz-target=` (fuzzer sets only).
     std::string sanitize, fuzz_target;
+    // R6a.8: `--link-lib=NAME` system libraries, in first-use order.
+    std::vector<std::string> link_libraries;
     // L3 (D639): `--test` builds the test runner executable (LoweringOptions::test).
     bool test_build = false;
     // `--test-modules FILE`: root-package modules (one logical name per line) the entry may
@@ -495,6 +497,25 @@ static int run_compiler(int argc, char** argv) {
                                 {0, 0});
                 }
                 sanitize = *set;
+            } else if (arg.starts_with("--link-lib=")) {
+                // R6a.8 (D988): a bare system library name (never a flag or path); repeats
+                // collapse, at most max_link_libraries.
+                const auto library = arg.substr(11);
+                if (!valid_link_library(library)) {
+                    source.fail("E0005",
+                                "--link-lib takes a bare library name: ASCII letters, digits, '_', "
+                                "'.', '+' or '-', not starting with '-' or '.'",
+                                {0, 0});
+                }
+                if (std::find(link_libraries.begin(), link_libraries.end(), library) ==
+                    link_libraries.end()) {
+                    link_libraries.push_back(library);
+                }
+                if (link_libraries.size() > max_link_libraries) {
+                    source.fail("E0005",
+                                "at most " + std::to_string(max_link_libraries) + " --link-lib",
+                                {0, 0});
+                }
             } else if (arg.starts_with("--unsafe-checks=")) {
                 const auto setting = arg.substr(16);
                 if (setting != "on" && setting != "off") {
@@ -617,6 +638,9 @@ static int run_compiler(int argc, char** argv) {
         if (command == "check" && !sanitize.empty()) {
             source.fail("E0005", "--sanitize is a build option (check emits no code)", {0, 0});
         }
+        if (command == "check" && !link_libraries.empty()) {
+            source.fail("E0005", "--link-lib is a build option (check links nothing)", {0, 0});
+        }
         if (command == "run" && json) {
             source.fail(
                 "E0005",
@@ -694,6 +718,11 @@ static int run_compiler(int argc, char** argv) {
                 }
                 sanitize_key += ":" + fingerprint(joined).substr(0, 16);
             }
+        }
+        // R6a.8 (D988): the libraries shape the link; keyed like the driver (project_main)
+        // keys them for its in-process no-op check. None -> keys unchanged.
+        if (const auto key = link_libraries_key(link_libraries); !key.empty()) {
+            sanitize_key += (sanitize_key.empty() ? "" : " ") + key;
         }
         // H2.4a (D581): the checks shape every CGU's object, so a setting other than the
         // optimization level's default is keyed (CGU keys + no-op manifest); the default keeps
@@ -779,6 +808,9 @@ static int run_compiler(int argc, char** argv) {
             if (!sanitize.empty()) {
                 // H1.5 (D509): the ASan link arguments + runtime DLL shape the executable.
                 link_identity += "\nsanitize=" + sanitize_key + "\n" + asan_runtime_dll().string();
+            }
+            if (!link_libraries.empty()) {
+                link_identity += "\n" + link_libraries_key(link_libraries); // R6a.8
             }
         }
         const auto slot_for = [&](const fs::path& destination) {
@@ -1517,6 +1549,11 @@ static int run_compiler(int argc, char** argv) {
                 // H1.5 (D82): the runtime libs the driver's -fsanitize=<set> line would add.
                 const auto extra = sanitizer_link_arguments(sanitize);
                 link_extra.insert(link_extra.end(), extra.begin(), extra.end());
+            }
+            // R6a.8 (D988): validated bare names -> `name.lib` / `-lname`, resolved by the
+            // linker's own SDK / toolchain search paths only.
+            for (const auto& library : link_libraries) {
+                link_extra.push_back(link_library_argument(*selected, library));
             }
             const auto link_args = link_command(link_inputs, staged_output.path,
                                                 staging.path / "link.rsp", link_extra);

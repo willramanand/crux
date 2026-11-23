@@ -248,6 +248,47 @@ extern C var dll_state: i32;
 fn main() {}
 ```
 
+## Symbol names and system libraries
+
+A C declaration's name is its linker symbol. When the C name does not suit Crux (a keyword, a
+clash, a better spelling), `@link::name("symbol")` names the symbol and the declaration keeps its
+Crux name. It attaches to `extern C fn`, `export C fn` and `extern C let / var`; the symbol is an
+ASCII C identifier (`E0603`), and two declarations of one symbol, or `main` / `crux_*`, are
+`E0611`. On a plain `fn` or `let` it is `E0801`.
+
+```crux
+module interop::renamed;
+
+@link::name("abs")
+extern C fn c_absolute(x: c_int): c_int;
+
+fn main(): i32 {
+    var k: c_int = 0;
+    unsafe {
+        k = c_absolute(-3);
+    }
+    return k - 3;
+}
+```
+
+A system library joins the link through the project manifest, per target name:
+
+```toml
+[target.windows-x64]
+libraries = ["user32"]
+
+[target.linux-x64]
+libraries = ["m"]
+```
+
+Each entry is a bare library name: ASCII letters, digits, `_`, `.`, `+` or `-`, 1 to 128 bytes,
+not starting with `-` or `.`, at most 256 per target, no repeats. The compiler links `user32.lib`
+on Windows and `-lm` elsewhere, found on the SDK / toolchain search paths only; a linker flag or a
+path is refused (`PKG0001`), so a manifest cannot smuggle options onto the link line. Only the
+selected target's list is used, every package in the graph contributes, and an edit rebuilds.
+Only a package that names libraries changes its `crux.lock` digest. `cruxc build` takes the same
+names as `--link-lib=NAME` (`E0005` otherwise).
+
 ## C scalar types
 
 | Crux | C | Width |

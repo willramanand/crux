@@ -974,6 +974,33 @@ int run_project(int argc, char** argv) {
                     sanitize_key += ":" + crux::fingerprint(joined).substr(0, 16);
                 }
             }
+            // R6a.8 (D988): every package's `[target.<selected>] libraries`, first use wins, go
+            // to cruxc as `--link-lib=`; the list keys objects, no-op manifest and link (as cruxc
+            // keys it), so editing it rebuilds. `check` links nothing.
+            std::vector<std::string> link_libraries;
+            if (report.command != "check") {
+                for (const auto& [id, package] : report.graph->packages) {
+                    (void)id;
+                    const auto found = package.libraries.find(selected->name);
+                    if (found == package.libraries.end()) {
+                        continue;
+                    }
+                    for (const auto& library : found->second) {
+                        if (std::find(link_libraries.begin(), link_libraries.end(), library) ==
+                            link_libraries.end()) {
+                            link_libraries.push_back(library);
+                        }
+                    }
+                }
+                if (link_libraries.size() > crux::max_link_libraries) {
+                    throw cp::Error("PKG0001", "the package graph names more than " +
+                                                   std::to_string(crux::max_link_libraries) +
+                                                   " libraries for target " + selected->name);
+                }
+                if (const auto key = crux::link_libraries_key(link_libraries); !key.empty()) {
+                    sanitize_key += (sanitize_key.empty() ? "" : " ") + key;
+                }
+            }
             // D70: the no-op check cruxc would run first, run here: a hit spawns no compiler.
             start = std::chrono::steady_clock::now();
             if (report.command != "check") {
@@ -1010,6 +1037,9 @@ int run_project(int argc, char** argv) {
                 // Sanitize off forwards nothing (the cruxc command line stays as before 5c).
                 if (!sanitize_set.empty()) {
                     command.push_back("--sanitize=" + sanitize_set);
+                }
+                for (const auto& library : link_libraries) {
+                    command.push_back("--link-lib=" + library); // R6a.8
                 }
                 if (fuzz) {
                     command.push_back("--fuzz-target=" + fuzz_target);

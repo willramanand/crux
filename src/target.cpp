@@ -5,6 +5,33 @@
 #include <array>
 
 namespace crux {
+bool valid_link_library(std::string_view name) {
+    // Untrusted (manifest / command line): a bare library name, never a flag (`-`, `/`),
+    // a path (no separator in the charset) or a relative step (no leading `.`).
+    if (name.empty() || name.size() > max_link_library_name || name.front() == '-' ||
+        name.front() == '.') {
+        return false;
+    }
+    for (const char c : name) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '+' || c == '-';
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+std::string link_library_argument(const TargetDescription& target, std::string_view name) {
+    return std::string_view(target.os) == "windows" ? std::string(name) + ".lib"
+                                                    : "-l" + std::string(name);
+}
+std::string link_libraries_key(const std::vector<std::string>& names) {
+    std::string key;
+    for (const auto& name : names) {
+        key += (key.empty() ? "libs=" : ",") + name;
+    }
+    return key;
+}
 namespace {
 constexpr std::array targets = {
     TargetDescription{

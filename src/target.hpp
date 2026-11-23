@@ -3,6 +3,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace crux {
 struct TargetDescription {
@@ -36,4 +37,14 @@ bool c_bool_zeroext(const TargetDescription& target);
 // (by-value records refused E0609, never miscompiled).
 enum class CAggregateRule { Win64, SysV, Unsupported };
 CAggregateRule c_aggregate_rule(const TargetDescription& target);
+// R6a.8 (D988): a system library named by `crux.toml [target.<alias>] libraries` or cruxc
+// `--link-lib=`: `[A-Za-z0-9_.+-]+`, at most `max_link_library_name` bytes, no leading `-` or
+// `.` (never a linker flag, a path or `..`). The list holds at most `max_link_libraries`.
+inline constexpr size_t max_link_library_name = 128, max_link_libraries = 256;
+bool valid_link_library(std::string_view name);
+// The linker argument for library `name` on `target`: `name.lib` (COFF) or `-lname`.
+std::string link_library_argument(const TargetDescription& target, std::string_view name);
+// The build-cache / no-op key part for a library list: empty for none (keys unchanged), else
+// `libs=a,b`.
+std::string link_libraries_key(const std::vector<std::string>& names);
 } // namespace crux

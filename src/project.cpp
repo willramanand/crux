@@ -128,16 +128,68 @@ Package package_at(const fs::path& root, const fs::path& workspace,
     for (const auto& [key, unused] : data) {
         (void)unused;
         if (key.str() != "package" && key.str() != "dependencies" && key.str() != "tool" &&
-            key.str() != "native" && key.str() != "profile") {
+            key.str() != "native" && key.str() != "profile" && key.str() != "target") {
             fail("PKG0901", "unsupported manifest section: " + std::string(key.str()) +
                                 "; arbitrary hooks are not executed");
+        }
+    }
+    Package package;
+    // R6a.8 (D988): `[target.<alias>] libraries = ["user32"]`. Untrusted input: known target
+    // names only, the one key, bare library names (valid_link_library: never a linker flag or a
+    // path), at most max_link_libraries per target, no repeats. Values are never echoed.
+    if (data.contains("target")) {
+        const auto* targets = data["target"].as_table();
+        if (!targets) {
+            fail("PKG0001", "[target] must be a table of [target.<name>] tables");
+        }
+        std::string known;
+        for (const auto& description : target_descriptions()) {
+            known += (known.empty() ? "" : ", ") + std::string(description.name);
+        }
+        for (const auto& [name, node] : *targets) {
+            if (!find_target(name.str())) {
+                fail("PKG0001", "unknown target in [target.*]; targets are " + known);
+            }
+            const std::string where = "[target." + std::string(name.str()) + "]";
+            const auto* table = node.as_table();
+            if (!table) {
+                fail("PKG0001", where + " must be a table");
+            }
+            for (const auto& [field, value] : *table) {
+                if (field.str() != "libraries") {
+                    fail("PKG0001", where + " supports only the libraries key");
+                }
+                const auto* list = value.as_array();
+                if (!list) {
+                    fail("PKG0001", where + " libraries must be an array of library names");
+                }
+                if (list->size() > max_link_libraries) {
+                    fail("PKG0001", where + " libraries holds at most " +
+                                        std::to_string(max_link_libraries) + " names");
+                }
+                auto& names = package.libraries[std::string(name.str())];
+                for (size_t i = 0; i < list->size(); ++i) {
+                    const auto* entry = (*list)[i].as_string();
+                    const std::string at = where + " libraries[" + std::to_string(i) + "]";
+                    if (!entry || !valid_link_library(entry->get())) {
+                        fail("PKG0001", at +
+                                            " must be a bare library name: ASCII letters, "
+                                            "digits, '_', '.', '+' or '-', 1 to " +
+                                            std::to_string(max_link_library_name) +
+                                            " bytes, not starting with '-' or '.'");
+                    }
+                    if (std::find(names.begin(), names.end(), entry->get()) != names.end()) {
+                        fail("PKG0001", at + " repeats an earlier library");
+                    }
+                    names.push_back(entry->get());
+                }
+            }
         }
     }
     const auto* declaration = data["package"].as_table();
     if (!declaration) {
         fail("PKG0001", "crux.toml requires [package]");
     }
-    Package package;
     if (declaration->contains("build") || declaration->contains("hooks")) {
         fail("PKG0901", "ordinary packages cannot execute arbitrary build hooks");
     }
@@ -280,6 +332,18 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         }
     }
     resolution.insert("dependencies", std::move(requirements));
+    // R6a.8: only a package that names libraries changes its lock digest.
+    if (!package.libraries.empty()) {
+        toml::table targets;
+        for (const auto& [name, names] : package.libraries) {
+            toml::array list;
+            for (const auto& library : names) {
+                list.push_back(library);
+            }
+            targets.insert(name, toml::table{{"libraries", std::move(list)}});
+        }
+        resolution.insert("target", std::move(targets));
+    }
     // Persisted in crux.lock: keep the legacy spelling so existing locks stay valid.
     package.declaration = lock_fingerprint(text(resolution));
     package.id = "p_" + lock_fingerprint(package.name + '\n' + package.version + '\n' +

@@ -26,6 +26,9 @@ struct Package {
     std::string debug_dev, debug_release;
     // H1.5 slice 5c: `sanitize` (a cruxc set name, normalized, or `none`; empty = unset).
     std::string sanitize_dev, sanitize_release;
+    // R6a.8 (D988): `[target.<alias>] libraries = [..]`: target name -> system libraries, in
+    // manifest order. A resolution input only when present (other locks keep their digest).
+    std::map<std::string, std::vector<std::string>> libraries;
     Package() = default;
     Package(const Package&) = default;
     Package& operator=(const Package&) = default;
