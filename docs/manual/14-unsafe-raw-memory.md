@@ -410,6 +410,64 @@ fn main(): i32 {
 }
 ```
 
+## Allocator handles: `AllocRef`
+
+A container that keeps an allocator for its whole life stores an owned one, never a borrowed
+`&A`. `std::memory::alloc_ref::AllocRef` is that owner, erased to one type so a container has
+one instance per element type whatever allocator it uses. It is itself an `Allocator`:
+
+- `AllocRef.heap()` = the system heap. No state; each request tests one word and calls `Heap`
+  directly, so an optimized Heap-only path holds no indirect call.
+- `AllocRef.shared(s)` takes a `Shared<A>` (any `A: Allocator`) and keeps that strong reference:
+  requests go to the shared `A` through its `&Allocator` vtable. Dropping the `AllocRef` gives
+  the reference back (the vtable's drop slot), so the count returns to what it was. Pass
+  `s.clone()` to keep using the allocator yourself.
+
+```crux run expect-exit=42
+module raw::alloc_refs;
+
+import std::memory::Layout;
+import std::memory::AllocError;
+import std::memory::Heap;
+import std::memory::alloc_ref::AllocRef;
+import std::memory::testing::Counting;
+import std::shared::Shared;
+
+fn round_trip(a: &AllocRef): i32 fails AllocError {
+    let layout = try Layout.array<u32>(4);
+    let block = try a.alloc(layout);
+    unsafe {
+        a.free(block, layout);
+    }
+    return ok(1);
+}
+
+fn main(): i32 {
+    let heap = AllocRef.heap();
+    let counting = Shared.new(Counting.new(Heap {}));
+    {
+        let handle = AllocRef.shared(counting.clone());
+        if (counting.strong_count() != 2) {
+            return 1;
+        }
+        let first = match round_trip(&heap) { ok(v) => v, err(e) => 0, };
+        let second = match round_trip(&handle) { ok(v) => v, err(e) => 0, };
+        if (first + second != 2 || counting.get().allocations() != 1) {
+            return 2;
+        }
+    }
+    if (counting.strong_count() != 1 || counting.get().live_blocks() != 0) {
+        return 3;
+    }
+    return 42;
+}
+```
+
+Under the hood an `&I` is two words, data then vtable, and the vtable ends with the type's drop
+glue, size and align after the requirement slots. `AllocRef` keeps the `Shared` block pointer
+plus that vtable and rebuilds the `&Allocator` per request; its one unsafe invariant is written
+on the type in `stdlib/std/memory/alloc_ref.cx`.
+
 ## Views from raw parts
 
 A view over raw memory: `Slice.from_raw_parts(p, len)` / `SliceMut.from_raw_parts_mut(p, len)`

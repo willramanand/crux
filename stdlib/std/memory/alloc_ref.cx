@@ -1,0 +1,169 @@
+/// A type-erased owned allocator handle (R5.3b, D950). Containers store an `AllocRef`, never a
+/// borrowed allocator (spec section 6: owned / shared / static allocator context only).
+///
+/// - `AllocRef.heap()` is the global `Heap`: no state, no indirect call (each method tests one
+///   word and calls `Heap` directly, so an O2 build of a Heap-only path holds no indirect call).
+/// - `AllocRef.shared(s)` keeps one strong reference of a `Shared<A>` and forwards every request
+///   to the shared `A` through its `&Allocator` vtable. Dropping the `AllocRef` gives the strong
+///   reference back (through the vtable's drop slot), so the strong count returns to what it was.
+///
+/// `AllocRef` is one allocator for any `T` (Zig style): one container instance per element type,
+/// whatever allocator it uses.
+module std::memory::alloc_ref;
+
+import std::memory;
+import std::memory::Layout;
+import std::memory::AllocError;
+import std::memory::Allocator;
+import std::memory::Heap;
+import std::shared::Shared;
+
+/// Forwards every request to the shared allocator. One pointer wide (the `Shared` block), so its
+/// bits fit `AllocRef.word` and `&AllocRef.word` is a valid `&ByShared<A>` (see `AllocRef`).
+struct ByShared<A: Allocator> impl Allocator {
+    inner: Shared<A>;
+}
+
+fn ByShared.alloc(self: &Self, layout: Layout): u8* fails AllocError {
+    return self.inner.get().alloc(layout);
+}
+
+unsafe fn ByShared.free(self: &Self, block: u8*, layout: Layout) {
+    unsafe {
+        self.inner.get().free(block, layout);
+    }
+}
+
+unsafe fn ByShared.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8*
+    fails AllocError {
+    unsafe {
+        return self.inner.get().realloc(block, old, new_size);
+    }
+}
+
+/// The two words of a `&Allocator` (R4d d1: data first, then the vtable).
+struct RawParts {
+    data: u8*;
+    table: usize*;
+}
+
+/// Spellings for `transmute` type arguments (fmt-cx cannot parse a reference / pointer /
+/// function type argument yet; hardening-debt row).
+type DynAllocator = &Allocator;
+type BytePtr = u8*;
+type DropFn = fn(u8*);
+
+/// Vtable words after the `Allocator` requirements (alloc, free, realloc; D828): drop glue,
+/// size, align.
+const DROP_SLOT: usize = 3;
+const SIZE_SLOT: usize = 4;
+const ALIGN_SLOT: usize = 5;
+
+/// An owned allocator: the global heap, or one strong reference to a `Shared` allocator.
+///
+/// Invariant (the one unsafe fact everything below relies on, D829): either `table` is 0 (the
+/// heap; `word` unused), or `table` is the exposed address of the `&Allocator` vtable of
+/// `ByShared<A>` for the `A` given to `AllocRef.shared`, and `word` holds the bits of that
+/// `ByShared<A>` (its `Shared` block pointer, provenance exposed), which this `AllocRef` owns.
+/// `ByShared<A>` is one pointer (vtable size 8, align 8: checked in `shared`), so the address of
+/// `word` is a valid `&ByShared<A>` for the vtable's methods and its drop glue.
+pub struct AllocRef impl Allocator {
+    word: usize;
+    table: usize;
+}
+
+/// The global heap.
+pub fn AllocRef.heap(): AllocRef {
+    return AllocRef { word: 0, table: 0 };
+}
+
+/// Takes one strong reference of `allocator` (moved in); requests go to the shared `A`.
+pub fn AllocRef.shared<A: Allocator>(allocator: Shared<A>): AllocRef {
+    let holder = ByShared<A> { inner: move allocator };
+    let erased: &Allocator = &holder;
+    unsafe {
+        let parts = memory::transmute<RawParts>(erased);
+        let table = parts.table;
+        assert(table.add(SIZE_SLOT).read() == 8 && table.add(ALIGN_SLOT).read() == 8,
+               "AllocRef: ByShared is not one pointer");
+        // The bits move into `word`; `holder` itself ends without a drop (no count change).
+        let bits: u8* = memory::transmute<BytePtr>(move holder);
+        return AllocRef { word: bits.expose_provenance(), table: table.expose_provenance() };
+    }
+}
+
+/// True for the heap (no shared allocator held).
+pub fn AllocRef.is_heap(self: &Self): bool {
+    return self.table == 0;
+}
+
+/// The vtable (shared case only). Unsafe: `table` is non-zero (the invariant above).
+unsafe fn AllocRef.slots(self: &Self): usize* {
+    unsafe {
+        return memory::with_exposed_provenance<usize>(self.table);
+    }
+}
+
+/// The held allocator's `&Allocator` words, with `at` (a copy of `word`) as the data pointer
+/// (shared case only). The copy keeps `self`'s address from escaping into the indirect call, so
+/// an O2 build still sees `table == 0` on a Heap-only path. Unsafe: valid while `self` and `*at`
+/// live and `table` is non-zero (the invariant above).
+unsafe fn AllocRef.erased(self: &Self, at: const usize*): RawParts {
+    unsafe {
+        return RawParts { data: memory::transmute<BytePtr>(at), table: self.slots() };
+    }
+}
+
+/// `Heap.alloc`, or the shared allocator's `alloc`.
+pub fn AllocRef.alloc(self: &Self, layout: Layout): u8* fails AllocError {
+    if (self.is_heap()) {
+        let heap = Heap {};
+        return heap.alloc(layout);
+    }
+    let held = self.word;
+    unsafe {
+        return memory::transmute<DynAllocator>(self.erased(&raw held)).alloc(layout);
+    }
+}
+
+/// `Heap.free`, or the shared allocator's `free`.
+pub unsafe fn AllocRef.free(self: &Self, block: u8*, layout: Layout) {
+    unsafe {
+        if (self.is_heap()) {
+            let heap = Heap {};
+            heap.free(block, layout);
+            return;
+        }
+        let held = self.word;
+        memory::transmute<DynAllocator>(self.erased(&raw held)).free(block, layout);
+    }
+}
+
+/// `Heap.realloc`, or the shared allocator's `realloc`.
+pub unsafe fn AllocRef.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8*
+    fails AllocError {
+    unsafe {
+        if (self.is_heap()) {
+            let heap = Heap {};
+            return heap.realloc(block, old, new_size);
+        }
+        let held = self.word;
+        return memory::transmute<DynAllocator>(self.erased(&raw held)).realloc(block, old, new_size);
+    }
+}
+
+/// Gives the strong reference back: the vtable's drop slot drops the `ByShared<A>` in `word`.
+drop fn AllocRef(self: &mut AllocRef) {
+    if (self.is_heap()) {
+        return;
+    }
+    unsafe {
+        let glue = self.slots().add(DROP_SLOT).read();
+        if (glue != 0) {
+            // Dropped from a copy too (`self` is going away; see `erased`).
+            var held = self.word;
+            let release = memory::transmute<DropFn>(glue);
+            release(memory::transmute<BytePtr>(&raw mut held));
+        }
+    }
+}

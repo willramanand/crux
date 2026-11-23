@@ -145,6 +145,35 @@ fn main(): i32 {
     return 0;
 }
 """
+# R5.3b: AllocRef over a Shared<Counting<Heap>>: alloc / realloc / free through the vtable, the
+# holder's strong reference released through the drop slot; exit 0 = clean under ASan.
+ALLOCREF_SOURCE = """module main;
+import std::memory::Heap;
+import std::memory::Layout;
+import std::memory::AllocError;
+import std::memory::testing::Counting;
+import std::memory::alloc_ref::AllocRef;
+import std::shared::Shared;
+fn trip(a: &AllocRef): i32 fails AllocError {
+    let layout = try Layout.from_size_align(16, 8);
+    let p = try a.alloc(layout);
+    var q = p;
+    unsafe { q = try a.realloc(p, layout, 64); }
+    unsafe { a.free(q, try Layout.from_size_align(64, 8)); }
+    return ok(0);
+}
+fn main(): i32 {
+    let c = Shared.new(Counting.new(Heap {}));
+    {
+        let r = AllocRef.shared(c.clone());
+        if (match trip(&r) { ok(v) => false, err(e) => true, }) { return 1; }
+        let h = AllocRef.heap();
+        if (match trip(&h) { ok(v) => false, err(e) => true, }) { return 2; }
+    }
+    if (c.strong_count() != 1 || c.get().live_blocks() != 0) { return 3; }
+    return 0;
+}
+"""
 # The asan pass's out-of-line report call for a 4-byte load (Crux `item.value`).
 ASAN_CHECK = b"__asan_report_load4"
 
@@ -319,6 +348,15 @@ def main() -> int:
     f.check(result.returncode == 0, f"shared build: {result.stdout}{result.stderr}")
     clean = run(program=program)
     f.check(clean.returncode == 0, f"shared: exit {clean.returncode}: {clean.stderr[-2000:]}")
+    # R5.3b: AllocRef shared + heap round trips and drop-slot release run clean under ASan.
+    alloc_ref_source = work / "alloc_ref.cx"
+    alloc_ref_source.write_text(ALLOCREF_SOURCE, encoding="utf-8")
+    program = out / f"alloc_ref{suffix}"
+    result = cruxc_run(cruxc, "build", str(alloc_ref_source), "-o", str(program), "--cache-root",
+                       str(cache), "--format", "json", *asan)
+    f.check(result.returncode == 0, f"alloc_ref build: {result.stdout}{result.stderr}")
+    clean = run(program=program)
+    f.check(clean.returncode == 0, f"alloc_ref: exit {clean.returncode}: {clean.stderr[-2000:]}")
     # D508: sets that do not build here, and check.
     # Fuzzer sets without --fuzz-target are E0005 (slice 5d; tests/test_fuzzer.py builds them).
     for flag, code in (("--sanitize=thread", "E0816"), ("--sanitize=fuzzer", "E0005"),

@@ -12557,6 +12557,85 @@ fn main():i32{
                 self.assertEqual(data['diagnostics'][0]['code'], code, data)
                 self.assertIn(text, data['diagnostics'][0]['message'], data)
 
+    ALLOCREF_PRELUDE = (
+        "module main; import std::memory::Layout; import std::memory::AllocError;"
+        " import std::memory::Heap; import std::memory::testing::Failing;"
+        " import std::memory::alloc_ref::AllocRef; import std::shared::Shared;\n"
+        "fn one(a: &AllocRef): i32 fails AllocError {\n"
+        "    let layout = try Layout.from_size_align(8, 8); let p = try a.alloc(layout);\n"
+        "    var q = p; unsafe { q = try a.realloc(p, layout, 64); }\n"
+        "    unsafe { a.free(q, try Layout.from_size_align(64, 8)); } return ok(0); }\n"
+        "fn fails_at(a: &AllocRef, n: i32): i32 { var i: i32 = 0;\n"
+        "    while (i < n) { if (match one(a) { ok(v) => false, err(e) => true, }) { return i; }\n"
+        "        i = i + 1; } return -1; }\n")
+
+    def test_std_alloc_ref(self):
+        # R5.3b (D950, D829): AllocRef.heap() and AllocRef.shared(Shared<A>). Failing through an
+        # AllocRef fails at request k (each `one` makes 2 requests: alloc + realloc); the
+        # holder's strong reference goes back through the vtable drop slot on drop.
+        program = self.ALLOCREF_PRELUDE + (
+            "fn main(): i32 {\n"
+            "    let h = AllocRef.heap(); if (!h.is_heap() || fails_at(&h, 4) != -1) { return 1; }\n"
+            "    var k: usize = 0;\n"
+            "    while (k < 6) {\n"
+            "        let f = Shared.new(Failing.new(Heap {}, k));\n"
+            "        { let r = AllocRef.shared(f.clone()); if (r.is_heap()) { return 2; }\n"
+            "          if (f.strong_count() != 2) { return 3; }\n"
+            "          if (fails_at(&r, 4) != (k / 2) as i32) { return 4; } }\n"
+            "        if (f.strong_count() != 1) { return 5; }\n"
+            "        k = k + 1; }\n"
+            "    let g = Shared.new(Heap {}); let moved = AllocRef.shared(move g);\n"
+            "    if (fails_at(&moved, 2) != -1) { return 6; }\n"
+            "    return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        # The AllocRef drop runs the vtable drop slot: ByShared<A> -> its Shared<A> (the last
+        # strong reference here, after the caller's own Shared dropped first).
+        body = ("import std::memory::Heap; import std::memory::alloc_ref::AllocRef;"
+                " import std::shared::Shared; import std::memory::testing::Counting;\n"
+                "fn main(): i32 { let c = Shared.new(Counting.new(Heap {}));"
+                " let r = AllocRef.shared(c.clone()); { let gone = move c; }"
+                " if (r.is_heap()) { return 1; } return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(trace=mode):
+                run = self.resources(body, 42, mode=mode)[2]
+                drops = [line.split()[1] for line in run.stderr.splitlines()
+                         if line.startswith("crux.drop")]
+                held = "std.memory.testing.Counting<std.memory.Heap>"
+                self.assertEqual(drops, ["std.shared.Shared<" + held + ">",
+                                         "std.memory.alloc_ref.AllocRef",
+                                         "std.memory.alloc_ref.ByShared<" + held + ">",
+                                         "std.shared.Shared<" + held + ">"], run.stderr)
+
+    def test_std_alloc_ref_heap_path_has_no_indirect_call(self):
+        # R5.3b: a Heap-only AllocRef program at O2 holds no indirect call (the `table == 0`
+        # test folds: AllocRef's address never escapes, D829; Heap methods are direct). The
+        # emitted IR is pre-optimization, so it goes through clang -O2; the emitted IR itself is
+        # the control (AllocRef's shared branch dispatches through the vtable there).
+        clang = shutil.which("clang") or next(
+            (str(p) for p in [Path("C:/Program Files/LLVM/bin/clang.exe")] if p.exists()), None)
+        if not clang:
+            self.skipTest("clang not found")
+        indirect = re.compile(r"call [^@\n]*%[\w.]+\(")
+        path = self.fixture(self.ALLOCREF_PRELUDE + "fn main(): i32 { let h = AllocRef.heap();"
+                            " return fails_at(&h, 3) + 43; }\n")
+        cache = path.parent / "o2-cache"
+        output = path.parent / ("o2.exe" if os.name == "nt" else "o2")
+        data = self.envelope(self.invoke("build", path, "-o", output, "--release", "--emit-llvm",
+                                         "--cache-root", cache, "--format", "json"))
+        self.assertEqual(data["status"], "success", data)
+        [ll] = list(cache.rglob("*.ll"))
+        self.assertGreater(len(indirect.findall(ll.read_text(encoding="utf-8"))), 0)
+        optimized = path.parent / "o2.ll"
+        done = subprocess.run([clang, "-O2", "-S", "-emit-llvm", "-Wno-override-module", str(ll),
+                               "-o", str(optimized)], capture_output=True, text=True,
+                              timeout=60 * SCALE)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        text = optimized.read_text(encoding="utf-8")
+        self.assertIn("@crux_rt_allocate(", text)
+        self.assertEqual(indirect.findall(text), [])
+
     def test_std_shared_count_guard(self):
         # R5.3a security guard: a count at usize::MAX (reachable by forgetting clones) stops
         # the program on clone / downgrade / upgrade instead of wrapping into a use after free.
