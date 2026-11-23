@@ -72,6 +72,12 @@ pub struct Layout {
     pub params_end: usize;
     /// The last signature ended in a `params` parameter (closures refuse it: C++ E0124).
     pub variadic: bool;
+    /// Built-in directive rows (bit n = registry row n) of the `@` stack being parsed.
+    pub directives: u32;
+    /// The last `@` stack held a `@target` condition.
+    pub targeted: bool;
+    /// The struct being parsed carries `@layout::gpu` (its fields take `@layout::vec`).
+    pub gpu_record: bool;
 }
 
 /// Empty tables, ready for `parse`.
@@ -95,6 +101,9 @@ pub fn empty(): Layout {
         params_start: 0,
         params_end: 0,
         variadic: false,
+        directives: 0,
+        targeted: false,
+        gpu_record: false,
     };
 }
 
@@ -693,15 +702,338 @@ fn parse_type(src: Slice<u8>, p: &mut Layout) {
     }
 }
 
-// `@target::os("x")` annotations: `@` Prefix, `(` Tight.
+// ---- Built-in directives (C++ `annotations::table`, src/annotations.cpp; H3.1a) ----
+// Attach targets (C++ `annotations::Target` bits).
+const to_struct: u32 = 2;
+const to_c_struct: u32 = 4;
+const to_c_union: u32 = 8;
+const to_field: u32 = 16;
+const to_gpu_field: u32 = 32;
+const to_static: u32 = 64;
+const to_expression: u32 = 128;
+const to_c_function: u32 = 256;
+// A module `let` / `var` that is no `extern C` item: `Static` without `@link::name` (spec 15).
+const to_plain_static: u32 = 512;
+// Argument kinds (C++ `annotations::Argument`; `TargetValue` keeps its own path).
+const arg_none: u32 = 0;
+const arg_power_of_two: u32 = 1;
+const arg_optional_power_of_two: u32 = 2;
+const arg_bit_width: u32 = 3;
+const arg_choice: u32 = 4;
+const arg_embed_path: u32 = 5;
+const arg_symbol: u32 = 6;
+
+// Registry row number (1-based) of `@space::name`, 0 when unknown (C++ E0801). Row n is the
+// n-th name here; `directive_row` holds its columns.
+fn directive(src: Slice<u8>, space: lex::Token, name: lex::Token): u32 {
+    let rows = " layout::align layout::packed layout::bits layout::gpu layout::vec layout::cb_element link::dllimport link::name build::embed build::embed_text ".bytes();
+    let s = space.end - space.start;
+    let n = name.end - name.start;
+    var row: u32 = 0;
+    var i: usize = 0;
+    while (i + 1 < rows.len()) {
+        if (rows[i] == b' ') {
+            row += 1;
+            var j: usize = 0;
+            while (j < s && i + 1 + j < rows.len() && rows[i + 1 + j] == src[space.start + j]) {
+                j += 1;
+            }
+            var k: usize = i + 1 + s;
+            if (j == s && k + 2 + n < rows.len() && rows[k] == b':' && rows[k + 1] == b':') {
+                k += 2;
+                j = 0;
+                while (j < n && rows[k + j] == src[name.start + j]) {
+                    j += 1;
+                }
+                if (j == n && rows[k + n] == b' ') {
+                    return row;
+                }
+            }
+        }
+        i += 1;
+    }
+    return 0;
+}
+
+// Row columns, packed: attach targets | effective targets << 10 | argument << 20. A target the
+// row attaches to but has no effect on yet is refused (C++ `pending`, D695: E0901).
+fn directive_row(row: u32): u32 {
+    let record = to_struct | to_c_struct | to_c_union;
+    return match row {
+        1 => (record | to_field | to_static) | (record | to_field) << 10 | arg_power_of_two << 20,
+        2 => (to_struct | to_c_struct) | (to_struct | to_c_struct) << 10 |
+                 arg_optional_power_of_two << 20,
+        3 => to_field | to_field << 10 | arg_bit_width << 20,
+        4 => to_c_struct | to_c_struct << 10 | arg_choice << 20,
+        5 => to_gpu_field | to_gpu_field << 10 | arg_none << 20,
+        6 => to_c_struct | arg_none << 20,
+        7 => to_static | to_static << 10 | arg_none << 20,
+        8 => (to_c_function | to_static) | (to_c_function | to_static) << 10 | arg_symbol << 20,
+        _ => to_expression | to_expression << 10 | arg_embed_path << 20,
+    };
+}
+
+// C++ `literal_number`: an unsuffixed integer (`_` separators, `0x` / `0o` / `0b`) that fits
+// u64; false otherwise. Sets `value`.
+fn literal_number(src: Slice<u8>, t: lex::Token, value: &mut u64): bool {
+    var i = t.start;
+    var digits: usize = 0;
+    var c = t.start;
+    while (c < t.end) {
+        if (src[c] != b'_') {
+            digits += 1;
+        }
+        c += 1;
+    }
+    var base: u64 = 10;
+    // First two non-`_` bytes decide the base (C++ erases `_` first).
+    var first: u8 = 0;
+    var second: u8 = 0;
+    var seen: usize = 0;
+    c = t.start;
+    while (c < t.end && seen < 2) {
+        if (src[c] != b'_') {
+            if (seen == 0) {
+                first = src[c];
+            } else {
+                second = src[c];
+            }
+            seen += 1;
+        }
+        c += 1;
+    }
+    if (digits > 2 && first == b'0' &&
+        ((second >= b'a' && second <= b'z') || (second >= b'A' && second <= b'Z'))) {
+        base = 0;
+        if (second == b'x') {
+            base = 16;
+        } else if (second == b'o') {
+            base = 8;
+        } else if (second == b'b') {
+            base = 2;
+        }
+        i = c; // past the prefix
+        digits -= 2;
+    }
+    if (base == 0 || digits == 0) {
+        return false;
+    }
+    var v: u64 = 0;
+    while (i < t.end) {
+        let b = src[i];
+        i += 1;
+        if (b == b'_') {
+            continue;
+        }
+        var digit: u64 = base;
+        if (b >= b'0' && b <= b'9') {
+            digit = (b - b'0') as u64;
+        } else if (b >= b'a' && b <= b'f') {
+            digit = (b - b'a') as u64 + 10;
+        } else if (b >= b'A' && b <= b'F') {
+            digit = (b - b'A') as u64 + 10;
+        }
+        if (digit >= base || v > (18446744073709551615 - digit) / base) {
+            return false;
+        }
+        v = v * base + digit;
+    }
+    *value = v;
+    return true;
+}
+
+// C++ `builtin_annotation`, after `@` + a reserved non-target namespace: `::name[(arg)]`, the
+// registry lookup, repeats (E0803) and the argument check (E0802). Records the row in
+// `p.directives` for `attach`.
+fn builtin_annotation(src: Slice<u8>, p: &mut Layout, space: lex::Token) {
+    need(src, p, "::".bytes());
+    let name = p.tok;
+    identifier(src, p);
+    if (p.failed != 0) {
+        return;
+    }
+    let row = directive(src, space, name);
+    if (row == 0 || (p.directives & row_bit(row)) != 0) {
+        fail(p); // C++ E0801 unknown / E0803 repeated
+        return;
+    }
+    p.directives |= row_bit(row);
+    let argument = directive_row(row) >> 20;
+    let numeric = argument == arg_power_of_two || argument == arg_optional_power_of_two ||
+                  argument == arg_bit_width;
+    var parenthesized = false;
+    var number = false;
+    var value: u64 = 0;
+    var text = false;
+    var constant = false;
+    var arg = p.tok;
+    if (at(src, p, "(".bytes())) {
+        parenthesized = true;
+        mark_need(src, p, "(".bytes(), tight);
+        if (at(src, p, ")".bytes()) == false) {
+            arg = p.tok;
+            let kind = lex::code(arg.kind);
+            take(src, p);
+            if (kind == 1) {
+                number = literal_number(src, arg, &mut value);
+                if (number == false) {
+                    fail(p); // C++ E0802: an unsuffixed integer literal
+                }
+            } else if (kind == 5) {
+                text = true;
+            } else if (kind == 0) {
+                constant = true; // H3.1b3 (D702): a const name, `m::NAME` across modules
+                while (p.failed == 0 && eat(src, p, "::".bytes())) {
+                    identifier(src, p);
+                }
+            } else {
+                fail(p); // C++ E0802
+            }
+            if (at(src, p, ",".bytes())) {
+                fail(p); // C++ E0802: at most one argument
+            }
+        }
+        need(src, p, ")".bytes());
+    }
+    if (constant) {
+        if (numeric == false) {
+            fail(p); // C++ E0802: takes no const name
+        }
+        return;
+    }
+    let power_of_two = number && value != 0 && (value & (value - 1)) == 0 &&
+                       value <= 4294967296;
+    if (argument == arg_none && parenthesized) {
+        fail(p);
+    } else if (argument == arg_power_of_two && power_of_two == false) {
+        fail(p);
+    } else if (argument == arg_optional_power_of_two && parenthesized && power_of_two == false) {
+        fail(p);
+    } else if (argument == arg_bit_width && number == false) {
+        fail(p);
+    } else if (argument == arg_choice) {
+        // `@layout::gpu`: "std140" / "std430" / "scalar" spelled plainly ("hlsl_cbuffer" is
+        // E0901 until H3.4b; escaped spellings: debt).
+        if (text == false || (is(src, arg, "\"std140\"".bytes()) == false &&
+                              is(src, arg, "\"std430\"".bytes()) == false &&
+                              is(src, arg, "\"scalar\"".bytes()) == false)) {
+            fail(p);
+        }
+    } else if (argument == arg_embed_path) {
+        fail(p); // C++ E0801: `@build::embed` is an expression, not a declaration directive
+    } else if (argument == arg_symbol && text == false) {
+        fail(p);
+    }
+}
+
+fn row_bit(row: u32): u32 {
+    let one: u32 = 1;
+    return one << row;
+}
+
+// C++ `attach_builtins`: the stack's directives on a declaration of kind `target` (E0801 when
+// a row does not attach there, E0901 when it has no effect there yet); clears the stack.
+fn attach(p: &mut Layout, target: u32) {
+    var row: u32 = 1;
+    while (row <= 10) {
+        if ((p.directives & row_bit(row)) != 0) {
+            let columns = directive_row(row);
+            if ((columns & target & 1023) == 0 || ((columns >> 10) & target & 1023) == 0) {
+                fail(p);
+            }
+            if (row == 8 && (target & to_plain_static) != 0) {
+                fail(p); // spec 15: `@link::name` only on `extern` / `export` items
+            }
+        }
+        row += 1;
+    }
+    p.directives = 0;
+}
+
+// C++ `directive_attachable` + the attach kind of the declaration at the current token
+// (`[pub] struct`, `c struct`, `c union`, `let` / `var`, `extern C let / var`, `extern` /
+// `export C fn`); 0 = no directive attaches (E0801 before it parses).
+fn directive_target(src: Slice<u8>, p: &mut Layout): u32 {
+    var t = p.tok;
+    if (spells(src, t, "pub".bytes())) {
+        t = lex::next(src, t.end);
+    }
+    let second = lex::next(src, t.end);
+    let third = lex::next(src, second.end);
+    if ((spells(src, t, "extern".bytes()) || spells(src, t, "export".bytes())) &&
+        spells(src, second, "C".bytes())) {
+        if (spells(src, third, "fn".bytes()) || spells(src, third, "unsafe".bytes())) {
+            return to_c_function;
+        }
+        if (spells(src, third, "let".bytes()) || spells(src, third, "var".bytes())) {
+            return to_static; // `export C let` refuses as it parses (C++ E0610)
+        }
+        return 0;
+    }
+    if (spells(src, t, "struct".bytes())) {
+        return to_struct;
+    }
+    if (spells(src, t, "c".bytes()) && spells(src, second, "struct".bytes())) {
+        return to_c_struct;
+    }
+    if (spells(src, t, "c".bytes()) && spells(src, second, "union".bytes())) {
+        return to_c_union;
+    }
+    if (spells(src, t, "let".bytes()) || spells(src, t, "var".bytes())) {
+        return to_static | to_plain_static;
+    }
+    return 0;
+}
+
+// `@build::embed("file")` / `@build::embed_text("file")` in an expression (C++
+// `Parser::embedding`, L4), at the `@`: one plain string literal, no options yet (E0901).
+fn embedding(src: Slice<u8>, p: &mut Layout) {
+    mark_here(p, prefix);
+    take(src, p);
+    identifier(src, p); // `build`
+    need(src, p, "::".bytes());
+    if (at(src, p, "embed".bytes()) == false && at(src, p, "embed_text".bytes()) == false) {
+        fail(p); // C++ E0801
+        return;
+    }
+    take(src, p);
+    mark_need(src, p, "(".bytes(), tight);
+    if (lex::code(p.tok.kind) != 5 || src[p.tok.start] == b'$') {
+        fail(p); // C++ E0802: one string literal path
+        return;
+    }
+    take(src, p);
+    if (at(src, p, ",".bytes())) {
+        fail(p); // C++ E0901: options land in L4 slice 2
+    }
+    need(src, p, ")".bytes());
+}
+
+// C++ `annotations::reserved_namespace` minus `target`.
+fn reserved_namespace(src: Slice<u8>, t: lex::Token): bool {
+    return spells(src, t, "build".bytes()) || spells(src, t, "link".bytes()) ||
+           spells(src, t, "codegen".bytes()) || spells(src, t, "layout".bytes()) ||
+           spells(src, t, "runtime".bytes());
+}
+
+// An `@` stack (C++ `target_annotations`): `@target::os("x")` conditions (each ends a line,
+// `target_conditions` span end) and built-in directives into `p.directives`. `@` Prefix,
+// `(` Tight. Sets `p.targeted` when a condition parsed.
 fn annotations(src: Slice<u8>, p: &mut Layout) {
+    p.targeted = false;
     while (p.failed == 0 && at(src, p, "@".bytes())) {
         mark_here(p, prefix);
         take(src, p);
+        let space = p.tok;
         if (at(src, p, "target".bytes()) == false) {
-            fail(p); // C++ E0901: only `@target` exists
-            return;
+            identifier(src, p);
+            if (p.failed == 0 && reserved_namespace(src, space) == false) {
+                fail(p); // C++ E0901: user-defined annotations remain unsupported
+            }
+            builtin_annotation(src, p, space);
+            continue;
         }
+        p.targeted = true;
         identifier(src, p);
         need(src, p, "::".bytes());
         if (at(src, p, "os".bytes()) == false && at(src, p, "arch".bytes()) == false &&
@@ -920,7 +1252,20 @@ fn struct_declaration(src: Slice<u8>, p: &mut Layout) {
         conformance_list(src, p);
     }
     mark_need(src, p, "{".bytes(), members);
+    let gpu = p.gpu_record;
     while (p.failed == 0 && at(src, p, "}".bytes()) == false) {
+        // C++ `field_builtins`: a field's `@` stack takes directives only (`@target` E0122);
+        // a `@layout::gpu` record's fields also take `@layout::vec`.
+        p.directives = 0;
+        annotations(src, p);
+        if (p.targeted) {
+            fail(p);
+        }
+        var target = to_field;
+        if (gpu) {
+            target |= to_gpu_field;
+        }
+        attach(p, target);
         eat(src, p, "pub".bytes());
         identifier(src, p);
         need(src, p, ":".bytes());
@@ -1072,9 +1417,18 @@ fn declaration(src: Slice<u8>, p: &mut Layout) {
         lex::code(lex::next(src, p.tok.end).kind) == 0) {
         imported = at(src, p, "extern".bytes());
         take(src, p);
+        if (at(src, p, "C".bytes()) == false) {
+            fail(p); // C++ E0608: only `extern C` / `export C`
+            return;
+        }
         take(src, p);
-        // R6a.7 slice 4: `extern C let / var name: T;` (no initializer).
+        // R6a.7 slice 4: `extern C let / var name: T;` (no initializer; `export C let` is
+        // C++ E0610).
         if (eat(src, p, "var".bytes()) || eat(src, p, "let".bytes())) {
+            if (imported == false) {
+                fail(p);
+                return;
+            }
             identifier(src, p);
             need(src, p, ":".bytes());
             parse_type(src, p);
@@ -1126,7 +1480,18 @@ pub fn parse(src: Slice<u8>, p: &mut Layout) {
     path(src, p);
     need(src, p, ";".bytes());
     while (ended(p) == false) {
+        p.directives = 0;
         annotations(src, p);
+        // H3.1a: the stack's directives attach to the declaration they stand on (the
+        // declaration kind follows from its first tokens, C++ `directive_attachable`).
+        p.gpu_record = (p.directives & row_bit(4)) != 0;
+        if (p.directives != 0) {
+            let target = directive_target(src, p);
+            if (target == 0) {
+                fail(p); // C++ E0801 before the declaration parses
+            }
+            attach(p, target);
+        }
         if (eat(src, p, "import".bytes())) {
             path(src, p);
             if (eat(src, p, "as".bytes())) {
@@ -1403,7 +1768,11 @@ fn raw_address_follows(src: Slice<u8>, p: &mut Layout): bool {
 fn primary(src: Slice<u8>, p: &mut Layout, named: bool, statement_match: bool): u32 {
     let kind = lex::code(p.tok.kind);
     if (at(src, p, "@".bytes())) {
-        fail(p); // annotations only on declarations (E0122)
+        if (spells(src, following(src, p), "build".bytes()) == false) {
+            fail(p); // annotations only on declarations (E0122)
+            return shape_other;
+        }
+        embedding(src, p); // L4: `@build::embed("file")`, an integer-kind literal
         return shape_other;
     }
     if (eat(src, p, "fn".bytes())) {

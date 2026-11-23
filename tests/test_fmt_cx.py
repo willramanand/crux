@@ -36,9 +36,11 @@ WRITER = ROOT / "tools" / "fmt-cx" / "writer.cx"
 SKIP_DIRS = {".git", ".claude", "third_party"}
 
 
-def corpus():
+def corpus(goldens=False):
     # Git-tracked files only: untracked / ignored .cx (scratch, user work in progress) never count.
-    listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", "*.cx"],
+    # `goldens` (render mode, S1.8b slice 2): the bind-c `*.cx.golden` outputs join the corpus.
+    patterns = ["*.cx", "*.cx.golden"] if goldens else ["*.cx"]
+    listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", *patterns],
                             capture_output=True, check=True).stdout.decode("utf-8")
     files = []
     for name in filter(None, listed.split("\0")):
@@ -506,6 +508,36 @@ RENDER_SNIPPETS = {
     "reject-chained-equality": b"module m;\nfn f() { let e = a == b != c; }\n",
     "reject-inline-const": b"module m;\ninline const a: i32 = 1;\n",
     "render-distinct": b"module m;\npub distinct Id:u64;\ndistinct H: void*;\n",
+    # S1.8b slice 2: built-in directives (C++ `annotations::table`): attach kinds, argument
+    # forms (power of two, `0x1_0`, const names, texts), stacks with `@target`, field stacks,
+    # `@build::embed` expressions; refusals mirror C++ E0801 / E0802 / E0803 / E0901 / E0122.
+    "render-directives": (b"module m;\n@link::name(\"type\")\npub extern C fn type_(x: c_int): c_int;\n"
+                          b"@link::name(\"g\") extern C let g: c_int;\n@link::name(\"h\") export C fn h() {}\n"
+                          b"@target::os(\"windows\") @link::dllimport @link::name(\"w\") pub extern C let w: c_int;\n"
+                          b"@layout::align(16) struct S { @layout::align(8) a: u8; b: u32; }\n"
+                          b"@layout::packed c struct P { a: u8; @layout::bits(3) b: u32; @layout::bits(0x1_0) c: u32; }\n"
+                          b"@layout::packed(2) struct Q { x: u8; }\n@layout::align(m::N) c union U { a: u8; }\n"
+                          b"@layout::gpu(\"std140\") c struct G { @layout::vec a: f32; b: f32; }\n"),
+    "render-embed": (b"module m;\nfn f() {\n    let a = @build::embed(\"x.bin\");\n"
+                     b"    let b = @build::embed_text(\"y.txt\").len();\n}\n"),
+    "reject-directive-unknown": b"module m;\n@layout::nope struct S { a: u8; }\n",
+    "reject-directive-user": b"module m;\n@mine::x struct S { a: u8; }\n",
+    "reject-directive-repeat": b"module m;\n@layout::packed @layout::packed struct S { a: u8; }\n",
+    "reject-directive-fn": b"module m;\n@layout::align(8) fn f() {}\n",
+    "reject-align-three": b"module m;\n@layout::align(3) struct S { a: u8; }\n",
+    "reject-align-big": b"module m;\n@layout::align(8589934592) struct S { a: u8; }\n",
+    "reject-align-static": b"module m;\n@layout::align(8) let x: u8 = 1;\n",
+    "reject-packed-empty": b"module m;\n@layout::packed() struct S { a: u8; }\n",
+    "reject-gpu-hlsl": b"module m;\n@layout::gpu(\"hlsl_cbuffer\") c struct G { a: f32; }\n",
+    "reject-vec-plain": b"module m;\nc struct G { @layout::vec a: f32; }\n",
+    "reject-cb-element": b"module m;\n@layout::cb_element c struct G { a: f32; }\n",
+    "reject-link-plain-let": b"module m;\n@link::name(\"x\") let x: u8 = 1;\n",
+    "reject-dllimport-fn": b"module m;\n@link::dllimport extern C fn f();\n",
+    "reject-embed-decl": b"module m;\n@build::embed(\"x\") let a: u8 = 1;\n",
+    "reject-embed-interp": b"module m;\nfn f() { let a = @build::embed($\"x{y}\"); }\n",
+    "reject-field-target": b"module m;\nstruct S { @target::os(\"linux\") a: u8; }\n",
+    "reject-export-let": b"module m;\nexport C let x: c_int;\n",
+    "reject-extern-decl-abi": b"module m;\nextern Rust fn f();\n",
 }
 
 DEEP_PROGRAM = """module fmt_cx_check;
@@ -1020,7 +1052,7 @@ def main():
     files = [pathlib.Path(p) for p in args[3:]]
     if render:
         if not files:
-            files = corpus()
+            files = corpus(goldens=True)
             snippets = work / "render-snippets"
             snippets.mkdir(exist_ok=True)
             for name, data in {**LAYOUT_SNIPPETS, **RENDER_SNIPPETS}.items():
