@@ -1,0 +1,22 @@
+module fuzz::params_rejections;
+
+// R5.8b fuzz seed: `params` error paths (E0124 not last / wrong type / SliceMut / closure,
+// E0102 bare array).
+fn not_last(params xs: Slice<i32>, y: i32) {
+}
+
+fn wrong(params xs: i32) {
+}
+
+fn mutable(params xs: SliceMut<i32>) {
+}
+
+fn take(params xs: Slice<i32>): usize {
+    return xs.len();
+}
+
+fn main(): i32 {
+    let arr: i32[2] = [1, 2];
+    let f = fn(params xs: Slice<i32>): usize => xs.len();
+    return take(arr) as i32 + take(1, 2, ) as i32;
+}

@@ -1,0 +1,42 @@
+module fuzz::params;
+
+// R5.8b fuzz seed: `params` declarations and calls (0 / 1 / N arguments, pass-through views,
+// generic, method, `params` as a plain name). Valid; params-rejections.cx holds the errors.
+struct Acc {
+    n: i64;
+}
+
+fn total(params xs: Slice<i64>): i64 {
+    var sum: i64 = 0;
+    var i: usize = 0;
+    while (i < xs.len()) {
+        sum += xs[i];
+        i += 1;
+    }
+    return sum;
+}
+
+fn first<T: Copy>(fallback: T, params xs: Slice<T>): T {
+    if (xs.len() == 0) {
+        return fallback;
+    }
+    return xs[0];
+}
+
+fn Acc.add(self: &mut Acc, params xs: Slice<i64>) {
+    self.n += total(xs);
+}
+
+fn named(params: i32): i32 {
+    return params;
+}
+
+fn main(): i32 {
+    let arr: i64[3] = [1, 2, 3];
+    var acc = Acc { n: 0 };
+    acc.add(4, 5);
+    acc.add();
+    let a = total() + total(1) + total(1, 2, 3) + total(&arr) + total(&[7, 8]);
+    let b = first<i32>(9) + first(0, 1, 2);
+    return named(0) + b - 10 + (a + acc.n - 37) as i32;
+}
