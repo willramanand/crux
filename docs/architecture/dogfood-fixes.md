@@ -277,6 +277,10 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
 - D758 (DF.2) same-loan store is per field position: the stored value's loans must be the ones that field (same
   position) already carries, not any loan of the referent. Callers project a field's loans by position, so
   `self.a = self.b` would hide b's loan behind a's (unsound) -> E0204. Spec bullet says "that field".
+- D759 (DF.2b) move-restore is syntactic + conservative: the value of `place = value` may name the place's root
+  only inside its one `move place`, and holds no `match` / `try` (E0201), even for reads of other fields
+  (`self.n`) or reads evaluated before the move. Precise evaluation-order tracking deferred (debt row).
+  Codes: no restore / other place E0902 (limitation), shared ref + cleanup field E0206 (rule).
 
 ## Implementation notes
 
@@ -344,6 +348,24 @@ lock patterns in -> fix first. Most fixes = specified but not built (§9 linear,
   O0 + O2 = 42; RECHECK_INSTANCES=1 accept), `test_ref_struct_same_loan_store_rejects` (other param, local
   view, SliceMut re-slice without move, other field, maybe-other, generic; all E0204 with RECHECK=1; old E0902);
   `test_ref_struct_two_level_rules` store / replace cases E0902 -> E0204. borrow_scaling unchanged.
-- Left (slice 2): exclusive view move-out through `&mut self` (`self.rest = (move self.rest).slice(1, n)`):
-  `move` of a field through a reference is E0902 (borrowing.cpp move_field). Needs a restore-in-the-same-statement
-  rule: the moved place unreadable until the store, no destructor fields, model shape + seeds.
+- DF.2b done (D759): borrowing.cpp `move_field` walks Member / Dereference; a `&mut` crossing hands off to
+  `move_restore`, a `&` crossing is E0206. Stmt::Assign (`=`, not `value_first`) publishes the place, value and
+  its already-evaluated target accesses (`restore_*`, saved / restored by a scope guard). `move_restore`
+  requires the same place (`same_place`: Name / Member / Dereference chain), first move only, no cleanup, root
+  used once in the value, no `match` / `try`; then a write access on the store targets (from before the value:
+  the root may be dead by the move) and an access on each moved reference's loan path, like the Dereference
+  place rule: a reborrow `self.rest.slice(0, 1)` is rooted at the carried loan, not below the field, so the
+  field write alone missed it (`let s = ..; self.rest = (move self.rest).slice(1, n); s[0] = 1` was accepted
+  in the first cut). The restored value then passes `same_loan_store` (D758) unchanged.
+- Soundness: nothing reads the moved place before the store (root named once; older loans conflict at the
+  move; no early exit inside an expression except `match` arms / `try`, both rejected); a panic aborts without
+  unwinding (spec §7 Panics), so no drop or caller sees the hole; no cleanup on the path, so the store drops
+  nothing and lowering needs no change (move = load of a no-cleanup value).
+- Model: `ref struct MView { m: &mut i32; }` param `x`; ('mviewof', x) = `&mut *x.m`, ('move_restore', x) =
+  `x.m = move x.m;` (writes ('e', x, 'm') + the field). Seeds M1-M4 (3 accept, M3 E0202) agree (old: E0902).
+  gen.py `add_mviews` stream adds x to ~16% of seeds (47 / 300 fast). Fast unsound 0, imprecise 2 / over-strict 0;
+  slow 4000 seeds unsound 0, imprecise 5 / over-strict 3, none involving `x.m`. borrow-scaling passes.
+- Tests: test_compiler.py `test_ref_struct_move_restore_runs` (P1 `next` on `SliceMut<u32>`, nested field in a
+  loop, generic `Items<T>`; O0 + O2 = 42; RECHECK + SPARSE_CROSSCHECK accept), `..._rejects` (no restore,
+  other place E0902; moved place read, root read, moved twice, match E0201; cleanup field, shared ref E0206;
+  reborrow live E0202; foreign loan E0204; RECHECK + SPARSE_CROSSCHECK). Manual 06 `items_mut` doctests.

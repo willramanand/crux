@@ -17,9 +17,9 @@ Roadmap: `ROADMAP.md`. Spec: `docs/Crux_Language_Spec.md` (one file, D3 done; so
   resolution index, `crux lsp` (bounded, backpressure, cancel ids), diagnostics/symbols/hover/def/format.
 ## Next
 Autorun (memory `autorun-active`): target S1 fmt + G4 full Rhift (user 2026-11-21), 3 lanes, order = ROADMAP "Order" block. G0 Rhift design doc = lane C after vendored step 7, in worktree `C:/repos/rhift-wt/g0` branch `g0-crux-layout` (7ecd3d9: C3 tree -> `reference/c3/`; backup pushed: master = tag `c3-final`, h3a/h3j/h3k, `c3-stash-vk15a`). G0 brief: Crux-native design to flex/test language, C3 = goals/scenarios only (memory `rhift-ptah-paused`); on done -> walk user through doc, G1 blocked until user OK.
-**NEXT A:** DF.2b slice 2: SliceMut move-out + restore through `&mut self` (dogfood-fixes.md `### DF.2` notes 'Left'); then DF.3a `<ref T>` parse, admission + hint, storage limits, D123 from; deep-9 (dogfood-fixes.md `### DF.3` + Steps DF.3a).
-  Done `df-2-same-loan-store` DF.2 slice 1: same-loan store through `&mut` (E0902 -> E0204 per field, D758), model `store_through` + S1-S5, manual ch06 (notes `### DF.2`, debt DF.2). Lane A next D759.
-  User review lane A: D758 + D-DF1-D-DF9 (dogfood-fixes.md Calls), D740-D757 (r4-foundations.md Calls); older: each doc's Calls + `git log -p -- STATE.md`.
+**NEXT A:** DF.3a `<ref T>` parse, admission + hint, storage limits, D123 from; deep-9 (dogfood-fixes.md `### DF.3` + Steps DF.3a line ~219).
+  Done `df-2b-move-restore` DF.2b: `self.rest = (move self.rest).slice(1, n)` through `&mut` (D759 move-restore: root once, no match/try, deep conflict, no cleanup), model `move_restore` + M1-M4, manual ch06 (notes `### DF.2`, debt DF.2b). Lane A next D760.
+  User review lane A: D759, D758 + D-DF1-D-DF9 (dogfood-fixes.md Calls), D740-D757 (r4-foundations.md Calls); older: each doc's Calls + `git log -p -- STATE.md`.
 **NEXT B:** R6a.5 R6a-I end (r6a-os-interop.md step 5 ~line 97: security review args/env/path/fs/io, perf read_file/write_atomic vs C++/Rust, manual 'OS and files', version bump).
   Done `r6a-4d-fault-pass` R6a.4d: 4f review nits; D853 `io::ErrorKind.device_error`; fault shim read faults + stdout mid-buffer / exit faults + ASan leg; test_fs_faults (sharing violation, deleted-while-open, read_dir vanish, create_dir_all through file, dangling canonical, permission-denied metadata) (notes `### R6a.4d`, debt `R6a.4d`). Lane B next free D854.
   User review lane B: D853-D843 (r6a-os-interop.md Calls), D842-D840, D816-D839 (r5-alloc-collections.md Calls).
