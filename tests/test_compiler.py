@@ -15503,6 +15503,15 @@ fn main():i32{
         process.wait(timeout=30 * SCALE)
         self.assertEqual((process.returncode, stderr), (1, b"error: broken pipe\n"))
 
+    def test_io_description_needs_shared_self(self):
+        # R6a.4f (R6a.4e s2 nit): `description` must take `self: &Self` to format a hole.
+        result = self.invoke("check", self.fixture(
+            "module main;\nimport std::string::StringView;\nenum Bad {\n    oops,\n}\n"
+            "fn Bad.description(self: &mut Self): StringView {\n    return \"x\";\n}\n"
+            "fn main(): i32 fails Bad {\n    return err(.oops);\n}\n"), "--format", "json")
+        data = self.envelope(result)
+        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0107"])
+
     ENV_PROGRAM = """\
         module main;
         import std::env;

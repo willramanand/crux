@@ -9936,7 +9936,9 @@ class Checker {
             };
             const auto* describe =
                 declares_description() ? find_method(type, "description", at) : nullptr;
-            if (describe && describe->parameters.size() == 1 && describe->result.string_view()) {
+            if (describe && describe->parameters.size() == 1 &&
+                describe->parameters[0].type.form == Type::SharedReference &&
+                describe->result.string_view()) {
                 auto view = std::make_unique<Expr>();
                 view->kind = Expr::MethodCall;
                 view->text = "description";
