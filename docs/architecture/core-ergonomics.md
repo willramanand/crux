@@ -264,9 +264,9 @@ Calls:
   (`fn V.ops::Mul<f32>.mul` parses; crux fmt + fmt-cx accept it) but `source.replace("fn main(): i32 {", ...)`
   constant fragments the extractor took as sources. Plain literals now get the concatenation parts'
   `balanced()` filter (scripts/check-editor-grammars.py).
-- Half-open `a..b` (D-C220): `ValuePattern::exclusive`; the checker folds `high` to `b - 1` (writes the
-  folded value into `high->constant`), so E0310 coverage, E0311 overlap and the switch / range lowering (O0 +
-  O2) are unchanged inclusive-interval code. `a..a` -> E0312. Formatter: `-` after `..` is a sign (tight
+- Half-open `a..b` (D-C220): `ValuePattern::exclusive`; `ValuePattern::last()` = `b - 1` (computed, the AST
+  keeps the written bound: slice 2 review carry), so E0310 coverage, E0311 overlap and the switch / range
+  lowering (O0 + O2) are unchanged inclusive-interval code. `a..a` -> E0312. Formatter: `-` after `..` is a sign (tight
   `-5..-1`), C++ + fmt-cx writer. Grammar `range_pattern` takes `..`; `..` = @operator (tree-sitter + Zed).
 - `if let PATTERN = v` (D-C221, D-C233): `Parser::if_let_pattern` builds `Stmt::Match` { PATTERN => body,
   `_` => else (empty block when absent; `else if` = nested stmt) }; `if_let_pattern` flag keeps the formatter
@@ -275,9 +275,10 @@ Calls:
 - Tests: test_compiler.py `test_l8_half_open_ranges_and_if_let_patterns` (run debug + release; E0310 / E0311 /
   E0312 / E0102 / E0100 rejects); the two old half-open E0003 cases now probe E0311 / E0312; formatter pair
   `match_patterns_l8`; tree-sitter corpus "Half-open range patterns and if let patterns"; manual ch8 doctests.
+- Shipped before L8 (R2.2): inclusive `a..=b` ranges + value or-patterns `1 | 2` (integer / char only).
 - Not done (slice 2+): guards (D649; needs borrow CFG edge for the guard + guard-failure re-dispatch in
   `matching` / `matching_values`, no moves of bindings), or-patterns across enum variants (D650; MatchArm holds
-  one variant, borrow `narrow` keyed by `variant_index`), slice patterns (D651), `while let` (L1).
+  one variant, borrow `narrow` keyed by `variant_index`), slice patterns (D651). `while let` is L1, not L8.
 
 Calls:
 
