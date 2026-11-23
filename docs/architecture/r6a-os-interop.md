@@ -245,6 +245,12 @@ R6a.5 (args / env / path / fs boundary), R6a.11 (bind-c input, link names, spawn
   trees). `Metadata` = kind + size + raw mtime (seconds + nanos since the Unix epoch, no time type).
   Windows symlink = any name-surrogate reparse point (symlinks and junctions, like Rust).
   `create_dir_all`: any failure on a path that is a directory afterwards = success (Rust's rule).
+- D854 (R6a.5 security review) inputs the OS would misread are refused before the call: Windows
+  path bytes that are not WTF-8 = `invalid_input` (U+FFFD substitution would alias two names; Rust
+  cannot build such an OsStr, so no Rust rule), via `sys::os_bytes_ok` in `fs::check_path`;
+  `env::var_os` name with `=` past byte 0 = unset, no OS call (getenv("A=B") matches entry
+  `A=B=x`; Rust passes it to the OS). Leading `=` kept (Windows `=C:` per-drive directories).
+  Alt: pass through as Rust does.
 - D853 (R6a.4d) `io::ErrorKind.device_error` ("input/output error"): EIO and Windows ERROR_CRC /
   WRITE_FAULT / READ_FAULT / IO_DEVICE, so a read or write the device fails mid-file is named,
   not `other`. Rust folds these into `Uncategorized`; Go and C name EIO. Other faults keep the
@@ -912,3 +918,37 @@ Estimate: 11 steps / 27 slices
   Crux `BufWriter` 24 ms (slice 2 numbers). Output bytes == Rust's.
 - Left: console run not automated (mode selection covered by the pipe test; POSIX pty test after
   G4), a console flush at exit with an incomplete UTF-8 tail drops it, threads (H4 / R8).
+
+### R6a.5 (branch `r6a-5-phase-end`, implementation notes)
+- First commit: R6a.4d review nits in `tests/std_os/test_fault_shim.py` (missing-file row checks
+  `not_found` + its text; harness asserts f.txt needs > 3 FAULT_CHUNK reads).
+- Security review seams (args / env / path / fs / io), each with its test or reason:
+  - NUL in paths / env names -> `invalid_input` before the OS call (`check_path`, `var_os`;
+    test_fs_files, test_env_args_var_cwd, test_fs_dirs `exists`).
+  - Windows non-WTF-8 path bytes -> `invalid_input` (fixed here, D854; test_os_boundary_security).
+  - env name with `=` past byte 0 -> unset (fixed here, D854; same test).
+  - Length bounds / UTF-16 conversion: `from_wtf8` reserves `wtf16_len` (<= byte count) through
+    `try_reserve`; command line scan capped at 32768 units; env / cwd / final-path size loops use
+    the OS's needed size, `grow_to` never wraps; console writes clamp to MAX_CHUNK. No change.
+  - Verbatim paths: user `\\?\` paths go to the OS as written; std adds `\\?\` only for 248+ byte
+    absolute paths after lexical normalize (Windows folds `..` the same way for plain paths).
+  - write_atomic temp name: `.<file_name>.<16 hex>.tmp` in the target's parent; `file_name` has
+    no separators, `..` / `.` / root targets are `invalid_input`, so no traversal. Temp opened
+    CREATE_NEW / O_EXCL (never follows a planted file or symlink), mode set through the handle,
+    rename replaces a symlink at the target instead of writing through it (test_os_boundary_security
+    `link` row). Predictable Windows name bits = denial only (debt D847 row).
+  - canonical: GetFinalPathNameByHandleW / realpath answer for the moment of the call (documented;
+    no access check). Dangling symlink -> `not_found` (test_fs_faults).
+  - Handle inheritance: CreateFileW without SECURITY_ATTRIBUTES, POSIX O_CLOEXEC (code review; a
+    child-side test waits for spawn, R6a-II, debt row).
+  - Global stdout buffer (D852): `out_write` copies at most `OUT_CAPACITY - used` per round
+    through a bounds-checked view; `used` read back after each flush; capacity tied to the runtime
+    by `test_io_stdout_capacity_matches_runtime`. No change.
+- Perf (std-standards rule 5), Windows, twins in Release (Crux `--release`, MSVC `cl /O2`, `rustc
+  -O`), 7 interleaved runs, process CPU time min (host shared and loaded, lease not taken):
+  read_file 1 MiB x2000: Crux 703 ms, C++ ifstream 1125 ms, Rust `fs::read` 500 ms;
+  write_atomic 64 KiB x2000 (twins: write temp + rename): Crux 1078 ms, C++ 1000 ms, Rust 922 ms.
+  read_file gap = 8 KiB chunk copy without a size hint (debt row); write_atomic pays the extra
+  stat + set_permissions + entropy call.
+- Manual: chapter 21 "OS and files" (env / path / fs sections moved from ch20 by script, intro on
+  refused inputs, "Standard output next to C code" section, doctested). Version 0.4.1.

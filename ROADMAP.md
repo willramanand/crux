@@ -1134,7 +1134,7 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
   - [x] R6a.3 args + env + cwd (`r6a-3-args-env`, D846): `std::ffi` OsString / OsStr, `std::env` args /
         var_os / current_dir, Win own cmdline split (vs CommandLineToArgvW oracle), POSIX argv + SIGPIPE
         startup hooks only when std::env / std::io imported (hello world unchanged), link-size args case
-  - [ ] R6a.4 path + fs: [x] 4a `std::path` PathView / Path + [x] 4b `std::fs` File / read_file / write_file /
+  - [x] R6a.4 path + fs: [x] 4a `std::path` PathView / Path + [x] 4b `std::fs` File / read_file / write_file /
         write_atomic / remove_file (`r6a-4ab-path-file`, D847-D848, 48 Rust path vectors, fs kinds in
         io::ErrorKind, Win long paths verbatim, fault-shim fs leg, link-size fs case); [x] 4c metadata / exists /
         canonical / absolute / create_dir_all / read_dir / remove_dir, write_atomic keeps mode, relative long
@@ -1157,6 +1157,11 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
         Done `r6a-4f-fast-println` (D852, runtime `stdout.c` + std::io global buffer): println 1M lines
         26 ms (C printf 102 ms, Rust locked stdout 1998 ms); `process::exit` skips drops, so a live
         `BufWriter` loses held bytes (the global stdout buffer is flushed); notes `### R6a.4f`.
+  - [x] R6a.5 R6a-I end (`r6a-5-phase-end`, 0.4.1): security review args / env / path / fs / io (Windows
+        non-WTF-8 paths refused, `=` env names unset, write_atomic onto a symlink; test_os_boundary_security),
+        perf read_file / write_atomic vs C++ / Rust (notes), manual ch21 "OS and files" + stdout-next-to-C
+        section. Sign-off (manual): run a `println` program in a console window, then piped through
+        `more`; lines show at once in the console, all text arrives through the pipe.
   - [ ] R6a.6 `c struct` / `c union` by value: [x] slice 1 Win64 + i128 (`r6a-6-cstruct`, ctest `c-struct-twins`
         73 generated shapes both ways O0 + O2 + IR shape vs clang; other targets E0609); [x] slice 2 SysV x64 +
         Win64 i128 result + linux-gnu twin leg (`r6a-6b-sysv`, 84 shapes + reg exhaustion, run Windows + Linux,
