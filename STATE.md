@@ -3,7 +3,7 @@
 Roadmap: `ROADMAP.md`. Spec: `docs/Crux_Language_Spec.md` (one file, D3 done; sources in `docs/archive/spec/`). Std bar: `docs/architecture/std-standards.md`.
 
 ## Current
-**IN FLIGHT (2026-11-22 session 837ae89b):** A c7 slice 4 Index `r4c-c7d-index` (wf_26c1037c-f9f), B H3.3a bits `h3-3a-bits` (wf_cb19585c-6a0), C L4 `l4-embed` = verifier PASS, format fix + gates G1 G8 G2 G7 rerun by sonnet agent -> merge, then C L5. Pushed 163ca904 (G1 G8 G2 G7 G3 green). Pre-push hook runs check-cpp on main tree HEAD: fix-round code skips clang-format -> run clang-format before push. Merge: `merge_lane.sh <branch> <A|B|C>`; grammar change -> re-pin Zed (`check_zed_grammar_pin.py`). D ranges: A D736-D809, B D810+, C D-C232+.
+**IN FLIGHT (2026-11-22 session 837ae89b):** A R4d d1 `r4d-d1` (wf_cba59344-8c9), B R5.1a/b `r5-1-alloc` (wf_df8ceb18-51c), C R6a.1 `r6a-1-extern` (wf_899b4783-b87). Pushed 2e259ab8 (G1 G8 G2 G7 G3 green). Lane order (Rebalance 2, memory autorun-active): B R5.1 -> R5.2 -> R5.3a -> R6a.1 follow-ups; C R6a.1 -> R6a.6 -> R6a.7 -> R6a.8 -> R4-1 -> R4-14 -> R6a.9 -> L8 slice 3. Plans: r5-alloc-collections.md, r6a-os-interop.md, r4-rhift-spec-notes.md (D946-D949 user OK), G slices C:/repos/tmp/plan-g2/g-slices.md. Merge: `fmt_check.sh <wt> && merge_lane.sh <branch> <A|B|C>`; regen diag index on conflict; Zed pin check. D ranges: A D741+, B D816+, C D-C235+, R5 D950-D967, R6a D980-D989.
 - R1-R1c done (0.3.10), rename pushed (ea4b7ed; `scripts/rename_to_crux.py` on old branches before merge). P1a done
   (0.3.11); follow-ups: `src/project.cpp:992` wrong path; `:892`/`:968` dangling `.cx`.
 - P1b done (0.3.12; `fast-builds-p1b-plan.md`): in-process LLVM C API codegen (`src/codegen/llvm_api.*` append to
