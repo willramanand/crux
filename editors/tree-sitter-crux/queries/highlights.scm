@@ -221,6 +221,7 @@
   "inline"
   "noinline"
   "reflect"
+  "ref"
 ] @keyword.modifier
 
 [

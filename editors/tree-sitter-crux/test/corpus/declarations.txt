@@ -699,3 +699,27 @@ test "overflow" panics P0001 {
       (let_declaration
         (identifier)
         (integer_literal)))))
+
+================================================================================
+Ref struct
+================================================================================
+
+ref struct Tokens {
+    text: StringView;
+    cur: &mut i32;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    (type_identifier)
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (type_identifier))
+      (field_declaration
+        (field_identifier)
+        (reference_type
+          (mutable_specifier)
+          (type_identifier))))))

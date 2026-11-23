@@ -3658,6 +3658,10 @@
             "named": false
           },
           {
+            "type": "ref",
+            "named": false
+          },
+          {
             "type": "reflect",
             "named": false
           }
@@ -4560,6 +4564,10 @@
   {
     "type": "raw_string_literal",
     "named": true
+  },
+  {
+    "type": "ref",
+    "named": false
   },
   {
     "type": "reflect",

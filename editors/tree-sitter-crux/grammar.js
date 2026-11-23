@@ -265,7 +265,8 @@ module.exports = grammar({
     struct_declaration: $ => seq(
       optional($.annotations),
       optional($.visibility_modifier),
-      optional(field('layout', choice('c', 'reflect'))),
+      // `ref struct` (spec section 6 Borrowed structs) may hold borrowed fields.
+      optional(field('layout', choice('c', 'reflect', 'ref'))),
       // `c union` is a C-interop layout form (docs/Crux_Language_Spec.md section 14).
       choice('struct', 'union'),
       field('name', $._type_identifier),

@@ -172,8 +172,8 @@
           }
         },
         {
-          "comment": "`c struct`, `reflect struct`, `c enum Status: u32`",
-          "match": "\\b(?:(c|reflect)\\s+)?(struct|union|enum|interface)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "comment": "`c struct`, `reflect struct`, `ref struct`, `c enum Status: u32`",
+          "match": "\\b(?:(c|reflect|ref)\\s+)?(struct|union|enum|interface)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": { "name": "storage.modifier.layout.crux" },
             "2": { "name": "storage.type.$2.crux" },
