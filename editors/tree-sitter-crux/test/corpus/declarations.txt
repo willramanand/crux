@@ -8,6 +8,7 @@ import std::collection::Array;
 import std::string::String;
 import graphics::Array as GraphicsArray;
 import std::collection;
+pub import std::memory::AllocRef;
 
 --------------------------------------------------------------------------------
 
@@ -33,6 +34,12 @@ import std::collection;
     (identifier))
   (import_declaration
     (module_path
+      (identifier)
+      (identifier)))
+  (import_declaration
+    (visibility_modifier)
+    (module_path
+      (identifier)
       (identifier)
       (identifier))))
 

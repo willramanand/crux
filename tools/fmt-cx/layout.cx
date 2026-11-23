@@ -974,7 +974,16 @@ pub fn parse(src: Slice<u8>, p: &mut Layout) {
             need(src, p, ";".bytes());
         } else {
             eat(src, p, "pub".bytes());
-            declaration(src, p);
+            if (eat(src, p, "import".bytes())) {
+                // R5.3d: `pub import a::X;` re-export.
+                path(src, p);
+                if (eat(src, p, "as".bytes())) {
+                    identifier(src, p);
+                }
+                need(src, p, ";".bytes());
+            } else {
+                declaration(src, p);
+            }
         }
     }
 }

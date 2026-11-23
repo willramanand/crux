@@ -121,6 +121,7 @@ module.exports = grammar({
 
     import_declaration: $ => seq(
       optional($.annotations),
+      optional($.visibility_modifier), // R5.3d `pub import a::X;` re-export
       'import',
       field('path', $.module_path),
       optional(seq('as', field('alias', $.identifier))),
