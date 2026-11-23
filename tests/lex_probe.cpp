@@ -30,7 +30,7 @@ void expression_ends(const crux::Expr& expression, std::vector<size_t>& ends) {
     }
 }
 void statement_ends(const crux::Stmt& statement, std::vector<size_t>& ends) {
-    if (statement.kind == crux::Stmt::Match) {
+    if (statement.kind == crux::Stmt::Match && !statement.if_let_pattern) {
         ends.push_back(statement.expr->span.end);
     }
     for (const auto& child : statement.statements) {

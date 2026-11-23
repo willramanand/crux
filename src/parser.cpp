@@ -1487,6 +1487,87 @@ class Parser {
         tree_limit(e);
     }
     // A match value pattern bound: an integer or char / byte literal, optionally negated.
+    // L8 (D-C221): `if let PATTERN = value { A } else { B }` with any match pattern is the
+    // statement `match value { PATTERN => { A } _ => { B } }`, so it keeps every match rule
+    // (bindings, exhaustiveness-free catch-all, borrow narrowing). `if let name = optional`
+    // stays Stmt::IfLet. `st` has consumed `if let`.
+    S if_let_pattern(S st) {
+        auto match = std::make_unique<Expr>();
+        match->kind = Expr::Match;
+        match->span.start = st->span.start;
+        auto arm = std::make_unique<MatchArm>();
+        arm->span.start = peek().span.start;
+        match_pattern(*arm);
+        need("=");
+        match->args.push_back(expr(1, false));
+        arm->body = block();
+        arm->span.end = ts[pos - 1].span.end;
+        auto rest = std::make_unique<MatchArm>();
+        rest->wildcard = true;
+        rest->span.start = ts[pos - 1].span.end;
+        if (eat("else")) {
+            rest->span.start = ts[pos - 1].span.start;
+            rest->body = at("if") ? stmt() : block();
+        } else {
+            rest->body = std::make_unique<Stmt>();
+            rest->body->kind = Stmt::Block;
+            rest->body->span = {rest->span.start, rest->span.start};
+        }
+        rest->span.end = ts[pos - 1].span.end;
+        match->arms.push_back(std::move(arm));
+        match->arms.push_back(std::move(rest));
+        match->span.end = ts[pos - 1].span.end;
+        st->kind = Stmt::Match;
+        st->if_let_pattern = true;
+        st->expr = std::move(match);
+        st->span.end = ts[pos - 1].span.end;
+        return st;
+    }
+    // One match arm's pattern (shared by `match` and the `if let` pattern form, D-C221).
+    void match_pattern(MatchArm& arm) {
+        if (eat("_")) {
+            arm.wildcard = true;
+        } else if (at("ok") || at("err")) {
+            arm.positional = true;
+            arm.variant = '.' + take().text;
+            mark(need("("), SyntaxLayout::Tight);
+            if (!at(")")) {
+                arm.fields.push_back("payload");
+                arm.bindings.push_back(identifier().text);
+            }
+            need(")");
+        } else if (!at(".")) {
+            // Integer / char literal, `a..=b` and half-open `a..b` (D-C220) range patterns,
+            // `|`-separated (D650).
+            do {
+                MatchArm::ValuePattern pattern;
+                pattern.span.start = peek().span.start;
+                pattern.low = pattern_literal();
+                if (eat("..")) {
+                    pattern.exclusive = true;
+                    pattern.high = pattern_literal();
+                } else if (eat("..=")) {
+                    pattern.high = pattern_literal();
+                }
+                pattern.span.end = ts[pos - 1].span.end;
+                arm.values.push_back(std::move(pattern));
+            } while (eat("|"));
+        } else {
+            mark(need("."), SyntaxLayout::Prefix);
+            arm.variant = '.' + identifier().text;
+            if (eat("{")) {
+                mark_previous(SyntaxLayout::List);
+                if (!at("}")) {
+                    do {
+                        auto name = identifier().text;
+                        arm.fields.push_back(name);
+                        arm.bindings.push_back(eat(":") ? identifier().text : name);
+                    } while (eat(",") && !at("}"));
+                }
+                need("}");
+            }
+        }
+    }
     E pattern_literal() {
         auto start = peek().span.start;
         bool negative = eat("-");
@@ -1659,49 +1740,7 @@ class Parser {
             while (!at("}") && peek().kind != Token::End) {
                 auto arm = std::make_unique<MatchArm>();
                 arm->span.start = peek().span.start;
-                if (eat("_")) {
-                    arm->wildcard = true;
-                } else if (at("ok") || at("err")) {
-                    arm->positional = true;
-                    arm->variant = '.' + take().text;
-                    mark(need("("), SyntaxLayout::Tight);
-                    if (!at(")")) {
-                        arm->fields.push_back("payload");
-                        arm->bindings.push_back(identifier().text);
-                    }
-                    need(")");
-                } else if (!at(".")) {
-                    // Integer / char literal and inclusive-range patterns, `|`-separated (D650).
-                    do {
-                        MatchArm::ValuePattern pattern;
-                        pattern.span.start = peek().span.start;
-                        pattern.low = pattern_literal();
-                        if (at("..")) {
-                            s.fail("E0003",
-                                   "half-open ranges are not patterns; write an inclusive `a..=b`",
-                                   peek().span);
-                        }
-                        if (eat("..=")) {
-                            pattern.high = pattern_literal();
-                        }
-                        pattern.span.end = ts[pos - 1].span.end;
-                        arm->values.push_back(std::move(pattern));
-                    } while (eat("|"));
-                } else {
-                    mark(need("."), SyntaxLayout::Prefix);
-                    arm->variant = '.' + identifier().text;
-                    if (eat("{")) {
-                        mark_previous(SyntaxLayout::List);
-                        if (!at("}")) {
-                            do {
-                                auto name = identifier().text;
-                                arm->fields.push_back(name);
-                                arm->bindings.push_back(eat(":") ? identifier().text : name);
-                            } while (eat(",") && !at("}"));
-                        }
-                        need("}");
-                    }
-                }
+                match_pattern(*arm);
                 need("=>");
                 if (at("{")) {
                     arm->body = block();
@@ -2045,6 +2084,12 @@ class Parser {
         } else if (eat("if")) {
             st->kind = Stmt::If;
             if (eat("let")) {
+                const bool name_form = peek().kind == Token::Word && peek().text != "_" &&
+                                       peek().text != "ok" && peek().text != "err" &&
+                                       pos + 1 < ts.size() && ts[pos + 1].text == "=";
+                if (!name_form) {
+                    return if_let_pattern(std::move(st));
+                }
                 st->kind = Stmt::IfLet;
                 st->name = identifier().text;
                 need("=");

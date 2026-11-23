@@ -3883,7 +3883,7 @@ fn main():i32{
     def test_match_value_rejects(self):
         cases = {"0..=254 => 1,": "E0310", "0..=5 => 1, 5 => 2, _ => 3,": "E0311",
                  "3 | 3 => 1, _ => 2,": "E0311", "_ => 1, 4 => 2,": "E0311",
-                 "5..=3 => 1, _ => 2,": "E0312", "0..5 => 1, _ => 2,": "E0003",
+                 "5..=3 => 1, _ => 2,": "E0312", "0..5 => 1, 4 => 2, _ => 3,": "E0311",
                  "'a' => 1, _ => 2,": "E0102", "256 => 1, _ => 2,": "E0501",
                  "-1 => 1, _ => 2,": "E0501", ".red => 1, _ => 2,": "E0102"}
         for arms, code in cases.items():
@@ -3912,13 +3912,53 @@ fn main():i32{
             "fn main(): i32 { return esc() + len(\"it's\") + kind('\\'') + kind('\"')"
             " + kind('\\\\') + kind('é') + kind('x') + big(-1000) + big(0) + big(5) - 400; }")
         self.native(program, exit_code=88)
-        rejects = {"-'a' => 1, _ => 2,": "E0003", "'a'..'z' => 1, _ => 2,": "E0003",
+        rejects = {"-'a' => 1, _ => 2,": "E0003", "'a'..'a' => 1, _ => 2,": "E0312",
                    "'\\u{D800}'..='\\u{DFFF}' => 1, _ => 2,": "E0008",
                    "'a'..='z' | 'm' => 1, _ => 2,": "E0311", "'z'..='a' => 1, _ => 2,": "E0312"}
         for arms, code in rejects.items():
             with self.subTest(arms=arms):
                 self.reject(f"module m; fn f(c: char): i32 {{ return match c {{ {arms} }}; }}"
                             " fn main() {}", code)
+
+    def test_l8_half_open_ranges_and_if_let_patterns(self):
+        # L8 slice 1: half-open `a..b` range patterns (D-C220) fold to `a..=b-1` for coverage,
+        # overlap and lowering; `if let PATTERN = v` (D-C221) is a statement match with a `_`
+        # arm for `else`, so variant / value / `else if let` chains work and keep match rules.
+        program = (
+            "module main;\n"
+            "enum Event { quit, damage { amount: i32 }, heal { amount: i32 } }\n"
+            "fn digit(c: char): i32 { match c { '0'..='9' => { return 1; } 'a'..'z' => { return 2; }"
+            " _ => { return 0; } } }\n"
+            "fn bucket(n: u8): i32 { return match n { 0..10 => 1, 10..100 => 2, 100..=255 => 3, }; }\n"
+            "fn main(): i32 {\n"
+            "let e = Event.damage { amount: 12 }; var total = 0;\n"
+            "if let .damage { amount } = e { total += amount; } else { return 1; }\n"
+            "let q = Event.quit;\n"
+            "if let .damage { amount } = q { return 2; } else if let .quit = q { total += 1; }\n"
+            "if let 5..=9 = total { return 3; }\n"
+            "let hp = Event.heal { amount: 3 };\n"
+            "if let .heal { amount: h } = hp { total += h; }\n"
+            "if (digit('7') != 1 || digit('c') != 2 || digit('z') != 0) { return 4; }\n"
+            "if (bucket(9) != 1 || bucket(10) != 2 || bucket(99) != 2 || bucket(100) != 3) { return 5; }\n"
+            "return total + 26; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=42, mode=mode)
+        rejects = {
+            # half-open coverage stops before the high bound: 255 is uncovered.
+            "gap": ("fn f(x: u8): i32 { return match x { 0..255 => 1, }; }", "E0310"),
+            "overlap": ("fn f(x: u8): i32 { return match x { 0..10 => 1, 9 => 2, _ => 3, }; }",
+                        "E0311"),
+            "empty": ("fn f(x: u8): i32 { return match x { 3..3 => 1, _ => 2, }; }", "E0312"),
+            "if let wrong scrutinee": ("fn f(x: u8) { if let .quit = x { } }", "E0102"),
+            "if let binding scope": ("enum E { a { v: i32 }, b } fn f(e: E): i32 {"
+                                     " if let .a { v } = e { } return v; }", "E0100"),
+        }
+        for label, (body, code) in rejects.items():
+            with self.subTest(case=label):
+                self.reject("module m; " + body + " fn main() {}", code)
+        self.accept("module m; fn f(x: u8): i32 { return match x { 0..128 => 1, 128..=255 => 2, };"
+                    " } fn main() {}")
 
     def test_match_value_overlap_names_every_arm(self):
         # [0,10] covers both later arms: 2..=3 is the diagnostic, 5..=6 (not adjacent to

@@ -333,7 +333,8 @@ LAYOUT_SNIPPETS = {
     "reject-const-no-pointer": b"module m;\ntype A = const u8;\n",
     "reject-const-optional": b"module m;\ntype A = const u8*?;\n",
     "reject-unsized": b"module m;\ntype A = u8[];\n",
-    "reject-half-open": b"module m;\nfn f() { match x { 1..2 => 1, } }\n",
+    # L8 (D-C220): half-open `1..2` is a pattern now; a range without its high bound is not.
+    "reject-range-no-high": b"module m;\nfn f() { match x { 1.. => 1, } }\n",
     "reject-closure": b"module m;\nfn f() { let a = fn; }\n",
     # Slice 4 review carries: C++ E0901 indirect calls; `(a)` stays a Name.
     "reject-indirect-index": b"module m;\nfn f() { a[0](1); }\n",

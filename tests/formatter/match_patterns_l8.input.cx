@@ -1,0 +1,38 @@
+module main;
+enum Event { quit, damage { amount: i32 }, heal { amount: i32 } }
+fn digit(c: char): i32 {
+    match c {
+        '0'..='9' => { return 1; }
+        'a'..'z' => { return 2; }
+        _ => { return 0; }
+    }
+}
+fn bucket(n: u8): i32 {
+    return match n {
+        0..10 => 1,
+        10..100 => 2,
+        100..=255 => 3,
+    };
+}
+fn main(): i32 {
+    let e = Event.damage { amount: 12 };
+    var total = 0;
+    if let .damage { amount } = e {
+        total += amount;
+    } else {
+        return 1;
+    }
+    let q = Event.quit;
+    if let .damage { amount } = q {
+        return 2;
+    } else if let .quit = q {
+        total += 1;
+    }
+    if let 5..=9 = total {
+        return 3;
+    }
+    if let 13 = total { total += 0; }
+    if (digit('7') != 1 || digit('c') != 2 || digit('z') != 0) { return 4; }
+    if (bucket(9) != 1 || bucket(10) != 2 || bucket(99) != 2 || bucket(100) != 3) { return 5; }
+    return total + 29;
+}

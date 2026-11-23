@@ -714,7 +714,8 @@ fn mark_pattern_signs(src: Slice<u8>, f: &mut Format) {
         }
         if (is(src, it, "-".bytes()) && role(it) == 0 && has_before && i + 1 < f.item_count) {
             let b = f.items[before];
-            if ((is(src, b, "..=".bytes()) || is(src, b, "|".bytes()) || is(src, b, ",".bytes()) ||
+            if ((is(src, b, "..=".bytes()) || is(src, b, "..".bytes()) || is(src, b, "|".bytes()) ||
+                is(src, b, ",".bytes()) ||
                 is(src, b, "{".bytes())) && kind(f.items[i + 1]) == 1) {
                 f.items[i].info = it.info | layout::prefix;
             }

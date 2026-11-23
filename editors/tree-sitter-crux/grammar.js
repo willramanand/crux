@@ -933,15 +933,15 @@ module.exports = grammar({
     wildcard_pattern: _ => '_',
 
     // Value patterns (R2 step 2, parser.cpp pattern_literal): an optional `-` before a number;
-    // `-'a'` is E0003, half-open `a..b` is E0003 (D541), so neither is accepted here.
+    // `-'a'` is E0003, so it is not accepted here.
     negative_literal: $ => seq('-', $.integer_literal),
 
     _value_bound: $ => choice($.integer_literal, $.char_literal, $.negative_literal),
 
-    // `'a'..='z'`, `0..=9`, `-5..=-1`
+    // `'a'..='z'`, `0..=9`, `-5..=-1`; half-open `0..10` (L8, D-C220)
     range_pattern: $ => seq(
       field('low', $._value_bound),
-      '..=',
+      choice('..=', '..'),
       field('high', $._value_bound),
     ),
 

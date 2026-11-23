@@ -677,8 +677,8 @@ class Instantiator {
         c->terminates = arm.terminates;
         c->positional = arm.positional;
         for (const auto& v : arm.values) {
-            c->values.push_back(
-                {v.low ? clone(*v.low) : nullptr, v.high ? clone(*v.high) : nullptr, v.span});
+            c->values.push_back({v.low ? clone(*v.low) : nullptr, v.high ? clone(*v.high) : nullptr,
+                                 v.span, v.exclusive});
         }
         if (arm.expr) {
             c->expr = clone(*arm.expr);

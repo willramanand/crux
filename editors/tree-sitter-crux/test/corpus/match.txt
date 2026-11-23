@@ -187,3 +187,62 @@ fn f() {
         (block
           (discard_statement
             (identifier)))))))
+
+================================================================================
+Half-open range patterns and if let patterns
+================================================================================
+
+fn f(n: u8, e: Event) {
+    match n {
+        0..10 => {}
+        10..=255 => {}
+    }
+    if let .damage { amount } = e {
+    } else if let 0..5 = n {
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_identifier))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (block
+      (expression_statement
+        (match_expression
+          (identifier)
+          (match_block
+            (match_arm
+              (range_pattern
+                (integer_literal)
+                (integer_literal))
+              (block))
+            (match_arm
+              (range_pattern
+                (integer_literal)
+                (integer_literal))
+              (block)))))
+      (if_statement
+        (let_condition
+          (variant_pattern
+            (identifier)
+            (field_pattern_list
+              (field_pattern
+                (field_identifier))))
+          (identifier))
+        (block)
+        (else_clause
+          (if_statement
+            (let_condition
+              (range_pattern
+                (integer_literal)
+                (integer_literal))
+              (identifier))
+            (block)))))))

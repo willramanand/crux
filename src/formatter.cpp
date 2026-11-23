@@ -30,7 +30,7 @@ void expression_ends(const Expr& expression, std::vector<size_t>& ends) {
     }
 }
 void statement_ends(const Stmt& statement, std::vector<size_t>& ends) {
-    if (statement.kind == Stmt::Match) {
+    if (statement.kind == Stmt::Match && !statement.if_let_pattern) {
         ends.push_back(statement.expr->span.end);
     }
     for (const auto& child : statement.statements) {
@@ -439,8 +439,8 @@ class Formatter {
                 continue;
             }
             if (item.text == "-" && item.role == SyntaxLayout::None && before &&
-                (before->text == "..=" || before->text == "|" || before->text == "," ||
-                 before->text == "{") &&
+                (before->text == "..=" || before->text == ".." || before->text == "|" ||
+                 before->text == "," || before->text == "{") &&
                 i + 1 < items.size() && items[i + 1].kind == Token::Number) {
                 item.role = SyntaxLayout::Prefix;
             }

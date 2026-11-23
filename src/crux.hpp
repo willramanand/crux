@@ -904,6 +904,9 @@ struct Stmt {
     bool value_first = false;
     // `unsafe { ... }` (R2 step 5, D556): a Block whose statements may perform unsafe operations.
     bool unsafe_block = false;
+    // L8 (D-C221): a Match statement the parser built from `if let PATTERN = v { } else { }`;
+    // the formatter lays it out as the `if` statement it was written as.
+    bool if_let_pattern = false;
     std::optional<Type> annotation;
     Type type;
     int symbol = -1;
@@ -927,9 +930,12 @@ struct MatchArm {
     bool positional = false;
     // Integer / char arm (R2.2): `low` alone = literal, `low..=high` = inclusive range; several
     // = an or-pattern. The checker folds both bounds into `constant`. No bindings.
+    // L8 (D-C220): `low..high` is half-open (`exclusive`); the checker folds `high` to the last
+    // matched value, so exhaustiveness, overlap and lowering see an inclusive interval.
     struct ValuePattern {
         E low, high;
         Span span;
+        bool exclusive = false;
     };
     std::vector<ValuePattern> values;
     E expr;

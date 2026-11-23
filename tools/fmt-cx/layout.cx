@@ -1041,6 +1041,20 @@ fn pattern_literal(src: Slice<u8>, p: &mut Layout) {
 
 // One match arm pattern + `=>` + body; true when the body is a block.
 fn match_arm(src: Slice<u8>, p: &mut Layout): bool {
+    match_pattern(src, p);
+    need(src, p, "=>".bytes());
+    if (at(src, p, "{".bytes())) {
+        block_stmt(src, p);
+        eat(src, p, ",".bytes());
+        return true;
+    }
+    expression(src, p, 1, true, false);
+    need(src, p, ",".bytes());
+    return false;
+}
+
+// C++ `match_pattern`: one arm pattern (also the `if let PATTERN =` form, D-C221).
+fn match_pattern(src: Slice<u8>, p: &mut Layout) {
     if (eat(src, p, "_".bytes())) {
     } else if (at(src, p, "ok".bytes()) || at(src, p, "err".bytes())) {
         take(src, p);
@@ -1050,14 +1064,11 @@ fn match_arm(src: Slice<u8>, p: &mut Layout): bool {
         }
         need(src, p, ")".bytes());
     } else if (at(src, p, ".".bytes()) == false) {
-        // Integer / char literal and inclusive-range patterns, `|`-separated (D650).
+        // Integer / char literal, `a..=b` and half-open `a..b` (D-C220) range patterns,
+        // `|`-separated (D650).
         while (p.failed == 0) {
             pattern_literal(src, p);
-            if (at(src, p, "..".bytes())) {
-                fail(p);
-                return false;
-            }
-            if (eat(src, p, "..=".bytes())) {
+            if (eat(src, p, "..".bytes()) || eat(src, p, "..=".bytes())) {
                 pattern_literal(src, p);
             }
             if (eat(src, p, "|".bytes()) == false) {
@@ -1084,15 +1095,6 @@ fn match_arm(src: Slice<u8>, p: &mut Layout): bool {
             need(src, p, "}".bytes());
         }
     }
-    need(src, p, "=>".bytes());
-    if (at(src, p, "{".bytes())) {
-        block_stmt(src, p);
-        eat(src, p, ",".bytes());
-        return true;
-    }
-    expression(src, p, 1, true, false);
-    need(src, p, ",".bytes());
-    return false;
 }
 
 // `match value { arms }` after `match`; true when some arm body is a block.
@@ -1616,7 +1618,16 @@ fn statement_body(src: Slice<u8>, p: &mut Layout) {
     }
     if (eat(src, p, "if".bytes())) {
         if (eat(src, p, "let".bytes())) {
-            identifier(src, p);
+            // C++ `name_form`: `if let name = optional`; any other pattern is D-C221's form.
+            let name_form = lex::code(p.tok.kind) == 0 && at(src, p, "_".bytes()) == false &&
+                            at(src, p, "ok".bytes()) == false &&
+                            at(src, p, "err".bytes()) == false &&
+                            is(src, following(src, p), "=".bytes());
+            if (name_form) {
+                identifier(src, p);
+            } else {
+                match_pattern(src, p);
+            }
             need(src, p, "=".bytes());
             expression(src, p, 1, false, false);
         } else {

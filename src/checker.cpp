@@ -3406,8 +3406,18 @@ class Checker {
                     return *value->constant;
                 };
                 const Wide low = bound(pattern.low);
-                const Wide high = pattern.high ? bound(pattern.high) : low;
-                if (high < low) {
+                Wide high = pattern.high ? bound(pattern.high) : low;
+                if (pattern.exclusive) {
+                    // L8 (D-C220): `a..b` stops before `b`; fold to the inclusive last value.
+                    if (high <= low) {
+                        s.fail("E0312",
+                               "empty range pattern: " + wide_decimal(low) + ".." +
+                                   wide_decimal(high) + " matches no value",
+                               pattern.span);
+                    }
+                    high -= 1;
+                    pattern.high->constant = high;
+                } else if (high < low) {
                     s.fail("E0312",
                            "empty range pattern: " + wide_decimal(low) + " is above " +
                                wide_decimal(high),
