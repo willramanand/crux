@@ -229,6 +229,10 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 
 - [x] layout | H3.4a review nit: layout.cpp:180-191 cpu_padding unwraps one array level only -> `_pad: u32[3][2]` gets the stride check unlike `_pad: u32[6]`; alias / `distinct` of u32 not counted as padding either | src/layout.cpp cpu_padding | done r5-1-alloc (recursive unwrap + distinct; aliases already resolved)
 
+- [ ] checker | R4d d1 review nit: `&mut T` -> `&I` accepted but `&mut T` -> `&T` and `&mut I` -> `&I` are E0102; make coercions consistent | src/checker.cpp interface_coercion ~311, coerce ~5361
+- [ ] checker | R4d d1 review nit: reference_interface lookup runs before type resolution + type-param scope -> generic param named like an interface resolves to the interface | src/checker.cpp resolve_type_shape ~2106
+- [ ] tests | R4d d1 review nit: no test for repeated calls through one `&mut I` (grow; grow; area; grow) | tests/test_compiler.py test_interface_reference_dispatch_runs
+
 ## Tooling (lane C)
 - [x] fmt-cx | (done `s1-fmt-2`) S1 slice 1 lexer: `$"` holes skipped by brace depth (text literal nested in a hole not scanned); `.invalid` has no error codes and no negative tests (C++ E0006 / E0007 / E0100); char literals not validated; trivia not emitted; corpus = 34 files, no fuzz | tools/fmt-cx/lex.cx interpolated / next, tests/test_fmt_cx.py | S1 slice 2
 - [x] fmt-cx | (done `s1-fmt-3`, D-C48 fixed cap 32) S1 slice 2: E0002 `$"` nesting limit not ported, Crux hole / interpolated recursion uncapped (stack overflow on hostile depth) (D-C46) | tools/fmt-cx/lex.cx hole / interpolated | HX
