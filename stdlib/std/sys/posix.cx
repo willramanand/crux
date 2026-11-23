@@ -21,6 +21,7 @@ extern C fn exit(code: c_int);
 // arguments on the stack, so macOS needs variadic calls (H9.1a, debt row R6a.4b).
 extern C fn open(path: const u8*, flags: c_int, mode: c_uint): c_int;
 extern C fn close(fd: c_int): c_int;
+extern C fn isatty(fd: c_int): c_int;
 extern C fn unlink(path: const u8*): c_int;
 extern C fn rename(from: const u8*, to: const u8*): c_int;
 extern C fn getentropy(buffer: u8*, size: c_size): c_int;
@@ -94,6 +95,17 @@ fn clear_errno() {}
 /// File descriptor 0 / 1 / 2.
 pub fn std_handle(which: u32): usize {
     return which as usize;
+}
+
+/// Whether `handle` (a file descriptor) is a terminal: std's stdout is line-buffered then
+/// (R6a.4f, the C stdio rule).
+pub fn is_terminal(handle: usize): bool {
+    var status: c_int = 0;
+    // SAFETY: isatty only inspects the descriptor; any value (also a closed one) just fails.
+    unsafe {
+        status = isatty(handle as c_int);
+    }
+    return status == 1;
 }
 
 /// Reads up to `buf.len()` bytes; 0 = end of input. The error is the errno value.

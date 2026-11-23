@@ -155,7 +155,10 @@ static void crux_trace(void) {
     fputs("crux-trace build-id=\n", stderr);
 }
 #endif
+void crux_rt_flush_stdout(void); // runtime/stdout.c (R6a.4f)
 _Noreturn void crux_panic(const char* category, const char* file, unsigned line, unsigned column) {
+    // R6a.4f (D852): what std::io buffered for stdout goes out before the panic line.
+    crux_rt_flush_stdout();
     fprintf(stderr, "%s:%u:%u: %s\n", file, line, column, category);
     crux_trace();
     fflush(stderr);
@@ -377,6 +380,7 @@ int crux_test_main(int argc, char** argv, uint64_t count, const CruxTest* tests,
         printf("\ncrux-test-begin %llu\n", (unsigned long long)index);
         fflush(stdout);
         tests[index]();
+        crux_rt_flush_stdout(); // the case's std::io output before the end marker (R6a.4f)
         printf("\ncrux-test-end %llu\n", (unsigned long long)index);
         fflush(stdout);
     }
@@ -384,3 +388,5 @@ int crux_test_main(int argc, char** argv, uint64_t count, const CruxTest* tests,
 }
 // R6a.3: startup hooks (args, SIGPIPE) in the same precompiled object.
 #include "args.c"
+// R6a.4f: std::io's global buffered stdout storage + exit flush hook.
+#include "stdout.c"

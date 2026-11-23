@@ -14,7 +14,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::ffi` (13 items, `stdlib/std/ffi.cx`)
 - `std::fmt` (17 items, `stdlib/std/fmt.cx`)
 - `std::fs` (27 items, `stdlib/std/fs.cx`)
-- `std::io` (45 items, `stdlib/std/io.cx`)
+- `std::io` (46 items, `stdlib/std/io.cx`)
 - `std::memory` (9 items, `stdlib/std/memory.cx`)
 - `std::memory::alloc_ref` (7 items, `stdlib/std/memory/alloc_ref.cx`)
 - `std::memory::core` (24 items, `stdlib/std/memory/core.cx`)
@@ -28,7 +28,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
 - `std::sys::cmdline` (1 items, `stdlib/std/sys/cmdline.cx`)
-- `std::sys::posix` (25 items, `stdlib/std/sys/posix.cx`)
+- `std::sys::posix` (26 items, `stdlib/std/sys/posix.cx`)
 - `std::sys::windows` (28 items, `stdlib/std/sys/windows.cx`)
 
 ## `std::arena`
@@ -181,8 +181,8 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `stdout` | fn | `pub fn stdout(): Stdout` | The process's standard output. |
 | `stderr` | fn | `pub fn stderr(): Stderr` | The process's standard error. |
 | `Stdin.Read.read` | fn | `pub fn Stdin.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails Error` | Reads from standard input; a pipe whose writer closed reads as end of input. |
-| `Stdout.Write.write` | fn | `pub fn Stdout.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | One OS write to standard output (may be short). |
-| `Stderr.Write.write` | fn | `pub fn Stderr.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | One OS write to standard error (may be short). |
+| `Stdout.Write.write` | fn | `pub fn Stdout.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | One OS write to standard output (may be short), after what `print` buffered. |
+| `Stderr.Write.write` | fn | `pub fn Stderr.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | One OS write to standard error (may be short), after buffered stdout went out. |
 | `write_all` | fn | `pub fn write_all<W: Write>(w: &mut W, bytes: Slice<u8>) fails Error` | Writes all of `bytes`, looping over short writes. |
 | `read_to_end` | fn | `pub fn read_to_end<R: Read>(r: &mut R, out: &mut ArrayList<u8>): usize fails Error` | Reads until end of input, appending to `out`, and returns how many bytes were added. |
 | `print` | fn | `pub fn print(text: StringView) fails Error` | Writes `text` to standard output. |
@@ -199,6 +199,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | `Printer.fmt_char` | fn | `pub fn Printer.fmt_char(self: &mut Self, value: char, align: i64): bool` | A `char` hole. |
 | `Printer.fmt_unsigned` | fn | `pub fn Printer.fmt_unsigned(self: &mut Self, value: u64, align: i64, spec: u8, digits: u64 ): bool` | An unsigned integer hole (`spec` as in `std::fmt::Buffer.fmt_unsigned`). |
 | `Printer.fmt_signed` | fn | `pub fn Printer.fmt_signed(self: &mut Self, value: i64, bits: u64, align: i64, spec: u8, digits: u64 ): bool` | A signed integer hole. |
+| `Stdout.flush` | fn | `pub fn Stdout.flush(self: &mut Self) fails Error` | Writes out what `print` / `println` hold for standard output (R6a.4f). |
 | `Stdout.write_str` | fn | `pub fn Stdout.write_str(self: &mut Self, text: StringView) fails Error` | Writes all of `text` (`out.write_str("..")` without `.bytes()`); see `write_all`. |
 | `Stderr.write_str` | fn | `pub fn Stderr.write_str(self: &mut Self, text: StringView) fails Error` | Writes all of `text`; see `write_all`. |
 | `write_str` | fn | `pub fn write_str<W: Write>(w: &mut W, text: StringView) fails Error` | Writes all of `text` to any `Write` (the generic form of `Stdout.write_str`). |
@@ -484,6 +485,7 @@ Usage examples: `docs/agents/crux-for-agents.md`, manual chapters 03, 14, 19 and
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `std_handle` | fn | `pub fn std_handle(which: u32): usize` | File descriptor 0 / 1 / 2. |
+| `is_terminal` | fn | `pub fn is_terminal(handle: usize): bool` | Whether `handle` (a file descriptor) is a terminal: std's stdout is line-buffered then (R6a.4f, the C stdio rule). |
 | `read_handle` | fn | `pub fn read_handle(handle: usize, buf: SliceMut<u8>): usize fails i32` | Reads up to `buf.len()` bytes; 0 = end of input. |
 | `write_handle` | fn | `pub fn write_handle(handle: usize, bytes: Slice<u8>): usize fails i32` | Writes up to `bytes.len()` bytes and returns how many went out. |
 | `NO_MEMORY:` | const | `pub const NO_MEMORY: i32 = -1` | Error code std reports for an allocation failure in the calls below (errno is positive). |

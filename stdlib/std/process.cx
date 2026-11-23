@@ -5,10 +5,16 @@ module std::process;
 import std::sys::windows as sys;
 @target::family("posix")
 import std::sys::posix as sys;
+import std::sys::rt;
 
 /// Ends the process at once with exit status `code`. Nothing after the call runs, cleanup
-/// (`drop`) of live values included; std keeps no output buffers, so written output is not
-/// lost. On POSIX the parent sees `code & 0xFF`.
+/// (`drop`) of live values included: a live `io::BufWriter` loses the bytes it holds (call its
+/// `flush` first). What `print` / `println` buffered is written out first (R6a.4f). On POSIX
+/// the parent sees `code & 0xFF`.
 pub fn exit(code: i32): never {
+    // SAFETY: runtime/stdout.c; single-threaded, a no-op until print buffered something.
+    unsafe {
+        rt::crux_rt_flush_stdout();
+    }
     sys::exit_process(code);
 }

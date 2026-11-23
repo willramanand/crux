@@ -1,5 +1,9 @@
 /// Byte input / output (r6a-os-interop.md R6a.2a): `Read` / `Write`, the standard streams and
-/// `io::Error`. Unbuffered: every `write` is one OS call, so nothing is lost at `process::exit`.
+/// `io::Error`. `print` / `println` go through one process-global stdout buffer (R6a.4f, D852):
+/// line-buffered on a console / terminal, block-buffered (8 KiB) on a file or pipe, as C stdio.
+/// It is flushed at exit (also `process::exit` and before a panic message), before anything is
+/// written to stderr, before `Stdin.read_line`, before a raw `Stdout.write` and by
+/// `Stdout.flush`. `Stdout` / `Stderr` writes themselves are unbuffered (one OS call each).
 ///
 /// `Write.write` may write fewer bytes than asked (a short write); `write_all` loops until all
 /// went out. `Read.read` returns 0 only at end of input; `read_to_end` loops to it. Calls
@@ -10,6 +14,7 @@ module std::io;
 
 import std::collection::ArrayList;
 import std::collection;
+import std::memory;
 import std::slice;
 import std::string::String;
 import std::string::StringView;
@@ -19,6 +24,7 @@ import std::string::utf8;
 import std::sys::windows as sys;
 @target::family("posix")
 import std::sys::posix as sys;
+import std::sys::rt;
 
 /// What went wrong, portable across targets. `Error.code` keeps the OS's own number.
 pub enum ErrorKind {
@@ -121,16 +127,24 @@ pub fn Stdin.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails Error {
     }
 }
 
-/// One OS write to standard output (may be short).
+/// One OS write to standard output (may be short), after what `print` buffered.
 pub fn Stdout.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error {
+    // SAFETY: runtime/stdout.c; a no-op until print buffered something.
+    unsafe {
+        rt::crux_rt_flush_stdout();
+    }
     if (self.console) {
         return write_console(self.handle, &mut self.text, bytes);
     }
     return write_os(self.handle, bytes);
 }
 
-/// One OS write to standard error (may be short).
+/// One OS write to standard error (may be short), after buffered stdout went out.
 pub fn Stderr.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error {
+    // SAFETY: runtime/stdout.c; a no-op until print buffered something.
+    unsafe {
+        rt::crux_rt_flush_stdout();
+    }
     if (self.console) {
         return write_console(self.handle, &mut self.text, bytes);
     }
@@ -264,6 +278,8 @@ pub struct Printer {
     console: bool;
     text: Utf8ToUtf16;
     newline: bool;
+    // stdout (`print` / `println`): bytes go to the global buffer, not straight to the OS.
+    global: bool;
     failed: bool;
     error: Error;
     used: usize;
@@ -272,16 +288,23 @@ pub struct Printer {
 
 /// A printer for `kind`: 0 `print`, 1 `println`, 2 `eprint`, 3 `eprintln`.
 pub fn Printer.to(kind: u8): Printer {
-    var stream: u32 = 1;
+    var handle: usize = 0;
+    var console = false;
     if (kind >= 2) {
-        stream = 2;
+        // Buffered stdout first: a shared terminal / pipe keeps the program's order.
+        // SAFETY: runtime/stdout.c; a no-op until print buffered something.
+        unsafe {
+            rt::crux_rt_flush_stdout();
+        }
+        handle = sys::std_handle(2);
+        console = console_of(handle);
     }
-    let handle = sys::std_handle(stream);
     return Printer {
         handle: handle,
-        console: console_of(handle),
+        console: console,
         text: Utf8ToUtf16.new(),
         newline: kind == 1 || kind == 3,
+        global: kind < 2,
         failed: false,
         error: Error { kind: ErrorKind.other, code: 0 },
         used: 0,
@@ -291,6 +314,19 @@ pub fn Printer.to(kind: u8): Printer {
 
 // Writes the buffered bytes out; after a failure nothing more is written.
 fn Printer.flush(self: &mut Self) {
+    if (self.global) {
+        if (!self.failed) {
+            match out_write(self.bytes.slice(0, self.used)) {
+                ok() => {},
+                err(e) => {
+                    self.failed = true;
+                    self.error = e;
+                },
+            }
+        }
+        self.used = 0;
+        return;
+    }
     var done: usize = 0;
     while (done < self.used && !self.failed) {
         match write_stream(self.handle, self.console, &mut self.text,
@@ -504,6 +540,204 @@ fn Printer.number(
     self.pad(trail(align, width));
 }
 
+// ---- The global stdout buffer behind print / println (R6a.4f, D852). ----
+
+// runtime/stdout.c `struct CruxStdout` (same fields and order): Crux has no mutable globals, so
+// the runtime keeps the bytes and std::io owns the logic. Single-threaded: std has no threads
+// yet (a lock comes with H4 / R8).
+c struct StdoutState {
+    used: u64;
+    handle: u64;
+    mode: u32;
+    spare: u32;
+    bytes: u8[8192];
+}
+
+extern C var crux_rt_stdout: StdoutState;
+// Takes a `void (*)(void)`; passed as a `usize` address (same ABI) until tools/fmt-cx
+// parses `extern C fn()` types and `void*` type arguments (debt row R6a.4f).
+extern C fn crux_rt_stdout_hook(flush: usize);
+
+const OUT_CAPACITY: usize = 8192;
+const OUT_READY: u32 = 1;
+const OUT_LINE: u32 = 2;
+const OUT_CONSOLE: u32 = 4;
+
+// The runtime's exit / panic / `process::exit` flush (registered on the first buffered write).
+// A failure there has nobody to report to and is dropped.
+export C fn crux_rt_io_flush_stdout() {
+    match out_flush(true) {
+        ok() => {},
+        err(e) => {},
+    }
+}
+
+// The buffering for a stdout that is a console (UTF-16 writes) / a terminal: line-buffered;
+// anything else (file, pipe) block-buffered, as C stdio.
+fn out_mode_for(console: bool, terminal: bool): u32 {
+    if (console) {
+        return OUT_READY | OUT_LINE | OUT_CONSOLE;
+    }
+    if (terminal) {
+        return OUT_READY | OUT_LINE;
+    }
+    return OUT_READY;
+}
+
+@target::os("windows")
+fn terminal_of(handle: usize): bool {
+    return false;
+}
+
+@target::family("posix")
+fn terminal_of(handle: usize): bool {
+    return sys::is_terminal(handle);
+}
+
+// The stream's mode, set up (handle, mode, exit hook) on first use.
+fn out_mode(): u32 {
+    var mode: u32 = 0;
+    // SAFETY: single-threaded access to the runtime's stdout state.
+    unsafe {
+        mode = crux_rt_stdout.mode;
+    }
+    if (mode != 0) {
+        return mode;
+    }
+    let handle = sys::std_handle(1);
+    let console = console_of(handle);
+    mode = out_mode_for(console, !console && terminal_of(handle));
+    // SAFETY: as above; the hook is this module's own flush.
+    unsafe {
+        crux_rt_stdout.handle = handle as u64;
+        crux_rt_stdout.mode = mode;
+        crux_rt_stdout_hook(memory::transmute<usize>(crux_rt_io_flush_stdout));
+    }
+    return mode;
+}
+
+// Appends `bytes`, writing the buffer out whenever it fills; a line-buffered stream also
+// writes it out after any newline.
+fn out_write(bytes: Slice<u8>) fails Error {
+    let mode = out_mode();
+    var at: usize = 0;
+    while (at < bytes.len()) {
+        var used: usize = 0;
+        // SAFETY: single-threaded access to the runtime's stdout state.
+        unsafe {
+            used = crux_rt_stdout.used as usize;
+        }
+        if (used == OUT_CAPACITY) {
+            try out_flush(false);
+            unsafe {
+                used = crux_rt_stdout.used as usize;
+            }
+        }
+        var room = OUT_CAPACITY - used;
+        if (room > bytes.len() - at) {
+            room = bytes.len() - at;
+        }
+        // SAFETY: the view covers the runtime's 8 KiB array and nothing else touches it now.
+        unsafe {
+            let p = &raw mut crux_rt_stdout.bytes[0];
+        var anchor = p;
+            let dest = SliceMut.from_raw_parts_mut(&mut anchor, p, OUT_CAPACITY);
+            slice::copy_from(dest.slice(used, used + room), bytes.slice(at, at + room));
+            crux_rt_stdout.used = (used + room) as u64;
+        }
+        at += room;
+    }
+    if ((mode & OUT_LINE) != 0 && has_newline(bytes)) {
+        try out_flush(false);
+    }
+    return ok();
+}
+
+// Writes the buffer out. A console keeps an incomplete trailing UTF-8 sequence for the next
+// flush (its UTF-16 conversion cannot split one) unless `whole`. On failure the held bytes
+// are dropped (an unknown prefix went out), as `BufWriter.flush` (D851).
+fn out_flush(whole: bool) fails Error {
+    var used: usize = 0;
+    var mode: u32 = 0;
+    var handle: usize = 0;
+    // SAFETY: single-threaded access to the runtime's stdout state.
+    unsafe {
+        used = crux_rt_stdout.used as usize;
+        mode = crux_rt_stdout.mode;
+        handle = crux_rt_stdout.handle as usize;
+    }
+    if (used == 0) {
+        return ok();
+    }
+    let console = (mode & OUT_CONSOLE) != 0;
+    // SAFETY: the view covers the runtime's 8 KiB array; only this function touches it.
+    unsafe {
+        let p = &raw mut crux_rt_stdout.bytes[0];
+        var anchor = p;
+        let held = SliceMut.from_raw_parts_mut(&mut anchor, p, OUT_CAPACITY);
+        var keep: usize = 0;
+        if (console && !whole) {
+            keep = utf8_tail(held.slice(0, used));
+        }
+        var text = Utf8ToUtf16.new();
+        var done: usize = 0;
+        while (done < used - keep) {
+            match write_stream(handle, console, &mut text, held.slice(done, used - keep)) {
+                ok(n) => {
+                    if (n == 0) {
+                        crux_rt_stdout.used = 0;
+                        return err(Error { kind: ErrorKind.write_zero, code: 0 });
+                    }
+                    done += n;
+                },
+                err(e) => {
+                    crux_rt_stdout.used = 0;
+                    return err(e);
+                },
+            }
+        }
+        var i: usize = 0;
+        while (i < keep) {
+            held[i] = held[used - keep + i];
+            i += 1;
+        }
+        crux_rt_stdout.used = keep as u64;
+    }
+    return ok();
+}
+
+// Length of an incomplete UTF-8 sequence at the end of `bytes` (0 when it ends complete).
+fn utf8_tail(bytes: Slice<u8>): usize {
+    var k: usize = 1;
+    while (k <= 3 && k <= bytes.len()) {
+        let b = bytes[bytes.len() - k];
+        if (b < 0x80) {
+            return 0;
+        }
+        if (b >= 0xC0) {
+            var need: usize = 2;
+            if (b >= 0xF0) {
+                need = 4;
+            } else if (b >= 0xE0) {
+                need = 3;
+            }
+            if (need > k) {
+                return k;
+            }
+            return 0;
+        }
+        k += 1;
+    }
+    return 0;
+}
+
+/// Writes out what `print` / `println` hold for standard output (R6a.4f). Needed only to show
+/// a partial line on a console before a long computation; exit, `eprint*`, `read_line` and
+/// `process::exit` flush on their own.
+pub fn Stdout.flush(self: &mut Self) fails Error {
+    return out_flush(true);
+}
+
 // Spaces before / after a value of `width` scalars for alignment `align` (+n right, -n left).
 fn lead(align: i64, width: u64): u64 {
     if (align > 0 && (align as u64) > width) {
@@ -598,14 +832,34 @@ pub fn BufWriter.flush(self: &mut Self) fails Error {
     return result;
 }
 
-/// Takes all of `bytes` (buffered or written through); a failure comes from flushing.
+/// Takes all of `bytes` (buffered or written through); a failure comes from flushing. A
+/// `line_flushed` writer writes complete lines (up to the last newline) through at once and
+/// keeps the tail after it, as Rust's `LineWriter`.
 pub fn BufWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error {
+    if (self.line) {
+        let lines = after_last_newline(bytes);
+        if (lines > 0) {
+            try self.flush();
+            try write_all(&mut self.inner, bytes.slice(0, lines));
+            try self.hold(bytes.slice(lines, bytes.len()));
+            return ok(bytes.len());
+        }
+    }
+    try self.hold(bytes);
+    return ok(bytes.len());
+}
+
+// Buffers all of `bytes`, flushing first when they do not fit; one at least as large as the
+// buffer goes straight to `W`.
+fn BufWriter.hold(self: &mut Self, bytes: Slice<u8>) fails Error {
+    if (bytes.len() == 0) {
+        return ok();
+    }
     if (self.held.len() + bytes.len() > self.size) {
         try self.flush();
     }
     if (bytes.len() >= self.size) {
-        try write_all(&mut self.inner, bytes);
-        return ok(bytes.len());
+        return write_all(&mut self.inner, bytes);
     }
     if (self.held.capacity() < self.size) {
         let room = self.size - self.held.len();
@@ -617,21 +871,23 @@ pub fn BufWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Err
         }
     }
     collection::extend_from_slice(&mut self.held, bytes);
-    if (self.line && has_newline(bytes)) {
-        try self.flush();
-    }
-    return ok(bytes.len());
+    return ok();
 }
 
 fn has_newline(bytes: Slice<u8>): bool {
-    var i: usize = 0;
-    while (i < bytes.len()) {
-        if (bytes[i] == 0x0A) {
-            return true;
+    return after_last_newline(bytes) > 0;
+}
+
+// Index just past the last `\n` in `bytes`, or 0 when there is none.
+fn after_last_newline(bytes: Slice<u8>): usize {
+    var i = bytes.len();
+    while (i > 0) {
+        if (bytes[i - 1] == 0x0A) {
+            return i;
         }
-        i += 1;
+        i -= 1;
     }
-    return false;
+    return 0;
 }
 
 /// Writes all of `text` (into the buffer while it fits).
@@ -651,6 +907,11 @@ drop fn BufWriter(self: &mut Self) {
 /// lack its newline. Bytes that are not UTF-8 arrive as U+FFFD (D851). Reads one byte per OS
 /// call, so nothing past the line is taken from the stream (other readers see the rest).
 pub fn Stdin.read_line(self: &mut Self, out: &mut String): usize fails Error {
+    // A prompt printed without a newline shows before the program waits (R6a.4f).
+    // SAFETY: runtime/stdout.c; a no-op until print buffered something.
+    unsafe {
+        rt::crux_rt_flush_stdout();
+    }
     var line = ArrayList<u8>.new();
     var one: u8[1] = [0; 1];
     while (true) {

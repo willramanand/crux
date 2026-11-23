@@ -15503,6 +15503,141 @@ fn main():i32{
         process.wait(timeout=30 * SCALE)
         self.assertEqual((process.returncode, stderr), (1, b"error: broken pipe\n"))
 
+    def test_io_stdout_buffer(self):
+        # R6a.4f (D852): print / println share one global stdout buffer, block-buffered on a
+        # pipe (a raw OS write overtakes it), flushed before stderr writes (one pipe keeps the
+        # order), before a raw Stdout.write, at exit, at process::exit, before a panic line and
+        # before the `main fails` error line.
+        executable = self.build_io_program("""\
+            module main;
+            import std::env;
+            import std::io;
+            import std::process;
+            import std::string::StringView;
+
+            // libc stdio straight to the fd (not std::io): overtakes a block-buffered stdout.
+            extern C fn putchar(c: c_int): c_int;
+            extern C fn fflush(stream: c_size): c_int;
+
+            fn raw(text: StringView) {
+                let bytes = text.bytes();
+                for (var i: usize = 0; i < bytes.len(); i += 1) {
+                    unsafe {
+                        discard putchar(bytes[i] as c_int);
+                    }
+                }
+                unsafe {
+                    discard fflush(0);
+                }
+            }
+
+            enum Problem {
+                bad,
+            }
+
+            fn Problem.description(self: &Self): StringView {
+                return "bad thing";
+            }
+
+            fn run(mode: usize) fails io::Error {
+                try io::println("one");
+                if (mode == 2) {
+                    raw("raw|");
+                }
+                if (mode == 3) {
+                    try io::eprintln("err");
+                    try io::print("two ");
+                    var out = io::stdout();
+                    try out.write_str("three\\n");
+                    try io::print("four");
+                    try out.flush();
+                }
+                if (mode == 4) {
+                    process::exit(3);
+                }
+                if (mode == 6) {
+                    let v: Slice<u8> = "x".bytes();
+                    discard v[mode];
+                }
+                return ok();
+            }
+
+            fn main(): i32 fails Problem {
+                let mode = env::args().len();
+                match run(mode) {
+                    ok() => {},
+                    err(e) => {
+                        return ok(9);
+                    },
+                }
+                if (mode == 5) {
+                    return err(.bad);
+                }
+                return ok(0);
+            }
+            """, "stdout-buffer")
+        cases = [
+            ([], 0, b"one\n"),
+            (["a"], 0, b"raw|one\n"),
+            (["a", "b"], 0, b"one\nerr\ntwo three\nfour"),
+            (["a", "b", "c"], 3, b"one\n"),
+            (["a", "b", "c", "d"], 1, b"one\nerror: bad thing\n"),
+        ]
+        for args, status, want in cases:
+            with self.subTest(args=args):
+                run = subprocess.run([str(executable), *args], stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, timeout=10 * SCALE)
+                self.assertEqual((run.returncode, run.stdout), (status, want))
+        run = subprocess.run([str(executable), "a", "b", "c", "d", "e"], stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, timeout=10 * SCALE)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertTrue(run.stdout.startswith(b"one\n"), run.stdout)
+        self.assertIn(b"P0", run.stdout)
+
+    def test_io_read_line_prompt(self):
+        # R6a.4f: a prompt printed without a newline reaches the pipe before read_line waits
+        # (the parent reads it before sending any input).
+        executable = self.build_io_program("""\
+            module main;
+            import std::io;
+            import std::string::String;
+
+            fn main() fails io::Error {
+                try io::print("name? ");
+                var line = String.new();
+                discard try io::stdin().read_line(&mut line);
+                try io::print("hi ");
+                try io::print(line.view());
+                return ok();
+            }
+            """, "read-line-prompt")
+        process = subprocess.Popen([str(executable)], stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE)
+        timer = threading.Timer(20 * SCALE, process.kill)
+        timer.start()
+        try:
+            prompt = process.stdout.read(6)
+            rest, _ = process.communicate(b"ann\n", timeout=20 * SCALE)
+        finally:
+            timer.cancel()
+        self.assertEqual((process.returncode, prompt, rest), (0, b"name? ", b"hi ann\n"))
+
+    def test_io_line_writer_tail(self):
+        # R6a.4f (R6a.4e s2 nit): a line_flushed BufWriter writes up to the last newline and
+        # keeps the tail buffered (Rust LineWriter); drop writes the tail.
+        executable = self.build_io_program("""\
+            module main;
+            import std::io;
+
+            fn main(): i32 fails io::Error {
+                var out = io::BufWriter.line_flushed(io::stdout());
+                try out.write_str("one\\ntw");
+                return ok(out.buffered() as i32);
+            }
+            """, "line-writer-tail")
+        run = subprocess.run([str(executable)], capture_output=True, timeout=10 * SCALE)
+        self.assertEqual((run.returncode, run.stdout), (2, b"one\ntw"))
+
     def test_io_description_needs_shared_self(self):
         # R6a.4f (R6a.4e s2 nit): `description` must take `self: &Self` to format a hole.
         result = self.invoke("check", self.fixture(
