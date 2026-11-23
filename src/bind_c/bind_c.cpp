@@ -5,6 +5,9 @@
 #include "crux.hpp"
 #include "target.hpp"
 
+#include <charconv>
+#include <cmath>
+#include <cstdint>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -161,6 +164,15 @@ class Generator {
           bound_(std::move(bound)) {}
 
     void collect(CXTranslationUnit unit) {
+        unit_ = unit;
+        // Macros first: a handle typedef is recognised by the macro expansion it came from.
+        clang_.clang_visitChildren(
+            clang_.clang_getTranslationUnitCursor(unit),
+            [](CXCursor cursor, CXCursor, CXClientData data) {
+                static_cast<Generator*>(data)->preprocessor(cursor);
+                return CXChildVisit_Continue;
+            },
+            this);
         clang_.clang_visitChildren(
             clang_.clang_getTranslationUnitCursor(unit),
             [](CXCursor cursor, CXCursor, CXClientData data) {
@@ -168,6 +180,40 @@ class Generator {
                 return CXChildVisit_Continue;
             },
             this);
+        // Anonymous enums no typedef named: their constants become `pub const`.
+        for (const auto& [where, cursor] : anonymous_enums_) {
+            if (!enums_.contains(where)) {
+                enum_constants(cursor);
+            }
+        }
+    }
+
+    // Object-like macros with a body, in bound files, in definition order (R6a.9b).
+    const std::vector<std::string>& macros() const {
+        return macros_;
+    }
+
+    // A macro clang evaluated to an integer or floating constant of C type `type`.
+    void constant(const std::string& name, CXType type, const std::string& literal) {
+        const char* mapped = scalar(clang_.clang_getCanonicalType(type).kind);
+        if (!mapped || std::string_view(mapped) == "c_bool") {
+            skip("macro", name, "E0606 constant of a C type with no Crux constant form");
+            return;
+        }
+        const std::string crux = crux_name(name);
+        // `enum { P_ONE = 1 }; #define P_ONE P_ONE` (glibc idiom): the macro re-states the enum
+        // constant already bound, so it is dropped, not an E0611 collision.
+        if (const auto taken = names_.find(crux);
+            taken != names_.end() && taken->second.starts_with("enum constant ")) {
+            return;
+        }
+        if (claim(crux, "macro", name)) {
+            constants_.push_back("pub const " + crux + ": " + mapped + " = " + literal + ";\n");
+        }
+    }
+
+    void macro_skipped(const std::string& name) {
+        skip("macro", name, "E0606 not an integer or floating constant");
     }
 
     std::string render(const std::string& module, const std::string& header_name) {
@@ -181,6 +227,12 @@ class Generator {
         out << ". Do not edit.\nmodule " << module << ";\n";
         for (const std::string& item : items_) {
             out << "\n" << item;
+        }
+        if (!constants_.empty()) {
+            out << "\n";
+            for (const std::string& item : constants_) {
+                out << item;
+            }
         }
         if (!skipped_.empty()) {
             out << "\n// Not bound:\n";
@@ -252,7 +304,9 @@ class Generator {
     void skip(std::string_view kind, const std::string& name, std::string_view reason) {
         std::string line(kind);
         line += ' ';
-        line += ascii_c_identifier(name) ? name : std::string("<non-ASCII name>");
+        line += name.empty()               ? std::string("<anonymous>")
+                : ascii_c_identifier(name) ? name
+                                           : std::string("<non-ASCII name>");
         line += ": ";
         line += reason;
         skipped_.push_back(std::move(line));
@@ -296,21 +350,73 @@ class Generator {
             typedef_decl(cursor, name);
             break;
         case CXCursor_UnionDecl:
-            if (clang_.clang_isCursorDefinition(cursor)) {
-                skip("union", name, "unions are bound by R6a.9b");
+            if (clang_.clang_isCursorDefinition(cursor) &&
+                !clang_.clang_Cursor_isAnonymous(cursor)) {
+                record(cursor, name, name);
             }
             break;
         case CXCursor_EnumDecl:
-            if (clang_.clang_isCursorDefinition(cursor)) {
-                skip("enum", name, "enums are bound by R6a.9b");
+            if (!clang_.clang_isCursorDefinition(cursor)) {
+                break;
+            }
+            if (clang_.clang_Cursor_isAnonymous(cursor)) {
+                anonymous_enums_.emplace_back(location(cursor), cursor);
+            } else {
+                enum_decl(cursor, name);
             }
             break;
         case CXCursor_VarDecl:
-            skip("variable", name, "C globals are bound by R6a.9b");
+            skip("variable", name, "C globals are not bound yet");
             break;
         default:
             break;
         }
+    }
+
+    // Pass 1: object-like macros (evaluated later through clang) and the expansion sites of
+    // VK_DEFINE_NON_DISPATCHABLE_HANDLE (their typedefs bind as `distinct`).
+    void preprocessor(CXCursor cursor) {
+        if (cursor.kind == CXCursor_MacroExpansion) {
+            if (spelling(cursor) == "VK_DEFINE_NON_DISPATCHABLE_HANDLE") {
+                handle_sites_.insert(location(cursor));
+            }
+            return;
+        }
+        if (cursor.kind != CXCursor_MacroDefinition || clang_.clang_Cursor_isMacroBuiltin(cursor) ||
+            !in_bound_file(cursor)) {
+            return;
+        }
+        const std::string name = spelling(cursor);
+        if (clang_.clang_Cursor_isMacroFunctionLike(cursor)) {
+            skip("macro", name, "function-like macros are not bound");
+            return;
+        }
+        if (!ascii_c_identifier(name)) {
+            skip("macro", name, "name is not an ASCII C identifier");
+            return;
+        }
+        // An empty body (include guard, feature flag) is not a constant: ignored, not listed.
+        CXToken* tokens = nullptr;
+        unsigned count = 0;
+        clang_.clang_tokenize(unit_, clang_.clang_getCursorExtent(cursor), &tokens, &count);
+        clang_.clang_disposeTokens(unit_, tokens, count);
+        if (count > 1 && seen_macros_.insert(name).second) {
+            macros_.push_back(name);
+        }
+    }
+
+    // Where a declaration was expanded from (a macro use site, else its own location).
+    Location expansion(CXCursor cursor) const {
+        CXFile file = nullptr;
+        unsigned line = 0, column = 0, offset = 0;
+        clang_.clang_getExpansionLocation(clang_.clang_getCursorLocation(cursor), &file, &line,
+                                          &column, &offset);
+        Location result;
+        if (file) {
+            result.file = text(clang_, clang_.clang_getFileName(file));
+        }
+        result.offset = offset;
+        return result;
     }
 
     static const char* well_known(const std::string& name) {
@@ -364,7 +470,9 @@ class Generator {
         }
     }
 
-    enum class Use { Value, Field };
+    // Value = function signature (pointers nullable), Field = struct field / typedef target,
+    // Pointee = behind a pointer (an incomplete struct binds as `c opaque` only here).
+    enum class Use { Value, Field, Pointee };
 
     // Crux spelling of `type`, or nullopt with `reason` set. A pointer in a function signature
     // is nullable (`T*?`, D-C251): C may pass or return NULL and a Crux `T*` is never null.
@@ -380,15 +488,9 @@ class Generator {
             const CXCursor declaration = clang_.clang_getTypeDeclaration(type);
             const std::string name = spelling(declaration);
             // A pointer typedef used in a signature is nullable too (D-C251): `HANDLE?`.
-            bool nullable = false;
-            if (use == Use::Value) {
-                const CXType canonical = clang_.clang_getCanonicalType(type);
-                if (canonical.kind == CXType_Pointer) {
-                    const int pointee =
-                        clang_.clang_getCanonicalType(clang_.clang_getPointeeType(canonical)).kind;
-                    nullable = pointee != CXType_FunctionProto && pointee != CXType_FunctionNoProto;
-                }
-            }
+            // C fn pointer typedefs too (`callback?`); a handle bound as `distinct` is no pointer.
+            bool nullable =
+                use == Use::Value && clang_.clang_getCanonicalType(type).kind == CXType_Pointer;
             if (const char* known = well_known(name)) {
                 return std::string(known) + (nullable ? "?" : "");
             }
@@ -397,16 +499,40 @@ class Generator {
                     reason = "uses typedef " + name + ", which is not bound";
                     return std::nullopt;
                 }
+                if (use != Use::Pointee && opaque_names_.contains(it->second)) {
+                    reason = "uses incomplete type " + name + " by value";
+                    return std::nullopt;
+                }
+                nullable = nullable && !distincts_.contains(it->second);
                 return it->second + (nullable ? "?" : "");
             }
             return map_type(clang_.clang_getCanonicalType(type), use, reason);
         }
         case CXType_Record: {
-            const CXCursor definition =
-                clang_.clang_getCursorDefinition(clang_.clang_getTypeDeclaration(type));
-            if (definition.kind == CXCursor_StructDecl &&
+            const CXCursor declaration = clang_.clang_getTypeDeclaration(type);
+            const CXCursor definition = clang_.clang_getCursorDefinition(declaration);
+            if (invalid(definition)) {
+                // Incomplete `struct T`: an opaque type, usable only behind a pointer.
+                if (use != Use::Pointee) {
+                    reason = "uses incomplete type " + clang_type(type) + " by value";
+                    return std::nullopt;
+                }
+                const std::string tag = spelling(declaration);
+                if (const auto it = opaques_.find(tag); it != opaques_.end()) {
+                    return it->second;
+                }
+                if (!ascii_c_identifier(tag) || !claim(crux_name(tag), "opaque struct", tag)) {
+                    reason = "uses " + clang_type(type) + ", which is not bound";
+                    return std::nullopt;
+                }
+                opaques_[tag] = crux_name(tag);
+                opaque_names_.insert(crux_name(tag));
+                items_.push_back("pub c opaque " + crux_name(tag) + ";\n");
+                return crux_name(tag);
+            }
+            if ((definition.kind == CXCursor_StructDecl || definition.kind == CXCursor_UnionDecl) &&
                 !clang_.clang_Cursor_isAnonymous(definition)) {
-                // A struct used before its own top-level visit (pointer field, typedef first).
+                // A record used before its own top-level visit (pointer field, typedef first).
                 const std::string name = spelling(definition);
                 record(definition, name, name);
             }
@@ -423,14 +549,20 @@ class Generator {
             const CXType canonical = clang_.clang_getCanonicalType(pointee);
             if (canonical.kind == CXType_FunctionProto ||
                 canonical.kind == CXType_FunctionNoProto) {
-                reason = "function pointers are bound by R6a.9b";
-                return std::nullopt;
+                auto signature = fn_pointer(pointee, reason);
+                if (!signature) {
+                    return std::nullopt;
+                }
+                if (use == Use::Field) {
+                    return signature;
+                }
+                return "(" + *signature + ")" + (use == Use::Value ? "?" : "");
             }
             std::string inner;
             if (canonical.kind == CXType_Void) {
                 inner = "void";
             } else {
-                const auto mapped = map_type(pointee, Use::Field, reason);
+                const auto mapped = map_type(pointee, Use::Pointee, reason);
                 if (!mapped) {
                     return std::nullopt;
                 }
@@ -445,10 +577,13 @@ class Generator {
             if (use == Use::Field) {
                 return pointer;
             }
+            if (use == Use::Pointee) {
+                return pointer.starts_with("const ") ? "(" + pointer + ")" : pointer;
+            }
             return pointer.starts_with("const ") ? "(" + pointer + ")?" : pointer + "?";
         }
         case CXType_ConstantArray: {
-            if (use != Use::Field) {
+            if (use == Use::Value) {
                 reason = "array by value outside a struct field";
                 return std::nullopt;
             }
@@ -459,13 +594,185 @@ class Generator {
             }
             return *element + "[" + std::to_string(clang_.clang_getArraySize(type)) + "]";
         }
-        case CXType_Enum:
-            reason = "enums are bound by R6a.9b";
+        case CXType_Enum: {
+            const CXCursor definition =
+                clang_.clang_getCursorDefinition(clang_.clang_getTypeDeclaration(type));
+            if (!invalid(definition) && !clang_.clang_Cursor_isAnonymous(definition)) {
+                enum_decl(definition, spelling(definition));
+            }
+            if (const auto it = enums_.find(location(definition)); it != enums_.end()) {
+                if (!it->second.empty()) {
+                    return it->second;
+                }
+            }
+            reason = "uses " + clang_type(type) + ", which is not bound";
             return std::nullopt;
+        }
         default:
             reason = "C type " + clang_type(type) + " has no Crux binding yet";
             return std::nullopt;
         }
+    }
+
+    // A null cursor (no definition: incomplete type). CXCursor_FirstInvalid..LastInvalid.
+    static bool invalid(CXCursor cursor) {
+        return cursor.kind >= 70 && cursor.kind <= 73;
+    }
+
+    bool c_convention(CXType function) const {
+        const int convention = clang_.clang_getFunctionTypeCallingConv(function);
+        return convention == CXCallingConv_C ||
+               convention == (windows_ ? CXCallingConv_Win64 : CXCallingConv_X86_64SysV);
+    }
+
+    // `extern C fn(A, B): R` for a C function type (R6a.7); parts map like a signature, so
+    // pointers inside are nullable (R6a.7 slice 2).
+    std::optional<std::string> fn_pointer(CXType function, std::string& reason) {
+        if (clang_.clang_getCanonicalType(function).kind != CXType_FunctionProto) {
+            reason = "function pointer without a prototype";
+            return std::nullopt;
+        }
+        if (clang_.clang_isFunctionTypeVariadic(function)) {
+            reason = "variadic function pointers wait for H9.1a (D987)";
+            return std::nullopt;
+        }
+        if (!c_convention(function)) {
+            reason = "function pointer convention is not the target's C convention";
+            return std::nullopt;
+        }
+        std::string result = "extern C fn(";
+        const int count = clang_.clang_getNumArgTypes(function);
+        for (int i = 0; i < count; ++i) {
+            const auto mapped = map_type(
+                clang_.clang_getArgType(function, static_cast<unsigned>(i)), Use::Value, reason);
+            if (!mapped) {
+                return std::nullopt;
+            }
+            result += (i ? ", " : "") + *mapped;
+        }
+        result += ')';
+        const CXType result_type = clang_.clang_getResultType(function);
+        if (clang_.clang_getCanonicalType(result_type).kind != CXType_Void) {
+            const auto mapped = map_type(result_type, Use::Value, reason);
+            if (!mapped) {
+                return std::nullopt;
+            }
+            result += ": " + *mapped;
+        }
+        return result;
+    }
+
+    // `pub c enum E: T { a = 1, .. }` (R6a.7 slice 3): T = the enum's integer type on this
+    // target, values exact.
+    void enum_decl(CXCursor cursor, const std::string& crux_source) {
+        const Location where = location(cursor);
+        if (enums_.contains(where)) {
+            return;
+        }
+        enums_[where] = "";
+        if (!ascii_c_identifier(crux_source)) {
+            skip("enum", crux_source, "name is not an ASCII C identifier");
+            return;
+        }
+        std::string reason;
+        auto members = enum_members(cursor, reason);
+        if (!members) {
+            skip("enum", crux_source, reason);
+            return;
+        }
+        const std::string crux = crux_name(crux_source);
+        if (!claim(crux, "enum", crux_source)) {
+            return;
+        }
+        enums_[where] = crux;
+        std::string item = "pub c enum " + crux + ": " + members->first + " {\n";
+        for (size_t i = 0; i < members->second.size(); ++i) {
+            const auto& [name, value] = members->second[i];
+            item += "    " + crux_name(name) + " = " + value;
+            item += i + 1 < members->second.size() ? ",\n" : "\n";
+        }
+        items_.push_back(item + "}\n");
+    }
+
+    // An anonymous enum's constants as `pub const NAME: T = v;` (C uses them as plain ints).
+    void enum_constants(CXCursor cursor) {
+        std::string reason;
+        auto members = enum_members(cursor, reason);
+        if (!members) {
+            skip("enum", "", reason);
+            return;
+        }
+        for (const auto& [name, value] : members->second) {
+            // C11 6.4.4.3: an enumeration constant has type `int` (clang extension: wider
+            // values keep the enum's integer type).
+            const long long number = std::stoll(value.front() == '-' ? value : "0");
+            const bool fits = value.front() == '-'
+                                  ? number >= INT32_MIN
+                                  : value.size() < 10 || std::stoull(value) <= INT32_MAX;
+            const std::string type = fits ? "c_int" : members->first;
+            if (claim(crux_name(name), "enum constant", name)) {
+                std::string item = "pub const " + crux_name(name);
+                item += ": ";
+                item += type;
+                item += " = ";
+                item += value;
+                item += ";\n";
+                constants_.push_back(std::move(item));
+            }
+        }
+    }
+
+    using Members = std::pair<std::string, std::vector<std::pair<std::string, std::string>>>;
+
+    std::optional<Members> enum_members(CXCursor cursor, std::string& reason) {
+        const CXType integer =
+            clang_.clang_getCanonicalType(clang_.clang_getEnumDeclIntegerType(cursor));
+        const char* repr = scalar(integer.kind);
+        if (!repr || integer.kind == CXType_Bool || integer.kind == CXType_Int128 ||
+            integer.kind == CXType_UInt128) {
+            reason = "enum integer type has no Crux c enum form";
+            return std::nullopt;
+        }
+        const bool is_unsigned = integer.kind == CXType_UChar || integer.kind == CXType_UShort ||
+                                 integer.kind == CXType_UInt || integer.kind == CXType_ULong ||
+                                 integer.kind == CXType_ULongLong || integer.kind == CXType_Char_U;
+        struct State {
+            Generator* self;
+            bool is_unsigned;
+            Members members;
+            std::set<std::string> names;
+            std::string reason;
+        } state{this, is_unsigned, {repr, {}}, {}, {}};
+        clang_.clang_visitChildren(
+            cursor,
+            [](CXCursor child, CXCursor, CXClientData data) {
+                auto& s = *static_cast<State*>(data);
+                if (child.kind != CXCursor_EnumConstantDecl) {
+                    return CXChildVisit_Continue;
+                }
+                Generator& g = *s.self;
+                const std::string name = g.spelling(child);
+                if (!ascii_c_identifier(name) || !s.names.insert(crux_name(name)).second) {
+                    s.reason = "a constant name is not an ASCII C identifier or clashes";
+                    return CXChildVisit_Break;
+                }
+                const std::string value =
+                    s.is_unsigned
+                        ? std::to_string(g.clang_.clang_getEnumConstantDeclUnsignedValue(child))
+                        : std::to_string(g.clang_.clang_getEnumConstantDeclValue(child));
+                s.members.second.emplace_back(name, value);
+                return CXChildVisit_Continue;
+            },
+            &state);
+        if (!state.reason.empty()) {
+            reason = state.reason;
+            return std::nullopt;
+        }
+        if (state.members.second.empty()) {
+            reason = "an enum without constants";
+            return std::nullopt;
+        }
+        return state.members;
     }
 
     std::string clang_type(CXType type) const {
@@ -510,9 +817,7 @@ class Generator {
             skip("function", name, "variadic functions wait for H9.1a (D987)");
             return;
         }
-        const int convention = clang_.clang_getFunctionTypeCallingConv(type);
-        if (convention != CXCallingConv_C &&
-            convention != (windows_ ? CXCallingConv_Win64 : CXCallingConv_X86_64SysV)) {
+        if (!c_convention(type)) {
             skip("function", name, "calling convention is not the target's C convention");
             return;
         }
@@ -560,16 +865,18 @@ class Generator {
         items_.push_back(item.str());
     }
 
-    // `c struct` for a struct definition; `crux` is its Crux name (the typedef name for an
-    // anonymous `typedef struct { .. } T;`).
+    // `c struct` / `c union` for a record definition; `crux` is its Crux name (the typedef name
+    // for an anonymous `typedef struct { .. } T;`). A bit-field binds as `@layout::bits(N)`
+    // (H3 storage layout = the C layout, D-C253).
     void record(CXCursor cursor, const std::string& c_name, const std::string& crux_source) {
         const Location where = location(cursor);
         if (records_.contains(where)) {
             return;
         }
+        const std::string kind = cursor.kind == CXCursor_UnionDecl ? "union" : "struct";
         if (!ascii_c_identifier(crux_source)) {
             records_[where] = "";
-            skip("struct", crux_source, "name is not an ASCII C identifier");
+            skip(kind, crux_source, "name is not an ASCII C identifier");
             return;
         }
         const std::string crux = crux_name(crux_source);
@@ -580,8 +887,9 @@ class Generator {
             std::ostringstream body;
             std::string reason;
             std::set<std::string> names;
+            bool in_union;
             bool ok = true;
-        } fields{this, {}, {}, {}};
+        } fields{this, {}, {}, {}, cursor.kind == CXCursor_UnionDecl};
         clang_.clang_visitChildren(
             cursor,
             [](CXCursor child, CXCursor, CXClientData data) {
@@ -590,19 +898,47 @@ class Generator {
                     return CXChildVisit_Continue;
                 }
                 Generator& g = *state.self;
-                if (g.clang_.clang_Cursor_isBitField(child)) {
-                    state.reason = "bit-fields are bound by R6a.9b";
-                    state.ok = false;
-                    return CXChildVisit_Break;
-                }
                 const std::string field = g.spelling(child);
+                std::string bits;
+                if (g.clang_.clang_Cursor_isBitField(child)) {
+                    if (field.empty()) {
+                        state.reason = "an unnamed (padding) bit-field is not bound yet";
+                        state.ok = false;
+                        return CXChildVisit_Break;
+                    }
+                    if (state.in_union) {
+                        // E0801: `@layout::bits` is for struct / c struct fields only.
+                        state.reason = "a bit-field in a union is not bound yet";
+                        state.ok = false;
+                        return CXChildVisit_Break;
+                    }
+                    bits = "@layout::bits(" +
+                           std::to_string(g.clang_.clang_getFieldDeclBitWidth(child)) + ") ";
+                }
                 if (!ascii_c_identifier(field)) {
                     state.reason = "a field name is not an ASCII C identifier";
                     state.ok = false;
                     return CXChildVisit_Break;
                 }
-                const auto mapped =
-                    g.map_type(g.clang_.clang_getCursorType(child), Use::Field, state.reason);
+                const CXType field_type = g.clang_.clang_getCursorType(child);
+                std::optional<std::string> mapped;
+                const CXType canonical = g.clang_.clang_getCanonicalType(field_type);
+                if (!bits.empty() && canonical.kind == CXType_Enum) {
+                    // E0842: `bits` needs an integer field type, so a bit-field of enum type
+                    // binds as the enum's integer type (same storage in C).
+                    const char* integer = scalar(
+                        g.clang_
+                            .clang_getCanonicalType(g.clang_.clang_getEnumDeclIntegerType(
+                                g.clang_.clang_getTypeDeclaration(canonical)))
+                            .kind);
+                    if (integer && std::string_view(integer) != "c_bool") {
+                        mapped = integer;
+                    } else {
+                        state.reason = "an enum bit-field has no Crux integer type";
+                    }
+                } else {
+                    mapped = g.map_type(field_type, Use::Field, state.reason);
+                }
                 if (!mapped) {
                     state.ok = false;
                     return CXChildVisit_Break;
@@ -613,24 +949,24 @@ class Generator {
                     state.ok = false;
                     return CXChildVisit_Break;
                 }
-                state.body << "    pub " << name << ": " << *mapped << ";\n";
+                state.body << "    " << bits << "pub " << name << ": " << *mapped << ";\n";
                 return CXChildVisit_Continue;
             },
             &fields);
         if (fields.ok && fields.body.str().empty()) {
-            fields.reason = "a struct without fields has no C layout";
+            fields.reason = "a record without fields has no C layout";
             fields.ok = false;
         }
         if (!fields.ok) {
             records_[where] = "";
-            skip("struct", c_name.empty() ? crux_source : c_name, fields.reason);
+            skip(kind, c_name.empty() ? crux_source : c_name, fields.reason);
             return;
         }
-        if (!claim(crux, "struct", crux_source)) {
+        if (!claim(crux, kind, crux_source)) {
             records_[where] = "";
             return;
         }
-        items_.push_back("pub c struct " + crux + " {\n" + fields.body.str() + "}\n");
+        items_.push_back("pub c " + kind + " " + crux + " {\n" + fields.body.str() + "}\n");
     }
 
     void typedef_decl(CXCursor cursor, const std::string& name) {
@@ -648,16 +984,32 @@ class Generator {
         }
         if (underlying.kind == CXType_Record) {
             const CXCursor declaration = clang_.clang_getTypeDeclaration(underlying);
-            if (declaration.kind == CXCursor_StructDecl &&
-                clang_.clang_Cursor_isAnonymous(declaration)) {
-                // `typedef struct { .. } T;` -> `c struct T`.
+            if (clang_.clang_Cursor_isAnonymous(declaration)) {
+                // `typedef struct { .. } T;` -> `c struct T` (union alike).
                 record(declaration, "", name);
                 typedefs_[where] = records_[location(declaration)];
                 return;
             }
             const CXCursor definition = clang_.clang_getCursorDefinition(declaration);
-            if (definition.kind == CXCursor_StructDecl && spelling(definition) == name) {
-                // `typedef struct T T;`: same name, the struct item stands for both.
+            const std::string tag = spelling(declaration);
+            if (invalid(definition) && ascii_c_identifier(name) && !opaques_.contains(tag)) {
+                // `typedef struct T_s T;` with no definition -> `c opaque T` for both names.
+                if (!claim(crux_name(name), "opaque typedef", name)) {
+                    typedefs_[where] = "";
+                    return;
+                }
+                opaques_[tag] = crux_name(name);
+                opaque_names_.insert(crux_name(name));
+                typedefs_[where] = crux_name(name);
+                items_.push_back("pub c opaque " + crux_name(name) + ";\n");
+                return;
+            }
+            if (invalid(definition) && opaques_.contains(tag) && opaques_[tag] == name) {
+                typedefs_[where] = opaques_[tag];
+                return;
+            }
+            if (!invalid(definition) && spelling(definition) == name) {
+                // `typedef struct T T;`: same name, the record item stands for both.
                 record(definition, name, name);
                 if (const std::string& crux = records_[location(definition)]; !crux.empty()) {
                     typedefs_[where] = crux;
@@ -665,13 +1017,47 @@ class Generator {
                 }
             }
         }
+        if (underlying.kind == CXType_Enum) {
+            const CXCursor declaration = clang_.clang_getTypeDeclaration(underlying);
+            const CXCursor definition = clang_.clang_getCursorDefinition(declaration);
+            if (!invalid(definition) &&
+                (clang_.clang_Cursor_isAnonymous(definition) || spelling(definition) == name)) {
+                // `typedef enum { .. } T;` / `typedef enum T T;` -> `c enum T`.
+                enum_decl(definition, name);
+                typedefs_[where] = enums_[location(definition)];
+                return;
+            }
+        }
         if (!ascii_c_identifier(name)) {
             typedefs_[where] = "";
             skip("typedef", name, "name is not an ASCII C identifier");
             return;
         }
+        if (handle_sites_.contains(expansion(cursor))) {
+            // VK_DEFINE_NON_DISPATCHABLE_HANDLE: a 64-bit handle value (a pointer to an opaque
+            // struct on 64-bit targets, uint64_t elsewhere), never dereferenced -> `distinct`.
+            const std::string crux = crux_name(name);
+            if (clang_.clang_Type_getSizeOf(underlying) != 8) {
+                typedefs_[where] = "";
+                skip("typedef", name, "handle is not 64 bits wide");
+                return;
+            }
+            if (!claim(crux, "handle", name)) {
+                typedefs_[where] = "";
+                return;
+            }
+            typedefs_[where] = crux;
+            distincts_.insert(crux);
+            items_.push_back("pub distinct " + crux + ": u64;\n");
+            return;
+        }
         std::string reason;
-        const auto mapped = map_type(underlying, Use::Field, reason);
+        // A typedef of an incomplete record (`typedef struct T_s T;` after `struct T_s*` was
+        // seen) aliases the opaque type and stays pointer-only.
+        const bool opaque_alias =
+            underlying.kind == CXType_Record &&
+            invalid(clang_.clang_getCursorDefinition(clang_.clang_getTypeDeclaration(underlying)));
+        const auto mapped = map_type(underlying, opaque_alias ? Use::Pointee : Use::Field, reason);
         if (!mapped) {
             typedefs_[where] = "";
             skip("typedef", name, reason);
@@ -682,14 +1068,27 @@ class Generator {
             typedefs_[where] = "";
             return;
         }
+        if (opaque_alias) {
+            opaque_names_.insert(crux);
+        }
         typedefs_[where] = crux;
         items_.push_back("pub type " + crux + " = " + *mapped + ";\n");
     }
 
     const LibClang& clang_;
     bool windows_;
+    CXTranslationUnit unit_ = nullptr;
     std::vector<fs::path> bound_;
     std::vector<std::string> items_;
+    std::vector<std::string> constants_;
+    std::vector<std::string> macros_;
+    std::set<std::string> seen_macros_;
+    std::set<Location> handle_sites_;
+    std::map<Location, std::string> enums_;
+    std::vector<std::pair<Location, CXCursor>> anonymous_enums_;
+    std::map<std::string, std::string> opaques_; // C tag -> Crux opaque name
+    std::set<std::string> opaque_names_;         // Crux names that are opaque (pointer-only)
+    std::set<std::string> distincts_;            // Crux handle names bound as `distinct`
     std::vector<std::string> skipped_;
     std::vector<std::string> collisions_;
     std::map<std::string, std::string> names_;
@@ -697,6 +1096,120 @@ class Generator {
     std::map<Location, std::string> typedefs_;
     std::set<std::string> seen_functions_;
 };
+
+std::string float_literal(double value) {
+    char buffer[64];
+    const auto [end, error] = std::to_chars(buffer, buffer + sizeof buffer, value);
+    std::string result(buffer, error == std::errc() ? end : buffer);
+    // Crux needs a `.` in a float literal: `1e+30` -> `1.0e+30`, `2` -> `2.0`.
+    if (result.find('.') == std::string::npos) {
+        const size_t exponent = result.find('e');
+        result.insert(exponent == std::string::npos ? result.size() : exponent, ".0");
+    }
+    return result;
+}
+
+// Numeric object-like macros (R6a.9b): a second parse of a synthetic TU that includes the header
+// and declares `static const __typeof__((M)) crux_bind_c_macro_N = (M);` per macro; clang
+// evaluates each initializer. Not an integer / finite floating constant -> listed (E0606).
+void evaluate_macros(const LibClang& clang, CXIndex index, const fs::path& header,
+                     const std::vector<std::string>& arguments, Generator& generator) {
+    const std::vector<std::string>& macros = generator.macros();
+    if (macros.empty()) {
+        return;
+    }
+    std::string source = "#include \"" + header.generic_string() + "\"\n";
+    for (size_t i = 0; i < macros.size(); ++i) {
+        const std::string& m = macros[i];
+        source += "static const __typeof__((";
+        source += m;
+        source += ")) crux_bind_c_macro_";
+        source += std::to_string(i);
+        source += " = (";
+        source += m;
+        source += ");\n";
+    }
+    // Same directory as the header: every opened file stays the header's own set (D985).
+    const std::string name = (header.parent_path() / "crux_bind_c_macros.c").string();
+    CXUnsavedFile unsaved{name.c_str(), source.c_str(),
+                          static_cast<unsigned long>(source.size())}; // NOLINT(google-runtime-int)
+    std::vector<const char*> argv;
+    argv.reserve(arguments.size() + 1);
+    for (const std::string& argument : arguments) {
+        argv.push_back(argument.c_str());
+    }
+    argv.push_back("-ferror-limit=0");
+    CXTranslationUnit unit = nullptr;
+    clang.clang_parseTranslationUnit2(index, name.c_str(), argv.data(),
+                                      static_cast<int>(argv.size()), &unsaved, 1,
+                                      CXTranslationUnit_SkipFunctionBodies, &unit);
+    struct State {
+        const LibClang* clang;
+        fs::path synthetic;
+        std::map<size_t, CXCursor> found;
+    } state{&clang, fs::path(name).lexically_normal(), {}};
+    if (unit) {
+        clang.clang_visitChildren(
+            clang.clang_getTranslationUnitCursor(unit),
+            [](CXCursor cursor, CXCursor, CXClientData data) {
+                auto& s = *static_cast<State*>(data);
+                if (cursor.kind != CXCursor_VarDecl) {
+                    return CXChildVisit_Continue;
+                }
+                // Only the synthetic file's own declarations: the untrusted header may declare
+                // a `crux_bind_c_macro_*` name too (a non-number must not throw, nor win).
+                CXFile file = nullptr;
+                unsigned line = 0, column = 0, offset = 0;
+                s.clang->clang_getFileLocation(s.clang->clang_getCursorLocation(cursor), &file,
+                                               &line, &column, &offset);
+                if (!file || fs::path(text(*s.clang, s.clang->clang_getFileName(file)))
+                                     .lexically_normal() != s.synthetic) {
+                    return CXChildVisit_Continue;
+                }
+                const std::string var = text(*s.clang, s.clang->clang_getCursorSpelling(cursor));
+                constexpr std::string_view prefix = "crux_bind_c_macro_";
+                if (var.starts_with(prefix)) {
+                    const std::string_view digits = std::string_view(var).substr(prefix.size());
+                    size_t index = 0;
+                    const auto parsed =
+                        std::from_chars(digits.data(), digits.data() + digits.size(), index);
+                    if (parsed.ec == std::errc() && parsed.ptr == digits.data() + digits.size()) {
+                        s.found.emplace(index, cursor);
+                    }
+                }
+                return CXChildVisit_Continue;
+            },
+            &state);
+    }
+    for (size_t i = 0; i < macros.size(); ++i) {
+        const auto it = state.found.find(i);
+        CXEvalResult result =
+            it == state.found.end() ? nullptr : clang.clang_Cursor_Evaluate(it->second);
+        std::string literal;
+        if (result) {
+            const int kind = clang.clang_EvalResult_getKind(result);
+            if (kind == CXEval_Int) {
+                literal = clang.clang_EvalResult_isUnsignedInt(result)
+                              ? std::to_string(clang.clang_EvalResult_getAsUnsigned(result))
+                              : std::to_string(clang.clang_EvalResult_getAsLongLong(result));
+            } else if (kind == CXEval_Float) {
+                const double value = clang.clang_EvalResult_getAsDouble(result);
+                if (std::isfinite(value)) {
+                    literal = float_literal(value);
+                }
+            }
+            clang.clang_EvalResult_dispose(result);
+        }
+        if (literal.empty()) {
+            generator.macro_skipped(macros[i]);
+        } else {
+            generator.constant(macros[i], clang.clang_getCursorType(it->second), literal);
+        }
+    }
+    if (unit) {
+        clang.clang_disposeTranslationUnit(unit);
+    }
+}
 
 void usage(std::ostream& out) {
     out << "usage: crux bind-c --header FILE.h --module PATH --target PROFILE --out FILE.cx\n"
@@ -761,7 +1274,8 @@ int generate(const Options& options) {
     CXTranslationUnit unit = nullptr;
     const int code = clang->clang_parseTranslationUnit2(
         index, header_text.c_str(), argv.data(), static_cast<int>(argv.size()), nullptr, 0,
-        CXTranslationUnit_SkipFunctionBodies, &unit);
+        CXTranslationUnit_SkipFunctionBodies | CXTranslationUnit_DetailedPreprocessingRecord,
+        &unit);
     struct Cleanup {
         const LibClang* clang;
         CXIndex index;
@@ -821,6 +1335,7 @@ int generate(const Options& options) {
 
     Generator generator(*clang, *target, bound);
     generator.collect(unit);
+    evaluate_macros(*clang, index, header, arguments, generator);
     if (!generator.collisions().empty()) {
         for (const std::string& line : generator.collisions()) {
             std::cerr << line << "\n";

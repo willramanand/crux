@@ -32,7 +32,21 @@ using CXTranslationUnit = struct CXTranslationUnitImpl*;
 using CXFile = void*;
 using CXDiagnostic = void*;
 using CXClientData = void*;
-struct CXUnsavedFile;
+using CXEvalResult = void*;
+struct CXUnsavedFile {
+    const char* Filename;
+    const char* Contents;
+    unsigned long Length; // NOLINT(google-runtime-int): clang-c ABI
+};
+struct CXSourceRange {
+    const void* ptr_data[2];
+    unsigned begin_int_data;
+    unsigned end_int_data;
+};
+struct CXToken {
+    unsigned int_data[4];
+    void* ptr_data;
+};
 enum CXChildVisitResult { CXChildVisit_Break, CXChildVisit_Continue, CXChildVisit_Recurse };
 using CXCursorVisitor = CXChildVisitResult (*)(CXCursor, CXCursor, CXClientData);
 using CXInclusionVisitor = void (*)(CXFile, CXSourceLocation*, unsigned, CXClientData);
@@ -43,9 +57,12 @@ enum : int {
     CXCursor_UnionDecl = 3,
     CXCursor_EnumDecl = 5,
     CXCursor_FieldDecl = 6,
+    CXCursor_EnumConstantDecl = 7,
     CXCursor_FunctionDecl = 8,
     CXCursor_VarDecl = 9,
     CXCursor_TypedefDecl = 20,
+    CXCursor_MacroDefinition = 501,
+    CXCursor_MacroExpansion = 502,
 };
 enum : int {
     CXType_Invalid = 0,
@@ -77,7 +94,11 @@ enum : int {
     CXType_Elaborated = 119,
 };
 enum : int { CXCallingConv_C = 1, CXCallingConv_Win64 = 10, CXCallingConv_X86_64SysV = 11 };
-enum : unsigned { CXTranslationUnit_SkipFunctionBodies = 0x40 };
+enum : unsigned {
+    CXTranslationUnit_DetailedPreprocessingRecord = 0x01,
+    CXTranslationUnit_SkipFunctionBodies = 0x40,
+};
+enum : int { CXEval_Int = 1, CXEval_Float = 2 };
 enum : int { CXDiagnostic_Error = 3 };
 
 struct LibClang {

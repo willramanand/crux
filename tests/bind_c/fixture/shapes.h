@@ -48,26 +48,81 @@ float shapes_half(float value);
 /* keyword clash: Crux `type` -> `type_` with @link::name("type") */
 int type(int match);
 
-/* skipped by 9a, listed in the report */
+/* R6a.9b: enums, unions, opaque types, fn pointers, macros, record arrays, bit-fields, handles */
+enum Color { RED, GREEN, BLUE = 7 };
+typedef enum { SIGN_NEG = -2, SIGN_ZERO = 0 } Sign;
+typedef enum Mode { MODE_A = 1, MODE_B = 0x7fffffff } Mode;
+enum { SHAPES_ANON_ONE = 1, SHAPES_ANON_TWO = 2 };
+union Number {
+    int i;
+    float f;
+    unsigned char bytes[8];
+};
+struct Flags {
+    unsigned a : 1;
+    unsigned b : 3;
+    unsigned long long c : 40;
+    unsigned char d;
+};
+struct Polygon {
+    struct Point points[3];
+    union Number weights[2];
+    enum Color color;
+};
+typedef int (*shapes_callback)(int);
+struct Visitor {
+    shapes_callback visit;
+    void (*done)(void* context);
+    void* context;
+};
+struct Tally;
+typedef struct ShapesDevice_T* ShapesDevice;
+#define VK_DEFINE_NON_DISPATCHABLE_HANDLE(object) typedef struct object##_T* object;
+VK_DEFINE_NON_DISPATCHABLE_HANDLE(ShapesBuffer)
+
+#define SHAPES_MAX 64
+#define SHAPES_NEG (-3)
+#define SHAPES_MASK (1u << 31)
+#define SHAPES_BIG 0x100000000ULL
+#define SHAPES_SCALE 2.5
+#define SHAPES_THIRD 0.25f
+#define SHAPES_MIX (SHAPES_MAX + 1)
+#define SHAPES_NAME "shapes"
+#define SHAPES_SQUARE(x) ((x) * (x))
+#define SHAPES_TYPE int
+
+enum Color shapes_next_color(enum Color color);
+Sign shapes_sign(int value);
+union Number shapes_number(int value);
+unsigned long long shapes_flags_sum(struct Flags flags);
+int shapes_polygon_sum(const struct Polygon* polygon);
+int shapes_apply(shapes_callback callback, int value);
+int shapes_visit(const struct Visitor* visitor, int value);
+shapes_callback shapes_doubler(void);
+struct Tally* shapes_tally_new(void);
+void shapes_tally_add(struct Tally* tally, int value);
+int shapes_tally_get(const struct Tally* tally);
+void shapes_tally_free(struct Tally* tally);
+ShapesDevice shapes_device_open(int id);
+int shapes_device_id(ShapesDevice device);
+ShapesBuffer shapes_buffer(unsigned long long id);
+unsigned long long shapes_buffer_id(ShapesBuffer buffer);
+
+/* skipped, listed in the report */
 static int shapes_private(void) {
     return 1;
 }
 int shapes_printf(const char* format, ...);
-enum Color { RED, GREEN };
-union Number {
-    int i;
-    float f;
-};
 struct Big {
     struct {
         int a;
     } inner;
 };
-struct Flags {
-    unsigned a : 1;
-    unsigned b : 3;
+struct Padded {
+    unsigned a : 3;
+    unsigned : 5;
 };
-typedef void (*shapes_callback)(int);
 long double shapes_wide(void);
+extern int shapes_global;
 
 #endif

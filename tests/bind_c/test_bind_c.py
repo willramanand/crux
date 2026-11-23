@@ -7,6 +7,7 @@ does not import libclang), bad usage.
 Usage: python -I tests/bind_c/test_bind_c.py <crux> <cruxc> <work_dir>
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -19,7 +20,9 @@ import vendor_c  # noqa: E402
 
 EXE = ".exe" if os.name == "nt" else ""
 FIXTURE = HERE / "fixture"
-GOLDEN = FIXTURE / "shapes.cx.golden"
+# One golden per target: a C enum's integer type differs (Windows `int`, SysV `unsigned`).
+GOLDENS = {"windows-x64": FIXTURE / "shapes.windows-x64.cx.golden",
+           "linux-x64": FIXTURE / "shapes.linux-x64.cx.golden"}
 TARGETS = ("windows-x64", "linux-x64")
 HOST = "windows-x64" if os.name == "nt" else "linux-x64"
 
@@ -44,11 +47,131 @@ float shapes_half(float value) { return value / 2; }
 int type(int match) { return match + 100; }
 int shapes_printf(const char *format, ...) { return 0; }
 long double shapes_wide(void) { return 0; }
+enum Color shapes_next_color(enum Color color) { return color == BLUE ? RED : color == RED ? GREEN : BLUE; }
+Sign shapes_sign(int value) { return value < 0 ? SIGN_NEG : SIGN_ZERO; }
+union Number shapes_number(int value) { union Number n = {0}; n.i = value; return n; }
+unsigned long long shapes_flags_sum(struct Flags f) { return f.a + f.b + f.c + f.d; }
+int shapes_polygon_sum(const struct Polygon *p) {
+    int s = 0;
+    for (int i = 0; i < 3; i++) s += p->points[i].x * (i + 1) + p->points[i].y;
+    return s + p->weights[1].i + (int)p->color;
+}
+int shapes_apply(shapes_callback callback, int value) { return callback ? callback(value) : -1; }
+int shapes_visit(const struct Visitor *v, int value) {
+    int r = v->visit(value);
+    v->done(v->context);
+    return r;
+}
+static int doubler(int x) { return 2 * x; }
+shapes_callback shapes_doubler(void) { return doubler; }
+struct Tally { int total; };
+static struct Tally tally;
+struct Tally *shapes_tally_new(void) { tally.total = 0; return &tally; }
+void shapes_tally_add(struct Tally *t, int value) { t->total += value; }
+int shapes_tally_get(const struct Tally *t) { return t->total; }
+void shapes_tally_free(struct Tally *t) { t->total = -1; }
+static int devices[4];
+ShapesDevice shapes_device_open(int id) { devices[id & 3] = id; return (ShapesDevice)&devices[id & 3]; }
+int shapes_device_id(ShapesDevice device) { return *(int *)device; }
+ShapesBuffer shapes_buffer(unsigned long long id) { return (ShapesBuffer)id; }
+unsigned long long shapes_buffer_id(ShapesBuffer buffer) { return (unsigned long long)buffer; }
+int shapes_global = 5;
 """
+
+# Every `c struct` / `c union` in the golden -> its C spelling; size / align / offsets of each are
+# checked against clang (R6a.9b layout parity). The golden's record set must equal these keys.
+C_RECORDS = {"Point": "struct Point", "Size": "Size", "Rect": "Rect", "Node": "struct Node",
+             "Number": "union Number", "Flags": "struct Flags", "Polygon": "struct Polygon",
+             "Visitor": "struct Visitor"}
+
+
+def golden_records(golden):
+    """[(name, [(field, is_bitfield)])] for each record in the golden text."""
+    records = []
+    for match in re.finditer(r"^pub c (?:struct|union) (\w+) \{\n(.*?)^\}", golden, re.M | re.S):
+        fields = re.findall(r"^    (@layout::bits\(\d+\) )?pub (\w+):", match.group(2), re.M)
+        records.append((match.group(1), [(name, bool(bits)) for bits, name in fields]))
+    return records
+
+
+def layout_sources(records):
+    """(C function returning clang's layout table, Crux checks against memory::*)."""
+    table, checks = [], []
+    for name, fields in records:
+        c = C_RECORDS[name]
+        rows = [(f"sizeof({c})", f"memory::size_of<shapes::{name}>()"),
+                (f"_Alignof({c})", f"memory::align_of<shapes::{name}>()")]
+        rows += [(f"__builtin_offsetof({c}, {f})", f"memory::offset_of<shapes::{name}>(.{f})")
+                 for f, bits in fields if not bits]
+        for c_expr, crux_expr in rows:
+            checks.append(f"        if ({crux_expr} as u64 != shapes_layout({len(table)}) as u64) "
+                          f"{{ return {200 + len(table)}; }}")
+            table.append(c_expr)
+    c_source = ("unsigned long long shapes_layout(int i) {\n"
+                "    static const unsigned long long t[] = {" + ", ".join(table) + "};\n"
+                "    return t[i];\n}\n")
+    return c_source, "\n".join(checks)
 
 MAIN_SOURCE = """module app;
 import shapes;
+import std::memory;
+extern C fn shapes_layout(i: c_int): c_ulonglong;
+export C fn triple(x: c_int): c_int { return x * 3; }
+export C fn mark(context: void*?) {
+    unsafe {
+        if let p = context { p.cast<c_int>().write(p.cast<c_int>().read() + 1); }
+    }
+}
+fn kinds(): i32 {
+    unsafe {
+        // A qualified constant chain (shapes::E.a.raw()) is E0003 today: bind locals first.
+        let sign_neg = shapes::Sign.SIGN_NEG;
+        let mode_b = shapes::Mode.MODE_B;
+        if (shapes::shapes_next_color(shapes::Color.GREEN) != shapes::Color.BLUE) { return 20; }
+        if (shapes::shapes_next_color(.BLUE).raw() != 0) { return 21; }
+        if (shapes::shapes_sign(-5) != shapes::Sign.SIGN_NEG || sign_neg.raw() != -2) { return 22; }
+        if (mode_b.raw() != 2147483647) { return 23; }
+        let n = shapes::shapes_number(0x01020304);
+        if (n.bytes[0] != 4 || n.i != 0x01020304) { return 24; }
+        let f: shapes::Flags = { a: 1, b: 5, c: 1099511627775, d: 9 };
+        if (shapes::shapes_flags_sum(f) != 1099511627790) { return 25; }
+        let poly: shapes::Polygon = {
+            points: [{ x: 1, y: 2 }, { x: 3, y: 4 }, { x: 5, y: 6 }],
+            weights: [shapes::shapes_number(0), shapes::shapes_number(10)],
+            color: shapes::Color.BLUE,
+        };
+        if (shapes::shapes_polygon_sum(&raw poly) != 51) { return 26; }
+        if (shapes::shapes_apply(triple, 4) != 12 || shapes::shapes_apply(null, 4) != -1) { return 27; }
+        if let d = shapes::shapes_doubler() {
+            if (d(21) != 42 || shapes::shapes_apply(d, 5) != 10) { return 28; }
+        } else { return 29; }
+        var hits: c_int = 0;
+        let v: shapes::Visitor = { visit: triple, done: mark, context: (&raw mut hits).cast<void>() };
+        if (shapes::shapes_visit(&raw v, 7) != 21 || hits != 1) { return 30; }
+        let t = shapes::shapes_tally_new();
+        shapes::shapes_tally_add(t, 40);
+        shapes::shapes_tally_add(t, 2);
+        // T*? -> (const T*)? does not coerce yet: unwrap first.
+        if let p = t { if (shapes::shapes_tally_get(p) != 42) { return 31; } } else { return 31; }
+        shapes::shapes_tally_free(t);
+        let dev = shapes::shapes_device_open(3);
+        if (shapes::shapes_device_id(dev) != 3) { return 32; }
+        let b = shapes::shapes_buffer(77);
+        if (shapes::shapes_buffer_id(b) != 77 || b.repr() != 77) { return 33; }
+        if (shapes::shapes_buffer_id(shapes::ShapesBuffer.from_repr(5)) != 5) { return 34; }
+    }
+    if (shapes::SHAPES_MAX != 64 || shapes::SHAPES_NEG != -3 || shapes::SHAPES_MIX != 65) { return 35; }
+    if (shapes::SHAPES_MASK != 2147483648 || shapes::SHAPES_BIG != 4294967296) { return 36; }
+    if (shapes::SHAPES_SCALE != 2.5 || shapes::SHAPES_THIRD != 0.25) { return 37; }
+    if (shapes::SHAPES_ANON_TWO != 2) { return 38; }
+    unsafe {
+LAYOUT_CHECKS
+    }
+    return 0;
+}
 fn main(): i32 {
+    let failed = kinds();
+    if (failed != 0) { return failed; }
     var k: i32 = 0;
     unsafe {
         if (shapes::shapes_add(2, 3) != 5) { return 1; }
@@ -96,8 +219,8 @@ def bind(crux, header, out, target=HOST, env=None, extra=()):
 
 
 def golden_cases(crux, work):
-    golden = GOLDEN.read_text(encoding="utf-8")
     for target in TARGETS:
+        golden = GOLDENS[target].read_text(encoding="utf-8")
         out = work / f"shapes-{target}.cx"
         result = bind(crux, FIXTURE / "shapes.h", out, target)
         if expect(f"bind-c {target} exits 0", result.returncode == 0, result.stderr):
@@ -108,11 +231,17 @@ def golden_cases(crux, work):
 def run_case(crux, cruxc, work):
     app = work / "app"
     app.mkdir()
-    shutil.copy(GOLDEN, app / "shapes.cx")
-    (app / "main.cx").write_text(MAIN_SOURCE, encoding="utf-8")
+    golden = GOLDENS[HOST].read_text(encoding="utf-8")
+    records = golden_records(golden)
+    expect("golden record set == layout table keys",
+           sorted(name for name, _ in records) == sorted(C_RECORDS), str(records))
+    layout_c, layout_checks = layout_sources(records)
+    shutil.copy(GOLDENS[HOST], app / "shapes.cx")
+    (app / "main.cx").write_text(MAIN_SOURCE.replace("LAYOUT_CHECKS", layout_checks),
+                                 encoding="utf-8")
     clang = vendor_c.find_tool(None, ["clang"])
     ar = vendor_c.find_tool(None, ["llvm-ar"])
-    (work / "shapes.c").write_text(C_SOURCE, encoding="utf-8")
+    (work / "shapes.c").write_text(C_SOURCE + layout_c, encoding="utf-8")
     subprocess.run([clang, "-O2", "-c", "-I", str(FIXTURE), str(work / "shapes.c"), "-o",
                     str(work / "shapes.o")], check=True)
     lib = work / "vendor" / "cshapes"
@@ -177,6 +306,39 @@ def refusal_cases(crux, work):
            and "usage: crux bind-c" in result.stderr, result.stderr)
 
 
+def idiom_cases(crux, work):
+    idiom = work / "idiom"
+    idiom.mkdir()
+    # glibc idiom: an enum constant restated by an identity macro is not an E0611 collision.
+    (idiom / "restate.h").write_text(
+        "enum { P_ONE = 1 };\n#define P_ONE P_ONE\n#define P_TWO 2\n", encoding="utf-8")
+    result = bind(crux, idiom / "restate.h", idiom / "restate.cx")
+    text = (idiom / "restate.cx").read_text(encoding="utf-8") if result.returncode == 0 else ""
+    expect("enum constant restated by `#define P_ONE P_ONE` -> bound once, no E0611",
+           result.returncode == 0 and text.count("P_ONE") == 1 and "pub const P_TWO" in text,
+           result.stderr + text)
+    # A bit-field of enum type binds as the enum's integer type (E0842 otherwise); in a union
+    # it is refused with a reason (E0801 otherwise).
+    (idiom / "bits.h").write_text(
+        "enum Kind { K_A, K_B };\nstruct S { enum Kind k : 4; unsigned n : 3; };\n"
+        "union U { unsigned a : 3; int b; };\n", encoding="utf-8")
+    result = bind(crux, idiom / "bits.h", idiom / "bits.cx")
+    text = (idiom / "bits.cx").read_text(encoding="utf-8") if result.returncode == 0 else ""
+    expect("enum bit-field -> integer type; union bit-field -> skipped with a reason",
+           result.returncode == 0 and re.search(r"@layout::bits\(4\) pub k: c_u?int;", text)
+           and "pub c union U" not in text and "union U: a bit-field in a union is not bound yet" in text,
+           result.stderr + text)
+    # Untrusted header declaring the generator's own variable names: no throw, no hijack.
+    (idiom / "hostile.h").write_text(
+        "int crux_bind_c_macro_x;\nstatic const int crux_bind_c_macro_0 = 99;\n"
+        "int crux_bind_c_macro_99999999999999999999999;\n#define M 5\n", encoding="utf-8")
+    result = bind(crux, idiom / "hostile.h", idiom / "hostile.cx")
+    text = (idiom / "hostile.cx").read_text(encoding="utf-8") if result.returncode == 0 else ""
+    expect("header declaring crux_bind_c_macro_* names -> exit 0, never supplies a macro value",
+           result.returncode == 0 and "= 99" not in text and "terminate" not in result.stderr,
+           result.stderr + text)
+
+
 def libclang_absent_cases(crux, work):
     env = dict(os.environ)
     env["CRUX_LIBCLANG"] = str(work / "no-such-libclang" / ("libclang.dll" if os.name == "nt"
@@ -210,6 +372,7 @@ def main():
     golden_cases(crux, work)
     run_case(crux, cruxc, work)
     refusal_cases(crux, work)
+    idiom_cases(crux, work)
     libclang_absent_cases(crux, work)
     if failures:
         print(f"{len(failures)} failure(s)")
