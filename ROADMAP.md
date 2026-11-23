@@ -1138,7 +1138,8 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
         write_atomic / remove_file (`r6a-4ab-path-file`, D847-D848, 48 Rust path vectors, fs kinds in
         io::ErrorKind, Win long paths verbatim, fault-shim fs leg, link-size fs case); [x] 4c metadata / exists /
         canonical / absolute / create_dir_all / read_dir / remove_dir, write_atomic keeps mode, relative long
-        paths (`r6a-4c-fs-dirs`, D849, test_fs_dirs); [ ] 4d fault pass
+        paths (`r6a-4c-fs-dirs`, D849, test_fs_dirs); [x] 4d fault pass (`r6a-4d-fault-pass`, D853
+        device_error, shim read faults + stdout faults + ASan leg, test_fs_faults)
   - [x] R6a.4e IO DX (user 2026-11-23, lane B after 4c, before R6a.5 / S1 slice 8): `io::print` / `println` /
         `eprint` / `eprintln` taking `$".."` (handler -> stack buffer -> stream, no heap, `fails io::Error`);
         `main` may return `fails` (`try io::println(..)` one line); `Write.write_str(StringView)` (no `.bytes()`);

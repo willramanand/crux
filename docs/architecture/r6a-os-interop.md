@@ -245,6 +245,12 @@ R6a.5 (args / env / path / fs boundary), R6a.11 (bind-c input, link names, spawn
   trees). `Metadata` = kind + size + raw mtime (seconds + nanos since the Unix epoch, no time type).
   Windows symlink = any name-surrogate reparse point (symlinks and junctions, like Rust).
   `create_dir_all`: any failure on a path that is a directory afterwards = success (Rust's rule).
+- D853 (R6a.4d) `io::ErrorKind.device_error` ("input/output error"): EIO and Windows ERROR_CRC /
+  WRITE_FAULT / READ_FAULT / IO_DEVICE, so a read or write the device fails mid-file is named,
+  not `other`. Rust folds these into `Uncategorized`; Go and C name EIO. Other faults keep the
+  OS's own answer, as Rust: write_atomic onto a file open without delete sharing =
+  `permission_denied` (MoveFileExW ERROR_ACCESS_DENIED), create_dir_all through a file = Windows
+  `already_exists` / POSIX `not_a_directory`.
 - D852 (R6a.4f) global buffered stdout: `print` / `println` share one process-global 8 KiB buffer
   (C stdio rule): line-buffered when stdout is a console (GetConsoleMode) / terminal (isatty),
   block-buffered on a file / pipe. Storage lives in the runtime (`runtime/stdout.c`, Crux has no
@@ -849,6 +855,31 @@ Estimate: 11 steps / 27 slices
 - Left: BufWriter as a `$".."` target (`out.println($"..")`), Windows console `read_line` via
   ReadConsoleW (now ReadFile bytes in the console code page), `lines()` after DF.3, global buffered
   stdout, path in `io::Error` text (SX.3).
+
+### R6a.4d (branch `r6a-4d-fault-pass`, implementation notes)
+- R6a.4f review nits first: out_write indent, `BufWriter.line_flushed` doc (LineWriter tail),
+  `StdoutState.bytes: u8[OUT_CAPACITY]` + test `test_io_stdout_capacity_matches_runtime` ties it
+  to runtime `CRUX_STDOUT_CAPACITY`, D852 debt row says where an exit flush's cut UTF-8 tail goes.
+- D853 `device_error` kind. Fault shim gains `fault_fail_reads_after(n)` (Windows ERROR_CRC,
+  POSIX EIO).
+- Conformance rows (each prints the kind's text, rule 9f):
+  - shim (`std-os-fault`, O0 + O2): read failing mid-file -> `device_error`; plain write_file
+    out of space -> `storage_full` (prefix left, no atomicity promised); write_atomic out of
+    space -> `storage_full`, old file kept, no temp (4b); print filling the 8 KiB stdout
+    buffer while writes fail -> `storage_full`; failing exit flush dropped (exit 0, no stderr);
+    the fs program again under `--sanitize=address` runs clean.
+  - real OS (`test_fs_faults`, O0 + O2; linux-x64 / macos-arm64 `check`): Windows file open
+    with no sharing -> read_file `busy`, write_atomic `permission_denied` + target intact + no
+    temp; open file removed then read to its end -> all bytes, `exists` false; create_dir_all
+    through a file -> Windows `already_exists` / POSIX `not_a_directory`, nothing created;
+    canonical of a dangling symlink -> `not_found` (when the host allows symlinks); read_dir
+    x 50 while the harness deletes 2000 entries -> never fails, metadata there or gone;
+    metadata under a directory the user may not list (Windows deny ACL, POSIX mode 0) ->
+    `permission_denied`.
+- Windows delete-pending: metadata of a file whose delete is pending fails ERROR_ACCESS_DENIED
+  (STATUS_DELETE_PENDING; Rust the same) -> counted as gone in the listing row; debt row.
+- Link-size unchanged (`link-size` passes; the new kind is one match arm).
+- Left: debt rows `R6a.4d`.
 
 ### R6a.4f (branch `r6a-4f-fast-println`, implementation notes)
 - D852 global buffered stdout. `runtime/stdout.c` (included by `panic.c`, own sections): `struct
