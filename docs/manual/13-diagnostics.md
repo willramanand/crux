@@ -408,7 +408,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0122` | `@target` on an unsupported place, or a non-literal argument | [12](12-targets.md) |
 | `E0123` | several active definitions for one target | [12](12-targets.md) |
 | `E0201` | use of a moved value | [5](05-ownership.md) |
-| `E0202` | access conflicts with a live loan (also through `a[i]` on a user type) | [6](06-borrowing.md), [7](07-cleanup.md), [16](16-operators.md) |
+| `E0202` | access conflicts with a live loan (also through `a[i]` on a user type; a `push` while a view of the list lives) | [6](06-borrowing.md), [7](07-cleanup.md), [16](16-operators.md), [19](19-collections.md) |
 | `E0203` | use of a value moved on some paths | [5](05-ownership.md) |
 | `E0204` | reference outlives its source, or returned borrow not from the declared input | [6](06-borrowing.md) |
 | `E0205` | overlapping move / reassignment | [5](05-ownership.md) |
@@ -494,9 +494,9 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `P0003` | runtime: shift count out of range | [3](03-types.md) |
 | `P0004` | runtime: conversion out of range | [3](03-types.md) |
 | `P0005` | runtime: allocation failed | [5](05-ownership.md) |
-| `P0006` | runtime: index out of bounds | [11](11-arrays-views.md) |
+| `P0006` | runtime: index out of bounds | [11](11-arrays-views.md), [19](19-collections.md) |
 | `P0008` | runtime: unsafe precondition violated (`--unsafe-checks`: alignment, zero address, address overflow, overlap, slice length) | [14](14-unsafe-raw-memory.md) |
-| `P0009` | runtime: assertion failed (`assert`) | [2](02-toolchain.md) |
+| `P0009` | runtime: assertion failed (`assert`; also a failed `ArrayList` / `String` allocation, a full `push_within_capacity`, an index past the end of `insert` / `remove`) | [2](02-toolchain.md), [19](19-collections.md), [3](03-types.md) |
 | `P0010` | runtime: allocation alignment is not a power of two (`memory::alloc` / `free` / `realloc` with a runtime align) | [14](14-unsafe-raw-memory.md) |
 
 An `E9000` that says "internal compiler error" is a compiler bug: the message names the saved IR file to

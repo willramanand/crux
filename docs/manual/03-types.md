@@ -283,8 +283,8 @@ fn main(): i32 {
 ```
 
 Not yet: `let b = s.bytes();` (the view's bytes as a named local; `E0902` until views carry their
-origin). Pass `.bytes()` straight to a call, as the [UTF-8 section](#utf-8-stdstringutf8) does. Not yet: an
-owned `String` (`E0901`), text literals in `const`.
+origin). Pass `.bytes()` straight to a call, as the [UTF-8 section](#utf-8-stdstringutf8) does. Owned text is
+[`String`](#owned-text-string). Not yet: text literals in `const`.
 
 ### Raw text literals
 
@@ -315,8 +315,8 @@ fn main(): i32 {
 Interpolated text `$"..."` (and raw `$"""..."""`) puts expressions in `{...}` holes; `{{` and `}}`
 are literal braces. Today every hole must be constant text: the compiler folds the whole literal,
 and `"a" + "b"` on constant text, into one static `StringView` (D601, D607). A runtime value in a
-hole, or a hole alignment / format such as `{x,5}` / `{x:X4}`, is `E0901` until the owned `String`
-lands (R5, D600, D562).
+hole, or a hole alignment / format such as `{x,5}` / `{x:X4}`, is `E0901` until string
+formatting lands (R5.9, D600, D562).
 
 ```crux run expect-exit=12
 module types::interpolated;
@@ -333,7 +333,7 @@ module types::runtime_hole;
 
 fn main(): i32 {
     let n = 3;
-    let s = $"n = {n}";   // E0901: runtime holes need R5 `String`
+    let s = $"n = {n}";   // E0901: runtime holes need R5.9 formatting
     return 0;
 }
 ```
@@ -409,6 +409,143 @@ fn main(): i32 {
     return 101;
 }
 ```
+
+## Owned text: `String`
+
+`StringView` reads text that lives somewhere else; `std::string::String` owns its text. It is a growable
+`ArrayList<u8>` (chapter [19](19-collections.md)) that only ever holds well-formed UTF-8, so every safe
+operation appends whole scalars or validated bytes and `view()` never has to re-check.
+
+| | `StringView` | `String` |
+|---|---|---|
+| owns the bytes | no (a borrowed pointer + length) | yes (frees them when dropped) |
+| copyable | yes | no (moves; `String.from(view)` copies) |
+| grows | no | `push(c)`, `push_str(view)`, `push_utf8_lossy(bytes)` |
+| from a literal | `"text"` | `String.from("text")` |
+| length | `byte_len()` | `len()` (also bytes, not scalars) |
+| `==` | with a view | with a view or another `String` |
+
+Allocation follows `ArrayList`: `String.new()` and `String.from(..)` use the system heap and `String.using(alloc)`
+takes an `AllocRef`. `new()` allocates nothing until the first push; `with_capacity(n)` and `reserve(n)` make room
+ahead. Text equality is byte equality (no normalization).
+
+```crux run expect-exit=42
+module types::owned_text;
+
+import std::string::String;
+import std::string::StringView;
+
+fn width(text: StringView): usize {
+    return text.byte_len();
+}
+
+fn main(): i32 {
+    var s = String.from("h");
+    s.push('\u{e9}');          // appends the scalar's UTF-8 bytes: 2
+    s.push_str("llo ");        // 4
+    s.push('\u{1F600}');       // 4
+    if (s != "h\u{e9}llo \u{1F600}" || s.len() != 11) {
+        return 1;
+    }
+    return (width(s.view()) as i32) + 31;   // `view()` borrows the string, no copy
+}
+```
+
+A view of a `String` borrows it, so the string cannot change or move while the view lives, and (like `.bytes()`)
+the view cannot yet be bound to a local: pass `s.view()` straight to a call.
+
+```crux expect-error=E0902
+module types::bound_view;
+
+import std::string::String;
+
+fn main(): i32 {
+    var s = String.from("abc");
+    let v = s.view();   // E0902: bind a view of a String once views carry their origin
+    return v.byte_len() as i32;
+}
+```
+
+### Bytes in, text out
+
+Bytes become a `String` two ways. `String.from_utf8(bytes: ArrayList<u8>)` checks them and takes the list
+without copying; it fails with a `Utf8Error` (`offset` of the first bad sequence and its `kind`, as in
+`utf8::first_error` above), and on failure the bytes are dropped. `String.from_utf8_lossy(bytes: Slice<u8>)` never
+fails on content: each maximal ill-formed subpart becomes one U+FFFD (the Unicode 3.9 best practice, so
+`F1 80 80` before a `62` is one replacement, not three). `push_utf8_lossy` appends the same way to an
+existing string. Well-formed input comes out byte for byte.
+
+```crux run expect-exit=42
+module types::bytes_to_text;
+
+import std::collection::ArrayList;
+import std::string::String;
+
+fn main(): i32 {
+    var good = ArrayList<u8>.new();
+    good.push(0x63);
+    good.push(0xC3);
+    good.push(0xA9);    // "c" and U+00E9
+    let text = match String.from_utf8(move good) {
+        ok(t) => move t,
+        err(e) => String.new(),
+    };
+    if (text != "c\u{E9}") {
+        return 1;
+    }
+    var bad = ArrayList<u8>.new();
+    bad.push(0x61);
+    bad.push(0xE2);
+    bad.push(0x82);     // "a" then a truncated 3-byte sequence
+    let offset = match String.from_utf8(move bad) {
+        ok(t) => 0 as usize,
+        err(e) => e.offset,
+    };
+    if (offset != 1) {
+        return 2;
+    }
+    let raw: u8[5] = [0x61, 0xF1, 0x80, 0x80, 0x62];
+    let lossy = String.from_utf8_lossy(raw.slice(0, 5));
+    if (lossy != "a\u{FFFD}b") {
+        return 3;
+    }
+    return 42;
+}
+```
+
+### When allocation fails
+
+`push`, `push_str`, `push_utf8_lossy`, `reserve`, `from`, `with_capacity` and `from_utf8_lossy` stop the program
+with `P0009` ("String: allocation failed") when the allocator cannot give the memory. Each has a `try_` twin
+(`try_push`, `try_push_str`, `try_push_utf8_lossy`, `try_reserve`, `try_from`, `try_with_capacity`,
+`try_from_utf8_lossy`) that returns `fails AllocError` and leaves the string unchanged. The lossy forms size the
+result first and allocate at most once, so a failure never leaves half a replacement behind.
+
+```crux run expect-exit=42
+module types::try_text;
+
+import std::memory::AllocRef;
+import std::memory::Heap;
+import std::memory::testing::Failing;
+import std::shared::Shared;
+import std::string::String;
+
+fn main(): i32 {
+    let broken = Shared.new(Failing.new(Heap {}, 0));
+    var s = String.using(AllocRef.shared(broken.clone()));
+    let failed = match s.try_push_str("hello") {
+        ok() => false,
+        err(e) => true,
+    };
+    if (!failed || s.len() != 0) {
+        return 1;
+    }
+    return 42;
+}
+```
+
+Not yet: `$"..."` with runtime holes, which builds a `String` (R5.9, so `{n}` above stays `E0901`), `chars()` /
+scalar indexing and slicing by scalar boundaries, `+` on strings, and a `String` in a `const`.
 
 ## Evaluation order
 

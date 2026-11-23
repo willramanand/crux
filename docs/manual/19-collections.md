@@ -1,0 +1,247 @@
+# Collections: `ArrayList`
+
+`std::collection` holds the owned containers. This chapter covers `ArrayList<T>`, the growable contiguous
+list; owned text (`std::string::String`, a list of bytes that stays UTF-8) is in [chapter 3](03-types.md#owned-text-string).
+A list owns its elements and its heap block, keeps the allocator that made the block as an `AllocRef`
+([chapter 14](14-unsafe-raw-memory.md)), and frees both when it goes out of scope.
+
+| Job | `ArrayList<T>` |
+|---|---|
+| make one | `ArrayList<T>.new()` (global heap), `ArrayList<T>.using(alloc)` (any `AllocRef`) |
+| size | `len()`, `capacity()`, `is_empty()`, `allocator()` |
+| add | `push(v)`, `try_push(v)`, `push_within_capacity(v)`, `insert(i, v)`, `try_insert(i, v)` |
+| make room | `reserve(n)`, `try_reserve(n)`, `shrink_to_fit()` |
+| take out | `pop(): T?`, `remove(i): T`, `swap_remove(i): T`, `truncate(n)`, `clear()` |
+| read / write | `list[i]`, `list[i] = v`, `&mut list[i]` (bounds-checked, `P0006`) |
+| views, bulk | `collection::as_slice(&list)`, `as_mut_slice(&mut list)`, `extend_from_slice(&mut list, view)` (`T: Copy`) |
+| compare | `collection::equal(&a, &b)` (`T: ops::Eq`) |
+
+The operations that grow the block come in pairs: the plain form stops the program when the allocator
+fails, the `try_` form returns the `AllocError` and leaves the list as it was ([When allocation
+fails](#when-allocation-fails)). Nothing is allocated until the first push, and a zero-sized `T` never
+allocates at all.
+
+## Growing, indexing, popping
+
+`std::collection::ArrayList<T>` is a contiguous list that grows. It owns its elements and keeps its
+allocator as an `AllocRef` (chapter 14): `ArrayList.new()` uses the system heap,
+`ArrayList.using(a)` any allocator. Nothing is allocated until the first push.
+
+- `push(v)` grows the block when full; allocation failure stops the program (`P0009`).
+  `try_push(v)` returns the `AllocError` instead (the list is unchanged, `v` is dropped).
+  `push_within_capacity(v)` never allocates: on a full list it stops the program.
+- `reserve(n)` / `try_reserve(n)` make room for `n` more, so a loop of pushes after it allocates
+  nothing. `pop()` gives the last element back, or `null`.
+- `list[i]` / `list[i] = v` / `&mut list[i]` are bounds-checked (`P0006`). For `Copy` elements,
+  `collection::as_slice(&list)` / `as_mut_slice(&mut list)` give a view of all of them.
+- A view or element borrow borrows the list, so a push while one lives is `E0202` (the push may
+  move the block).
+- Dropping the list drops each element once, first to last, then frees the block. A zero-sized
+  `T` never allocates.
+
+```crux run expect-exit=42
+module arrays::lists;
+
+import std::collection;
+import std::collection::ArrayList;
+
+fn total(s: Slice<i32>): i32 {
+    var t: i32 = 0;
+    var i: usize = 0;
+    while (i < s.len()) {
+        t = t + s[i];
+        i = i + 1;
+    }
+    return t;
+}
+
+fn main(): i32 {
+    var xs = ArrayList<i32>.new();
+    xs.reserve(8);
+    var i: i32 = 1;
+    while (i <= 8) {
+        xs.push(i);
+        i = i + 1;
+    }
+    xs[0] = 10;
+    let last = xs.pop() ?? 0;
+    if (xs.len() != 7 || last != 8) {
+        return 1;
+    }
+    return total(collection::as_slice(&xs)) + 5;
+}
+```
+
+## Changing the middle
+
+
+- `insert(i, v)` shifts the elements from `i` on one place right (`i <= len()`); `try_insert`
+  returns the `AllocError` instead of stopping the program.
+- `remove(i)` gives the element at `i` back and shifts the rest left (order kept, O(len));
+  `swap_remove(i)` moves the last element into the hole instead (O(1), order not kept). An index
+  past the end stops the program (`P0009`).
+- `truncate(n)` drops every element from `n` on, first to last; `clear()` drops them all. Both keep
+  the capacity; `shrink_to_fit()` then gives the unused part back (an empty list frees its block).
+- For `Copy` elements, `collection::extend_from_slice(&mut list, view)` appends a copy of a whole
+  view with one copy (`try_extend_from_slice` too). `collection::equal(&a, &b)` compares two lists
+  element by element (`T: ops::Eq`); `a == b` on lists waits for conditional conformance.
+
+```crux run expect-exit=42
+module arrays::edits;
+
+import std::collection;
+import std::collection::ArrayList;
+
+fn main(): i32 {
+    var xs = ArrayList<i32>.new();
+    let start: i32[4] = [1, 2, 4, 5];
+    collection::extend_from_slice(&mut xs, &start);
+    xs.insert(2, 3);
+    let first = xs.remove(0);
+    let moved = xs.swap_remove(0);
+    xs.truncate(2);
+    xs.shrink_to_fit();
+    var want = ArrayList<i32>.new();
+    want.push(5);
+    want.push(3);
+    if (!collection::equal(&xs, &want) || xs.capacity() != 2) {
+        return 1;
+    }
+    return first + moved * 10 + 21;
+}
+```
+
+## Elements that own things
+
+The element type can be any type, owners included. The list moves a value in on `push` and hands it
+back on `pop` / `remove`; indexing borrows. Dropping the list drops each element once, first to last,
+and then frees the block, so a list of `String`s or a list of lists needs no cleanup code:
+
+```crux run expect-exit=42
+module collections::owners;
+
+import std::collection::ArrayList;
+import std::memory::AllocRef;
+import std::memory::Heap;
+import std::memory::testing::Counting;
+import std::shared::Shared;
+import std::string::String;
+
+fn main(): i32 {
+    let counting = Shared.new(Counting.new(Heap {}));
+    {
+        var names = ArrayList<String>.using(AllocRef.shared(counting.clone()));
+        names.push(String.from("alpha"));
+        names.push(String.from("be"));
+        names.push(String.from("gamma"));
+        names[1].push('t');          // `list[i]` borrows the element mutably
+        names[1].push('a');
+        let last = names.pop() ?? String.new();   // moved out; the caller owns it now
+        if (last != "gamma" || names.len() != 2 || names[1] != "beta") {
+            return 1;
+        }
+        var grid = ArrayList<ArrayList<i32>>.new();
+        var row = ArrayList<i32>.new();
+        row.push(7);
+        grid.push(move row);
+        if (grid[0][0] != 7) {
+            return 2;
+        }
+    }
+    if (counting.get().live_blocks() != 0) {   // every block the strings used was freed
+        return 3;
+    }
+    return 42;
+}
+```
+
+## When allocation fails
+
+`push`, `insert`, `reserve` and `extend_from_slice` allocate. When the allocator cannot give the block
+the program stops with `P0009` "ArrayList: allocation failed". A program that has to survive that (a
+server, a game with a memory budget) calls the `try_` twin: it returns `fails AllocError`, the list is
+unchanged, and the value that did not fit is dropped.
+
+`push_within_capacity(v)` never allocates: on a full list it stops the program, the way an assert would.
+`reserve(n)` first, then pushes, is the way to know a loop cannot fail half way:
+
+```crux run expect-exit=42
+module collections::failing;
+
+import std::collection::ArrayList;
+import std::memory::AllocRef;
+import std::memory::Heap;
+import std::memory::testing::Failing;
+import std::shared::Shared;
+
+fn main(): i32 {
+    // `Failing` makes allocation request 0 fail, like an out-of-memory machine.
+    let broken = Shared.new(Failing.new(Heap {}, 0));
+    var xs = ArrayList<i32>.using(AllocRef.shared(broken.clone()));
+    let failed = match xs.try_push(1) {
+        ok() => false,
+        err(e) => true,
+    };
+    if (!failed || xs.len() != 0) {
+        return 1;
+    }
+    var ys = ArrayList<i32>.new();
+    let reserved = match ys.try_reserve(4) {   // the heap does not fail here
+        ok() => true,
+        err(e) => false,
+    };
+    if (!reserved) {
+        return 2;
+    }
+    ys.push_within_capacity(40);
+    ys.push_within_capacity(2);
+    return ys[0] + ys[1];
+}
+```
+
+```crux run expect-panic="assertion failed: ArrayList: allocation failed (grown)"
+module collections::oom;
+
+import std::collection::ArrayList;
+import std::memory::AllocRef;
+import std::memory::Heap;
+import std::memory::testing::Failing;
+import std::shared::Shared;
+
+fn main(): i32 {
+    let broken = Shared.new(Failing.new(Heap {}, 0));
+    var xs = ArrayList<i32>.using(AllocRef.shared(broken.clone()));
+    xs.push(1);
+    return 0;
+}
+```
+
+## Views, equality and the free functions
+
+`as_slice` / `as_mut_slice`, `extend_from_slice` and `equal` are functions in `std::collection`, not
+methods, because each needs more of `T` than the list itself does: the views and the bulk copy need
+`T: Copy` (a view of bits you may copy), `equal` needs `T: ops::Eq`. A method would put the same bound on every
+list. `import std::collection;` and call `collection::equal(&a, &b)`.
+
+A view borrows the list (see the `E0202` rule above), so it must be gone before the next push or
+insert. Slicing a list of owners is not possible: the `Copy` bound is the rule (`E0102`), because a
+`Slice<String>` would let a copy of the view's bytes be an owner twice. Index the elements instead.
+
+```crux expect-error=E0102
+module collections::no_slice;
+
+import std::collection;
+import std::collection::ArrayList;
+import std::string::String;
+
+fn main(): i32 {
+    var names = ArrayList<String>.new();
+    names.push(String.from("a"));
+    let all = collection::as_slice(&names);   // E0102: String is not Copy
+    return all.len() as i32;
+}
+```
+
+Not yet: `a == b` on whole lists (it waits for conditional conformance, so `equal` is the way today),
+`for` loops over a list (use a counted loop and `list[i]`), `sort`, `iter` / `map` / `filter`, `Map<K, V>` and
+`Set<K>` (ROADMAP R5.10).

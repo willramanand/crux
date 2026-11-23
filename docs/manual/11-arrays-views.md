@@ -178,94 +178,9 @@ fn main(): i32 {
 }
 ```
 
-## Growable lists: `ArrayList`
+## Growable lists
 
-`std::collection::ArrayList<T>` is a contiguous list that grows. It owns its elements and keeps its
-allocator as an `AllocRef` (chapter 14): `ArrayList.new()` uses the system heap,
-`ArrayList.using(a)` any allocator. Nothing is allocated until the first push.
-
-- `push(v)` grows the block when full; allocation failure stops the program (`P0009`).
-  `try_push(v)` returns the `AllocError` instead (the list is unchanged, `v` is dropped).
-  `push_within_capacity(v)` never allocates: on a full list it stops the program.
-- `reserve(n)` / `try_reserve(n)` make room for `n` more, so a loop of pushes after it allocates
-  nothing. `pop()` gives the last element back, or `null`.
-- `list[i]` / `list[i] = v` / `&mut list[i]` are bounds-checked (`P0006`). For `Copy` elements,
-  `collection::as_slice(&list)` / `as_mut_slice(&mut list)` give a view of all of them.
-- A view or element borrow borrows the list, so a push while one lives is `E0202` (the push may
-  move the block).
-- Dropping the list drops each element once, first to last, then frees the block. A zero-sized
-  `T` never allocates.
-
-```crux run expect-exit=42
-module arrays::lists;
-
-import std::collection;
-import std::collection::ArrayList;
-
-fn total(s: Slice<i32>): i32 {
-    var t: i32 = 0;
-    var i: usize = 0;
-    while (i < s.len()) {
-        t = t + s[i];
-        i = i + 1;
-    }
-    return t;
-}
-
-fn main(): i32 {
-    var xs = ArrayList<i32>.new();
-    xs.reserve(8);
-    var i: i32 = 1;
-    while (i <= 8) {
-        xs.push(i);
-        i = i + 1;
-    }
-    xs[0] = 10;
-    let last = xs.pop() ?? 0;
-    if (xs.len() != 7 || last != 8) {
-        return 1;
-    }
-    return total(collection::as_slice(&xs)) + 5;
-}
-```
-
-Changing the middle of a list:
-
-- `insert(i, v)` shifts the elements from `i` on one place right (`i <= len()`); `try_insert`
-  returns the `AllocError` instead of stopping the program.
-- `remove(i)` gives the element at `i` back and shifts the rest left (order kept, O(len));
-  `swap_remove(i)` moves the last element into the hole instead (O(1), order not kept). An index
-  past the end stops the program (`P0009`).
-- `truncate(n)` drops every element from `n` on, first to last; `clear()` drops them all. Both keep
-  the capacity; `shrink_to_fit()` then gives the unused part back (an empty list frees its block).
-- For `Copy` elements, `collection::extend_from_slice(&mut list, view)` appends a copy of a whole
-  view with one copy (`try_extend_from_slice` too). `collection::equal(&a, &b)` compares two lists
-  element by element (`T: ops::Eq`); `a == b` on lists waits for conditional conformance.
-
-```crux run expect-exit=42
-module arrays::edits;
-
-import std::collection;
-import std::collection::ArrayList;
-
-fn main(): i32 {
-    var xs = ArrayList<i32>.new();
-    let start: i32[4] = [1, 2, 4, 5];
-    collection::extend_from_slice(&mut xs, &start);
-    xs.insert(2, 3);
-    let first = xs.remove(0);
-    let moved = xs.swap_remove(0);
-    xs.truncate(2);
-    xs.shrink_to_fit();
-    var want = ArrayList<i32>.new();
-    want.push(5);
-    want.push(3);
-    if (!collection::equal(&xs, &want) || xs.capacity() != 2) {
-        return 1;
-    }
-    return first + moved * 10 + 21;
-}
-```
+`std::collection::ArrayList<T>`, the growable list (push / pop / insert / remove, `try_` forms, allocators), has its own chapter: [Collections: `ArrayList`](19-collections.md).
 
 ## Embedding files
 
@@ -311,5 +226,4 @@ Not yet: `align = N` (aligned GPU / SIMD data, L4 slice 2), and returning an emb
 without a borrowed parameter (`E0204`: a signature cannot name the static lifetime yet).
 
 Not yet: `get_two_mut(i, j)` and `split_at_mut(mid)` (two live `&mut` into one array; they need
-`ref struct`, ROADMAP GE.1 slice 2). Growable arrays and owned buffers (std collections, ROADMAP R5),
-range `for` loops over views (spec open question; use the C `for` above), and text views (ROADMAP R2).
+`ref struct`, ROADMAP GE.1 slice 2). Range `for` loops over views (spec open question; use the C `for` above).

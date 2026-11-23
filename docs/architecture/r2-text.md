@@ -261,3 +261,9 @@ fuzz seeds, security audit.
   `docs/audits/2026-11-21-r2-security.md`: two fixes (nesting bound T2, linear nested scan T3),
   `crux-fuzz-utf8` harness + `tests/fuzz/utf8` / `tests/fuzz/text` seeds (all frontend replays),
   Linux libFuzzer short runs. Text constants kept as debt.
+- R5.5c (owned `String`, `r5-alloc-collections.md` `### R5.5a` / `### R5.5b`): the allocation-free slice above stays
+  as written; `std::string::String` (an `ArrayList<u8>` that only holds well-formed UTF-8) sits beside it in
+  `std/string.cx`. `StringView` stays compiler-known (`import std::string::StringView;`), `utf8::first_error` /
+  `maximal_subpart` back `String.from_utf8` / `from_utf8_lossy`. Manual ch 3 "Owned text: `String`" (String vs
+  StringView table, bytes in / text out, `try_` forms); debugger views show a `String` as its text. Runtime
+  `$"..."` holes (D600) stay `E0901` until R5.9 formatting.
