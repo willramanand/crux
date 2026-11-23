@@ -124,6 +124,7 @@ CPass Backend::sysv_pass(const Type& type, bool result, CRegisters* registers) {
         }
         if (record && record->c_layout) {
             std::vector<StorageLayout> own;
+            own.reserve(record->fields.size());
             for (const auto& field : record->fields) {
                 own.push_back(layout::field_layout(storage_layout(program, field.type), *record,
                                                    field, *program.target));
