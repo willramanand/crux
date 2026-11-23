@@ -22,9 +22,9 @@ Autorun (memory `autorun-active`): target S1 fmt + G4 full Rhift (user 2026-11-2
 **NEXT B:** R6a.4e slice 2: main `fails E` (error-print protocol), `io::BufWriter`, `Stdin.read_line`, perf println vs C printf, SIGPIPE / closed-stdout test, manual ch20 common tasks (r6a-os-interop.md `### R6a.4e slice 1` Left + `### R6a.4e design`); then R6a.5 R6a-I end (step 5 ~line 97: security review, perf, manual 'OS and files', version bump); 4d fault pass may go to lane C.
   Done `r6a-4e-io-dx` R6a.4e slice 1 D850: `io::print/println/eprint/eprintln` take `$".."` (checker `print_statement` -> hidden `io::Printer` local, 1 KiB stack, no heap), `Stdout/Stderr.write_str` + `io::write_str` (debt R6a.4e). Lane B next free D851.
   User review lane B: D850-D843 (r6a-os-interop.md Calls), D842-D840, D816-D839 (r5-alloc-collections.md Calls).
-**NEXT C:** S1 slice 8 (fmt-cx CLI + fuzz diff; crux-fmt-s1.md Steps 8 line ~90) once lane B lands R6a.4a-4c; else R6a.9c bind-c manifest + skip report + cache key (r6a-os-interop.md step 9c).
-  Done `r6a-9b-bind-c-kinds` R6a.9b: bind-c enums / unions / opaque / fn ptrs / macros (E0606) / bit-fields / handles as `distinct` (checker: distinct crosses C), per-target goldens + layout parity (notes `### R6a.9b`, debt R6a.9b). Lane C next free D-C254.
-  User review lane C: D-C253 (r6a-os-interop.md `### R6a.9b`), D-C252, D-C251 (r6a-os-interop.md `### R6a.9a` Calls), D-C250 (crux-for-agents.md), D-C249 (crux-fmt-s1.md), D-C244-D-C248; older ids in each doc's Calls + `git log -p -- STATE.md`.
+**NEXT C:** S1 slice 8 (fmt-cx CLI + fuzz diff; crux-fmt-s1.md Steps 8 line ~90) once lane B lands R6a.4c + R6a.4e; else SX.0 std DX corpus (ROADMAP `## SX`).
+  Done `r6a-9c-bind-c-manifest` R6a.9c: bind-c manifest `<stem>.bind-c.toml` (schema 1, untrusted reader), skip report, cache key (hit = no libclang load), nits (restate value, distinct tests) (notes `### R6a.9c`, debt R6a.9c). Lane C next free D-C256.
+  User review lane C: D-C255, D-C254 (r6a-os-interop.md `### R6a.9c`), D-C253, D-C252, D-C251, D-C250 (crux-for-agents.md), D-C249 (crux-fmt-s1.md); older ids in each doc's Calls + `git log -p -- STATE.md`.
 Overnight lead calls (user 2026-11-19: decide, review in morning): R3a merged via merge commit not ff (Zed pin). Plans saved
 as written by planners: `editor-tooling-r3.md` (D201-D221), `r4-foundations.md` (D102-D119; 4 sub-phases, R4d =
 closures + `&Interface` added, D103). Range-`for` syntax unspecified (spec §7) -> std uses `while` + `next()`

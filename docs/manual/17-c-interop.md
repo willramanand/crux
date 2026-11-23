@@ -327,9 +327,25 @@ end of the file.
 The header is untrusted input. No default include path is searched: every file it opens must lie
 under the header's own directory, an `--include DIR` or the `--sysroot DIR`, else nothing is
 written. `--define NAME[=VALUE]` sets macros. Two C names that land on one Crux name (a
-`struct stat` beside a function `stat`) are `E0611`. The file named by `--out` is the only write.
-libclang is loaded only by this command (`CRUX_LIBCLANG` overrides the path the build found); every
-other `crux` command runs without it.
+`struct stat` beside a function `stat`) are `E0611`. The file named by `--out` and its manifest are
+the only writes. libclang is loaded only by this command (`CRUX_LIBCLANG` overrides the path the
+build found); every other `crux` command runs without it.
+
+### Manifest, skip report and cache
+
+Beside `shapes.cx` bind-c writes `shapes.bind-c.toml` (`schema_version = 1`). It lists every header
+the parse opened (include root index, relative path, BLAKE3 digest), the cache key, a digest of the
+output and one `[[item]]` per bound item: where it came from (`origin`), `linkage` / `conv` /
+`ownership = "unknown"` for functions, `size` / `align` / field `offset_bits` for records, and the
+`nullability` of each C pointer (`nonnull` / `nullable` from `_Nonnull` / `_Nullable`, else
+`unspecified`). Every declaration not bound is a `[[skipped]]` entry and a
+`warning: bind-c: not bound: <kind> <name>: <reason>` line on stderr (macros: `E0606`).
+
+Running the same command again re-reads the listed headers; when the key (generator version,
+target, module, include roots, defines, the libclang file and every header's bytes) and the output
+are unchanged it prints `bind-c: shapes.cx is up to date`, repeats the skip report and does not load
+libclang. Any change regenerates. The manifest is treated as untrusted: a malformed one is reported
+(`warning: bind-c: ignoring shapes.bind-c.toml: <reason>`) and rewritten.
 
 ## C scalar types
 

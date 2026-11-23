@@ -548,6 +548,45 @@ Estimate: 11 steps / 27 slices
 - Left: unnamed padding / zero-width bit-fields, globals (`extern C let`), anonymous nested records,
   32-bit handle form, fn-ptr in a `T*?`-style nullable field: debt rows `R6a.9b`; 9c-9e (Steps 9).
 
+### R6a.9c (branch `r6a-9c-bind-c-manifest`, implementation notes)
+- Manifest `<stem>.bind-c.toml` beside `--out` (`src/bind_c/manifest.{hpp,cpp}`), `schema_version = 1`:
+  `generator` (1), `target`, `triple`, `module`, `clang` (version, informational), `key`, `output`
+  (BLAKE3 of the `.cx`), `[[input]]` per opened header (root index 0 = header dir, then `--include`s,
+  then sysroot; relative `/` path; digest), `[[item]]` per bound item in output order (kind, name,
+  c_name, origin = path relative to its bound root; functions `linkage` / `conv` / `ownership =
+  "unknown"` / `params` + `result_nullability`; records `size` / `align` / `fields` with
+  `offset_bits` (+ `bits`); enums / handles `repr`; typedef pointer `nullability`; constants `type`),
+  `[[skipped]]` (kind, name, reason). Nullability = `clang_Type_getNullability` (`_Nonnull` ->
+  `nonnull`, `_Nullable` -> `nullable`, else `unspecified`).
+- Skip report: each skip -> stderr `warning: bind-c: not bound: <kind> <name>: <reason>` (macros E0606);
+  the `.cx` `// Not bound:` trailer stays.
+- Cache (D-C254): key = BLAKE3 over length-prefixed generator version, target, module, header name,
+  sysroot flag, canonical roots, defines, libclang path / size / mtime, every input (root, path,
+  digest). Before loading libclang: existing `--out` + manifest -> read (untrusted), re-read each input
+  under the current roots (canonical path must stay under its root), recompute key, compare + output
+  digest -> `bind-c: <out> is up to date`, skip report replayed, exit 0. Else regenerate.
+- Reader (security review, D985 boundary): `read_bounded` 16 MiB, toml++ (nesting bounded by toml++),
+  `[[input]]` / `[[skipped]]` <= 2^20 entries each, strings non-empty <= 4096 printable ASCII (no
+  terminal escapes in a replayed report), digests 64 lower hex, paths relative / no `..` / no `:` /
+  no `\`, root 0..65535 then `< roots.size()`; parse errors name the line only (no file bytes echoed);
+  schema_version missing / non-integer / != 1 refused. Any rejection = named warning + regeneration.
+- Review nits fixed: restated macro dropped only when its value equals the enum constant's (else
+  E0611); checker tests `test_c_distinct_value` (accept export / fn pointer / field, refuse distinct
+  over f64 / bool / distinct, E0609).
+- Tests: ctest `bind-c` adds manifest goldens per target (`clang` / `key` lines masked), one skip-report
+  golden (same on both targets), cache hit / miss (same -> hit + mtime kept; other libclang path ->
+  miss; included header edit -> miss; output hand edit -> miss; `--define` change -> miss), 15
+  malformed-manifest cases.
+- Calls:
+  - D-C254 the cache lives in the manifest beside the output (a standalone `crux bind-c` re-run is a
+    no-op); libclang identity = file path + size + mtime so a hit never loads libclang. 9e reuses the key
+    with output in the build cache. Alt: `clang_getClangVersion` in the key (loads libclang every run).
+  - D-C255 pointer / fn-pointer fields in a `c struct` stay non-null `T*` (a `T*?` field is 16 bytes,
+    not C's null pointer); the manifest records each field's C nullability until a one-word nullable
+    field layout lands (debt, HX). Alt: skip records with pointer fields (loses most real structs).
+- Left: build integration + lock + `--locked` + vendor (9e), TOCTOU digest, fuzz seeds, Linux leg: debt
+  rows `R6a.9c`; fn-pointer / pointer field nullability (debt R6a.9b nits (1)); 9d-9e (Steps 9).
+
 ### R6a.2a (branch `r6a-2a-io-core`, implementation notes)
 - All Crux, no compiler change. `stdlib/std/io.cx`: `ErrorKind` (other, not_found, permission_denied,
   broken_pipe, interrupted, invalid_input, unexpected_eof, out_of_memory, write_zero), `Error { pub kind,

@@ -1138,8 +1138,8 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
         `c enum` (`r6a-7c-opaque-enum`, D-C240, E0604 / E0605 / E0607); [x] slice 4 7c `extern C let / var` + dllimport (`r6a-7d-extern-data`, D-C241, E0601 / E0602, ctest `c-data-twins`)
   - [ ] R6a.9 `crux bind-c` (C header -> Crux module, D984 / D985): [x] 9a core: CLI, libclang loaded at run time by
         bind-c only, functions / scalars / structs / typedefs / pointers, include-root + name trust (`r6a-9a-bind-c`,
-        D-C251 / D-C252, ctest `bind-c`); [x] 9b enums / unions / opaque / fn ptrs / macros / bit-fields / record arrays / handles as `distinct` (`r6a-9b-bind-c-kinds`, D-C253, per-target goldens + layout parity); [ ] 9c manifest +
-        cache key; [ ] 9d real SDKs; [ ] 9e `[c-import]` + trust seeds
+        D-C251 / D-C252, ctest `bind-c`); [x] 9b enums / unions / opaque / fn ptrs / macros / bit-fields / record arrays / handles as `distinct` (`r6a-9b-bind-c-kinds`, D-C253, per-target goldens + layout parity); [x] 9c manifest +
+        skip report + cache key (`r6a-9c-bind-c-manifest`, D-C254 / D-C255, manifest / skip goldens, hit / miss, malformed-manifest table); [ ] 9d real SDKs; [ ] 9e `[c-import]` + trust seeds
   - [x] R6a.8 link inputs: `crux.toml [target.<name>] libraries` -> link line (bare names, D988) + `@link::name` on extern / export C items (`r6a-8-link-inputs`, D-C242 / D-C243, user32 `MessageBeep` twin, rejected-name table + mutant, cache key)
 - [ ] C ABI imports/exports rest (M3; incl. `i128` / `u128` twin call test vs clang `__int128`, int128.md D46), `std::io` errors, `std::fs::file_size_utf8` + conformance + fault injection
 - [ ] Path/PathView, files, buffered I/O, env, args, time
