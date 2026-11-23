@@ -313,10 +313,10 @@ fn main(): i32 {
 ```
 
 Interpolated text `$"..."` (and raw `$"""..."""`) puts expressions in `{...}` holes; `{{` and `}}`
-are literal braces. Today every hole must be constant text: the compiler folds the whole literal,
-and `"a" + "b"` on constant text, into one static `StringView` (D601, D607). A runtime value in a
-hole, or a hole alignment / format such as `{x,5}` / `{x:X4}`, is `E0901` until string
-formatting lands (R5.9, D600, D562).
+are literal braces. When every hole is constant text the compiler folds the whole literal, and
+`"a" + "b"` on constant text, into one static `StringView` (D601, D607). A runtime value in a
+hole has no allocation-free value on its own: it needs a handler target such as
+`buf.try_write($"...")` (below), else `E0901` (D600).
 
 ```crux run expect-exit=12
 module types::interpolated;
@@ -333,8 +333,67 @@ module types::runtime_hole;
 
 fn main(): i32 {
     let n = 3;
-    let s = $"n = {n}";   // E0901: runtime holes need R5.9 formatting
+    let s = $"n = {n}";   // E0901: runtime holes need a handler target
     return 0;
+}
+```
+
+### Formatting into a `Buffer`
+
+`std::fmt::Buffer` formats into caller storage without allocating. `buf.try_write($"...")` runs one
+append per literal piece and per hole, left to right; every hole runs exactly once, even after the
+buffer is full (D608). A write that does not fit leaves the buffer as it was before the call and
+fails `FormatOverflow` (D842). A hole is `{expr[,alignment][:format]}`:
+
+| Hole type | Formats | Example |
+|-----------|---------|---------|
+| integers (8 to 64 bits) | `D` decimal (default), `X` / `x` hex, `B` binary, each with optional minimum digits; signed `X` / `x` / `B` print the two's-complement bits of the type's width | `{n:X4}` -> `00FF` |
+| `bool` | `true` / `false` | `{ok}` |
+| `char` | the scalar | `{c}` |
+| `StringView`, `String` | the text | `{name}` |
+
+`,n` pads with spaces to `n` scalars, right-aligned; `,-n` left-aligns; nothing is truncated. The
+format is checked at compile time (`E0125`: unknown specifier, bad digits or alignment, a specifier on
+a non-integer hole). Output is .NET invariant-culture compatible (`tests/vectors/fmt_int.json`).
+Floats, `String.format` and writing into a `String` come in later R5.9 steps.
+
+```crux run expect-exit=42
+module types::buffer_format;
+
+import std::fmt::Buffer;
+import std::fmt::FormatOverflow;
+
+fn wrote(r: Result<void, FormatOverflow>): bool {
+    return match r { ok() => true, err(e) => false, };
+}
+
+fn main(): i32 {
+    var storage: u8[32] = [0; 32];
+    var buf = Buffer.over(&mut storage);
+    let n: i32 = -42;
+    if (!wrote(buf.try_write($"n={n,5}|{255:X4}|{true}"))) {   // "n=  -42|00FF|true"
+        return 1;
+    }
+    let before = buf.len();
+    if (wrote(buf.try_write($"{"too long",40}"))) {             // does not fit
+        return 2;
+    }
+    if (buf.len() != before || before != 17) {
+        return 3;
+    }
+    return 42;
+}
+```
+
+```crux expect-error=E0125
+module types::bad_format;
+
+import std::fmt::Buffer;
+
+fn main() {
+    var storage: u8[8] = [0; 8];
+    var buf = Buffer.over(&mut storage);
+    let r = buf.try_write($"{true:X}");   // E0125: specifiers apply to integer holes only
 }
 ```
 

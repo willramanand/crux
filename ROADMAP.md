@@ -1000,6 +1000,8 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       String.format / append, lazy assert), C#-subset numeric formats checked at compile time (D610-D614).
       Check: .NET-invariant output vectors, 0 allocations for Writer / Buffer, every-hole-evaluated side-effect tests (D608)
       (F2 user `Format` / handler interfaces: after spec §11 interfaces)
+      (core done R5.9a: Writer, Buffer.try_write, int / bool / char / text holes, D614 E0125; notes
+      r5-alloc-collections.md `### R5.9a`; next R5.9b floats)
 - [ ] V0 `params` variadics (`docs/architecture/variadics.md` V0, D615-D621, D624): last param `params x: Slice<T>`,
       call site builds stack array, explicit slice pass-through, LSP signature help. Check: variadics.md
       verification (0 / 1 / N, `own T` order, no allocator calls in IR); C variadic calls = V1 with C interop M3

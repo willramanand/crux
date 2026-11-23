@@ -128,3 +128,6 @@ semantic tokens / hover; docs/Crux_Language_Spec.md §3 + §10; docs/manual chap
   `interpolated` -> `+` chain (`Expr::interpolation`), checker `concatenate_text` folds
   D601 / D607, runtime holes / alignment / format = E0901 until F1. Not yet: `const` text
   items, hole-expression formatting (verbatim), conformance json cases.
+- F1 core (R5.9a, `r5-9a-fmt-core`, D842 in r5-alloc-collections.md Calls): `std::fmt` Writer / Buffer,
+  handler lowering of `buf.try_write($"..")`, int / bool / char / text holes, D614 = E0125. Details:
+  r5-alloc-collections.md `### R5.9a`. Not yet: Writer sink handler, floats (R5.9b/c), String.format (R5.9d).

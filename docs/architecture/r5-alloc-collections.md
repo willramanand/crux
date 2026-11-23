@@ -115,7 +115,7 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
 ### R5b - formatting, variadics, maps, handles, bytes (6 steps / 15 slices)
 - R5.8a [x] B V0 `params` core (D615-D620). Deps none (only `Slice<T>`). Check: variadics.md Verification list.
 - R5.8b [S] C formatter, grammars (Zed re-pin), LSP signature help + hover, manual, fuzz seeds. Deps 8a.
-- R5.9a [O] B F1 core: `Writer` (D964), `Buffer` (`try_write fails FormatOverflow`), handler lowering, int / bool /
+- R5.9a [x] B F1 core: `Writer` (D964), `Buffer` (`try_write fails FormatOverflow`), handler lowering, int / bool /
   char / text holes, `D X x B` + alignment, D614 checks; E0901 lifted for handler targets (D600 stays). Deps 5a.
   Check: .NET invariant int vectors (`tests/vectors/fmt_int.json`); every hole runs on overflow (D608); Counting 0
   allocs; hole borrowing receiver -> E0202; `$"{i}"` into Buffer within 10% of hand loop.
@@ -316,6 +316,15 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   (4) a generic `T` unbound by explicit / expected types is bound by the first element (`count(1, 2)`
   -> i32); zero elements then E0102 "cannot infer"; (5) zero arguments pass `{align as ptr, 0}` (never
   null: `Slice<T>?` niche), no array. Alt: reserve `params` as a full keyword (breaks identifiers).
+- D842 (R5.9a) DECIDED (default; user review): F1 Buffer details string-format.md leaves open.
+  (1) `Buffer` = `ref struct` over caller storage (`Buffer.over(&mut storage)`, C# `Span` shape; no const
+  generics for an owned `u8[N]`); `try_write` appends; on overflow the buffer rolls back to where that call
+  started (all or nothing, like `Writer.write`), so it never holds half a message. (2) `FormatOverflow` =
+  one-variant enum `full`. (3) Alignment = signed integer literal only in F1 (`+n` allowed, .NET's
+  `String.Format` refuses `+`; const names later); cap +-999,999,999 like precision. (4) New code E0125
+  for every D614 format error; floats / `F E e G` = E0901 until R5.9b; unsupported hole types E0102.
+  (5) Handler target = `try_write` on a receiver path (local / field / deref) of type `std::fmt::Buffer`;
+  any other receiver keeps the ordinary method lookup. Alt: Buffer owns heap storage (one allocation).
 
 Estimate: 13 steps / 30 slices
 
@@ -637,3 +646,25 @@ Left (blocked, debt R5.8a): `own T` / destructor elements and `Slice<&T>` / slic
 existing E0901 "arrays of noncopyable / borrowed elements" in `Slice<T>` itself, so the destructor-order and
 slice-of-slice ambiguity cases wait for those arrays. R5.8b: formatter polish, grammars, LSP signature help /
 hover, fuzz seeds.
+
+### R5.9a
+F1 core (branch r5-9a-fmt-core, D842). `stdlib/std/fmt.cx`: `interface Writer { type Error; write }` (D964), `ref struct
+Buffer impl Writer` over caller storage (`over` / `len` / `capacity` / `clear` / `as_bytes`, `write` whole or
+nothing), enum `FormatOverflow { full }`, handler steps `fmt_begin` / `fmt_literal` / `fmt_text` / `fmt_bool` /
+`fmt_char` / `fmt_unsigned` / `fmt_signed` (bool result) + `fmt_finish(steps: Slice<bool>) fails FormatOverflow` (lowering builds the R5.8a pack; no `params` in std: tools/fmt-cx cannot parse it yet)
+(rolls back on overflow). Digits written backwards into a 64-byte stack scratch.
+Parser: hole `,align:format` text kept on the join (`link_name`, range in `field_indices`); E0901 moved to
+`concatenate_text` (no handler target, D600). Checker `interpolation_handler` (top of `expression_value`):
+`recv.try_write($"..")` (dotted Call or MethodCall, receiver = path, type `std.fmt.Buffer`) becomes
+`recv.fmt_finish(recv.fmt_begin(), step..)` with `operands_first` (steps run before the receiver borrow, D608);
+holes checked once and marked `Expr::prechecked`; `hole_format` = D614 checks (E0125). Signed holes pass
+their bit width so `X` / `x` / `B` print two's complement of the type (checked `as` cannot reinterpret).
+Hole reading the buffer (`{buf.len()}`) = E0202 for free (step call holds `&mut buf`).
+
+Tests: `test_fmt_buffer_interpolation` (all hole kinds, alignment, overflow rollback + both holes ran,
+Counting 0 allocations, `&mut Buffer` param receiver, plain literal, Writer.write, i64::MIN; O0 + O2),
+`test_fmt_int_vectors` (`tests/vectors/fmt_int.json`: 1343 .NET 10 invariant `String.Format` cases, i8..u64 x
+17 holes, `scripts/gen_fmt_int_vectors.ps1`; O0 + O2), `test_fmt_rejects` (E0125 x7, E0901 floats x2, E0102
+D603, E0202, E0901 no target). Manual ch3 "Formatting into a `Buffer`" + ch13 E0125; spec section 10 line.
+
+Left (debt R5.9a): generic `w.write($"..")` Writer sink handler; 128-bit holes; perf A/B vs hand loop.

@@ -31,7 +31,7 @@ static const DiagnosticChapter diagnostic_chapters[] = {
     {"12-targets.md", "Targets and `@target`", "Errors", "errors"},
     {"12-targets.md", "Targets and `@target`", "Errors", "errors"},
     {"11-arrays-views.md", "Arrays and views", "Variadic `params`", "variadic-params"},
-    {"03-types.md", "Types and numeric checks", "", ""},
+    {"03-types.md", "Types and numeric checks", "Text literals and `StringView`", "text-literals-and-stringview"},
     {"05-ownership.md", "Ownership and moves", "Use after move", "use-after-move"},
     {"18-closures.md", "Functions as values: `fn(A): R` and closures", "Closure bounds", "closure-bounds"},
     {"06-borrowing.md", "Borrowing and `from`", "Loans end at the last use", "loans-end-at-the-last-use"},
