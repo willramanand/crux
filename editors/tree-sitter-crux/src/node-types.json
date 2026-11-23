@@ -1943,8 +1943,18 @@
     "type": "from_clause",
     "named": true,
     "fields": {
+      "field": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
       "source": {
-        "multiple": false,
+        "multiple": true,
         "required": true,
         "types": [
           {

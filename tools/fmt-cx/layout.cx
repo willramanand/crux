@@ -701,6 +701,13 @@ fn signature(src: Slice<u8>, p: &mut Layout) {
     }
     if (eat(src, p, "from".bytes())) {
         identifier(src, p);
+        // R4b b7 `from self.text`; R4-14 (D949) `from a, b`.
+        while (eat(src, p, ".".bytes())) {
+            identifier(src, p);
+        }
+        while (eat(src, p, ",".bytes())) {
+            identifier(src, p);
+        }
     }
 }
 

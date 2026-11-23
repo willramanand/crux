@@ -221,7 +221,13 @@ module.exports = grammar({
     fails_clause: $ => seq('fails', field('error', $._type)),
 
     // Returned-borrow dependency contract: `fn f(a: &T, b: &T): &T from b`.
-    from_clause: $ => seq('from', field('source', $.identifier)),
+    // R4b b7: `from self.text` field path; R4-14 (D949): `from a, b` = several sources.
+    from_clause: $ => seq(
+      'from',
+      field('source', $.identifier),
+      repeat(seq('.', field('field', $.identifier))),
+      repeat(seq(',', field('source', $.identifier))),
+    ),
 
     parameter_list: $ => seq('(', commaSep($.parameter), ')'),
 

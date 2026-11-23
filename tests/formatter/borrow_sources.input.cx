@@ -1,0 +1,9 @@
+module main;
+struct Item{ n:i32; }
+struct Buf{ len:usize; }
+struct Core{ scale:i32; }
+enum Span{ Range{ from:i32, to:i32 }, Empty }
+fn pick(a:&Item,b:&Item,first:bool):&Item from a,b{ if (first) { return a; } return b; }
+fn Core.map(self:&Core,buf:&mut Buf):&mut Buf from self , buf{ return &mut *buf; }
+interface Picker{ fn choose(self:&Self,a:&Item,b:&Item):&Item from a,b; }
+fn main(){ let from = 1; let x = Span.Range{ from:from, to:2 }; }

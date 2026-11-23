@@ -328,6 +328,19 @@ class Formatter {
             }
         }
     }
+    // A signature's `from a, b` (contextual `from`: not a field `from:`, a binding or a call).
+    bool borrow_sources(size_t i, size_t end, const Item* previous) const {
+        if (items[i].text != "from" || !previous || i + 1 >= end || items[i + 1].comment) {
+            return false;
+        }
+        static constexpr std::array<std::string_view, 6> not_before{"{",   ",",   "(",
+                                                                    "let", "var", "."};
+        static constexpr std::array<std::string_view, 7> not_after{":", "=", "(", ".",
+                                                                   ",", ";", ")"};
+        return std::find(not_before.begin(), not_before.end(), previous->text) ==
+                   not_before.end() &&
+               std::find(not_after.begin(), not_after.end(), items[i + 1].text) == not_after.end();
+    }
     void render(size_t begin, size_t end, Role context, bool multi) {
         const Item* previous = nullptr;
         // IS1 C2: `struct S impl A, B {` / `u32 impl A, B;`: the conformance list's commas stay on
@@ -335,7 +348,8 @@ class Formatter {
         bool conformance_head = false;
         for (size_t i = begin; i < end; ++i) {
             const auto& item = items[i];
-            if (!item.comment && item.text == "impl") {
+            // R4-14 (D949): `fn f(..): &T from a, b {` keeps its source list on the head line too.
+            if (!item.comment && (item.text == "impl" || borrow_sources(i, end, previous))) {
                 conformance_head = true;
             } else if (!item.comment && (item.text == ";" || item.text == "{")) {
                 conformance_head = false;

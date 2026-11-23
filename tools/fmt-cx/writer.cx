@@ -419,6 +419,29 @@ fn multiline_commas(f: &mut Format): bool {
     };
 }
 
+// R4-14 (C++ `borrow_sources`): a signature's `from a, b` (contextual `from`: not a field `from:`,
+// a binding or a call).
+fn borrow_sources(src: Slice<u8>, f: &mut Format, i: usize, end: usize, has_previous: bool,
+                  previous: usize): bool {
+    if (is(src, f.items[i], "from".bytes()) == false || has_previous == false || i + 1 >= end) {
+        return false;
+    }
+    let next = f.items[i + 1];
+    if ((next.info & is_comment) != 0) {
+        return false;
+    }
+    let before = f.items[previous];
+    if (is(src, before, "{".bytes()) || is(src, before, ",".bytes()) ||
+        is(src, before, "(".bytes()) || is(src, before, "let".bytes()) ||
+        is(src, before, "var".bytes()) || is(src, before, ".".bytes())) {
+        return false;
+    }
+    return is(src, next, ":".bytes()) == false && is(src, next, "=".bytes()) == false &&
+        is(src, next, "(".bytes()) == false && is(src, next, ".".bytes()) == false &&
+        is(src, next, ",".bytes()) == false && is(src, next, ";".bytes()) == false &&
+        is(src, next, ")".bytes()) == false;
+}
+
 // `[value; count]` takes no trailing comma: its top level holds a `;`.
 fn repeat_literal(src: Slice<u8>, f: &mut Format, begin: usize, end: usize): bool {
     var i = begin + 1;
@@ -465,7 +488,8 @@ fn render(src: Slice<u8>, f: &mut Format, begin: usize, end: usize, context: u32
         let it = f.items[i];
         let start = it.start as usize;
         if ((it.info & is_comment) == 0) {
-            if (is(src, it, "impl".bytes())) {
+            if (is(src, it, "impl".bytes()) ||
+                borrow_sources(src, f, i, end, has_previous, previous)) {
                 conformance_head = true;
             } else if (is(src, it, ";".bytes()) || is(src, it, "{".bytes())) {
                 conformance_head = false;

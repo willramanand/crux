@@ -730,3 +730,42 @@ ref struct Tokens {
         (reference_type
           (mutable_specifier)
           (type_identifier))))))
+
+================================================================================
+Returned-borrow sources: field path and several inputs
+================================================================================
+
+fn pick(a: &Item, b: &Item): &Item from a, b;
+fn next(t: &T): &u8 from t.s;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (reference_type
+          (type_identifier)))
+      (parameter
+        (identifier)
+        (reference_type
+          (type_identifier))))
+    (reference_type
+      (type_identifier))
+    (from_clause
+      (identifier)
+      (identifier)))
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (reference_type
+          (type_identifier))))
+    (reference_type
+      (type_identifier))
+    (from_clause
+      (identifier)
+      (identifier))))
