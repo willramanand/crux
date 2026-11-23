@@ -1,0 +1,104 @@
+/// POSIX backend of the std OS layer (r6a-os-interop.md, D980; POSIX.1-2024 `read` / `write` /
+/// `exit`): libc syscall wrappers, never stdio. Private to std: `std::io` / `std::process`
+/// import it behind `@target::family("posix")`. A call interrupted by a signal (EINTR) is
+/// retried here, so callers never see it.
+module std::sys::posix;
+
+extern C fn read(fd: c_int, buffer: u8*, count: c_size): c_ptrdiff;
+extern C fn write(fd: c_int, buffer: const u8*, count: c_size): c_ptrdiff;
+extern C fn exit(code: c_int);
+@target::os("linux")
+extern C fn __errno_location(): c_int*;
+@target::os("macos")
+extern C fn __error(): c_int*;
+
+// One call moves at most this many bytes (SSIZE_MAX-safe on every target); longer requests
+// are short ops.
+const MAX_CHUNK: usize = 1073741824;
+const EINTR: i32 = 4;
+
+@target::os("linux")
+fn errno(): i32 {
+    var code: c_int = 0;
+    // SAFETY: __errno_location returns this thread's errno slot, valid for the thread's life.
+    unsafe {
+        code = *__errno_location();
+    }
+    return code;
+}
+
+@target::os("macos")
+fn errno(): i32 {
+    var code: c_int = 0;
+    // SAFETY: __error returns this thread's errno slot, valid for the thread's life.
+    unsafe {
+        code = *__error();
+    }
+    return code;
+}
+
+// std::io never imports this module on Windows; the stub keeps it checkable on every host
+// (std sources are checked as roots, `cruxc doc`).
+@target::os("windows")
+fn errno(): i32 {
+    return 0;
+}
+
+/// File descriptor 0 / 1 / 2.
+pub fn std_handle(which: u32): usize {
+    return which as usize;
+}
+
+/// Reads up to `buf.len()` bytes; 0 = end of input. The error is the errno value.
+pub fn read_handle(handle: usize, buf: SliceMut<u8>): usize fails i32 {
+    var count: usize = buf.len();
+    if (count > MAX_CHUNK) {
+        count = MAX_CHUNK;
+    }
+    while (true) {
+        var got: c_ptrdiff = 0;
+        // SAFETY: `buf` is live and writable for `count` bytes.
+        unsafe {
+            got = read(handle as c_int, buf.as_mut_ptr(), count as c_size);
+        }
+        if (got >= 0) {
+            return ok(got as usize);
+        }
+        let code = errno();
+        if (code != EINTR) {
+            return err(code);
+        }
+    }
+}
+
+/// Writes up to `bytes.len()` bytes and returns how many went out. The error is the errno
+/// value.
+pub fn write_handle(handle: usize, bytes: Slice<u8>): usize fails i32 {
+    var count: usize = bytes.len();
+    if (count > MAX_CHUNK) {
+        count = MAX_CHUNK;
+    }
+    while (true) {
+        var put: c_ptrdiff = 0;
+        // SAFETY: `bytes` is live and readable for `count` bytes.
+        unsafe {
+            put = write(handle as c_int, bytes.as_ptr(), count as c_size);
+        }
+        if (put >= 0) {
+            return ok(put as usize);
+        }
+        let code = errno();
+        if (code != EINTR) {
+            return err(code);
+        }
+    }
+}
+
+/// Ends the process with `code` (libc `exit`: atexit handlers run; std keeps no buffers).
+pub fn exit_process(code: i32): never {
+    // SAFETY: exit takes any status.
+    unsafe {
+        exit(code);
+    }
+    while (true) {}
+}

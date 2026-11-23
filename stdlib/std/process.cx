@@ -1,0 +1,14 @@
+/// The running process (r6a-os-interop.md R6a.2a): `exit`. Spawning children is R6a.5.
+module std::process;
+
+@target::os("windows")
+import std::sys::windows as sys;
+@target::family("posix")
+import std::sys::posix as sys;
+
+/// Ends the process at once with exit status `code`. Nothing after the call runs, cleanup
+/// (`drop`) of live values included; std keeps no output buffers, so written output is not
+/// lost. On POSIX the parent sees `code & 0xFF`.
+pub fn exit(code: i32): never {
+    sys::exit_process(code);
+}

@@ -42,7 +42,7 @@ topic; `docs/std-index.md` lists every public std item.
 | `unsafe { *p }`, `*mut T` / `*const T` | `unsafe { *p }`, `T*` / `const T*`, `&raw mut x` | manual 14 |
 | `extern "C" fn` / `#[link_name]` | `extern C fn f(x: c_int): c_int;` + `@link::name("sym")` | manual 17 |
 | `#[inline]`, `#[repr(C)]` | keyword `inline`, `c struct`; directives `@target::..`, `@link::..`, `@build::..` | spec 13 |
-| `println!("..")` | no macros; no stdout API yet (programs return an exit code) | ROADMAP R6a |
+| `println!("..")` | no macros; `var out = io::stdout(); try io::write_all(&mut out, "hi\n".bytes());` (`import std::io`), `process::exit(n)` | manual 20 |
 | `for x in xs` | `for (var i: usize = 0; i < xs.len(); i += 1)` or `while` | spec 7 |
 
 ## Functions, `var`, explicit `return`

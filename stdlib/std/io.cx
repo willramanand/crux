@@ -1,0 +1,200 @@
+/// Byte input / output (r6a-os-interop.md R6a.2a): `Read` / `Write`, the standard streams and
+/// `io::Error`. Unbuffered: every `write` is one OS call, so nothing is lost at `process::exit`.
+///
+/// `Write.write` may write fewer bytes than asked (a short write); `write_all` loops until all
+/// went out. `Read.read` returns 0 only at end of input; `read_to_end` loops to it. Calls
+/// interrupted by a signal are retried inside std. On Windows the streams use `ReadFile` /
+/// `WriteFile` (D980: never CRT stdio); console text is written as raw bytes for now (R6a.2b
+/// adds `WriteConsoleW`).
+module std::io;
+
+import std::collection::ArrayList;
+import std::collection;
+@target::os("windows")
+import std::sys::windows as sys;
+@target::family("posix")
+import std::sys::posix as sys;
+
+/// What went wrong, portable across targets. `Error.code` keeps the OS's own number.
+pub enum ErrorKind {
+    other,
+    not_found,
+    permission_denied,
+    /// Write to a pipe whose reader closed. On POSIX std leaves SIGPIPE at its default (ends the
+    /// process), so this kind reaches the caller only once the program ignores SIGPIPE (D844).
+    broken_pipe,
+    interrupted,
+    invalid_input,
+    unexpected_eof,
+    out_of_memory,
+    write_zero,
+}
+
+/// An I/O failure: a portable `kind` plus the OS error `code` (errno / Win32 error; 0 when
+/// std itself found the problem).
+pub struct Error {
+    /// The portable kind.
+    pub kind: ErrorKind;
+    /// The OS error number (errno on POSIX, `GetLastError` on Windows), 0 if none.
+    pub code: i32;
+}
+
+/// A byte source.
+pub interface Read {
+    /// Reads up to `buf.len()` bytes into the front of `buf` and returns how many; 0 means end
+    /// of input (or an empty `buf`).
+    fn read(self: &mut Self, buf: SliceMut<u8>): usize fails Error;
+}
+
+/// A byte sink. Unlike `std::fmt::Writer` (whole or nothing, D964), a write may be short.
+pub interface Write {
+    /// Writes a prefix of `bytes` and returns its length (0 only for an empty `bytes`).
+    fn write(self: &mut Self, bytes: Slice<u8>): usize fails Error;
+}
+
+/// Standard input.
+pub struct Stdin impl Read {
+    handle: usize;
+}
+
+/// Standard output.
+pub struct Stdout impl Write {
+    handle: usize;
+}
+
+/// Standard error.
+pub struct Stderr impl Write {
+    handle: usize;
+}
+
+/// The process's standard input.
+pub fn stdin(): Stdin {
+    return Stdin { handle: sys::std_handle(0) };
+}
+
+/// The process's standard output.
+pub fn stdout(): Stdout {
+    return Stdout { handle: sys::std_handle(1) };
+}
+
+/// The process's standard error.
+pub fn stderr(): Stderr {
+    return Stderr { handle: sys::std_handle(2) };
+}
+
+/// Reads from standard input; a pipe whose writer closed reads as end of input.
+pub fn Stdin.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails Error {
+    match sys::read_handle(self.handle, buf) {
+        ok(n) => {
+            return ok(n);
+        },
+        err(code) => {
+            return err(os_error(code));
+        },
+    }
+}
+
+/// One OS write to standard output (may be short).
+pub fn Stdout.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error {
+    return write_os(self.handle, bytes);
+}
+
+/// One OS write to standard error (may be short).
+pub fn Stderr.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error {
+    return write_os(self.handle, bytes);
+}
+
+fn write_os(handle: usize, bytes: Slice<u8>): usize fails Error {
+    match sys::write_handle(handle, bytes) {
+        ok(n) => {
+            return ok(n);
+        },
+        err(code) => {
+            return err(os_error(code));
+        },
+    }
+}
+
+/// Writes all of `bytes`, looping over short writes. A sink that accepts nothing fails
+/// `write_zero`; on any failure an unknown prefix of `bytes` may already be written.
+pub fn write_all<W: Write>(w: &mut W, bytes: Slice<u8>) fails Error {
+    var done: usize = 0;
+    while (done < bytes.len()) {
+        let n = try w.write(bytes.slice(done, bytes.len()));
+        if (n == 0) {
+            return err(Error { kind: ErrorKind.write_zero, code: 0 });
+        }
+        done += n;
+    }
+    return ok();
+}
+
+/// Reads until end of input, appending to `out`, and returns how many bytes were added. On a
+/// read failure the bytes read so far stay in `out`. Running out of memory fails
+/// `out_of_memory`.
+pub fn read_to_end<R: Read>(r: &mut R, out: &mut ArrayList<u8>): usize fails Error {
+    var chunk: u8[8192] = [0; 8192];
+    var total: usize = 0;
+    while (true) {
+        let n = try r.read(&mut chunk);
+        if (n == 0) {
+            return ok(total);
+        }
+        match collection::try_extend_from_slice(out, chunk.slice(0, n)) {
+            ok() => {},
+            err(e) => {
+                return err(Error { kind: ErrorKind.out_of_memory, code: 0 });
+            },
+        }
+        total += n;
+    }
+}
+
+fn os_error(code: i32): Error {
+    return Error { kind: kind_of(code), code: code };
+}
+
+// Win32 error code -> kind.
+@target::os("windows")
+fn kind_of(code: i32): ErrorKind {
+    if (code == 2 || code == 3) {
+        return ErrorKind.not_found; // ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND
+    }
+    if (code == 5) {
+        return ErrorKind.permission_denied; // ERROR_ACCESS_DENIED
+    }
+    if (code == 109 || code == 232) {
+        return ErrorKind.broken_pipe; // ERROR_BROKEN_PIPE / ERROR_NO_DATA
+    }
+    if (code == 87) {
+        return ErrorKind.invalid_input; // ERROR_INVALID_PARAMETER
+    }
+    if (code == 8 || code == 14) {
+        return ErrorKind.out_of_memory; // ERROR_NOT_ENOUGH_MEMORY / ERROR_OUTOFMEMORY
+    }
+    return ErrorKind.other;
+}
+
+// errno -> kind (values shared by Linux and macOS).
+@target::family("posix")
+fn kind_of(code: i32): ErrorKind {
+    if (code == 2) {
+        return ErrorKind.not_found; // ENOENT
+    }
+    if (code == 1 || code == 13) {
+        return ErrorKind.permission_denied; // EPERM / EACCES
+    }
+    if (code == 32) {
+        return ErrorKind.broken_pipe; // EPIPE
+    }
+    if (code == 4) {
+        return ErrorKind.interrupted; // EINTR
+    }
+    if (code == 22) {
+        return ErrorKind.invalid_input; // EINVAL
+    }
+    if (code == 12) {
+        return ErrorKind.out_of_memory; // ENOMEM
+    }
+    return ErrorKind.other;
+}

@@ -176,8 +176,9 @@ def safe_relative(text: str) -> str | None:
 
 
 def invoke(cruxc: list[str], args: list[str], cwd: Path) -> subprocess.CompletedProcess:
+    # stdin = DEVNULL: a run block that reads stdin sees end of input, never the caller's terminal.
     return subprocess.run([*cruxc, *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=TIMEOUT)
+                          errors="replace", timeout=TIMEOUT, stdin=subprocess.DEVNULL)
 
 
 def check_block(cruxc: list[str], mode: str, block: Block, entry: str, extra: list[str], cwd: Path,

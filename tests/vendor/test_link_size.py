@@ -10,6 +10,8 @@
    one of two functions: the unused function's data is absent from the executable, the used
    one's present, with and without debug info. A C caller stands in for Crux until extern C
    (M3) lets a Crux module call vendored code.
+5. io-only (R6a.2a): writing stdout through std::io keeps exactly the stream write path; no
+   stdin / read / process / fs / collection code survives.
 
 Usage: test_link_size.py <cruxc> <work dir>
 """
@@ -35,6 +37,12 @@ HELLO_DEBUG = {"main", "crux_fn_hello$main"}
 MULTI_DEBUG = {"main", "crux_fn_multi$main", "crux_fn_multi$used_helper", "crux_fn_std.string.utf8$validate",
                "crux_fn_std.string.utf8$step", "crux_fn_std.string.utf8$fail",
                "crux_fn_std.string.utf8$continuation"}
+# Reached from an io-only main (generic instances without their `$g<hash>` suffix).
+SYS = "crux_fn_std.sys." + ("windows" if WINDOWS else "posix")
+IO_DEBUG = {"main", "crux_fn_io_only$main", "crux_fn_std.io$stdout", "crux_fn_std.io$write_all",
+            "crux_fn_std.io$Stdout.Write.write", "crux_fn_std.io$write_os", "crux_fn_std.io$os_error",
+            "crux_fn_std.io$kind_of", SYS + "$std_handle", SYS + "$write_handle"}
+IO_DEBUG.add(SYS + ("$win32_code" if WINDOWS else "$errno"))
 
 
 def expect(name, condition, detail=""):
@@ -193,6 +201,29 @@ def main():
             print(f"     {label} symbols from Crux inputs: {sorted(symbols)}")
             own = {s for s in symbols if s.startswith("crux_fn_") or s == "main"}
             expect(f"{label}: Crux functions == reachable set", own == pinned, f"{sorted(own)}")
+
+    # 5. R6a.2a io-only: a program writing stdout through std::io keeps only the stream path
+    # (stdout, write_all, the backend write + its error map); no read / stdin / read_to_end,
+    # no process / fs symbols, at O0 with debug info too.
+    (work / "io.cx").write_text(
+        "module io_only;\nimport std::io;\n\n"
+        "fn main(): i32 {\n    var out = io::stdout();\n"
+        "    match io::write_all(&mut out, \"io-ok\".bytes()) {\n        ok() => {\n            return 0;\n"
+        "        },\n        err(e) => {\n            return 1;\n        },\n    }\n}\n", encoding="utf-8")
+    for label, extra in (("io", ["--release"]), ("io-debug", ["--debug=full"])):
+        built, io_exe, io_line, text = build(cruxc, work, label, *extra, source="io.cx")
+        if expect(f"{label}: builds", built.returncode == 0 and io_exe.is_file(), built.stdout + built.stderr):
+            ran = subprocess.run([str(io_exe)], capture_output=True)
+            expect(f"{label}: runs", ran.returncode == 0 and ran.stdout == b"io-ok", f"{ran}")
+            symbols = surviving_symbols(text, crux_inputs(io_line, work))
+            own = {s for s in symbols if s.startswith("crux_fn_") or s == "main"}
+            print(f"     {label} Crux functions: {sorted(own)}")
+            banned = [s for s in own if any(p in s for p in (
+                "std.process", "std.fs", "read", "stdin", "stderr", "collection"))]
+            expect(f"{label}: no read / process / fs / collection code", not banned, f"{sorted(banned)}")
+            if label == "io-debug":
+                plain = {re.sub(r"\$g[0-9a-f]+$", "", s) for s in own}
+                expect(f"{label}: Crux functions == stream write path", plain == IO_DEBUG, f"{sorted(plain)}")
 
     # 3. Unused vendored function out, used one in (release + debug link).
     (work / "fixv.c").write_text(

@@ -1,0 +1,117 @@
+/// Windows backend of the std OS layer (r6a-os-interop.md, D980): narrow Win32 calls, never
+/// CRT stdio. Private to std: `std::io` / `std::process` import it behind `@target::os`.
+/// Handles are pointer-width integers (`HANDLE`), so a missing or invalid handle is a
+/// failed call, never a dangling pointer.
+module std::sys::windows;
+
+extern C fn GetStdHandle(which: u32): c_size;
+extern C fn ReadFile(
+    handle: c_size,
+    buffer: u8*,
+    count: u32,
+    done: u32*,
+    overlapped: c_size
+): c_int;
+extern C fn WriteFile(
+    handle: c_size,
+    buffer: const u8*,
+    count: u32,
+    done: u32*,
+    overlapped: c_size
+): c_int;
+extern C fn GetLastError(): u32;
+extern C fn ExitProcess(code: c_int);
+
+// One call moves at most this many bytes (DWORD count); longer requests are short ops.
+const MAX_CHUNK: usize = 1073741824;
+const ERROR_BROKEN_PIPE: u32 = 109;
+
+/// The handle of standard input (0), output (1) or error (2).
+pub fn std_handle(which: u32): usize {
+    // STD_INPUT_HANDLE = (DWORD)-10, STD_OUTPUT_HANDLE = -11, STD_ERROR_HANDLE = -12.
+    let id: u32 = 4294967286 - which;
+    var handle: c_size = 0;
+    // SAFETY: GetStdHandle only reads the process parameter block.
+    unsafe {
+        handle = GetStdHandle(id);
+    }
+    return handle as usize;
+}
+
+/// Reads up to `buf.len()` bytes; 0 = end of input. The error is the Win32 error code. A pipe
+/// whose writer closed (ERROR_BROKEN_PIPE) is end of input.
+pub fn read_handle(handle: usize, buf: SliceMut<u8>): usize fails i32 {
+    var count: usize = buf.len();
+    if (count > MAX_CHUNK) {
+        count = MAX_CHUNK;
+    }
+    var done: u32 = 0;
+    var status: c_int = 0;
+    var code: u32 = 0;
+    // SAFETY: `buf` is live and writable for `count` bytes; `done` outlives the call.
+    unsafe {
+        status = ReadFile(
+            handle as c_size,
+            buf.as_mut_ptr(),
+            count as u32,
+            &raw mut done,
+            0
+        );
+        if (status == 0) {
+            code = GetLastError();
+        }
+    }
+    if (status == 0) {
+        if (code == ERROR_BROKEN_PIPE) {
+            return ok(0);
+        }
+        return err(win32_code(code));
+    }
+    return ok(done as usize);
+}
+
+/// Writes up to `bytes.len()` bytes and returns how many went out. The error is the Win32
+/// error code.
+pub fn write_handle(handle: usize, bytes: Slice<u8>): usize fails i32 {
+    var count: usize = bytes.len();
+    if (count > MAX_CHUNK) {
+        count = MAX_CHUNK;
+    }
+    var done: u32 = 0;
+    var status: c_int = 0;
+    var code: u32 = 0;
+    // SAFETY: `bytes` is live and readable for `count` bytes; `done` outlives the call.
+    unsafe {
+        status = WriteFile(
+            handle as c_size,
+            bytes.as_ptr(),
+            count as u32,
+            &raw mut done,
+            0
+        );
+        if (status == 0) {
+            code = GetLastError();
+        }
+    }
+    if (status == 0) {
+        return err(win32_code(code));
+    }
+    return ok(done as usize);
+}
+
+// A Win32 error code as i32 (all fit; anything larger keeps its bits as a negative).
+fn win32_code(code: u32): i32 {
+    if (code > 2147483647) {
+        return (code - 2147483648) as i32 - 2147483647 - 1;
+    }
+    return code as i32;
+}
+
+/// Ends the process with `code` (the exit status a parent sees).
+pub fn exit_process(code: i32): never {
+    // SAFETY: ExitProcess takes any status (a DWORD; an int has the same Win64 ABI).
+    unsafe {
+        ExitProcess(code);
+    }
+    while (true) {}
+}

@@ -14843,6 +14843,87 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(program, exit_code=0, mode=mode)
 
+    IO_ECHO = (
+        "module main;\nimport std::io;\nimport std::process;\n"
+        "import std::collection::ArrayList;\nimport std::collection;\n"
+        "fn stop(code: i32): never { process::exit(code); }\n"
+        "fn main(): i32 {\n"
+        "    var data = ArrayList<u8>.new();\n"
+        "    var input = io::stdin();\n"
+        "    match io::read_to_end(&mut input, &mut data) {"
+        " ok(n) => { if (n != data.len()) { return 3; } }, err(e) => { return 2; }, }\n"
+        "    var out = io::stdout();\n"
+        "    match io::write_all(&mut out, collection::as_slice(&data)) {"
+        " ok() => {}, err(e) => { return 4; }, }\n"
+        "    var errs = io::stderr();\n"
+        "    match io::write_all(&mut errs, \"done\".bytes()) { ok() => {}, err(e) => { return 5; }, }\n"
+        "    if (data.len() > 0) { stop(7); }\n"
+        "    return 0; }\n")
+
+    def test_io_pipe_round_trip(self):
+        # R6a.2a: a child fed stdin through a pipe echoes it to stdout with read_to_end +
+        # write_all (every byte value, > one 8 KiB read chunk), writes stderr, then leaves via
+        # process::exit(7) from a `never` helper. Empty input -> returns 0. O0 + O2.
+        source = self.fixture(self.IO_ECHO)
+        payload = bytes(range(256)) * 97 + b"tail"
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                executable = source.parent / (f"echo-{mode}" + (".exe" if os.name == "nt" else ""))
+                args = ["build", source, "-o", executable, "--format", "json"]
+                if mode == "release":
+                    args.append("--release")
+                data = self.envelope(self.invoke(*args))
+                self.assertEqual(data["status"], "success", data)
+                run = subprocess.run([str(executable)], input=payload, capture_output=True,
+                                     timeout=10 * SCALE)
+                self.assertEqual(run.returncode, 7, run.stderr)
+                self.assertEqual(run.stdout, payload)
+                self.assertEqual(run.stderr, b"done")
+                empty = subprocess.run([str(executable)], input=b"", capture_output=True,
+                                       timeout=10 * SCALE)
+                self.assertEqual((empty.returncode, empty.stdout, empty.stderr), (0, b"", b"done"))
+
+    def test_io_interfaces(self):
+        # R6a.2a: user Read / Write impls through the generic helpers. write_all loops over
+        # short writes and fails write_zero (code 0) on a sink that takes nothing; read_to_end
+        # appends after existing bytes across short reads. The program also checks for the
+        # POSIX backend (EINTR loop, errno) on linux / macos. O0 + O2.
+        program = (
+            "module main;\nimport std::io;\nimport std::collection::ArrayList;\n"
+            "import std::collection;\nimport std::io::Read;\nimport std::io::Write;\n"
+            "struct Trickle impl Write { got: ArrayList<u8>; cap: usize; }\n"
+            "fn Trickle.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error {\n"
+            "    var n = bytes.len(); if (n > self.cap) { n = self.cap; }\n"
+            "    collection::extend_from_slice(&mut self.got, bytes.slice(0, n)); return ok(n); }\n"
+            "struct Drip impl Read { left: usize; }\n"
+            "fn Drip.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error {\n"
+            "    if (self.left == 0 || buf.len() == 0) { return ok(0); }\n"
+            "    buf[0] = 'a' as u8 + (self.left % 26) as u8; self.left -= 1; return ok(1); }\n"
+            "fn main(): i32 {\n"
+            "    var t = Trickle { got: ArrayList<u8>.new(), cap: 3 };\n"
+            "    match io::write_all(&mut t, \"hello world\".bytes()) {"
+            " ok() => {}, err(e) => { return 1; }, }\n"
+            "    if (t.got.len() != 11 || t.got[10] != 'd' as u8) { return 2; }\n"
+            "    var z = Trickle { got: ArrayList<u8>.new(), cap: 0 };\n"
+            "    match io::write_all(&mut z, \"x\".bytes()) { ok() => { return 3; },"
+            " err(e) => { if (e.code != 0) { return 4; } match (e.kind) { .write_zero => {}, _ => { return 9; }, } }, }\n"
+            "    match io::write_all(&mut z, \"\".bytes()) { ok() => {}, err(e) => { return 5; }, }\n"
+            "    var d = Drip { left: 20000 };\n"
+            "    var out = ArrayList<u8>.new(); out.push(7);\n"
+            "    match io::read_to_end(&mut d, &mut out) {"
+            " ok(n) => { if (n != 20000) { return 6; } }, err(e) => { return 7; }, }\n"
+            "    if (out.len() != 20001 || out[0] != 7 || out[1] != 'g' as u8) {"
+            " return 8; }\n"
+            "    return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        for target in ("linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                source = self.fixture(self.IO_ECHO)
+                result = self.invoke("check", source, "--target", target, "--format", "json")
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+
     def test_fmt_rejects(self):
         # R5.9a D614: format text checked at compile time; holes that borrow the buffer conflict
         # with the write (E0202); unsupported hole types name D603.
