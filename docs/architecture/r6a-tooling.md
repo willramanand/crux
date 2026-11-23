@@ -45,7 +45,8 @@ Observed (Windows x86_64-pc-windows-msvc, clang 23, lld-link):
   a loaded manifest (no-arbitrary-limits). Alt: confine paths to the project / workspace root (breaks
   sibling deps), or a count cap.
 - D-C2: bool C test lives at the IR level until `extern C` / `export C` land (M3 C ABI imports/exports);
-  then port it to real declarations. Alt: wait for M3 (no coverage meanwhile).
+  then port it to real declarations. Alt: wait for M3 (no coverage meanwhile). Ported in R6a.1
+  (`tests/interop_twins/test_c_scalars.py`, r6a-os-interop.md `### R6a.1`).
 
 ## Notes
 

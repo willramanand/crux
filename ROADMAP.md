@@ -1027,7 +1027,11 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       `zeroext i1`, step 6b; MSVC dirty-upper-bit exposure)
 - [ ] ASan "C twin" (H1 D84): a C `extern` heap overflow called from Crux under `--sanitize=address`, report
       names the Crux caller file:line (H1.5 used the test-only `CRUX_INTERNAL_RUNTIME_FAULT=heap-overflow`)
-- [ ] C ABI imports/exports (M3; incl. `i128` / `u128` twin call test vs clang `__int128`, int128.md D46), `std::io` errors, `std::fs::file_size_utf8` + conformance + fault injection
+- [ ] C ABI imports/exports (M3; steps `docs/architecture/r6a-os-interop.md` Steps)
+  - [x] R6a.1 `extern C fn` / `export C fn` + `c_*` scalars (`r6a-1-extern`, D-C234-D-C235): E0603 / E0608 /
+        E0609 / E0610 / E0611 / E0830, C-conv sigs `src/lowering/c_abi.cpp`, ctest `c-scalar-twins` (D-C2 port),
+        manual ch17, M3a "partial". Linux twin leg = debt (G4)
+- [ ] C ABI imports/exports rest (M3; incl. `i128` / `u128` twin call test vs clang `__int128`, int128.md D46), `std::io` errors, `std::fs::file_size_utf8` + conformance + fault injection
 - [ ] Path/PathView, files, buffered I/O, env, args, time
 
 - [ ] C header import tool (SDL3, Vulkan, OpenGL, platform APIs), C callbacks; imports keep calling conventions (H6),

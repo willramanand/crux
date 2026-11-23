@@ -185,3 +185,30 @@ R6a.5 (args / env / path / fs boundary), R6a.11 (bind-c input, link names, spawn
 - D989 C headers + ABI manifest + lib outputs -> R6b; capability says M3a "partial". Alt: finish M3a here (+3 slices).
 
 Estimate: 11 steps / 27 slices
+
+### R6a.1 (branch `r6a-1-extern`, implementation notes)
+- Parse: `extern|export <Word>` before `fn`; word != `C` -> E0608, `extern C let` / `var` -> E0610 (storage = later
+  step). `Function::c_abi` (None / Extern / Export). Extern = no body (body / `=>` -> E0603), empty Block, marked
+  `unsafe_function` -> existing E0830 path covers calls outside `unsafe`. Checker body pass + borrow checker skip
+  extern; lowering never defines it, declares it on first call (`Callee.foreign` -> default visibility, not hidden).
+- Symbol = plain fn name (`link_name`), ASCII `[A-Za-z_][A-Za-z0-9_]*` only (E0603; security: no linker-directive
+  or quoting chars reach the object file). E0611 = dup across modules, `main`, `crux_*`. Generic C fn -> E0609.
+- C scalars resolve in `resolve_type_shape` via `target.cpp c_scalar_type` (c_char u8 on aarch64-linux; c_long /
+  c_ulong 32 on Windows, 64 else), spelling kept for messages. Signature check uses the written type: native
+  `bool`, `char`, enum, struct, view, ref, `T*?`, i128, `fails` -> E0609 with a hint.
+- Lowering `src/lowering/c_abi.cpp`: `signature()` forwards C fns; native ABI untouched. Extension keys on the
+  calling convention, not the OS (clang facts): signext / zeroext on 8 / 16-bit ints for x86_64 SysV and Apple arm64
+  (`c_extends_small_integers`); none on Win64, AAPCS64 (linux-arm64) or Windows ARM64. bool zeroext on every x86_64
+  target + Apple arm64 (`c_bool_zeroext`), plain on linux / windows arm64. bool param stays `i8` (+ zeroext where
+  bool is zeroext; clang `i1`, ABI-equal, D-C2 dirty-bit checks), result `i1`. Export linkage external.
+  ctest `c-abi-ir` (tests/c_abi_probe.cpp) pins the attribute shape of all 6 targets vs `clang --target` IR.
+- Tests: `tests/interop_twins/test_c_scalars.py` (ctest `c-scalar-twins`, 19 scalars x echo + widen both ways,
+  O0 + O2, attrs vs `clang -S -emit-llvm`, D-C2 port incl. MSVC dirty upper bits); C side links via the test-only
+  vendor fixture (`CRUX_INTERNAL_VENDOR_*`) until R6a.8 `libraries`. Rejections: test_compiler.py
+  `test_c_functions_reject`; manual ch17 doctests.
+- Calls:
+  - D-C234 `c_bool` = native `bool` inside Crux (same type, 0 / 1); distinct only by written spelling in a C
+    signature (native `bool` refused there). `.from_bool` / `.to_bool` not added. Alt: own type + conversions.
+  - D-C235 extern C fn = `unsafe fn` (every call needs `unsafe`), symbols `main` / `crux_*` reserved for the
+    runtime (E0611). Alt: `safe extern` marker; reserve only exact runtime names.
+- Debt: `docs/hardening-debt.md` rows `abi | R6a.1`.
