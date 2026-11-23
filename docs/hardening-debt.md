@@ -331,6 +331,8 @@ phases (ROADMAP `HX1` before S1 fmt, `HX2` before G1 Rhift) work this list top t
 
 - [ ] fmt | R5.9a review nit: non-Buffer `x.try_write($"..")` keeps its AST shape (probe on a copy, `e` rewritten only after the Buffer check) but no test pins it -> add run case: user struct with own `try_write(self: &mut T, s: StringView)` called as `l.try_write($"ab{"c"}")`, check result + side effect | src/checker.cpp:9532-9561, tests/test_compiler.py R5.9a handler test | HX
 
+- [ ] diag | AX review nits: (1) lifetime note fires on any unterminated one-letter char literal (`let c = 'a;`) -> gate on lifetime context (prev `&` / `<` / `,`) or reword 'if this is a lifetime', add `'a;` no-note case | src/source.cpp:619-638; (2) `S::new` note uses `&token == &ts[pos]` pointer identity, silently dropped for a copied token -> compare spans / explicit flag | src/parser.cpp:829; (3) Vec / Option note also fires for a user-defined non-generic `struct Vec` written with type args -> note only when the name resolves to no type | src/checker.cpp:1518 | HX
+
 ## Tooling (lane C)
 - [x] fmt-cx | (done `s1-fmt-2`) S1 slice 1 lexer: `$"` holes skipped by brace depth (text literal nested in a hole not scanned); `.invalid` has no error codes and no negative tests (C++ E0006 / E0007 / E0100); char literals not validated; trivia not emitted; corpus = 34 files, no fuzz | tools/fmt-cx/lex.cx interpolated / next, tests/test_fmt_cx.py | S1 slice 2
 - [x] fmt-cx | (done `s1-fmt-3`, D-C48 fixed cap 32) S1 slice 2: E0002 `$"` nesting limit not ported, Crux hole / interpolated recursion uncapped (stack overflow on hostile depth) (D-C46) | tools/fmt-cx/lex.cx hole / interpolated | HX
