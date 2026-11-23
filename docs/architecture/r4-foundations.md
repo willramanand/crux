@@ -547,6 +547,13 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
      Fn / FnMut bound (E0414) nor `&Fn` (E0102). Moving out a borrowed capture is E0205 (hint
      `[move x]`); a nested closure moving a name its enclosing closure captures is E0901.
      Alt: Rust's `move` closure keyword (all captures by value); FnOnce chosen at the bound.
+752. D752 (d4 slice 2): `F: FnOnce(A): R` on a generic fn's parameter is met by every closure
+     (Fn / FnMut / FnOnce), `&Fn` / `&mut FnMut`, an Fn / FnMut / FnOnce-bounded parameter and a
+     `fn(A): R`; an FnOnce-bounded parameter meets no Fn / FnMut bound (E0414). `f(a)` passes
+     `move f` (second call E0201); `f: &F` with F FnOnce is E0102. Instances: an FnOnce env goes
+     by value, an Fn / FnMut env by `&f` / `&mut f` (it then drops at the instance's scope end).
+     `own Fn..` through `new` + the all-owned rule split to slice 3 (time box). Alt: refuse Fn /
+     FnMut closures at FnOnce bounds; borrow-only FnOnce calls.
 828. D828 (d1b builder) vtable release slots are trailing: `[req 0..N-1, drop, size, align]` (N = requirement
      count). Requirement slot indices stay as d1; `drop` = T's drop glue `crux_drop$T(ptr)` or null when T needs
      no cleanup; size / align = `ptr inttoptr (i64 w to ptr)` (LLVM alloc size / ABI align). One `[N+3 x ptr]`
@@ -658,10 +665,12 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   once).
   - d4 slice 1 [x] `[move x]` capture lists (owned env, dropped once), FnOnce by body (env by value,
     call consumes), E-codes for misuse (D751, notes `### d4 slice 1`).
-  - d4 slice 2 [ ] `own Fn..` / `own FnMut..` / `own FnOnce..` through `new` (owned fat pointer,
+  - d4 slice 2 [x] `F: FnOnce(A): R` bounds (any closure / fn pointer meets one, call by value in
+    instances, each capture dropped once) (D752, notes `### d4 slice 2`).
+  - d4 slice 3 [ ] `own Fn..` / `own FnMut..` / `own FnOnce..` through `new` (owned fat pointer,
     vtable drop slot + free, d1b slice 2), the all-owned rule at `new` (borrowing env refused),
-    `F: FnOnce(A): R` bounds (call by value in instances), `&FnOnce` stays refused (notes
-    `### d4 slice 1` Left).
+    nested `[move x]` of an enclosing capture, `&FnOnce` stays refused (notes `### d4 slice 2`
+    Left).
 - d5 [O] Dogfood: a1's paper code as `tests/r4_paper/` run tests (iterators over Slice, sort_by, fixed-capacity Map
   with `Hash + Eq`, linear GPU command buffer, `own FnMut` handlers); each pain point -> a friction-log entry.
   Check: all compile + run O0 / O2.
@@ -1765,3 +1774,28 @@ seams. One builder per step, each <= 2 commits; exit gate G1 G8 G2 G7 per commit
   (any closure / fn pointer meets it; `f(a)` consumes f; instances pass env by value or `&f`),
   `own FnOnce` call consumes, trace tests (own Fn dropped via vtable once); nested `[move x]` of an
   enclosing-closure capture.
+
+### d4 slice 2 (branch `r4d-d4b-own-fn`; D752)
+
+- Checker: `GenericParam::fn_bound_once` (bound `FnOnce`, E0901 stub lifted). `meets_fn_bound`
+  `kind_meets`: an FnOnce bound takes any closure kind (incl. `closure_once`), `&Fn` / `&mut FnMut`,
+  a Fn / FnMut / FnOnce-bounded param; Fn / FnMut bounds refuse a `closure_once` env and an
+  FnOnce-bounded param (E0414 text names `FnOnce`). Bound call `f(a)` on an FnOnce `f: F` wraps the
+  callee as `move f` (E0201 on a second call via ordinary move tracking); `f: &F` FnOnce E0102.
+- Instances (`Instantiator::closure_call`): `move f` callee -> target = its own type; fn pointer /
+  `&Fn` unwrap to `f`; `closure_once` env keeps `move f` (direct call, env by value); an Fn / FnMut
+  env flips the node to `&f` / `&mut f` (closure fn takes the env by reference), so the instance
+  drops `f` at its scope end (trace: one `$closure$env` drop + its `Res`).
+- Tests: `test_fn_once_bound_runs` (FnOnce / Fn `[move]` / borrowing FnMut closures, fn pointer,
+  FnOnce -> FnOnce forward, Fn -> FnOnce forward, a call on one branch only (drop flag); O0 + O2
+  `--trace-resources` each Res once);
+  `test_closure_bound_rules` FnOnce E0901 case -> twice E0201, `&F` E0102, FnOnce param to Fn
+  E0414. Manual ch18 `Closure bounds` FnOnce block, ch13 E0102 / E0201 / E0414 / E0901 rows;
+  capabilities `closures` detail; spec staging paragraph.
+- Left (slice 3): `own Fn..` / `own FnMut..` / `own FnOnce..` through `new`: `Type::Owner` over a
+  `fn_interface` = owned fat {data, vtable} (every Owner site assumes a thin pointer: checker 35,
+  borrowing 5, lowering), `new <closure>` allocates the env + builds the d1 vtable `[call, drop,
+  size, align]`, call via slot 0, drop = drop slot (null skip) then free by size / align, `own
+  FnOnce` call consumes (slot 0 takes env by value -> needs a by-pointer thunk); the all-owned
+  rule at `new` (env with a borrow field -> precise E-code); nested `[move x]` of an enclosing
+  capture; ASan case for `own Fn`.
