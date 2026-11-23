@@ -1136,6 +1136,8 @@ struct Function {
     // locals it may capture.
     bool closure = false;
     std::vector<std::string> closure_outer;
+    // R4d d4 (D751): the `[move x]` capture list, in source order.
+    std::vector<std::string> closure_moves;
     // R4d d3 (D746): the outer names the body uses (computed once, before the body is
     // rewritten); `mutated` = assigned / `&mut`-borrowed / a method receiver of a `var`.
     // A capturing closure gets a hidden first param `$env: &Env` (Fn) or `&mut Env` (FnMut),
@@ -1147,6 +1149,9 @@ struct Function {
         bool written_through = false; // d3 slice 4: `*x = v` (x itself is not assigned)
         // d3 slice 4 (D749): a `&mut T` capture reborrowed into the env: 1 = `&*x`, 2 = `&mut *x`.
         uint8_t reborrow = 0;
+        // d4 (D751): `[move x]`: the env owns the value (field type T, initializer `move x`);
+        // `consumed` = the body moves it out (`move x`), so the closure is FnOnce.
+        bool moved = false, consumed = false;
         std::vector<std::string> methods; // `x.m(..)` direct method names (receiver decides)
     };
     std::vector<Capture> closure_captures;
@@ -1239,6 +1244,9 @@ struct Structure {
     // R4b b6 (D113, spec 6): `ref struct`: borrowed fields allowed, storage limited (E0207).
     bool ref_struct = false;
     bool closure_mutable = false;
+    // R4d d4 (D751): the body moves an owned capture out: FnOnce, the closure fn takes the env
+    // by value and a call consumes the closure.
+    bool closure_once = false;
     // H3.1c (spec section 5, D-C63): `distinct D: T;` = a nominal record of one hidden field
     // `repr: T` that lowers to T itself (size / align / call ABI = T, never a wrapper).
     // Built via `D.from_repr(t)`, read via `d.repr()`; `==` / `!=` from T, nothing else.

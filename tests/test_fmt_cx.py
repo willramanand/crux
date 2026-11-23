@@ -348,7 +348,9 @@ LAYOUT_SNIPPETS = {
     "closures": (b"module m;\nfn f() {\n    let a = fn(x: i32): i32 => x + 1;\n"
                  b"    let b = g(fn(x: i32): i32 { return x; }, 2);\n"
                  b"    let c = S { f: fn() {} }; let d = [fn(): i32 => 1, fn(): i32 => h(fn() {})];\n}\n"),
-    "reject-closure-capture-list": b"module m;\nfn f() { let a = fn [move x]() {}; }\n",
+    # R4d d4: `[move x]` capture lists parse; a non-`move` entry is refused (C++ E0003).
+    "closure-capture-list": b"module m;\nfn f(x: i32, y: i32) { let a = fn [move x, move y]() {}; }\n",
+    "reject-closure-capture-list": b"module m;\nfn f(x: i32) { let a = fn [x]() {}; }\n",
     "reject-closure-generic": b"module m;\nfn f() { let a = fn<T>(x: T) {}; }\n",
     "reject-closure-arrow-block": b"module m;\nfn f() { let a = fn() => { }; }\n",
     "reject-closure-call": b"module m;\nfn f() { let a = fn() {}(); }\n",

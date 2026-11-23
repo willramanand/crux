@@ -1886,6 +1886,13 @@ class Parser {
                 left->kind = Expr::Variant;
             }
         } else if (t.text == "new") {
+            if (at("fn")) {
+                s.fail("E0901",
+                       "`new` of a closure (`own Fn(..)` stored callbacks) is not implemented "
+                       "yet (R4d d4 slice 2); call the closure where it is made, or use a "
+                       "named fn",
+                       peek().span);
+            }
             left = std::make_unique<Expr>();
             left->kind = Expr::New;
             auto value = std::make_unique<Expr>();
@@ -2980,14 +2987,39 @@ class Parser {
     // coerces to `fn(A): R`). Names of enclosing params / locals are recorded for the checker's
     // capture error (captures are d3).
     E closure_literal(const Token& t) {
-        if (at("[")) {
-            s.fail("E0901", "closure capture lists ('[move x]') are not implemented (R4d d4)",
-                   peek().span);
+        // R4d d4 (D751): `fn [move a, move b](..)` moves (copies, when copyable) each named
+        // enclosing binding into the closure's env; only `move` entries exist (spec 11).
+        std::vector<std::string> moves;
+        if (eat("[")) {
+            while (!at("]")) {
+                if (!eat("move")) {
+                    s.fail("E0003",
+                           "a closure capture list holds only 'move name' entries (other "
+                           "captures borrow implicitly)",
+                           peek().span);
+                }
+                const auto name = identifier();
+                if (std::ranges::find(local_names, name.text) == local_names.end()) {
+                    s.fail("E0100",
+                           "closure capture '" + name.text +
+                               "' names no enclosing parameter or local",
+                           name.span);
+                }
+                if (std::ranges::find(moves, name.text) != moves.end()) {
+                    s.fail("E0003", "closure captures '" + name.text + "' twice", name.span);
+                }
+                moves.push_back(name.text);
+                if (!eat(",")) {
+                    break;
+                }
+            }
+            need("]");
         }
         if (!at("(") && !at("<")) {
             s.fail("E0003", "expected '(' after 'fn' in a closure literal", peek().span);
         }
         Function f;
+        f.closure_moves = std::move(moves);
         f.name = "$closure" + std::to_string(closure_count++);
         f.span = t.span;
         f.closure = true;
@@ -3000,6 +3032,11 @@ class Parser {
         }
         type_parameter_names = std::move(saved_types);
         for (const auto& p : f.parameters) {
+            // A capture the parameter shadows would be silently dropped by the checker scan.
+            if (std::ranges::find(f.closure_moves, p.name) != f.closure_moves.end()) {
+                s.fail("E0100", "closure capture '" + p.name + "' is shadowed by a parameter",
+                       p.span);
+            }
             local_names.push_back(p.name);
         }
         if (at("=>")) {

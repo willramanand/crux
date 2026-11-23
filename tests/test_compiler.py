@@ -5652,7 +5652,8 @@ fn main():i32{
                     "}\n", 42)
 
     def test_closure_literal_rules(self):
-        # R4d d2 slice 2: capture lists are d4; type params and an immediate call are E0003.
+        # R4d d2 slice 2: type params and an immediate call are E0003; R4d d4: a capture list
+        # entry without `move` is E0003.
         # R4d d3 slice 1: a capturing closure where a fn pointer is expected is E0102.
         cases = {
             "capture param": ("fn f(k: i32): fn(i32): i32 { return fn(x: i32): i32 => x + k; }\n"
@@ -5666,7 +5667,7 @@ fn main():i32{
                             "fn apply(f: fn(): i32): i32 { return f(); }\n"
                             "fn main(): i32 { let helper = fn(): i32 => 1; "
                             "return apply(fn(): i32 => helper()); }", "E0102", "it borrows 'helper'"),
-            "capture list":("fn main() { let k = 1; let f = fn [move k]() {}; }", "E0901", "R4d d4"),
+            "capture list":("fn main() { let k = 1; let f = fn [k]() {}; }", "E0003", "only 'move name'"),
             "generic": ("fn main() { let f = fn<T>(x: T) {}; }", "E0003", "type parameters"),
             "immediate call": ("fn main() { let r = fn(): i32 { return 1; }(); }", "E0003",
                                "parenthesize a closure"),
@@ -6049,6 +6050,105 @@ fn main():i32{
             with self.subTest(name=name):
                 data = self.reject("module main;\n" + body + "\nfn main() {}\n", code)
                 self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
+
+    def test_move_capture_closures_run(self):
+        # R4d d4 (D751): `fn [move x](..)` moves x into the env (an ordinary struct when every
+        # capture is owned), the body reads / writes `$env.x`, the env drops each capture once;
+        # a body that moves a capture out is FnOnce (env by value, the call consumes the closure).
+        # Old code: E0901 "closure capture lists ('[move x]') are not implemented".
+        body = (
+            "struct Res { id: i32; }\n"
+            "drop fn Res(self: &mut Res) { }\n"
+            "fn Res.get(self: &Res): i32 { return self.id; }\n"
+            "fn Res.bump(self: &mut Res) { self.id += 100; }\n"
+            "fn consume(r: Res): i32 { return r.id; }\n"
+            "fn main(): i32 {\n"
+            "    let a = Res { id: 1 };\n"
+            "    let f = fn [move a](k: i32): i32 => a.get() + k;\n"
+            "    if (f(1) != 2 || f(2) != 3) { return 1; }\n"
+            "    let b = Res { id: 2 };\n"
+            "    var g = fn [move b](): i32 { b.bump(); return b.id; };\n"
+            "    if (g() != 102 || g() != 202) { return 2; }\n"
+            "    let n = 7;\n"
+            "    let k = 1;\n"
+            "    let h = fn [move n](): i32 => n + k;\n"
+            "    if (h() != 8) { return 3; }\n"
+            "    let c = Res { id: 3 };\n"
+            "    let o = fn [move c](): i32 => consume(move c);\n"
+            "    if (o() != 3) { return 4; }\n"
+            "    let d = Res { id: 4 };\n"
+            "    let unused = fn [move d]() {};\n"
+            "    let q = new Res { id: 5 };\n"
+            "    let w = fn [move q](): i32 => q.id;\n"
+            "    if (w() != 5) { return 5; }\n"
+            "    return 42;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.resources(body, frees=[1], mode=mode, drops=[
+                    "Res", "$closure5$env", "Res", "$closure4$env", "Res", "$closure1$env",
+                    "Res", "$closure0$env", "Res"])
+        pre = ("module main;\nstruct Res { id: i32; }\ndrop fn Res(self: &mut Res) { }\n"
+               "fn consume(r: Res): i32 { return r.id; }\n")
+        once = "let c = Res { id: 1 }; let o = fn [move c](): i32 => consume(move c);"
+        cases = {
+            "FnOnce called twice": ("fn main() { " + once + " o(); o(); }", "E0201", "moved"),
+            "use after move into closure": (
+                "fn main() { let c = Res { id: 1 }; let o = fn [move c](): i32 => c.id;\n"
+                "let k = c.id; }", "E0201", "moved"),
+            "move out of borrowed capture": (
+                "fn main() { let c = Res { id: 1 }; let o = fn(): i32 => consume(move c); o(); }",
+                "E0205", "fn [move c]"),
+            "FnOnce as &Fn": ("fn main() { " + once + " let r: &Fn(): i32 = &o; }", "E0102",
+                              "FnOnce"),
+            "FnOnce to Fn bound": (
+                "fn ap<F: Fn(): i32>(f: F): i32 { return f(); }\n"
+                "fn main() { " + once + " ap(move o); }", "E0414", "does not implement"),
+            "unknown capture": ("fn main() { let o = fn [move zz](): i32 => 1; }", "E0100",
+                                "names no enclosing"),
+            "duplicate capture": ("fn main() { let c = 1; let o = fn [move c, move c](): i32 => c; }",
+                                  "E0003", "twice"),
+            "FnMut through let": (
+                "fn main() { let c = Res { id: 1 }; let o = fn [move c](): i32 { c.id += 1;\n"
+                "return c.id; }; o(); }", "E0104", "mutable place"),
+            "nested move of outer capture": (
+                "fn main() { let c = Res { id: 1 }; let o = fn(): i32 {\n"
+                "let i = fn [move c](): i32 => c.id; return i(); }; o(); }", "E0901",
+                "enclosing closure captures"),
+            "new closure": ("fn main() { let c = 1; let o = new fn [move c]() {}; }", "E0901",
+                            "own Fn"),
+            "capture shadowed by parameter": (
+                "fn main() { let c = 1; let o = fn [move c](c: i32): i32 => c; }", "E0100",
+                "shadowed by a parameter"),
+        }
+        for name, (text, code, needle) in cases.items():
+            with self.subTest(name=name):
+                data = self.reject(pre + text + "\n", code,
+                                   status="unsupported" if code == "E0901" else "error")
+                self.assertTrue(any(needle in d["message"] for d in data["diagnostics"]), data)
+
+    def test_move_closure_nested_in_once_runs(self):
+        # R4d d4 fix: a closure nested in an FnOnce closure (env by value) reads the outer
+        # closure's capture. Old code: E0901 "enclosing closure does not capture" (the by-value
+        # `$env` has no element type, so the chained-capture lookup was skipped).
+        source = (
+            "module main;\n"
+            "struct Res { id: i32; }\n"
+            "drop fn Res(self: &mut Res) { }\n"
+            "fn consume(r: Res): i32 { return r.id; }\n"
+            "fn main(): i32 {\n"
+            "    let c = Res { id: 3 };\n"
+            "    let o = fn [move c](): i32 {\n"
+            "        let i = fn(): i32 => c.id;\n"
+            "        let r = i();\n"
+            "        return consume(move c) + r;\n"
+            "    };\n"
+            "    if (o() != 6) { return 1; }\n"
+            "    return 42;\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
 
     def test_closure_nested_chain_captures_run(self):
         # R4d d3 slice 5 (D750): a closure nested in a closure captures a name from beyond the
@@ -11165,7 +11265,7 @@ fn main():i32{
 
     def test_unsupported_and_cli(self):
         # `unsafe {}` (R2 step 5) and string literals (R2 step 3) are implemented: still-future forms only.
-        for body in ["fn f(x:(own i32)[2]){} fn main(){}", "async fn main(){}", "fn main(){let x=1;let f=fn [move x](){};}"]:
+        for body in ["fn f(x:(own i32)[2]){} fn main(){}", "async fn main(){}", "fn main(){let x=1;let f=new fn [move x](){};}"]:
             self.reject('module tests::future;\n'+body, "E0901", "unsupported")
         # The legacy conformance list is refused for good (E0003 since E0411 retired, D706),
         # not unsupported.
@@ -11397,14 +11497,14 @@ fn main():i32{
 
     def test_future_function_expressions_are_explicitly_unsupported(self):
         # R4d d2: plain function expressions (no capture list) compile and run; capture lists
-        # (`[move x]`) stay refused until R4d d4.
+        # (`[move x]`) run since R4d d4; `new` of a closure (`own Fn`) stays refused (d4 slice 2).
         for mode in ('debug','release'):
             self.native('module callbacks; fn main():i32{let callback=fn(value:i32):i32{return value*2;};return callback(21);}',42,mode=mode)
-        source=self.fixture('module callbacks; struct Resource{} fn main(){let resource=new Resource{};let callback=fn [move resource](){};}')
+        source=self.fixture('module callbacks; struct Resource{} fn main(){let resource=new Resource{};let callback=new fn [move resource](){};}')
         result=self.envelope(self.invoke('check',source,'--format','json'))
         self.assertEqual(result['status'],'unsupported')
         self.assertEqual(result['diagnostics'][0]['code'],'E0901')
-        self.assertIn('capture lists',result['diagnostics'][0]['message'])
+        self.assertIn('own Fn',result['diagnostics'][0]['message'])
         self.assertEqual(result['checks']['ownership'],'not_run')
         caps=json.loads(self.invoke('capabilities','--format','json').stdout)
         self.assertIn('anonymous_functions',caps['unsupported'])

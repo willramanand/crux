@@ -1082,8 +1082,18 @@ const shape_variant: u32 = 5;
 const shape_closure: u32 = 6;
 
 // R4d d2 (C++ `Parser::closure_literal`), after `fn`: `(params): R { .. }` / `=> e` (no `;`).
-// Capture lists are C++ E0901 (d4), type parameters E0003.
+// R4d d4: an optional `[move a, move b]` capture list; type parameters E0003.
 fn closure_literal(src: Slice<u8>, p: &mut Layout) {
+    if (eat(src, p, "[".bytes())) {
+        while (at(src, p, "]".bytes()) == false && ended(p) == false) {
+            need(src, p, "move".bytes());
+            identifier(src, p);
+            if (eat(src, p, ",".bytes()) == false) {
+                break;
+            }
+        }
+        need(src, p, "]".bytes());
+    }
     if (at(src, p, "(".bytes()) == false) {
         fail(p);
         return;

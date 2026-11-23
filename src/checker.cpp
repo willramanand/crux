@@ -4944,6 +4944,11 @@ class Checker {
                    e->span);
         }
         const Function& closure = *found->second->closure;
+        if (found->second->closure_once) {
+            s.fail("E0102",
+                   mismatch + ": the closure moves a capture out (FnOnce); call it directly",
+                   e->span);
+        }
         if (found->second->closure_mutable && !sig.fn_interface_mutable()) {
             s.fail("E0102",
                    mismatch + ": the closure mutates its captures (FnMut); take it as `&mut " +
@@ -5214,7 +5219,8 @@ class Checker {
         for (size_t i = 1; i < closure.parameters.size(); ++i) {
             params.push_back(closure.parameters[i].type);
         }
-        return (p.fn_bound_mutable || !found->second->closure_mutable) &&
+        return !found->second->closure_once &&
+               (p.fn_bound_mutable || !found->second->closure_mutable) &&
                same(params, closure.result);
     }
     // The enclosing generic fn's Fn-bounded parameter `t` names, else nullptr.
@@ -5938,8 +5944,11 @@ class Checker {
             !pointer.fn_pointer() && pointer.form == Type::Named &&
             found != program.structures->end() && found->second->closure) {
             auto borrow = std::make_unique<Expr>();
-            borrow->kind = Expr::Borrow;
-            borrow->text = found->second->closure_mutable ? "&mut" : "&";
+            // d4 (D751): an FnOnce closure is passed by value: the call consumes it.
+            borrow->kind = found->second->closure_once ? Expr::Move : Expr::Borrow;
+            borrow->text = found->second->closure_once      ? "move"
+                           : found->second->closure_mutable ? "&mut"
+                                                            : "&";
             borrow->span = e->args[0]->span;
             borrow->args.push_back(std::move(e->args[0]));
             e->args[0] = std::move(borrow);
@@ -6166,6 +6175,13 @@ class Checker {
             f.closure_captures.push_back(std::move(made));
             return &f.closure_captures.back();
         };
+        // d4 (D751): every `[move x]` entry is a capture, used in the body or not (the env owns
+        // and drops it).
+        for (const auto& name : f.closure_moves) {
+            if (auto* c = capture(name)) {
+                c->moved = true;
+            }
+        }
         const auto place_root = [&](const Expr* place) {
             bool deref = false, nested = false;
             while (place &&
@@ -6220,6 +6236,12 @@ class Checker {
                 }
             } else if (e->kind == Expr::Borrow && e->text == "&mut" && !e->args.empty()) {
                 place_root(e->args[0].get());
+            } else if (e->kind == Expr::Move && !e->args.empty() && e->args[0] &&
+                       e->args[0]->kind == Expr::Name) {
+                // d4 (D751): `move x` / `move x.f` on a capture consumes it (FnOnce when moved).
+                if (auto* c = capture(e->args[0]->text)) {
+                    c->consumed = true;
+                }
             }
             for (const auto& a : e->args) {
                 self(self, a.get());
@@ -6431,9 +6453,11 @@ class Checker {
                 const auto oc = std::ranges::find_if(outer.closure_captures,
                                                      [&](const auto& c) { return c.name == name; });
                 if (!local && oc != outer.closure_captures.end() && !outer.parameters.empty() &&
-                    outer.parameters[0].name == "$env" && outer.parameters[0].type.element) {
-                    const auto& env =
-                        *program.structures->at(outer.parameters[0].type.element->name.str());
+                    outer.parameters[0].name == "$env") {
+                    // An FnOnce closure takes `$env` by value (no element); Fn / FnMut by reference.
+                    const auto& env_type = outer.parameters[0].type;
+                    const auto& env = *program.structures->at(
+                        (env_type.element ? env_type.element->name : env_type.name).str());
                     const auto field = std::ranges::find_if(
                         env.fields, [&](const auto& f) { return f.name == name; });
                     if (field != env.fields.end()) {
@@ -6498,9 +6522,46 @@ class Checker {
         env.type = Type{module.name + "." + env.name};
         env.type.traits = std::make_shared<TypeTraits>();
         env.type.traits->borrows = true;
+        bool any_borrow = false;
         for (size_t ci = 0; ci < closure.closure_captures.size(); ++ci) {
             auto& c = closure.closure_captures[ci];
             const auto& b = sources[ci];
+            if (c.moved) {
+                // d4 (D751): `[move x]`: the env owns x (field type = x's type, initializer
+                // `move x`), the body reads / writes `$env.x`; moving it out makes FnOnce.
+                if (b.chained && !b.type.copyable()) {
+                    s.fail("E0901",
+                           "closure nested in a closure moves '" + c.name +
+                               "', which the enclosing closure captures; moving out of an "
+                               "enclosing closure's env is not supported, move it into a local "
+                               "of the enclosing closure first",
+                           e->span);
+                }
+                bool mut = c.assigned || c.written_through || c.receiver;
+                for (const auto& m : c.methods) {
+                    mut = mut || mutating_method(b.type, m);
+                }
+                c.by_copy = true;
+                if (c.consumed && !b.type.copyable()) {
+                    env.closure_once = true;
+                }
+                env.closure_mutable = env.closure_mutable || mut;
+                any_borrow = any_borrow || b.type.contains_borrow();
+                Field field;
+                field.name = c.name;
+                field.type = b.type;
+                field.span = e->span;
+                env.fields.push_back(std::move(field));
+                continue;
+            }
+            if (c.consumed && !b.type.copyable() && !b.type.contains_borrow()) {
+                s.fail("E0205",
+                       "closure moves captured '" + c.name +
+                           "' out of its borrow; capture it by value with `fn [move " + c.name +
+                           "](..)`",
+                       e->span);
+            }
+            any_borrow = true;
             if (b.type.form == Type::MutableReference && !b.type.interface_reference()) {
                 // d3 slice 4 (D749): a `&mut T` capture (`self: &mut S`) reborrows into the env:
                 // `&*x` when the body only reads through it, `&mut *x` (an FnMut env holding the
@@ -6536,9 +6597,10 @@ class Checker {
                 if (!b.type.copyable()) {
                     s.fail("E0901",
                            "closure captures '" + c.name + "' of borrowed type " + display(b.type) +
-                               ": capturing a noncopyable ref struct or `&mut` interface "
-                               "reference is not implemented yet (R4d d4 `[move x]`); pass it "
-                               "as a parameter",
+                               ": borrowing a noncopyable ref struct or `&mut` interface "
+                               "reference into a closure is not supported; move it in with "
+                               "`fn [move " +
+                               c.name + "](..)` or pass it as a parameter",
                            e->span);
                 } else if (c.assigned) {
                     s.fail("E0901",
@@ -6569,13 +6631,21 @@ class Checker {
             field.span = e->span;
             env.fields.push_back(std::move(field));
         }
+        // d4 (D751): an env of only owned (moved) captures borrows nothing: an ordinary struct
+        // (may outlive the frame, drops its captures once).
+        env.ref_struct = any_borrow;
+        env.type.traits->borrows = any_borrow;
         settle_traits(*env.type.traits, [&](const auto& visit) {
             for (const auto& f : env.fields) {
                 visit(f.type);
             }
         });
+        if (env.closure_once) {
+            env.type.traits->copyable = false;
+        }
         const Type env_type = env.type;
         const bool mutable_env = env.closure_mutable;
+        const bool once_env = env.closure_once;
         (*program.structures)[env.type.name.str()] = &env;
         program.closure_environments.push_back(std::move(made));
         {
@@ -6583,7 +6653,9 @@ class Checker {
             measure_layout(program, active, env_type, s, e->span);
         }
         const Type param_type =
-            Type::compose(mutable_env ? Type::MutableReference : Type::SharedReference, env_type);
+            once_env ? env_type
+                     : Type::compose(mutable_env ? Type::MutableReference : Type::SharedReference,
+                                     env_type);
         if (closure.parameters.empty() || closure.parameters[0].name != "$env") {
             Parameter p;
             p.name = "$env";
@@ -6605,6 +6677,16 @@ class Checker {
         for (size_t i = 0; i < closure.closure_captures.size(); ++i) {
             const auto& c = closure.closure_captures[i];
             auto name = source_place(sources[i], c.name);
+            if (c.moved && !sources[i].type.copyable()) {
+                auto moved = std::make_unique<Expr>();
+                moved->kind = Expr::Move;
+                moved->text = "move";
+                moved->span = e->span;
+                moved->args.push_back(std::move(name));
+                e->field_names.push_back(c.name);
+                e->args.push_back(std::move(moved));
+                continue;
+            }
             if (c.by_copy && c.reborrow != 0) {
                 auto deref = std::make_unique<Expr>();
                 deref->kind = Expr::Dereference;
