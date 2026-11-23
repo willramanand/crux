@@ -123,6 +123,13 @@ gate. Split: R6a-I = R6a.1-R6a.5 (S1 + compiler files) | R6a-II = R6a.6-R6a.11 (
      skip report, cache key (transitive header hashes, toolchain, flags, generator version). Check: header edit -> miss.
    - 9d real SDKs: `vulkan_core.h` + `vulkan_win32.h` / `vulkan_xcb.h` / `vulkan_wayland.h`, xcb, Win32 window subset;
      `.cx` compiles; generated C TU `_Static_assert(sizeof / offsetof)` per record via clang. Check: both triples, 0 diff.
+   - 9e (user-approved direction 2026-11-23, D-C236) `crux.toml` `[c-import.<name>]` headers / defines / include /
+     libraries -> build runs bind-c on cache miss (9c key + target), output `.cx` in build cache, source
+     `import c::<name>;`. libclang loaded only on miss. `crux.lock` records header digests + generator version +
+     output digest; `--locked` (CI) fails on drift. `crux bind-c --vendor` commits output instead (no libclang
+     needed). LSP / `crux check` never run libclang: read cache, on miss one diagnostic "run crux build" (or
+     background build). Skip report shown as build warnings. Check: fresh clone build, header edit -> regen,
+     no-edit build = no libclang load, `--locked` drift error, vendored project builds without libclang.
    - 9e trust boundary (D985): inclusion-root check, identifier validation + keyword escape, output confined to `--out`,
      hostile seeds `tests/fuzz/bind_c/`, libclang crash -> named error. Check: each seed -> named error, no write outside.
 10. **R6a.10 [O] G1 WaitHandle + spawn** (B). Dep: R6a.4.
