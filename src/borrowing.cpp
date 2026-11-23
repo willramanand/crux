@@ -4672,6 +4672,10 @@ class BorrowChecker {
             }
             [[fallthrough]];
         default: {
+            // R4d d1: `&T` -> `&I` keeps the operand's loans (the fat ref is the same borrow).
+            if (e.kind == Expr::Cast && e.type.interface_reference()) {
+                return expression(*e.args[0], state);
+            }
             Value result = unknown(e.type);
             // H2.2c (D574, D660): a raw view borrows its anchor (a reborrow of each of the
             // anchor's loans, like a call's `from` input), else its pointer's own place (scoped

@@ -305,6 +305,41 @@ fn main(): i32 {
 }
 ```
 
+**`E0421`, not callable through `&I`.** A requirement without a `self` receiver, with `self` by
+value, generic, or mentioning `Self` in a parameter or the result has no slot an interface
+reference can call (spec §11 Object safety, checked per method). Call it on the concrete type
+(`T.m(..)`, or through a generic bound `T: I`); the other methods of `&I` still work.
+
+```crux expect-error=E0421
+module diagnostics::dispatch;
+
+interface Shape {
+    fn area(self: &Self): i32;
+    fn unit(): i32;
+}
+
+struct Square impl Shape {
+    side: i32;
+}
+
+fn Square.area(self: &Square): i32 {
+    return self.side;
+}
+
+fn Square.unit(): i32 {
+    return 1;
+}
+
+fn pick(shape: &Shape): i32 {
+    return shape.unit();
+}
+
+fn main(): i32 {
+    let s = Square { side: 2 };
+    return pick(&s);
+}
+```
+
 **`E0701`, legacy implementation block.** The old `impl I for T { .. }` block is gone (D706). Declare the
 conformance on the type (`struct T impl I`, or a statement `T impl I;` for a foreign type) and define each
 method at module scope as `fn T.m`. The parser skips the whole block and resumes at the next item.
@@ -395,6 +430,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0418` | interface: same interface declared twice for one type | 13 |
 | `E0419` | interface: a member definition repeats its generic owner's parameters (`fn Holder<T>.I<A>.m`) | [4](04-structs-methods.md) |
 | `E0420` | interface: a type stands for `T` under an operator bound (`T: ops::Add`, which means `Output = T`) but its conformance's `Output` is another type | [16](16-operators.md) |
+| `E0421` | interface: a method called through `&I` has no `self` receiver, takes `self` by value, is generic, or mentions `Self` | 13, [4](04-structs-methods.md) |
 | `E0501` | bad constant arithmetic (overflow, constant index) | [3](03-types.md), [11](11-arrays-views.md) |
 | `E0609` | type has no C layout here: `c struct` field of a non-C type (`bool`, `char`, `T*?`, view, ...), generic `c struct`, or `drop fn` on a `c struct` | 13 |
 | `E0612` | `c union` member read / write / borrow outside an `unsafe { }` block (no active member is tracked) | 13 |

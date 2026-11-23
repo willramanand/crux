@@ -80,6 +80,24 @@ std::pair<Addr, Value> Backend::array_storage(const Expr& base) {
     auto pointer = address(base);
     return {pointer, fn.integer(types.i64(), std::to_string(base.type.length))};
 }
+Value Backend::interface_reference(const Expr& coercion) {
+    const auto data = expression(*coercion.args[0]);
+    auto found = vtables.find(coercion.link_name);
+    if (found == vtables.end()) {
+        std::vector<Callee> slots;
+        slots.reserve(coercion.field_names.size());
+        for (const auto& slot : coercion.field_names) {
+            slots.push_back(slot.empty() ? Callee{} : module.callee(slot));
+        }
+        found = vtables
+                    .emplace(coercion.link_name,
+                             module.vtable(coercion.link_name, !cgu.whole_program, slots))
+                    .first;
+    }
+    const auto table = found->second.value(types);
+    auto fat = fn.insert(fn.poison(ir(coercion.type)), data, 0);
+    return fn.insert(fat, table, 1);
+}
 Value Backend::cast(const Value& v, const Type& from, const Type& to, Span span) {
     if (from == to) {
         return v;
@@ -694,6 +712,9 @@ Value Backend::expression_value(const Expr& e) {
     case Expr::Call:
         return call_value(e, {});
     case Expr::Cast:
+        if (e.type.interface_reference()) {
+            return interface_reference(e);
+        }
         return cast(expression(*e.args[0]), e.args[0]->type, e.type, e.span);
     case Expr::Unary: {
         auto a = expression(*e.args[0]);

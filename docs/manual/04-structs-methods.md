@@ -419,8 +419,72 @@ other interface it is `E0102`. The old `impl I for T { .. }` block is removed: i
 and the parser skips it. The interface errors `E0412`-`E0418` and `E0701` have examples in
 [Diagnostics](13-diagnostics.md#interface-and-conformance-errors).
 
-Not yet: interface values (`&Interface`, dynamic dispatch; ROADMAP R4d), conditional
-conformances (`Holder<T: X> impl I;` for some instances only).
+### Interface references
+
+`&I` and `&mut I` borrow any value whose type implements `I` and call its methods through a
+table chosen at run time (dynamic dispatch). `&T` converts to `&I` where an `&I` is expected,
+and `&mut T` to `&mut I`. One function then serves every implementor:
+
+```crux run expect-exit=42
+module structs::shapes;
+
+interface Shape {
+    fn area(self: &Self): i32;
+    fn grow(self: &mut Self, by: i32);
+}
+
+struct Square impl Shape {
+    side: i32;
+}
+
+fn Square.area(self: &Square): i32 {
+    return self.side * self.side;
+}
+
+fn Square.grow(self: &mut Square, by: i32) {
+    self.side = self.side + by;
+}
+
+struct Rect impl Shape {
+    w: i32;
+    h: i32;
+}
+
+fn Rect.area(self: &Rect): i32 {
+    return self.w * self.h;
+}
+
+fn Rect.grow(self: &mut Rect, by: i32) {
+    self.w = self.w + by;
+}
+
+fn measure(shape: &Shape): i32 {
+    return shape.area();
+}
+
+fn main(): i32 {
+    var s = Square { side: 3 };
+    let r = Rect { w: 2, h: 4 };
+    let grown: &mut Shape = &mut s;
+    grown.grow(1);
+    return measure(&s) + measure(&r) + 18;
+}
+```
+
+An interface reference is two pointers: the value and the table of `T`'s methods for `I`
+(`memory::size_of<&I>()` is 16). It borrows the value exactly like `&T`, so the value cannot
+change while the reference is live (`E0202`). It has no readable referent: `*r` is `E0102`; call
+its methods instead.
+
+Each method is checked on its own (spec §11 Object safety). A requirement that takes no `self`,
+takes `self` by value, is generic, or mentions `Self` in a parameter or the result cannot be
+called through `&I` (`E0421` at the call); `&I` stays usable for the other methods. A
+`self: &mut Self` method needs `&mut I`.
+
+Not yet: owned interface values (`Box<I>`), arrays of `&I` (arrays of borrowed elements are
+`E0901`), `&I` for a generic interface (`&I<A>`) or a generic type instance, interfaces whose
+methods come from default bodies or built-in operators, and conditional conformances
+(`Holder<T: X> impl I;` for some instances only).
 
 ## Unsafe code
 

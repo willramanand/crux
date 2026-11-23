@@ -140,6 +140,19 @@ std::shared_ptr<const DebugType> Backend::debug_type(const Type& type) {
         pointer->align_bits = 64;
         made->members.push_back({"ptr", 0, pointer});
         made->members.push_back({"len", 64, debug_type(Type("usize"))});
+    } else if (type.interface_reference()) {
+        // R4d d1: `&I` = `{data: *u8, vtable: *u8}` (the referent's type is erased).
+        made->kind = DebugType::Struct;
+        for (const char* part : {"data", "vtable"}) {
+            auto pointer = std::make_shared<DebugType>();
+            pointer->kind = DebugType::Pointer;
+            pointer->key = "crux.dyn.ptr";
+            pointer->name = "*u8";
+            pointer->target = debug_type(Type("u8"));
+            pointer->size_bits = 64;
+            pointer->align_bits = 64;
+            made->members.push_back({part, made->members.empty() ? 0u : 64u, pointer});
+        }
     } else if (type.form == Type::Array && type.length != Type::unsized) {
         // H1.2c: `T[N]` = N elements of T (DW_TAG_array_type / LF_ARRAY with one subrange).
         made->kind = DebugType::Array;

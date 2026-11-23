@@ -5049,13 +5049,152 @@ fn main():i32{
     def test_capabilities_list_interfaces_as_supported(self):
         # IS1 C4 slice 2 (debt r4c-c2e): conformances run, so "interfaces" is a feature; only
         # `&Interface` values wait (old output listed "interfaces" under "unsupported").
+        # R4d d1: `&I` / `&mut I` run, so "interface_references" is a feature too.
         caps = json.loads(self.invoke("capabilities", "--format", "json").stdout)
         for feature in ("interfaces", "conformance_lists", "conformance_statements",
-                        "associated_types", "qualified_conformance_members"):
+                        "associated_types", "qualified_conformance_members",
+                        "interface_references"):
             self.assertIn(feature, caps["features"])
         self.assertNotIn("interfaces", caps["unsupported"])
-        self.assertIn("dynamic_interfaces", caps["unsupported"])
-        self.assertIn("E0701", caps["unsupported_details"]["dynamic_interfaces"])
+        self.assertNotIn("dynamic_interfaces", caps["unsupported"])
+        self.assertNotIn("dynamic_interfaces", caps["unsupported_details"])
+
+    def test_interface_reference_dispatch_runs(self):
+        # R4d d1 (spec 11): `&I` / `&mut I` = {data, vtable}; four implementors (list form,
+        # a large struct, i32 by statement) through one `&Shape` fn and a reassigned `&Shape`
+        # local (arrays of `&I` are E0901: arrays of borrowed elements); `&mut Shape` mutation
+        # is visible; the receiver-less `unit` (D946) leaves `&Shape` formable; 2 pointers.
+        # Old code: E0901 "interface 'Shape' used as a type (dynamic dispatch)".
+        source = (
+            "module main; import std::memory;\n"
+            "interface Shape { fn area(self: &Self): i32; fn grow(self: &mut Self, by: i32);\n"
+            "    fn unit(): i32; fn label(self: &Self, k: i32, flag: bool): i64; }\n"
+            "struct Sq impl Shape { s: i32; }\n"
+            "fn Sq.area(self: &Sq): i32 { return self.s * self.s; }\n"
+            "fn Sq.grow(self: &mut Sq, by: i32) { self.s = self.s + by; }\n"
+            "fn Sq.unit(): i32 { return 1; }\n"
+            "fn Sq.label(self: &Sq, k: i32, flag: bool): i64 { if (flag) { return (k + self.s) as i64; } return 0; }\n"
+            "struct Rect impl Shape { w: i32; h: i32; }\n"
+            "fn Rect.area(self: &Rect): i32 { return self.w * self.h; }\n"
+            "fn Rect.grow(self: &mut Rect, by: i32) { self.w = self.w + by; }\n"
+            "fn Rect.unit(): i32 { return 2; }\n"
+            "fn Rect.label(self: &Rect, k: i32, flag: bool): i64 { if (flag) { return 1; } return k as i64; }\n"
+            "i32 impl Shape;\n"
+            "fn i32.Shape.area(self: &i32): i32 { return *self + 100; }\n"
+            "fn i32.Shape.grow(self: &mut i32, by: i32) { *self = *self + by; }\n"
+            "fn i32.Shape.unit(): i32 { return 4; }\n"
+            "fn i32.Shape.label(self: &i32, k: i32, flag: bool): i64 { return 9; }\n"
+            "struct Big impl Shape { a: i64; b: i64; c: i64; d: i64; }\n"
+            "fn Big.area(self: &Big): i32 { return (self.a + self.b + self.c + self.d) as i32; }\n"
+            "fn Big.grow(self: &mut Big, by: i32) { self.d = self.d + by as i64; }\n"
+            "fn Big.unit(): i32 { return 3; }\n"
+            "fn Big.label(self: &Big, k: i32, flag: bool): i64 { return self.a * 1000; }\n"
+            "fn measure(s: &Shape): i32 { return s.area(); }\n"
+            "fn bump(s: &mut Shape) { s.grow(2); }\n"
+            "fn main(): i32 {\n"
+            "    var sq = Sq { s: 3 }; var r = Rect { w: 2, h: 5 }; var b = Big { a: 1, b: 2, c: 3, d: 4 };\n"
+            "    if (measure(&sq) + measure(&r) + measure(&b) != 29) { return 1; }\n"
+            "    bump(&mut sq); bump(&mut b); bump(&mut r);\n"
+            "    if (sq.s != 5 || measure(&sq) != 25 || measure(&b) != 12 || r.w != 4) { return 2; }\n"
+            "    var shape: &Shape = &r;\n"
+            "    if (shape.area() != 20 || shape.label(7, false) != 7) { return 3; }\n"
+            "    shape = &sq;\n"
+            "    if (shape.area() != 25 || shape.label(7, true) != 12) { return 4; }\n"
+            "    shape = &b;\n"
+            "    if (shape.label(0, true) != 1000) { return 5; }\n"
+            "    var n: i32 = 1; bump(&mut n);\n"
+            "    if (n != 3 || measure(&n) != 103) { return 7; }\n"
+            "    if (memory::size_of<&Shape>() != 16 || memory::size_of<&mut Shape>() != 16) { return 6; }\n"
+            "    return 42;\n"
+            "}\n")
+        recheck = dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+        self.accept(source, env=recheck)
+
+    def test_interface_reference_rules(self):
+        # R4d d1: object safety is per method (D946, D741): a requirement without `self`, one
+        # taking or returning Self is E0421 at the `&I` call, not at `&I` (a generic
+        # requirement is still E0901 at its declaration, so its E0421 rule has no test yet).
+        head = (
+            "module main;\n"
+            "interface Shape { fn area(self: &Self): i32; fn unit(): i32;\n"
+            "    fn same(self: &Self, other: &Self): bool;\n"
+            "    fn copy(self: &Self): Self; fn grow(self: &mut Self); }\n"
+            "struct Sq impl Shape { s: i32; }\n"
+            "fn Sq.area(self: &Sq): i32 { return self.s; }\n"
+            "fn Sq.unit(): i32 { return 1; }\n"
+            "fn Sq.same(self: &Sq, other: &Sq): bool { return true; }\n"
+            "fn Sq.copy(self: &Sq): Sq { return Sq { s: self.s }; }\n"
+            "fn Sq.grow(self: &mut Sq) { self.s = self.s + 1; }\n"
+            "struct Plain { s: i32; }\n")
+        self.accept(head + "fn f(x: &Shape): i32 { return x.area(); }\n"
+                    "fn main(): i32 { let s = Sq { s: 1 }; return f(&s); }\n")
+        cases = {
+            "no self": ("fn f(x: &Shape): i32 { return x.unit(); }", "E0421", "no `self` receiver"),
+            "Self param": ("fn f(x: &Shape, y: &Shape): bool { return x.same(y); }", "E0421", "mentions `Self`"),
+            "returns Self": ("fn f(x: &Shape): i32 { let c = x.copy(); return 0; }", "E0421", "returns `Self`"),
+            "mut through shared": ("fn f(x: &Shape) { x.grow(); }", "E0102", "call it through `&mut main::Shape`"),
+            "shared to mut": ("fn f(x: &Shape) {} fn g(s: &Sq) { let m: &mut Shape = s; }", "E0102", "exclusive"),
+            "not implemented": ("fn f(x: &Shape): i32 { return 0; } fn g(p: &Plain): i32 { return f(p); }", "E0102", "does not implement"),
+            "no deref": ("fn f(x: &Shape) { let v = *x; }", "E0102", "no readable referent"),
+            "unknown method": ("fn f(x: &Shape) { x.nope(); }", "E0102", "no method 'nope'"),
+        }
+        for name, (body, code, text) in cases.items():
+            with self.subTest(name=name):
+                data = self.reject(head + body + "\nfn main(): i32 { return 0; }\n", code)
+                self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
+
+    def test_interface_reference_borrows_like_a_reference(self):
+        # R4d d1: `&I` borrows its source exactly like `&T`: mutating the source while the
+        # interface reference is live is E0202, as for `&T`.
+        head = ("module main;\n"
+                "interface Shape { fn area(self: &Self): i32; }\n"
+                "struct Sq impl Shape { s: i32; }\n"
+                "fn Sq.area(self: &Sq): i32 { return self.s; }\n")
+        code = "E0202"
+        self.reject(head + "fn main(): i32 { var s = Sq { s: 1 }; let r: &Sq = &s;"
+                    " s.s = 2; return r.area(); }\n", code)
+        self.reject(head + "fn main(): i32 { var s = Sq { s: 1 }; let r: &Shape = &s;"
+                    " s.s = 2; return r.area(); }\n", code)
+        self.accept(head + "fn main(): i32 { var s = Sq { s: 1 }; let r: &Shape = &s;"
+                    " let a = r.area(); s.s = 2; return a + s.s; }\n")
+
+    def test_interface_reference_vtable_dedupes_across_modules(self):
+        # R4d d1: one vtable per (T, I) per program: two modules coerce `&geo::Sq` to
+        # `&geo::Shape`; each CGU emits the linkonce_odr comdat copy at O0, the linker keeps one
+        # (the program links and runs), and the slot fns (geo's) are hidden across CGUs.
+        files = {
+            "main.cx": "module app; import geo; import user;\n"
+                       "fn main(): i32 { let s = geo::Sq { s: 4 }; let r = geo::Rect { w: 2, h: 3 };\n"
+                       "    let a: &geo::Shape = &s;\n"
+                       "    return a.area() + user::twice_sq(&s) + user::twice_rect(&r) + user::wide(5) - 15; }\n",
+            "geo.cx": "module geo;\n"
+                      "pub interface Shape { fn area(self: &Self): i32; }\n"
+                      "pub struct Sq impl Shape { pub s: i32; }\n"
+                      "pub fn Sq.area(self: &Sq): i32 { return self.s * self.s; }\n"
+                      "pub struct Rect impl Shape { pub w: i32; pub h: i32; }\n"
+                      "pub fn Rect.area(self: &Rect): i32 { return self.w * self.h; }\n"
+                      "i64 impl Shape;\n"
+                      "pub fn i64.Shape.area(self: &i64): i32 { let v: i64 = *self; return v as i32; }\n",
+            "user.cx": "module user; import geo;\n"
+                       "fn area_of(x: &geo::Shape): i32 { return x.area(); }\n"
+                       "pub fn twice_sq(s: &geo::Sq): i32 { let x: &geo::Shape = s; return area_of(x) * 2; }\n"
+                       "pub fn twice_rect(r: &geo::Rect): i32 { return area_of(r) * 2; }\n"
+                       "pub fn wide(v: i64): i32 { return area_of(&v); }\n",
+        }
+        # 16 + 32 + 12 - 10 = 50
+        source = self.import_program(files, exit_code=50)
+        cache = source.parent / "cache"
+        output = source.parent / ("dedupe.exe" if os.name == "nt" else "dedupe")
+        data = self.envelope(self.invoke("build", source, "-o", output, "--format", "json",
+                                         "--emit-llvm", "--cache-root", cache))
+        self.assertEqual(data["status"], "success", data)
+        holders = [ll for ll in cache.rglob("*.ll")
+                   if "@crux_vt$geo.Sq$geo.Shape = linkonce_odr hidden constant [1 x ptr]"
+                   in ll.read_text(encoding="utf-8")]
+        self.assertEqual(len(holders), 2, [str(p) for p in cache.rglob("*.ll")])
 
     def test_capabilities_list_generics_as_supported(self):
         # c-debt-batch7 (debt is1-c4b-docs): generic fns / structs / enums + bounds run, so only

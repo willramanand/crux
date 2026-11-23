@@ -31,7 +31,8 @@ PATTERNS = {
 
 # Per file: the most escapes of each kind allowed (`value` is 0 everywhere since fast-builds 9a).
 MAXIMUM = {
-    "abi.cpp": {},
+    # Assume: an `&I` vtable pointer (R4d d1), the [N x ptr] table its {data, vtable} pair erases.
+    "abi.cpp": {"assume": 1},
     # Assume: referent() (dereference, borrowed match / if-let scrutinee), slice data,
     # crux_allocate result.
     "expressions.cpp": {"assume": 3},

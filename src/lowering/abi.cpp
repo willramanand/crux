@@ -251,7 +251,35 @@ Value Backend::call_value(const Expr& call, const Addr& dest) {
     }
     return value;
 }
+Value Backend::dynamic_call(const Expr& call, const std::vector<Arg>& operands, const Addr& dest) {
+    // The signature from the call's own argument and result types; the `&I` receiver (Scalar
+    // {ptr, ptr}) becomes the thin data pointer the implementing method takes.
+    Function shape;
+    shape.result = call.type;
+    for (const auto& arg : call.args) {
+        crux::Parameter p{};
+        p.type = arg->type;
+        shape.parameters.push_back(std::move(p));
+    }
+    shape.link_name = "dyn";
+    auto signature = this->signature(shape);
+    signature.params[0] = types.ptr();
+    const auto fat = operands[0].value;
+    const auto data = fn.extract(fat, 0);
+    const auto table = fn.extract(fat, 1);
+    const auto count = call.dyn_interface->requirements.size();
+    const auto slots = Addr::assume(table, types.array(count, types.ptr()));
+    const auto target =
+        fn.load(fn.element(slots, fn.integer(types.i64(), std::to_string(call.dyn_slot)), true));
+    std::vector<Arg> arguments = operands;
+    arguments[0] = Arg(data);
+    auto result = fn.call_indirect(signature, target, arguments, signature.sret ? &dest : nullptr);
+    return result ? *result : Value{};
+}
 Value Backend::invoke(const Expr& f, const std::vector<Arg>& operands, const Addr& dest) {
+    if (f.dyn_slot >= 0) {
+        return dynamic_call(f, operands, dest);
+    }
     const auto& callee = module.callee(f.link_name);
     auto result = fn.call(callee, operands, callee.sret ? &dest : nullptr);
     return result ? *result : Value{};

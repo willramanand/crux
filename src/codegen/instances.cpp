@@ -624,6 +624,8 @@ class Instantiator {
         c->type_args_on_type = e.type_args_on_type;
         c->link_name = e.link_name;
         c->bound_interface = e.bound_interface;
+        c->dyn_interface = e.dyn_interface;
+        c->dyn_slot = e.dyn_slot;
         c->bound_arguments = e.bound_arguments;
         c->borrow_source = e.borrow_source;
         c->is_place = e.is_place;

@@ -507,7 +507,11 @@ struct Type {
         // H2.1a (raw-memory.md Types): `T*` / `const T*` raw pointers; `element` = pointee.
         // Copyable, no cleanup, never a borrow (raw pointers are not lifetime-tracked).
         Pointer,
-        ConstPointer
+        ConstPointer,
+        // R4d d1 (spec 11 Object safety): the referent of an interface reference `&I` /
+        // `&mut I`; `name` = the interface's canonical `module.Name`. Unsized: only ever the
+        // element of a reference (a fat `{data, vtable}` pair, interface_reference()).
+        Interface
     } form = Named;
     // Array length; `unsized` marks the internal `T[]` referent of a `Slice<T>` view.
     static constexpr uint64_t unsized = UINT64_MAX;
@@ -576,6 +580,10 @@ struct Type {
     bool pointer() const {
         return form == Pointer || form == ConstPointer;
     }
+    // R4d d1: `&I` / `&mut I`, a fat `{data, vtable}` borrow (dynamic dispatch).
+    bool interface_reference() const {
+        return reference() && element && element->form == Interface;
+    }
     bool contains_borrow() const {
         return !pointer() && (reference() || (element && element->contains_borrow()) ||
                               (error && error->contains_borrow()));
@@ -641,7 +649,7 @@ struct Type {
     }
     bool operator==(const Type& other) const {
         return form == other.form &&
-               (form == Named || form == Parameter
+               (form == Named || form == Parameter || form == Interface
                     ? name == other.name
                     // Shared children (interned resolved types) compare by identity, so a
                     // doubling alias chain is not walked as a tree.
@@ -842,6 +850,12 @@ struct Expr {
     std::string link_name;
     // IS1 A6 slice 2: a bound call's interface (Function::bound_interface), else nullptr.
     const Interface* bound_interface = nullptr;
+    // R4d d1: a dynamic call through `&I` / `&mut I` (args[0] = the fat receiver): the
+    // interface and the requirement's vtable slot; link_name is empty. A coercion `&T` ->
+    // `&I` is a Cast typed interface_reference() whose link_name = the vtable symbol and
+    // field_names = the slot functions' link names ("" = a slot not callable through `&I`).
+    const Interface* dyn_interface = nullptr;
+    int dyn_slot = -1;
     // c7 slice 5 (D737): the bound's written interface args (Function::bound_arguments).
     std::shared_ptr<const std::vector<Type>> bound_arguments;
     std::optional<size_t> borrow_source;
@@ -1012,6 +1026,9 @@ struct Function {
     // IS1 A6 slice 2: a bound method (`x.m()` on `T: I`) names its bound interface, so an
     // instance dispatches through Program::conformance_methods (qualified members too).
     const Interface* bound_interface = nullptr;
+    // R4d d1: the checker's synthetic callee of a `&I` call (Expr::dyn_interface / dyn_slot).
+    const Interface* dyn_interface = nullptr;
+    int dyn_slot = -1;
     // c7 slice 5 (D737): that bound's written interface args (`T: ops::Mul<f32>`), else null.
     std::shared_ptr<const std::vector<Type>> bound_arguments;
     Type result;

@@ -83,6 +83,21 @@ Partition partition(const Program& program, bool optimize) {
         }
     }
     place_instances(program, result);
+    // R4d d1: a vtable (emitted in whichever CGU coerces `&T` to `&I`) points at T's
+    // conformance methods, so they are `hidden`. The set depends only on the conformance's own
+    // unit, so a cached object of that unit stays valid.
+    for (const auto& [key, met] : program.conformance_methods) {
+        if (met.first && met.first->generics.empty()) {
+            result.exported.insert(met.first);
+        }
+    }
+    for (const auto& unit : program.units) {
+        for (const auto& f : unit->module.functions) {
+            if (f.conformance_statement && f.generics.empty()) {
+                result.exported.insert(&f);
+            }
+        }
+    }
     return result;
 }
 } // namespace crux

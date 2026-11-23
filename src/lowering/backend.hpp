@@ -100,6 +100,8 @@ class Backend {
     std::map<std::string, Addr> array_constants;
     // String literal bytes (NUL-terminated globals), each emitted once per module (R2 step 3).
     std::map<std::string, Addr> text_constants;
+    // R4d d1: the `&T` -> `&I` vtables by symbol, each emitted once per module.
+    std::map<std::string, Addr> vtables;
     // Module constants by link name: the CGU's own units' (internal), then imported ones copied
     // on first use (private, D34).
     std::map<std::string, Addr> constants;
@@ -320,6 +322,10 @@ class Backend {
     // Producers return the value with the IR type of the instruction that made it; expression()
     // checks it against the Crux type (void: no value).
     Value cast(const Value& value, const Type& from, const Type& to, Span span);
+    // R4d d1: `&T` -> `&I` (a Cast with dyn_interface): {data pointer, this module's vtable}.
+    Value interface_reference(const Expr& coercion);
+    // R4d d1: a call through vtable slot `call.dyn_slot` of its `&I` receiver.
+    Value dynamic_call(const Expr& call, const std::vector<Arg>& operands, const Addr& dest);
     Value arithmetic(const Expr& e, const Value& a, const Value& b);
     Value expression(const Expr& e);
     Value expression_value(const Expr& e);

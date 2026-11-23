@@ -138,6 +138,61 @@ std::optional<std::pair<Module*, std::string>> module_member(Program& program, U
     }
     return {};
 }
+// R4d d1: the interface a written `&X` / `&mut X` referent names (`I`, `m::I`, an imported
+// `I`), else null. Privacy and generic interfaces are refused here (E0111 / E0901).
+const Interface* reference_interface(Program& program, Unit& unit, const Type& written, Span span) {
+    if (written.form != Type::Named) {
+        return nullptr;
+    }
+    std::string name = written.name;
+    Module* home = &unit.module;
+    if (auto dot = name.rfind('.'); dot != std::string::npos) {
+        home = exact_module(program, unit, name.substr(0, dot));
+        name = name.substr(dot + 1);
+    } else if (Module* imported = imported_interface(program, unit, name)) {
+        home = imported;
+    }
+    if (!home) {
+        return nullptr;
+    }
+    for (const auto& candidate : home->interfaces) {
+        if (candidate.name != name) {
+            continue;
+        }
+        if (home != &unit.module && !candidate.public_symbol) {
+            unit.source->fail("E0111",
+                              "interface '" + written.name + "' is private to module " + home->name,
+                              span);
+        }
+        if (!candidate.generics.empty() || written.args) {
+            unit.source->fail("E0901",
+                              "a reference to generic interface '" + written.name +
+                                  "' (dynamic dispatch) is not implemented",
+                              span);
+        }
+        return &candidate;
+    }
+    return nullptr;
+}
+// R4d d1: the interface an interface reference's referent names (Type::Interface).
+const Interface* interface_of(const Program& program, const Type& referent) {
+    const std::string& name = referent.name;
+    const auto dot = name.rfind('.');
+    if (dot == std::string::npos) {
+        return nullptr;
+    }
+    for (const auto& u : program.units) {
+        if (u->module.name != std::string_view(name).substr(0, dot)) {
+            continue;
+        }
+        for (const auto& candidate : u->module.interfaces) {
+            if (candidate.name == std::string_view(name).substr(dot + 1)) {
+                return &candidate;
+            }
+        }
+    }
+    return nullptr;
+}
 Unit* unit_of(Program& program, const Module& module) {
     for (auto& u : program.units) {
         if (&u->module == &module) {
@@ -2045,6 +2100,13 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         return Type::compose(Type::Optional, std::move(element));
     }
     if (type.reference()) {
+        // R4d d1 (spec 11 Object safety): `&I` / `&mut I` naming an interface is a fat
+        // interface reference; a generic interface (`&I<A>`) is not dispatchable yet.
+        if (const auto* interface = reference_interface(program, unit, *type.element, span)) {
+            Type referent(TypeName(interface->module_name + '.' + interface->name));
+            referent.form = Type::Interface;
+            return Type::compose(type.form, std::move(referent));
+        }
         auto element = resolve_type(program, unit, *type.element, span, locals);
         if (element.name == "void") {
             unit.source->fail("E0102", "reference payload must be a value type", span);
@@ -2217,12 +2279,13 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         }
         for (const auto& interface : target->interfaces) {
             if (interface.name == member) {
-                // Spec 11 `&I` dynamic dispatch lands in R4d d1 (D594).
+                // Spec 11: `&I` / `&mut I` dispatch dynamically (R4d d1); an owned interface
+                // object is not implemented.
                 unit.source->fail("E0901",
                                   "interface '" + type.name +
-                                      "' used as a type (dynamic dispatch) is not implemented; "
-                                      "use a generic bound `T: " +
-                                      type.name + "`",
+                                      "' used as an owned value type is not implemented; "
+                                      "borrow it as `&" +
+                                      type.name + "` or use a generic bound `T: " + type.name + "`",
                                   span);
             }
         }
@@ -2360,8 +2423,8 @@ StorageLayout layout_step(const Type& type, const Part& part, const Nominal& nom
         append_field(out, part(*type.error));
         return finish_record(out);
     }
-    if (type.slice() || type.string_view()) {
-        return {16, 8};
+    if (type.slice() || type.string_view() || type.interface_reference()) {
+        return {16, 8}; // R4d d1: an interface reference = {data, vtable}
     }
     if (type.reference() || type.form == Type::Owner || type.pointer()) {
         return {8, 8};
@@ -2381,8 +2444,10 @@ StorageLayout layout_step(const Type& type, const Part& part, const Nominal& nom
         append_field(out, part(*type.element));
         return finish_record(out);
     }
-    if (type.name == "void" || type.form == Type::Parameter) {
-        return {}; // a type parameter's storage is its instance's (D115: never lowered)
+    if (type.name == "void" || type.form == Type::Parameter || type.form == Type::Interface) {
+        // A type parameter's storage is its instance's (D115: never lowered); an interface
+        // leaf exists only behind `&I` (R4d d1).
+        return {};
     }
     if (auto bits = static_cast<uint64_t>(type.bits())) {
         auto bytes = (bits + 7) / 8;
@@ -4058,6 +4123,12 @@ class Checker {
         return module_member(program, unit, name).has_value();
     }
     void dereference_one(E& e) {
+        if (e->type.interface_reference()) {
+            s.fail("E0102",
+                   "an interface reference " + display(e->type) +
+                       " has no readable referent; call its methods",
+                   e->span);
+        }
         if (e->type.form == Type::Owner && !e->is_place) {
             auto temporary = std::make_unique<Expr>();
             temporary->kind = Expr::Temporary;
@@ -4193,6 +4264,7 @@ class Checker {
     // R4c c3 (D115): `value.m(..)` on a type parameter: only its bounds give methods. The
     // requirement's signature with Self = the parameter, synthesized once per (param, name).
     std::map<std::pair<const GenericParam*, std::string>, std::unique_ptr<Function>> bound_methods;
+    std::vector<std::unique_ptr<Function>> dyn_methods; // R4d d1: `&I` call callees
     // Each synthesized bound method's interface requirement + its unit, for the editor index
     // (c-static-assert-ed4: `x.m()` on a `T: I` goes to I's `fn m`).
     std::map<const Function*, std::pair<const Unit*, const Function*>> bound_requirements;
@@ -4346,6 +4418,190 @@ class Checker {
         bound_requirements[f.get()] = {owner, requirement};
         slot = std::move(f);
         return slot.get();
+    }
+    // R4d d1 (spec 11 Object safety, D946): why requirement `r` is not callable through an
+    // interface reference, or "" when it is. Callable = a `self: &Self` / `&mut Self`
+    // receiver, no generics of its own, no other `Self` in the signature.
+    static std::string dyn_refusal(const Function& r) {
+        if (r.parameters.empty() || r.parameters[0].name != "self") {
+            return "has no `self` receiver (call it on a type: `T.Iface." + r.name + "(..)`)";
+        }
+        const auto& receiver = r.parameters[0].type;
+        if (!receiver.reference() || !receiver.element || receiver.element->form != Type::Named ||
+            receiver.element->name != "Self") {
+            return "takes `self` by value (an interface reference only borrows)";
+        }
+        if (!r.generics.empty()) {
+            return "is generic";
+        }
+        for (size_t i = 1; i < r.parameters.size(); ++i) {
+            if (mentions_self(r.parameters[i].type)) {
+                return "mentions `Self` in a parameter";
+            }
+        }
+        if (mentions_self(r.result)) {
+            return "returns `Self`";
+        }
+        return {};
+    }
+    Unit& interface_unit(const Interface& interface) {
+        for (auto& u : program.units) {
+            if (u->module.name == interface.module_name) {
+                return *u;
+            }
+        }
+        throw std::logic_error("internal error: interface without a module");
+    }
+    // R4d d1: the synthetic callee of `r.m(..)` with `r: &I` / `&mut I` (a dynamic call through
+    // the vtable slot of requirement `m`); its receiver parameter is the receiver's own type.
+    Function* dyn_method(const Type& receiver, const std::string& name, Span span) {
+        const Interface* interface = interface_of(program, *receiver.element);
+        if (!interface) {
+            throw std::logic_error("internal error: interface reference without an interface");
+        }
+        const Function* requirement = nullptr;
+        int slot = -1;
+        for (size_t i = 0; i < interface->requirements.size(); ++i) {
+            if (interface->requirements[i].name == name) {
+                requirement = &interface->requirements[i];
+                slot = static_cast<int>(i);
+            }
+        }
+        const std::string shown = display(*receiver.element);
+        if (!requirement) {
+            s.fail("E0102", "interface '" + shown + "' has no method '" + name + "'", span);
+        }
+        if (const auto why = dyn_refusal(*requirement); !why.empty()) {
+            s.fail("E0421",
+                   "method '" + name + "' of interface '" + shown + "' " + why +
+                       ", so it is not callable through `&" + shown + "` (spec 11 Object safety)",
+                   span);
+        }
+        if (requirement->parameters[0].type.form == Type::MutableReference &&
+            receiver.form != Type::MutableReference) {
+            s.fail("E0102",
+                   "method '" + name + "' takes `self: &mut Self`; call it through `&mut " + shown +
+                       "`",
+                   span);
+        }
+        for (const auto& made : dyn_methods) {
+            if (made->dyn_interface == interface && made->dyn_slot == slot &&
+                made->parameters[0].type == receiver) {
+                return made.get(); // hints and the checked call share one callee
+            }
+        }
+        auto f = std::make_unique<Function>();
+        f->name = shown + '.' + name;
+        f->dyn_interface = interface;
+        f->dyn_slot = slot;
+        f->span = requirement->span;
+        f->receiver = true;
+        f->unsafe_function = requirement->unsafe_function;
+        f->public_symbol = true;
+        {
+            const auto* scope = program.type_parameters;
+            program.type_parameters = nullptr;
+            struct Restore {
+                Program& program;
+                const std::vector<GenericParam>* scope;
+                ~Restore() {
+                    program.type_parameters = scope;
+                }
+            } restore{program, scope};
+            Unit& owner = interface_unit(*interface);
+            for (size_t i = 0; i < requirement->parameters.size(); ++i) {
+                auto copy = requirement->parameters[i];
+                copy.type = i == 0 ? receiver : resolve_type(program, owner, copy.type, span);
+                f->parameters.push_back(std::move(copy));
+            }
+            f->result = resolve_type(program, owner, requirement->result, span);
+        }
+        if (f->result.contains_borrow()) {
+            f->borrow_source = requirement->borrow_source;
+            if (!f->borrow_source) {
+                f->borrow_source = 0;
+            }
+        }
+        f->replaces_parameters.assign(f->parameters.size(), false);
+        // Hover / go-to-definition link the dynamic call to the requirement, like a bound call.
+        bound_requirements[f.get()] = {&interface_unit(*interface), requirement};
+        dyn_methods.push_back(std::move(f));
+        return dyn_methods.back().get();
+    }
+    // A method call's callee: the vtable slot for an `&I` receiver, else find_method's.
+    Function* any_method(const Type& receiver, const std::string& name, Span span) {
+        return receiver.interface_reference() ? dyn_method(receiver, name, span)
+                                              : find_method(receiver, name, span);
+    }
+    // R4d d1: `&T` / `&mut T` -> `&I` / `&mut I` for a T implementing I: a Cast carrying the
+    // (T, I) vtable (link_name) and its slots in requirement order (field_names; "" = a
+    // requirement not callable through `&I`, D946). Layout: notes r4-foundations.md d1.
+    void interface_coercion(E& e, const Type& target) {
+        const Interface* interface = interface_of(program, *target.element);
+        const Type concrete = *e->type.element;
+        const std::string shown = display(*target.element);
+        if (!interface) {
+            throw std::logic_error("internal error: interface reference without an interface");
+        }
+        if (target.form == Type::MutableReference && e->type.form != Type::MutableReference) {
+            s.fail("E0102",
+                   "expected " + display(target) + ", found " + display(e->type) +
+                       ": a shared reference cannot give exclusive access",
+                   e->span);
+        }
+        if (concrete.form == Type::Parameter) {
+            s.fail("E0901",
+                   "a type parameter as `&" + shown +
+                       "` is not implemented yet; pass a concrete "
+                       "type",
+                   e->span);
+        }
+        if (concrete.form != Type::Named || !satisfies(concrete, interface)) {
+            s.fail("E0102",
+                   "expected " + display(target) + ", found " + display(e->type) + ": " +
+                       display(concrete) + " does not implement " + shown,
+                   e->span);
+        }
+        const auto structure = program.structures->find(concrete.name);
+        const auto enumeration = program.enumerations->find(concrete.name);
+        if ((structure != program.structures->end() && structure->second->instance_of) ||
+            (enumeration != program.enumerations->end() && enumeration->second->instance_of)) {
+            s.fail("E0901", "a generic type instance as `&" + shown + "` is not implemented yet",
+                   e->span);
+        }
+        const std::string key = conformance_key(program, concrete);
+        std::vector<std::string> slots;
+        for (const auto& r : interface->requirements) {
+            if (!dyn_refusal(r).empty()) {
+                slots.emplace_back();
+                continue;
+            }
+            const Function* method = nullptr;
+            if (auto met = program.conformance_methods.find({interface, key, "", r.name});
+                met != program.conformance_methods.end()) {
+                method = met->second.first;
+            }
+            if (!method) {
+                method = find_method(concrete, r.name, e->span);
+            }
+            if (!method || method->link_name.empty() || !method->generics.empty()) {
+                s.fail("E0901",
+                       "method '" + r.name + "' of " + display(concrete) + " for `&" + shown +
+                           "` is not implemented yet (a default body or a built-in operator)",
+                       e->span);
+            }
+            slots.push_back(method->link_name);
+        }
+        auto cast = std::make_unique<Expr>();
+        cast->kind = Expr::Cast;
+        cast->type = target;
+        cast->cast_type = target;
+        cast->span = e->span;
+        cast->link_name = "crux_vt$" + key + '$' + interface->module_name + '.' + interface->name;
+        cast->field_names = std::move(slots);
+        cast->dyn_interface = interface;
+        cast->args.push_back(std::move(e));
+        e = std::move(cast);
     }
     // R4c c3 slice 2 (D115, D459-D461): a call to a generic fn. Each type parameter binds from
     // the explicit `f<..>` arguments, else the expected result type, else the arguments (left to
@@ -5097,6 +5353,13 @@ class Checker {
         if (e->type.form == Type::Pointer && target.form == Type::ConstPointer &&
             *e->type.element == *target.element) {
             e->type = target;
+            return;
+        }
+        // R4d d1: `&T` -> `&I` (spec 11 Object safety); `&mut I` -> `&I` stays a mismatch (a
+        // receiver call through it is fine).
+        if (target.interface_reference() && e->type.reference() && !e->type.interface_reference() &&
+            !e->type.slice()) {
+            interface_coercion(e, target);
             return;
         }
         // SliceMut<T> -> Slice<T> is a shared reborrow `&*e`: the borrow checker then freezes
@@ -6891,7 +7154,7 @@ class Checker {
                         type ? array_method(*type, e->text.substr(dot + 1)) : std::nullopt) {
                     return builtin;
                 }
-                auto f = type ? find_method(*type, e->text.substr(dot + 1), e->span) : nullptr;
+                auto f = type ? any_method(*type, e->text.substr(dot + 1), e->span) : nullptr;
                 return method_hint(f, type);
             }
             auto f = find_function(e->text, e->span);
@@ -6931,7 +7194,7 @@ class Checker {
             if (auto builtin = type ? array_method(*type, e->text) : std::nullopt) {
                 return builtin;
             }
-            auto f = type ? find_method(*type, e->text, e->span) : nullptr;
+            auto f = type ? any_method(*type, e->text, e->span) : nullptr;
             return method_hint(f, type);
         }
         if (e->kind == Expr::Cast) {
@@ -7531,6 +7794,12 @@ class Checker {
                 raw_value_check(*e);
                 break;
             }
+            if (e->args[0]->type.interface_reference()) {
+                s.fail("E0102",
+                       "an interface reference " + display(e->args[0]->type) +
+                           " has no readable referent; call its methods",
+                       e->span);
+            }
             if (!e->args[0]->type.reference() && e->args[0]->type.form != Type::Owner) {
                 s.fail("E0102", "dereferencing requires a safe reference", e->span);
             }
@@ -7895,7 +8164,7 @@ class Checker {
                                            : std::optional<Type>{});
             } else if (instance) {
                 expression(e->args[0]);
-                function = find_method(e->args[0]->type, e->text, e->span);
+                function = any_method(e->args[0]->type, e->text, e->span);
                 if (function && !function->receiver) {
                     s.fail("E0102", "a factory/static method requires a type-qualified call",
                            e->span);
@@ -7920,6 +8189,8 @@ class Checker {
                        e->span);
             }
             e->link_name = f.link_name;
+            e->dyn_interface = f.dyn_interface;
+            e->dyn_slot = f.dyn_slot;
             e->bound_interface = f.bound_interface;
             e->bound_arguments = f.bound_arguments;
             e->borrow_source = f.borrow_source;

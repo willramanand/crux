@@ -62,6 +62,8 @@ std::string display_type(const Type& type) {
     switch (type.form) {
     case Type::Parameter:
         return type.name.str();
+    case Type::Interface:
+        return display_name(type.name.str());
     case Type::Named:
         // String literals have type StringView without an import: show the short name.
         if (type.name == Type::string_view_name) {

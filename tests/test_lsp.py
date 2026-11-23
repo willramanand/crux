@@ -785,6 +785,28 @@ class LspTests(unittest.TestCase):
         self.assertNotIn('void',hover('stop('))
         self.assertEqual(client.stop(),0)
 
+    def test_hover_shows_interface_references(self):
+        # R4d d1: an `&I` parameter / local and a dynamic call hover with the interface's name
+        # (old: E0901 "used as a type (dynamic dispatch)").
+        text=('module main;\n\ninterface Shape {\n    fn area(self: &Self): i32;\n}\n\n'
+              'struct Sq impl Shape {\n    s: i32;\n}\n\nfn Sq.area(self: &Sq): i32 {\n    return self.s;\n}\n\n'
+              'fn measure(s: &Shape): i32 {\n    return s.area();\n}\n\n'
+              'fn main(): i32 {\n    let q = Sq { s: 2 };\n    let r: &Shape = &q;\n    return measure(r);\n}\n')
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        self.assertEqual(errors(client.diagnostics(path)),[])
+        def hover(needle):
+            at=text.rindex(needle)+1
+            return client.result('textDocument/hover',{'textDocument':{'uri':uri(path)},
+                                                      'position':position(text,at,False)})['contents']['value']
+        # Spelled like a struct reference (`&main::Sq` for `Sq.area`'s receiver).
+        self.assertIn('fn Sq.area(self: &main::Sq): i32',hover('area(self'))
+        self.assertIn('fn measure(s: &main::Shape): i32',hover('measure('))
+        self.assertIn('&main::Shape',hover('r)'))
+        self.assertIn('fn area(self: &Self): i32',hover('area()'))  # the requirement
+        self.assertEqual(client.stop(),0)
+
     def test_navigation_reaches_a_type_with_a_field_error(self):
         # A poisoned type (D201) gates checking only: hover and go-to-definition still reach it.
         text='module main;\n\nstruct Bad {\n    v: Missing;\n}\n\nfn use(b: &Bad) {\n}\n\nfn main() {\n}\n'
