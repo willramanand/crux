@@ -1163,6 +1163,21 @@ user review.
       language); any overlap -> simplicity-review.md; concept ledger check (D-C222): GE concepts added / retired,
       net count vs simplicity-review.md §4
 
+## PK Packages + C dependencies (user 2026-11-23; after R6a.9 bind-c, before G1 Rhift) — design: `docs/architecture/packages.md` (stub)
+
+Goal: no CMake. `crux.toml` declares Crux deps, C deps (SDK / source / recipe tiers) and build steps; cruxc builds,
+caches, binds. Feeds Rhift deps (volk, Vulkan SDK, SDL-class lib, dxc shaders) and V Vortex rewrite.
+
+- [ ] PK.0 [O] Planner expands stub -> full doc (steps + checks, trust boundary, perf gate)
+- [ ] PK.1 [O] Git deps + content-addressed cache + lock hashes + `--locked` / offline; workspaces
+- [ ] PK.2 [O] `[c-source]` tier: cruxc C compile (triple + profile flags), object cache, headers -> `[c-import]`
+- [ ] PK.3 [O] `[[build.step]]` declarative tool steps (inputs / outputs, cached)
+- [ ] PK.4 [O] Recipe packages on the vendored C pipeline (prebuilt per triple, rename, notices)
+- [ ] PK.5 [O] Registry (index, publish, yank, semver resolve)
+- [ ] PK.6 [O] Escape hatches: `build.cx` + per-dep `cmake = {...}` (opt-in, cached, confined)
+- [ ] PK sign-off: Rhift deps build from clean clone, zero CMake, Win + Linux; no-op rebuild gate; tampered
+      lock / archive / path-escape fixtures rejected
+
 ## HX Hardening passes (user 2026-11-20: one before each milestone prototype)
 - HX1: after R6a (+ lane B / C work merged so far), before S1 `crux fmt`. HX2: after H9 Win/Linux part, before G1 Rhift (light, see Order). HX3: after G2.
 - [ ] HX1 / [ ] HX2: work `docs/hardening-debt.md` top to bottom: skipped gates (full G3 / G4 / G10 / fuzz on tip), review
