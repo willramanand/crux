@@ -5,6 +5,7 @@ import locale
 import math
 import os
 from pathlib import Path
+import platform
 import random
 import re
 import shutil
@@ -14155,9 +14156,13 @@ fn main(): i32 {
         # (target rules + twins: tests/interop_twins/test_c_structs.py).
         self.reject("module main;\nstruct N { x: i32; }\nextern C fn x(n: N): c_int;\n"
                     "fn main() {}\n", "E0609")
-        if os.name == "nt":
+        # Every x86_64 host has a rule (Win64, R6a.6b SysV); AArch64 still refuses (E0609).
+        if platform.machine() in ("x86_64", "AMD64"):
             self.accept("module main;\nc struct P { a: i32; b: f32; }\n"
                         "extern C fn x(p: P, w: i128): P;\nfn main() {}\n")
+        # A zero-size `c struct` by value is refused on every target (no rule lowers it).
+        self.reject("module main;\nc struct E { }\nextern C fn take(e: E): c_int;\n"
+                    "fn main() {}\n", "E0609")
         self.reject("module main;\nenum E { a, b }\nexport C fn x(e: E): c_int { return 0; }\n"
                     "fn main() {}\n", "E0609")
         # One final symbol across modules (module qualification never prefixes a C name).

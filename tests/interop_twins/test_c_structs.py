@@ -1,7 +1,7 @@
 """ctest c-struct-twins (R6a.6, r6a-os-interop.md Steps 6, spec 14): `c struct` / `c union` by value
 and `i128` / `u128` across the C boundary, both directions, against clang-compiled C at O0 and O2.
 
-Usage: python -I tests/interop_twins/test_c_structs.py <cruxc> <work_dir>
+Usage: python -I tests/interop_twins/test_c_structs.py <cruxc> <work_dir> [<crux-c-abi-probe>]
 
 The shape matrix is generated (SHAPES below): byte arrays of every size 1-40, int / float mixes,
 nested records and arrays of records, unions, packed, bitfield and aligned records. Per shape the
@@ -13,8 +13,14 @@ returns its index. The IR check compares every signature's shape (parameter / re
 CONTEXT_SHAPES (one 4-byte Coerce record, one 24-byte Indirect record) also run C calls in every
 expression position: field read on a call result, assignment into an existing var, nested calls, a
 C result as a native fn argument or inside a native struct literal, and `defer c_fn(c_fn(rec))`.
-Slice 1 = Win64 (windows-x64 host). Other targets refuse records by value (E0609), checked with
-`cruxc check --target`; the SysV leg (R6a.6b) runs under G4.
+`e5` / `e6` / `f7` (five / six integer or seven double scalars before the record) exhaust the
+SysV registers: the record moves to the stack whole (byval, or `iN` once no INTEGER register is
+left) and a scalar after it still takes the register left over. A failing check calls `c_fail`,
+which prints its index (Linux exit status keeps 8 bits).
+The run leg is the host's convention (Win64 on Windows, SysV on Linux under G4). With the probe
+(crux-c-abi-probe) every x86_64 target's signatures (windows-x64, linux-x64, macos-x64) are also
+compared with `clang --target=<triple> -S -emit-llvm`, so the SysV IR is checked on any host.
+AArch64 targets refuse records by value (E0609), checked with `cruxc check --target`.
 """
 import os
 import re
@@ -38,7 +44,15 @@ SCALAR = {
     "u32": ("unsigned int", 32, False, False), "i32": ("int", 32, False, True),
     "u64": ("unsigned long long", 64, False, False), "i64": ("long long", 64, False, True),
     "f32": ("float", 32, True, True), "f64": ("double", 64, True, True),
+    "i128": ("__int128", 128, False, True),
 }
+# Extra scalar parameters of the register-exhaustion functions: (C type, Crux type, values).
+EXHAUST = {
+    "e5": ("unsigned long long", "u64", [1, 2, 3, 4, 5]),
+    "e6": ("unsigned long long", "u64", [1, 2, 3, 4, 5, 6]),
+    "f7": ("double", "f64", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]),
+}
+TAIL = {"e5": 2, "e6": None, "f7": 2.0}  # a scalar after the record (None = none)
 
 
 # A field: (name, type, opts). type = scalar name, ("arr", elem, n) or record name.
@@ -87,6 +101,19 @@ def shapes():
         ("T2", "struct", [F("a", "u8", bits=3), F("b", "u8", bits=4), F("c", "u8")], {}),
         ("A16", "struct", [F("a", "u32", align=16)], {}),
         ("A8", "struct", [F("a", "u16", align=8)], {}),
+        # R6a.6b SysV classing: float + int in one eightbyte (INTEGER), float / double / pair
+        # parts, a union typed by its best-aligned member, i128 fields, an 8-byte-unit bitfield.
+        ("FB", "struct", [F("a", "f32"), F("b", "u8")], {}),
+        ("FD", "struct", [F("a", "f32"), F("b", "f64")], {}),
+        ("DF", "struct", [F("a", "f64"), F("b", "f32")], {}),
+        ("LFF", "struct", [F("a", "i64"), F("b", "f32"), F("c", "f32")], {}),
+        ("FFI", "struct", [F("a", "f32"), F("b", "f32"), F("c", "i32")], {}),
+        ("UFD", "union", [F("f", "f32"), F("d", "f64")], {}),
+        ("U12", "union", [F("a", ("arr", "u32", 3)), F("f", "f32")], {}),
+        ("W", "struct", [F("a", "i128")], {}),
+        ("WL", "struct", [F("a", "i128"), F("b", "u8")], {}),
+        ("T1", "struct", [F("a", "u64", bits=3)], {}),
+        ("PD", "struct", [F("a", "u8"), F("b", "f64")], {"packed": 1}),
     ]
     return out
 
@@ -228,10 +255,29 @@ def compare(rows, vals, var, lang):
     return " || ".join(conds)
 
 
+def exhaust_args(stem, v, lang):
+    _ct, ty, args = EXHAUST[stem]
+    parts = [lit(a, ty, lang) for a in args] + [v]
+    if TAIL[stem] is not None:
+        parts.append(lit(TAIL[stem], ty, lang))
+    return ", ".join(parts)
+
+
+def exhaust_want(stem, checksum):
+    _ct, _ty, args = EXHAUST[stem]
+    tail = TAIL[stem]
+    return int(sum(args)) + checksum * 3 + (int(tail) * 5 if tail is not None else 0)
+
+
 def crux_source():
     lines = ["module app;"] + crux_records()
     lines.append("extern C fn c_drive(): i32;")
     lines.append("extern C fn c_get_sink(): u64;")
+    lines.append("extern C fn c_fail(code: i32): i32;")
+    lines.append("extern C fn c_wmul(a: i128, k: i64): i128;")
+    lines.append("extern C fn c_umix(b: u128): u128;")
+    lines.append("export C fn x_wmul(a: i128, k: i64): i128 { return a * (k as i128); }")
+    lines.append("export C fn x_umix(b: u128): u128 { return b ^ ((1 as u128) << 127); }")
     lines.append("extern C fn c_wide(a: i128, b: u128, c: i64): u64;")
     lines.append("export C fn x_wide(a: i128, b: u128, c: i64): u64 {"
                  " return (((a >> 64) & 0xffffffffffffffff) as u64) ^ ((b & 0xffffffffffffffff) as u64)"
@@ -256,21 +302,33 @@ def crux_source():
         lines.append(f"export C fn x_mix_{name}(a: u8, x: {name}, d: f64, y: {name}, "
                      f"z: {name}): u64 {{ return (a as u64) + (d as u64) + x_sum_{name}(x) "
                      f"+ x_sum_{name}(y) * 3 + x_sum_{name}(z) * 7; }}")
+        for stem, (_ct, ty, args) in EXHAUST.items():
+            params = ", ".join(f"p{i}: {ty}" for i in range(len(args)))
+            tail = f", t: {ty}" if TAIL[stem] is not None else ""
+            lines.append(f"extern C fn c_{stem}_{name}({params}, x: {name}{tail}): u64;")
+            total = " + ".join(f"(p{i} as u64)" for i in range(len(args)))
+            tail_sum = " + (t as u64) * 5" if TAIL[stem] is not None else ""
+            lines.append(f"export C fn x_{stem}_{name}({params}, x: {name}{tail}): u64 {{ "
+                         f"return {total} + x_sum_{name}(x) * 3{tail_sum}; }}")
         if name in CONTEXT_SHAPES:
             lines += context_decls(name, rows)
         v = f"v_{name}"
         main.append(f"        let {v}: {name} = {literal(name, iter(vals), 'crux')};")
         code += 1
-        main.append(f"        if (c_sum_{name}({v}) != {checksum}) {{ return {code}; }}")
+        main.append(f"        if (c_sum_{name}({v}) != {checksum}) {{ return c_fail({code}); }}")
         code += 1
         main.append(f"        let m_{name} = c_make_{name}();")
-        main.append(f"        if ({compare(rows, vals, 'm_' + name, 'crux')}) {{ return {code}; }}")
+        main.append(f"        if ({compare(rows, vals, 'm_' + name, 'crux')}) {{ return c_fail({code}); }}")
         code += 1
         main.append(f"        let e_{name} = c_echo_{name}({v});")
-        main.append(f"        if ({compare(rows, vals, 'e_' + name, 'crux')}) {{ return {code}; }}")
+        main.append(f"        if ({compare(rows, vals, 'e_' + name, 'crux')}) {{ return c_fail({code}); }}")
         code += 1
         main.append(f"        if (c_mix_{name}(9, {v}, 4.0, {v}, {v}) != {13 + checksum * 11}) "
-                    f"{{ return {code}; }}")
+                    f"{{ return c_fail({code}); }}")
+        for stem in EXHAUST:
+            code += 1
+            main.append(f"        if (c_{stem}_{name}({exhaust_args(stem, v, 'crux')}) != "
+                        f"{exhaust_want(stem, checksum)}) {{ return c_fail({code}); }}")
     lines.append("fn main(): i32 {")
     lines.append("    unsafe {")
     lines += main
@@ -279,9 +337,11 @@ def crux_source():
             lines += context_checks(name, *plan(name, salt))
     big = (1 << 100) + 5
     lines.append(f"        if (c_wide(-{big}, {big + 7}, 3) != {wide(-big, big + 7, 3)}) "
-                 "{ return 9000; }")
+                 "{ return c_fail(9000); }")
+    lines.append(f"        if (c_wmul(-{big}, 3) != -{big * 3}) {{ return c_fail(9001); }}")
+    lines.append(f"        if (c_umix({big}) != {big ^ (1 << 127)}) {{ return c_fail(9002); }}")
     lines.append("        let failed = c_drive();")
-    lines.append("        if (failed != 0) { return 10000 + failed; }")
+    lines.append("        if (failed != 0) { return c_fail(10000 + failed); }")
     lines.append("    }")
     lines.append("    return 0;")
     lines.append("}")
@@ -307,7 +367,7 @@ def context_checks(name, rows, vals, checksum):
 
     def check(cond):
         code[0] += 1
-        out.append(f"        if ({cond}) {{ return {code[0]}; }}")
+        out.append(f"        if ({cond}) {{ return c_fail({code[0]}); }}")
 
     first = rows[0][0][1:]
     want = lit(vals[0][0], rows[0][1], "crux")
@@ -340,6 +400,13 @@ def c_source():
                  " return (u64)(a >> 64) ^ (u64)b ^ (u64)(b >> 64) ^ (u64)c; }")
     lines.append("u64 x_wide(__int128 a, unsigned __int128 b, long long c);")
     lines.append("static u64 c_sink;")
+    lines.append("int printf(const char *, ...);")
+    lines.append("int c_fail(int code) { printf(\"FAILED CHECK %d\\n\", code); return 1; }")
+    lines.append("__int128 c_wmul(__int128 a, long long k) { return a * k; }")
+    lines.append("unsigned __int128 c_umix(unsigned __int128 b) {"
+                 " return b ^ ((unsigned __int128)1 << 127); }")
+    lines.append("__int128 x_wmul(__int128 a, long long k);")
+    lines.append("unsigned __int128 x_umix(unsigned __int128 b);")
     lines.append("u64 c_get_sink(void) { return c_sink; }")
     drive = []
     code = 0
@@ -352,6 +419,14 @@ def c_source():
         lines.append(f"u64 c_mix_{name}(unsigned char a, {name} x, double d, {name} y, "
                      f"{name} z) {{ return a + (u64)d + c_sum_{name}(x) + c_sum_{name}(y) * 3 "
                      f"+ c_sum_{name}(z) * 7; }}")
+        for stem, (ct, _ty, args) in EXHAUST.items():
+            params = ", ".join(f"{ct} p{i}" for i in range(len(args)))
+            tail = f", {ct} t" if TAIL[stem] is not None else ""
+            total = " + ".join(f"(u64)p{i}" for i in range(len(args)))
+            tail_sum = " + (u64)t * 5" if TAIL[stem] is not None else ""
+            proto = f"u64 c_{stem}_{name}({params}, {name} x{tail})"
+            lines.append(f"{proto} {{ return {total} + c_sum_{name}(x) * 3{tail_sum}; }}")
+            lines.append(f"u64 x_{stem}_{name}({params}, {name} x{tail});")
         if name in CONTEXT_SHAPES:
             lines.append(f"u64 c_sink_{name}({name} x) {{ c_sink = c_sum_{name}(x) ^ 0x5a5aULL; "
                          f"return c_sink; }}")
@@ -372,12 +447,20 @@ def c_source():
                      f"if ({compare(rows, vals, 'e', 'c')}) return {code}; }}")
         code += 1
         drive.append(f"    if (x_mix_{name}(9, {v}, 4.0, {v}, {v}) != {13 + checksum * 11}ULL) "
-                     f"return {code}; }}")
+                     f"return {code};")
+        for stem in EXHAUST:
+            code += 1
+            drive.append(f"    if (x_{stem}_{name}({exhaust_args(stem, v, 'c')}) != "
+                         f"{exhaust_want(stem, checksum)}ULL) return {code};")
+        drive.append("    }")
     big = (1 << 100) + 5
     lines.append("int c_drive(void) {")
     lines.append(f"    __int128 big = ((__int128)1 << 100) + 5;")
     lines.append(f"    if (x_wide(-big, (unsigned __int128)big + 7, 3) != "
                  f"{wide(-big, big + 7, 3)}ULL) return 9000;")
+    lines.append(f"    if (x_wmul(-big, 3) != -big * 3) return 9001;")
+    lines.append(f"    if (x_umix((unsigned __int128)big) != ((unsigned __int128)big ^ "
+                 f"((unsigned __int128)1 << 127))) return 9002;")
     lines += drive
     lines.append("    return 0;")
     lines.append("}")
@@ -393,24 +476,27 @@ def expect(name, condition, detail=""):
     return condition
 
 
-PARAM_ATTRS = re.compile(r"\b(sret|byval|signext|zeroext)\b")
+
+TOKEN = re.compile(r"\{[^}]*\}|<[^>]*>|\S+")
+SKIP = ("dso_local", "noundef", "internal", "hidden", "dllexport", "dllimport", "zeroext",
+        "signext", "external", "local_unnamed_addr")
+X86_TARGETS = ("windows-x64", "linux-x64", "macos-x64")
 
 
 def shape(header):
-    """`define|declare [attrs] T @name(params)` -> (result type, [(param type, attrs)])."""
+    """`define|declare [attrs] T @name(params)` -> (result type, [(param type, attrs)]).
+    Attributes compared: sret, signext, zeroext, and byval with its alignment."""
     m = re.match(r"(?:define|declare)\s+(.*?)\s*@\"?([\w$]+)\"?\((.*)\)", header)
     if not m:
         return None
-    result_words = [w for w in m.group(1).split() if w not in (
-        "dso_local", "noundef", "internal", "hidden", "dllexport", "dllimport", "zeroext",
-        "signext", "external", "local_unnamed_addr")]
+    result_words = [w for w in TOKEN.findall(m.group(1)) if w not in SKIP]
     result = result_words[-1] if result_words else "?"
     params = []
     depth = 0
     cur = ""
     for ch in m.group(3):
-        depth += ch in "({"
-        depth -= ch in ")}"
+        depth += ch in "({<"
+        depth -= ch in ")}>"
         if ch == "," and depth == 0:
             params.append(cur)
             cur = ""
@@ -421,7 +507,11 @@ def shape(header):
     out = []
     for p in params:
         p = p.strip()
-        out.append((p.split()[0], tuple(PARAM_ATTRS.findall(p))))
+        attrs = re.findall(r"\b(sret|signext|zeroext)\b", p)
+        byval = re.search(r"\bbyval\([^)]*\)\s+align (\d+)", p)
+        if byval:
+            attrs.append("byval align " + byval.group(1))
+        out.append((TOKEN.findall(p)[0], tuple(attrs)))
     return result, out
 
 
@@ -436,21 +526,16 @@ def headers(ir, kind):
 
 def compare_ir(label, ir, c_defs, c_decls, require_decls):
     defs, decls = headers(ir, "define"), headers(ir, "declare")
-    names = [n for n, *_ in SHAPES]
-    for name in names:
-        for stem in ("sum", "make", "echo", "mix"):
-            x = f"x_{stem}_{name}"
-            expect(f"{label} {x} shape matches clang", defs.get(x) == c_decls.get(x),
-                   f"crux {defs.get(x)} clang {c_decls.get(x)}")
-            c = f"c_{stem}_{name}"
-            if c in decls or require_decls:
-                expect(f"{label} {c} shape matches clang", decls.get(c) == c_defs.get(c),
-                       f"crux {decls.get(c)} clang {c_defs.get(c)}")
-    expect(f"{label} x_wide shape matches clang", defs.get("x_wide") == c_decls.get("x_wide"),
-           f"crux {defs.get('x_wide')} clang {c_decls.get('x_wide')}")
-    if "c_wide" in decls or require_decls:
-        expect(f"{label} c_wide shape matches clang", decls.get("c_wide") == c_defs.get("c_wide"),
-               f"crux {decls.get('c_wide')} clang {c_defs.get('c_wide')}")
+    names = [f"{stem}_{n}" for n, *_ in SHAPES
+             for stem in ("sum", "make", "echo", "mix", *EXHAUST)]
+    for name in names + ["wide", "wmul", "umix"]:
+        x = f"x_{name}"
+        expect(f"{label} {x} shape matches clang", defs.get(x) == c_decls.get(x),
+               f"crux {defs.get(x)} clang {c_decls.get(x)}")
+        c = f"c_{name}"
+        if c in decls or require_decls:
+            expect(f"{label} {c} shape matches clang", decls.get(c) == c_defs.get(c),
+                   f"crux {decls.get(c)} clang {c_defs.get(c)}")
 
 
 def refusals(cruxc, work):
@@ -459,31 +544,56 @@ def refusals(cruxc, work):
     src.write_text("module app;\nc struct P { a: i32; b: i32; }\n"
                    "extern C fn f(p: P): i32;\nextern C fn g(): P;\n"
                    "extern C fn w(): i128;\nfn main(): i32 { return 0; }\n", encoding="utf-8")
-    for target in ("linux-x64", "macos-x64", "linux-arm64", "macos-arm64", "windows-arm64"):
+    for target in ("linux-arm64", "macos-arm64", "windows-arm64"):
         r = subprocess.run([str(cruxc), "check", str(src), "--target", target],
                            capture_output=True, text=True, timeout=120)
         text = r.stdout + r.stderr
         expect(f"{target} refuses c struct by value (E0609)",
                r.returncode != 0 and text.count("E0609") == 2 and "pass a pointer" in text, text)
-    r = subprocess.run([str(cruxc), "check", str(src), "--target", "windows-x64"],
-                       capture_output=True, text=True, timeout=120)
-    text = r.stdout + r.stderr
-    expect("windows-x64 refuses only the i128 result (XMM0)",
-           r.returncode != 0 and text.count("E0609") == 1 and "128-bit C result" in text, text)
+    for target in X86_TARGETS:
+        r = subprocess.run([str(cruxc), "check", str(src), "--target", target],
+                           capture_output=True, text=True, timeout=120)
+        expect(f"{target} accepts records and an i128 result by value", r.returncode == 0,
+               r.stdout + r.stderr)
+
+
+def probe_ir(probe, clang, work):
+    """Every x86_64 target's signatures (crux-c-abi-probe, no linking) vs clang --target."""
+    r = subprocess.run([str(probe), str(work / "main.cx"), *X86_TARGETS],
+                       capture_output=True, text=True, timeout=600)
+    if not expect("probe lowers every x86_64 target", r.returncode == 0, r.stdout + r.stderr):
+        return
+    groups = {}
+    current = None
+    for line in r.stdout.splitlines():
+        if line.startswith("target "):
+            _, name, triple = line.split()
+            current = groups.setdefault(name, [triple, []])
+        elif current is not None:
+            current[1].append(line)
+    for name in X86_TARGETS:
+        if not expect(f"probe printed {name}", name in groups):
+            continue
+        triple, lines = groups[name]
+        clang_ir = subprocess.run([clang, f"--target={triple}", "-S", "-emit-llvm", "-O0", "-o",
+                                   "-", str(work / "twin.c")],
+                                  capture_output=True, text=True, check=True).stdout
+        compare_ir(f"probe {name}", "\n".join(lines), headers(clang_ir, "define"),
+                   headers(clang_ir, "declare"), True)
 
 
 def main():
     cruxc, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+    probe = Path(sys.argv[3]).resolve() if len(sys.argv) > 3 else None
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     refusals(cruxc, work)
-    if os.name != "nt":
-        print("SysV record twins land with R6a.6b; refusal checks only")
-        return finish()
     clang = vendor_c.find_tool(None, ["clang"])
     ar = vendor_c.find_tool(None, ["llvm-ar"])
     (work / "twin.c").write_text(c_source(), encoding="utf-8")
     (work / "main.cx").write_text(crux_source(), encoding="utf-8")
+    if probe:
+        probe_ir(probe, clang, work)
     lib = work / "vendor" / "ctwin"
     lib.mkdir(parents=True)
     subprocess.run([clang, "-O2", "-c", str(work / "twin.c"), "-o", str(work / "twin.o")],
@@ -508,8 +618,8 @@ def main():
         if not expect(f"{level} builds", built.returncode == 0, built.stdout + built.stderr):
             continue
         ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
-        expect(f"{level} runs both directions (exit 0, else failing check index)",
-               ran.returncode == 0, f"exit {ran.returncode}")
+        expect(f"{level} runs both directions (exit 0, else the failing check)",
+               ran.returncode == 0, f"exit {ran.returncode}\n{ran.stdout}")
         ir = "".join(p.read_text() for p in sorted(cache.glob("cache/*/ir/*.ll")))
         compare_ir(level, ir, c_defs, c_decls, level == "O0")
     return finish()
@@ -519,7 +629,8 @@ def finish():
     if failures:
         print(f"{len(failures)} failure(s)")
         return 1
-    print(f"all c struct twins pass ({len(SHAPES)} shapes x 4 fns x 2 directions, O0 + O2)")
+    print(f"all c struct twins pass ({len(SHAPES)} shapes x 7 fns x 2 directions, O0 + O2, "
+          f"IR vs clang on {', '.join(X86_TARGETS)})")
     return 0
 
 

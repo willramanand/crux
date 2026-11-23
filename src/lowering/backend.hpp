@@ -255,11 +255,19 @@ class Backend {
     // R6a.1: an `extern C` / `export C` fn's C-convention signature (c_abi.cpp).
     Callee c_signature(const Function& f);
     // R6a.6 (c_abi.cpp): how a C parameter / result of `type` crosses on this target.
-    CPass c_pass(const Type& type, bool result);
+    // `registers` (SysV only): the argument registers still free, consumed by this element.
+    struct CRegisters {
+        unsigned integer = 0, sse = 0;
+    };
+    CPass c_pass(const Type& type, bool result, CRegisters* registers);
+    CPass sysv_pass(const Type& type, bool result, CRegisters* registers);
     // The callee of a direct call to an `extern C` / `export C` fn, else null.
     const Callee* c_callee(const Expr& call);
-    Arg c_argument(const CPass& how, const Addr& copy);
+    Value c_high_half(const Value& base);
+    void c_arguments(const CPass& how, const Addr& copy, std::vector<Arg>& out);
+    void c_store_parts(const CPass& how, const Value& lo, const Value* hi, const Addr& dest);
     void c_store_result(const CPass& how, const Value& value, const Addr& dest);
+    Value c_load_result(const CPass& how, const Addr& slot);
     // R6a.6: the current function's C result rule (Coerce -> `%retslot` loaded as the integer).
     CPass c_result = {};
     // A bool argument widened for the call: `i8 0` / `i8 1` for a constant, else a `zext`.

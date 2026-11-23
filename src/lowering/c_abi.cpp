@@ -13,36 +13,280 @@
 //   `iN` (Coerce: its bytes loaded / stored as the integer, layout-agnostic so packed / bits /
 //   aligned records follow H3's storage layout), any other size as a pointer to a caller copy
 //   (Indirect, no byval); a result of another size goes through a leading sret pointer.
-//   `__int128` parameters are Indirect (16-aligned copy); results (XMM0 `<2 x i64>`) are refused
-//   by the checker (E0609).
-// - SysV x64 and every other target: the checker refuses records by value (E0609, R6a.6b);
-//   `i128` is the plain scalar there (clang `i128 noundef`, the backend places it).
+//   `__int128` parameters are Indirect (16-aligned copy); results come back in XMM0 as
+//   `<2 x i64>` (Coerce).
+// - SysV x64 (R6a.6b, psABI 3.2.3 as clang `X86_64ABIInfo` lowers it): each eightbyte of a
+//   record of at most 16 bytes is classed INTEGER / SSE from the leaves it holds (merge: INTEGER
+//   wins, unaligned field or > 16 bytes -> MEMORY), then typed like clang's
+//   GetINTEGERTypeAtOffset / GetSSETypeAtOffset (`i64` / `ptr` / a small int with only padding
+//   after it / `iN` up to the record's end; `double` / `float` / `<2 x float>`). MEMORY or not
+//   enough free registers (6 INTEGER less a sret, 8 SSE) -> a `byval` stack copy, except an
+//   eightbyte record once no INTEGER register is left (clang's `iN` on the stack). Results:
+//   RAX / RDX / XMM0 / XMM1 as `{ lo, hi }`, MEMORY -> sret. `i128` stays the plain scalar, and
+//   a record whose IR shape starts with one travels as that `i128`. A union's shape is its
+//   best member plus `[N x i8]` padding, which types the second eightbyte (`i8`).
+// - Every other target: the checker refuses records by value (E0609).
+#include "../layout.hpp" // src/layout.hpp (H3.1b engine), not lowering/layout.hpp
 #include "lowering/backend.hpp"
 #include "target.hpp"
 
+#include <algorithm>
+#include <functional>
 #include <stdexcept>
 
 namespace crux::lowering {
-CPass Backend::c_pass(const Type& type, bool result) {
+namespace {
+enum class Eight : uint8_t { None, Integer, Sse, Memory };
+Eight merge(Eight a, Eight b) {
+    if (a == b || b == Eight::None) {
+        return a;
+    }
+    if (a == Eight::None) {
+        return b;
+    }
+    if (a == Eight::Memory || b == Eight::Memory) {
+        return Eight::Memory;
+    }
+    return a == Eight::Integer || b == Eight::Integer ? Eight::Integer : Eight::Sse;
+}
+uint64_t round_up(uint64_t value, uint64_t align) {
+    return (value + align - 1) / align * align;
+}
+// One scalar of a record at bit `bit` (`bits` wide). `view` = inside the IR shape clang builds
+// (a union keeps only its best-aligned, then largest member); a bitfield never types a part.
+// `pad` = a byte of the `[N x i8]` tail clang appends to a union's IR shape when its best
+// member is shorter than the union: it types a part but holds no user data and no class.
+struct Leaf {
+    uint64_t bit = 0, bits = 0;
+    IrType type;
+    bool fp = false, view = true, bitfield = false, pad = false;
+};
+// LLVM x86_64 datalayout: alloc size / ABI alignment of a coercion part.
+uint64_t part_size(IrType type) {
+    if (type->kind == IrTypeNode::Int) {
+        return type->bits <= 8 ? 1 : type->bits <= 16 ? 2 : type->bits <= 32 ? 4 : 8;
+    }
+    return type->kind == IrTypeNode::Float ? 4 : 8;
+}
+} // namespace
+
+CPass Backend::c_pass(const Type& type, bool result, CRegisters* registers) {
     const auto rule = c_aggregate_rule(*program.target);
     if (!memory(type)) {
         if (rule == CAggregateRule::Win64 && type.integer() && type.bits() == 128) {
             if (result) {
-                throw std::logic_error("internal error: 128-bit Win64 C result passed the checker");
+                return {CPass::Kind::Coerce, types.vector(2, types.i64()), 16};
             }
             return {CPass::Kind::Indirect, {}, 16};
         }
         return {};
     }
+    const auto layout = storage_layout(program, type);
+    const uint64_t size = layout.size;
+    if (rule == CAggregateRule::SysV) {
+        return sysv_pass(type, result, registers);
+    }
     if (rule != CAggregateRule::Win64) {
         throw std::logic_error("internal error: C record by value on a target without the rule");
     }
-    const auto layout = storage_layout(program, type);
-    const uint64_t size = layout.size;
     if (size == 1 || size == 2 || size == 4 || size == 8) {
         return {CPass::Kind::Coerce, types.integer(static_cast<unsigned>(size * 8)), layout.align};
     }
     return {CPass::Kind::Indirect, {}, layout.align};
+}
+CPass Backend::sysv_pass(const Type& type, bool result, CRegisters* registers) {
+    const auto layout = storage_layout(program, type);
+    const uint64_t size = layout.size;
+    std::vector<Leaf> leaves;
+    bool unaligned = false;
+    std::function<void(const Type&, uint64_t, bool)> walk = [&](const Type& t, uint64_t at,
+                                                                bool view) {
+        if (t.form == Type::Array) {
+            const auto element = storage_layout(program, *t.element);
+            unaligned = unaligned || at % element.align != 0;
+            for (uint64_t i = 0; i < t.length; ++i) {
+                walk(*t.element, at + i * element.size, view);
+            }
+            return;
+        }
+        if (t.pointer()) {
+            leaves.push_back({at * 8, 64, types.ptr(), false, view});
+            return;
+        }
+        const Structure* record = nullptr;
+        if (t.form == Type::Named && !t.args && program.structures) {
+            const auto found = program.structures->find(t.name.str());
+            record = found != program.structures->end() ? found->second : nullptr;
+        }
+        if (record && record->distinct) {
+            walk(record->fields.at(0).type, at, view);
+            return;
+        }
+        if (record && record->c_layout) {
+            std::vector<StorageLayout> own;
+            for (const auto& field : record->fields) {
+                own.push_back(layout::field_layout(storage_layout(program, field.type), *record,
+                                                   field, *program.target));
+            }
+            if (record->c_union) {
+                // clang's union IR: the member of the largest alignment, then size (first wins).
+                size_t best = 0;
+                for (size_t i = 1; i < own.size(); ++i) {
+                    const auto a = storage_layout(program, record->fields[i].type);
+                    const auto b = storage_layout(program, record->fields[best].type);
+                    if (a.align > b.align || (a.align == b.align && a.size > b.size)) {
+                        best = i;
+                    }
+                }
+                for (size_t i = 0; i < own.size(); ++i) {
+                    walk(record->fields[i].type, at, view && i == best);
+                }
+                const uint64_t whole = storage_layout(program, t).size;
+                for (uint64_t byte = own.empty() ? 0 : own[best].size; byte < whole; ++byte) {
+                    leaves.push_back({(at + byte) * 8, 8, types.i8(), false, view, false, true});
+                }
+                return;
+            }
+            if (layout::has_bitfields(*record)) {
+                const auto places = layout::c_struct_places(*record, own, *program.target);
+                for (size_t i = 0; i < own.size(); ++i) {
+                    const auto& place = places.fields[i];
+                    const uint64_t offset = at + place.byte_offset;
+                    if (place.bit_width != 0) {
+                        leaves.push_back({offset * 8 + place.bit_offset, place.bit_width,
+                                          types.integer(static_cast<unsigned>(place.bit_width)),
+                                          false, view, true});
+                        continue;
+                    }
+                    unaligned = unaligned ||
+                                offset % storage_layout(program, record->fields[i].type).align != 0;
+                    walk(record->fields[i].type, offset, view);
+                }
+                return;
+            }
+            uint64_t offset = 0;
+            for (size_t i = 0; i < own.size(); ++i) {
+                offset = round_up(offset, own[i].align);
+                const auto natural = storage_layout(program, record->fields[i].type);
+                unaligned = unaligned || (at + offset) % natural.align != 0;
+                walk(record->fields[i].type, at + offset, view);
+                offset += own[i].size;
+            }
+            return;
+        }
+        if (t.form == Type::Named && t.floating()) {
+            const bool wide = t.bits() == 64;
+            leaves.push_back(
+                {at * 8, wide ? 64U : 32U, wide ? types.f64() : types.f32(), true, view});
+            return;
+        }
+        if (t.form == Type::Named && t.bits() != 0) {
+            const auto bits = static_cast<uint64_t>(storage_layout(program, t).size * 8);
+            leaves.push_back(
+                {at * 8, bits, types.integer(static_cast<unsigned>(bits)), false, view});
+            return;
+        }
+        throw std::logic_error("internal error: C record field without a SysV class");
+    };
+    walk(type, 0, true);
+    Eight lo = Eight::None, hi = Eight::None;
+    if (size > 16 || unaligned) {
+        lo = Eight::Memory;
+    } else {
+        for (const auto& leaf : leaves) {
+            if (leaf.pad) {
+                continue;
+            }
+            const Eight kind = leaf.fp ? Eight::Sse : Eight::Integer;
+            for (uint64_t e = leaf.bit / 64; e <= (leaf.bit + leaf.bits - 1) / 64; ++e) {
+                (e == 0 ? lo : hi) = merge(e == 0 ? lo : hi, kind);
+            }
+        }
+    }
+    const auto no_user_data = [&](uint64_t from, uint64_t to) {
+        return std::none_of(leaves.begin(), leaves.end(), [&](const Leaf& leaf) {
+            return !leaf.pad && leaf.bit < to && leaf.bit + leaf.bits > from;
+        });
+    };
+    const auto leaf_at = [&](uint64_t bit, bool fp) -> const Leaf* {
+        for (const auto& leaf : leaves) {
+            if (leaf.view && !leaf.bitfield && leaf.fp == fp && leaf.bit == bit) {
+                return &leaf;
+            }
+        }
+        return nullptr;
+    };
+    const auto integer_part = [&](uint64_t offset) {
+        if (const auto* leaf = leaf_at(offset * 8, false)) {
+            if (leaf->type == types.ptr() || leaf->type == types.i64()) {
+                return leaf->type;
+            }
+            if ((leaf->bits == 8 || leaf->bits == 16 || leaf->bits == 32) &&
+                no_user_data(offset * 8 + leaf->bits, offset * 8 + 64)) {
+                return leaf->type;
+            }
+        }
+        return types.integer(static_cast<unsigned>(std::min<uint64_t>(size - offset, 8) * 8));
+    };
+    const auto sse_part = [&](uint64_t offset) {
+        const auto* first = leaf_at(offset * 8, true);
+        if (!first || first->type == types.f64()) {
+            return types.f64();
+        }
+        const auto* second = size - offset > 4 ? leaf_at(offset * 8 + 32, true) : nullptr;
+        return second && second->type == types.f32() ? types.vector(2, types.f32()) : types.f32();
+    };
+    // Memory, or not enough registers: clang getIndirectResult (byval; an eightbyte record once
+    // no INTEGER register is left travels as `iN` on the stack instead).
+    const auto indirect = [&]() -> CPass {
+        if (result) {
+            if (registers && registers->integer > 0) {
+                --registers->integer; // the sret pointer
+            }
+            return {CPass::Kind::Indirect, {}, layout.align};
+        }
+        const uint64_t align = std::max<uint64_t>(layout.align, 8);
+        if (registers && registers->integer == 0 && align == 8 && size <= 8) {
+            return {CPass::Kind::Coerce, types.integer(static_cast<unsigned>(size * 8)),
+                    layout.align};
+        }
+        CPass out{CPass::Kind::Indirect, {}, align};
+        out.byval = true;
+        return out;
+    };
+    if (lo == Eight::Memory || hi == Eight::Memory) {
+        return indirect();
+    }
+    if (lo == Eight::None) {
+        throw std::logic_error("internal error: SysV record with an empty first eightbyte");
+    }
+    const unsigned need_int = (lo == Eight::Integer) + (hi == Eight::Integer);
+    const unsigned need_sse = (lo == Eight::Sse) + (hi == Eight::Sse);
+    if (registers && !result && (registers->integer < need_int || registers->sse < need_sse)) {
+        return indirect();
+    }
+    if (registers && !result) {
+        registers->integer -= need_int;
+        registers->sse -= need_sse;
+    }
+    CPass out{CPass::Kind::Coerce, lo == Eight::Integer ? integer_part(0) : sse_part(0),
+              layout.align};
+    // An `i128` at offset 0 of the IR shape (both eightbytes INTEGER): clang passes the record
+    // as that one `i128` (RAX:RDX / two GPRs) instead of the `{ i64, i64 }` pair.
+    if (const auto* wide = leaf_at(0, false);
+        wide && wide->bits == 128 && lo == Eight::Integer && hi == Eight::Integer) {
+        out.coerce = wide->type;
+        return out;
+    }
+    if (hi != Eight::None) {
+        out.coerce_hi = hi == Eight::Integer ? integer_part(8) : sse_part(8);
+        // GetX86_64ByValArgumentPair: the second part must start at byte 8.
+        const uint64_t hi_align = part_size(out.coerce_hi); // = its ABI alignment
+        if (round_up(part_size(out.coerce), hi_align) != 8) {
+            out.coerce = out.coerce->kind == IrTypeNode::Float ? types.f64() : types.i64();
+        }
+    }
+    return out;
 }
 Callee Backend::c_signature(const Function& f) {
     const bool extend = c_extends_small_integers(*program.target);
@@ -58,11 +302,23 @@ Callee Backend::c_signature(const Function& f) {
         }
         return attributes;
     };
-    const auto result = c_pass(f.result, true);
+    // SysV: free argument registers, consumed in order (the sret pointer first).
+    CRegisters free{6, 8};
+    CRegisters* registers =
+        c_aggregate_rule(*program.target) == CAggregateRule::SysV ? &free : nullptr;
+    const auto result = c_pass(f.result, true, registers);
+    const auto result_type = [&]() {
+        if (result.kind == CPass::Kind::Indirect) {
+            return types.void_type();
+        }
+        if (result.kind == CPass::Kind::Coerce) {
+            return result.coerce_hi ? types.literal({result.coerce, result.coerce_hi}, true)
+                                    : result.coerce;
+        }
+        return ir(f.result);
+    };
     Callee callee{f.link_name,
-                  result.kind == CPass::Kind::Indirect ? types.void_type()
-                  : result.kind == CPass::Kind::Coerce ? result.coerce
-                                                       : ir(f.result),
+                  result_type(),
                   {},
                   {},
                   result.kind == CPass::Kind::Indirect ? ir(f.result) : IrType()};
@@ -73,18 +329,38 @@ Callee Backend::c_signature(const Function& f) {
     callee.c_abi = true;
     callee.c_result = result;
     for (const auto& p : f.parameters) {
-        const auto how = c_pass(p.type, false);
+        if (registers && !memory(p.type)) {
+            // A scalar takes one register of its class while any is left (`i128`: two).
+            if (p.type.form == Type::Named && p.type.floating()) {
+                free.sse -= free.sse > 0 ? 1 : 0;
+            } else if (p.type.integer() && p.type.bits() == 128) {
+                free.integer -= free.integer >= 2 ? 2 : 0;
+            } else {
+                free.integer -= free.integer > 0 ? 1 : 0;
+            }
+        }
+        const auto how = c_pass(p.type, false, registers);
         callee.c_params.push_back(how);
         if (how.kind == CPass::Kind::Coerce) {
             callee.params.push_back(how.coerce);
             callee.pointees.push_back(IrType());
             callee.param_attributes.emplace_back();
+            if (how.coerce_hi) {
+                callee.params.push_back(how.coerce_hi);
+                callee.pointees.push_back(IrType());
+                callee.param_attributes.emplace_back();
+            }
             continue;
         }
         if (how.kind == CPass::Kind::Indirect) {
             callee.params.push_back(types.ptr());
             callee.pointees.push_back(ir(p.type));
-            callee.param_attributes.emplace_back();
+            Attributes attributes;
+            if (how.byval) {
+                attributes.byval = ir(p.type);
+                attributes.byval_align = how.align;
+            }
+            callee.param_attributes.push_back(std::move(attributes));
             continue;
         }
         if (passing(p.type) != Passing::Scalar) {
@@ -104,22 +380,62 @@ const Callee* Backend::c_callee(const Expr& call) {
     const auto& callee = module.callee(call.link_name);
     return callee.c_abi ? &callee : nullptr;
 }
-// One C argument from the caller copy `copy` (Coerce / Indirect) or the value in it (Scalar).
-Arg Backend::c_argument(const CPass& how, const Addr& copy) {
+// The pointer to byte 8 of the record at `base` (a SysV second eightbyte).
+Value Backend::c_high_half(const Value& base) {
+    return fn.pointer_offset(base, types.i8(), fn.integer(types.i64(), "8"), true);
+}
+// The C argument(s) from the caller copy `copy` (Coerce / Indirect) or the value in it (Scalar).
+void Backend::c_arguments(const CPass& how, const Addr& copy, std::vector<Arg>& out) {
     switch (how.kind) {
-    case CPass::Kind::Coerce:
-        return fn.raw_load(how.coerce, copy.value(types), static_cast<unsigned>(how.align), false);
+    case CPass::Kind::Coerce: {
+        const auto base = copy.value(types);
+        out.emplace_back(fn.raw_load(how.coerce, base, static_cast<unsigned>(how.align), false));
+        if (how.coerce_hi) {
+            out.emplace_back(fn.raw_load(how.coerce_hi, c_high_half(base),
+                                         static_cast<unsigned>(std::min<uint64_t>(how.align, 8)),
+                                         false));
+        }
+        return;
+    }
     case CPass::Kind::Indirect:
-        return {copy, types};
+        out.emplace_back(copy, types);
+        return;
     case CPass::Kind::Scalar:
         break;
     }
     auto value = fn.load(copy);
-    return value.type == types.i1() ? widen_bool(value) : value;
+    out.emplace_back(value.type == types.i1() ? widen_bool(value) : value);
 }
-// Stores a Coerce result `value` into `dest` (the record's bytes).
-void Backend::c_store_result(const CPass& how, const Value& value, const Addr& dest) {
+// Stores the Coerce part(s) `lo` (and `hi`) into `dest` (the record's bytes).
+void Backend::c_store_parts(const CPass& how, const Value& lo, const Value* hi, const Addr& dest) {
     const auto align = dest.align != 0 && dest.align < how.align ? dest.align : how.align;
-    fn.raw_store(value, dest.value(types), static_cast<unsigned>(align), false);
+    const auto base = dest.value(types);
+    fn.raw_store(lo, base, static_cast<unsigned>(align), false);
+    if (hi) {
+        fn.raw_store(*hi, c_high_half(base), static_cast<unsigned>(std::min<uint64_t>(align, 8)),
+                     false);
+    }
+}
+// Stores a Coerce result `value` (`{ lo, hi }` for two eightbytes) into `dest`.
+void Backend::c_store_result(const CPass& how, const Value& value, const Addr& dest) {
+    if (how.coerce_hi) {
+        const auto hi = fn.extract(value, 1);
+        c_store_parts(how, fn.extract(value, 0), &hi, dest);
+        return;
+    }
+    c_store_parts(how, value, nullptr, dest);
+}
+// The Coerce result read back from `slot` (`{ lo, hi }` for two eightbytes).
+Value Backend::c_load_result(const CPass& how, const Addr& slot) {
+    const auto base = slot.value(types);
+    auto lo = fn.raw_load(how.coerce, base, static_cast<unsigned>(how.align), false);
+    if (!how.coerce_hi) {
+        return lo;
+    }
+    auto hi = fn.raw_load(how.coerce_hi, c_high_half(base),
+                          static_cast<unsigned>(std::min<uint64_t>(how.align, 8)), false);
+    auto pair = fn.poison(types.literal({how.coerce, how.coerce_hi}, true));
+    pair = fn.insert(pair, lo, 0);
+    return fn.insert(pair, hi, 1);
 }
 } // namespace crux::lowering

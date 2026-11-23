@@ -5,6 +5,7 @@
 // compares them with `clang --target=<triple> -S -emit-llvm` of the same C prototypes.
 #include "codegen/cgu.hpp"
 #include "crux.hpp"
+#include "stack.hpp"
 #include "target.hpp"
 
 #include <cstdio>
@@ -13,32 +14,50 @@
 #include <sstream>
 #include <string>
 
-int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::fputs("usage: crux-c-abi-probe <source.cx>\n", stderr);
-        return 2;
-    }
+static int probe(int argc, char** argv) {
     try {
         const std::filesystem::path path = std::filesystem::absolute(argv[1]);
         for (const auto& target : crux::target_descriptions()) {
+            // R6a.6b: optional target names after the source keep only those targets.
+            bool wanted = argc == 2;
+            for (int i = 2; i < argc; ++i) {
+                wanted = wanted || std::string(argv[i]) == target.name;
+            }
+            if (!wanted) {
+                continue;
+            }
             crux::Source source{path.string(), crux::read_file(path), {}};
-            source.validate();
-            auto tokens = crux::lex(source);
-            auto module = crux::parse(source, tokens);
-            auto program =
-                crux::load_program(source, std::move(module), path.parent_path(), nullptr, target);
-            crux::check(program, true);
-            uint64_t work = 0;
-            crux::check_borrows(program, work);
-            const auto cgus = crux::partition(program, false);
-            std::printf("target %s %s\n", target.name, target.llvm_triple);
-            for (size_t i = 0; i < cgus.cgus.size(); ++i) {
-                std::istringstream text(crux::llvm_ir(program, cgus, i));
-                for (std::string line; std::getline(text, line);) {
-                    if (line.starts_with("define ") || line.starts_with("declare ")) {
-                        std::printf("%s\n", line.c_str());
+            crux::Program program;
+            try {
+                source.validate();
+                auto tokens = crux::lex(source);
+                auto module = crux::parse(source, tokens);
+                program = crux::load_program(source, std::move(module), path.parent_path(), nullptr,
+                                             target);
+            } catch (...) {
+                source.report(false, {}, "check", target.name);
+                throw;
+            }
+            try {
+                crux::check(program, true);
+                uint64_t work = 0;
+                crux::check_borrows(program, work);
+                const auto cgus = crux::partition(program, false);
+                std::printf("target %s %s\n", target.name, target.llvm_triple);
+                for (size_t i = 0; i < cgus.cgus.size(); ++i) {
+                    std::istringstream text(crux::llvm_ir(program, cgus, i));
+                    for (std::string line; std::getline(text, line);) {
+                        if (line.starts_with("define ") || line.starts_with("declare ")) {
+                            std::printf("%s\n", line.c_str());
+                        }
                     }
                 }
+            } catch (...) {
+                source.report(false, {}, "check", target.name);
+                for (const auto& unit : program.units) { // the diagnostics, then fail
+                    unit->source->report(false, {}, "check", target.name);
+                }
+                throw;
             }
         }
         return 0;
@@ -49,4 +68,14 @@ int main(int argc, char** argv) {
         std::fputs("probe failed: diagnostic\n", stderr);
         return 1;
     }
+}
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        std::fputs("usage: crux-c-abi-probe <source.cx> [target..]\n", stderr);
+        return 2;
+    }
+    // The frontend's depth guards derive from this thread's stack (src/stack.hpp): the twin
+    // sources nest sums deeper than the plain main-thread budget allows.
+    return crux::run_on_frontend_stack([&] { return probe(argc, argv); });
 }

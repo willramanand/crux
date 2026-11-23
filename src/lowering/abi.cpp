@@ -81,6 +81,9 @@ void Backend::begin_function(const Function& f) {
         const auto& p = f.parameters[i];
         if (c_how(i) == CPass::Kind::Coerce) {
             parameters.push_back({{}, "%arg" + std::to_string(i)});
+            if (own.c_params[i].coerce_hi) {
+                parameters.push_back({{}, "%arg" + std::to_string(i) + ".hi"});
+            }
             continue;
         }
         if (c_how(i) == CPass::Kind::Indirect) {
@@ -160,7 +163,14 @@ void Backend::begin_function(const Function& f) {
         if (c_how(i) == CPass::Kind::Coerce) {
             // The record's bytes arrive as one integer: spilled into its own slot.
             local.slot = fn.stack_slot(slot(p.symbol), ir(p.type));
-            c_store_result(callee.c_params[i], fn.argument("%arg" + std::to_string(i)), local.slot);
+            const auto& how_c = callee.c_params[i];
+            const auto lo = fn.argument("%arg" + std::to_string(i));
+            if (how_c.coerce_hi) {
+                const auto hi = fn.argument("%arg" + std::to_string(i) + ".hi");
+                c_store_parts(how_c, lo, &hi, local.slot);
+            } else {
+                c_store_parts(how_c, lo, nullptr, local.slot);
+            }
         } else if (c_how(i) == CPass::Kind::Indirect || how == Passing::Indirect) {
             // The caller's copy is the slot (a C fn's scalars are never native Indirect).
             local.slot = fn.parameter(slot(p.symbol), ir(p.type));
@@ -212,7 +222,7 @@ std::vector<Arg> Backend::operands(const Expr& call) {
             } else {
                 fn.store(expression(arg), copy);
             }
-            into_out.push_back(c_argument(c->c_params[i], copy));
+            c_arguments(c->c_params[i], copy, into_out);
             return;
         }
         switch (passing(type)) {
@@ -264,8 +274,15 @@ std::vector<Arg> Backend::operands(const Expr& call) {
 Value Backend::call_value(const Expr& call, const Addr& dest) {
     auto args = operands(call);
     auto value = invoke(call, args, dest);
-    if (c_callee(call)) {
-        return value; // R6a.6: C argument copies are freed with the statement's scratch
+    if (const auto* c = c_callee(call)) {
+        // R6a.6: C argument copies are freed with the statement's scratch. A Coerce scalar
+        // result (Win64 `i128` as `<2 x i64>`) is reread through a scratch slot.
+        if (c->c_result.kind == CPass::Kind::Coerce && !memory(call.type)) {
+            auto spill = scratch(call.type);
+            c_store_result(c->c_result, value, spill);
+            return fn.load(spill);
+        }
+        return value;
     }
     // args holds one entry per IR parameter: a Direct argument spans its leaves.
     size_t index = 0;
@@ -366,8 +383,7 @@ void Backend::finish_return() {
     if (result_indirect) {
         fn.ret();
     } else if (c_result.kind == CPass::Kind::Coerce) {
-        fn.ret(fn.raw_load(c_result.coerce, result_slot.value(types),
-                           static_cast<unsigned>(c_result.align), false));
+        fn.ret(c_load_result(c_result, result_slot));
     } else {
         fn.ret(direct_result());
     }

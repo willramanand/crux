@@ -9820,7 +9820,20 @@ class Phases {
             const auto rule = c_aggregate_rule(*program.target);
             const std::string target_name = program.target->name;
             if (const auto* record = c_record(program, resolved)) {
-                if (rule == CAggregateRule::Win64) {
+                lowering::IrTypes types;
+                std::set<std::string> open;
+                const auto laid = laid_out(types, program, resolved, open);
+                if (laid && types.alloc_size(*laid) == 0) {
+                    // C has no empty struct (clang's GNU one is Ignore); no rule lowers it.
+                    unit.source->fail("E0609",
+                                      std::string(record->c_union ? "c union" : "c struct") +
+                                          " '" + display_name(resolved.name.str()) +
+                                          "' has size zero and cannot pass by value in a C "
+                                          "signature; pass a pointer",
+                                      span);
+                    return;
+                }
+                if (rule != CAggregateRule::Unsupported) {
                     return;
                 }
                 unit.source->fail("E0609",
@@ -9828,20 +9841,12 @@ class Phases {
                                       display_name(resolved.name.str()) +
                                       "' cannot pass by value in a C signature on target " +
                                       target_name +
-                                      " yet (only x86_64 Windows so far); pass a pointer",
+                                      " yet (only x86_64 Windows / SysV so far); pass a pointer",
                                   span);
                 return;
             }
             if (resolved.form == Type::Named && resolved.integer() && resolved.bits() == 128) {
-                if (rule != CAggregateRule::Win64 || !result) {
-                    return;
-                }
-                unit.source->fail("E0609",
-                                  "a 128-bit C result on target " + target_name +
-                                      " (returned in XMM0) is not implemented yet; return it "
-                                      "through an out pointer",
-                                  span);
-                return;
+                return; // Win64 result: XMM0 `<2 x i64>`; elsewhere the plain scalar (c_abi.cpp)
             }
             std::string why =
                 native_bool ? "; use `c_bool`"

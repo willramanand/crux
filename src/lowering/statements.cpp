@@ -154,7 +154,7 @@ void Backend::cleanup_deferred(const Stmt& st) {
         const auto& slot = deferred.arguments[i];
         const auto how = passing(call.args[i]->type);
         if (c) {
-            captured.push_back(c_argument(c->c_params[i], slot)); // R6a.6
+            c_arguments(c->c_params[i], slot, captured); // R6a.6
         } else if (how == Passing::Indirect) {
             captured.emplace_back(slot, types);
         } else if (how == Passing::Direct) {
@@ -445,6 +445,11 @@ void Backend::lower_statement(const Stmt& st) {
     case Stmt::Return: {
         if (st.expr && memory(st.expr->type)) {
             into(*st.expr, result_slot);
+            consume(*st.expr);
+            finish_return();
+        } else if (st.expr && c_result.kind == CPass::Kind::Coerce) {
+            // R6a.6: a Win64 `i128` C result leaves through `%retslot` as `<2 x i64>`.
+            fn.store(expression(*st.expr), result_slot);
             consume(*st.expr);
             finish_return();
         } else if (st.expr) {
