@@ -1100,7 +1100,7 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [ ] H9.6 [O] Win / Linux phase end (H9.1-H9.3; gate for HX2 / G1): security review (dylib search, binding
       inputs) + reviewer high + gates
 - [ ] H9.7 [O] macOS phase end (H9.4-H9.5): reviewer high (ObjC / Block ABI) after a macOS host run
-- [ ] Rhift need H9-2: SAL annotations + vk.xml `len` / `optional` -> pointer contracts in the binding tool (rhift-design.md §7) **G1 gate** — native-interop.md D-C74, H9.3a
+- [ ] Rhift need H9-2: SAL annotations + vk.xml `len` / `optional` -> pointer contracts in the binding tool (rhift-design.md §7) **G1 gate** — native-interop.md D-C74, H9.3a; + D-C238 ownership pairs -> linear owners, error conventions -> `fails`, WinMD input (user 2026-11-23; G1 needs vk parts only)
 - [ ] Rhift need H9-3: library + symbols bundle (`Library.load_table<T>()` owning library + fn table) (rhift-design.md §7) **G1 gate** — native-interop.md D-C69, H9.2b
 - [ ] Rhift need H9-4: per-interface Share / Transfer in COM mode output (`unsafe impl` with SDK citation) (rhift-design.md §7) — native-interop.md D-C75, H9.3c
 - Rhift G1 gate needs (P, already planned): H9-1 (rhift-design.md §7)

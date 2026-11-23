@@ -140,6 +140,20 @@ COM ABI per profile (vs clang `-target <triple>` C twin of the CINTERFACE vtbl +
 - vk.xml: parsed by `scripts/` side of the tool (std XML not required: pinned Python `xml.etree` at generation
   time, bounded: file <= 64 MiB, depth <= 64, entity expansion off); `len` expressions limited to a param name,
   `null-terminated`, or `a->b` member paths (others -> `unknown`).
+- (user-approved 2026-11-23, D-C238) Three more contract kinds, same never-guess rule (no stated source ->
+  raw decl only + report line):
+  1. Ownership pairs: create + destroy stated by a source (vk.xml handle `parent` + `vkDestroy*` / `vkFree*`;
+     WinMD `RAIIFree`; overlay `owner = { destroy = "CloseHandle" }`) -> wrapper returns a linear owner type,
+     drop calls destroy (with parent arg when vk.xml names one); leak / double free = compile error.
+  2. Error conventions: vk.xml `successcodes` / `errorcodes` -> `fails VkError` (non-error success codes stay
+     in the ok value); WinMD `SetLastError` / BOOL-return / `HANDLE` invalid sentinel -> `fails Win32Error`
+     from `GetLastError` read right after the call; overlay key `errors = ...` for other libraries.
+  3. Windows metadata (WinMD, `Windows.Win32.winmd` from the win32metadata project, MIT) as an input beside
+     SAL: `NativeArrayInfo` (length param), `RAIIFree`, `[Optional]` / `[Out]` / `[RetVal]`, typed flag
+     enums tied to `DWORD` params (`AssociatedEnum`). Read via ECMA-335 metadata tables (bounded parser:
+     untrusted file, size / table / heap limits, fuzzed). WinMD wins over SAL on conflict -> report line.
+  Checks: vk `VkBuffer` owner drop calls `vkDestroyBuffer(device, ..)` once (trace); `CreateFileW` failure
+  -> `Win32Error` with code; flags param typed; WinMD parser fuzz corpus; unannotated fn stays raw only.
 
 ### Objective-C (macOS; spec §14; H9.4)
 - `objc::Class.get(name)` = `objc_getClass`; selectors: per-selector `static SEL_X: Atomic<usize>` (relaxed load,
@@ -299,6 +313,7 @@ Each row: case — expected — test (step).
 - D-C74 [L] Annotation overlays (SAL, vk.xml, TOML) are header-tool inputs; raw decls keep C nullability, only
   wrappers carry proved contracts; conflicts -> E0803; unknown contracts reported, never guessed.
 - D-C75 Share / Transfer per COM interface from binding config with SDK citation -> `unsafe impl` (E0863 comment).
+- D-C238 (user 2026-11-23) Binding overlays add ownership pairs, error conventions, WinMD input; never guessed.
 - D-C76 ObjC selectors cached lazily in relaxed atomic statics (benign idempotent race).
 - D-C77 [L] Blocks: `with_block` (stack, borrowed `&Fn`, `noescape` params only) + heap blocks from `own Fn` via a
   refcounted box, `F: Transfer`; global blocks from non-capturing fns.
